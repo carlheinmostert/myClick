@@ -1,0 +1,2509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>myClick v1.0 — Key Screens Mockup</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&display=swap" rel="stylesheet">
+<style>
+/* ---------- Page chrome ---------- */
+:root {
+    --accent: #2d2a26;            /* placeholder warm-undertone charcoal — Cat's call */
+    --accent-soft: #5a544a;
+    --accent-tint: rgba(45, 42, 38, 0.08);
+    --canvas: #f2f2f7;            /* iOS systemGroupedBackground */
+    --canvas-2: #e8e8ed;
+    --ink: #1c1c1e;               /* iOS label */
+    --ink-2: #3c3c43;             /* iOS secondaryLabel */
+    --ink-3: #8e8e93;             /* iOS tertiaryLabel */
+    --ink-4: #c7c7cc;             /* iOS separator */
+    --white: #ffffff;
+    --green: #34c759;             /* iOS systemGreen */
+    --red: #ff3b30;               /* iOS systemRed */
+    --yellow: #ffcc00;            /* iOS systemYellow */
+    --blue: #007aff;              /* iOS systemBlue — used sparingly for system links only */
+    --grey-fill: #efeff4;
+    --bezel: #0a0a0a;
+}
+
+* { box-sizing: border-box; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+
+html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--canvas);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    color: var(--ink);
+    font-size: 16px;
+    line-height: 1.45;
+}
+
+.display { font-family: "Fraunces", "Times New Roman", Georgia, serif; font-optical-sizing: auto; letter-spacing: -0.01em; }
+
+/* ---------- Page header / footer ---------- */
+.page-header {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 48px 32px 24px;
+}
+.page-header h1 {
+    font-family: "Fraunces", serif;
+    font-weight: 600;
+    font-size: 48px;
+    letter-spacing: -0.025em;
+    margin: 0 0 8px;
+    color: var(--ink);
+}
+.page-header .accent-dot {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    background: var(--accent);
+    border-radius: 50%;
+    vertical-align: middle;
+    margin-right: 6px;
+    transform: translateY(-4px);
+}
+.page-header .lede {
+    font-size: 17px;
+    color: var(--ink-2);
+    max-width: 780px;
+    margin: 0 0 20px;
+}
+.page-header .meta {
+    font-size: 13px;
+    color: var(--ink-3);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px;
+    align-items: center;
+}
+.page-header .meta a {
+    color: var(--accent);
+    text-decoration: none;
+    border-bottom: 1px solid var(--accent-tint);
+    padding-bottom: 1px;
+}
+.page-header .meta a:hover { border-bottom-color: var(--accent); }
+
+.toc {
+    max-width: 1180px;
+    margin: 24px auto 0;
+    padding: 20px 32px;
+    border-top: 1px solid var(--ink-4);
+    border-bottom: 1px solid var(--ink-4);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+    font-size: 13px;
+}
+.toc a {
+    color: var(--ink-2);
+    text-decoration: none;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--white);
+    border: 1px solid var(--ink-4);
+}
+.toc a:hover { background: var(--accent); color: var(--white); border-color: var(--accent); }
+
+/* ---------- Sections ---------- */
+.section {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 48px 32px 16px;
+}
+.section-head {
+    margin-bottom: 32px;
+    border-left: 3px solid var(--accent);
+    padding-left: 16px;
+}
+.section-head .label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: var(--accent);
+    font-weight: 600;
+}
+.section-head h2 {
+    font-family: "Fraunces", serif;
+    font-weight: 500;
+    font-size: 32px;
+    margin: 6px 0 4px;
+    letter-spacing: -0.02em;
+}
+.section-head p {
+    color: var(--ink-2);
+    font-size: 15px;
+    max-width: 760px;
+    margin: 0;
+}
+
+.row {
+    display: grid;
+    grid-template-columns: minmax(420px, 470px) 1fr;
+    gap: 56px;
+    align-items: flex-start;
+    padding: 48px 0;
+    border-top: 1px dashed var(--ink-4);
+}
+.row:first-of-type { border-top: 0; }
+.row.reverse { grid-template-columns: 1fr minmax(420px, 470px); }
+.row.reverse .phone-col { order: 2; }
+.row.reverse .annot-col { order: 1; }
+@media (max-width: 900px) {
+    .row, .row.reverse {
+        grid-template-columns: 1fr;
+        gap: 32px;
+    }
+    .row.reverse .phone-col { order: 1; }
+    .row.reverse .annot-col { order: 2; }
+}
+
+.phone-col { display: flex; justify-content: center; }
+
+.annot {
+    padding-top: 24px;
+}
+.annot .name {
+    font-family: "Fraunces", serif;
+    font-weight: 500;
+    font-size: 26px;
+    letter-spacing: -0.015em;
+    margin: 0 0 6px;
+}
+.annot .ref {
+    font-size: 12px;
+    color: var(--accent);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    margin-bottom: 14px;
+}
+.annot .purpose {
+    font-size: 15px;
+    color: var(--ink-2);
+    margin: 0 0 20px;
+    max-width: 460px;
+    line-height: 1.55;
+}
+.callouts {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    border-top: 1px solid var(--ink-4);
+}
+.callouts li {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--ink-4);
+    font-size: 13.5px;
+    display: grid;
+    grid-template-columns: 24px 1fr;
+    gap: 12px;
+    color: var(--ink-2);
+}
+.callouts li .num {
+    font-family: "Fraunces", serif;
+    font-weight: 600;
+    color: var(--accent);
+    font-size: 14px;
+}
+.callouts li strong { color: var(--ink); font-weight: 600; }
+
+/* ---------- iPhone frame ---------- */
+.phone {
+    width: 390px;
+    height: 844px;
+    background: var(--bezel);
+    border-radius: 56px;
+    padding: 12px;
+    box-shadow:
+        0 0 0 1px rgba(0,0,0,0.04),
+        0 30px 60px -20px rgba(0,0,0,0.25),
+        0 12px 24px -12px rgba(0,0,0,0.15);
+    position: relative;
+    flex-shrink: 0;
+}
+.phone .screen {
+    width: 100%;
+    height: 100%;
+    background: var(--white);
+    border-radius: 44px;
+    overflow: hidden;
+    position: relative;
+}
+.phone .island {
+    position: absolute;
+    top: 23px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 120px;
+    height: 36px;
+    background: var(--bezel);
+    border-radius: 20px;
+    z-index: 50;
+}
+.phone .home-indicator {
+    position: absolute;
+    bottom: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 134px;
+    height: 5px;
+    background: var(--bezel);
+    border-radius: 3px;
+    z-index: 50;
+    opacity: 0.85;
+}
+
+/* ---------- iOS status bar ---------- */
+.statusbar {
+    height: 54px;
+    padding: 18px 32px 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+    position: relative;
+    z-index: 10;
+}
+.statusbar .time { letter-spacing: -0.01em; }
+.statusbar .ico-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+.statusbar .ico-signal {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 11px;
+}
+.statusbar .ico-signal span {
+    display: block;
+    width: 3px;
+    background: var(--ink);
+    border-radius: 0.5px;
+}
+.statusbar .ico-signal span:nth-child(1) { height: 4px; }
+.statusbar .ico-signal span:nth-child(2) { height: 6px; }
+.statusbar .ico-signal span:nth-child(3) { height: 8px; }
+.statusbar .ico-signal span:nth-child(4) { height: 11px; }
+.statusbar .ico-wifi {
+    display: inline-block;
+    width: 16px;
+    height: 12px;
+    background: radial-gradient(circle at 50% 100%, var(--ink) 0 2.5px, transparent 3px),
+                radial-gradient(circle at 50% 100%, transparent 0 4.5px, var(--ink) 5px 6.5px, transparent 7px),
+                radial-gradient(circle at 50% 100%, transparent 0 8.5px, var(--ink) 9px 10.5px, transparent 11px);
+    background-repeat: no-repeat;
+}
+.statusbar .ico-battery {
+    width: 26px;
+    height: 12px;
+    border: 1px solid var(--ink);
+    border-radius: 3px;
+    position: relative;
+    padding: 1px;
+}
+.statusbar .ico-battery::after {
+    content: "";
+    position: absolute;
+    right: -3px;
+    top: 3px;
+    width: 2px;
+    height: 4px;
+    background: var(--ink);
+    border-radius: 0 1px 1px 0;
+}
+.statusbar .ico-battery .fill {
+    height: 100%;
+    width: 100%;
+    background: var(--ink);
+    border-radius: 1px;
+}
+
+/* Inverted statusbar (over camera viewfinder) */
+.statusbar.inverted { color: var(--white); }
+.statusbar.inverted .ico-signal span,
+.statusbar.inverted .ico-battery { border-color: var(--white); }
+.statusbar.inverted .ico-signal span { background: var(--white); }
+.statusbar.inverted .ico-battery::after { background: var(--white); }
+.statusbar.inverted .ico-battery .fill { background: var(--white); }
+
+/* ---------- Generic iOS nav bar ---------- */
+.navbar {
+    padding: 4px 16px 10px;
+    display: grid;
+    grid-template-columns: 60px 1fr 60px;
+    align-items: center;
+    background: var(--white);
+}
+.navbar .back {
+    color: var(--accent);
+    font-size: 15px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+.navbar .back::before { content: ""; display: inline-block; width: 8px; height: 8px; border-left: 2px solid var(--accent); border-top: 2px solid var(--accent); transform: rotate(-45deg); margin-right: 2px; }
+.navbar .title {
+    text-align: center;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+}
+.navbar .menu {
+    text-align: right;
+    color: var(--accent);
+    font-size: 20px;
+    letter-spacing: 2px;
+}
+
+/* ---------- Large title pattern (iOS) ---------- */
+.large-title {
+    padding: 4px 20px 12px;
+    background: var(--white);
+}
+.large-title h1 {
+    margin: 0;
+    font-size: 30px;
+    letter-spacing: -0.02em;
+    font-weight: 600;
+}
+.large-title.display h1 { font-family: "Fraunces", serif; font-weight: 500; }
+.large-title .sub {
+    font-size: 13px;
+    color: var(--ink-3);
+    margin-top: 4px;
+}
+
+/* ===================================================
+   SCREEN: CAMERA VIEWFINDER (Mode A)
+   =================================================== */
+.viewfinder {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(160deg, #1a2530 0%, #2a3540 30%, #4a5560 70%, #5a6470 100%);
+    overflow: hidden;
+}
+/* simulated scene: warm wall, classroom-ish ambient */
+.viewfinder::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+        radial-gradient(circle at 30% 35%, rgba(255, 220, 180, 0.18) 0%, transparent 40%),
+        radial-gradient(circle at 70% 60%, rgba(180, 200, 230, 0.12) 0%, transparent 50%),
+        linear-gradient(180deg, rgba(0,0,0,0.15) 0%, transparent 30%, transparent 70%, rgba(0,0,0,0.25) 100%);
+}
+/* horizon / floor */
+.viewfinder::after {
+    content: "";
+    position: absolute;
+    bottom: 0;
+    left: 0; right: 0;
+    height: 30%;
+    background: linear-gradient(180deg, transparent 0%, rgba(40, 50, 60, 0.4) 100%);
+}
+
+/* Simulated faces */
+.face {
+    position: absolute;
+    border-radius: 50% / 55%;
+    z-index: 3;
+}
+.face-1 {
+    /* recognised — green ring, visible face */
+    top: 32%;
+    left: 18%;
+    width: 78px;
+    height: 95px;
+    background: radial-gradient(ellipse at 50% 40%, #d9b389 0%, #b8916a 60%, #8a6b4d 100%);
+    box-shadow:
+        inset 0 -8px 12px rgba(0,0,0,0.2),
+        inset 0 4px 6px rgba(255,220,180,0.3);
+}
+.face-1 .ring {
+    position: absolute;
+    inset: -6px;
+    border: 2px solid var(--green);
+    border-radius: 50% / 55%;
+    box-shadow: 0 0 12px rgba(52, 199, 89, 0.4);
+}
+/* facial features hint */
+.face-1::before {
+    content: "";
+    position: absolute;
+    top: 40%; left: 28%;
+    width: 6px; height: 4px;
+    background: #3a2818;
+    border-radius: 50%;
+    box-shadow: 22px 0 0 #3a2818;
+}
+.face-1::after {
+    content: "";
+    position: absolute;
+    top: 65%; left: 38%;
+    width: 18px; height: 4px;
+    border-bottom: 2px solid #5a3a26;
+    border-radius: 0 0 12px 12px;
+}
+
+.face-2 {
+    /* mid-obscuring — pulse moment: ring drawn + blur ramping up */
+    top: 38%;
+    right: 16%;
+    width: 84px;
+    height: 100px;
+    background: radial-gradient(ellipse at 50% 40%, rgba(200, 170, 140, 0.4) 0%, rgba(150, 120, 95, 0.5) 100%);
+    filter: blur(7px);
+}
+.face-2-ring {
+    position: absolute;
+    top: 36%;
+    right: 14%;
+    width: 96px;
+    height: 112px;
+    border: 2px solid var(--accent);
+    border-radius: 50% / 55%;
+    z-index: 4;
+    box-shadow: 0 0 0 1px rgba(45, 42, 38, 0.3), 0 0 16px rgba(45, 42, 38, 0.35);
+    /* pulse moment captured at peak — 6% scale-up */
+    transform: scale(1.06);
+}
+.face-2-ring::after {
+    content: "Pulse — beat 2 of 3";
+    position: absolute;
+    bottom: -22px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 9px;
+    color: var(--white);
+    background: rgba(45, 42, 38, 0.85);
+    padding: 2px 7px;
+    border-radius: 4px;
+    white-space: nowrap;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+}
+
+/* Active-Clicks chip */
+.clicks-chip {
+    position: absolute;
+    top: 80px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: var(--white);
+    padding: 7px 14px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 500;
+    font-family: "Fraunces", serif;
+    letter-spacing: 0.005em;
+    z-index: 6;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.clicks-chip .dot { opacity: 0.6; margin: 0 6px; }
+
+/* Lens pills */
+.lens-pills {
+    position: absolute;
+    right: 14px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: rgba(0, 0, 0, 0.4);
+    backdrop-filter: blur(12px);
+    border-radius: 24px;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    z-index: 6;
+}
+.lens-pill {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--white);
+    font-size: 10px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.lens-pill.active {
+    background: rgba(255, 255, 255, 0.25);
+    font-size: 11px;
+    color: #ffe066;
+}
+
+/* Camera bottom bar */
+.cam-bottom {
+    position: absolute;
+    bottom: 0;
+    left: 0; right: 0;
+    padding: 0 0 30px;
+    z-index: 6;
+    background: linear-gradient(180deg, transparent 0%, rgba(0,0,0,0.45) 60%);
+}
+.cam-mode-picker {
+    display: flex;
+    justify-content: center;
+    gap: 24px;
+    font-size: 12px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.6);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    padding: 14px 0 16px;
+}
+.cam-mode-picker .active { color: #ffe066; }
+.cam-controls {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    padding: 0 28px;
+}
+.cam-thumb {
+    width: 44px;
+    height: 44px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #8aa0b8 0%, #5a7090 100%);
+    border: 1.5px solid rgba(255,255,255,0.7);
+    justify-self: start;
+    position: relative;
+    overflow: hidden;
+}
+.cam-thumb::after {
+    content: "";
+    position: absolute;
+    top: 50%; left: 25%;
+    width: 18px; height: 18px;
+    background: radial-gradient(circle, #d9b389 0%, #8a6b4d 100%);
+    border-radius: 50%;
+    transform: translateY(-50%);
+}
+.cam-shutter {
+    width: 72px;
+    height: 72px;
+    border-radius: 50%;
+    background: var(--white);
+    border: 4px solid var(--white);
+    box-shadow: 0 0 0 4px rgba(0,0,0,0.0001), 0 0 0 4px var(--bezel), 0 0 0 6px rgba(255,255,255,1);
+    position: relative;
+}
+.cam-shutter::after {
+    content: "";
+    position: absolute;
+    inset: 4px;
+    border-radius: 50%;
+    background: var(--white);
+    border: 1px solid rgba(0,0,0,0.05);
+}
+.cam-normal {
+    justify-self: end;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.4);
+    backdrop-filter: blur(8px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--white);
+    font-size: 9px;
+    font-weight: 700;
+    text-align: center;
+    line-height: 1.05;
+    letter-spacing: 0.04em;
+}
+
+/* ===================================================
+   SCREEN: JOIN SCREEN
+   =================================================== */
+.join {
+    position: absolute;
+    inset: 0;
+    background: var(--white);
+    display: flex;
+    flex-direction: column;
+}
+.join .context-chip {
+    margin: 4px 16px 8px;
+    background: var(--accent-tint);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 7px 12px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: fit-content;
+}
+.join .context-chip::before {
+    content: ""; width: 6px; height: 6px;
+    border-left: 1.5px solid var(--accent);
+    border-bottom: 1.5px solid var(--accent);
+    transform: rotate(45deg);
+}
+
+.join-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 20px 16px;
+    font-size: 14px;
+    color: var(--ink);
+}
+.join-body h1 {
+    font-family: "Fraunces", serif;
+    font-weight: 500;
+    font-size: 26px;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    margin: 4px 0 4px;
+}
+.join-body .subtitle {
+    font-size: 13px;
+    color: var(--ink-2);
+    margin-bottom: 14px;
+}
+.context-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 16px;
+}
+.context-strip .pill {
+    background: var(--grey-fill);
+    color: var(--ink-2);
+    font-size: 11px;
+    padding: 5px 9px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+.context-strip .pill .ico {
+    width: 11px;
+    height: 11px;
+    background: var(--accent);
+    border-radius: 2px;
+    opacity: 0.85;
+}
+.context-strip .pill .ico.map { border-radius: 50%; }
+.context-strip .pill .ico.staff { border-radius: 1px; }
+
+.consent-headline {
+    font-family: "Fraunces", serif;
+    font-weight: 500;
+    font-size: 17px;
+    line-height: 1.35;
+    color: var(--ink);
+    margin: 14px 0 14px;
+    letter-spacing: -0.005em;
+}
+
+.role-card {
+    border: 1px solid var(--ink-4);
+    border-radius: 12px;
+    padding: 12px 14px;
+    margin-bottom: 12px;
+    background: var(--white);
+}
+.role-card .role-head {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--accent);
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+.role-card .role-row {
+    display: grid;
+    grid-template-columns: 16px 1fr;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--ink);
+    margin-bottom: 6px;
+    line-height: 1.35;
+}
+.role-card .role-row:last-child { margin-bottom: 0; }
+.role-card .role-row .mk-do {
+    color: var(--green);
+    font-weight: 700;
+    text-align: center;
+    line-height: 1.1;
+}
+.role-card .role-row .mk-avoid {
+    color: var(--red);
+    font-weight: 700;
+    text-align: center;
+}
+
+.reassurance {
+    font-size: 12.5px;
+    color: var(--ink-2);
+    margin: 10px 0 14px;
+}
+
+.toggle-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 14px;
+}
+.toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    background: var(--grey-fill);
+    border-radius: 10px;
+}
+.toggle-row .label {
+    font-size: 13px;
+    color: var(--ink);
+}
+.toggle-row .label strong { font-weight: 600; }
+.toggle-row .label .sub { color: var(--ink-3); font-size: 12px; display: block; margin-top: 1px; }
+.toggle {
+    width: 36px;
+    height: 22px;
+    background: #d1d1d6;
+    border-radius: 999px;
+    position: relative;
+    flex-shrink: 0;
+    transition: background 200ms;
+}
+.toggle::after {
+    content: "";
+    position: absolute;
+    top: 2px; left: 2px;
+    width: 18px; height: 18px;
+    background: var(--white);
+    border-radius: 50%;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+    transition: left 200ms;
+}
+.toggle.on { background: var(--green); }
+.toggle.on::after { left: 16px; }
+
+.readback {
+    background: var(--accent-tint);
+    border-radius: 12px;
+    padding: 12px 14px;
+    font-size: 12.5px;
+    color: var(--ink);
+    line-height: 1.4;
+    margin-bottom: 12px;
+}
+.readback .progress {
+    height: 2px;
+    background: rgba(45,42,38,0.15);
+    border-radius: 1px;
+    margin-top: 10px;
+    overflow: hidden;
+    position: relative;
+}
+.readback .progress .fill {
+    height: 100%;
+    width: 70%;
+    background: var(--accent);
+    border-radius: 1px;
+}
+.readback .progress-label {
+    font-size: 10px;
+    color: var(--accent);
+    margin-top: 6px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+}
+
+.expandable {
+    font-size: 13px;
+    color: var(--accent);
+    padding: 8px 0;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--ink-4);
+}
+.expandable::before { content: "▸  "; }
+
+.cta-primary {
+    background: #b5b1ab; /* disabled state */
+    color: var(--white);
+    padding: 14px;
+    text-align: center;
+    border-radius: 12px;
+    font-size: 15px;
+    font-weight: 600;
+    margin-bottom: 10px;
+    position: relative;
+}
+.cta-primary.disabled::after {
+    content: "Disabled — waiting for read-back";
+    position: absolute;
+    bottom: -16px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 9px;
+    color: var(--ink-3);
+    background: var(--white);
+    padding: 1px 6px;
+}
+.cta-primary.enabled { background: var(--accent); }
+.decline-link {
+    text-align: center;
+    font-size: 12px;
+    color: var(--ink-3);
+    margin-top: 20px;
+    text-decoration: underline;
+    text-decoration-color: var(--ink-4);
+}
+
+/* ===================================================
+   SCREEN: OG CARD IN WHATSAPP
+   =================================================== */
+.wa {
+    position: absolute;
+    inset: 0;
+    background: #e5ddd5 url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><pattern id='p' x='0' y='0' width='40' height='40' patternUnits='userSpaceOnUse'><circle cx='20' cy='20' r='1' fill='%23d9d0c5' opacity='0.4'/></pattern></defs><rect width='100' height='100' fill='url(%23p)'/></svg>");
+    display: flex;
+    flex-direction: column;
+}
+.wa-header {
+    background: #075e54;
+    color: var(--white);
+    padding: 6px 16px 12px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.wa-header .avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: #25d366;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--white);
+    font-weight: 700;
+    font-size: 14px;
+    flex-shrink: 0;
+}
+.wa-header .info { flex: 1; }
+.wa-header .name { font-size: 15px; font-weight: 600; }
+.wa-header .members { font-size: 11px; opacity: 0.8; margin-top: 1px; }
+
+.wa-thread {
+    flex: 1;
+    padding: 14px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow-y: auto;
+}
+.wa-msg {
+    background: var(--white);
+    padding: 8px 10px;
+    border-radius: 8px;
+    max-width: 78%;
+    box-shadow: 0 1px 0.5px rgba(0,0,0,0.13);
+    position: relative;
+    font-size: 13px;
+}
+.wa-msg.them { align-self: flex-start; border-top-left-radius: 0; }
+.wa-msg.me { align-self: flex-end; background: #dcf8c6; border-top-right-radius: 0; }
+.wa-msg .author {
+    font-size: 11px;
+    font-weight: 600;
+    color: #34b7f1;
+    margin-bottom: 2px;
+}
+.wa-msg.me .author { color: #075e54; }
+.wa-msg .time { font-size: 9px; color: #999; text-align: right; margin-top: 2px; }
+
+/* OG card embedded in message */
+.og-card {
+    background: var(--white);
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: 0 1px 0.5px rgba(0,0,0,0.15);
+    margin-top: 6px;
+    max-width: 88%;
+    align-self: flex-start;
+    border-left: 3px solid var(--accent);
+}
+.og-card .img-area {
+    background: #faf9f6;
+    padding: 16px 14px;
+    position: relative;
+    min-height: 124px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+}
+.og-card .free-pill {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    background: var(--accent);
+    color: var(--white);
+    font-size: 9px;
+    font-weight: 600;
+    padding: 4px 8px;
+    border-radius: 999px;
+    letter-spacing: 0.02em;
+}
+.og-card .wordmark {
+    font-family: "Fraunces", serif;
+    font-weight: 600;
+    font-size: 18px;
+    color: var(--ink);
+    letter-spacing: -0.015em;
+}
+.og-card .wordmark .dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    background: var(--accent);
+    border-radius: 50%;
+    margin: 0 1px 2px 1px;
+    vertical-align: middle;
+}
+.og-card .accent-line {
+    height: 2px;
+    width: 32px;
+    background: var(--accent);
+    margin: 10px 0;
+}
+.og-card .school {
+    font-size: 11px;
+    color: var(--ink-3);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin-bottom: 3px;
+}
+.og-card .click-name {
+    font-family: "Fraunces", serif;
+    font-weight: 500;
+    font-size: 16px;
+    color: var(--ink);
+    line-height: 1.2;
+}
+.og-card .body {
+    padding: 10px 12px 12px;
+    border-top: 1px solid #eee;
+    background: var(--white);
+}
+.og-card .title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink);
+    line-height: 1.3;
+    margin-bottom: 3px;
+}
+.og-card .desc {
+    font-size: 11px;
+    color: var(--ink-2);
+    line-height: 1.3;
+    margin-bottom: 4px;
+}
+.og-card .url {
+    font-size: 10px;
+    color: var(--ink-3);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.wa-input {
+    background: #f0f0f0;
+    padding: 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.wa-input .field {
+    flex: 1;
+    background: var(--white);
+    border-radius: 18px;
+    padding: 8px 12px;
+    font-size: 13px;
+    color: var(--ink-3);
+}
+.wa-input .send {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: #25d366;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--white);
+    font-size: 14px;
+    font-weight: 700;
+}
+
+/* ===================================================
+   SCREEN: MODE B REVIEW GRID
+   =================================================== */
+.review-screen {
+    position: absolute;
+    inset: 0;
+    background: var(--canvas);
+    display: flex;
+    flex-direction: column;
+}
+.filter-row {
+    padding: 8px 16px 12px;
+    background: var(--white);
+    border-bottom: 1px solid var(--ink-4);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+}
+.chip {
+    background: var(--accent);
+    color: var(--white);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.chip.muted {
+    background: var(--grey-fill);
+    color: var(--ink);
+}
+.chip::after { content: "⌄"; font-size: 10px; opacity: 0.8; margin-left: 2px; }
+.chip.muted::after { color: var(--ink-3); }
+.sort-chip {
+    font-size: 12px;
+    color: var(--ink-2);
+}
+.sort-chip::after { content: " ⌄"; }
+
+.grid {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    align-content: start;
+}
+.thumb {
+    aspect-ratio: 1 / 1;
+    background: linear-gradient(135deg, #b5c5d5 0%, #7a8a9a 100%);
+    border-radius: 6px;
+    position: relative;
+    overflow: hidden;
+}
+.thumb .face-mini {
+    position: absolute;
+    top: 30%;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 28%;
+    height: 36%;
+    border-radius: 50% / 55%;
+    background: radial-gradient(ellipse at 50% 40%, #c9a37c 0%, #8a6b4d 100%);
+}
+.thumb .face-mini.blurred {
+    filter: blur(5px);
+    background: radial-gradient(ellipse at 50% 40%, rgba(150,120,95,0.6) 0%, rgba(100,80,65,0.6) 100%);
+}
+.thumb .face-mini.blurred::after {
+    content: "";
+    position: absolute;
+    inset: 25%;
+    background: rgba(45,42,38,0.4);
+    border-radius: 50%;
+}
+.thumb .status {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--green);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--white);
+    font-size: 11px;
+    font-weight: 800;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.3);
+}
+.thumb .status.tick::after { content: "✓"; }
+.thumb .status.flag { background: var(--yellow); color: var(--ink); }
+.thumb .status.flag::after { content: "!"; }
+.thumb.scene-2 { background: linear-gradient(135deg, #d5c5a5 0%, #8a6e4a 100%); }
+.thumb.scene-3 { background: linear-gradient(135deg, #c5d5e5 0%, #6a8090 100%); }
+.thumb.scene-4 { background: linear-gradient(135deg, #e5c5b5 0%, #a0705a 100%); }
+.thumb.scene-5 { background: linear-gradient(135deg, #b5a5c5 0%, #756590 100%); }
+
+.bulk-bar {
+    background: var(--white);
+    border-top: 1px solid var(--ink-4);
+    padding: 12px 14px 16px;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr 1fr;
+    gap: 6px;
+}
+.bulk-bar button {
+    background: none;
+    border: 0;
+    font-size: 11px;
+    color: var(--accent);
+    font-weight: 600;
+    padding: 8px 2px;
+    border-radius: 8px;
+    background: var(--grey-fill);
+    cursor: pointer;
+    text-align: center;
+    line-height: 1.2;
+}
+.bulk-bar button.primary { background: var(--accent); color: var(--white); }
+
+/* ===================================================
+   SCREEN: ACTIVE CLICKS SHEET
+   =================================================== */
+.sheet-bg {
+    position: absolute;
+    inset: 0;
+    background: var(--bezel); /* faux camera underneath */
+}
+.sheet-bg::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(160deg, #2a3540 0%, #4a5560 100%);
+    opacity: 0.7;
+}
+.sheet-bg::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: rgba(0,0,0,0.35);
+}
+.sheet {
+    position: absolute;
+    bottom: 0;
+    left: 0; right: 0;
+    background: var(--white);
+    border-radius: 14px 14px 0 0;
+    padding: 8px 0 32px;
+    z-index: 10;
+    max-height: 78%;
+    overflow: hidden;
+}
+.sheet .grabber {
+    width: 36px;
+    height: 5px;
+    background: var(--ink-4);
+    border-radius: 3px;
+    margin: 0 auto 14px;
+}
+.sheet .sheet-head {
+    padding: 0 20px 14px;
+    border-bottom: 0.5px solid var(--ink-4);
+}
+.sheet .sheet-head h2 {
+    font-family: "Fraunces", serif;
+    font-weight: 500;
+    font-size: 20px;
+    margin: 0;
+    letter-spacing: -0.015em;
+}
+.sheet .sheet-head .sub {
+    font-size: 12px;
+    color: var(--ink-3);
+    margin-top: 2px;
+}
+.sheet-list { padding: 0; }
+.click-row {
+    padding: 14px 20px;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 14px;
+    align-items: center;
+    border-bottom: 0.5px solid var(--ink-4);
+}
+.click-row .name {
+    font-family: "Fraunces", serif;
+    font-weight: 500;
+    font-size: 17px;
+    color: var(--ink);
+    letter-spacing: -0.01em;
+}
+.click-row .meta {
+    font-size: 12px;
+    color: var(--ink-3);
+    margin-top: 3px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+}
+.click-row .meta .role {
+    background: var(--accent-tint);
+    color: var(--accent);
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-weight: 600;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+/* ===================================================
+   SCREEN: POST-SHUTTER REVIEW
+   =================================================== */
+.review-photo-wrap {
+    position: absolute;
+    inset: 0;
+    background: #0a0a0a;
+    display: flex;
+    flex-direction: column;
+}
+.review-navbar {
+    background: transparent;
+    color: var(--white);
+}
+.review-navbar .back, .review-navbar .menu { color: var(--white); }
+.review-navbar .back::before { border-color: var(--white); }
+.review-photo {
+    flex: 1;
+    margin: 16px 16px 0;
+    border-radius: 16px;
+    background: linear-gradient(140deg, #4a5060 0%, #2a3040 100%);
+    position: relative;
+    overflow: hidden;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+}
+.review-photo::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+        radial-gradient(circle at 30% 40%, rgba(255, 220, 180, 0.15) 0%, transparent 50%),
+        radial-gradient(circle at 70% 35%, rgba(220, 200, 180, 0.12) 0%, transparent 50%);
+}
+.review-face {
+    position: absolute;
+    border-radius: 50% / 55%;
+}
+.rf-1 {
+    /* recognised */
+    top: 28%;
+    left: 14%;
+    width: 78px;
+    height: 95px;
+    background: radial-gradient(ellipse at 50% 40%, #d9b389 0%, #b8916a 60%, #8a6b4d 100%);
+}
+.rf-1::before {
+    content: "";
+    position: absolute;
+    top: 40%; left: 28%;
+    width: 5px; height: 4px;
+    background: #3a2818;
+    border-radius: 50%;
+    box-shadow: 22px 0 0 #3a2818;
+}
+.rf-1::after {
+    content: "";
+    position: absolute;
+    top: 65%; left: 38%;
+    width: 18px; height: 4px;
+    border-bottom: 2px solid #5a3a26;
+    border-radius: 0 0 12px 12px;
+}
+.rf-1-ring {
+    position: absolute;
+    top: 26%;
+    left: 12%;
+    width: 92px;
+    height: 109px;
+    border: 2.5px solid var(--green);
+    border-radius: 50% / 55%;
+    box-shadow: 0 0 0 1px rgba(52,199,89,0.3);
+}
+
+.rf-2 {
+    /* obscured */
+    top: 32%;
+    right: 14%;
+    width: 80px;
+    height: 96px;
+    background: rgba(120, 100, 85, 0.5);
+    filter: blur(9px);
+}
+.rf-2-ring {
+    position: absolute;
+    top: 30%;
+    right: 12%;
+    width: 94px;
+    height: 110px;
+    border: 2.5px solid var(--red);
+    border-radius: 50% / 55%;
+    box-shadow: 0 0 0 1px rgba(255,59,48,0.3);
+}
+
+.rf-3 {
+    /* third face — recognised, slightly farther back */
+    top: 40%;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 60px;
+    height: 74px;
+    background: radial-gradient(ellipse at 50% 40%, #e0c4a0 0%, #b08a64 100%);
+}
+.rf-3::before {
+    content: "";
+    position: absolute;
+    top: 40%; left: 28%;
+    width: 4px; height: 3px;
+    background: #3a2818;
+    border-radius: 50%;
+    box-shadow: 18px 0 0 #3a2818;
+}
+.rf-3-ring {
+    position: absolute;
+    top: 38%;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 72px;
+    height: 86px;
+    border: 2.5px solid var(--green);
+    border-radius: 50% / 55%;
+}
+
+.review-controls {
+    background: var(--white);
+    border-radius: 16px;
+    margin: 16px;
+    padding: 14px 16px;
+}
+.review-controls .row-label {
+    font-size: 11px;
+    color: var(--ink-3);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+.review-toggles {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+}
+.review-tog {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--grey-fill);
+    padding: 6px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+}
+.review-tog .check {
+    width: 14px;
+    height: 14px;
+    background: var(--accent);
+    border-radius: 3px;
+    color: var(--white);
+    font-size: 10px;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.review-tog .check::after { content: "✓"; }
+.review-buttons {
+    display: grid;
+    grid-template-columns: 1fr 1.4fr;
+    gap: 8px;
+}
+.btn {
+    padding: 12px;
+    border-radius: 10px;
+    text-align: center;
+    font-size: 14px;
+    font-weight: 600;
+}
+.btn-secondary {
+    background: var(--grey-fill);
+    color: var(--ink);
+}
+.btn-primary {
+    background: var(--accent);
+    color: var(--white);
+}
+
+/* ===================================================
+   SCREEN: CLICK DETAIL PAGE
+   =================================================== */
+.scroll-screen {
+    position: absolute;
+    inset: 0;
+    background: var(--canvas);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+}
+.click-detail-head {
+    background: var(--white);
+    padding: 4px 20px 16px;
+    border-bottom: 1px solid var(--ink-4);
+}
+.click-detail-head h1 {
+    font-family: "Fraunces", serif;
+    font-weight: 500;
+    font-size: 28px;
+    margin: 0;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+}
+.click-detail-head .sub {
+    font-size: 12.5px;
+    color: var(--ink-3);
+    margin-top: 4px;
+}
+.pending-banner {
+    background: var(--white);
+    border-left: 3px solid var(--accent);
+    padding: 12px 16px;
+    margin: 12px 12px 0;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    color: var(--ink);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+}
+.pending-banner .warn {
+    color: var(--accent);
+    font-weight: 700;
+    margin-right: 8px;
+}
+.pending-banner .chev::before {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-right: 1.5px solid var(--ink-3);
+    border-top: 1.5px solid var(--ink-3);
+    transform: rotate(45deg);
+}
+.quick-actions {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    padding: 14px 12px;
+}
+.qa {
+    background: var(--white);
+    border-radius: 12px;
+    padding: 12px 6px;
+    text-align: center;
+    font-size: 10.5px;
+    color: var(--ink);
+    line-height: 1.2;
+    font-weight: 500;
+}
+.qa .qa-ico {
+    width: 26px;
+    height: 26px;
+    margin: 0 auto 6px;
+    border-radius: 7px;
+    background: var(--accent);
+    color: var(--white);
+    font-size: 13px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.section-card {
+    background: var(--white);
+    margin: 8px 12px;
+    border-radius: 12px;
+    overflow: hidden;
+}
+.section-card .sec-head {
+    padding: 12px 14px 4px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink-3);
+    font-weight: 600;
+}
+.section-card .sec-head .chev::after {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-right: 1.5px solid var(--ink-3);
+    border-top: 1.5px solid var(--ink-3);
+    transform: rotate(45deg);
+    margin-left: 4px;
+}
+.section-card .sec-body {
+    padding: 4px 14px 14px;
+    font-size: 13px;
+    color: var(--ink);
+}
+.section-card .sec-body .row-item {
+    padding: 8px 0;
+    border-bottom: 0.5px solid var(--ink-4);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 13px;
+}
+.section-card .sec-body .row-item:last-child { border-bottom: 0; }
+.section-card .sec-body .row-item .when {
+    font-size: 11px;
+    color: var(--ink-3);
+}
+.section-card .add-link {
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 13px;
+    padding: 8px 0 0;
+    display: inline-block;
+}
+.section-card .settings-link {
+    padding: 14px;
+    text-align: left;
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+/* ===================================================
+   SCREEN: MODE B SUGGESTION
+   =================================================== */
+.suggestion-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 12px 14px;
+}
+.suggest-group {
+    background: var(--white);
+    border-radius: 14px;
+    padding: 14px 16px;
+    margin: 10px 0;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+}
+.suggest-group .count {
+    font-family: "Fraunces", serif;
+    font-weight: 500;
+    font-size: 19px;
+    letter-spacing: -0.015em;
+    color: var(--ink);
+    margin: 0;
+}
+.suggest-group .loc {
+    font-size: 12px;
+    color: var(--ink-2);
+    margin-top: 2px;
+}
+.suggest-group .suggested {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 0.5px solid var(--ink-4);
+    font-size: 12px;
+    color: var(--ink-3);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    font-weight: 600;
+}
+.suggest-group .pick-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 6px;
+}
+.suggest-group .pick {
+    font-size: 14px;
+    color: var(--ink);
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.suggest-group .pick::after {
+    content: "⌄";
+    font-size: 11px;
+    color: var(--ink-3);
+}
+.suggest-group .match-note {
+    font-size: 11px;
+    color: var(--accent);
+    margin-top: 4px;
+    font-style: italic;
+}
+.suggest-group .change {
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+}
+.suggest-group.unknown .pick { color: var(--ink-3); }
+.suggest-group.unknown .skip {
+    font-size: 12px;
+    color: var(--red);
+    font-weight: 600;
+    margin-top: 4px;
+}
+.start-cta-bar {
+    background: var(--white);
+    padding: 14px 16px 24px;
+    border-top: 1px solid var(--ink-4);
+}
+.start-cta-bar .btn-primary { padding: 14px; }
+
+/* ===================================================
+   SCREEN: CLICK CREATION FORK
+   =================================================== */
+.fork-body {
+    padding: 4px 20px 24px;
+    flex: 1;
+}
+.fork-body .ask {
+    font-family: "Fraunces", serif;
+    font-weight: 500;
+    font-size: 28px;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    margin: 8px 0 6px;
+}
+.fork-body .ask-sub {
+    font-size: 13.5px;
+    color: var(--ink-2);
+    margin-bottom: 24px;
+}
+.fork-card {
+    background: var(--white);
+    border: 1px solid var(--ink-4);
+    border-radius: 14px;
+    padding: 16px 18px;
+    margin-bottom: 12px;
+    cursor: pointer;
+    transition: border-color 200ms;
+}
+.fork-card:hover { border-color: var(--accent); }
+.fork-card .cat-name {
+    font-family: "Fraunces", serif;
+    font-weight: 500;
+    font-size: 19px;
+    color: var(--ink);
+    letter-spacing: -0.01em;
+    margin-bottom: 4px;
+}
+.fork-card .cat-desc {
+    font-size: 12.5px;
+    color: var(--ink-2);
+    line-height: 1.4;
+}
+.fork-card .cat-meta {
+    font-size: 10.5px;
+    color: var(--ink-3);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    font-weight: 600;
+    margin-top: 10px;
+}
+
+/* ---------- Footer ---------- */
+.page-footer {
+    max-width: 1180px;
+    margin: 40px auto 0;
+    padding: 32px;
+    border-top: 1px solid var(--ink-4);
+    font-size: 12px;
+    color: var(--ink-3);
+    text-align: center;
+    line-height: 1.7;
+}
+.page-footer strong { color: var(--ink-2); }
+
+/* Tooltips on hover */
+[data-tip] { position: relative; }
+[data-tip]:hover::after {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--ink);
+    color: var(--white);
+    padding: 5px 9px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    z-index: 100;
+    pointer-events: none;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
+}
+</style>
+</head>
+<body>
+
+<header class="page-header">
+    <h1><span class="accent-dot"></span>myClick — v1.0 Key Screens</h1>
+    <p class="lede">A static visual review of the brand-defining surfaces in v1.0. Apple-native iOS idiom with the three myClick twists: a premium display face for heading moments (Fraunces, placeholder), a distinctive accent (charcoal, placeholder), and the signature obscuring motion (captured here at its peak frame, since it can't move in HTML).</p>
+    <div class="meta">
+        <span>Generated 2026-05-27 evening</span>
+        <span>·</span>
+        <span>Source of truth: <a href="../v1-ux-spec.md">v1-ux-spec.md</a> (companion PDF: <a href="../v1-ux-spec_v1.0.pdf">v1-ux-spec_v1.0.pdf</a>)</span>
+        <span>·</span>
+        <span>Companion: <a href="v1-screens-notes.md">v1-screens-notes.md</a></span>
+    </div>
+    <nav class="toc">
+        <a href="#sec-camera">Camera</a>
+        <a href="#sec-join">Join flow</a>
+        <a href="#sec-mode-b">Mode B</a>
+        <a href="#sec-admin">Admin</a>
+        <a href="#sec-onboard">Onboarding</a>
+    </nav>
+</header>
+
+<!-- =====================================================
+     SECTION 1: CAMERA — the brand's centre of gravity
+     ===================================================== -->
+<section class="section" id="sec-camera">
+    <div class="section-head">
+        <div class="label">Section 1</div>
+        <h2>The camera (Mode A)</h2>
+        <p>The default home after onboarding and the surface that demonstrates the privacy claim viscerally on every shutter press. Three screens: the live viewfinder mid-recognition, the active-Clicks slide-up sheet, and the post-shutter review.</p>
+    </div>
+
+    <!-- Camera viewfinder -->
+    <div class="row">
+        <div class="phone-col">
+            <div class="phone">
+                <div class="island"></div>
+                <div class="home-indicator"></div>
+                <div class="screen">
+                    <div class="viewfinder">
+                        <div class="statusbar inverted">
+                            <span class="time">9:41</span>
+                            <span class="ico-row">
+                                <span class="ico-signal"><span></span><span></span><span></span><span></span></span>
+                                <span style="font-size:11px;font-weight:600;letter-spacing:0;">5G</span>
+                                <span class="ico-battery"><span class="fill"></span></span>
+                            </span>
+                        </div>
+
+                        <div class="clicks-chip" data-tip="Tap to open Click toggle sheet">
+                            Family<span class="dot">·</span>Greenfield 3B
+                        </div>
+
+                        <!-- Faces in the simulated scene -->
+                        <div class="face face-1" data-tip="Recognised — green ring">
+                            <div class="ring"></div>
+                        </div>
+                        <div class="face face-2"></div>
+                        <div class="face-2-ring" data-tip="Beat 2 of 3: the pulse moment"></div>
+
+                        <!-- Lens pills -->
+                        <div class="lens-pills">
+                            <div class="lens-pill">.5</div>
+                            <div class="lens-pill active">1×</div>
+                            <div class="lens-pill">2</div>
+                            <div class="lens-pill">3</div>
+                        </div>
+
+                        <!-- Bottom controls -->
+                        <div class="cam-bottom">
+                            <div class="cam-mode-picker">
+                                <span class="active">Photo</span>
+                                <span>Video</span>
+                                <span>Import</span>
+                                <span>Manage</span>
+                            </div>
+                            <div class="cam-controls">
+                                <div class="cam-thumb" data-tip="Library peek"></div>
+                                <div class="cam-shutter" data-tip="Shutter — sub-100ms latency"></div>
+                                <div class="cam-normal" data-tip="Next capture only">NORMAL<br>MODE</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="annot-col">
+            <div class="annot">
+                <div class="ref">UX spec §2.2 · §2.3 · §2.4</div>
+                <div class="name">Camera viewfinder — Mode A</div>
+                <p class="purpose">The default home. Live preview with face detection running at 15–20fps and the obscuring overlay drawn on unrecognised faces. The signature motion is shown captured at beat 2 of 3 — the pulse moment — since a static frame cannot animate.</p>
+                <ul class="callouts">
+                    <li><span class="num">1</span><span><strong>Active-Clicks chip</strong> at top-centre. Tappable. Premium display face for Click names (one of the rare body-position appearances). Updates live as the user moves through space.</span></li>
+                    <li><span class="num">2</span><span><strong>Recognised face (left)</strong> with green ring — visible in the committed output. Status colour bound to iOS systemGreen.</span></li>
+                    <li><span class="num">3</span><span><strong>Mid-obscuring face (right)</strong> at beat 2/3. Brand-accent ring drawn around it, pulsed at 6% scale-up, blur ramping in. Real motion lasts ~850–1000ms.</span></li>
+                    <li><span class="num">4</span><span><strong>Lens pills, shutter, library peek, Normal-Mode toggle</strong> — Apple Camera conventions, deliberately. Mode picker (Photo/Video/Import/Manage) below.</span></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <!-- Active-Clicks slide-up sheet -->
+    <div class="row reverse">
+        <div class="phone-col">
+            <div class="phone">
+                <div class="island"></div>
+                <div class="home-indicator"></div>
+                <div class="screen">
+                    <div class="sheet-bg"></div>
+                    <div class="statusbar inverted" style="position:relative;z-index:11;">
+                        <span class="time">9:41</span>
+                        <span class="ico-row">
+                            <span class="ico-signal"><span></span><span></span><span></span><span></span></span>
+                            <span style="font-size:11px;font-weight:600;">5G</span>
+                            <span class="ico-battery"><span class="fill"></span></span>
+                        </span>
+                    </div>
+                    <div class="sheet">
+                        <div class="grabber"></div>
+                        <div class="sheet-head">
+                            <h2 class="display">Active Clicks</h2>
+                            <div class="sub">Toggle to exclude from the next capture only</div>
+                        </div>
+                        <div class="sheet-list">
+                            <div class="click-row">
+                                <div>
+                                    <div class="name">Family</div>
+                                    <div class="meta"><span>No premises</span><span>·</span><span>4 members</span><span class="role">Admin</span></div>
+                                </div>
+                                <div class="toggle on" data-tip="Currently contributing"></div>
+                            </div>
+                            <div class="click-row">
+                                <div>
+                                    <div class="name">Greenfield 3B</div>
+                                    <div class="meta"><span>Greenfield grounds</span><span>·</span><span>26 members</span><span class="role">Member</span></div>
+                                </div>
+                                <div class="toggle on"></div>
+                            </div>
+                            <div class="click-row">
+                                <div>
+                                    <div class="name">Greenfield Admin Photos</div>
+                                    <div class="meta"><span>Greenfield grounds</span><span>·</span><span>247 members</span><span class="role">Capturer</span></div>
+                                </div>
+                                <div class="toggle"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="annot-col">
+            <div class="annot">
+                <div class="ref">UX spec §2.3</div>
+                <div class="name">Active-Clicks slide-up sheet</div>
+                <p class="purpose">Opens on tap of the chip. Lists every Click the user has <code>can_capture</code> in. Toggle state persists through the next capture only, then resets to "all on" — deliberate ephemerality matches the chip's purpose (exclusion under specific intent, not ongoing config).</p>
+                <ul class="callouts">
+                    <li><span class="num">1</span><span><strong>Apple medium-detent sheet</strong> with grabber. Dismisses on toggle change.</span></li>
+                    <li><span class="num">2</span><span><strong>Click names in the premium display face</strong>; meta row underneath is SF Pro at iOS secondary-label colour.</span></li>
+                    <li><span class="num">3</span><span><strong>Role chip</strong> on the right — Admin / Capturer / Member — uses brand-accent tint pill.</span></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <!-- Post-shutter review -->
+    <div class="row">
+        <div class="phone-col">
+            <div class="phone">
+                <div class="island"></div>
+                <div class="home-indicator"></div>
+                <div class="screen">
+                    <div class="review-photo-wrap">
+                        <div class="statusbar inverted">
+                            <span class="time">9:41</span>
+                            <span class="ico-row">
+                                <span class="ico-signal"><span></span><span></span><span></span><span></span></span>
+                                <span style="font-size:11px;font-weight:600;">5G</span>
+                                <span class="ico-battery"><span class="fill"></span></span>
+                            </span>
+                        </div>
+                        <div class="navbar review-navbar" style="padding-top:0;">
+                            <span class="back">Back</span>
+                            <span class="title" style="color:var(--white);">Review</span>
+                            <span class="menu">⋯</span>
+                        </div>
+                        <div class="review-photo">
+                            <div class="review-face rf-1"></div>
+                            <div class="rf-1-ring" data-tip="Recognised — Sam"></div>
+                            <div class="review-face rf-2"></div>
+                            <div class="rf-2-ring" data-tip="Obscured — not in any active Click"></div>
+                            <div class="review-face rf-3"></div>
+                            <div class="rf-3-ring" data-tip="Recognised — Lily"></div>
+                        </div>
+                        <div class="review-controls">
+                            <div class="row-label">Active Clicks contributing</div>
+                            <div class="review-toggles">
+                                <div class="review-tog"><span class="check"></span>Family</div>
+                                <div class="review-tog"><span class="check"></span>Greenfield 3B</div>
+                            </div>
+                            <div class="review-buttons">
+                                <div class="btn btn-secondary">Retake</div>
+                                <div class="btn btn-primary">Commit</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="annot-col">
+            <div class="annot">
+                <div class="ref">UX spec §2.7</div>
+                <div class="name">Post-shutter review</div>
+                <p class="purpose">Briefly visible after every Mode A shutter press. Detection rings overlay the captured photo, colour-coded by status. Auto-commits after 6 seconds unless the user touches anything. Per-Click toggles affect this single capture only.</p>
+                <ul class="callouts">
+                    <li><span class="num">1</span><span><strong>Green rings</strong> for recognised faces; <strong>red ring</strong> for the obscured face. Tap a face to override.</span></li>
+                    <li><span class="num">2</span><span><strong>Active-Clicks attribution</strong> at the bottom — shows which Clicks contributed to this specific capture, with per-Click drop-from-capture toggles.</span></li>
+                    <li><span class="num">3</span><span><strong>Commit / Retake</strong> — Commit writes the obscured output to Photos plus (if configured) the Click's audit log. Retake discards.</span></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- =====================================================
+     SECTION 2: JOIN FLOW
+     ===================================================== -->
+<section class="section" id="sec-join">
+    <div class="section-head">
+        <div class="label">Section 2</div>
+        <h2>The invite and join flow</h2>
+        <p>The consent moment that anchors the school use case. Legal load-bearing, brand load-bearing, copy load-bearing. Two screens: the OG card preview rendered in the WhatsApp context where it actually lives, and the join screen itself with the 5-second read-back paused mid-fill.</p>
+    </div>
+
+    <!-- WhatsApp OG card preview -->
+    <div class="row">
+        <div class="phone-col">
+            <div class="phone">
+                <div class="island"></div>
+                <div class="home-indicator"></div>
+                <div class="screen">
+                    <div class="wa">
+                        <div class="statusbar inverted">
+                            <span class="time">9:41</span>
+                            <span class="ico-row">
+                                <span class="ico-signal"><span></span><span></span><span></span><span></span></span>
+                                <span style="font-size:11px;font-weight:600;">5G</span>
+                                <span class="ico-battery"><span class="fill"></span></span>
+                            </span>
+                        </div>
+                        <div class="wa-header">
+                            <div style="color:var(--white);font-size:14px;">‹</div>
+                            <div class="avatar">G</div>
+                            <div class="info">
+                                <div class="name">Greenfield 3B Parents</div>
+                                <div class="members">26 participants</div>
+                            </div>
+                            <div style="color:var(--white);font-size:18px;">⋮</div>
+                        </div>
+                        <div class="wa-thread">
+                            <div class="wa-msg them">
+                                <div class="author">Mrs Patel (marketing)</div>
+                                Hi everyone — for this term's school photos we're using myClick again so parents can choose to opt their child in. Tap the link below.
+                                <div class="time">09:38</div>
+                            </div>
+
+                            <div class="og-card">
+                                <div class="img-area">
+                                    <div class="free-pill">Free for parents</div>
+                                    <div>
+                                        <div class="wordmark">my<span class="dot"></span>Click</div>
+                                        <div class="accent-line"></div>
+                                    </div>
+                                    <div>
+                                        <div class="school">Greenfield Primary School</div>
+                                        <div class="click-name">Greenfield Admin Photos</div>
+                                    </div>
+                                </div>
+                                <div class="body">
+                                    <div class="title">Greenfield Primary invites you to join Greenfield Admin Photos</div>
+                                    <div class="desc">Opt your child into the school's privacy-first photography. Tap to learn more.</div>
+                                    <div class="url">myclick.camera</div>
+                                </div>
+                            </div>
+
+                            <div class="wa-msg them" style="margin-top:-2px;">
+                                Takes about a minute. Let me know if there are any issues.
+                                <div class="time">09:38</div>
+                            </div>
+                            <div class="wa-msg me">
+                                <div class="author">Carl Mosterts</div>
+                                Done — opted Sam and Lily in. Thanks Mrs Patel.
+                                <div class="time">09:41 ✓✓</div>
+                            </div>
+                        </div>
+                        <div class="wa-input">
+                            <div class="field">Type a message</div>
+                            <div class="send">→</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="annot-col">
+            <div class="annot">
+                <div class="ref">UX spec §4.1</div>
+                <div class="name">OG card preview in WhatsApp</div>
+                <p class="purpose">The conversion surface in context. The school's marketing officer pastes the invite link into a class group; the OG card preview unfurls below. The card carries the wordmark prominently, school + Click names, the "Free for parents" reassurance, and a single brand-accent line — legible at WhatsApp's ~80px mobile preview height.</p>
+                <ul class="callouts">
+                    <li><span class="num">1</span><span><strong>Wordmark</strong> uses the display face. The dot in <em>my·Click</em> renders in the brand accent — a tiny marker that propagates across surfaces.</span></li>
+                    <li><span class="num">2</span><span><strong>"Free for parents" pill</strong> top-right. Brand reassurance that appears on three surfaces (per copy guide).</span></li>
+                    <li><span class="num">3</span><span><strong>School name first, Click name second</strong> — the school's brand is the trust anchor; myClick's is the wordmark.</span></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <!-- Join screen -->
+    <div class="row reverse">
+        <div class="phone-col">
+            <div class="phone">
+                <div class="island"></div>
+                <div class="home-indicator"></div>
+                <div class="screen">
+                    <div class="join">
+                        <div class="statusbar">
+                            <span class="time">9:41</span>
+                            <span class="ico-row">
+                                <span class="ico-signal"><span></span><span></span><span></span><span></span></span>
+                                <span style="font-size:11px;font-weight:600;">5G</span>
+                                <span class="ico-battery"><span class="fill"></span></span>
+                            </span>
+                        </div>
+                        <div class="context-chip">Joining: Greenfield Admin Photos</div>
+                        <div class="join-body">
+                            <h1>Join Greenfield Admin Photos</h1>
+                            <div class="subtitle">Invited by Greenfield Primary School</div>
+                            <div class="context-strip">
+                                <div class="pill"><span class="ico"></span>School Click</div>
+                                <div class="pill"><span class="ico map"></span>Premises: Greenfield grounds</div>
+                                <div class="pill"><span class="ico staff"></span>Captured by school staff (5)</div>
+                            </div>
+                            <div class="consent-headline">Greenfield Primary School wants to recognise your children in photos taken on school grounds, so they appear visible in school photos while other children are kept anonymous.</div>
+                            <div class="role-card">
+                                <div class="role-head">Your role: subject contributor</div>
+                                <div class="role-row"><span class="mk-do">✓</span><span>Your children appear in the school's photos.</span></div>
+                                <div class="role-row"><span class="mk-avoid">×</span><span>You don't take photos under this Click.</span></div>
+                                <div class="role-row"><span class="mk-do">✓</span><span>You can withdraw consent for any child at any time.</span></div>
+                            </div>
+                            <div class="reassurance">There's no cost to opt your children in — the school covers their photographers.</div>
+                            <div class="toggle-rows">
+                                <div class="toggle-row">
+                                    <div class="label"><strong>Sam</strong> (Grade 3) <span class="sub">Include Sam in this Click</span></div>
+                                    <div class="toggle"></div>
+                                </div>
+                                <div class="toggle-row">
+                                    <div class="label"><strong>Lily</strong> (Grade 1) <span class="sub">Include Lily in this Click</span></div>
+                                    <div class="toggle"></div>
+                                </div>
+                                <div class="toggle-row">
+                                    <div class="label"><strong>Carl</strong> (myself) <span class="sub">Include me as a subject too</span></div>
+                                    <div class="toggle"></div>
+                                </div>
+                            </div>
+                            <div class="readback">
+                                By accepting, you're letting Greenfield Primary School recognise Sam in photos taken on Greenfield Primary School grounds. You can change your mind at any time.
+                                <div class="progress"><div class="fill"></div></div>
+                                <div class="progress-label">3.5s of 5s</div>
+                            </div>
+                            <div class="expandable">How myClick handles these photos</div>
+                            <div class="cta-primary disabled">Accept and join</div>
+                            <div class="decline-link">Or decline — your child won't be in this Click</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="annot-col">
+            <div class="annot">
+                <div class="ref">UX spec §4.3</div>
+                <div class="name">Join screen — the consent moment</div>
+                <p class="purpose">Auto-presents at the end of abbreviated onboarding. Per-child toggles default OFF; the 5-second read-back appears once at least one toggle is on and disables the Accept button until it completes. Any toggle change resets the read-back to zero.</p>
+                <ul class="callouts">
+                    <li><span class="num">1</span><span><strong>Persistent context chip</strong> at top — the user always sees what Click they're considering.</span></li>
+                    <li><span class="num">2</span><span><strong>Consent headline</strong> in display face, two lines max. Explains the deal in plain English.</span></li>
+                    <li><span class="num">3</span><span><strong>Your-role card</strong> with do/avoid symbols (✓ / ×) per copy guide convention.</span></li>
+                    <li><span class="num">4</span><span><strong>Per-child toggles</strong> all default off. User must affirmatively tick.</span></li>
+                    <li><span class="num">5</span><span><strong>5-second read-back</strong>, currently paused at ~70%. Produces the audit-loggable consent moment (Brief Decision #14). Accept button greyed until fill completes.</span></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- =====================================================
+     SECTION 3: MODE B
+     ===================================================== -->
+<section class="section" id="sec-mode-b">
+    <div class="section-head">
+        <div class="label">Section 3</div>
+        <h2>Mode B — batch photo processing</h2>
+        <p>The school workflow's primary surface. The marketing officer imports a photographer's batch, the system suggests Click context via EXIF GPS, processing runs in the background, and a review-by-grid surfaces only the photos that need attention.</p>
+    </div>
+
+    <!-- Mode B suggestion -->
+    <div class="row">
+        <div class="phone-col">
+            <div class="phone">
+                <div class="island"></div>
+                <div class="home-indicator"></div>
+                <div class="screen">
+                    <div class="scroll-screen">
+                        <div class="statusbar">
+                            <span class="time">9:41</span>
+                            <span class="ico-row">
+                                <span class="ico-signal"><span></span><span></span><span></span><span></span></span>
+                                <span style="font-size:11px;font-weight:600;">5G</span>
+                                <span class="ico-battery"><span class="fill"></span></span>
+                            </span>
+                        </div>
+                        <div class="navbar">
+                            <span class="back">Cancel</span>
+                            <span class="title">Process 132 photos</span>
+                            <span class="menu" style="opacity:0;">⋯</span>
+                        </div>
+                        <div class="suggestion-list">
+                            <div class="suggest-group">
+                                <h3 class="count">47 photos at Greenfield Primary</h3>
+                                <div class="loc">EXIF GPS matched to permanent premises</div>
+                                <div class="suggested">Suggested Click</div>
+                                <div class="pick-row">
+                                    <div class="pick">Greenfield Admin Photos</div>
+                                    <div class="change">Change</div>
+                                </div>
+                            </div>
+                            <div class="suggest-group">
+                                <h3 class="count">82 photos at Crestwood High</h3>
+                                <div class="loc">EXIF GPS matched to event premises</div>
+                                <div class="suggested">Suggested Click</div>
+                                <div class="pick-row">
+                                    <div class="pick">Greenfield Admin Photos</div>
+                                    <div class="change">Change</div>
+                                </div>
+                                <div class="match-note">Event: Sports Day at Crestwood, 30 May 2026</div>
+                            </div>
+                            <div class="suggest-group unknown">
+                                <h3 class="count">3 photos — location unknown</h3>
+                                <div class="loc">No EXIF GPS in source files</div>
+                                <div class="suggested">Pick a Click</div>
+                                <div class="pick-row">
+                                    <div class="pick" style="color:var(--ink-3);">No Click selected</div>
+                                    <div class="change">Pick</div>
+                                </div>
+                                <div class="skip">Or: Skip these photos</div>
+                            </div>
+                        </div>
+                        <div class="start-cta-bar">
+                            <div class="btn btn-primary">Start processing 129 photos</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="annot-col">
+            <div class="annot">
+                <div class="ref">UX spec §6.2</div>
+                <div class="name">Mode B context suggestion</div>
+                <p class="purpose">After photos load, the system reads EXIF GPS and cross-references against the user's Click premises (permanent + currently-active events). Photos auto-group by detected location. When a photo's GPS + timestamp matches an event premises window, the suggestion mentions the event explicitly.</p>
+                <ul class="callouts">
+                    <li><span class="num">1</span><span><strong>Permanent premises match</strong> — clean auto-suggestion, one tap to confirm.</span></li>
+                    <li><span class="num">2</span><span><strong>Event premises match</strong> — explicitly names the matched event for trust ("Sports Day at Crestwood, 30 May").</span></li>
+                    <li><span class="num">3</span><span><strong>Unknown-location group</strong> — never auto-suggests; user must explicitly pick a Click or skip. The CTA count drops accordingly.</span></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <!-- Mode B review grid -->
+    <div class="row reverse">
+        <div class="phone-col">
+            <div class="phone">
+                <div class="island"></div>
+                <div class="home-indicator"></div>
+                <div class="screen">
+                    <div class="review-screen">
+                        <div class="statusbar">
+                            <span class="time">9:41</span>
+                            <span class="ico-row">
+                                <span class="ico-signal"><span></span><span></span><span></span><span></span></span>
+                                <span style="font-size:11px;font-weight:600;">5G</span>
+                                <span class="ico-battery"><span class="fill"></span></span>
+                            </span>
+                        </div>
+                        <div class="navbar">
+                            <span class="back">Back</span>
+                            <span class="title">132 processed</span>
+                            <span class="menu">⋯</span>
+                        </div>
+                        <div class="filter-row">
+                            <div class="chip">Flagged only</div>
+                            <div class="sort-chip">Newest</div>
+                        </div>
+                        <div class="grid">
+                            <div class="thumb"><div class="face-mini blurred"></div><div class="status tick"></div></div>
+                            <div class="thumb scene-2"><div class="face-mini blurred"></div><div class="status tick"></div></div>
+                            <div class="thumb scene-3"><div class="face-mini blurred"></div><div class="status flag"></div></div>
+                            <div class="thumb scene-4"><div class="face-mini blurred"></div><div class="status tick"></div></div>
+                            <div class="thumb scene-5"><div class="face-mini blurred"></div><div class="status tick"></div></div>
+                            <div class="thumb"><div class="face-mini blurred"></div><div class="status tick"></div></div>
+                            <div class="thumb scene-2"><div class="face-mini blurred"></div><div class="status flag"></div></div>
+                            <div class="thumb scene-3"><div class="face-mini blurred"></div><div class="status tick"></div></div>
+                            <div class="thumb scene-4"><div class="face-mini blurred"></div><div class="status tick"></div></div>
+                            <div class="thumb scene-5"><div class="face-mini blurred"></div><div class="status tick"></div></div>
+                            <div class="thumb"><div class="face-mini blurred"></div><div class="status tick"></div></div>
+                            <div class="thumb scene-2"><div class="face-mini blurred"></div><div class="status tick"></div></div>
+                        </div>
+                        <div class="bulk-bar">
+                            <button>Select all</button>
+                            <button class="primary">Accept</button>
+                            <button>Skip</button>
+                            <button>Re-process</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="annot-col">
+            <div class="annot">
+                <div class="ref">UX spec §6.4</div>
+                <div class="name">Mode B review-by-grid</div>
+                <p class="purpose">After processing completes, the admin lands here. Default filter is "Flagged only" — typically 5–20 thumbnails out of hundreds. Thumbnails show the obscured state (blurred faces); status indicators in the corner mark each photo as clean (green tick) or needing review (yellow flag).</p>
+                <ul class="callouts">
+                    <li><span class="num">1</span><span><strong>Filter chip</strong> in brand accent — defaults to Flagged only.</span></li>
+                    <li><span class="num">2</span><span><strong>Thumbnails show obscured output</strong>, not the originals. The admin can never see unobscured faces in the grid — only in single-photo review after explicit drill-in.</span></li>
+                    <li><span class="num">3</span><span><strong>Bulk action bar</strong> at the bottom — Accept is primary; Skip and Re-process are secondary.</span></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- =====================================================
+     SECTION 4: ADMIN
+     ===================================================== -->
+<section class="section" id="sec-admin">
+    <div class="section-head">
+        <div class="label">Section 4</div>
+        <h2>Admin daily surface</h2>
+        <p>The school admin's primary working surface for any Click. Long-scroll-with-sections, ordered by daily-rhythm frequency. The pending-approvals banner is the highest-priority element when count is greater than zero.</p>
+    </div>
+
+    <!-- Click detail page -->
+    <div class="row">
+        <div class="phone-col">
+            <div class="phone">
+                <div class="island"></div>
+                <div class="home-indicator"></div>
+                <div class="screen">
+                    <div class="scroll-screen">
+                        <div class="statusbar">
+                            <span class="time">9:41</span>
+                            <span class="ico-row">
+                                <span class="ico-signal"><span></span><span></span><span></span><span></span></span>
+                                <span style="font-size:11px;font-weight:600;">5G</span>
+                                <span class="ico-battery"><span class="fill"></span></span>
+                            </span>
+                        </div>
+                        <div class="navbar">
+                            <span class="back">Manage</span>
+                            <span class="title">&nbsp;</span>
+                            <span class="menu">⋯</span>
+                        </div>
+                        <div class="click-detail-head">
+                            <h1>Greenfield Admin Photos</h1>
+                            <div class="sub">Institutional Click · 247 members · Admin</div>
+                        </div>
+
+                        <div class="pending-banner">
+                            <div><span class="warn">!</span>3 pending approvals</div>
+                            <div class="chev"></div>
+                        </div>
+
+                        <div class="quick-actions">
+                            <div class="qa"><div class="qa-ico">↓</div>Import</div>
+                            <div class="qa"><div class="qa-ico">+</div>Add event</div>
+                            <div class="qa"><div class="qa-ico">@</div>Invite</div>
+                            <div class="qa"><div class="qa-ico">©</div>Capturers</div>
+                        </div>
+
+                        <div class="section-card">
+                            <div class="sec-head"><span>Members (247)</span><span class="chev"></span></div>
+                            <div class="sec-body">
+                                <div style="font-size:13px;color:var(--ink);padding:4px 0;">Anna Hendriks, Pieter Botha, +245 more</div>
+                            </div>
+                        </div>
+
+                        <div class="section-card">
+                            <div class="sec-head"><span>Premises</span></div>
+                            <div class="sec-body">
+                                <div class="row-item"><span><strong>Greenfield grounds</strong><br><span style="font-size:11px;color:var(--ink-3);">Permanent</span></span><span class="chev"></span></div>
+                                <div class="row-item"><span>Sports Day at Crestwood<br><span style="font-size:11px;color:var(--ink-3);">Event · 30 May</span></span><span class="chev"></span></div>
+                                <div class="row-item"><span>Year 7 Camp<br><span style="font-size:11px;color:var(--ink-3);">Event · 12–16 Sep</span></span><span class="chev"></span></div>
+                                <div class="add-link">+ Add event premises</div>
+                            </div>
+                        </div>
+
+                        <div class="section-card">
+                            <div class="sec-head"><span>Capturers (5)</span><span class="chev"></span></div>
+                            <div class="sec-body">
+                                <div style="font-size:13px;color:var(--ink);padding:4px 0;">Susan Volkmer, James Pieters, +3 more</div>
+                            </div>
+                        </div>
+
+                        <div class="section-card">
+                            <div class="sec-head"><span>Recent activity</span></div>
+                            <div class="sec-body">
+                                <div class="row-item"><span>Anna H. opted Sam in</span><span class="when">2h ago</span></div>
+                                <div class="row-item"><span>Sports Day premises added</span><span class="when">Yesterday</span></div>
+                                <div class="row-item"><span>3 photos processed (Mode B)</span><span class="when">Yesterday</span></div>
+                            </div>
+                        </div>
+
+                        <div class="section-card">
+                            <div class="settings-link">Settings<span class="chev"></span></div>
+                        </div>
+
+                        <div style="height:20px;"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="annot-col">
+            <div class="annot">
+                <div class="ref">UX spec §5.2</div>
+                <div class="name">Click detail page</div>
+                <p class="purpose">The admin's primary working surface for any Click. Sections ordered by daily-rhythm frequency — most-frequent at the top. Long-scroll-with-sections, Apple-native idiom (Settings app pattern).</p>
+                <ul class="callouts">
+                    <li><span class="num">1</span><span><strong>Header</strong> with Click name in display face, plus a subline showing category / member count / user's role.</span></li>
+                    <li><span class="num">2</span><span><strong>Pending approvals banner</strong> with brand-accent left border. Highest visual priority on the page when count is greater than zero. Tap drills into the queue.</span></li>
+                    <li><span class="num">3</span><span><strong>Quick actions row</strong> — the four most-frequent admin actions surfaced as one-tap entries.</span></li>
+                    <li><span class="num">4</span><span><strong>Premises section</strong> mixes permanent and upcoming event premises in one list with inline "+ Add" affordance.</span></li>
+                    <li><span class="num">5</span><span><strong>Settings drill-in</strong> at the bottom — findable but low-traffic. Danger zone (Archive / Delete) lives one level deeper.</span></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- =====================================================
+     SECTION 5: ONBOARDING (PRIORITY 3)
+     ===================================================== -->
+<section class="section" id="sec-onboard">
+    <div class="section-head">
+        <div class="label">Section 5</div>
+        <h2>Onboarding moment</h2>
+        <p>One screen from the onboarding flow: the Click-creation fork — the single question that determines what kind of Click the user is about to create. Category sets defaults, not locks.</p>
+    </div>
+
+    <!-- Click creation fork -->
+    <div class="row">
+        <div class="phone-col">
+            <div class="phone">
+                <div class="island"></div>
+                <div class="home-indicator"></div>
+                <div class="screen">
+                    <div class="scroll-screen" style="background:var(--white);">
+                        <div class="statusbar">
+                            <span class="time">9:41</span>
+                            <span class="ico-row">
+                                <span class="ico-signal"><span></span><span></span><span></span><span></span></span>
+                                <span style="font-size:11px;font-weight:600;">5G</span>
+                                <span class="ico-battery"><span class="fill"></span></span>
+                            </span>
+                        </div>
+                        <div class="navbar">
+                            <span class="back">Back</span>
+                            <span class="title">New Click</span>
+                            <span class="menu" style="opacity:0;">⋯</span>
+                        </div>
+                        <div class="fork-body">
+                            <div class="ask">What is this Click for?</div>
+                            <div class="ask-sub">Sets sensible defaults. You can change every setting later.</div>
+
+                            <div class="fork-card">
+                                <div class="cat-name">My family</div>
+                                <div class="cat-desc">Just the people who live in your home. Symmetric — everyone can take photos, everyone can be recognised in them.</div>
+                                <div class="cat-meta">No premises · Open to all members</div>
+                            </div>
+
+                            <div class="fork-card">
+                                <div class="cat-name">A school or organisation</div>
+                                <div class="cat-desc">A school, club, or business with staff photographers and member subjects. Asymmetric — only admin-selected staff can capture.</div>
+                                <div class="cat-meta">Premises required · Admin approval on · Audit log</div>
+                            </div>
+
+                            <div class="fork-card">
+                                <div class="cat-name">A peer cohort</div>
+                                <div class="cat-desc">A class, team, or friend circle. Symmetric like a family, but distribution defaults to an open invite link.</div>
+                                <div class="cat-meta">Premises optional · Open invite link</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="annot-col">
+            <div class="annot">
+                <div class="ref">UX spec §3.2</div>
+                <div class="name">Click-creation fork</div>
+                <p class="purpose">The category fork that replaces a signup-time personal-vs-school choice. One human equals one account always; the fork happens at first-Click creation. Category is a defaults-presetter, not a lock — all settings remain editable per Click.</p>
+                <ul class="callouts">
+                    <li><span class="num">1</span><span><strong>One question, three answers.</strong> Card UI rather than radio buttons — each option carries enough explanation to make the implication legible up front.</span></li>
+                    <li><span class="num">2</span><span><strong>Meta line on each card</strong> previews the key defaults, so a returning user can pattern-match in one glance.</span></li>
+                    <li><span class="num">3</span><span><strong>No "institutional account" type exists</strong> — a school is just an account whose first Click is in the school category.</span></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+</section>
+
+<footer class="page-footer">
+    Mockup generated 2026-05-27 evening · <strong>Accent colour is a placeholder pending Cat's brand sprint</strong> · Final visual identity TBD · Display face (Fraunces) is one of four candidates per UX spec §1.3 · See <a href="v1-screens-notes.md" style="color:var(--accent);">v1-screens-notes.md</a> for every autonomous decision logged.
+</footer>
+
+</body>
+</html>
