@@ -1,6 +1,6 @@
 # myClick — Copy Guide
 
-*Last update: 2026-05-27 · Locked during the front-end design grilling*
+*v1.0 · 2026-05-27 · Locked during the front-end design grilling*
 
 Brand voice and tone for the app, marketing surfaces, and founder-blog content. Companion to [docs/myClick_founding_brief.md](myClick_founding_brief.md). When the brief and this guide disagree, the brief wins until this guide is updated.
 
