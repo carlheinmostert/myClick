@@ -1,0 +1,59 @@
+# macOS
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# Xcode
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Packages/
+Package.pins
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+
+# CocoaPods (in case we end up using it)
+Pods/
+
+# Carthage (in case we end up using it)
+Carthage/Build/
+Carthage/Checkouts/
+
+# fastlane
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots/**/*.png
+fastlane/test_output
+
+# Secrets — never commit these
+.env
+.env.*
+!.env.example
+secrets.json
+*.pem
+*.p12
+*.mobileprovision
+
+# Logs + temp
+*.log
+*.tmp
+*.swp
+
+# Editor / IDE
+.vscode/
+.idea/
+*.iml
+
+# Node (for any tooling scripts we add later)
+node_modules/
+
+# Claude Code workspace artefacts
+.claude/worktrees/
