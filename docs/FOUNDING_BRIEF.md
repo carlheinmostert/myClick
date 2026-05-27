@@ -1,153 +1,330 @@
 # myClick — Founding Brief
 
-*Prepared for Kat · By Carl Heinrich Mosterts · v1, 2026-05-27*
+*Prepared for Kat · By Carl Heinrich Mosterts · v2, 2026-05-27*
 
-> A working document. Most decisions captured here were arrived at over a single intensive design session. Many are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
+> A working document, refined through two design sessions on 2026-05-27 — the initial product workshop in the morning and an architecture grilling in the evening that materially clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user). Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
 ## Table of Contents
 
 1. [What myClick is](#1-what-myclick-is)
-2. [The problem we're solving](#2-the-problem-were-solving)
+2. [The problems we're solving](#2-the-problems-were-solving)
 3. [How the product works](#3-how-the-product-works)
-4. [The Click — the social feature](#4-the-click--the-social-feature)
-5. [Privacy and trust posture](#5-privacy-and-trust-posture)
-6. [Legal and jurisdictional approach](#6-legal-and-jurisdictional-approach)
-7. [Brand and name](#7-brand-and-name)
-8. [What ships in v1.0](#8-what-ships-in-v10)
-9. [Roadmap beyond v1.0](#9-roadmap-beyond-v10)
-10. [Launch strategy](#10-launch-strategy)
-11. [Team and roles](#11-team-and-roles)
-12. [Equity and structure (proposed)](#12-equity-and-structure-proposed)
-13. [Money, timeline, and runway](#13-money-timeline-and-runway)
-14. [Risks and what could kill this](#14-risks-and-what-could-kill-this)
-15. [Open questions where your input matters](#15-open-questions-where-your-input-matters)
-16. [Proposed next steps](#16-proposed-next-steps)
+4. [Clicks — the universal primitive](#4-clicks--the-universal-primitive)
+5. [Schools as a first-class user](#5-schools-as-a-first-class-user)
+6. [Privacy and trust posture](#6-privacy-and-trust-posture)
+7. [Legal and jurisdictional approach](#7-legal-and-jurisdictional-approach)
+8. [Brand and name](#8-brand-and-name)
+9. [What ships in v1.0](#9-what-ships-in-v10)
+10. [Roadmap beyond v1.0](#10-roadmap-beyond-v10)
+11. [Launch strategy](#11-launch-strategy)
+12. [Team and roles](#12-team-and-roles)
+13. [Equity and structure (proposed)](#13-equity-and-structure-proposed)
+14. [Money, timeline, and runway](#14-money-timeline-and-runway)
+15. [Risks and what could kill this](#15-risks-and-what-could-kill-this)
+16. [Open questions where your input matters](#16-open-questions-where-your-input-matters)
+17. [Proposed next steps](#17-proposed-next-steps)
 
 ---
 
 ## 1. What myClick is
 
-myClick is a native iOS camera app for parents who want to take photos in public without filming other people's children.
+myClick is a native iOS camera and photo-processing app that uses on-device face recognition to keep the people you care about visible in your photos while gently obscuring everyone else. It is built for two related groups of users:
 
-It uses on-device face recognition to keep your family's faces visible in your photos while gently obscuring every other face — with a blur or a configurable icon. Parents can also form private circles called **Clicks** (e.g. *"Greenfield Primary Class 3B"*) where a small group of trusted parents have consented to recognise each other's children at specific places like the school or sports field.
+- **Parents** who want to take photos of their kids in public spaces — school events, playgrounds, birthday parties, sports fields — without filming other people's children.
+- **Schools and institutions** that run photography on their premises — class events, sports days, graduations, marketing shoots — and currently spend significant manual effort cross-referencing consent spreadsheets and obscuring children whose parents didn't opt in.
 
-The captured photos never leave the device unobscured. The underlying biometric data is end-to-end encrypted so the company holding the servers cannot read it. The product is positioned as the *contextual* camera parents reach for when their children are out in the world — not as a replacement for Apple Camera in everyday solo photography.
+The product is built around a single primitive — **a Click**, a private circle of people who consent to recognise each other's children at specified places. A parent's family is one kind of Click. A class is another. A school's marketing-photo group is a third. The same primitive scales from a household of four to a school of eight hundred without changing shape.
 
-**Brand name**: **myClick** (the app), with **a Click** (lowercase pool noun) for each sharing circle. The double meaning is deliberate: a "click" is both the camera shutter and a tight social group. *"Every click, only your people."*
+Photos never leave the device or workflow unobscured. The underlying biometric data is end-to-end encrypted so the company holding the servers cannot read it. Photos go to the user's Apple Photos library; nothing is retained on our servers. The product is positioned as the *contextual* camera parents reach for when their children are out in the world, and as the *photo-processing tool* schools use to replace their manual touch-up workflow.
+
+**Brand name**: **myClick** (the app), with **a Click** (capital C) for each sharing circle. The double meaning is deliberate: a "click" is both the camera shutter and a tight social group. *"Every click, only your people."*
 
 ---
 
-## 2. The problem we're solving
+## 2. The problems we're solving
 
-Every parent today faces the same friction:
+There are two distinct workflows that today work badly. v1 of this brief framed only the parent half; the v2 revision (after Kat's conversation with schools) recognises both as v1.0 targets.
 
-- They want to take photos of their kids at school events, sports days, birthday parties, playgrounds
+### The parent's problem
+
+- Parents want to take photos of their kids at school events, sports days, birthday parties, playgrounds
 - Other parents' children appear in every public-place photo, identifiable and often named in WhatsApp / Instagram captions
 - POPIA, GDPR-K (children's GDPR) and similar regimes treat minors' images and biometrics as protected data, with steep fines
 - Schools are tightening "no photography" rules at events because of bystander-privacy concerns
 - Apple Camera + iCloud Photos sync makes it impossible to retroactively remove a stranger's child from a photo you've already taken (iCloud sync happens within seconds of capture)
 - Most "blur faces" apps are forensic / post-hoc — they require manual blur after the fact, which never gets done
 
-Nobody is shipping a **camera-first** solution where the bystander obscuring happens at the moment of capture and the unobscured frame literally never exists in storage.
+### The school's problem
 
-The opportunity is parents who take a lot of photos of their kids and feel guilty about catching strangers' kids in frame — a substantial slice of iPhone-using parents, especially in private-school environments where parental awareness of children's-data rights runs high.
+- Schools run photography on premises constantly: class events, sports days, music recitals, graduations, marketing shoots, prospectus shoots
+- For every published photo (school socials, newsletter, prospectus, website), staff must cross-reference each child against a consent spreadsheet
+- Children whose parents didn't opt in have to be manually blurred or cropped
+- This is error-prone and slow — and a single mistake (one unconsented child on Instagram) is a real legal exposure under POPIA / GDPR-K and a real reputational hit with parents
+- For events that use a professional photographer (sports days, graduations, recitals), the school receives hundreds of photos at a time. Manual touch-up at scale is genuinely painful — typically 2-4 hours per event of a marketing person's time
+- The common workaround is to give up: restrict photography at events entirely, which parents dislike
 
-The competitive landscape is empty in the camera-first slice. Existing apps like ObscuraCam (Guardian Project) and AnonyShield are post-capture utilities aimed at journalists and activists. None target parents. None form social-graphs. None monetise.
+Nobody is shipping a solution that addresses both halves of this pair. Existing apps (ObscuraCam from the Guardian Project, AnonyShield) are post-capture forensic utilities aimed at journalists and activists; none target the parent-school pair, none form social graphs, none monetise.
+
+**The strategic insight that emerged after Kat's conversation with schools**: the school's pain is the more concentrated workflow. The parent's pain is real but diffuse. The school is the one with a person on staff whose Tuesday afternoon is photo touch-up. If myClick replaces that workflow, the school adopts the app *and* enforces it on premises. The class WhatsApp group doesn't randomly form Clicks; the school does. This dramatically compresses the cold-start problem we used to think was the central go-to-market risk.
+
+The competitive landscape is empty in the camera-first / institutional-workflow slice. Existing camera apps don't form social graphs. Existing forensic blur tools are post-hoc and aimed at journalists. None operate as both a parent's camera and a school's workflow tool.
 
 ---
 
 ## 3. How the product works
 
-The end-to-end user flow:
+The product has two capture modes that share the same underlying recognition pipeline. Both write obscured output to Apple Photos (or to a chosen folder for institutional accounts); neither retains the original on our servers.
 
-**First-launch onboarding**
-1. Create a family (one family = one paying account)
+### Mode A — In-app capture (the camera)
+
+The classic workflow. You open the camera; the viewfinder shows live obscuring at 15-20fps; you press the shutter; the post-shutter review confirms the result before commit; the obscured photo lands in Apple Photos.
+
+**The original frame never touches disk.** It exists only in memory, is processed in-memory to produce the obscured output, and is zeroed from memory immediately after. The output is the only thing that's ever written. This is the strongest privacy guarantee in the product.
+
+The recognition set — *who stays visible vs who gets obscured* — is computed automatically from your account's Click memberships:
+
+- Every Click you have **capture rights** in (`can_capture = true`)
+- Filtered by **active premises** (you're currently inside the polygon, or the Click has no premises constraint)
+
+The result: the union of opted-in members across all those active Clicks gets recognised. Everyone else is obscured.
+
+This means you never have to manually select "which Click am I shooting under" before taking a photo. Your identity as a capturer, plus where you are, already defines the recognition universe. The viewfinder shows a small chip listing which Clicks are currently active, so you can see what's contributing. For the rare case where you want to exclude one (e.g., a school staffer taking a personal photo on school grounds), the post-shutter review screen lets you drop a Click's contribution from this specific capture before commit.
+
+A **"Normal mode" override** in the viewfinder disables Safe Mode entirely for a single capture, for solo photos that don't need it (e.g. a still life of a birthday cake). Default is always-on; override is the exception.
+
+### Mode B — Import processing
+
+The school workflow. You import a batch of photos — from a professional photographer's shoot delivered on SD card or via AirDrop, from your own camera roll, from WeTransfer or Dropbox — into myClick. You select which Click context to process the batch under. myClick processes each photo (detecting faces, comparing against the Click's opted-in roster, obscuring non-matches) and writes the obscured versions out.
+
+This replaces what schools today do manually with a spreadsheet and Photoshop. Mode B is faster, more accurate, and audit-logged per photo with EXIF tagging that survives into the school's CMS.
+
+**Critically**: myClick never keeps a copy of the imported original. The original stays in your photo library (or wherever you imported it from); we process it in-memory and write the obscured version. No persistent biometric is created for unconsented faces — embeddings of non-matching faces are computed in-memory only and zeroed immediately after the obscuring decision. We don't build a recognition database of children we don't have consent to remember.
+
+This positioning matters. Mode B is not a *concession* on the privacy claim — it's a dramatic improvement on the manual workflow that schools already perform on already-on-disk originals. The professional photographer's CF card already exists, the laptop already has the un-touched-up files, the social-media post is the moment of public disclosure. myClick replaces the most error-prone step in that chain (the manual cross-reference and blur) with an automated, audit-logged, defensible-under-POPIA process.
+
+### First-launch onboarding
+
+1. Create your account (one human, one account — never two)
 2. Set up Face ID app-lock
-3. Enrol yourself: a 15-second camera-guided rotational sweep produces a face embedding. The raw video is never written to disk; only the encrypted embedding survives. Adults self-enrol mandatorily, so they're visible in family photos taken by other family members.
-4. Enrol each child the same way. Children appear in the family list with names and birth dates. Co-parents and caregivers (grandma, nanny) can be invited by link in v1.
+3. Enrol yourself: a 15-second camera-guided rotational sweep produces an encrypted face embedding. The raw video is never written to disk; only the embedding survives. Skip this step if you don't want to be recognised in any photos (institutional users, school admins).
+4. Create your first Click — typically your family. Add members (children, co-parent, caregivers). Children get enrolled with the same sweep; adults self-enrol mandatorily *if they want to be recognised in this Click's photos* (otherwise they're authenticated-only).
+5. Add additional Clicks as needed — a friend invites you to their class Click, your school sends you an invite to their Admin Photos Click, you create a new Click for a sports team.
 
-**Taking a photo or video**
-1. Open the camera. The viewfinder shows a live preview at 15-20fps where unrecognised faces are already obscured in real time.
-2. Before pressing the shutter, the parent sees exactly what the photo will look like.
-3. Shutter capture: high-quality frame is taken into memory (never to disk), processed in-memory, and the *obscured* output is written to Apple Photos. The original frame is zeroed from memory immediately after.
-4. **Post-shutter review**: a brief screen appears showing the result with detection overlays. If a family member was accidentally blurred (poor light, profile shot, hat occluding face), the parent taps to unblur. Then it commits to Photos.
+For schools: the school registers an account (typically a shared `marketing@<school>` Apple ID). The first Click is the school's internal admin shell — members are staff, mostly authenticated-only. Subsequent Clicks (Class 3A, Admin Photos, Sports Day, Graduation 2026) are created from there, each with its own roster, premises, and capturer permissions.
 
-**For video**
+### Obscuring style
+
+- Configurable per Click: blur or icon (the "icon" mode places a fun configurable mark over the face — emoji-style or simple shapes)
+- Per-person styles (Sam = star, Lily = heart) deferred to v1.1
+- Face-only obscuring, not whole-body — strongest privacy claim would be whole-body but it looks censored / aggressive; face-only matches Snapchat-anonymity-filter aesthetics
+
+### For video
+
 - 60-second maximum clip, 1080p30
 - Live Photos supported
 - Stream-processed frame-by-frame (no full-clip-in-memory pressure)
 - Lands in Photos immediately with a "myClick applied" badge
 - Frame-by-frame scrub view in the app for review and re-process if needed
 - Audio captured normally with a clear disclosure banner ("Audio: ON · mind surroundings") — voice anonymization is an unsolved AI problem and we don't pretend to solve it in v1
-
-**Obscuring style**
-- Configurable per-family: blur or icon (the "icon" mode places a fun configurable mark over the face — emoji-style or simple shapes)
-- Per-person styles (Sam = star, Lily = heart) deferred to v1.1
-- Face-only obscuring, not whole-body — strongest privacy claim would be whole-body but it looks censored / aggressive; face-only matches Snapchat-anonymity-filter aesthetics
-
-**The "Normal Mode" override**
-- Per-capture toggle in the viewfinder
-- Lets the parent disable Safe Mode for solo photos that don't need it (e.g. a still life of a birthday cake)
-- The default is always-on; the override is the exception
+- Video import (Mode B for video) is deferred to v1.2 — initial Mode B is photos only
 
 ---
 
-## 4. The Click — the social feature
+## 4. Clicks — the universal primitive
 
-This is the viral mechanic and the paywall trigger.
+Everything in myClick is a Click. Your family is a Click. A class is a Click. A school's photo-publishing group is a Click. Whether you're managing four members or four hundred, the same primitive applies, with attributes that vary by use case.
 
-**What a Click is**
-A Click is a private circle of trusted parents bound to one or more registered **premises** (a polygon the parent draws on a map — e.g. the school grounds, a sports field, a community pool). Members of a Click consent to recognise each other's children **only inside the attached premises**.
+This is a substantial change from the v1 brief, which had "Family" and "Click" as two distinct concepts. The v2 architecture collapses them into one: there's just **Account** (the principal — one human, one account) and **Click** (the universal grouping primitive). What v1 called "Family" is just the first Click an account creates.
 
-Example: Mom enrols Sam. She creates a Click named *"Greenfield 3B"* and attaches the Greenfield school grounds polygon. She shares the invite link in the school WhatsApp group. Other parents tap, install the app, join the Click, and explicitly opt-in each of their own children. From then on, members can take photos at Greenfield where each other's pool-consented children appear clearly — and outside Greenfield, those same children blur again.
+### Anatomy of a Click
 
-**Mechanics**
+A Click has:
 
-- Open invite link (mirrors WhatsApp-group culture)
-- Admin-approval toggle per Click (off by default; on for cautious creators)
-- Per-child per-Click sharing toggles (Sam might be shared into the Greenfield Click but not the yoga-group Click)
+- **Members** — people who belong. Each member has three orthogonal attributes:
+  - `is_biometrically_enrolled` — is their face in the recognition roster?
+  - `can_capture` — do they have rights to take photos under this Click?
+  - `is_admin` — do they have governance rights (invite, remove, configure premises)?
+- **Premises** — zero, one, or more geofenced polygons that bound where the Click's recognition is active. A family Click typically has none (always active anywhere). A class Click typically has one (the school grounds). Unrestricted-scope (always-on, anywhere) is allowed with a stark warning at creation.
+- **Admin(s)** — one or more accounts with governance rights.
+- **Capturer ACL** — the set of members with `can_capture = true`, controlled by admin.
+
+In UI copy we'll often surface a Click as "your family" (for an account's first Click containing their household) or "your school's photo group" (for institutional Clicks), because those are the natural English words parents and school staff use. Under the hood it's all Click.
+
+### Membership without enrolment
+
+A subtle but important point: you can be a member of a Click without being biometrically enrolled in it. Two common cases:
+
+- **School staff**: the marketing officer is a member of "Greenfield Admin Photos" with `can_capture = true` and `is_admin = true`, but `is_biometrically_enrolled = false`. She's not in the recognition roster — when she takes school photos, her own face gets obscured (she's a bystander to the children, who are the subjects), but she has rights to take and process the photos.
+- **A parent opting their child in**: when you join a class Click to opt your child in, you don't need to enrol your *own* face in that Click. You're authenticated-only — you have the right to manage your child's membership, but you're not yourself part of the Click's recognition roster.
+
+This is what avoids the "second account" problem. The same human account can be biometrically enrolled in some Clicks and authenticated-only in others. One account, multiple roles in multiple Clicks.
+
+### Click directionality — via the capturer ACL
+
+The capturer ACL is the directional mechanic. It controls whether a Click is **symmetric** (peer-cohort) or **asymmetric** (institutional).
+
+| Click type | `can_capture` default | Example |
+|---|---|---|
+| **Symmetric** — peer-cohort | All adult members | Family, class parent group, sports team parent group, friend circle |
+| **Asymmetric** — institutional | Admin + admin-selected staff only | School photo group, school marketing, professional event coverage |
+
+Crucially, `can_capture` is a **two-sided grant**. An admin proposes (assigns the role); the proposed capturer must explicitly accept ("By accepting, your photos at this Click's premises will recognise opted-in members. You become responsible for capture decisions under this Click."). Without acceptance, the role defaults to off.
+
+This solves a privacy correctness problem: an admin can't drop you into a capturer role without your knowledge. The legally-meaningful act (biometric processing on someone else's child) is consciously consented to by the person doing it, and that consent is audit-logged.
+
+The combination of asymmetric capture ACL + opted-in-children roster is what unlocks the institutional Click safely. A parent who opts their child into "Greenfield Admin Photos" is consenting to recognition **by the specific people the school admin authorised**, not by every other parent who happens to be in that Click. The 800-parent Click doesn't degrade into "any parent can recognise any kid"; it cleanly means "the marketing officer can recognise the consented kids."
+
+### Click formation mechanics
+
+- Open invite link (mirrors WhatsApp-group culture for peer-cohort Clicks; school-distributed invite for institutional)
+- Admin-approval toggle per Click (off by default for peer-cohort, on for institutional)
+- Per-child per-Click sharing toggles (Sam might be opted into the Greenfield 3B Click but not the yoga-group Click)
 - Multiple Clicks per premises allowed (Class 3A + Class 3B + whole-school + sports-day all coexist at Greenfield)
-- Unrestricted-scope Clicks (anywhere, ever) allowed for close-knit groups, with a stark warning at creation
 
-**Revocation**
-- **Forward-immediate**: any consent withdrawal rotates the group key and propagates within seconds. Future photos by all members will blur the removed child.
-- **Forward-only**: photos already taken by other members and saved to *their* Apple Photos cannot be retroactively obscured. We can't reach into someone else's camera roll. This is stated plainly in product copy — *"Revocation applies to future photos."*
+### The capture-context-by-union model
+
+When you take a photo with Mode A, you don't pick a Click first. The recognition pipeline figures out the context for you, from your identity:
+
+1. Detect every face in the frame
+2. Look up your account's `can_capture` Clicks
+3. Filter to those whose premises are currently active (you're inside the polygon, or no premises)
+4. Search each detected face's embedding across the union of those active Clicks' rosters
+5. Match → face stays visible. No match → face obscured.
+
+A small chip in the viewfinder shows which Clicks are active right now ("Active: Family · 3B · Admin Photos") so you always know what's contributing. The post-shutter review lets you exclude a Click from this specific capture if you want a more constrained context.
+
+### Revocation
+
+- **Forward-immediate**: any consent withdrawal rotates the Click's group key and propagates within seconds. Future photos by all capturers will obscure the removed member.
+- **Forward-only**: photos already taken by other capturers and saved to their devices cannot be retroactively obscured. We can't reach into someone else's camera roll. This is stated plainly in product copy — *"Revocation applies to future photos."*
 - 30-day soft-delete on account close, hard delete after.
 - Right-of-access JSON export available on request.
 
-**The paywall trigger**
-- Solo family Safe Mode is **free forever** (full feature, no restrictions on family photos)
-- Pro subscription is required to **create or join** a Click
-- 30-day no-card free trial activates at first paywall touch
-- Pricing: R69/mo or R699/yr (SA); $4.99/mo or $44.99/yr (international)
-- Apple Family Sharing supported (dad gets Pro free if mom subscribes)
-- Every member of a Click must be on Pro (no free-riders subsidized by a paying creator)
+### The paywall trigger
 
-The paywall sits at the moment of *peak demonstrated value* — after weeks of free solo use, with 22 school parents inviting you to join the class Click. That conversion moment is the strongest possible.
+- The first Click on your account is **free forever**. For a parent, this is your family. For a school, this is your internal admin shell.
+- Pro subscription is required to **create or join any additional Click**.
+- 30-day no-card free trial activates at first paywall touch
+- Consumer pricing: R69/mo or R699/yr (SA); $4.99/mo or $44.99/yr international
+- School pricing TBD (open — see §16). Likely either a flat school licence or a per-pupil annual rate, to be validated with the first closed-beta school.
+- Apple Family Sharing supported (dad gets Pro free if mom subscribes)
+- Every member of a Click whose Click is Pro-gated must themselves be on Pro (no free-riders subsidized by a paying creator)
+
+The paywall sits at the moment of *peak demonstrated value* — after weeks of free family use, when 22 school parents are inviting you to join the class Click, or when your school invites you to opt your child into Admin Photos. That conversion moment is the strongest possible.
 
 ---
 
-## 5. Privacy and trust posture
+## 5. Schools as a first-class user
+
+This section is new in v2 of the brief. It captures the strategic shift that emerged from Kat's conversation with schools and the architecture grilling that followed.
+
+### Why schools matter from day one
+
+The v1 brief treated schools as a "B2B v2" target — a future market segment to address after the consumer launch was established. The architecture work showed this is wrong. Schools fit cleanly into v1.0 with no special data model — they just use the Click primitive in a slightly different shape (asymmetric capturer ACL, multiple Clicks per premises, mostly Mode B captures).
+
+Today, every school in our launch jurisdictions runs the same broken workflow:
+
+1. School photographer (staff or contracted pro) shoots an event
+2. Photos sit on a USB stick, network drive, or Lightroom catalog
+3. Marketing person opens each photo, cross-references kids against the consent spreadsheet
+4. Manually blurs (or crops out, or skips) unconsented children
+5. Publishes the surviving subset to school socials, newsletter, prospectus, website
+6. One mistake = potential POPIA / GDPR-K complaint + reputational hit with parents
+
+This workflow is well-known in private-school circles. Schools that do it diligently spend two to four hours per event of marketing-officer time. Schools that don't do it diligently make mistakes regularly. Either way the workflow is painful, well-defined, and ripe for replacement.
+
+myClick replaces this workflow entirely with Mode B import processing. The school gets:
+
+- Automatic obscuring (no spreadsheet cross-reference)
+- Audit log per photo (who was recognised, under which Click, when, with EXIF stamp)
+- Faster turnaround (minutes per batch, not hours per event)
+- Lower error rate than manual touch-up
+- Defensible legal posture under POPIA / GDPR-K (processing in data subject's interest, no persistent biometric for unconsented children)
+- A reason to standardise on myClick across the school's photography (and therefore to require parents to use it for their own event photos too)
+
+### The school's account in the data model
+
+A school's account is just an account. Following the one-human-one-account rule:
+
+- The school registers an account (e.g., `marketing@greenfield.school` as an Apple ID with a shared password held by the marketing team)
+- The first Click is the school's internal admin shell. Members are school staff. Most are authenticated-only (Susan from marketing, the headmaster, the IT admin) since they don't need their faces recognised in school events. The optional few who want recognition (the head sports coach who appears in many photos) can enrol biometrically in this Click.
+- Additional Clicks are created for each photography context: "Greenfield Admin Photos" (whole-school marketing), "Class 3B" (class-specific), "Sports Day 2026" (event-specific), "Year 7 Graduation". Each has its own membership, premises polygon, and capturer ACL.
+- Parents opt their children into specific Clicks via invite links the school distributes (typically through the existing parent communication channel — class WhatsApp group, school app, email).
+
+The school's myClick install is *just one Apple ID with the app installed on the marketing iPad*. It doesn't need special infrastructure, special pricing, or special engineering.
+
+### Why this changes the launch story
+
+The v1 launch thesis required seeding closed-beta cohorts via the "chatty mom" in a class WhatsApp group. This works but is slow — each Click forms one at a time, parent by parent, dependent on a specific volunteer's social leverage.
+
+If myClick is the school's official photography policy, **the school does the GTM work**. They distribute the invites. They onboard the parents. They enforce adoption: *"at Greenfield, our photography is processed through myClick — please install the app so you can join the relevant Click."*
+
+This is a multi-order-of-magnitude faster cold-start path. The closed-beta cohort recruitment changes from "one chatty mom + 30 parents in one class" to "one school admin + 200 parents across multiple classes." The north-star metric (active Clicks with 5+ shared children) is achievable in weeks instead of months.
+
+### What schools need that parents alone don't
+
+There are real product implications to schools being a v1.0 user:
+
+- **Mode B (import processing)** is essential. Professional photographers use DSLRs and mirrorless cameras, not iPhones. Mode B is the only way to integrate their work into the privacy workflow.
+- **Batch processing UX** — a single school event yields 500-2000 photos. The Mode B flow needs to handle batches, not one-photo-at-a-time. Process entire batch in background, present a review-by-grid screen for any flagged photos (low confidence, multiple ambiguous matches), bulk export.
+- **Capturer ACL with admin-only or staff-only defaults** — schools don't want parents capturing under the school's institutional Click; the admin sets `can_capture` for selected staff only.
+- **Per-child per-purpose consent (deferred to v1.1, but data-model ready)** — a parent might consent to school internal photos but NOT to public socials. v1.0 ships with a single per-Click consent toggle; v1.1 can split this into purposes (internal-only, internal-and-newsletter, internal-and-public-socials) once we have school feedback.
+- **EXIF audit stamp** — output photos carry `Processed via myClick · Click: <click-id> · v1.0`. This is the audit trail that survives the photo into the school's CMS and into any compliance review.
+- **Format support** — initial Mode B supports HEIC and JPEG (the formats schools actually deliver from photographers and from staff iPhones). RAW formats (DNG / NEF / CR3 / ARW) deferred to v1.2.
+
+### Pricing for schools (open)
+
+The consumer pricing (R69/mo or $4.99/mo per parent) doesn't make sense for an institutional account. Three candidate models:
+
+- **Free school account + paid parents**: the school's marketing iPad runs myClick for free; parents pay individually. School absorbs no cost; the upside is that the school's adoption forces parent conversion. Simplest model.
+- **Flat-fee school licence**: R500-2000/mo per school depending on size. School pays; parents pay nothing. School-side adoption easier but parent-side network effect weaker.
+- **Per-pupil annual rate**: R20-50/pupil/year. Linearly scales. Cleanest from a budgeting perspective for schools.
+
+We don't know which works yet. To be validated with the first closed-beta school. Default assumption for now: free-school + paid-parent, because it's simplest and doesn't add a parallel commercial track at launch.
+
+---
+
+## 6. Privacy and trust posture
 
 The product's entire reason to exist is privacy. Wrong execution here = brand suicide.
 
-**On-device first**
-- All face matching happens on the iPhone, using the Neural Engine
-- Raw images of children's faces NEVER exist on the server
-- Captured photos never leave the device unobscured
+### On-device first
 
-**E2EE cloud sync (for biometric embeddings)**
-- Family face embeddings (2048-byte vectors per person) are encrypted client-side with Secure Enclave-generated keys
+- All face matching happens on the iPhone or iPad, using the Neural Engine
+- Raw images of children's faces NEVER exist on the server
+- Mode A captured photos never leave the device unobscured; the unobscured frame exists in memory only
+- Mode B imported photos are processed locally; we don't upload them to any server
+
+### The privacy claim — two postures, both true
+
+| Mode | What we claim |
+|---|---|
+| **A — in-app capture** | *"Originals never touch disk."* The unobscured frame exists in memory only, is processed in-memory, and is zeroed immediately. The output is the only thing ever written. |
+| **B — import processing** | *"Replace your manual touch-up workflow. Drop in a professional photographer's shoot, get back obscured output in seconds — faster than the spreadsheet workflow, more accurate than manual blurring, audit-logged per photo. myClick never keeps a copy of the imported original."* |
+
+Both are honest. Both are strong. The two postures are surfaced plainly to users — there's no pretence that Mode B carries the same on-disk guarantee as Mode A, because Mode B by definition is processing files that already exist outside our pipeline. The framing is positive: Mode B is an *upgrade* on the existing school workflow (where originals already touch disk and the unobscured photo regularly leaks to social media through manual error), not a *concession* on our privacy posture.
+
+### E2EE cloud sync (for biometric embeddings)
+
+- Face embeddings (2048-byte vectors per person) are encrypted client-side with Secure Enclave-generated keys
 - Servers hold opaque ciphertext only — the company has no way to decrypt
 - iCloud Keychain handles key escrow for lost-phone recovery
 - Per-Click group keys (Signal-style ratchet) rotate on every membership change
 
-**Embedding only, never raw**
+### Embedding only, never raw
+
 - After the 15-second enrolment sweep, the captured frames are processed in-memory to produce the embedding, then zeroed
 - We never store the user's actual enrolment photos
 - This matters legally and morally — face embeddings are biometric data, but they're not reversible to a photo
 
-**Zero-budget trust stack** *(because we cannot afford a paid third-party audit at launch)*
+### No persistent biometric for unconsented faces
+
+Particularly relevant to Mode B but applies in both modes: when the recognition pipeline encounters a face it doesn't recognise, the embedding for that face is computed in memory, compared against the active Click rosters, and **immediately zeroed**. No persistent biometric data is ever created for non-consenting individuals. We don't build a database of children we don't have consent to remember.
+
+This is the legal hook that makes Mode B defensible. Under POPIA s.11 and GDPR's legitimate-interest balancing, processing personal data is allowed without explicit consent where it's "necessary for the legitimate interests of the responsible party... and not overridden by the data subject's right to privacy." Processing a child's face *specifically to obscure them from publication* is processing **in the data subject's interest**, by definition. The fact that we don't retain any biometric data for that child makes the balancing test trivial.
+
+### Zero-budget trust stack (because we cannot afford a paid third-party audit at launch)
+
 1. **Open-source the iOS app** entirely on GitHub (Apache 2.0 or MPL 2.0)
 2. **Open-source the server's E2EE module** — the part that handles ciphertext routing
 3. **Publish the cryptographic protocol spec publicly** (Signal-style document, ~30-50 pages)
@@ -157,84 +334,146 @@ The product's entire reason to exist is privacy. Wrong execution here = brand su
 7. **Plain-English privacy policy + DPA** — readable in 10 minutes
 8. **Public commitment to a paid third-party audit when revenue reaches R500k MRR**
 9. **SA privacy advocate engagement** — outreach to Right2Know, the Information Regulator (for positive engagement), WITS Centre for Applied Legal Studies
-10. **Beta-cohort testimonials by name** — real SA parents on the homepage
+10. **Beta-cohort testimonials by name** — real SA parents and a real SA school on the homepage
 
 Signal built its reputation through open-source + protocol publication + founder authority long before any paid audit. The same playbook applies here.
 
 ---
 
-## 6. Legal and jurisdictional approach
+## 7. Legal and jurisdictional approach
 
 Children's biometrics are the most-protected personal data category in every major privacy regime. The wrong moves here = the product is illegal in specific countries, or worse, exposed to class-action liability.
 
-**Launch jurisdictions: SA + EU + UK + AU + NZ + CA. The US is explicitly skipped at launch.**
+### Launch jurisdictions: SA + EU + UK + AU + NZ + CA. The US is explicitly skipped at launch.
 
 Reasoning:
 - BIPA (Illinois) class-action exposure is existential for a minor-biometric product. Clearview AI settled $9M, Meta $650M for less-egregious handling than what myClick does. One Illinois user × hostile lawyer × class action = company death.
 - COPPA (US under-13) requires specific FTC-approved verifiable parental consent methods and ongoing reporting overhead.
 - We expand to the US after 12-18 months of operating experience + US-specific legal counsel (~$30-50k retainer).
 
-**Consent tiers**
-- Solo-family enrolment: email confirmation + checkbox + 5-second read-back screen (audit-loggable consent moment)
+### Consent tiers
+
+- Solo-family enrolment (parent enrolling self + children): email confirmation + checkbox + 5-second read-back screen (audit-loggable consent moment)
 - Pro / Click joiner: credit card on file via subscription + email + checkbox — the CC adds identity verification, hitting the COPPA-gold-standard if/when we expand to the US
+- Capturer role acceptance (any member granted `can_capture` by an admin): explicit two-sided consent. The admin proposes; the proposed capturer accepts via a screen that explains the responsibility. Audit-logged.
+- Mode B import: each import is logged with the Click context selected and the operator's account ID. The school is the data controller; myClick is the data processor; both roles are explicit in the school's onboarding.
 
-**Age of self-determination handover**: 16 universally (GDPR-K default in most EU member states). When an enrolled child turns 16, the system offers them a handover flow — they create their own account, biometric transfers, parent loses admin rights but retains "family member" status. v1.0 ships with the data model supporting this; the flow itself ships when the first enrolled child approaches 16.
+### Age of self-determination handover
 
-**Co-parent claim flow (the messy custody case)**
+16 universally (GDPR-K default in most EU member states). When an enrolled child turns 16, the system offers them a handover flow — they create their own account, biometric transfers, parent loses admin rights but retains "family Click member" status. v1.0 ships with the data model supporting this; the flow itself ships when the first enrolled child approaches 16.
+
+### Co-parent claim flow (the messy custody case)
+
 - Mom enrols Sam. Mom and Dad have shared custody. Dad finds out and objects.
 - Any adult who can demonstrate legal guardianship of a child (via sworn statement + ID + child's name) can trigger a "biometric pause" on that child.
 - Pause = globally obscured + new captures rejected, until both parents resolve or 30 days elapse (then deletion).
 - v1.0 handles this via manual email-to-support route. Self-service portal in v2.
 
-**Operational legal hygiene** (table stakes, not decisions):
+### School-specific legal posture
+
+For institutional users, the legal model is explicit:
+
+- The **school is the data controller** for any biometric processing initiated on their account
+- **myClick is the data processor** under a DPA the school signs at onboarding
+- The legal basis for processing children's faces under a school Click is **the parents' explicit consent** (via Click membership opt-in)
+- For unconsented children whose faces appear incidentally in imported school photos, the legal basis is **legitimate interest under POPIA s.11 / GDPR Art. 6(1)(f)** — the processing exists *specifically to obscure the child from publication*, in the child's interest, with no persistent biometric retention. The balancing test is trivial because the processing's entire purpose is to protect, not to identify or track.
+
+### Operational legal hygiene (table stakes, not decisions)
+
 - SA Information Regulator registration as Responsible Party
-- DPIA (Data Protection Impact Assessment) before launch (~R50-90k via privacy consultancy)
+- DPIA (Data Protection Impact Assessment) before launch (~R50-90k via privacy consultancy). The school use case strengthens, not weakens, the DPIA outcome — replacing a manual error-prone process with an audit-logged automated one is a privacy upgrade.
 - Outsourced DPO (~R60-90k/year via privacy firm)
 - Privacy lawyer review of policy/terms/DPA (~R15-30k one-off)
-- Trademark registration in launch jurisdictions (~R30-60k one-off)
+- Trademark registration in launch jurisdictions (~R30-60k one-off; see §8)
 
 ---
 
-## 7. Brand and name
+## 8. Brand and name
 
 **App name**: **myClick** (stylised lowercase "my" + capital "C", or "MyClick" in formal/legal text).
 
 **Pool noun**: **a Click** (capital C).
 
-**Why "Click"**
+### Why "Click"
+
 - Double meaning: a "click" is both the camera shutter sound AND a tight social group ("our click")
 - Encodes the entire product thesis in one word
 - Pool naming works elegantly: *"my Greenfield 3B Click"* / *"add Sam to your Click"* / *"join the Click"*
 - Verb form works: *"click someone into your circle"*
 
-**Why the "my" prefix**
+### Why the "my" prefix
+
 - "Click" alone is unownably common — trademark crowded, domain unavailable
-- "myClick" is dramatically more registrable + opens domain options (myclick.app, myclick.camera)
-- Grammatical possessive maps to the family-as-principal data model
+- "myClick" is dramatically more registrable + opens domain options
+- Grammatical possessive maps to the family-as-first-Click data model
 - Lowercase "my" + capital "C" lets Click carry the visual weight
 
-**Backup name**: **Crew** — if myClick can't clear trademark in launch jurisdictions
+### Trademark and domain status (first-pass research, 2026-05-27)
 
-**Visual identity direction** (open — collaborative work between Carl and Kat)
+A first-pass research scan across the six launch jurisdictions (SA, EU, UK, AU, NZ, CA) returned:
+
+- **No live registered trademark for "myClick" in classes 9 (downloadable software) or 42 (SaaS) surfaced on the public registers**. This is *suggestive, not dispositive* — the six official registers (CIPC, EUIPO, UKIPO, IP Australia, IPONZ, CIPO) all gate results behind JS/CAPTCHA UIs, so a paid attorney clearance is required before any filing.
+- Two UK shell companies named MYCLICK existed historically; both are dissolved.
+- Three live unrelated businesses use a "myClick"-style mark in other jurisdictions/sectors: myClick.AI (an AI chatbot SaaS), myclick.app (a Telegram-based service platform), and a Portuguese health portal called "myClick". None are in our jurisdictions in our category, but the attorney brief should confirm coexistence.
+- **The closest neighbour app on the iOS App Store is Nodle's "Click Camera"**, available in the SA App Store. Different mark, adjacent category. Attorney to assess likelihood-of-confusion risk.
+- **One specific SA risk**: `myclick.co.za` is held by a small SA tech business ("360 Tech") since 2008. The domain currently redirects away to their own brand, but common-law unregistered-mark exposure exists. Attorney to investigate.
+
+### Backup name — Crew is dead
+
+The v1 brief proposed *Crew* as the backup if myClick couldn't clear. The trademark research found Crew is decisively unworkable:
+
+- **US Reg. 4924848 (CREWAPP)** by CrewApp ehf., Iceland — registered in classes 9 + 42, the exact classes myClick would file in
+- Speramus's *Crew Messaging and Scheduling* is a 1M+ active-user incumbent in the workforce-messaging space
+- Two existing camera apps already use "Crew" in their name on the App Store: *Camera Crew* and *CrewCam: Job Photo App*
+
+Crew is dropped as a backup. If myClick is blocked in clearance, we pick a new name; we don't fall back to Crew.
+
+### Domain shortlist (verified available 2026-05-27)
+
+Primary candidates (all currently registrable):
+
+- **myclickapp.com** — recommended primary by the research agent. Strongest .com you can actually register; pairs naturally with App Store branding.
+- **getmyclick.com** — clean "get" pattern
+- **joinmyclick.com** — community framing
+- **myclick.camera** — literal category match; less mainstream TLD but cheap and on-thesis
+
+Not recommended (taken by domain investors or unrelated businesses):
+
+- myclick.com / .io / .co — all parked on Dan.com / Afternic / Dynadot landers (buyable at four-to-low-five-figure prices, not worth it for v1)
+- myclick.app, myclick.ai — live unrelated businesses
+- myclick.co.za — held by SA business "360 Tech" since 2008 (the main SA-specific brand risk; attorney to evaluate)
+
+### Visual identity direction (open — collaborative work between Carl and Kat)
+
 - Wordmark + icon mark (single iconic glyph that works as the home-screen icon)
 - Direction sketch: the "C" of Click stylised as a camera shutter aperture
-- Single signature accent colour (not coral — that's homefit's). To be decided together.
+- Single signature accent colour (NOT coral — that's homefit's). To be decided together.
 - Word + icon mark needed for App Store
 
-**Taglines (open — to refine together)**
+### Taglines (open — to refine together)
+
 - *"Every click, only your people."*
 - *"For ours, not strangers."*
 - *"Take the photo. Skip the strangers."*
+- *"Your school, your families, your photos."* (proposed addition to bridge to the school use case)
 
-**Trademark + domain clearance** to be done in parallel with engineering, starting Day 1.
+### Trademark + domain clearance to be done in parallel with engineering, starting Day 1
+
+Engagement scope for the trademark attorney:
+- Live + pending word-mark hits for MYCLICK, MY CLICK, MYCLIC*, MY-CLICK across classes 9 + 42 + 35 + 38 in the six launch jurisdictions
+- Phonetic-similar marks (MYKLIK, MICLICK)
+- Common-law use sweep in SA particularly given the `myclick.co.za` holder
+- Coexistence opinion vs Nodle's "Click Camera"
+- Possible descriptive/generic refusal risk for "Click" as a verb for taking a photo
 
 ---
 
-## 8. What ships in v1.0
+## 9. What ships in v1.0
 
-The minimum-viable product, fully scoped:
+The minimum-viable product, fully scoped. v2 of the brief expands the v1.0 scope to include Mode B and schools as first-class users.
 
-### Camera and pipeline
+### Camera and pipeline (Mode A)
+
 - Live preview overlay at 15-20fps showing obscuring in real time
 - Photo shutter: in-memory capture + in-memory process + write obscured-only to Apple Photos
 - Video capture ≤60s, 1080p30, stream-processed frame-by-frame
@@ -242,64 +481,94 @@ The minimum-viable product, fully scoped:
 - Post-shutter review screen for photos (tap-to-unblur)
 - Video lands in Photos immediately with "myClick applied" badge → scrub-review in app
 - Audio captured + viewfinder disclosure banner
-- EXIF tag on output ("myClick · pool: greenfield-3b · v1.0")
+- EXIF tag on output ("myClick · click: \<click-id> · v1.0")
 - "Normal mode" override toggle per-capture
+- **Active-Clicks chip in viewfinder** — small pill showing which Clicks are currently contributing to the recognition set
+- **Per-capture Click exclusion** via post-shutter review (drop a Click from this specific photo)
 - Lens switching (ultra-wide, wide, tele where available)
 - Tap-to-focus, basic exposure
 
-### Family management
-- Create family on first launch
-- Owner / Co-parent / Caregiver roles
-- Invite second/third/Nth adult via link
-- Add Person to family (child or adult)
-- Person data: name, birth date (drives age-16 trigger), photo, role
-- Enrol biometric (camera-only, 5-7 frame guided sweep)
-- Re-enrol any time
-- Adult self-enrolment mandatory before first capture
-- Edit Person details
-- Soft-delete Person
+### Photo import (Mode B)
 
-### Premises
-- Draw polygon on map
-- Name + label premises
-- Edit / delete polygon
-- Multiple premises per family
+- HEIC and JPEG support at v1.0 (RAW deferred to v1.2)
+- Single-photo and batch import via Files app integration + iOS share sheet
+- Explicit Click context selection at import time
+- Batch processing in background with progress indicator
+- Review-by-grid screen for the batch, flagging low-confidence matches
+- Bulk export to user-selected folder or Apple Photos
+- Per-photo EXIF audit stamp + per-batch audit log entry
+- No persistent storage of imported originals or unconsented faces
 
-### Clicks (the social feature)
+### Account and identity
+
+- Create account on first launch (one human, one account, always)
+- Self-enrol biometric (camera-only, 15-second guided sweep) — skip option for users who don't need recognition
+- Set up Face ID app-lock
+- Soft-delete account (30-day window) + hard-delete after
+
+### Clicks (the universal primitive)
+
 - Create a Click
+- Add members: by phone contacts, by invite link, by manual entry (for enrolling your own children)
+- Three member attributes: `is_biometrically_enrolled`, `can_capture`, `is_admin`
+- Two-sided capturer grant (admin proposes, member accepts)
 - Attach 1+ premises (or unrestricted-scope with stark warning)
 - Generate open invite link, share via iOS share sheet
 - Admin-approval toggle per Click
 - Accept invite via deep link
-- Per-child per-Click sharing toggles
-- View Click membership
-- Leave / boot / rename / delete
+- Per-member per-Click sharing toggles (a parent toggling their child's membership in a specific Click)
+- View Click membership + roster
+- Leave / boot / rename / delete a Click
+
+### Premises
+
+- Draw polygon on map
+- Name + label premises
+- Edit / delete polygon
+- Multiple premises per Click (e.g., main grounds + sports field as separate polygons under one school Click)
+- Multiple Clicks per premises
+
+### School-specific affordances (v1.0)
+
+- School account creation (no different from a parent account; uses the same flow)
+- Asymmetric Click templates (default `can_capture` to admin-only)
+- Batch Mode B processing
+- Per-Click audit log accessible to admin
+- Export per-Click parent consent record (CSV) for the school's records
+- School onboarding flow (separate from parent onboarding): set up admin shell, create first event Click, configure premises, distribute parent invites
 
 ### Security and E2EE
-- Secure Enclave family key on first launch
+
+- Secure Enclave account key on first launch
 - iCloud Keychain escrow for recovery
 - Per-Click group keys with Signal-style ratchet rotation
 - Embedding encryption + opaque ciphertext upload
-- Audit log of consent events + Click membership changes + revocations
+- Audit log of consent events + Click membership changes + revocations + capturer grant acceptances
 - App-lock with Face ID / Touch ID / Passcode
 
 ### Subscription
+
 - StoreKit 2 integration
-- Solo-family free forever
-- Pro paywall at "Create / Join Click"
+- First Click free forever
+- Pro paywall at "Create / Join an additional Click"
 - 30-day no-card free trial
-- Pricing as documented above
+- Consumer pricing as documented above
+- School pricing: free school account at v1.0 (paid parents); revisit after closed-beta
 - Apple Family Sharing
 - Restore purchases
 
 ### Notifications
+
 - Click invite received
 - Click membership changes
+- Capturer role proposed (with accept / decline action)
 - Re-enrolment reminders (age-banded cadence)
 - Co-parent claim filed
 - Trial expiring
+- Batch import complete (Mode B)
 
 ### Legal and operational
+
 - Consent screens with read-back + 5s minimum
 - Separate self-enrol consent flow
 - Plain-English Privacy Policy + DPA
@@ -314,27 +583,40 @@ The minimum-viable product, fully scoped:
 - Privacy nutrition label populated
 
 ### Trust posture
+
 - iOS app source on public GitHub
 - Server E2EE module open-source
 - Protocol spec published
 - `security@myclick.app` + SECURITY.md
 - "What we store" public page
-- Founder blog with ≥3 launch-day posts
+- Founder blog with ≥3 launch-day posts (one explicitly on the school workflow)
 - Public commitment to paid audit at R500k MRR
 
 ### Onboarding (first 5 minutes)
+
+For parents:
 - Welcome screen with one-sentence pitch
-- 3-screen "how myClick works" explainer
+- 3-screen "how myClick works" explainer (covering both Mode A and Mode B at a high level)
 - Camera + Photos write + Location permissions
-- Create family flow
-- First adult self-enrolment (mandatory)
+- Create account flow
+- First adult self-enrolment (optional — skip if you don't want to be recognised in family photos)
 - First child enrolment OR "skip — add later"
 - "Take your first photo" CTA
 
+For schools (separate flow):
+- Welcome screen with school-specific pitch
+- 3-screen explainer covering school admin shell + first event Click + parent invite distribution
+- Same permissions
+- Create school account + first internal admin Click
+- Configure first premises polygon
+- Create first event Click + generate parent invite link
+- "Distribute the invite" CTA
+
 ### Settings screen
-- Family management
+
+- Account management
 - Premises management
-- Clicks (the user's list)
+- Clicks (the user's list, with per-Click drill-in)
 - Subscription status
 - Notifications preferences
 - App-lock toggle
@@ -343,31 +625,42 @@ The minimum-viable product, fully scoped:
 - Build version + open-source attribution
 
 ### Other locked v1.0 details
+
 - **Platform**: native Swift / SwiftUI iOS only. Android Kotlin in v2.0.
-- **Minimum device**: iPhone 12 / iOS 17+ (performance budget for realtime obscuring is tight; older devices get "app not compatible")
+- **Minimum device**: iPhone 12 / iOS 17+ (performance budget for realtime obscuring is tight; older devices get "app not compatible"). iPad support for institutional Mode B workflow.
 - **Languages**: English only at launch (Afrikaans, French, German, Dutch, Spanish in v1.2+)
 - **Crash reporting**: Apple-native via App Store Connect only (no third-party SDKs)
 - **Customer support**: founder-handled for first 6 months, 24-hour SLA promise; outsource to VA at ~50 tickets/week
 
 ---
 
-## 9. Roadmap beyond v1.0
+## 10. Roadmap beyond v1.0
 
 ### v1.1 – v1.5 (3 months post-launch polish wave)
+
 - Lock Screen widget (iOS 18+) — one-tap launch from sleep
 - Control Center camera button replacement
 - Action Button intent + setup guide
 - Camera Control hardware button binding (iPhone 16+)
 - Per-person obscuring styles (Sam = star, Lily = heart)
+- Per-Click per-purpose consent (internal-only, internal-and-newsletter, internal-and-public-socials)
 - Click admin moderation tools (mute, demote, message-all)
 - Notification granularity (per-Click mute, quiet hours)
 - Click search / find by code
 - Advanced premises shapes (multi-polygon, donut shapes)
 - Re-enrolment auto-reminder cadence
 
+### v1.2 – v1.5
+
+- RAW format support in Mode B (DNG / NEF / CR3 / ARW)
+- Video import (Mode B for video)
+- Multi-language support (Afrikaans, French, German, Dutch, Spanish)
+- School billing tier formalised (after closed-beta data)
+
 ### v2.0+ (6-12 months post-launch)
+
 - Native Android (Kotlin) — full reimplementation, ~4-6 months solo
-- School-broadcast policy layer (B2B sales motion)
+- School-broadcast policy layer (B2B sales motion — automatic premises-wide consent inheritance, currently each Click is independent)
 - 4K video capture
 - 60fps video
 - Self-service co-parent claim portal
@@ -378,49 +671,60 @@ The minimum-viable product, fully scoped:
 
 ---
 
-## 10. Launch strategy
+## 11. Launch strategy
 
-myClick has a **cold-start problem**: Clicks require clustered cohorts to form. Random downloads from 1000 different schools never form Clicks. The launch sequencing has to seed cohorts intentionally.
+myClick has had two cold-start problems historically. v2 of the brief changes which one is central.
+
+**The v1 thesis**: clicks require clustered cohorts to form. Random downloads from 1000 different schools never form Clicks. The launch sequencing has to seed cohorts intentionally.
+
+**The v2 thesis**: schools enforce adoption on their premises. The closed-beta seeds a single school, that school distributes invites, and parent adoption follows institutional pressure. The cold-start problem inverts — we don't recruit parents one by one; we recruit a school and let the school recruit its own parents.
 
 ### Three-phase rollout (~3 months from "code ready" to "App Store live")
 
-**Phase 1: Closed beta (6 weeks)**
-- Hand-pick 25-30 parents from ONE SA private school, ONE class (e.g. Grade 3 at School X)
-- Recruit a school-side ambassador FIRST — the chatty mom in the WhatsApp group, a PTA member, or a teacher
-- Onboard each parent personally
-- Debug enrolment, capture, sharing
-- Watch the first Click form organically
-- Test moment: the school sports day or class event during the 6 weeks
-- Gather quotes + testimonials for launch
+**Phase 1: Closed beta with one school (6 weeks)**
+
+- Recruit ONE SA private school (likely Kat-network or Carl-network, decided jointly)
+- The school commits to using myClick as their official photography policy during the beta
+- School admin onboards: sets up institutional account, creates first event Click(s) with premises polygons
+- School distributes parent invites for one or two specific Clicks (e.g., "Class 3B Photos" + "Sports Day 2026")
+- Aim for 50-100 parents onboarded across the beta school's classes
+- Debug enrolment, capture (Mode A), import (Mode B), sharing, batch processing
+- Watch the first institutional Click form organically
+- Test moment: the school sports day or class event during the 6 weeks (with the school's actual photographer)
+- Gather quotes + testimonials for launch from both parents and the school
 
 **Phase 2: TestFlight open beta (6 weeks)**
+
 - Up to 10,000 users via public TestFlight
-- Selective promotion via founder blog + LinkedIn
-- Fix bugs at scale
+- Targeted promotion to: SA private school administrators (LinkedIn) + parent community (founder blog + parenting press)
+- Fix bugs at scale, especially in Mode B (the path with the most variation across input formats)
 - Build the founder-transparency content library
-- Begin reaching out to mommy bloggers + SA tech press for launch coverage
+- Begin reaching out to mommy bloggers + SA tech press + private-school networks for launch coverage
 
 **Phase 3: App Store launch**
+
 - Coordinate with TechCentral / Daily Maverick / 702 / Cape Talk for launch-day coverage
 - Founder Q&A on Twitter / X / LinkedIn
 - Submit for App Store editorial via Apple's "Tell Us About Your App"
-- Founder post: "Why I built myClick"
+- Two founder posts: "Why I built myClick" (the parent story) + "How myClick fits the school workflow" (the school story)
 
 ### North-star metric
-**Active Clicks with 5+ shared children.** Not downloads, not even subscribers — Clicks. This metric captures the whole product working at once: ≥5 paying Pro subscribers + active sharing graph + at least one active premise + ongoing capture.
 
-**Targets**: 10 active Clicks by month 3 post-launch; 100 by month 9.
+**Active Clicks with 5+ shared children.** Not downloads, not subscribers — Clicks. This metric captures the whole product working at once: a real sharing graph with multiple consenting families.
+
+**Targets**: 10 active Clicks by month 3 post-launch; 100 by month 9. With the school GTM motion, a single school can plausibly contribute 10-30 of those Clicks (one institutional + multiple class + event Clicks), so the targets may be conservative if school adoption goes well.
 
 **Secondary diagnostics** (track, don't optimise):
 - Download → enrolment conversion
-- Solo-family-only weekly capture frequency
+- Solo-family-only weekly capture frequency (Mode A)
 - Click invitation acceptance rate
+- School Mode B batch volume per week
 - Pro trial → paid conversion
 - 30/60/90-day churn
 
 ---
 
-## 11. Team and roles
+## 12. Team and roles
 
 ### Carl Heinrich Mosterts — Founder / Engineering / Product
 - 50/50 time split with homefit.studio
@@ -429,7 +733,7 @@ myClick has a **cold-start problem**: Clicks require clustered cohorts to form. 
 - Product strategy
 - Co-creator of brand identity (collaborative with Kat)
 
-### Kat (proposed cofounder) — Brand / Marketing / Community
+### Kat (proposed cofounder) — Brand / Marketing / Community / Schools
 - Profile fit:
   - Parent in a private-school environment (lived experience of the use case)
   - Technical / IT background (won't need translation when Carl talks engineering)
@@ -441,10 +745,10 @@ myClick has a **cold-start problem**: Clicks require clustered cohorts to form. 
   - Marketing site
   - Founder-blog co-authoring (in Carl's voice, your editorial)
   - Mommy-blogger / influencer outreach
-  - Closed-beta school cohort recruitment
+  - **Closed-beta school recruitment + relationship management** (newly elevated given the school-first GTM thesis)
   - Press relationships (SA tech + parenting outlets)
   - Community management as Clicks form
-  - B2B school sales (v2.0 onwards)
+  - **School-segment GTM lead** (was v2.0 in v1 of brief; now v1.0)
 
 ### What Carl is NOT asking Kat to do
 - Engineering (Carl owns)
@@ -460,11 +764,12 @@ myClick has a **cold-start problem**: Clicks require clustered cohorts to form. 
 
 ---
 
-## 12. Equity and structure (proposed)
+## 13. Equity and structure (proposed)
 
 The following is a starting offer, not a take-it-or-leave-it. Negotiation is healthy at this stage.
 
 ### Proposed terms
+
 | Term | Value |
 |---|---|
 | Equity allocation to Kat | **30%** |
@@ -476,39 +781,45 @@ The following is a starting offer, not a take-it-or-leave-it. Negotiation is hea
 | Cofounder agreement template | Clerky (~$500 one-off) or SA startup lawyer (~R5-10k) |
 
 ### Why 30%
+
 - Earlier-stage joiners get more; later-stage get less
 - Joining month 3-4 of engineering (post-thesis, pre-launch) is the "shapes brand and launch but doesn't write the engineering" zone — 30% recognises this
+- The school-first GTM thesis elevates the marketing/community role: school relationships are now load-bearing, not nice-to-have
 - Anything below 25% will demotivate over a 4-year vest; above 35% over-pays for the role
 - Standard YC / Stripe Atlas template suggests 20-40% for non-technical cofounders at similar stages
 
 ### What this means in practice
+
 - If myClick is acquired for R10m in year 4 (vest fully complete), Kat clears R3m before tax
 - If Kat leaves at month 18 (50% vested), she retains 15% of the company
 - If Carl exits at month 18 (50% reverse-vested), he retains 35% and the remaining 35% returns to the company option pool
 - These numbers are illustrative — the agreement governs
 
 ### Cash compensation
+
 - Equity-only through launch + 3 months post-launch
 - If revenue trajectory supports it, transition to a small monthly stipend at month 12-15 post-launch (e.g. R10-20k/month)
 - All conditional on subscription revenue growth
 
 ---
 
-## 13. Money, timeline, and runway
+## 14. Money, timeline, and runway
 
 ### One-off cash needs (pre-launch)
+
 | Item | Estimated cost |
 |---|---|
 | DPIA (privacy consultancy) | R50-90k |
-| Privacy lawyer review (PP + ToS + DPA) | R15-30k |
+| Privacy lawyer review (PP + ToS + DPA + school-DPA template) | R20-40k |
 | Trademark registration (6 jurisdictions) | R30-60k |
 | Domain registration + variants | R5-10k |
 | Brand identity designer contractor (if needed beyond what Kat + Carl can produce) | R30-50k |
 | Cofounder agreement template | R5-10k |
 | Buffer | R30-50k |
-| **Total one-off** | **R165-300k** |
+| **Total one-off** | **R170-310k** |
 
 ### Ongoing monthly (pre-revenue)
+
 | Item | Cost |
 |---|---|
 | Outsourced DPO | R5-7.5k/month |
@@ -518,16 +829,18 @@ The following is a starting offer, not a take-it-or-leave-it. Negotiation is hea
 | **Total ongoing** | **R7-12k/month** |
 
 ### Source of capital (proposed)
+
 - Carl bootstraps from homefit cashflow + personal capital
 - No external fundraising for v1.0 — keeps ownership clean and reporting overhead zero
 - Re-evaluate at month 6 post-launch based on traction
 
 ### Timeline
+
 - **Cofounder agreement signed**: month 0 (target Q3 2026)
 - **Engineering begins**: month 0
 - **Brand identity sprint** (Carl + Kat, ~2-3 weeks): month 1
 - **Legal kickoff** (DPIA, trademark, privacy policy drafting): month 1, runs in parallel
-- **Closed beta**: month 12-13 (assuming Carl 50/50 split)
+- **Closed beta with school**: month 12-13 (assuming Carl 50/50 split)
 - **TestFlight open**: month 13-14
 - **App Store launch**: month 14-15
 - **v2.0 (Android)**: month 18-24
@@ -536,96 +849,121 @@ If Carl's homefit load lightens during the build, the timeline compresses toward
 
 ---
 
-## 14. Risks and what could kill this
+## 15. Risks and what could kill this
 
-Honest list, ranked by likelihood × impact:
+Honest list, ranked by likelihood × impact.
 
-### Cold-start failure
-The Click viral mechanic depends on critical mass at a single school. If the first closed-beta cohort doesn't form a Click successfully, we don't have a product.
-- **Mitigation**: hand-pick the seed cohort + recruit a school ambassador FIRST + saturate one class
-- **Kill criterion** (proposed): if fewer than 3 active Clicks form by month 3 post-launch, pause + reassess
+### School refuses or delays adoption (newly elevated)
+
+The v2 thesis hinges on the closed-beta school enforcing adoption on premises. If no school will commit, we fall back to the v1 thesis (chatty-mom-led parent recruitment) — which still works but is slower and harder.
+- **Mitigation**: Kat's network + Carl's network + private-school administrator outreach starting Month 1, not month 9. Pitch as a workflow tool (replaces their photo touch-up pain), not as a privacy tool (which they're already drowning in). Offer the closed-beta school free Pro for all their parents + free school account.
+- **Kill criterion** (proposed): if no school will commit by month 11 (one month before planned closed beta), we delay the closed beta and fall back to chatty-mom recruitment.
+
+### Cold-start failure within the school
+
+The school commits, but the parents don't onboard. Click forms with 3 parents instead of 50.
+- **Mitigation**: school distributes the invite as policy, not as suggestion ("our photography is processed through myClick — please install"). Founder + Kat available for parent onboarding sessions.
+- **Kill criterion**: if fewer than 30% of invited parents onboard within the 6-week closed beta, reassess product or onboarding friction.
 
 ### Face recognition accuracy on children
-Kids' faces change quickly under age 5; lighting + occlusion are real failure modes; the algorithm has to feel reliable or parents abandon.
-- **Mitigation**: fail-closed + review screen + suggested re-enrolment intervals + camera-only enrolment for embedding quality
+
+Kids' faces change quickly under age 5; lighting + occlusion are real failure modes; the algorithm has to feel reliable or parents abandon. Mode B accuracy on professional-photographer output (high resolution, varied lighting, sometimes deliberate motion blur) is a new variable.
+- **Mitigation**: fail-closed + review screen + suggested re-enrolment intervals + camera-only enrolment for embedding quality + per-batch review-by-grid UI for Mode B
 
 ### Apple App Review rejection
+
 Privacy claims and biometric processing of minors will get scrutinised. Possible rejection for "deceptive privacy claims" or "inappropriate processing of children's data."
-- **Mitigation**: open-source the entire app pre-submission; provide auditable claims; involve Apple's editorial team early via "Tell Us About Your App"
+- **Mitigation**: open-source the entire app pre-submission; provide auditable claims; involve Apple's editorial team early via "Tell Us About Your App"; have the school workflow ready as a "this is how it's actually used by a real institution" narrative
 
 ### Friendship-business risk
+
 The single biggest interpersonal risk. Wrong cofounder = product death + friendship loss.
 - **Mitigation**: signed cofounder agreement before equity grant + monthly retros + pre-committed exit ramp
 
 ### Competitor with full-time team beats us to market
+
 With a 12-14 month timeline at 50/50 commitment, a well-funded team could ship a similar product faster.
-- **Mitigation**: the open-source posture + community-driven trust is hard for VC-backed competitors to replicate without slowing themselves down; we win on credibility even if we lose on speed
+- **Mitigation**: the open-source posture + community-driven trust is hard for VC-backed competitors to replicate without slowing themselves down; the institutional Click + Mode B workflow is the differentiated thing nobody else is shipping; we win on credibility + workflow depth even if we lose on speed
 
 ### Legal exposure
-A POPIA / GDPR-K detail missed could trigger investigation + fine. We're processing minor biometrics, the highest-risk data category.
-- **Mitigation**: DPIA done properly + outsourced DPO + privacy lawyer review of all consent screens before launch
+
+A POPIA / GDPR-K detail missed could trigger investigation + fine. We're processing minor biometrics, the highest-risk data category. The school as data controller is a new role we have to get the DPA right on.
+- **Mitigation**: DPIA done properly + outsourced DPO + privacy lawyer review of all consent screens before launch + dedicated school-DPA template
 
 ### iOS platform shifts
+
 Apple changing AVFoundation, Vision, or biometric APIs (or restricting third-party camera apps further) could break the product.
 - **Mitigation**: avoid private APIs; build defensively; engage with Apple via developer relations channels
 
 ### Carl burnout (50/50 split is hard)
-12-14 months solo engineering at half-time, on a product where the privacy stakes mean shipping bugs has real consequences, while also running homefit, is a real risk.
-- **Mitigation**: realistic scope ceiling (the v1.0 list above is the hard line); honest monthly retros; willingness to delay launch over shipping broken trust
+
+12-14 months solo engineering at half-time, on a product where the privacy stakes mean shipping bugs has real consequences, while also running homefit, is a real risk. The v2 scope (Mode B + schools as v1 user) is bigger than v1's scope.
+- **Mitigation**: realistic scope ceiling (the v1.0 list above is the hard line); honest monthly retros; willingness to delay launch over shipping broken trust; explicit acknowledgement that schools-as-v1 is more work than parents-only
 
 ---
 
-## 15. Open questions where your input matters
+## 16. Open questions where your input matters
 
-These are not yet decided. Your input shapes the answer:
+These are not yet decided. Your input shapes the answer.
 
 1. **Brand identity direction.** Visual feel of the wordmark, signature colour, icon-mark concept, tone of voice. Co-creation, two-week sprint.
-2. **Closed-beta school selection.** Do you know a specific SA private school + class where you could be the on-the-ground ambassador? Or do we recruit through Carl's network?
-3. **Founder-blog cadence and voice.** Carl's voice or shared voice? Monthly? Bi-weekly? Long-form or short?
-4. **Trademark name confirmation.** myClick is the working brand. Do you see issues with it? Crew is the backup.
-5. **App Store screenshots and copy strategy.** Visual storytelling for the App Store listing is one of the highest-leverage marketing moves available.
-6. **Mommy-blogger / influencer / press list.** Do you have existing relationships in the SA parenting media ecosystem we should leverage?
-7. **B2B school relationships** (v2.0). Do you have any school administrators in your network who'd be interested in being early B2B pilots?
-8. **Tagline final selection.** *"Every click, only your people."* / *"For ours, not strangers."* / something better?
-9. **The "no Click yet" empty state copy.** What does the home screen say to a solo-family user with no Clicks formed? This is the most-viewed surface in the app pre-conversion.
-10. **Communication style on the founder blog when something goes wrong.** A real bug, a real legal challenge, a real piece of negative press — what's our voice? Tested ahead of time, not improvised.
+2. **Closed-beta school selection.** Do you know a specific SA private school where you or someone you know could be the on-the-ground ambassador AND administrator? This is now load-bearing (v2 thesis).
+3. **School pricing model.** Free-school + paid-parent (default proposal) vs flat school licence vs per-pupil. To validate with the first closed-beta school.
+4. **Per-Click per-purpose consent**. Should v1.0 ship with multiple consent purposes (internal-only, internal-and-newsletter, internal-and-public-socials) or just one toggle? Schools probably want the granularity; deferring to v1.1 saves scope; depends on the closed-beta school's appetite.
+5. **Founder-blog cadence and voice.** Carl's voice or shared voice? Monthly? Bi-weekly? Long-form or short? Should we publish a separate "school workflow" blog stream?
+6. **Trademark name confirmation.** myClick is the working brand. Crew is dropped as a backup. Need a new backup name candidate if the SA common-law check on `myclick.co.za` flags issues.
+7. **App Store screenshots and copy strategy.** Visual storytelling for the App Store listing is one of the highest-leverage marketing moves available. Two stories to tell now (parent + school) — likely two App Store-listing variants.
+8. **Mommy-blogger / influencer / press list.** Do you have existing relationships in the SA parenting media ecosystem we should leverage?
+9. **B2B school administrator relationships.** Now v1.0, not v2.0. Do you have any school administrators in your network we should start talking to now?
+10. **Tagline final selection.** *"Every click, only your people."* / *"For ours, not strangers."* / *"Your school, your families, your photos."* / something better?
+11. **The "no Click yet" empty state copy.** What does the home screen say to a solo-family user with no Clicks formed?
+12. **Communication style on the founder blog when something goes wrong.** A real bug, a real legal challenge, a real piece of negative press — what's our voice? Tested ahead of time, not improvised.
 
 ---
 
-## 16. Proposed next steps
+## 17. Proposed next steps
 
 If you say yes (or "yes-but-let's-talk"), here's the sequence:
 
 ### Week 1
+
 - Cofounder structure conversation (sleep-on-it after reading this; meet to discuss specifics, including any pushback on equity / vesting / terms)
 - Sign Mutual NDA (template-based)
 
 ### Week 2
+
 - Sign cofounder agreement (Clerky template, both review)
-- Trademark + domain clearance kicks off (Carl handles, Kat informed)
-- Open the public GitHub repo (private at first; flipped public around month 6)
+- Trademark + domain clearance kicks off (Carl handles, Kat informed) — paid attorney engagement, given the SA common-law risk on `myclick.co.za` and the live unrelated `myclick.ai` / `myclick.app` businesses to clear coexistence with
+- Open the private GitHub repo (already created at https://github.com/carlheinmostert/myClick; flipped to private 2026-05-27 because this brief is the first document inside it and contains Kat's offer terms; planned flip back to public ~month 6 once content is in place)
 
 ### Weeks 3-4 — Brand identity sprint
+
 - Wordmark, icon mark, signature colour, voice guide
-- Marketing site v0 (one-page splash)
+- Marketing site v0 (one-page splash with both parent and school stories)
 - App Store screenshot concepts
 
 ### Month 2 onwards
-- Carl: engineering begins in earnest (camera pipeline + Secure Enclave + family management)
-- Kat: founder blog post #1 ("Why we're building myClick"), mommy-blogger relationship-building, closed-beta school ambassador recruitment
+
+- Carl: engineering begins in earnest (account model + Click primitive + camera pipeline + Secure Enclave + Mode A)
+- Kat: founder blog post #1 ("Why we're building myClick"), mommy-blogger relationship-building, **closed-beta school administrator outreach** (newly elevated; not waiting for month 9)
 - Both: weekly 30-min cofounder sync; monthly retro
 
 ### Month 4-6
-- Privacy policy / DPA / ToS drafting (lawyer-engaged)
-- DPIA commissioned
+
+- Privacy policy / DPA / ToS drafting (lawyer-engaged), including a separate school-DPA template
+- DPIA commissioned (with the school workflow explicitly in scope)
 - Open-source protocol spec drafted (Carl-led)
+- Mode B implementation + batch UI
 
 ### Month 9-11
+
 - Engineering complete on v1.0
-- Closed-beta cohort recruited
+- **Closed-beta school confirmed and pre-onboarded**
 - Launch press relationships warmed
+- Parent + school onboarding flows tested against the closed-beta cohort's specifics
 
 ### Month 12-15
+
 - Beta phases run
 - App Store launch
 
@@ -633,9 +971,11 @@ If you say yes (or "yes-but-let's-talk"), here's the sequence:
 
 ## Closing
 
-This is a product Carl thinks the world needs, and he wants to build it with Kat specifically because of the rare combination she brings: parent, marketer, technically literate, in the right cultural community, with the right kind of personal trust.
+This is a product Carl thinks the world needs, and he wants to build it with Kat specifically because of the rare combination she brings: parent, marketer, technically literate, in the right cultural community, with the right kind of personal trust — and now, with v2 of this brief, the right network for school relationships that are load-bearing for our go-to-market.
 
-The plan is honest about the constraints — zero budget, 50/50 attention from Carl, real legal complexity, a cold-start growth problem, a 12-14 month build. It's also clear-eyed about what's strong: a genuine product opportunity nobody else is shipping, an open-source-first trust posture that scales without paid audits, a clean privacy story, and a viral mechanic with real social pressure baked in.
+The plan is honest about the constraints — zero budget, 50/50 attention from Carl, real legal complexity, a 12-14 month build that now includes a Mode B / institutional-workflow chapter. It is also clear-eyed about what is strong: a genuine product opportunity nobody else is shipping, an open-source-first trust posture that scales without paid audits, a clean privacy story in two postures (both honest, both positive), a school workflow replacement that schools genuinely want, and a viral mechanic with real social pressure baked in.
+
+The v2 revision strengthened the thesis significantly. The school use case isn't a future segment to bolt on — it's the keystone GTM hook, and it fits into the same product primitive (Click) that powers the parent use case. That insight came from Kat. The brief is better for it.
 
 Kat — take a week. Read this. Mark it up. Push back on what's wrong. Tell us what's missing. Then meet to discuss whether to do this together.
 
