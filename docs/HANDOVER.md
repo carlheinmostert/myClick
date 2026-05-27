@@ -1,8 +1,10 @@
 # myClick — Handover to Next Claude Session
 
-*Last update: 2026-05-27 · By Carl Heinrich Mosterts*
+> **DEPRECATED 2026-05-27 (evening).** This document is a historical snapshot from the morning of 2026-05-27 (brief v1). The authoritative source of truth is now [docs/myClick_founding_brief.md](myClick_founding_brief.md) (brief v2, revised the same evening), which supersedes the 18-decision table below in several substantial ways: Family is no longer a primitive (Click is the universal one); accounts replace families as the principal unit; schools are a v1.0 user (not v2.0); Mode B import processing is in v1.0; Crew is dropped as the backup brand name. Contents below are preserved for reference but should not be relied upon as current. Name spellings in this file are also outdated — see the brief for the correct forms.
 
-This document is the entry point for the next Claude Code session working in the new **myClick** project folder. Read this first, then `myclick-founding-brief.md` for product depth.
+*Original: 2026-05-27 morning · By Carl Heinrich Mosterts*
+
+This document was the entry point for the next Claude Code session working in the new **myClick** project folder. Superseded by the v2 brief — read [docs/myClick_founding_brief.md](myClick_founding_brief.md) instead.
 
 ## Table of Contents
 

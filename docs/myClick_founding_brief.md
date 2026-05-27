@@ -1,6 +1,6 @@
 # myClick — Founding Brief
 
-*Prepared for Kat · By Carl Heinrich Mosterts · v2, 2026-05-27*
+*Prepared for Cat · By Carl-Hein Mostert · v2, 2026-05-27*
 
 > A working document, refined through two design sessions on 2026-05-27 — the initial product workshop in the morning and an architecture grilling in the evening that materially clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user). Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
@@ -43,7 +43,7 @@ Photos never leave the device or workflow unobscured. The underlying biometric d
 
 ## 2. The problems we're solving
 
-There are two distinct workflows that today work badly. v1 of this brief framed only the parent half; the v2 revision (after Kat's conversation with schools) recognises both as v1.0 targets.
+There are two distinct workflows that today work badly. v1 of this brief framed only the parent half; the v2 revision (after Cat's conversation with schools) recognises both as v1.0 targets.
 
 ### The parent's problem
 
@@ -65,7 +65,7 @@ There are two distinct workflows that today work badly. v1 of this brief framed 
 
 Nobody is shipping a solution that addresses both halves of this pair. Existing apps (ObscuraCam from the Guardian Project, AnonyShield) are post-capture forensic utilities aimed at journalists and activists; none target the parent-school pair, none form social graphs, none monetise.
 
-**The strategic insight that emerged after Kat's conversation with schools**: the school's pain is the more concentrated workflow. The parent's pain is real but diffuse. The school is the one with a person on staff whose Tuesday afternoon is photo touch-up. If myClick replaces that workflow, the school adopts the app *and* enforces it on premises. The class WhatsApp group doesn't randomly form Clicks; the school does. This dramatically compresses the cold-start problem we used to think was the central go-to-market risk.
+**The strategic insight that emerged after Cat's conversation with schools**: the school's pain is the more concentrated workflow. The parent's pain is real but diffuse. The school is the one with a person on staff whose Tuesday afternoon is photo touch-up. If myClick replaces that workflow, the school adopts the app *and* enforces it on premises. The class WhatsApp group doesn't randomly form Clicks; the school does. This dramatically compresses the cold-start problem we used to think was the central go-to-market risk.
 
 The competitive landscape is empty in the camera-first / institutional-workflow slice. Existing camera apps don't form social graphs. Existing forensic blur tools are post-hoc and aimed at journalists. None operate as both a parent's camera and a school's workflow tool.
 
@@ -216,7 +216,7 @@ The paywall sits at the moment of *peak demonstrated value* — after weeks of f
 
 ## 5. Schools as a first-class user
 
-This section is new in v2 of the brief. It captures the strategic shift that emerged from Kat's conversation with schools and the architecture grilling that followed.
+This section is new in v2 of the brief. It captures the strategic shift that emerged from Cat's conversation with schools and the architecture grilling that followed.
 
 ### Why schools matter from day one
 
@@ -443,7 +443,7 @@ Not recommended (taken by domain investors or unrelated businesses):
 - myclick.app, myclick.ai — live unrelated businesses
 - myclick.co.za — held by SA business "360 Tech" since 2008 (the main SA-specific brand risk; attorney to evaluate)
 
-### Visual identity direction (open — collaborative work between Carl and Kat)
+### Visual identity direction (open — collaborative work between Carl and Cat)
 
 - Wordmark + icon mark (single iconic glyph that works as the home-screen icon)
 - Direction sketch: the "C" of Click stylised as a camera shutter aperture
@@ -683,7 +683,7 @@ myClick has had two cold-start problems historically. v2 of the brief changes wh
 
 **Phase 1: Closed beta with one school (6 weeks)**
 
-- Recruit ONE SA private school (likely Kat-network or Carl-network, decided jointly)
+- Recruit ONE SA private school (likely Cat-network or Carl-network, decided jointly)
 - The school commits to using myClick as their official photography policy during the beta
 - School admin onboards: sets up institutional account, creates first event Click(s) with premises polygons
 - School distributes parent invites for one or two specific Clicks (e.g., "Class 3B Photos" + "Sports Day 2026")
@@ -726,14 +726,14 @@ myClick has had two cold-start problems historically. v2 of the brief changes wh
 
 ## 12. Team and roles
 
-### Carl Heinrich Mosterts — Founder / Engineering / Product
+### Carl-Hein Mostert — Founder / Engineering / Product
 - 50/50 time split with homefit.studio
 - Native Swift + SwiftUI iOS engineering
 - Server architecture (Supabase backend, reusing some homefit muscle)
 - Product strategy
-- Co-creator of brand identity (collaborative with Kat)
+- Co-creator of brand identity (collaborative with Cat)
 
-### Kat (proposed cofounder) — Brand / Marketing / Community / Schools
+### Cat Hermida (proposed cofounder) — Brand / Marketing / Community / Schools
 - Profile fit:
   - Parent in a private-school environment (lived experience of the use case)
   - Technical / IT background (won't need translation when Carl talks engineering)
@@ -750,7 +750,7 @@ myClick has had two cold-start problems historically. v2 of the brief changes wh
   - Community management as Clicks form
   - **School-segment GTM lead** (was v2.0 in v1 of brief; now v1.0)
 
-### What Carl is NOT asking Kat to do
+### What Carl is NOT asking Cat to do
 - Engineering (Carl owns)
 - Customer support tickets in launch period (Carl handles first 6 months; outsource to VA later)
 - Fundraising (Carl will lead if/when it becomes relevant)
@@ -772,12 +772,12 @@ The following is a starting offer, not a take-it-or-leave-it. Negotiation is hea
 
 | Term | Value |
 |---|---|
-| Equity allocation to Kat | **30%** |
+| Equity allocation to Cat | **30%** |
 | Carl's equity | 70% (subject to reverse-vesting protections) |
 | Vesting | 4-year linear vest |
-| Cliff | 1-year cliff (Kat exits with 0% equity if she leaves or is terminated before month 12) |
+| Cliff | 1-year cliff (Cat exits with 0% equity if she leaves or is terminated before month 12) |
 | Acceleration | Double-trigger (acquisition + termination-without-cause within 12 months) |
-| Reverse-vesting on Carl | Carl's equity reverse-vests on the same 4-year schedule, protecting Kat from "Carl walks away in year 2 with 70%" scenarios |
+| Reverse-vesting on Carl | Carl's equity reverse-vests on the same 4-year schedule, protecting Cat from "Carl walks away in year 2 with 70%" scenarios |
 | Cofounder agreement template | Clerky (~$500 one-off) or SA startup lawyer (~R5-10k) |
 
 ### Why 30%
@@ -790,8 +790,8 @@ The following is a starting offer, not a take-it-or-leave-it. Negotiation is hea
 
 ### What this means in practice
 
-- If myClick is acquired for R10m in year 4 (vest fully complete), Kat clears R3m before tax
-- If Kat leaves at month 18 (50% vested), she retains 15% of the company
+- If myClick is acquired for R10m in year 4 (vest fully complete), Cat clears R3m before tax
+- If Cat leaves at month 18 (50% vested), she retains 15% of the company
 - If Carl exits at month 18 (50% reverse-vested), he retains 35% and the remaining 35% returns to the company option pool
 - These numbers are illustrative — the agreement governs
 
@@ -813,7 +813,7 @@ The following is a starting offer, not a take-it-or-leave-it. Negotiation is hea
 | Privacy lawyer review (PP + ToS + DPA + school-DPA template) | R20-40k |
 | Trademark registration (6 jurisdictions) | R30-60k |
 | Domain registration + variants | R5-10k |
-| Brand identity designer contractor (if needed beyond what Kat + Carl can produce) | R30-50k |
+| Brand identity designer contractor (if needed beyond what Cat + Carl can produce) | R30-50k |
 | Cofounder agreement template | R5-10k |
 | Buffer | R30-50k |
 | **Total one-off** | **R170-310k** |
@@ -838,7 +838,7 @@ The following is a starting offer, not a take-it-or-leave-it. Negotiation is hea
 
 - **Cofounder agreement signed**: month 0 (target Q3 2026)
 - **Engineering begins**: month 0
-- **Brand identity sprint** (Carl + Kat, ~2-3 weeks): month 1
+- **Brand identity sprint** (Carl + Cat, ~2-3 weeks): month 1
 - **Legal kickoff** (DPIA, trademark, privacy policy drafting): month 1, runs in parallel
 - **Closed beta with school**: month 12-13 (assuming Carl 50/50 split)
 - **TestFlight open**: month 13-14
@@ -856,13 +856,13 @@ Honest list, ranked by likelihood × impact.
 ### School refuses or delays adoption (newly elevated)
 
 The v2 thesis hinges on the closed-beta school enforcing adoption on premises. If no school will commit, we fall back to the v1 thesis (chatty-mom-led parent recruitment) — which still works but is slower and harder.
-- **Mitigation**: Kat's network + Carl's network + private-school administrator outreach starting Month 1, not month 9. Pitch as a workflow tool (replaces their photo touch-up pain), not as a privacy tool (which they're already drowning in). Offer the closed-beta school free Pro for all their parents + free school account.
+- **Mitigation**: Cat's network + Carl's network + private-school administrator outreach starting Month 1, not month 9. Pitch as a workflow tool (replaces their photo touch-up pain), not as a privacy tool (which they're already drowning in). Offer the closed-beta school free Pro for all their parents + free school account.
 - **Kill criterion** (proposed): if no school will commit by month 11 (one month before planned closed beta), we delay the closed beta and fall back to chatty-mom recruitment.
 
 ### Cold-start failure within the school
 
 The school commits, but the parents don't onboard. Click forms with 3 parents instead of 50.
-- **Mitigation**: school distributes the invite as policy, not as suggestion ("our photography is processed through myClick — please install"). Founder + Kat available for parent onboarding sessions.
+- **Mitigation**: school distributes the invite as policy, not as suggestion ("our photography is processed through myClick — please install"). Founder + Cat available for parent onboarding sessions.
 - **Kill criterion**: if fewer than 30% of invited parents onboard within the 6-week closed beta, reassess product or onboarding friction.
 
 ### Face recognition accuracy on children
@@ -933,8 +933,8 @@ If you say yes (or "yes-but-let's-talk"), here's the sequence:
 ### Week 2
 
 - Sign cofounder agreement (Clerky template, both review)
-- Trademark + domain clearance kicks off (Carl handles, Kat informed) — paid attorney engagement, given the SA common-law risk on `myclick.co.za` and the live unrelated `myclick.ai` / `myclick.app` businesses to clear coexistence with
-- Open the private GitHub repo (already created at https://github.com/carlheinmostert/myClick; flipped to private 2026-05-27 because this brief is the first document inside it and contains Kat's offer terms; planned flip back to public ~month 6 once content is in place)
+- Trademark + domain clearance kicks off (Carl handles, Cat informed) — paid attorney engagement, given the SA common-law risk on `myclick.co.za` and the live unrelated `myclick.ai` / `myclick.app` businesses to clear coexistence with
+- Open the private GitHub repo (already created at https://github.com/carlheinmostert/myClick; flipped to private 2026-05-27 because this brief is the first document inside it and contains Cat's offer terms; planned flip back to public ~month 6 once content is in place)
 
 ### Weeks 3-4 — Brand identity sprint
 
@@ -945,7 +945,7 @@ If you say yes (or "yes-but-let's-talk"), here's the sequence:
 ### Month 2 onwards
 
 - Carl: engineering begins in earnest (account model + Click primitive + camera pipeline + Secure Enclave + Mode A)
-- Kat: founder blog post #1 ("Why we're building myClick"), mommy-blogger relationship-building, **closed-beta school administrator outreach** (newly elevated; not waiting for month 9)
+- Cat: founder blog post #1 ("Why we're building myClick"), mommy-blogger relationship-building, **closed-beta school administrator outreach** (newly elevated; not waiting for month 9)
 - Both: weekly 30-min cofounder sync; monthly retro
 
 ### Month 4-6
@@ -971,12 +971,12 @@ If you say yes (or "yes-but-let's-talk"), here's the sequence:
 
 ## Closing
 
-This is a product Carl thinks the world needs, and he wants to build it with Kat specifically because of the rare combination she brings: parent, marketer, technically literate, in the right cultural community, with the right kind of personal trust — and now, with v2 of this brief, the right network for school relationships that are load-bearing for our go-to-market.
+This is a product Carl thinks the world needs, and he wants to build it with Cat specifically because of the rare combination she brings: parent, marketer, technically literate, in the right cultural community, with the right kind of personal trust — and now, with v2 of this brief, the right network for school relationships that are load-bearing for our go-to-market.
 
 The plan is honest about the constraints — zero budget, 50/50 attention from Carl, real legal complexity, a 12-14 month build that now includes a Mode B / institutional-workflow chapter. It is also clear-eyed about what is strong: a genuine product opportunity nobody else is shipping, an open-source-first trust posture that scales without paid audits, a clean privacy story in two postures (both honest, both positive), a school workflow replacement that schools genuinely want, and a viral mechanic with real social pressure baked in.
 
-The v2 revision strengthened the thesis significantly. The school use case isn't a future segment to bolt on — it's the keystone GTM hook, and it fits into the same product primitive (Click) that powers the parent use case. That insight came from Kat. The brief is better for it.
+The v2 revision strengthened the thesis significantly. The school use case isn't a future segment to bolt on — it's the keystone GTM hook, and it fits into the same product primitive (Click) that powers the parent use case. That insight came from Cat. The brief is better for it.
 
-Kat — take a week. Read this. Mark it up. Push back on what's wrong. Tell us what's missing. Then meet to discuss whether to do this together.
+Cat — take a week. Read this. Mark it up. Push back on what's wrong. Tell us what's missing. Then meet to discuss whether to do this together.
 
 — Carl
