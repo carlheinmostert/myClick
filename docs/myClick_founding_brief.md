@@ -1,8 +1,38 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2, 2026-05-27*
+*Prepared for Cat · By Carl-Hein Mostert · v2.1, 2026-05-27*
 
-> A working document, refined through two design sessions on 2026-05-27 — the initial product workshop in the morning and an architecture grilling in the evening that materially clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user). Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
+> A working document, refined through three design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), and a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
+
+## Revision history
+
+Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
+
+### v2.1 — 2026-05-27 evening (billing model reframe)
+
+| Section | Original | Changed to | Why |
+|---|---|---|---|
+| §4 The paywall trigger | "First Click free; Pro subscription required to create or join any additional Click; every member of a Pro-gated Click must themselves be on Pro." Tiered into "Family plan" and "Institutional plan." | Photographer-licence model: every account starts with one free personal licence (own family Click only); additional licences are paid on a single volume curve (R49 → R15 per licence/month); licence is the unit, assigned to a specific person; subjects pay nothing, photographers pay. Section renamed "How payment works — photographer licences." | The earlier model conflated subjects (parents opting their kids in) with photographers (people capturing). Charging every Click member created parent-side friction at the exact moment we want zero friction. The licence-as-unit model lets the same mechanic scale from one chatty mom to a 500-pupil school without separate plan tiers. Carl's principle: *"if you're taking a photo, you should be paying; if you're a subject, you shouldn't be."* |
+| §5 Pricing for schools | "Free school account + paid parents" tentatively proposed; revisit after closed-beta. Listed three candidate models. | Schools buy photographer licences in bulk on the same volume curve as everyone else. Concrete pricing table by typical SA private-school size. One bill, one management UI. No separate "Institutional plan" name. | "Free school + paid parents" didn't survive the photographer-licence reframe. Schools have budget for tools; parents don't. Aligning payment with budget-holders is the right matching. |
+| §9 Subscription | "Pro paywall at Create / Join an additional Click"; "every member of a Pro-gated Click must be on Pro." | Restated around licence inventory ("account holds N licences, assigns to N people"), the two-sided grant on `can_capture` as the billing moment, free-baseline scope, and licence transfer / revocation. Subsection renamed "Subscription and licences." | Aligns v1.0 spec with the v2.1 billing model. |
+| §14 Money, timeline, runway | Cost side only; no forward revenue projection. | Added "Revenue at scale (year-3 projection)" subsection: conservative adoption mix of single-licence individuals + small/medium/large/enterprise schools → ~R1.47M MRR. Well above the R500k MRR audit-trigger threshold. | Carl asked that the stats and estimates from the design conversation land in the brief so Cat sees the unit economics, not just the model. |
+| §16 Open questions | Listed "school pricing model" (#3) as TBD. | Removed (resolved); added "free-baseline scope UX" question — what does the upsell screen look like when a user tries to capture in a non-family Click without holding a paid licence? | Question resolved by the photographer-licence model. New question is the most-visible downstream UX surface. |
+
+### v2 — 2026-05-27 evening (architecture grilling)
+
+| Section | Original | Changed to | Why |
+|---|---|---|---|
+| §3 Principal unit | Family-as-principal; Family and Click as two distinct primitives. | Account-as-principal. One human = one account. "Family" is no longer an architectural concept — it's just the first Click an account creates. | The Family/Click duality was redundant. Schools didn't fit the Family shape. Collapsing to one primitive (Click) made the data model consistent and let schools land as first-class users. |
+| §4 The Click | "The Click — the social feature" — described as the viral mechanic + paywall trigger only. | "Clicks — the universal primitive" — describes Click as the universal grouping concept (family, class, school, sports team are all Clicks), with three orthogonal member attributes (`is_biometrically_enrolled`, `can_capture`, `is_admin`). | The same primitive now scales from four members to four hundred without changing shape. |
+| §5 New section | (Did not exist) | Added "Schools as a first-class user" describing the institutional use case, the workflow it replaces, and the implications for v1.0 scope + GTM. | Kat-the-then-name conversation with schools surfaced that schools' manual photo-touch-up workflow is the keystone GTM hook. Architecturally, schools fit cleanly as Click admins. Promoting to v1.0. |
+| §3 How the product works | Camera-only model. | Mode A (in-app capture, originals-never-touch-disk) and Mode B (import processing, replaces manual touch-up) as separate primitives. | Schools commission professional photographers; pros use DSLRs, not iPhones. Mode B absorbs that workflow. Privacy claim is restated as two postures (both honest, both positive). |
+| §8 Brand | Crew listed as backup name; domain shortlist speculative. | Crew dropped as backup (trademark research showed it's blocked); verified-available domain shortlist; SA common-law mark risk flagged. | Trademark + domain research returned blocking evidence for Crew. New backup name candidate is TBD. |
+
+### v1 — 2026-05-27 morning (initial workshop)
+
+| Section | Original | Changed to | Why |
+|---|---|---|---|
+| All | Did not exist | Initial concept document with 18 locked design decisions; Family-as-principal data model; schools deferred to v2.0; Pro-subscription business model. | Foundational starting point. Worked through trigger semantics, premises, principal unit, biometric storage, failure modes, pool mechanics, revocation, photo pipeline, platform, video pipeline, business model, legal jurisdictions, trust posture, enrolment UX, brand, MVP scope, launch strategy, cofounder structure. |
 
 ## Table of Contents
 
@@ -200,17 +230,39 @@ A small chip in the viewfinder shows which Clicks are active right now ("Active:
 - 30-day soft-delete on account close, hard delete after.
 - Right-of-access JSON export available on request.
 
-### The paywall trigger
+### How payment works — photographer licences
 
-- The first Click on your account is **free forever**. For a parent, this is your family. For a school, this is your internal admin shell.
-- Pro subscription is required to **create or join any additional Click**.
-- 30-day no-card free trial activates at first paywall touch
-- Consumer pricing: R69/mo or R699/yr (SA); $4.99/mo or $44.99/yr international
-- School pricing TBD (open — see §16). Likely either a flat school licence or a per-pupil annual rate, to be validated with the first closed-beta school.
-- Apple Family Sharing supported (dad gets Pro free if mom subscribes)
-- Every member of a Click whose Click is Pro-gated must themselves be on Pro (no free-riders subsidized by a paying creator)
+The unit of payment is a **photographer licence**. Each licence is held by an account and assigned to a specific person — themselves, a family member, a school staffer. A licence grants the assignee the ability to be a photographer (`can_capture = true`) in any Click where they've been granted that permission.
 
-The paywall sits at the moment of *peak demonstrated value* — after weeks of free family use, when 22 school parents are inviting you to join the class Click, or when your school invites you to opt your child into Admin Photos. That conversion moment is the strongest possible.
+The governing principle, locked after the billing reframe: **photographers pay; subjects don't.** The act being monetised is *taking the photo* — not appearing in one, and not opting a child into a Click. Parents whose only role is consenting to their child appearing in a school's photos pay nothing, ever.
+
+**Free baseline:** every account starts with **one free personal licence**, good only for capturing in their own family Click. The vast majority of personal users — anyone whose only photography happens inside their household — pay nothing.
+
+**Paid licences:** to capture in any non-family Click (a class WhatsApp Click, a school's Admin Photos Click, a sports team Click), the photographer needs a paid licence. Either:
+
+- The photographer's own account purchases one (a parent buying their own licence so they can be a photographer in their class Click)
+- Another account purchases and assigns one (a school buying 5 licences and assigning them to 5 staff)
+
+**Volume pricing — one curve, no tier names:**
+
+| Licences bought | Per-licence/mo (SA) | International | Common buyer |
+|---|---|---|---|
+| 1 | R49 | $3.49 | Individual photographer in non-family Clicks |
+| 2-4 | R45 | $3.19 | Household with multiple adult photographers |
+| 5-19 | R39 | $2.79 | Small school, sports club, photography collective |
+| 20-49 | R29 | $2.09 | Medium school |
+| 50-199 | R19 | $1.39 | Large school |
+| 200+ | R15 | $1.09 | Enterprise school or school district |
+
+Annual pricing equivalent to ~10 months billed monthly (2 months free for annual commit).
+
+**The assignment moment is the billing moment.** When a Click admin proposes `can_capture` to a member, the member sees a single screen: *"Anna at Greenfield wants you to be a photographer at Greenfield Admin Photos. You'll need a photographer licence — either your own (R49/mo) or one Anna is offering from her school's licences. Accept or decline."* Two-sided grant; one UX flow; the consent moment and the billing moment are the same moment.
+
+**30-day no-card free trial** activates at the first paid-licence purchase. **Apple Family Sharing** applies at the personal level — your one paid licence extends to up to 6 iCloud-Family members via Apple's standard mechanism.
+
+The "Pro subscription" and "every member of a Pro-gated Click must be on Pro" framing from earlier drafts is retired — see [Revision history](#revision-history) for the rationale. The licence-as-unit model is what scales from a chatty mom to a 500-pupil school without separate "Family plan / Institutional plan" tier names.
+
+The paywall sits at the moment of *peak demonstrated value* — when an admin invites you to be a photographer in a shared Click, or when a school staffer is granted a licence by their administrator. That conversion moment is the strongest possible: the user has already lived in the product, and someone they trust is asking them to take on the capturer role.
 
 ---
 
@@ -272,15 +324,24 @@ There are real product implications to schools being a v1.0 user:
 - **EXIF audit stamp** — output photos carry `Processed via myClick · Click: <click-id> · v1.0`. This is the audit trail that survives the photo into the school's CMS and into any compliance review.
 - **Format support** — initial Mode B supports HEIC and JPEG (the formats schools actually deliver from photographers and from staff iPhones). RAW formats (DNG / NEF / CR3 / ARW) deferred to v1.2.
 
-### Pricing for schools (open)
+### Pricing for schools
 
-The consumer pricing (R69/mo or $4.99/mo per parent) doesn't make sense for an institutional account. Three candidate models:
+Schools buy photographer licences in bulk on the same volume curve as everyone else (see §4). The school account purchases N licences and assigns each one to a specific staff member's personal account (marketing officer, sports coach, headmaster's PA, contracted event photographer). Each licensed staffer can then be granted `can_capture` in any of the school's Clicks.
 
-- **Free school account + paid parents**: the school's marketing iPad runs myClick for free; parents pay individually. School absorbs no cost; the upside is that the school's adoption forces parent conversion. Simplest model.
-- **Flat-fee school licence**: R500-2000/mo per school depending on size. School pays; parents pay nothing. School-side adoption easier but parent-side network effect weaker.
-- **Per-pupil annual rate**: R20-50/pupil/year. Linearly scales. Cleanest from a budgeting perspective for schools.
+Typical SA private-school sizes:
 
-We don't know which works yet. To be validated with the first closed-beta school. Default assumption for now: free-school + paid-parent, because it's simplest and doesn't add a parallel commercial track at launch.
+| School profile | Pupils | Typical capturer staff | Tier | Per-licence/mo | Total/mo |
+|---|---|---|---|---|---|
+| Small private school | Under 100 | 2 (head + one teacher) | 2-4 | R45 | R90 |
+| Medium private school | 100-500 | 5 (marketing + head + 2 teachers + sports coach) | 5-19 | R39 | R195 |
+| Large private school | 500-1,500 | 15 (marketing team + various coaches + senior staff) | 5-19 | R39 | R585 |
+| Enterprise school or district | 1,500+ | 30 | 20-49 | R29 | R870 |
+
+Schools may need additional capacity for special events (e.g., contracted event photographer at graduation); the volume curve continues linearly, so adding a 4th or 31st licence is incremental, not tier-bumping.
+
+The school pays one bill, gets one management UI to allocate, transfer, and revoke seats. Parents whose children appear in school photos pay nothing. Parents who want to be photographers in their own non-school Clicks (a class WhatsApp Click, a friend group) buy a single licence on their own account at R49/mo.
+
+There is no separate "Institutional plan" name. The volume curve is the only differentiator — and the school's procurement person sees a familiar per-seat structure that maps cleanly to budgeting conventions.
 
 ---
 
@@ -546,16 +607,18 @@ The minimum-viable product, fully scoped. v2 of the brief expands the v1.0 scope
 - Audit log of consent events + Click membership changes + revocations + capturer grant acceptances
 - App-lock with Face ID / Touch ID / Passcode
 
-### Subscription
+### Subscription and licences
 
-- StoreKit 2 integration
-- First Click free forever
-- Pro paywall at "Create / Join an additional Click"
-- 30-day no-card free trial
-- Consumer pricing as documented above
-- School pricing: free school account at v1.0 (paid parents); revisit after closed-beta
-- Apple Family Sharing
-- Restore purchases
+- StoreKit 2 integration for licence purchase + per-account inventory
+- Free baseline: 1 personal licence per account (covers own family Click only)
+- Paid licences: per-licence/month, volume-tiered (see §4 for full pricing table)
+- Account-held licence inventory: any account can hold N licences, assign each to a specific person
+- Two-sided grant: admin proposes `can_capture` + offers a licence; assignee accepts; assignment activates
+- Licence revocation: licence-holder can revoke at any time; revoked photographer loses `can_capture` immediately on all the Click contexts the licence covered
+- Licence transfer: re-assign an existing licence from one person to another (e.g., a staffer leaves; school reassigns their licence to a new hire)
+- 30-day no-card free trial at first paid licence purchase
+- Apple Family Sharing applies at the personal level (your one paid licence extends to up to 6 iCloud-Family members via Apple's standard mechanism)
+- Restore purchases via in-app UI
 
 ### Notifications
 
@@ -828,6 +891,30 @@ The following is a starting offer, not a take-it-or-leave-it. Negotiation is hea
 | Apple Developer Program | already paid (homefit) |
 | **Total ongoing** | **R7-12k/month** |
 
+### Revenue at scale (year-3 projection)
+
+Conservative mix under the v2.1 photographer-licence model:
+
+| Segment | Volume | Avg revenue per buyer | Monthly contribution |
+|---|---|---|---|
+| Single-licence individuals (chatty moms, hobby photographers, friend-group organisers) | 5,000 | R49/mo | R245,000 |
+| Small schools (2-4 licences) | 200 | R400/mo | R80,000 |
+| Medium schools (5-19 licences) | 500 | R900/mo | R450,000 |
+| Large schools (20-49 licences) | 250 | R2,000/mo | R500,000 |
+| Enterprise schools / school districts (50+ licences) | 50 | R4,000/mo | R200,000 |
+| **Total** | | | **~R1,475,000 MRR** |
+
+Two reference targets to compare against:
+
+- **Breakeven**: ~R30-50k MRR (covers DPO + hosting + a part-time VA at ~50 tickets/week)
+- **Audit trigger**: R500k MRR (the trust-stack commitment to a paid third-party audit when we reach this)
+
+At the conservative year-3 mix above, we clear both thresholds comfortably. Even if school adoption is half what's projected, we hit R450-500k MRR — still strong.
+
+The real execution risk is **sales-cycle length on the institutional side**. Schools take longer to close than parents subscribe. If we hit 50 schools in year 1 instead of 100, we're under breakeven and leaning on the Family-individual tail. Mitigation: the closed-beta school is a flagship case study used to compress year-2 sales cycles.
+
+Comparison with the retired v1/v2 "every member pays Pro" model: that model would have driven ~5x higher revenue per individual school (R13,800/mo per 200-parent school vs ~R2,000/mo under licence-based) but with significantly higher parent-side friction at the moment of joining. The v2.1 model trades revenue-per-school for adoption velocity, and aligns payment with budget-holders (schools have budget; parents don't).
+
 ### Source of capital (proposed)
 
 - Carl bootstraps from homefit cashflow + personal capital
@@ -908,7 +995,7 @@ These are not yet decided. Your input shapes the answer.
 
 1. **Brand identity direction.** Visual feel of the wordmark, signature colour, icon-mark concept, tone of voice. Co-creation, two-week sprint.
 2. **Closed-beta school selection.** Do you know a specific SA private school where you or someone you know could be the on-the-ground ambassador AND administrator? This is now load-bearing (v2 thesis).
-3. **School pricing model.** Free-school + paid-parent (default proposal) vs flat school licence vs per-pupil. To validate with the first closed-beta school.
+3. **Free-baseline scope — UX at the upsell moment.** A user with only their free personal licence tries to capture in a non-family Click for the first time (e.g., they've been added as a photographer to the class WhatsApp Click). The system needs to upsell a paid licence at that moment. The screen they see is the most-load-bearing pre-conversion UX surface — copy, framing, single-CTA-vs-two, "your own R49 licence" vs "accept the one being offered to you." Worth getting right before launch.
 4. **Per-Click per-purpose consent**. Should v1.0 ship with multiple consent purposes (internal-only, internal-and-newsletter, internal-and-public-socials) or just one toggle? Schools probably want the granularity; deferring to v1.1 saves scope; depends on the closed-beta school's appetite.
 5. **Founder-blog cadence and voice.** Carl's voice or shared voice? Monthly? Bi-weekly? Long-form or short? Should we publish a separate "school workflow" blog stream?
 6. **Trademark name confirmation.** myClick is the working brand. Crew is dropped as a backup. Need a new backup name candidate if the SA common-law check on `myclick.co.za` flags issues.
