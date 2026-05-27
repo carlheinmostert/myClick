@@ -1,12 +1,19 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2.1, 2026-05-27*
+*Prepared for Cat · By Carl-Hein Mostert · v2.2, 2026-05-27*
 
-> A working document, refined through three design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), and a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
+> A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, and a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5). See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
 ## Revision history
 
 Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
+
+### v2.2 — 2026-05-27 evening (no-KYC clarification)
+
+| Section | Original | Changed to | Why |
+|---|---|---|---|
+| §5 Schools — new subsection "How we know who's really opting in" | Brief didn't address the identity-verification question; readers (especially Cat as a marketer) would reasonably ask "how do we know fraudulent opt-ins won't happen?" | Added a subsection explaining the three-layer self-protection model: biometric self-protection (you can only opt in faces you have), capture-side ACL (opting in doesn't grant recognition rights to others), and admin approval as soft spot-check. Cross-references Decision #12's co-parent claim flow as the one place real verification matters. | Question raised explicitly by Carl during the design grilling. Without this clarification, the brief invites the question "should we KYC?" — which we don't want to. Capturing the answer up-front prevents a long-discussion side-quest later. |
+| §7 Legal posture (School-specific subsection) | Did not address identity-verification framing | Added one sentence noting the legal robustness of the consent flow rests on biometric+ACL self-protection, not identity verification. | Aligns the legal posture description with the v2.2 model. |
 
 ### v2.1 — 2026-05-27 evening (billing model reframe)
 
@@ -324,6 +331,28 @@ There are real product implications to schools being a v1.0 user:
 - **EXIF audit stamp** — output photos carry `Processed via myClick · Click: <click-id> · v1.0`. This is the audit trail that survives the photo into the school's CMS and into any compliance review.
 - **Format support** — initial Mode B supports HEIC and JPEG (the formats schools actually deliver from photographers and from staff iPhones). RAW formats (DNG / NEF / CR3 / ARW) deferred to v1.2.
 
+### How we know who's really opting in (and why we don't need KYC)
+
+A reasonable question once you see the school flow: when a school distributes an invite link and a parent opts their child into the Greenfield 3B Click, how do we know the person clicking is really Sam's parent? Shouldn't we KYC them?
+
+We don't. The model is *self-protecting* through three independent layers, and KYC would add cost and friction without closing a real gap. Each layer below stands on its own; together they make the fraud surface essentially zero.
+
+**Layer 1 — Biometric self-protection (the big one).** To opt a child into any Click, that child must *already be biometrically enrolled on the opting-in account* (via a 15-second guided face sweep done on the parent's phone, with the child present). You cannot opt in a face you don't have on your phone. This means the only people who can opt Sam in are people who have *physical access to Sam* — which, in real life, is the people who raise Sam. The enrolment step is a *de facto* trust check without being a verification process. A fraudster who wants to opt a stranger's child into a school Click would first need to physically corral that child in front of their phone for fifteen seconds, which is itself the harder problem.
+
+**Layer 2 — Capture-side ACL.** Opting your child into a school's Click does *not* grant you any recognition rights to other children. It only adds your own child to the school's recognition roster. The school's staff are the only members with `can_capture = true` in the school's Click. So the worst case of a fraudulent opt-in is that someone opts a child in who shouldn't be there — which means the school's own photographer will recognise that child in the school's own photos. That is the *legitimate* use case anyway. The harm vector requires constructing a specific scenario we haven't thought of; under normal operation the worst-case fraud and the intended behaviour produce the same outcome.
+
+**Layer 3 — Admin approval as soft spot-check (NOT authoritative verification).** Pending opt-ins land in the school admin's queue. The admin glances at them for plausibility — does the name match the current parent roster, is anything suspicious (five children from five different families all joining from a brand-new account, for instance). The admin is *not* legally certifying the relationship; they're applying the normal duty of care a school applies to any pupil-related communication. Concretely:
+
+| The admin is really saying | Not saying |
+|---|---|
+| "This name plausibly matches a current parent at our school" | "I've verified their government ID" |
+| "I don't see suspicious patterns" | "I've confirmed they have custody rights to this child" |
+| "The school stands behind this join under our normal duty of care" | "I'm legally certifying the relationship" |
+
+**The one genuine threat — handled separately.** The scenario where this model could go wrong is *custody disputes*: an estranged biological parent who has legitimate physical access to a child's face opts that child into a school's Click against the other parent's wishes. KYC would not catch this — both parents are legitimately the child's parent. This case is handled separately by Decision #12's [Co-parent claim flow](#co-parent-claim-flow-the-messy-custody-case): either parent can file a "biometric pause" by demonstrating legal guardianship (sworn statement + ID + child's name). v1.0 handles this via manual email-to-support; v2 makes it self-service. That's the right place for verification effort — the rare hard case, not every opt-in.
+
+The net effect: the opt-in flow stays as frictionless as inviting a parent to join a class WhatsApp group, and the legal posture remains robust because the *biology* of the enrolment step is doing the work that an ID-check would otherwise have to do.
+
 ### Pricing for schools
 
 Schools buy photographer licences in bulk on the same volume curve as everyone else (see §4). The school account purchases N licences and assigns each one to a specific staff member's personal account (marketing officer, sports coach, headmaster's PA, contracted event photographer). Each licensed staffer can then be granted `can_capture` in any of the school's Clicks.
@@ -438,6 +467,7 @@ For institutional users, the legal model is explicit:
 - **myClick is the data processor** under a DPA the school signs at onboarding
 - The legal basis for processing children's faces under a school Click is **the parents' explicit consent** (via Click membership opt-in)
 - For unconsented children whose faces appear incidentally in imported school photos, the legal basis is **legitimate interest under POPIA s.11 / GDPR Art. 6(1)(f)** — the processing exists *specifically to obscure the child from publication*, in the child's interest, with no persistent biometric retention. The balancing test is trivial because the processing's entire purpose is to protect, not to identify or track.
+- The legal robustness of the parent opt-in flow rests on the biometric-plus-ACL self-protection model described in [§5 "How we know who's really opting in"](#how-we-know-whos-really-opting-in-and-why-we-dont-need-kyc), not on identity verification of the opting-in parent — and the rare adversarial case (custody disputes between biological parents) is handled by the co-parent claim flow above, not by KYC.
 
 ### Operational legal hygiene (table stakes, not decisions)
 
