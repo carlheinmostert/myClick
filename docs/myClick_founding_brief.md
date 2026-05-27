@@ -1,12 +1,20 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2.2, 2026-05-27*
+*Prepared for Cat · By Carl-Hein Mostert · v2.3, 2026-05-27*
 
-> A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, and a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5). See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
+> A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5), and a further revision that added **event premises** so a school's photography can travel with its kids to off-site events (away sports days, camps, eisteddfods) without breaking the consent model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
 ## Revision history
 
 Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
+
+### v2.3 — 2026-05-27 evening (event premises for off-site events)
+
+| Section | Original | Changed to | Why |
+|---|---|---|---|
+| §4 Anatomy of a Click — new subsection "Permanent vs event premises" | Brief described premises as a single concept (zero/one/more polygons that bound recognition). | Split premises into permanent (always active) and event premises (time-bounded, auto-deactivates). A Click is active if the photographer is inside any of its active premises. | The single-premises model failed for off-site school events (away sports days, camps, eisteddfods). Schools need their Click's recognition to travel with their kids when the kids travel — but only for specific time-bounded events, not permanently. |
+| §5 Schools — new subsection "Off-site events — how the school's photography travels" | Brief didn't describe the off-site-event workflow concretely. | Added a subsection walking through admin flow (add event premises), parent flow (notification + per-event opt-out), and Mode B import scope. Implicit-consent-extension model with easy per-event opt-out. | Without this, the brief implies the school's photography is grounded only at its own premises — which would be operationally crippling for actual schools that travel for sports / arts / outdoor education. |
+| §4 Anatomy of a Click — existing premises bullet | "Premises — zero, one, or more geofenced polygons that bound where the Click's recognition is active." | "Premises come in two flavours: permanent (always active for the Click) and event premises (time-bounded by start/end datetime, auto-deactivates). A Click is active right now if the photographer is inside any of its active polygons. See subsection below." | Refers forward to the new subsection. |
 
 ### v2.2 — 2026-05-27 evening (no-KYC clarification)
 
@@ -181,11 +189,55 @@ A Click has:
   - `is_biometrically_enrolled` — is their face in the recognition roster?
   - `can_capture` — do they have rights to take photos under this Click?
   - `is_admin` — do they have governance rights (invite, remove, configure premises)?
-- **Premises** — zero, one, or more geofenced polygons that bound where the Click's recognition is active. A family Click typically has none (always active anywhere). A class Click typically has one (the school grounds). Unrestricted-scope (always-on, anywhere) is allowed with a stark warning at creation.
+- **Premises** — geofenced polygons that bound where the Click's recognition is active. Premises come in two flavours: **permanent** (always active for the Click) and **event premises** (time-bounded by start/end datetime, auto-deactivates after the end time). A Click is active right now if the photographer is inside *any* of its active polygons — permanent or currently-running event. A family Click typically has none (always active anywhere). A class Click typically has one permanent polygon (the school grounds) and adds event premises as needed (an away sports day, a camp). Unrestricted-scope (always-on, anywhere) is allowed for the permanent layer with a stark warning at creation. See the subsection below for the full mechanics.
 - **Admin(s)** — one or more accounts with governance rights.
 - **Capturer ACL** — the set of members with `can_capture = true`, controlled by admin.
 
 In UI copy we'll often surface a Click as "your family" (for an account's first Click containing their household) or "your school's photo group" (for institutional Clicks), because those are the natural English words parents and school staff use. Under the hood it's all Click.
+
+### Permanent vs event premises
+
+A Click's recognition is bounded by its premises — the geofenced polygons inside which the capture pipeline searches faces against that Click's roster. The v2.2 model had a single concept of "premises"; the v2.3 model splits it into two flavours that can coexist on the same Click.
+
+**Permanent premises** are always active for the Click. They're the day-in-day-out scope. Examples:
+
+- Greenfield Primary's school grounds, for the "Greenfield Admin Photos" Click
+- Greenfield's regular sports field, if it's a separate polygon from the main grounds
+- A parent's home, if a family Click has any geo-fence at all (most family Clicks have none and are active anywhere)
+
+This is what v2.2 simply called "premises."
+
+**Event premises** are time-bounded. Each carries an explicit start datetime + end datetime, after which it auto-deactivates and reverts the Click to its permanent scope only. Examples:
+
+- "Sports Day at Crestwood — 2026-05-30, 08:00-18:00"
+- "Year 7 Camp at Drakensberg — 2026-09-12 to 2026-09-16"
+- "Music Eisteddfod at Pretoria Boys — 2026-08-15"
+
+A Click is active right now if the photographer is inside **any** of its currently-active polygons — permanent or event. Union semantics; no special-casing for overlap. If the school's permanent premises happens to overlap a temporary event premises, the Click is still just "active" — there's no compound state.
+
+**Admin flow — adding an event premises.** The school admin opens the Click in the Manage tab, taps *"Add event premises"*, and provides:
+
+1. Event name (*"Sports Day at Crestwood"*)
+2. Start + end datetime
+3. Polygon, drawn on map
+4. Templated parent notification copy — editable before sending
+5. Confirm
+
+The system then activates the event premises for the time window, pushes a notification to every Click member — *"Greenfield Admin Photos extended for Sports Day at Crestwood on 30 May. Your child's opt-in covers this event. Tap to manage."* — and, after the end datetime, auto-deactivates the event premises with no admin action required.
+
+**Parent flow — per-event opt-out.** The parent taps the notification and lands on the event premises card: event name, date, location, expected duration, and a per-child toggle (*"Include Sam at this event"* — defaults to ON). An *"Opt out of this event"* button flips the toggles off; the child is excluded for this event premises only, with no impact on their inclusion in the Click's permanent premises.
+
+The parent does **not** need to re-consent. Consent extends implicitly from the original Click opt-in, because the same controller is processing the same child for the same purpose. The parent retains an easy per-event opt-out at any point, which honours POPIA's principle that consent must be withdrawable and balances against the principle that consent for the same party + same purpose is not unreasonable to assume continues. The notification is the contemporaneous record that the parent was made aware.
+
+**Mode B import scope.** Mode B processes against the Click's full active scope at import time — permanent premises plus any active event premises whose window covers the photo's capture timestamp. For an away match, the school must define the event premises **before** importing the photographer's batch. Mode B warns (or rejects, depending on settings) if a batch's geo-tags and timestamps fall outside the Click's active scope.
+
+**Edge cases worth being explicit about.**
+
+- *Multi-school regional events* (e.g., an inter-schools athletics meeting at a third venue): each school photographs under their own Click, with their own event premises drawn around the venue. Recognition stays scoped per-school; there is no cross-school roster contamination.
+- *Same-day multiple events*: independent event premises can be active simultaneously on the same Click. No conflict.
+- *Trip extended for weather*: the admin extends the end datetime of the existing event premises (no new event); opt-outs are preserved; parents are notified of the extension.
+- *Premises overlap*: union semantics throughout. No special-casing needed if a permanent polygon and an event polygon happen to overlap.
+- *Off-Click captures by the same photographer at her home*: the school Click is inactive there (its premises don't apply at her home), so a personal photo she takes in her kitchen will not trigger the school's recognition pipeline. Her family Click handles personal photos under its own scope.
 
 ### Membership without enrolment
 
@@ -352,6 +404,24 @@ We don't. The model is *self-protecting* through three independent layers, and K
 **The one genuine threat — handled separately.** The scenario where this model could go wrong is *custody disputes*: an estranged biological parent who has legitimate physical access to a child's face opts that child into a school's Click against the other parent's wishes. KYC would not catch this — both parents are legitimately the child's parent. This case is handled separately by Decision #12's [Co-parent claim flow](#co-parent-claim-flow-the-messy-custody-case): either parent can file a "biometric pause" by demonstrating legal guardianship (sworn statement + ID + child's name). v1.0 handles this via manual email-to-support; v2 makes it self-service. That's the right place for verification effort — the rare hard case, not every opt-in.
 
 The net effect: the opt-in flow stays as frictionless as inviting a parent to join a class WhatsApp group, and the legal posture remains robust because the *biology* of the enrolment step is doing the work that an ID-check would otherwise have to do.
+
+### Off-site events — how the school's photography travels
+
+A school's photography is not grounded only at its own gates. Real schools travel — for away matches, music eisteddfods at host venues, Year 7 camps in the mountains, inter-schools athletics meetings at a neutral stadium, geography field trips, drama festivals. The v2.2 model, with a Click bound to a single permanent premises (the school grounds), would silently break the moment kids stepped off-site: the photographer would arrive at Crestwood for an away match, frame a shot of the Greenfield 1st XI, and find that no one was recognised because the Click's polygon was 12km away.
+
+v2.3 fixes this with **event premises** (see §4). The same Click — say "Greenfield Admin Photos" — can have a permanent premises around Greenfield itself plus any number of time-bounded event premises around off-site venues. Recognition activates at any of them while their window is live, and reverts to the permanent scope when each event ends.
+
+**How it plays out in practice.** A week before the away match at Crestwood, the marketing officer at Greenfield opens the Click, taps *"Add event premises"*, draws a polygon around Crestwood's sports fields, sets the window to 2026-05-30 08:00 - 18:00, names it "Sports Day at Crestwood", reviews the parent notification copy, and confirms.
+
+Every parent in the Greenfield Admin Photos Click receives a notification within seconds: *"Greenfield Admin Photos extended for Sports Day at Crestwood on 30 May. Your child's opt-in covers this event. Tap to manage."* The notification is the moment of contemporaneous awareness — the parent has been told, in plain English, that the school's recognition scope is travelling for this specific day, and they can drill in to see the polygon and event card.
+
+Most parents will tap, see the event details, see Sam's name toggled on, and close the notification — that's the green light. The handful of parents who object to the off-site shoot can tap *"Opt out of this event"* and Sam is excluded from this event premises only, with no effect on his standing at the regular Greenfield-grounds premises. Crucially, they don't have to *re-consent*; they have to *actively decline* if they want out. This is the implicit-consent-extension model, and it's the right balance: low friction for the school's operations, easy escape valve for any parent who pushes back, contemporaneous notification as the audit record.
+
+On match day, the school's photographer (Mode A on an iPhone, or Mode B on a DSLR feed imported afterwards) is inside the Crestwood polygon during the live window. Recognition activates against the Greenfield roster as it would on Greenfield's own grounds. Sam is recognised and stays visible; the Crestwood children are not in Greenfield's roster and are obscured exactly as they should be (Crestwood photographs them under their own Click). At 18:01, the event premises auto-deactivates; the Click reverts to Greenfield's permanent scope only; no admin cleanup required.
+
+The same mechanic covers extended-window cases without ceremony: the Year 7 camp at Drakensberg gets one event premises spanning 2026-09-12 to 2026-09-16; the music eisteddfod at Pretoria Boys gets a single-day window; a weather-extended outing is handled by the admin sliding the end datetime forward and the system re-notifying parents. Multi-school events (inter-schools athletics) stay clean because each school operates its own Click with its own event premises — recognition rosters never cross school boundaries.
+
+The consent model travels properly. The parent's opt-in to "Greenfield Admin Photos" remains a single conscious act, not a recurring per-event burden, and POPIA's right to withdraw is honoured by the always-available per-event opt-out.
 
 ### Pricing for schools
 
