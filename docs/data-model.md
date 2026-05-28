@@ -26,7 +26,7 @@ The cryptographic protocol (`myclick-protocol/PROTOCOL.md`) and this document de
 
 The public `myclick-protocol` codebase is a pure cryptographic core. It depends only on an abstract Storage Port — an interface for "hand me this opaque blob by ID" and "store this opaque blob under this ID" — and never on any concrete database, schema, or app-domain concept. Our side of the line implements that port. The adapter that satisfies the Storage Port calls our RPC surface; the RPC surface is the only thing that ever addresses the Postgres tables. So this document is the storage-plus-RPC complement to the protocol: it names the tables the protocol's ciphertext is stored in, names the app-domain entities the protocol never mentions, and catalogs the functions that mediate all of it.
 
-A reader who has the protocol open should treat the two documents as cross-referenced. Where a table here exists to hold a ciphertext defined there, this document points to the protocol section by number.
+A reader who has the protocol open should treat the two documents as cross-referenced. Where a table here exists to hold a ciphertext defined there, this document points to the protocol section by number. In particular, the crypto-relevant constructs — Account identity, content key, vault key, identity key, group key and GroupKeyVersion, the wraps, Click as a keying scope, and Membership as key possession — are defined canonically in PROTOCOL.md §2 (Canonical model). This document does not re-define them; it gives their concrete storage and adds the app-domain entities the protocol never touches (guardianship, the opt-in approval flow, premises, licences, subscriptions).
 
 ## 2. Architecture principle: the Storage Port and the RPC door
 
@@ -90,7 +90,7 @@ Because enrolment is derived from `OptIn` state, a parent can be a member of a C
 
 ## 4. Crypto-artifact storage (D2)
 
-This section is the storage backing for the protocol's key hierarchy (PROTOCOL.md §3) and group-key mechanics (§6). The server stores only ciphertext and wraps; it never holds a usable key (§5.2).
+This section is the storage backing for the protocol's key hierarchy (PROTOCOL.md §3) and group-key mechanics (§6). The constructs themselves — content key, vault key, group key and GroupKeyVersion, ContentKeyWrap, GroupKeyWrap — are defined canonically in PROTOCOL.md §2 (Canonical model); the entities below are their concrete storage. The server stores only ciphertext and wraps; it never holds a usable key (§5.2).
 
 See the key-wrapping concept diagram and the crypto-artifact entity diagram (D2) in the companion.
 
