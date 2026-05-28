@@ -8,6 +8,12 @@
 
 Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
 
+### v2.4 — 2026-05-28 (competitive landscape)
+
+| Section | Original | Changed to | Why |
+|---|---|---|---|
+| §15 Risks — "Competitor with full-time team beats us to market" | Mitigation claimed "the institutional Click + Mode B workflow is the differentiated thing nobody else is shipping." | Renamed to "Competitors already exist on both surfaces"; named Unblur (parent/Mode A twin), pixevety + GeoSnapShot + SafeBlur (school/Mode B incumbents); rewrote the mitigation around the architecture-and-trust stack rather than novelty; reframed the closed-beta school pitch as displacement, not introduction. | Market research on 2026-05-28 found shipping near-twins on both surfaces, falsifying the "nobody else ships this" claim. Full analysis and a feature-to-product mapping matrix added at [docs/myClick_competitive_landscape.md](myClick_competitive_landscape.md). |
+
 ### v2.3 — 2026-05-27 evening (event premises for off-site events)
 
 | Section | Original | Changed to | Why |
@@ -1067,10 +1073,15 @@ Privacy claims and biometric processing of minors will get scrutinised. Possible
 The single biggest interpersonal risk. Wrong cofounder = product death + friendship loss.
 - **Mitigation**: signed cofounder agreement before equity grant + monthly retros + pre-committed exit ramp
 
-### Competitor with full-time team beats us to market
+### Competitors already exist on both surfaces (revised 2026-05-28)
 
-With a 12-14 month timeline at 50/50 commitment, a well-funded team could ship a similar product faster.
-- **Mitigation**: the open-source posture + community-driven trust is hard for VC-backed competitors to replicate without slowing themselves down; the institutional Click + Mode B workflow is the differentiated thing nobody else is shipping; we win on credibility + workflow depth even if we lose on speed
+Earlier drafts of this brief assumed the institutional Click + Mode B workflow was "the differentiated thing nobody else is shipping." Research on 2026-05-28 corrected that: consent-roster obscuring already ships on both of our surfaces. See [docs/myClick_competitive_landscape.md](myClick_competitive_landscape.md) for the full analysis and a feature-to-product mapping matrix.
+
+- **Parent surface (Mode A):** **Unblur** (tryunblur.com) is an architectural twin — an on-device iOS camera using Apple Vision, no cloud, enrol-your-people-and-blur-everyone-else, live capture plus legacy import, one-time purchase. It lacks the multi-member Click, premises scoping, group keys, E2EE escrow and the schools side, but the headline parent pitch is taken.
+- **School surface (Mode B):** **pixevety** (since 2012) automatically applies each child's stored consent setting across a school's uploaded gallery via face recognition; **GeoSnapShot** (Schoolbox-integrated, AWS-Rekognition-based) redacts every image of a non-consented student straight from the school's SIS; **SafeBlur** markets GDPR-compliant consent-driven blurring for schools. Automated consent-roster redaction for schools is an existing product category with a 13-year incumbent.
+- **Adjacent but not competing:** the blur-all field (Anonymous Camera, brighter AI [acquired by Canon's Milestone in 2025], Pimloc/Secure Redact, Celantur) blurs *every* face for CCTV / automotive / police buyers — no roster matching, not our user.
+
+- **Mitigation**: the differentiation is no longer "first to the idea" — it is the *architecture and trust* stack nobody else combines: on-device-only with E2EE Secure-Enclave embedding escrow, the unified Click primitive spanning family + class + school, premises-scoped recognition from photographer identity, Signal-style per-Click group keys, both capture modes, and open-source auditability in one product. We win on credibility, privacy depth and the unified primitive — not on speed or novelty. The closed-beta school pitch must be reframed accordingly: we are displacing pixevety / GeoSnapShot (or their absence), so the conversation is "why switch — on-device privacy, no children's faces in a cloud, lower cost," not "look, automation exists."
 
 ### Legal exposure
 
