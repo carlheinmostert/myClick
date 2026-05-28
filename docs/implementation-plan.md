@@ -24,7 +24,7 @@ Dependency tags reference the subsystem map in the brainstorming session (A back
 
 ## Slice 1 — Local recognition spike
 
-- **Design spec:** `docs/superpowers/specs/` — *pending (writing after design locks)*
+- **Design spec:** [`docs/superpowers/specs/2026-05-28-recognition-spike-design.md`](superpowers/specs/2026-05-28-recognition-spike-design.md) — written 2026-05-28, in review.
 - **Build style (locked):** keepable spike — the AVFoundation -> Vision -> CoreML/MobileFaceNet -> obscuring pipeline is built clean enough to keep; crypto, backend, Clicks, and UI polish are deferred.
 - **Scope (locked):** B — enrol 2-3 consenting adults locally; live viewfinder obscuring; shutter writes the obscured photo to Photos (original held in memory only, never written to disk). Stresses recognition across people/angles/lighting and exercises the Mode-A capture path.
 - **Recognition core (locked):** reuse homefit's MobileFaceNet pipeline. The model `MobileFaceNet.mlmodel` is in hand (no TFLite conversion needed); the embedder (512-float L2-normalised, with `cosineSimilarity`) and pipeline already live in homefit's standalone `safe-mode-v2-bench` SwiftPM package, dependency-clean (CoreML/CoreImage/Vision/Accelerate only). Lift the clean code into the spike behind a `RecognitionPipeline` interface (the future shared-lib seam).
