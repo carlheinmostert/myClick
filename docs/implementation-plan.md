@@ -31,7 +31,7 @@ Dependency tags reference the subsystem map in the brainstorming session (A back
 - **Shared pipeline repo (locked, deferred):** later, extract the pure CV/ML pipeline (detect/embed/match; image in -> result out; no app/crypto/storage) into a standalone **public** SwiftPM repo that both homefit and myClick depend on. Deliberate later step that refactors both apps when neither is mid-flight — NOT before the spike. Public is fine: homefit benefits from the auditability too ("Safe Mode" should be demonstrably safe).
 - **Implementation plan:** [`docs/superpowers/plans/2026-05-28-recognition-spike.md`](superpowers/plans/2026-05-28-recognition-spike.md) — 12 bite-sized, TDD-where-it-fits tasks. Code lives in the new `myclick-ios` repo; this docs repo holds spec/plan/tracker.
 - **Tasks** (tick as completed; detail in the plan):
-  - [ ] T1 — Scaffold repo + MyClick app + RecognitionKit package (model copied in)
+  - [x] T1 — Scaffold repo + MyClick app + RecognitionKit package (model copied in) — done 2026-05-28. Bootstrapped with **XcodeGen** (`project.yml` is source of truth, `.xcodeproj` gitignored) since the MCP can't scaffold. Repo `/Users/chm/dev/myclick-ios` (local only, no remote yet); scaffold on `main`, build work on `feat/recognition-spike`. Builds green; package + app smoke tests pass.
   - [ ] T2 — RecognitionKit core types (Embedding, FaceBox, EnrolledPerson, MatchResult)
   - [ ] T3 — Embedder lifted from homefit + FaceEmbedder wrapper (needs face fixtures)
   - [ ] T4 — Vision face detection -> FaceBox
