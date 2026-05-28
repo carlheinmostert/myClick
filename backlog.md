@@ -6,6 +6,11 @@ Non-blocking items: things we know need doing but aren't yet in motion. Blocking
 
 Ownership tags: **C** = Carl-Hein · **K** = Cat (pending cofounder confirmation) · **E** = external party · **?** = TBD.
 
+## Recently resolved (2026-05-27 late session)
+
+- **Open-source licence -> MPL 2.0.** `LICENSE`, `README.md`, `SECURITY.md`, `CONTRIBUTING.md` all written and committed at the repo root. (See §1.)
+- **The "0 active Clicks" camera fail-state -> fail-closed (obscure every face).** Confirmed by Carl. Rationale: the home Click has no premises and is always active for its owner, so the 0-state only arises for a non-owner photographer standing outside every premises they have capture rights in — and there, fail-closed obscures everyone, consistent with the brief's fail-closed principle. *To fold into the UX spec at its next v1.1 revision — currently flagged "open" in UX spec §2 and §10.*
+
 ## Table of Contents
 
 1. [Open-source housekeeping](#1-open-source-housekeeping)
@@ -24,14 +29,15 @@ Ownership tags: **C** = Carl-Hein · **K** = Cat (pending cofounder confirmation
 
 The brief commits to public-by-default, with the GitHub repo flipping public around month 6. The housekeeping below should land before that flip so the public-launch moment isn't scrambled.
 
-| Item | Owner | Notes |
-|---|---|---|
-| **Decide open-source licence**: Apache 2.0 vs MPL 2.0 | C | Brief lists both as candidates. Apache 2.0 is permissive (broader adoption, more business-friendly); MPL 2.0 is copyleft-lite (preserves modifications to specific files but doesn't infect projects that link in). For a privacy-product where we WANT scrutiny + want to discourage closed forks weakening the privacy story, MPL 2.0 is the slightly better fit. Decide and commit `LICENSE` at the repo root. |
-| **Write `README.md`** | C | Public-facing entry point. One-paragraph what-is-myClick, link to the brief, link to the copy guide, link to the (future) protocol spec. Brand voice per copy guide. |
-| **Write `SECURITY.md`** | C | Per the brief's trust stack: public security email (`security@myclick.camera`), responsible-disclosure policy, scope (the iOS app, the server E2EE module, the protocol spec). Apply same shape as homefit's SECURITY.md. |
-| **Write `CONTRIBUTING.md`** | C | What kind of contributions we accept (bug reports, security disclosures via `security@`, protocol-spec feedback). Code contributions probably *not* welcomed at v1.0 — the engineering is closed; the auditability is the value. State this plainly. |
-| **Set up `security@myclick.camera` mailbox** | C | Needs the Hostinger email setup for myclick.camera. Companion to `support@myclick.camera` (referenced in App Store metadata work). |
-| **Decide on a privacy-tx GitHub Security Advisories** workflow | C | Whether to use GitHub's built-in `Security` tab for disclosures or run via email-only. Simpler at MVP: email-only with a PGP key on the security@ address. |
+| Item | Owner | Status | Notes |
+|---|---|---|---|
+| **Decide open-source licence**: Apache 2.0 vs MPL 2.0 | C | DONE | MPL 2.0 chosen — copyleft-lite preserves modifications to the privacy-critical files, keeping forks honest about what they changed. Canonical MPL 2.0 text committed at `LICENSE`. |
+| **Write `README.md`** | C | DONE | Public-facing entry point with the privacy posture and open-source framing. Deliberately does NOT link the founding brief (it contains Cat's equity terms — internal only). |
+| **Write `SECURITY.md`** | C | DONE | `security@myclick.camera`, responsible-disclosure policy, scope (iOS app + server E2EE module + protocol spec + data-access layer), 3-business-day ack commitment. |
+| **Write `CONTRIBUTING.md`** | C | DONE | "Audit, don't contribute" posture for v1.0 — engineering is closed, auditability is the value. |
+| **Set up `security@myclick.camera` mailbox** | C | TODO | Needs the Hostinger email setup for myclick.camera. Companion to `support@myclick.camera`. The SECURITY.md + README + CONTRIBUTING all reference this address — it must exist before the public flip. |
+| **GitHub Security Advisories workflow** | C | TODO | Whether to use GitHub's built-in `Security` tab or email-only. Simpler at MVP: email-only with a PGP key on security@. |
+| **Pre-public-flip doc audit** | C + K | TODO | **Load-bearing before the repo goes public (~month 6).** The founding brief contains Cat's equity offer and must NOT ship publicly — remove it or replace with a sanitised public version. Audit every doc in `docs/` for what's safe to expose. The copy guide, UX spec, and backlog are probably fine public; the brief is not. |
 
 ---
 
