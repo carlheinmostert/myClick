@@ -1,8 +1,8 @@
 // Builds docs/data-model-diagrams.html from docs/data-model-diagrams.md.
-// Each ```mermaid block is rendered to inline SVG (via mermaid-cli + system Chrome)
-// and placed in an interactive viewport (drag-pan, wheel-zoom, Fit, Full screen).
-// The output is a single self-contained, offline HTML file: inline SVG + inline JS,
-// no CDN, no network at view time.
+// Each ```mermaid block -> inline SVG in an interactive viewport (drag-pan,
+// wheel-zoom, Fit, Full screen). A navigable table of contents links to each
+// section, with a floating "Contents" button to jump back. Single
+// self-contained, offline HTML: inline SVG + inline JS, no CDN.
 //   Usage: node scripts/build-diagrams.mjs
 import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -49,10 +49,23 @@ function render(code, idx) {
 const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const inlineMd = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`(.+?)`/g, '<code>$1</code>');
 
+const usedIds = new Set();
+function slug(t) {
+  let s = t.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (!s) s = 'section';
+  let candidate = s, n = 2;
+  while (usedIds.has(candidate)) { candidate = s + '-' + n; n++; }
+  usedIds.add(candidate);
+  return candidate;
+}
+
 let bodyHtml = '';
+let tocItems = '';
 blocks.forEach((b, idx) => {
   const svg = render(b.code, idx + 1);
-  bodyHtml += '<section><h2>' + inlineMd(b.title) + '</h2>';
+  const id = slug(b.title);
+  tocItems += '<li><a href="#' + id + '">' + inlineMd(b.title) + '</a></li>';
+  bodyHtml += '<section><h2 id="' + id + '">' + inlineMd(b.title) + '</h2>';
   if (b.caption) bodyHtml += '<p>' + inlineMd(b.caption) + '</p>';
   bodyHtml += '<figure class="diagram">'
     + '<div class="toolbar">'
@@ -64,6 +77,8 @@ blocks.forEach((b, idx) => {
     + '<div class="viewport"><div class="pan">' + svg + '</div></div>'
     + '</figure></section>\n';
 });
+
+const tocHtml = '<nav id="toc" class="toc"><div class="toc-h">Contents</div><ol>' + tocItems + '</ol></nav>';
 
 // Inline interaction script (no template literals/backticks inside, to stay embeddable).
 const CLIENT_JS =
@@ -106,14 +121,23 @@ const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">'
 + '<meta name="viewport" content="width=device-width,initial-scale=1">'
 + '<title>myClick — Data Model Diagrams</title>'
 + '<style>'
++ 'html{scroll-behavior:smooth}'
 + 'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:960px;margin:0 auto;padding:32px 24px;color:#1c1c1e;background:#fff;line-height:1.55}'
 + 'h1{font-size:26px;margin:0 0 4px}'
-+ 'h2{font-size:20px;margin:0 0 8px}'
++ 'h2{font-size:20px;margin:0 0 8px;scroll-margin-top:18px}'
 + 'section{margin:0 0 40px;padding-bottom:8px;border-bottom:1px solid #ededf2}'
 + 'section:last-child{border-bottom:none}'
 + 'p{margin:0 0 14px;color:#3a3a3c}'
 + 'code{background:#f2f2f7;padding:2px 6px;border-radius:5px;font-size:90%;font-family:"SF Mono",Menlo,monospace}'
-+ '.top{color:#8e8e93;font-size:13px;margin:0 0 28px}'
++ '.top{color:#8e8e93;font-size:13px;margin:0 0 24px}'
++ '.toc{margin:0 0 36px;padding:14px 18px;background:#f7f7fa;border:1px solid #e6e6ee;border-radius:12px}'
++ '.toc-h{font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#6b6b70;margin:0 0 8px}'
++ '.toc ol{margin:0;padding-left:20px;columns:2;column-gap:28px}'
++ '.toc li{margin:3px 0;break-inside:avoid}'
++ '.toc a{color:#2a5db0;text-decoration:none}'
++ '.toc a:hover{text-decoration:underline}'
++ '.toctop{position:fixed;right:16px;bottom:16px;background:#1c1c1e;color:#fff;font-size:12px;padding:7px 13px;border-radius:18px;text-decoration:none;opacity:.85;box-shadow:0 2px 8px rgba(0,0,0,.2);z-index:50}'
++ '.toctop:hover{opacity:1}'
 + '.diagram{margin:0}'
 + '.toolbar{display:flex;gap:6px;justify-content:flex-end;margin:0 0 6px}'
 + '.toolbar button{font-family:inherit;font-size:13px;padding:5px 11px;border:1px solid #d4d4dc;background:#f6f6f9;border-radius:8px;cursor:pointer;color:#1c1c1e}'
@@ -127,9 +151,11 @@ const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">'
 + '</style></head><body>'
 + '<h1>myClick — Data Model Diagrams</h1>'
 + '<p class="top">Living artifact · regenerate with <code>node scripts/build-diagrams.mjs</code> · drag to pan, scroll to zoom, or Full screen any diagram</p>'
++ tocHtml
 + bodyHtml
++ '<a href="#toc" class="toctop">Contents</a>'
 + '<script>' + CLIENT_JS + '</script>'
 + '</body></html>';
 
 writeFileSync(OUT, html);
-console.log(`Wrote ${OUT} with ${blocks.length} interactive diagram(s)`);
+console.log(`Wrote ${OUT} with ${blocks.length} interactive diagram(s) + navigable TOC`);

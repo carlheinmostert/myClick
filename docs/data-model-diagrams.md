@@ -351,3 +351,53 @@ flowchart TB
     classDef port fill:#eef,stroke:#88a,color:#000;
     class p3 port;
 ```
+
+## Slice 1 — Recognition spike architecture (proposed)
+
+Keepable-spike architecture. **Node fill:** amber = new myClick code; light-blue = the recognition pipeline reused from homefit, behind the `RecognitionPipeline` interface (the shared-lib seam). **Edge colour = path:** green = viewfinder (live recognition + obscure loop to the screen); blue = shutter (capture -> obscured photo to Photos; reuses the live trunk, diverging only at the output); orange = enrolment. The original frame is processed in memory; only the obscured output is written.
+
+```mermaid
+flowchart TB
+    subgraph NEW["myClick spike — new code"]
+        cam["Camera layer<br/>AVCaptureSession<br/>viewfinder frames + photo output"]
+        enrol["Enrolment<br/>capture frames -> N templates / person"]
+        store["Local store (plaintext)<br/>enrolled Persons + templates"]
+        obscure["Obscuring<br/>CoreImage blur on non-matched faces<br/>fail-closed"]
+        ui["Viewfinder + shutter (SwiftUI)"]
+    end
+    subgraph PIPE["RecognitionPipeline interface — the shared-lib seam"]
+        detect["Face detection<br/>Vision VNDetectFaceRectangles"]
+        embed["Embedder — REUSED from homefit<br/>MobileFaceNet CoreML -> 512-float"]
+        match["Matcher — REUSED<br/>cosineSimilarity + threshold"]
+    end
+    photos[("Apple Photos<br/>obscured output only")]
+
+    cam -->|frames| detect
+    detect -->|face crops| embed
+    embed -->|embeddings| match
+    store -->|roster| match
+    match -->|match / no-match| obscure
+    cam -->|source frame| obscure
+    obscure -->|live overlay| ui
+    obscure -->|on shutter: full-res, original zeroed| photos
+    enrol -->|face crops| embed
+    embed -->|templates| store
+
+    subgraph LEGEND["Legend — edge colour marks the path"]
+        direction LR
+        lv1(( )) -->|viewfinder / live| lv2(( ))
+        ls1(( )) -->|shutter / capture| ls2(( ))
+        le1(( )) -->|enrolment| le2(( ))
+    end
+
+    classDef reused fill:#e7f0ff,stroke:#58a,color:#000;
+    classDef newc fill:#fff3d6,stroke:#caa,color:#000;
+    classDef leg fill:none,stroke:none;
+    class detect,embed,match reused;
+    class cam,enrol,store,obscure,ui newc;
+    class lv1,lv2,ls1,ls2,le1,le2 leg;
+
+    linkStyle 0,1,2,3,4,5,6,10 stroke:#2e8b57,stroke-width:2px;
+    linkStyle 7,11 stroke:#2a6fdb,stroke-width:2.5px;
+    linkStyle 8,9,12 stroke:#cc7a00,stroke-width:2px;
+```
