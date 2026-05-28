@@ -21,7 +21,7 @@
 - **No emojis** in code, comments, or commit messages.
 - **Comments:** only where the WHY is non-obvious (e.g. Vision vs CoreImage coordinate-origin differences). No narration comments.
 - **Package tests** (`RecognitionKit`) run on the Mac via `swift test` (the package builds for macOS too — see Task 1). **App-target tests** run on an iOS simulator via the xcodebuild MCP. **Camera/UI** is verified on a physical iPhone 12+ (the acceptance gate) — simulators have no camera or Neural Engine.
-- **Test fixtures:** Tasks 3 and 6 need real face images. Two distinct consenting-adult faces, 2-3 crops each, plus one no-face image, committed under `RecognitionKitTests/Fixtures/`. If fixtures are not yet available when a subagent reaches Task 3, stop and ask Carl to provide them rather than fabricating.
+- **Test fixtures:** Tasks 3, 4, and 6 need real face images: two distinct consenting-adult faces (`personA_1.jpg`, `personA_2.jpg`, `personB_1.jpg`) plus one no-face image (`noface.jpg`). These live at `RecognitionKit/Tests/RecognitionKitTests/Fixtures/` but are **gitignored — never committed** (biometric data must not enter git history; the repo goes public). The fixture-dependent tests must call `XCTSkipUnless`/throw `XCTSkip` when an image is absent so a fresh clone's `swift test` stays green; when the images are present locally they run real assertions. Carl drops the images; do not fabricate them.
 
 ---
 
