@@ -1,6 +1,6 @@
 # myClick — v1.0 UX Specification
 
-*Consolidated from the front-end design grilling · v1.1, 2026-05-28 · Author: Carl-Hein Mostert*
+*Consolidated from the front-end design grilling · v1.2, 2026-05-28 · Author: Carl-Hein Mostert*
 
 This document is the durable engineering reference for myClick v1.0's user-facing surfaces. It captures every locked design decision from the 2026-05-27 evening grilling session, organised surface-by-surface rather than branch-by-branch. The companion documents are:
 
@@ -12,6 +12,12 @@ This doc is the *how-it-looks-and-behaves*. Copy decisions defer to the copy gui
 A final section enumerates every extrapolation made autonomously by the sub-agent that drafted this spec, so Carl can confirm or push back surface-by-surface.
 
 ## Revision history
+
+**v1.2 (2026-05-28)** — v1 authentication locked to email + Supabase magic link only:
+
+1. **No federated logins in v1.** Sign in with Apple is dropped; v1 authenticates via an email identifier and a Supabase magic link. App Store Review Guideline 4.8 only compels offering Sign in with Apple where a third-party or social login is offered — because myClick offers no federated login at all, that requirement does not apply. (§3.1 step 1, §3.3 step 1, §9.2 frameworks.)
+2. **Login is separate from platform cryptography.** The email magic-link path authenticates the account; it does not touch the biometric key material, which lives in the Secure Enclave with iCloud Keychain escrow. An email compromise exposes metadata and Click membership but never a biometric embedding.
+3. **Spec is now markdown-only.** The companion PDF is retired; this document is maintained as markdown only, consistent with the other engineering references (`docs/data-model.md`, `docs/PROTOCOL.md`).
 
 **v1.1 (2026-05-28)** — three corrections from Carl's morning review of the autonomous decisions:
 
@@ -261,7 +267,7 @@ For a user who downloads the app from the App Store with no invite-link context.
 
 | Step | Screen | Notes |
 |---|---|---|
-| 1 | Sign in with Apple (or email fallback) | Standard Sign in with Apple sheet; email fallback for users without Apple ID |
+| 1 | Email + magic link | Email-identifier sign-in via a Supabase magic link; no federated logins in v1. |
 | 2 | Permissions | Combined explanation page: *"myClick needs Camera, Photos, and Location-when-using to work. We'll ask in three quick steps."* Then individual iOS system prompts in sequence. |
 | 3 | Face ID app-lock | Standard iOS LAContext prompt; "set up later" available |
 | 4 | Optional self-enrol biometric | Skip is prominent (full-width text button). Soft recommendation copy: *"Enrol your face if you want to be recognised in your own Clicks' photos. You can skip and add this later."* |
@@ -291,7 +297,7 @@ When a user arrives via a Universal Link from an invite (typically tapped from W
 
 | Step | Screen | Notes |
 |---|---|---|
-| 1 | Sign in with Apple (or email) | Same as generic |
+| 1 | Email + magic link | Same as generic |
 | 2 | Permissions | Same combined explanation + sequence |
 | 3 | Face ID app-lock | Same |
 | 4 | Add your children (skippable) | Inline 15-second face-sweep per child. Contextual copy: *"We need to set up the face of each child you want to opt into this Click. You can add more later."* Skip lands on step 5 with the "no children enrolled" state. |
@@ -935,7 +941,7 @@ The chip shows the **union** of all currently-active Clicks the user has `can_ca
 | Face embedding / matching | Apple's on-device Neural Engine via Core ML or Apple's higher-level Vision face APIs as appropriate |
 | Map rendering (premises drawing) | MapKit |
 | Universal Links | iOS Associated Domains via apple-app-site-association on myclick.camera |
-| Sign in with Apple | AuthenticationServices |
+| Email magic link | Supabase Auth |
 | Face ID app-lock | LocalAuthentication (LAContext) |
 | StoreKit (licences) | StoreKit 2 |
 | Background processing | BackgroundTasks (BGProcessingTaskRequest for Mode B batch resume) |
