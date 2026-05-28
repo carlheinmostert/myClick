@@ -27,17 +27,17 @@ Ownership tags: **C** = Carl-Hein · **K** = Cat (pending cofounder confirmation
 
 ## 1. Open-source housekeeping
 
-The brief commits to public-by-default, with the GitHub repo flipping public around month 6. The housekeeping below should land before that flip so the public-launch moment isn't scrambled.
+The open-source scaffolding now lives in the public `myclick-protocol` repo (https://github.com/carlheinmostert/myclick-protocol), and will live in the future iOS-app and server-E2EE repos — NOT here. This repo is private founding/business material (it carries the founding brief with Cat's equity terms) and never goes public. The brief commits to public-by-default for the *product*; the repo split is how that's now achieved — the public protocol repo develops in the open from day one, while the private business material stays private forever.
 
 | Item | Owner | Status | Notes |
 |---|---|---|---|
-| **Decide open-source licence**: Apache 2.0 vs MPL 2.0 | C | DONE | MPL 2.0 chosen — copyleft-lite preserves modifications to the privacy-critical files, keeping forks honest about what they changed. Canonical MPL 2.0 text committed at `LICENSE`. |
-| **Write `README.md`** | C | DONE | Public-facing entry point with the privacy posture and open-source framing. Deliberately does NOT link the founding brief (it contains Cat's equity terms — internal only). |
-| **Write `SECURITY.md`** | C | DONE | `security@myclick.camera`, responsible-disclosure policy, scope (iOS app + server E2EE module + protocol spec + data-access layer), 3-business-day ack commitment. |
-| **Write `CONTRIBUTING.md`** | C | DONE | "Audit, don't contribute" posture for v1.0 — engineering is closed, auditability is the value. |
-| **Set up `security@myclick.camera` mailbox** | C | TODO | Needs the Hostinger email setup for myclick.camera. Companion to `support@myclick.camera`. The SECURITY.md + README + CONTRIBUTING all reference this address — it must exist before the public flip. |
-| **GitHub Security Advisories workflow** | C | TODO | Whether to use GitHub's built-in `Security` tab or email-only. Simpler at MVP: email-only with a PGP key on security@. |
-| **Pre-public-flip doc audit** | C + K | TODO | **Load-bearing before the repo goes public (~month 6).** The founding brief contains Cat's equity offer and must NOT ship publicly — remove it or replace with a sanitised public version. Audit every doc in `docs/` for what's safe to expose. The copy guide, UX spec, and backlog are probably fine public; the brief is not. |
+| **Decide open-source licence**: Apache 2.0 vs MPL 2.0 | C | DONE | MPL 2.0 chosen — copyleft-lite preserves modifications to the privacy-critical files, keeping forks honest about what they changed. Canonical MPL 2.0 text now lives at `LICENSE` in the public `myclick-protocol` repo. |
+| **Write `README.md`** | C | MOVED to myclick-protocol | Protocol-specific public README written in the `myclick-protocol` repo with the privacy posture and open-source framing. This private repo's README is now a private-founding-repo note. Neither links the founding brief (it contains Cat's equity terms — internal only). |
+| **Write `SECURITY.md`** | C | MOVED to myclick-protocol | `security@myclick.camera`, responsible-disclosure policy, scope (iOS app + server E2EE module + protocol spec + data-access layer), 3-business-day ack commitment. Now lives in `myclick-protocol`. |
+| **Write `CONTRIBUTING.md`** | C | MOVED to myclick-protocol | "Audit, don't contribute" posture for v1.0 — engineering is closed, auditability is the value. Now lives in `myclick-protocol`. |
+| **Set up `security@myclick.camera` mailbox** | C | TODO | Needs the Hostinger email setup for myclick.camera. Companion to `support@myclick.camera`. The SECURITY.md + README + CONTRIBUTING in the `myclick-protocol` repo (and future product repos) all reference this address — it must exist while those public repos are live. |
+| **GitHub Security Advisories workflow** | C | TODO | Whether to use GitHub's built-in `Security` tab or email-only, for the `myclick-protocol` repo (and future product repos). Simpler at MVP: email-only with a PGP key on security@. |
+| **Pre-public-flip doc audit** | C + K | RESOLVED by the repo split | No longer needed. This private repo never goes public, so there's no doc-audit-before-flip gate. The sensitive material (the founding brief with Cat's equity offer) never touches a public repo — it stays here. The public `myclick-protocol` repo (and future product repos) only ever contain audit-safe content. |
 
 ---
 
