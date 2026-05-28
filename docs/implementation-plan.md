@@ -4,7 +4,7 @@ Living, cross-session tracker — the **canonical source of truth** for build pr
 
 ## Constraints (from the 2026-05-28 pivot — engineering decoupled from the cofounder gate)
 
-- **Name-agnostic** until trademark clears — don't hard-code "myClick" (bundle ID, module names abstracted).
+- **App naming (2026-05-28 decision):** the iOS app *is* the first step of the final product, so it is named **MyClick** (repo `myclick-ios`, module `MyClick`, bundle id `camera.myclick.ios`). This supersedes the earlier "name-agnostic / abstract the names" stance. The bundle id mirrors the registered `myclick.camera` domain and is trivially changeable if trademark clearance forces a rename (no App Store record exists yet).
 - **Brand assets TBD** (accent, display font, icon) — build on system defaults + one themeable accent; UX spec already uses placeholders.
 - **Solo capacity** (Carl is 50/50 with homefit) — ruthless phasing; thin slices, never all of v1 at once.
 - **Legal gates launch, not building** — DPIA / Information-Regulator registration block shipping, not dev. Test only on Carl's own face + consenting adults; no real third-party children until the legal stack is in place.
@@ -29,5 +29,17 @@ Dependency tags reference the subsystem map in the brainstorming session (A back
 - **Scope (locked):** B — enrol 2-3 consenting adults locally; live viewfinder obscuring; shutter writes the obscured photo to Photos (original held in memory only, never written to disk). Stresses recognition across people/angles/lighting and exercises the Mode-A capture path.
 - **Recognition core (locked):** reuse homefit's MobileFaceNet pipeline. The model `MobileFaceNet.mlmodel` is in hand (no TFLite conversion needed); the embedder (512-float L2-normalised, with `cosineSimilarity`) and pipeline already live in homefit's standalone `safe-mode-v2-bench` SwiftPM package, dependency-clean (CoreML/CoreImage/Vision/Accelerate only). Lift the clean code into the spike behind a `RecognitionPipeline` interface (the future shared-lib seam).
 - **Shared pipeline repo (locked, deferred):** later, extract the pure CV/ML pipeline (detect/embed/match; image in -> result out; no app/crypto/storage) into a standalone **public** SwiftPM repo that both homefit and myClick depend on. Deliberate later step that refactors both apps when neither is mid-flight — NOT before the spike. Public is fine: homefit benefits from the auditability too ("Safe Mode" should be demonstrably safe).
-- **Tasks:** *to be filled at the writing-plans step.*
-  - [ ] (pending design)
+- **Implementation plan:** [`docs/superpowers/plans/2026-05-28-recognition-spike.md`](superpowers/plans/2026-05-28-recognition-spike.md) — 12 bite-sized, TDD-where-it-fits tasks. Code lives in the new `myclick-ios` repo; this docs repo holds spec/plan/tracker.
+- **Tasks** (tick as completed; detail in the plan):
+  - [ ] T1 — Scaffold repo + MyClick app + RecognitionKit package (model copied in)
+  - [ ] T2 — RecognitionKit core types (Embedding, FaceBox, EnrolledPerson, MatchResult)
+  - [ ] T3 — Embedder lifted from homefit + FaceEmbedder wrapper (needs face fixtures)
+  - [ ] T4 — Vision face detection -> FaceBox
+  - [ ] T5 — Matcher (max-over-templates + threshold, fail-closed)
+  - [ ] T6 — Assemble RecognitionPipeline protocol + DefaultRecognitionPipeline (the seam)
+  - [ ] T7 — CoreImage face-region Gaussian obscurer
+  - [ ] T8 — Plaintext local roster store (swappable; crypto deferred)
+  - [ ] T9 — FrameProcessor trunk shared by live + shutter paths
+  - [ ] T10 — AVCaptureSession camera layer
+  - [ ] T11 — Shutter capture service (save obscured only, fail-closed, no disk write)
+  - [ ] T12 — Enrolment gate + SwiftUI viewfinder/shutter + device acceptance run
