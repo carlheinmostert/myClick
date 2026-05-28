@@ -1,6 +1,6 @@
 # myClick — v1.0 UX Specification
 
-*Consolidated from the front-end design grilling · v1.0, 2026-05-27*
+*Consolidated from the front-end design grilling · v1.1, 2026-05-28 · Author: Carl-Hein Mostert*
 
 This document is the durable engineering reference for myClick v1.0's user-facing surfaces. It captures every locked design decision from the 2026-05-27 evening grilling session, organised surface-by-surface rather than branch-by-branch. The companion documents are:
 
@@ -10,6 +10,16 @@ This document is the durable engineering reference for myClick v1.0's user-facin
 This doc is the *how-it-looks-and-behaves*. Copy decisions defer to the copy guide; structural and behavioural decisions live here.
 
 A final section enumerates every extrapolation made autonomously by the sub-agent that drafted this spec, so Carl can confirm or push back surface-by-surface.
+
+## Revision history
+
+**v1.1 (2026-05-28)** — three corrections from Carl's morning review of the autonomous decisions:
+
+1. **0-active-Clicks camera state corrected from "Normal mode" to fail-closed.** When no Click is active, the camera now obscures every detected face, consistent with the brief's fail-closed principle. (§2.7 fail-closed note, §8.2 display rules, autonomous decisions #14 and #20.)
+2. **Join-screen context chip de-counted.** "Captured by school staff (N photographers)" becomes "Captured by school staff only" — the numeric count read surveillance-y at scale. (§4.3, autonomous decision #17.)
+3. **6-second post-shutter auto-commit confirmed.** Previously flagged "open to push-back"; now confirmed with a settings toggle for explicit-commit-always. (§2.7, autonomous decision #4.)
+
+**v1.0 (2026-05-27)** — initial consolidation from the evening design grilling.
 
 ## Table of Contents
 
@@ -205,7 +215,9 @@ Available in two places:
 
 ### 2.7 Post-shutter review screen
 
-Briefly visible after every Mode A shutter press. Default duration: review screen presents and waits for user action; auto-commits after 6 seconds if untouched (configurable in settings; can be disabled to require explicit commit always).
+Briefly visible after every Mode A shutter press. Default duration: review screen presents and waits for user action; **auto-commits after 6 seconds if untouched**, with a settings toggle for explicit-commit-always. This is safe because the pipeline already fail-closes — if the user doesn't review, the worst case is over-obscuring, never under.
+
+**Fail-closed when no Click is active.** When no Click is active, the camera fails closed — every detected face is obscured. This is consistent with the brief's fail-closed principle (when the pipeline can't decide, it obscures). Note this state is rare in practice: the user's home Click (their family) has no premises and is therefore always active for its owner, so the 0-active state only arises for a non-owner photographer standing outside every premises they have capture rights in. The viewfinder shows a brief hint such as *"No active Clicks here — all faces will be obscured"* so the photographer understands why everything is blurring.
 
 ```
 +-----------------------------------------------+
@@ -334,7 +346,7 @@ The screen presented at the end of abbreviated onboarding (or immediately if the
 |                                               |
 |  [icon] School Click                          |
 |  [icon] Premises: Greenfield grounds          |   <- context strip
-|  [icon] Captured by school staff (5)          |
+|  [icon] Captured by school staff only         |
 |                                               |
 |  Greenfield Primary School wants to           |
 |  recognise your children in photos taken      |   <- consent headline (H2)
@@ -382,7 +394,7 @@ The screen presented at the end of abbreviated onboarding (or immediately if the
 |---|---|
 | Header (H1, premium display face) | *"Join Greenfield Admin Photos"* |
 | Subtitle | *"Invited by Greenfield Primary School"* |
-| Context strip (three chips with icons) | School Click \| Premises: Greenfield grounds \| Captured by school staff (N photographers) |
+| Context strip (three chips with icons) | School Click \| Premises: Greenfield grounds \| Captured by school staff only |
 | Consent headline (H2, premium display face, two lines max) | *"Greenfield Primary School wants to recognise your children in photos taken on school grounds, so they appear visible in school photos while other children are kept anonymous."* |
 | Your role card (bordered) | Three-line role explanation with do/avoid markers (see copy guide for the symbol convention) |
 | Reassurance line (small, below role card) | *"There's no cost to opt your children in — the school covers their photographers."* |
@@ -872,7 +884,7 @@ The chip shows the **union** of all currently-active Clicks the user has `can_ca
 
 | Active Click count | Chip displays |
 |---|---|
-| 0 | Chip hidden; viewfinder shows a subtle hint instead: *"No Clicks active here — Normal mode"* |
+| 0 | Chip hidden; the camera **fails closed** — every detected face is obscured. Viewfinder shows a subtle hint instead: *"No active Clicks here — all faces will be obscured"* |
 | 1 | Single Click name |
 | 2 | Both names separated by · |
 | 3 | All three names separated by · (only if total chip width ≤ ~280pt; else falls through to "+N more") |
@@ -982,7 +994,7 @@ This section enumerates every extrapolation made beyond the explicit decisions C
 1. **Charcoal placeholder for brand accent.** Used *#2A2A2E* as a working colour wherever a value was needed in this doc. Final pick TBD via Cat's brand sprint; charcoal is purely a prototyping stand-in.
 2. **Specific opacity for the active-Clicks chip background** (*rgba 0,0,0,0.45*). Carl locked the visual treatment ("semi-transparent dark") but not a numeric value. Inferred from typical iOS overlay readability.
 3. **Specific chip name truncation at ~12 chars.** Carl said "truncate at ~12 chars"; I made that ~12 a hard pixel-budget rather than a character count. Worth reviewing once we have real Click names from the closed-beta school.
-4. **6-second auto-commit on the post-shutter review screen.** The grilling didn't specify whether the review screen auto-commits or requires explicit tap. I defaulted to 6-second auto-commit with a settings toggle to require explicit commit always. Open to push-back: some users may want a longer window; some may want explicit-only always.
+4. **6-second auto-commit on the post-shutter review screen.** The grilling didn't specify whether the review screen auto-commits or requires explicit tap. I defaulted to 6-second auto-commit with a settings toggle to require explicit commit always. **CONFIRMED (Carl, 2026-05-28): 6-second auto-commit, with a settings toggle for explicit-commit-always. Safe because the pipeline already fail-closes — if the user doesn't review, the worst case is over-obscuring, never under.**
 5. **Status colour palette mapped to iOS system colours.** Carl said "green / red / yellow" — I bound those to iOS systemGreen / systemRed / systemYellow rather than inventing custom values, on the principle that status semantics should read instantly to any iOS user.
 6. **Premium display face used in body position on the active-Clicks chip.** Carl said the chip uses the heading font for the names. I noted this is one of the rare body-position appearances of the display face. Worth confirming this isn't a typographic mistake — the font choice was deliberate per the grilling notes.
 7. **App-backgrounding behaviour during Mode B processing — 30-second window with clean pause.** Carl mentioned "30sec iOS background-execution window then pauses cleanly; resumes on next open." I made this explicit but didn't specify whether a notification fires when the pause happens. Defaulted to no notification (silent pause; visible only on next open as a "resume" affordance). Open to: should we push-notify on pause?
@@ -992,10 +1004,10 @@ This section enumerates every extrapolation made beyond the explicit decisions C
 11. **Performance budgets for Mode B** (≤2s per ~12MP photo; ≤8min for a 200-photo batch). Carl didn't specify performance targets for Mode B. I extrapolated from typical iPhone 12 Neural Engine capability + the school workflow's tolerance window. Worth validating against the closed-beta school's actual photographer-batch volumes.
 12. **Specific microcopy choices in §5.3 settings labels** (e.g., *"Default per-event consent"* / *"Default can_capture policy"*). Where the grilling didn't specify exact labels, I drafted plain-English ones aligned with the copy guide. Cat may want to revise during the brand sprint.
 13. **Sort and filter options on the admin queue and review-by-grid.** Carl specified "filter chip default: Flagged only" for review-by-grid; I extrapolated full filter and sort dropdowns (Most recent / Oldest / Flagged first; All / Flagged / Unflagged / Stale). These are conventional iOS list patterns.
-14. **The "0 active Clicks" chip-hidden state.** Carl didn't specify what happens when no Click is active. I defaulted to: chip hidden, viewfinder shows a subtle hint *"No Clicks active here — Normal mode"*. This may not be the right behaviour — possibly the chip should be visible with a "tap to activate" state, or the camera should refuse to capture without a Click active. Open question worth resolving.
+14. **The "0 active Clicks" chip-hidden state.** Carl didn't specify what happens when no Click is active. I initially defaulted to: chip hidden, viewfinder shows a subtle hint *"No Clicks active here — Normal mode"*. **RESOLVED (Carl, 2026-05-28): fail-closed, obscure every face.** Normal mode was the wrong default — it is the *opposite* of fail-closed. When no Click is active, every detected face is obscured, consistent with the brief's fail-closed principle. This state is rare in practice (the home Click has no premises and is always active for its owner, so 0-active only arises for a non-owner photographer outside every premises they have capture rights in). The viewfinder hint is now *"No active Clicks here — all faces will be obscured"*. See §2.7 and §8.2.
 15. **Accessibility specifications** (§9.5). Carl didn't address accessibility in the grilling. I included a baseline (VoiceOver, Dynamic Type, Reduce Motion, Increase Contrast, hearing) aligned with iOS conventions and the obscuring-motion's Reduce Motion fallback. Worth a dedicated accessibility pass before launch.
 16. **Specific notification copy for re-enrolment reminders, trial expiring, and co-parent claims.** The grilling covered the main notification triggers but not every text string. I drafted copy aligned with the copy guide for each. Cat owns final versions per the v1.0 high-stakes copy checklist.
-17. **"Captured by school staff (N photographers)" context chip on the join screen** — I phrased N as the live count of capturers in the Click. Worth confirming this is the right number (the count could feel surveillance-y if it shows "247 photographers" for a large school). May want to phrase as *"Captured by school staff only"* without a numeric.
+17. **"Captured by school staff (N photographers)" context chip on the join screen** — I phrased N as the live count of capturers in the Click. The count could feel surveillance-y if it shows "247 photographers" for a large school. **RESOLVED (Carl, 2026-05-28): drop the count, use *"Captured by school staff only"*.** The word "only" carries the reassurance the chip is meant to provide. See §4.3.
 18. **Post-shutter review screen layout details** (specifically: where the per-Click toggles sit relative to the photo, and that detection rings are drawn on the photo itself rather than in a separate inspector). Carl described the components but not the layout. I drafted a vertical stack: photo at top, Click toggles below, action buttons at the bottom.
 19. **Apple Family Sharing opt-in consent — explicitly does NOT inherit.** Carl said "Apple Family Sharing applies to capturer-licence inheritance but NOT opt-in consent." I made this explicit in the edge-cases table. Worth a final legal check that this is the right posture under POPIA (each parent must opt in their own children separately).
-20. **"0 active Clicks" wording placeholder.** I drafted *"No Clicks active here — Normal mode"* but this may suggest Normal mode is auto-applied, which may not be what we want. Possibly the camera should be unavailable rather than auto-Normal. Open question.
+20. **"0 active Clicks" wording placeholder.** I drafted *"No Clicks active here — Normal mode"* but this suggested Normal mode is auto-applied, which is the opposite of what we want. **RESOLVED (Carl, 2026-05-28): fail-closed, obscure every face.** The wording is now *"No active Clicks here — all faces will be obscured"*, and the camera obscures every detected face rather than applying Normal mode. Companion to #14. See §2.7 and §8.2.

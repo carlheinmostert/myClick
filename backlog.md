@@ -112,6 +112,8 @@ The brief commits to multiple paid engagements. Runs in parallel with engineerin
 | **Outsourced DPO contract** | C / E | ~R60-90k/year. Standard SA pattern via privacy firm. |
 | **Privacy policy + ToS scaffolds** | C | Plain-English drafts before lawyer engagement saves cost. Use homefit's PR #123 pattern (`web-portal/src/app/privacy/page.tsx` + `terms/page.tsx`) as a starting template. |
 | **Hostinger 301 redirects**: `myclick.camera/privacy|terms` → `manage.myclick.camera/privacy|terms` (or wherever they land) | C | Same pattern as homefit. Apex must serve actual content, not the parked-domain placeholder, before Apple Review will accept the app. |
+| **Confirm Apple Family Sharing opt-in non-inheritance is POPIA-correct** | C / E | The model holds that Apple Family Sharing extends the photographer-licence benefit across an iCloud Family, but does NOT inherit opt-in consent — each parent opts in their own children separately. Believed correct; needs a privacy-lawyer tick during the DPIA / legal engagement. |
+| **Decide retention period for peer-cohort Clicks** | C / E | Activity-feed retention is 7 years (Organisation Clicks) / 2 years (Personal). Peer-cohort Clicks (e.g., a class WhatsApp parent group) are school-adjacent — should they get the 7-year retention or the 2-year? Flag for the DPIA. |
 
 ---
 
