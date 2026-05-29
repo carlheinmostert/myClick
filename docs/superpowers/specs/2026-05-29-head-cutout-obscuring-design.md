@@ -54,7 +54,7 @@ Restricting to the head region keeps members (whose boxes are not in the blur se
 Obscuring must never reveal a face it was asked to hide. Shape degrades, coverage never does:
 
 - If segmentation is unavailable or fails on the still → fall back to the **feathered ellipse**; if that fails → fall back to the **rectangle**. Always blur the full blur set.
-- The feathered ellipse/segmentation mask must always **cover at least the original face box** (expand-then-feather, never shrink), so the new shape can't expose pixels the rectangle would have covered.
+- The mask must always **fully cover the face** within the box — expand-then-feather outward, never shrink inward — so no face pixels stay sharp. Background corners of the old rectangle need not be blurred; that is the point. For the segmentation cutout, the feathered ellipse mask is unioned in as a safety floor, so an imperfect silhouette can never leave the face exposed.
 - Empty blur set → original returned unchanged (existing contract).
 
 ## 6. Privacy posture
