@@ -52,7 +52,8 @@ Pose targets (radians; thresholds + signs are constants, tuned on device — see
 - **Top:** live preview (upright; mirrored on the front camera).
 - **Middle:** the current instruction in large text (e.g. "Turn your head LEFT") and a **row of six pose icons**. The active pose **pulses (repeating)** and is drawn in a **highlight colour shared with the instruction text above it**, so it's unambiguous which icon the instruction refers to (placeholder colour: system orange, pending the brand accent). Completed poses show a green check. Tapping a completed icon clears it and makes it the current target (redo).
 - **A camera-flip button** (see §7).
-- **Bottom:** a **"Next Person"** button, enabled once all six poses are captured. It saves the current person and resets to a fresh one (new default name, poses cleared) without leaving the screen.
+- **Bottom:** a **"Next Person"** button, enabled once all six poses are captured **and the name is unique**. It saves the current person and resets to a fresh one (new default name, poses cleared) without leaving the screen.
+- **Unique names:** the name must not duplicate an existing enrolled person's name. On a clash, "Next Person" / auto-save is **blocked** and an inline "name already in use" hint shows until the user renames. (The roster keys on a UUID so a duplicate wouldn't corrupt storage, but two same-named people is poor UX — device feedback.)
 
 ## 7. Either camera
 
