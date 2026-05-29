@@ -126,7 +126,7 @@ Inherited from homefit.studio unless explicitly overridden:
 - **Branch naming:** `feat/`, `fix/`, `chore/`, `docs/` prefixes. Ask Carl for the branch name at the start of substantive work.
 - **No direct DB access** — all reads/writes go through enumerated SECURITY DEFINER RPCs.
 - **No silent fallbacks** — load-bearing features fail loud.
-- **No popups for entity creation** — mint defaults + navigate to detail + inline rename.
+- **Never make users fill in blank forms to create things.** Don't show an empty edit box + Save button. Instead: mint the entity immediately with a sensible default (e.g. "Member 7QF2", "New Click"), show it right away, and let the user edit the value **inline** — the value is displayed with an editable affordance (a dashed underline) and tapping it edits in place. Persist automatically; no explicit Save step where it can be avoided. Applies everywhere we capture data (enrolment, Click creation, premises, etc.). No popups for entity creation. *Enrolment example:* app bar reads "Enroll a Person"; the body shows a default name under a dashed underline; tapping it renames inline; there is no Save button.
 - **No exception-driven control flow** — idempotent APIs, state stamps, or RPCs.
 - **Pull main after direct-to-main commits** so the files appear in Carl's working tree.
 - **Numbered test lists after device installs**, scoped to what changed.

@@ -48,10 +48,12 @@ Pose targets (radians; thresholds + signs are constants, tuned on device — see
 ## 6. UI
 
 `EnrolmentView` (rebuilt):
+- **App bar:** "Enroll a Person".
 - **Top:** live preview (upright; mirrored on the front camera).
-- **Middle:** the current instruction in large text (e.g. "Turn your head LEFT") and a **row of six pose icons** — the active one highlighted/pulsing, completed ones with a green check. Tapping a completed icon clears it and makes it the current target (redo).
+- **Middle:** the current instruction in large text (e.g. "Turn your head LEFT") and a **row of six pose icons**. The active pose **pulses (repeating)** and is drawn in a **highlight colour shared with the instruction text above it**, so it's unambiguous which icon the instruction refers to (placeholder colour: system orange, pending the brand accent). Completed poses show a green check. Tapping a completed icon clears it and makes it the current target (redo).
 - **A camera-flip button** (see §7).
-- **Bottom:** name field and **Save**, enabled only at six captured poses with a non-empty name.
+- **Name (create-first, no blank form):** the person exists immediately with a **unique default name** (e.g. "Member 7QF2"; suffix derived from the person's id) shown under a **dashed underline**; tapping it edits inline. There is **no Save button**. Persistence is automatic: the person is saved when all six poses are captured (and on "Next Person" / leaving the screen). This follows the project-wide create-first convention (see CLAUDE.md).
+- **Bottom:** a **"Next Person"** button, enabled once all six poses are captured. It saves the current person and resets to a fresh one (new default name, poses cleared) without leaving the screen.
 
 ## 7. Either camera
 
