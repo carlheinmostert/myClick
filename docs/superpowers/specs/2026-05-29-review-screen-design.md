@@ -41,13 +41,15 @@ A full-bleed photo, one at a time, with:
 
 ## 4. Gestures
 
-- **Swipe left → Save to Photos.** The obscured photo is written to the library.
-- **Swipe up → Discard.** Destroyed; nothing is ever written. (Maps to the iPhone app-kill gesture — destructive.)
-- **Swipe down → Skip for later.** Tucked to the back of the tray; no commitment.
+Direction, motion, and target all point the same way — the gesture, the card's exit, and the on-screen destination agree.
+
+- **Swipe left → Save to Photos.** The photo folds/collapses with a green "kept" tint and files **left into a folder**. The obscured photo is written to the library.
+- **Swipe down → Discard.** The photo pixelates in place, then the blocks **pour down into a trash can at the bottom** and dissolve. Destroyed; nothing is ever written. (Bin = down, the conventional direction.)
+- **Swipe up → Skip for later.** Tucked up and to the back of the tray; no commitment. (Direction set; motion/target polished in a later step.)
 - **Swipe right → Undo.** Snaps the last dispatched card back (recover a too-fast swipe).
-- While dragging, the destination cue lights up (green / red / grey), the card tilts toward it, and it commits on release past a threshold. The next card peeks underneath throughout.
+- The card tilts toward the gesture and commits on release past a threshold; the next card peeks underneath throughout. (The earlier big SAVE/DISCARD/SKIP/UNDO drag-cue labels were **removed** — redundant once the directional controls show the map, and the large text read like debug output.)
 - **The committed card visibly leaves in the gesture direction** (the queue mutation is deferred until the exit animation completes), then the next card takes centre — the card never snaps back to centre. See §6.
-- **Directional controls (discoverability):** four subtle controls sit around the card in their swipe directions (up = Discard, left = Save, down = Skip, right = Undo) on a black capsule, so the layout teaches the gesture map. They are **all one accent colour** (not per-action colours — that read as immature; placeholder is system orange until the brand key colour is chosen); direction is read from position + label. They double as **tap targets** (accessibility) and trigger the same actions/animations. They start visible (~0.7 opacity) and **fade to quiet (~0.25) once the user is fluent** (after a handful of cards). Device feedback: hidden swipe directions are unguessable cold; this makes the map obvious without dominating the photo.
+- **Directional controls = the targets:** four subtle controls sit around the card in their swipe directions and are the **visible destination glyphs** — **up = Skip**, **left = Save (folder)**, **down = Discard (trash)**, **right = Undo** — on a black capsule, so the layout teaches the gesture map *and* shows where each action sends the card. They are **all one accent colour** (not per-action colours — that read as immature; placeholder is system orange until the brand key colour is chosen); direction is read from position + glyph + label. They double as **tap targets** (accessibility) and trigger the same actions/animations. They start visible (~0.7 opacity) and **fade to quiet (~0.25) once the user is fluent** (after a handful of cards).
 
 ## 5. Fixing the machine: tap a face
 
@@ -61,9 +63,9 @@ Tapping directly on the face is the primary interaction; a thumbnail strip of fa
 
 Dramatic-but-fast (~350ms each, never blocking the next card; tunable down if they wear thin over a long cull). Carl chose the dramatic variants for now.
 
-- **Discard (dematerialise into the ether):** the photo **stays at its current displayed size** (no full-screen blow-up), **pixelates in place** into its composing blocks, then the whole image **floats upward while shrinking and fading out** — drifting off the top and dissolving, like a body dematerialising in a sci-fi transporter. The motion is **up + smaller + fade**, deliberately *not* a burst outward toward the viewer, and there is **no red bloom** (device feedback: the earlier full-screen toward-camera burst was jarring). *Performance:* the mosaic is pre-pixelated **once** (single shared `CIContext`) and the tiles animate transforms on that one image — never re-pixelating per frame. (Restrained fallback: a quick red wash + shrink-away, kept in reserve.)
-- **Save:** the card **slides left and docks toward Photos** (shrinks toward the corner) with a green accent + tick. The reward beat — "your people are safe, and kept."
-- **Skip:** the card **tucks down and shrinks into the deck** (it is going to the back of the tray) — quiet, no colour fanfare, but now a *visible* motion so it no longer reads as "nothing happened" (device feedback).
+- **Discard (down — pour into the bin):** two beats. **Beat 1 (~0.35s):** the sharp photo cross-fades **in place at its current size** into chunky pixel blocks (block size relative to image width, ≈24 across, so the mosaic clearly reads at any resolution). **Beat 2 (~0.55s):** the blocks **pour downward into a trash can at the bottom**, converging and dissolving as they land. Destroyed; nothing written. *Performance:* pre-pixelated **once** (single shared `CIContext`); tiles animate transforms on that one image — never re-pixelating per frame. (Device history: an earlier version floated *up* and dematerialised; reworked to pour *down* so gesture + motion + the bottom trash all agree.)
+- **Save (left — fold and file):** the photo **folds/collapses with a green "kept" tint and files left into a folder**. The reward beat — "your people are safe, and kept." (An envelope was considered and rejected: it reads as *sending*, the opposite of this app's keep-it-private promise; a folder reads as *keeping*.)
+- **Skip (up):** the card tucks **up** toward the back of the tray — quiet, no colour fanfare. Direction is set so it matches the up-swipe; the exact motion/target is polished in a later step.
 
 Feasibility: the pixel-shatter is buildable in SwiftUI — a CoreImage `CIPixellate` for the mosaic, then a tile/particle scatter (SpriteKit or a Canvas/TimelineView) for the burst.
 
