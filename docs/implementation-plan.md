@@ -14,6 +14,12 @@ Living, cross-session tracker — the **canonical source of truth** for build pr
 Dependency tags reference the subsystem map in the brainstorming session (A backend, B crypto core, C enrolment, D Mode A camera, E Clicks/group-key, F premises, G Mode B, H billing).
 
 - [x] **Slice 1 — Local recognition spike — CORE VALIDATED ON DEVICE (2026-05-29)** — on Carl's iPhone 17 Pro: guided enrolment of his own face, then the live viewfinder keeps him sharp and blurs un-enrolled faces. Held-still (the real photo-taking case) is solid; brief blur only on extreme/edge poses (that's fail-closed doing its job — the safe direction). The #1 technical kill-risk (recognition reliability + obscuring + real-time feel) is **retired**. Remaining device checks are blocked on a second person being present: simultaneous enrolled-sharp + stranger-blur, rear-camera pose-direction signs, and shutter→saved-photo correctness. Build 7 on `myclick-ios` main (private GitHub backup).
+- [ ] **Slice 1.5 — Rigorous capture pipeline + review screen (ACTIVE)** — async, recall-maximising shutter processing (tiling, over-detect bias, rotation/burst union, person-segmentation head fallback, dual face detectors) + post-shutter human review before saving to Photos. Spec: [docs/superpowers/specs/2026-05-29-rigorous-capture-pipeline-design.md](superpowers/specs/2026-05-29-rigorous-capture-pipeline-design.md). Subsystem D (capture quality). Build steps:
+  - [ ] A — Async capture queue + CaptureProcessor + tiling + over-detect bias (Vision only)
+  - [ ] B — Post-shutter review screen (human backstop)
+  - [ ] C — Rotation passes + burst/temporal union
+  - [ ] D — Person-segmentation head fallback (reuse homefit PersonSegmenter)
+  - [ ] E — Second detector (dual-engine union; source/convert a CoreML face detector)
 - [ ] Slice 2 — Backend foundation (Supabase schema + SECURITY DEFINER RPCs + RLS deny-all + email magic-link auth) [A]  *(provisional order)*
 - [ ] Slice 3 — Crypto core (Secure Enclave keys, vault key, iCloud Keychain escrow, protocol storage-port adapter) [B]  *(provisional)*
 - [ ] Slice 4 — Clicks + membership + per-Click group-key ratchet (distribution/rotation) [E]  *(provisional)*
