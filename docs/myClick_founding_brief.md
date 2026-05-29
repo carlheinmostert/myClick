@@ -1,6 +1,6 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2.3, 2026-05-27*
+*Prepared for Cat · By Carl-Hein Mostert · v2.4, 2026-05-28*
 
 > A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5), and a further revision that added **event premises** so a school's photography can travel with its kids to off-site events (away sports days, camps, eisteddfods) without breaking the consent model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 

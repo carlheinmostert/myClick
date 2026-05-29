@@ -57,3 +57,6 @@ node_modules/
 
 # Claude Code workspace artefacts
 .claude/worktrees/
+
+# XcodeBuildMCP session defaults (local tooling state)
+.xcodebuildmcp/
