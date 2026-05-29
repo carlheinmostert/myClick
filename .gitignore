@@ -60,3 +60,6 @@ node_modules/
 
 # XcodeBuildMCP session defaults (local tooling state)
 .xcodebuildmcp/
+
+# Visual-companion brainstorm artifacts (local only)
+.superpowers/
