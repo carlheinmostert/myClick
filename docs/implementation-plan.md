@@ -39,11 +39,11 @@ Dependency tags reference the subsystem map in the brainstorming session (A back
   - [x] T6 — Assemble RecognitionPipeline protocol + DefaultRecognitionPipeline (the seam) — done 2026-05-29
   - [x] T7 — CoreImage face-region Gaussian obscurer — done 2026-05-28 (preserves untouched pixels byte-for-byte)
   - [x] T8 — Plaintext local roster store (swappable; crypto deferred) — done 2026-05-28
-  - [ ] T9 — FrameProcessor trunk shared by live + shutter paths (needs the RecognitionPipeline protocol; fixture-free via fakes)
-  - [ ] T10 — AVCaptureSession camera layer (fixture-free; build-only verify)
-  - [ ] T11 — Shutter capture service (save obscured only, fail-closed, no disk write; fixture-free via fakes)
-  - [ ] T12 — Enrolment gate + SwiftUI viewfinder/shutter + device acceptance run (UI wiring needs DefaultRecognitionPipeline; device run needs Carl + iPhone)
+  - [x] T9 — FrameProcessor trunk shared by live + shutter paths — done 2026-05-29 (fail-closed verified)
+  - [x] T10 — AVCaptureSession camera layer — done 2026-05-29 (build verified; runtime on device in T12)
+  - [x] T11 — Shutter capture service (save obscured only, fail-closed, no disk write) — done 2026-05-29
+  - [ ] T12 — Enrolment gate + SwiftUI viewfinder/shutter + device acceptance run **(NEXT — UI wiring needs DefaultRecognitionPipeline with the ~0.30 threshold; device run needs Carl + iPhone)**
 - **Fixtures (resolved 2026-05-29):** real face images live (gitignored) at `myclick-ios/RecognitionKit/Tests/RecognitionKitTests/Fixtures/` — `personA_1/personA_2` (same person), `personB_1` (different), `noface`. Tests **skip** when absent so a fresh clone stays green.
 - **RECOGNITION VALIDATED (2026-05-29):** the RecognitionKit seam (T2-T6) is complete and green (16 tests). On Carl's real fixtures: same-person cosine **0.38** (one template), stranger **0.10** — clean separation. The #1 technical kill-risk (does recognition work) is substantially de-risked at the package level; final proof is the on-device run (T12).
 - **Threshold finding:** the plan's placeholder default of **0.6 is wrong** — it would reject the enrolled person (same-person ~0.38). Use an app default around **0.30** (above strangers ~0.10, below same-person; multi-template enrolment lifts same-person further). Tune on device in T12.
-- **Remaining:** T9 (FrameProcessor), T10 (camera), T11 (capture service) — fixture-free; T12 (enrolment + viewfinder UI + on-device acceptance run — needs Carl + iPhone).
+- **Remaining (2026-05-29):** only **T12** — enrolment gate + SwiftUI viewfinder/shutter wiring + the on-device acceptance run. 11/12 build tasks done; app suite 9 tests + package suite 16 tests, all green. T12's UI wiring should default the match threshold to ~0.30 (per the recognition finding) and stays fixture-free; the acceptance run needs Carl + a physical iPhone 12+ and explicit install permission. Build state lives on branch `feat/recognition-spike` in `myclick-ios` (scaffold on `main`); no remote yet.
