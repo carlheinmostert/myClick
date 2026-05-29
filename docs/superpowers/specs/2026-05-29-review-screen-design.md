@@ -46,6 +46,8 @@ A full-bleed photo, one at a time, with:
 - **Swipe down → Skip for later.** Tucked to the back of the tray; no commitment.
 - **Swipe right → Undo.** Snaps the last dispatched card back (recover a too-fast swipe).
 - While dragging, the destination cue lights up (green / red / grey), the card tilts toward it, and it commits on release past a threshold. The next card peeks underneath throughout.
+- **The committed card visibly leaves in the gesture direction** (the queue mutation is deferred until the exit animation completes), then the next card takes centre — the card never snaps back to centre. See §6.
+- **Directional controls (discoverability):** four subtle, colour-coded controls sit around the card in their swipe directions (up = Discard red, left = Save green, down = Skip grey, right = Undo blue), so the layout teaches the gesture map. They double as **tap targets** (accessibility) and trigger the same actions/animations. They start visible (~0.7 opacity) and **fade to quiet (~0.25) once the user is fluent** (after a handful of cards). Device feedback: hidden swipe directions are unguessable cold; this makes the map obvious without dominating the photo.
 
 ## 5. Fixing the machine: tap a face
 
@@ -59,9 +61,9 @@ Tapping directly on the face is the primary interaction; a thumbnail strip of fa
 
 Dramatic-but-fast (~350ms each, never blocking the next card; tunable down if they wear thin over a long cull). Carl chose the dramatic variants for now.
 
-- **Discard (dramatic):** the photo **pixelates, a red glow blooms, and the pixels burst apart into the ether** — literally depicting the photo being anonymised and destroyed. The brand promise as motion. (Restrained fallback: a quick red wash + shrink-away, kept in reserve.)
-- **Save:** the hidden faces give one green **"locked & protected" pulse**, a tick confirms, and the card **docks into Photos**. The reward beat — "your people are safe, and kept." (Put the dopamine on the keeper.)
-- **Skip:** deliberately the **quietest** — a soft dip-and-tuck to the back. No colour, no fanfare; it is a non-decision.
+- **Discard (dramatic):** the card **lifts up** and the photo **pixelates and bursts apart into the ether** — anonymised and destroyed. The brand promise as motion. *Performance (device feedback):* the mosaic is pre-pixelated **once** and the tiles animate transforms on that one image — never re-pixelating the full-res frame per frame (the original per-frame `CIContext` made it slow/janky). (Restrained fallback: a quick red wash + shrink-away, kept in reserve.)
+- **Save:** the card **slides left and docks toward Photos** (shrinks toward the corner) with a green accent + tick. The reward beat — "your people are safe, and kept."
+- **Skip:** the card **tucks down and shrinks into the deck** (it is going to the back of the tray) — quiet, no colour fanfare, but now a *visible* motion so it no longer reads as "nothing happened" (device feedback).
 
 Feasibility: the pixel-shatter is buildable in SwiftUI — a CoreImage `CIPixellate` for the mosaic, then a tile/particle scatter (SpriteKit or a Canvas/TimelineView) for the burst.
 

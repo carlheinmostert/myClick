@@ -48,11 +48,10 @@ Pose targets (radians; thresholds + signs are constants, tuned on device — see
 ## 6. UI
 
 `EnrolmentView` (rebuilt):
-- **App bar:** "Enroll a Person".
+- **App bar = the name (create-first, no blank form):** the app bar shows the person's **editable name itself** — a unique default like "Member 57C6" with a **dashed underline**, tap to rename inline — instead of a static "Enroll a Person" title. The person exists immediately; there is **no Save button**. This puts the name at the top, reclaiming the bottom space the old name field used (device feedback), and follows the project-wide create-first convention (see CLAUDE.md). The unique suffix is for clarity (the roster keys on a UUID, not the name). Persistence is automatic: saved when all six poses are captured (and on "Next Person" / leaving the screen).
 - **Top:** live preview (upright; mirrored on the front camera).
 - **Middle:** the current instruction in large text (e.g. "Turn your head LEFT") and a **row of six pose icons**. The active pose **pulses (repeating)** and is drawn in a **highlight colour shared with the instruction text above it**, so it's unambiguous which icon the instruction refers to (placeholder colour: system orange, pending the brand accent). Completed poses show a green check. Tapping a completed icon clears it and makes it the current target (redo).
 - **A camera-flip button** (see §7).
-- **Name (create-first, no blank form):** the person exists immediately with a **unique default name** (e.g. "Member 7QF2"; suffix derived from the person's id) shown under a **dashed underline**; tapping it edits inline. There is **no Save button**. Persistence is automatic: the person is saved when all six poses are captured (and on "Next Person" / leaving the screen). This follows the project-wide create-first convention (see CLAUDE.md).
 - **Bottom:** a **"Next Person"** button, enabled once all six poses are captured. It saves the current person and resets to a fresh one (new default name, poses cleared) without leaving the screen.
 
 ## 7. Either camera
