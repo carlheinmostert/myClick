@@ -33,14 +33,17 @@ Dependency tags reference the subsystem map in the brainstorming session (A back
 - **Tasks** (tick as completed; detail in the plan):
   - [x] T1 — Scaffold repo + MyClick app + RecognitionKit package (model copied in) — done 2026-05-28. Bootstrapped with **XcodeGen** (`project.yml` is source of truth, `.xcodeproj` gitignored) since the MCP can't scaffold. Repo `/Users/chm/dev/myclick-ios` (local only, no remote yet); scaffold on `main`, build work on `feat/recognition-spike`. Builds green; package + app smoke tests pass.
   - [x] T2 — RecognitionKit core types (Embedding, FaceBox, EnrolledPerson, MatchResult) — done 2026-05-28
-  - [ ] T3 — Embedder lifted from homefit + FaceEmbedder wrapper **(BLOCKED: needs local face fixtures)**
-  - [ ] T4 — Vision face detection -> FaceBox **(BLOCKED: needs local face fixtures)**
+  - [x] T3 — Embedder lifted from homefit + FaceEmbedder wrapper — done 2026-05-29 (validated on real faces)
+  - [x] T4 — Vision face detection -> FaceBox — done 2026-05-29
   - [x] T5 — Matcher (max-over-templates + threshold, fail-closed) — done 2026-05-28
-  - [ ] T6 — Assemble RecognitionPipeline protocol + DefaultRecognitionPipeline (the seam) **(BLOCKED: needs T3/T4 + fixtures)**
+  - [x] T6 — Assemble RecognitionPipeline protocol + DefaultRecognitionPipeline (the seam) — done 2026-05-29
   - [x] T7 — CoreImage face-region Gaussian obscurer — done 2026-05-28 (preserves untouched pixels byte-for-byte)
   - [x] T8 — Plaintext local roster store (swappable; crypto deferred) — done 2026-05-28
   - [ ] T9 — FrameProcessor trunk shared by live + shutter paths (needs the RecognitionPipeline protocol; fixture-free via fakes)
   - [ ] T10 — AVCaptureSession camera layer (fixture-free; build-only verify)
   - [ ] T11 — Shutter capture service (save obscured only, fail-closed, no disk write; fixture-free via fakes)
   - [ ] T12 — Enrolment gate + SwiftUI viewfinder/shutter + device acceptance run (UI wiring needs DefaultRecognitionPipeline; device run needs Carl + iPhone)
-- **Fixture gate (2026-05-28):** T3/T4/T6 need real face images that **never get committed** (gitignored; repo goes public). Drop them at `myclick-ios/RecognitionKit/Tests/RecognitionKitTests/Fixtures/` — see that folder's README for the 4 files. Recognition tests **skip** when fixtures are absent so a fresh clone stays green. Done so far: T1,T2,T5,T7,T8. Fixture-free remainder still doable: T9,T10,T11 (and T12's gate logic).
+- **Fixtures (resolved 2026-05-29):** real face images live (gitignored) at `myclick-ios/RecognitionKit/Tests/RecognitionKitTests/Fixtures/` — `personA_1/personA_2` (same person), `personB_1` (different), `noface`. Tests **skip** when absent so a fresh clone stays green.
+- **RECOGNITION VALIDATED (2026-05-29):** the RecognitionKit seam (T2-T6) is complete and green (16 tests). On Carl's real fixtures: same-person cosine **0.38** (one template), stranger **0.10** — clean separation. The #1 technical kill-risk (does recognition work) is substantially de-risked at the package level; final proof is the on-device run (T12).
+- **Threshold finding:** the plan's placeholder default of **0.6 is wrong** — it would reject the enrolled person (same-person ~0.38). Use an app default around **0.30** (above strangers ~0.10, below same-person; multi-template enrolment lifts same-person further). Tune on device in T12.
+- **Remaining:** T9 (FrameProcessor), T10 (camera), T11 (capture service) — fixture-free; T12 (enrolment + viewfinder UI + on-device acceptance run — needs Carl + iPhone).
