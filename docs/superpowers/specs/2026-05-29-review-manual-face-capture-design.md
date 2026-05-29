@@ -31,7 +31,7 @@ On a tap at screen point P, mapped through the current zoom/pan to full-resoluti
 
 1. **Detect (precise).** Crop a region around P at **full resolution** (region size a fraction of the image, scaled by the current zoom so a zoomed-in tap crops tighter) and run the existing Vision `FaceDetector` on the crop. A face missed in the global passes is frequently detectable locally because it is now large in-frame. If a face is found near P, add its outline (mapped back to image coords). This is the literal "reverse detection" Carl described.
 2. **Segment (fallback).** If no face is found, run `PersonSegmenter` / human-rectangle detection around P; if a head/person silhouette is present, obscure the derived **head region**. (Shares the step-D segmentation work.)
-3. **Manual ellipse (final fallback).** If nothing is detected, drop a **default-sized blur ellipse centred on P** so the user can ALWAYS hide what they can see. Size sensible-by-default, optionally drag-resizable (decision §7).
+3. **Manual ellipse (final fallback).** If nothing is detected, drop a **default-sized blur ellipse centred on P** so the user can ALWAYS hide what they can see. The dropped ellipse is **moveable and resizable for fine-tuning** (locked 2026-05-29): drag its body to reposition it onto the head, and drag a handle (or pinch) to resize — so the user can dial it precisely over a face the detectors couldn't outline. It stays adjustable until save; removable by tapping it like any other obscured region.
 
 The tiers mirror the pipeline's own fail-closed philosophy: best-effort precise, but a tap never silently does nothing.
 
@@ -55,7 +55,7 @@ Unchanged and consistent with the pipeline: reverse-detection runs on the **in-m
 
 - Zoom/triage arbitration: suspend triage while zoomed (recommended) vs allow both.
 - Reverse-detect crop size and whether it scales with the zoom factor.
-- Manual-ellipse default size and whether it is drag-resizable after placement.
+- Manual-ellipse default size (the moveable + resizable behaviour is locked, 2026-05-29).
 - Always-on tap-to-add (recommended — marker-vs-empty already disambiguates) vs an explicit "add face" mode toggle.
 - Manual-add blur shape: feathered ellipse to match the head-cutout style (recommended) vs rectangle.
 
