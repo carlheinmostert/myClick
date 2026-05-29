@@ -2,7 +2,7 @@
 
 *Last update: 2026-05-27 evening · Living doc; append rather than rewrite.*
 
-Non-blocking items: things we know need doing but aren't yet in motion. Blocking next-steps live in §17 of [docs/myClick_founding_brief.md](docs/myClick_founding_brief.md), not here.
+Non-blocking items: things we know need doing but aren't yet in motion. Blocking next-steps live in §18 of [docs/myClick_founding_brief.md](docs/myClick_founding_brief.md), not here.
 
 Ownership tags: **C** = Carl-Hein · **K** = Cat (pending cofounder confirmation) · **E** = external party · **?** = TBD.
 

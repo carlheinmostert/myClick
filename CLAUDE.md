@@ -38,7 +38,7 @@ Web portal and Android come post-v1.0. Schools are a v1.0 user type, not v2.
 5. **Closed-beta school recruitment** (newly elevated to Month 1 in v2 of the brief — Cat-led)
 6. Engineering kickoff: Xcode project bootstrap, AVFoundation pipeline, Vision face detection
 
-When a session opens in this repo for the first time, the right question to Carl is usually: *"Has Cat said yes? Are we at brand-sprint, school-recruitment, repo-bootstrap, or something else upstream?"* See [docs/myClick_founding_brief.md §17](docs/myClick_founding_brief.md) for the full sequence.
+When a session opens in this repo for the first time, the right question to Carl is usually: *"Has Cat said yes? Are we at brand-sprint, school-recruitment, repo-bootstrap, or something else upstream?"* See [docs/myClick_founding_brief.md §18](docs/myClick_founding_brief.md) for the full sequence.
 
 ## Key documents
 
@@ -97,7 +97,7 @@ Nothing is implemented yet. This is what v1.0 will be built on:
 
 ## Key domain model
 
-These are the principal nouns. Full semantics in [docs/myClick_founding_brief.md §3-§5](docs/myClick_founding_brief.md).
+These are the principal nouns. Full semantics in [docs/myClick_founding_brief.md §4-§6](docs/myClick_founding_brief.md).
 
 **Account-as-principal model.** One human = one account, always. There is no "Family" entity in the data model — what v1 of the brief called the family is just an account's first Click. The same account can be biometrically enrolled in some Clicks and authenticated-only in others; one account, many roles across many Clicks.
 
@@ -141,7 +141,7 @@ myClick-specific:
 
 ## Immediate next steps
 
-In rough sequence. Full detail in [docs/myClick_founding_brief.md §17](docs/myClick_founding_brief.md).
+In rough sequence. Full detail in [docs/myClick_founding_brief.md §18](docs/myClick_founding_brief.md).
 
 **Pre-engineering**
 1. Carl shares the founding brief with Cat

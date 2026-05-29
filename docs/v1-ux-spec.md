@@ -207,7 +207,7 @@ The obscuring motion is **live-preview-only**. It never gates the shutter.
 | Shutter latency | Same as Apple Camera (sub-100ms from tap to capture). The full-resolution frame is captured to memory the instant the shutter fires. |
 | Mid-animation shutter | The recognition decision for each detected face is already resolved when the shutter event arrives — the live-preview animation reflects that decision but doesn't gate it. |
 | Output frame | The captured frame is processed at full resolution against the resolved recognition decision. The user never sees a mid-transition frame in their committed output. |
-| Memory hygiene | The unobscured full-resolution frame exists in memory only during processing; zeroed the instant the obscured output is written. (Brief §6.) |
+| Memory hygiene | The unobscured full-resolution frame exists in memory only during processing; zeroed the instant the obscured output is written. (Brief §7.) |
 
 This rule is the price of admission. If the obscuring animation ever blocks the shutter, the camera fails its primary value-comparison against Apple Camera, and the brand promise about responsiveness collapses.
 
@@ -927,7 +927,7 @@ The chip shows the **union** of all currently-active Clicks the user has `can_ca
 | Constraint | Spec |
 |---|---|
 | Platform | Native Swift + SwiftUI, iOS only at v1.0 |
-| Minimum device | iPhone 12 / iOS 17+ (per Brief §9; older devices: *"app not compatible"*) |
+| Minimum device | iPhone 12 / iOS 17+ (per Brief §10; older devices: *"app not compatible"*) |
 | iPad support | Yes, for the institutional Mode B workflow (the marketing-officer's working surface) |
 | Frame rate target (viewfinder) | 15-20fps live preview with obscuring overlay (per Brief) |
 | Shutter latency target | Sub-100ms tap-to-capture, matching Apple Camera |

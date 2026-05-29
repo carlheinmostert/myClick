@@ -1,53 +1,61 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2.3, 2026-05-27*
+*Prepared for Cat · By Carl-Hein Mostert · v2.5, 2026-05-28*
 
-> A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5), and a further revision that added **event premises** so a school's photography can travel with its kids to off-site events (away sports days, camps, eisteddfods) without breaking the consent model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
+> A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §6), and a further revision that added **event premises** so a school's photography can travel with its kids to off-site events (away sports days, camps, eisteddfods) without breaking the consent model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
 ## Revision history
 
 Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
 
+### v2.5 — 2026-05-28 (competitive landscape promoted to a top-level section)
+
+| Section | Original | Changed to | Why |
+|---|---|---|---|
+| New §3 "Competitive landscape" | Competitive analysis lived only as a subsection of the Risks section (added in v2.4) plus a standalone doc. | Promoted to a top-level **§3 Competitive landscape** (condensed verdict + matrix link), placed after §2 so a reader meets the "doesn't this already exist?" answer before the product mechanics. The Risks subsection is now a one-line pointer to §3. | Competitors are foundational context for a cofounder read, not a footnote in Risks. |
+| §2 "The problems we're solving" | Asserted "Nobody is shipping a solution that addresses both halves" and "The competitive landscape is empty in the camera-first / institutional-workflow slice." | Corrected both claims to acknowledge the shipping incumbents (Unblur; pixevety / GeoSnapShot / SafeBlur) and point to §3; the unclaimed slice is the *unified* primitive, not the concept. | Those two lines directly contradicted the v2.4 research finding. |
+| All §-references and the TOC | Sections numbered 1-17; cross-references and TOC anchors matched. | Sections 3-17 renumbered to 4-18; TOC, anchors and every inline §-reference updated to current numbering. External references in `CLAUDE.md`, `backlog.md` and the UX spec were updated to match. | Inserting §3 shifts every later section by one; leaving stale references would create silent broken links. |
+
 ### v2.4 — 2026-05-28 (competitive landscape)
 
 | Section | Original | Changed to | Why |
 |---|---|---|---|
-| §15 Risks — "Competitor with full-time team beats us to market" | Mitigation claimed "the institutional Click + Mode B workflow is the differentiated thing nobody else is shipping." | Renamed to "Competitors already exist on both surfaces"; named Unblur (parent/Mode A twin), pixevety + GeoSnapShot + SafeBlur (school/Mode B incumbents); rewrote the mitigation around the architecture-and-trust stack rather than novelty; reframed the closed-beta school pitch as displacement, not introduction. | Market research on 2026-05-28 found shipping near-twins on both surfaces, falsifying the "nobody else ships this" claim. Full analysis and a feature-to-product mapping matrix added at [docs/myClick_competitive_landscape.md](myClick_competitive_landscape.md). |
+| §16 Risks — "Competitor with full-time team beats us to market" | Mitigation claimed "the institutional Click + Mode B workflow is the differentiated thing nobody else is shipping." | Renamed to "Competitors already exist on both surfaces"; named Unblur (parent/Mode A twin), pixevety + GeoSnapShot + SafeBlur (school/Mode B incumbents); rewrote the mitigation around the architecture-and-trust stack rather than novelty; reframed the closed-beta school pitch as displacement, not introduction. | Market research on 2026-05-28 found shipping near-twins on both surfaces, falsifying the "nobody else ships this" claim. Full analysis and a feature-to-product mapping matrix added at [docs/myClick_competitive_landscape.md](myClick_competitive_landscape.md). |
 
 ### v2.3 — 2026-05-27 evening (event premises for off-site events)
 
 | Section | Original | Changed to | Why |
 |---|---|---|---|
-| §4 Anatomy of a Click — new subsection "Permanent vs event premises" | Brief described premises as a single concept (zero/one/more polygons that bound recognition). | Split premises into permanent (always active) and event premises (time-bounded, auto-deactivates). A Click is active if the photographer is inside any of its active premises. | The single-premises model failed for off-site school events (away sports days, camps, eisteddfods). Schools need their Click's recognition to travel with their kids when the kids travel — but only for specific time-bounded events, not permanently. |
-| §5 Schools — new subsection "Off-site events — how the school's photography travels" | Brief didn't describe the off-site-event workflow concretely. | Added a subsection walking through admin flow (add event premises), parent flow (notification + per-event opt-out), and Mode B import scope. Implicit-consent-extension model with easy per-event opt-out. | Without this, the brief implies the school's photography is grounded only at its own premises — which would be operationally crippling for actual schools that travel for sports / arts / outdoor education. |
-| §4 Anatomy of a Click — existing premises bullet | "Premises — zero, one, or more geofenced polygons that bound where the Click's recognition is active." | "Premises come in two flavours: permanent (always active for the Click) and event premises (time-bounded by start/end datetime, auto-deactivates). A Click is active right now if the photographer is inside any of its active polygons. See subsection below." | Refers forward to the new subsection. |
+| §5 Anatomy of a Click — new subsection "Permanent vs event premises" | Brief described premises as a single concept (zero/one/more polygons that bound recognition). | Split premises into permanent (always active) and event premises (time-bounded, auto-deactivates). A Click is active if the photographer is inside any of its active premises. | The single-premises model failed for off-site school events (away sports days, camps, eisteddfods). Schools need their Click's recognition to travel with their kids when the kids travel — but only for specific time-bounded events, not permanently. |
+| §6 Schools — new subsection "Off-site events — how the school's photography travels" | Brief didn't describe the off-site-event workflow concretely. | Added a subsection walking through admin flow (add event premises), parent flow (notification + per-event opt-out), and Mode B import scope. Implicit-consent-extension model with easy per-event opt-out. | Without this, the brief implies the school's photography is grounded only at its own premises — which would be operationally crippling for actual schools that travel for sports / arts / outdoor education. |
+| §5 Anatomy of a Click — existing premises bullet | "Premises — zero, one, or more geofenced polygons that bound where the Click's recognition is active." | "Premises come in two flavours: permanent (always active for the Click) and event premises (time-bounded by start/end datetime, auto-deactivates). A Click is active right now if the photographer is inside any of its active polygons. See subsection below." | Refers forward to the new subsection. |
 
 ### v2.2 — 2026-05-27 evening (no-KYC clarification)
 
 | Section | Original | Changed to | Why |
 |---|---|---|---|
-| §5 Schools — new subsection "How we know who's really opting in" | Brief didn't address the identity-verification question; readers (especially Cat as a marketer) would reasonably ask "how do we know fraudulent opt-ins won't happen?" | Added a subsection explaining the three-layer self-protection model: biometric self-protection (you can only opt in faces you have), capture-side ACL (opting in doesn't grant recognition rights to others), and admin approval as soft spot-check. Cross-references Decision #12's co-parent claim flow as the one place real verification matters. | Question raised explicitly by Carl during the design grilling. Without this clarification, the brief invites the question "should we KYC?" — which we don't want to. Capturing the answer up-front prevents a long-discussion side-quest later. |
-| §7 Legal posture (School-specific subsection) | Did not address identity-verification framing | Added one sentence noting the legal robustness of the consent flow rests on biometric+ACL self-protection, not identity verification. | Aligns the legal posture description with the v2.2 model. |
+| §6 Schools — new subsection "How we know who's really opting in" | Brief didn't address the identity-verification question; readers (especially Cat as a marketer) would reasonably ask "how do we know fraudulent opt-ins won't happen?" | Added a subsection explaining the three-layer self-protection model: biometric self-protection (you can only opt in faces you have), capture-side ACL (opting in doesn't grant recognition rights to others), and admin approval as soft spot-check. Cross-references Decision #12's co-parent claim flow as the one place real verification matters. | Question raised explicitly by Carl during the design grilling. Without this clarification, the brief invites the question "should we KYC?" — which we don't want to. Capturing the answer up-front prevents a long-discussion side-quest later. |
+| §8 Legal posture (School-specific subsection) | Did not address identity-verification framing | Added one sentence noting the legal robustness of the consent flow rests on biometric+ACL self-protection, not identity verification. | Aligns the legal posture description with the v2.2 model. |
 
 ### v2.1 — 2026-05-27 evening (billing model reframe)
 
 | Section | Original | Changed to | Why |
 |---|---|---|---|
-| §4 The paywall trigger | "First Click free; Pro subscription required to create or join any additional Click; every member of a Pro-gated Click must themselves be on Pro." Tiered into "Family plan" and "Institutional plan." | Photographer-licence model: every account starts with one free personal licence (own family Click only); additional licences are paid on a single volume curve (R49 → R15 per licence/month); licence is the unit, assigned to a specific person; subjects pay nothing, photographers pay. Section renamed "How payment works — photographer licences." | The earlier model conflated subjects (parents opting their kids in) with photographers (people capturing). Charging every Click member created parent-side friction at the exact moment we want zero friction. The licence-as-unit model lets the same mechanic scale from one chatty mom to a 500-pupil school without separate plan tiers. Carl's principle: *"if you're taking a photo, you should be paying; if you're a subject, you shouldn't be."* |
-| §5 Pricing for schools | "Free school account + paid parents" tentatively proposed; revisit after closed-beta. Listed three candidate models. | Schools buy photographer licences in bulk on the same volume curve as everyone else. Concrete pricing table by typical SA private-school size. One bill, one management UI. No separate "Institutional plan" name. | "Free school + paid parents" didn't survive the photographer-licence reframe. Schools have budget for tools; parents don't. Aligning payment with budget-holders is the right matching. |
-| §9 Subscription | "Pro paywall at Create / Join an additional Click"; "every member of a Pro-gated Click must be on Pro." | Restated around licence inventory ("account holds N licences, assigns to N people"), the two-sided grant on `can_capture` as the billing moment, free-baseline scope, and licence transfer / revocation. Subsection renamed "Subscription and licences." | Aligns v1.0 spec with the v2.1 billing model. |
-| §14 Money, timeline, runway | Cost side only; no forward revenue projection. | Added "Revenue at scale (year-3 projection)" subsection: conservative adoption mix of single-licence individuals + small/medium/large/enterprise schools → ~R1.47M MRR. Well above the R500k MRR audit-trigger threshold. | Carl asked that the stats and estimates from the design conversation land in the brief so Cat sees the unit economics, not just the model. |
-| §16 Open questions | Listed "school pricing model" (#3) as TBD. | Removed (resolved); added "free-baseline scope UX" question — what does the upsell screen look like when a user tries to capture in a non-family Click without holding a paid licence? | Question resolved by the photographer-licence model. New question is the most-visible downstream UX surface. |
+| §5 The paywall trigger | "First Click free; Pro subscription required to create or join any additional Click; every member of a Pro-gated Click must themselves be on Pro." Tiered into "Family plan" and "Institutional plan." | Photographer-licence model: every account starts with one free personal licence (own family Click only); additional licences are paid on a single volume curve (R49 → R15 per licence/month); licence is the unit, assigned to a specific person; subjects pay nothing, photographers pay. Section renamed "How payment works — photographer licences." | The earlier model conflated subjects (parents opting their kids in) with photographers (people capturing). Charging every Click member created parent-side friction at the exact moment we want zero friction. The licence-as-unit model lets the same mechanic scale from one chatty mom to a 500-pupil school without separate plan tiers. Carl's principle: *"if you're taking a photo, you should be paying; if you're a subject, you shouldn't be."* |
+| §6 Pricing for schools | "Free school account + paid parents" tentatively proposed; revisit after closed-beta. Listed three candidate models. | Schools buy photographer licences in bulk on the same volume curve as everyone else. Concrete pricing table by typical SA private-school size. One bill, one management UI. No separate "Institutional plan" name. | "Free school + paid parents" didn't survive the photographer-licence reframe. Schools have budget for tools; parents don't. Aligning payment with budget-holders is the right matching. |
+| §10 Subscription | "Pro paywall at Create / Join an additional Click"; "every member of a Pro-gated Click must be on Pro." | Restated around licence inventory ("account holds N licences, assigns to N people"), the two-sided grant on `can_capture` as the billing moment, free-baseline scope, and licence transfer / revocation. Subsection renamed "Subscription and licences." | Aligns v1.0 spec with the v2.1 billing model. |
+| §15 Money, timeline, runway | Cost side only; no forward revenue projection. | Added "Revenue at scale (year-3 projection)" subsection: conservative adoption mix of single-licence individuals + small/medium/large/enterprise schools → ~R1.47M MRR. Well above the R500k MRR audit-trigger threshold. | Carl asked that the stats and estimates from the design conversation land in the brief so Cat sees the unit economics, not just the model. |
+| §17 Open questions | Listed "school pricing model" (#3) as TBD. | Removed (resolved); added "free-baseline scope UX" question — what does the upsell screen look like when a user tries to capture in a non-family Click without holding a paid licence? | Question resolved by the photographer-licence model. New question is the most-visible downstream UX surface. |
 
 ### v2 — 2026-05-27 evening (architecture grilling)
 
 | Section | Original | Changed to | Why |
 |---|---|---|---|
-| §3 Principal unit | Family-as-principal; Family and Click as two distinct primitives. | Account-as-principal. One human = one account. "Family" is no longer an architectural concept — it's just the first Click an account creates. | The Family/Click duality was redundant. Schools didn't fit the Family shape. Collapsing to one primitive (Click) made the data model consistent and let schools land as first-class users. |
-| §4 The Click | "The Click — the social feature" — described as the viral mechanic + paywall trigger only. | "Clicks — the universal primitive" — describes Click as the universal grouping concept (family, class, school, sports team are all Clicks), with three orthogonal member attributes (`is_biometrically_enrolled`, `can_capture`, `is_admin`). | The same primitive now scales from four members to four hundred without changing shape. |
-| §5 New section | (Did not exist) | Added "Schools as a first-class user" describing the institutional use case, the workflow it replaces, and the implications for v1.0 scope + GTM. | Kat-the-then-name conversation with schools surfaced that schools' manual photo-touch-up workflow is the keystone GTM hook. Architecturally, schools fit cleanly as Click admins. Promoting to v1.0. |
-| §3 How the product works | Camera-only model. | Mode A (in-app capture, originals-never-touch-disk) and Mode B (import processing, replaces manual touch-up) as separate primitives. | Schools commission professional photographers; pros use DSLRs, not iPhones. Mode B absorbs that workflow. Privacy claim is restated as two postures (both honest, both positive). |
-| §8 Brand | Crew listed as backup name; domain shortlist speculative. | Crew dropped as backup (trademark research showed it's blocked); verified-available domain shortlist; SA common-law mark risk flagged. | Trademark + domain research returned blocking evidence for Crew. New backup name candidate is TBD. |
+| §4 Principal unit | Family-as-principal; Family and Click as two distinct primitives. | Account-as-principal. One human = one account. "Family" is no longer an architectural concept — it's just the first Click an account creates. | The Family/Click duality was redundant. Schools didn't fit the Family shape. Collapsing to one primitive (Click) made the data model consistent and let schools land as first-class users. |
+| §5 The Click | "The Click — the social feature" — described as the viral mechanic + paywall trigger only. | "Clicks — the universal primitive" — describes Click as the universal grouping concept (family, class, school, sports team are all Clicks), with three orthogonal member attributes (`is_biometrically_enrolled`, `can_capture`, `is_admin`). | The same primitive now scales from four members to four hundred without changing shape. |
+| §6 New section | (Did not exist) | Added "Schools as a first-class user" describing the institutional use case, the workflow it replaces, and the implications for v1.0 scope + GTM. | Kat-the-then-name conversation with schools surfaced that schools' manual photo-touch-up workflow is the keystone GTM hook. Architecturally, schools fit cleanly as Click admins. Promoting to v1.0. |
+| §4 How the product works | Camera-only model. | Mode A (in-app capture, originals-never-touch-disk) and Mode B (import processing, replaces manual touch-up) as separate primitives. | Schools commission professional photographers; pros use DSLRs, not iPhones. Mode B absorbs that workflow. Privacy claim is restated as two postures (both honest, both positive). |
+| §9 Brand | Crew listed as backup name; domain shortlist speculative. | Crew dropped as backup (trademark research showed it's blocked); verified-available domain shortlist; SA common-law mark risk flagged. | Trademark + domain research returned blocking evidence for Crew. New backup name candidate is TBD. |
 
 ### v1 — 2026-05-27 morning (initial workshop)
 
@@ -59,21 +67,22 @@ Each revision below documents what changed, where, and why. Future revisions app
 
 1. [What myClick is](#1-what-myclick-is)
 2. [The problems we're solving](#2-the-problems-were-solving)
-3. [How the product works](#3-how-the-product-works)
-4. [Clicks — the universal primitive](#4-clicks--the-universal-primitive)
-5. [Schools as a first-class user](#5-schools-as-a-first-class-user)
-6. [Privacy and trust posture](#6-privacy-and-trust-posture)
-7. [Legal and jurisdictional approach](#7-legal-and-jurisdictional-approach)
-8. [Brand and name](#8-brand-and-name)
-9. [What ships in v1.0](#9-what-ships-in-v10)
-10. [Roadmap beyond v1.0](#10-roadmap-beyond-v10)
-11. [Launch strategy](#11-launch-strategy)
-12. [Team and roles](#12-team-and-roles)
-13. [Equity and structure (proposed)](#13-equity-and-structure-proposed)
-14. [Money, timeline, and runway](#14-money-timeline-and-runway)
-15. [Risks and what could kill this](#15-risks-and-what-could-kill-this)
-16. [Open questions where your input matters](#16-open-questions-where-your-input-matters)
-17. [Proposed next steps](#17-proposed-next-steps)
+3. [Competitive landscape](#3-competitive-landscape)
+4. [How the product works](#4-how-the-product-works)
+5. [Clicks — the universal primitive](#5-clicks--the-universal-primitive)
+6. [Schools as a first-class user](#6-schools-as-a-first-class-user)
+7. [Privacy and trust posture](#7-privacy-and-trust-posture)
+8. [Legal and jurisdictional approach](#8-legal-and-jurisdictional-approach)
+9. [Brand and name](#9-brand-and-name)
+10. [What ships in v1.0](#10-what-ships-in-v10)
+11. [Roadmap beyond v1.0](#11-roadmap-beyond-v10)
+12. [Launch strategy](#12-launch-strategy)
+13. [Team and roles](#13-team-and-roles)
+14. [Equity and structure (proposed)](#14-equity-and-structure-proposed)
+15. [Money, timeline, and runway](#15-money-timeline-and-runway)
+16. [Risks and what could kill this](#16-risks-and-what-could-kill-this)
+17. [Open questions where your input matters](#17-open-questions-where-your-input-matters)
+18. [Proposed next steps](#18-proposed-next-steps)
 
 ---
 
@@ -114,15 +123,43 @@ There are two distinct workflows that today work badly. v1 of this brief framed 
 - For events that use a professional photographer (sports days, graduations, recitals), the school receives hundreds of photos at a time. Manual touch-up at scale is genuinely painful — typically 2-4 hours per event of a marketing person's time
 - The common workaround is to give up: restrict photography at events entirely, which parents dislike
 
-Nobody is shipping a solution that addresses both halves of this pair. Existing apps (ObscuraCam from the Guardian Project, AnonyShield) are post-capture forensic utilities aimed at journalists and activists; none target the parent-school pair, none form social graphs, none monetise.
+Consent-roster obscuring does ship today, but on each half *separately* and without the privacy architecture we're building — Unblur on the parent side, pixevety and GeoSnapShot on the school side (see [§3 Competitive landscape](#3-competitive-landscape) for the full picture). Nobody is shipping one product that addresses both halves of this pair as a single primitive, and the post-hoc forensic tools (ObscuraCam from the Guardian Project, and similar) are aimed at journalists and activists — they don't form social graphs and don't target the parent-school pair.
 
 **The strategic insight that emerged after Cat's conversation with schools**: the school's pain is the more concentrated workflow. The parent's pain is real but diffuse. The school is the one with a person on staff whose Tuesday afternoon is photo touch-up. If myClick replaces that workflow, the school adopts the app *and* enforces it on premises. The class WhatsApp group doesn't randomly form Clicks; the school does. This dramatically compresses the cold-start problem we used to think was the central go-to-market risk.
 
-The competitive landscape is empty in the camera-first / institutional-workflow slice. Existing camera apps don't form social graphs. Existing forensic blur tools are post-hoc and aimed at journalists. None operate as both a parent's camera and a school's workflow tool.
+The competitive landscape is narrower than it first looks but not empty: there are shipping incumbents on each half (detailed in [§3](#3-competitive-landscape)). What remains genuinely unclaimed is the *unified* slice — one privacy-first product that is both a parent's camera and a school's workflow tool, built on a single Click primitive with on-device, E2EE, open-source architecture. No competitor occupies that combination.
 
 ---
 
-## 3. How the product works
+## 3. Competitive landscape
+
+Added 2026-05-28 after a market-research sweep. Full analysis, a feature-to-product mapping matrix, demand evidence, per-jurisdiction regulatory burden, and sources live in [docs/myClick_competitive_landscape.md](myClick_competitive_landscape.md). This section is the condensed verdict.
+
+**The honest headline: the problem is real and the market is funded, but the white space is narrower than earlier drafts of this brief assumed. There is already a shipping near-twin on each of our two surfaces.** The pitch is therefore "everybody does it wrong," not "nobody does this" — winnable on architecture and trust, but a harder sell than first-mover.
+
+| Question | Answer |
+|---|---|
+| Is the problem real? | **Yes** — strongly evidenced on regulation and schools, mainstream on the sharing-consent side, softer (inferred, not polled) on the "stranger photographing my kid in public" angle. |
+| Is there a market? | **Yes** — real, funded, fast-growing adjacent market (face anonymisation cited at roughly 30% CAGR), but proven willingness-to-pay is mostly enterprise compliance, not consumers or schools buying a capture app. |
+| Do competitors exist? | **Yes, including near-twins** — Unblur (parent/Mode A); pixevety, GeoSnapShot, SafeBlur (school/Mode B). |
+| Still differentiated? | **Partially** — on architecture and trust (the unified Click, E2EE, group keys, open-source, both modes in one product), not on being first to the idea. |
+
+**Parent surface (Mode A) — Unblur** (tryunblur.com) is an architectural twin: an on-device iOS camera using Apple Vision, no cloud, enrol-your-people-and-blur-everyone-else, live capture plus legacy import, one-time purchase. It lacks the multi-member Click, premises scoping, group keys, E2EE escrow and the schools side — but the headline parent pitch is taken.
+
+**School surface (Mode B)** — automated consent-roster redaction is an existing category, not white space:
+- **pixevety** (since 2012) applies each child's stored consent setting across a school's uploaded gallery via face recognition — a 13-year incumbent doing exactly our Mode B thesis.
+- **GeoSnapShot** (Schoolbox-integrated, built on AWS Rekognition) redacts every image of a non-consented student straight from the school's SIS; already sold in AU and CA.
+- **SafeBlur** markets GDPR-compliant consent-driven blurring for schools.
+
+**Adjacent but not competing** — the blur-all field (Anonymous Camera; and enterprise redactors brighter AI [acquired by Canon's Milestone in 2025], Pimloc/Secure Redact, Celantur) blurs *every* face for CCTV / automotive / police buyers. No roster matching, not our user.
+
+**Where our genuine white space is:** not roster-based child obscuring as a concept (that exists), but the *combination* nobody else has — the unified Click primitive spanning family + class + school, premises-scoped recognition from photographer identity, Signal-style per-Click group keys, E2EE Secure-Enclave embedding escrow, both capture modes, open-source and auditable, in one product.
+
+**What this means for go-to-market:** the closed-beta school pitch is *displacement*, not introduction — "why switch from (or instead of) pixevety / GeoSnapShot": on-device privacy, no children's faces leaving for a cloud, and lower cost. See [§16 Risks](#16-risks-and-what-could-kill-this) for the competitor risk and mitigation.
+
+---
+
+## 4. How the product works
 
 The product has two capture modes that share the same underlying recognition pipeline. Both write obscured output to Apple Photos (or to a chosen folder for institutional accounts); neither retains the original on our servers.
 
@@ -181,7 +218,7 @@ For schools: the school registers an account (typically a shared `marketing@<sch
 
 ---
 
-## 4. Clicks — the universal primitive
+## 5. Clicks — the universal primitive
 
 Everything in myClick is a Click. Your family is a Click. A class is a Click. A school's photo-publishing group is a Click. Whether you're managing four members or four hundred, the same primitive applies, with attributes that vary by use case.
 
@@ -331,7 +368,7 @@ The paywall sits at the moment of *peak demonstrated value* — when an admin in
 
 ---
 
-## 5. Schools as a first-class user
+## 6. Schools as a first-class user
 
 This section is new in v2 of the brief. It captures the strategic shift that emerged from Cat's conversation with schools and the architecture grilling that followed.
 
@@ -415,7 +452,7 @@ The net effect: the opt-in flow stays as frictionless as inviting a parent to jo
 
 A school's photography is not grounded only at its own gates. Real schools travel — for away matches, music eisteddfods at host venues, Year 7 camps in the mountains, inter-schools athletics meetings at a neutral stadium, geography field trips, drama festivals. The v2.2 model, with a Click bound to a single permanent premises (the school grounds), would silently break the moment kids stepped off-site: the photographer would arrive at Crestwood for an away match, frame a shot of the Greenfield 1st XI, and find that no one was recognised because the Click's polygon was 12km away.
 
-v2.3 fixes this with **event premises** (see §4). The same Click — say "Greenfield Admin Photos" — can have a permanent premises around Greenfield itself plus any number of time-bounded event premises around off-site venues. Recognition activates at any of them while their window is live, and reverts to the permanent scope when each event ends.
+v2.3 fixes this with **event premises** (see §5). The same Click — say "Greenfield Admin Photos" — can have a permanent premises around Greenfield itself plus any number of time-bounded event premises around off-site venues. Recognition activates at any of them while their window is live, and reverts to the permanent scope when each event ends.
 
 **How it plays out in practice.** A week before the away match at Crestwood, the marketing officer at Greenfield opens the Click, taps *"Add event premises"*, draws a polygon around Crestwood's sports fields, sets the window to 2026-05-30 08:00 - 18:00, names it "Sports Day at Crestwood", reviews the parent notification copy, and confirms.
 
@@ -431,7 +468,7 @@ The consent model travels properly. The parent's opt-in to "Greenfield Admin Pho
 
 ### Pricing for schools
 
-Schools buy photographer licences in bulk on the same volume curve as everyone else (see §4). The school account purchases N licences and assigns each one to a specific staff member's personal account (marketing officer, sports coach, headmaster's PA, contracted event photographer). Each licensed staffer can then be granted `can_capture` in any of the school's Clicks.
+Schools buy photographer licences in bulk on the same volume curve as everyone else (see §5). The school account purchases N licences and assigns each one to a specific staff member's personal account (marketing officer, sports coach, headmaster's PA, contracted event photographer). Each licensed staffer can then be granted `can_capture` in any of the school's Clicks.
 
 Typical SA private-school sizes:
 
@@ -450,7 +487,7 @@ There is no separate "Institutional plan" name. The volume curve is the only dif
 
 ---
 
-## 6. Privacy and trust posture
+## 7. Privacy and trust posture
 
 The product's entire reason to exist is privacy. Wrong execution here = brand suicide.
 
@@ -506,7 +543,7 @@ Signal built its reputation through open-source + protocol publication + founder
 
 ---
 
-## 7. Legal and jurisdictional approach
+## 8. Legal and jurisdictional approach
 
 Children's biometrics are the most-protected personal data category in every major privacy regime. The wrong moves here = the product is illegal in specific countries, or worse, exposed to class-action liability.
 
@@ -543,7 +580,7 @@ For institutional users, the legal model is explicit:
 - **myClick is the data processor** under a DPA the school signs at onboarding
 - The legal basis for processing children's faces under a school Click is **the parents' explicit consent** (via Click membership opt-in)
 - For unconsented children whose faces appear incidentally in imported school photos, the legal basis is **legitimate interest under POPIA s.11 / GDPR Art. 6(1)(f)** — the processing exists *specifically to obscure the child from publication*, in the child's interest, with no persistent biometric retention. The balancing test is trivial because the processing's entire purpose is to protect, not to identify or track.
-- The legal robustness of the parent opt-in flow rests on the biometric-plus-ACL self-protection model described in [§5 "How we know who's really opting in"](#how-we-know-whos-really-opting-in-and-why-we-dont-need-kyc), not on identity verification of the opting-in parent — and the rare adversarial case (custody disputes between biological parents) is handled by the co-parent claim flow above, not by KYC.
+- The legal robustness of the parent opt-in flow rests on the biometric-plus-ACL self-protection model described in [§6 "How we know who's really opting in"](#how-we-know-whos-really-opting-in-and-why-we-dont-need-kyc), not on identity verification of the opting-in parent — and the rare adversarial case (custody disputes between biological parents) is handled by the co-parent claim flow above, not by KYC.
 
 ### Operational legal hygiene (table stakes, not decisions)
 
@@ -551,11 +588,11 @@ For institutional users, the legal model is explicit:
 - DPIA (Data Protection Impact Assessment) before launch (~R50-90k via privacy consultancy). The school use case strengthens, not weakens, the DPIA outcome — replacing a manual error-prone process with an audit-logged automated one is a privacy upgrade.
 - Outsourced DPO (~R60-90k/year via privacy firm)
 - Privacy lawyer review of policy/terms/DPA (~R15-30k one-off)
-- Trademark registration in launch jurisdictions (~R30-60k one-off; see §8)
+- Trademark registration in launch jurisdictions (~R30-60k one-off; see §9)
 
 ---
 
-## 8. Brand and name
+## 9. Brand and name
 
 **App name**: **myClick** (stylised lowercase "my" + capital "C", or "MyClick" in formal/legal text).
 
@@ -635,7 +672,7 @@ Engagement scope for the trademark attorney:
 
 ---
 
-## 9. What ships in v1.0
+## 10. What ships in v1.0
 
 The minimum-viable product, fully scoped. v2 of the brief expands the v1.0 scope to include Mode B and schools as first-class users.
 
@@ -717,7 +754,7 @@ The minimum-viable product, fully scoped. v2 of the brief expands the v1.0 scope
 
 - StoreKit 2 integration for licence purchase + per-account inventory
 - Free baseline: 1 personal licence per account (covers own family Click only)
-- Paid licences: per-licence/month, volume-tiered (see §4 for full pricing table)
+- Paid licences: per-licence/month, volume-tiered (see §5 for full pricing table)
 - Account-held licence inventory: any account can hold N licences, assign each to a specific person
 - Two-sided grant: admin proposes `can_capture` + offers a licence; assignee accepts; assignment activates
 - Licence revocation: licence-holder can revoke at any time; revoked photographer loses `can_capture` immediately on all the Click contexts the licence covered
@@ -803,7 +840,7 @@ For schools (separate flow):
 
 ---
 
-## 10. Roadmap beyond v1.0
+## 11. Roadmap beyond v1.0
 
 ### v1.1 – v1.5 (3 months post-launch polish wave)
 
@@ -840,7 +877,7 @@ For schools (separate flow):
 
 ---
 
-## 11. Launch strategy
+## 12. Launch strategy
 
 myClick has had two cold-start problems historically. v2 of the brief changes which one is central.
 
@@ -893,7 +930,7 @@ myClick has had two cold-start problems historically. v2 of the brief changes wh
 
 ---
 
-## 12. Team and roles
+## 13. Team and roles
 
 ### Carl-Hein Mostert — Founder / Engineering / Product
 - 50/50 time split with homefit.studio
@@ -933,7 +970,7 @@ myClick has had two cold-start problems historically. v2 of the brief changes wh
 
 ---
 
-## 13. Equity and structure (proposed)
+## 14. Equity and structure (proposed)
 
 The following is a starting offer, not a take-it-or-leave-it. Negotiation is healthy at this stage.
 
@@ -972,7 +1009,7 @@ The following is a starting offer, not a take-it-or-leave-it. Negotiation is hea
 
 ---
 
-## 14. Money, timeline, and runway
+## 15. Money, timeline, and runway
 
 ### One-off cash needs (pre-launch)
 
@@ -1042,7 +1079,7 @@ If Carl's homefit load lightens during the build, the timeline compresses toward
 
 ---
 
-## 15. Risks and what could kill this
+## 16. Risks and what could kill this
 
 Honest list, ranked by likelihood × impact.
 
@@ -1073,15 +1110,10 @@ Privacy claims and biometric processing of minors will get scrutinised. Possible
 The single biggest interpersonal risk. Wrong cofounder = product death + friendship loss.
 - **Mitigation**: signed cofounder agreement before equity grant + monthly retros + pre-committed exit ramp
 
-### Competitors already exist on both surfaces (revised 2026-05-28)
+### Competitors already exist on both surfaces
 
-Earlier drafts of this brief assumed the institutional Click + Mode B workflow was "the differentiated thing nobody else is shipping." Research on 2026-05-28 corrected that: consent-roster obscuring already ships on both of our surfaces. See [docs/myClick_competitive_landscape.md](myClick_competitive_landscape.md) for the full analysis and a feature-to-product mapping matrix.
-
-- **Parent surface (Mode A):** **Unblur** (tryunblur.com) is an architectural twin — an on-device iOS camera using Apple Vision, no cloud, enrol-your-people-and-blur-everyone-else, live capture plus legacy import, one-time purchase. It lacks the multi-member Click, premises scoping, group keys, E2EE escrow and the schools side, but the headline parent pitch is taken.
-- **School surface (Mode B):** **pixevety** (since 2012) automatically applies each child's stored consent setting across a school's uploaded gallery via face recognition; **GeoSnapShot** (Schoolbox-integrated, AWS-Rekognition-based) redacts every image of a non-consented student straight from the school's SIS; **SafeBlur** markets GDPR-compliant consent-driven blurring for schools. Automated consent-roster redaction for schools is an existing product category with a 13-year incumbent.
-- **Adjacent but not competing:** the blur-all field (Anonymous Camera, brighter AI [acquired by Canon's Milestone in 2025], Pimloc/Secure Redact, Celantur) blurs *every* face for CCTV / automotive / police buyers — no roster matching, not our user.
-
-- **Mitigation**: the differentiation is no longer "first to the idea" — it is the *architecture and trust* stack nobody else combines: on-device-only with E2EE Secure-Enclave embedding escrow, the unified Click primitive spanning family + class + school, premises-scoped recognition from photographer identity, Signal-style per-Click group keys, both capture modes, and open-source auditability in one product. We win on credibility, privacy depth and the unified primitive — not on speed or novelty. The closed-beta school pitch must be reframed accordingly: we are displacing pixevety / GeoSnapShot (or their absence), so the conversation is "why switch — on-device privacy, no children's faces in a cloud, lower cost," not "look, automation exists."
+The full competitive picture is now its own section — see [§3 Competitive landscape](#3-competitive-landscape) and [docs/myClick_competitive_landscape.md](myClick_competitive_landscape.md). The short version as a risk: Unblur is a near-twin on the parent side and pixevety / GeoSnapShot / SafeBlur are incumbents on the school side, so this is not an empty market.
+- **Mitigation**: the differentiation is no longer "first to the idea" — it is the *architecture and trust* stack nobody else combines (on-device-only, E2EE Secure-Enclave embedding escrow, the unified Click primitive, premises-scoped recognition, per-Click group keys, both capture modes, open-source auditability). We win on credibility and privacy depth, not speed or novelty; the closed-beta school pitch is displacement of pixevety / GeoSnapShot, not introduction.
 
 ### Legal exposure
 
@@ -1100,7 +1132,7 @@ Apple changing AVFoundation, Vision, or biometric APIs (or restricting third-par
 
 ---
 
-## 16. Open questions where your input matters
+## 17. Open questions where your input matters
 
 These are not yet decided. Your input shapes the answer.
 
@@ -1119,7 +1151,7 @@ These are not yet decided. Your input shapes the answer.
 
 ---
 
-## 17. Proposed next steps
+## 18. Proposed next steps
 
 If you say yes (or "yes-but-let's-talk"), here's the sequence:
 
