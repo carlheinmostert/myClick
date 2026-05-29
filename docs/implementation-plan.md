@@ -20,6 +20,7 @@ Dependency tags reference the subsystem map in the brainstorming session (A back
   - [ ] C — Rotation passes + burst/temporal union
   - [ ] D — Person-segmentation head fallback (reuse homefit PersonSegmenter)
   - [ ] E — Second detector (dual-engine union; source/convert a CoreML face detector)
+  - [ ] F — Manual face capture in review (pinch-zoom + tap-to-reverse-detect a face the pipeline missed) — NEW 2026-05-29 (Carl). Spec: [docs/superpowers/specs/2026-05-29-review-manual-face-capture-design.md](superpowers/specs/2026-05-29-review-manual-face-capture-design.md). The human backstop's last gap: zoom in, tap a missed face, blur it (detect-around-tap -> segmentation -> manual ellipse, fail-closed).
 - [ ] Slice 2 — Backend foundation (Supabase schema + SECURITY DEFINER RPCs + RLS deny-all + email magic-link auth) [A]  *(provisional order)*
 - [ ] Slice 3 — Crypto core (Secure Enclave keys, vault key, iCloud Keychain escrow, protocol storage-port adapter) [B]  *(provisional)*
 - [ ] Slice 4 — Clicks + membership + per-Click group-key ratchet (distribution/rotation) [E]  *(provisional)*
