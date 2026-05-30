@@ -1,6 +1,8 @@
 # ADR 0002 — Orientation-aware camera capture (portrait + landscape)
 
-*Status: Accepted (2026-05-30). Portrait is correct-by-construction; the two landscape rows of the orientation map are DEVICE-TUNABLE pending on-device confirmation.*
+*Status: Accepted (2026-05-30), amended same day. Orientation is sourced from the window-scene **interface orientation** anchored to the proven portrait constants (see [the build-50 amendment](#5-amendment-build-50--reverted-from-rotationcoordinator-to-interface-orientation)). Portrait is pinned by a unit test; the two landscape rows remain DEVICE-TUNABLE pending on-device confirmation.*
+
+> **Amendment note (build 50):** the original decision below sourced orientation from `AVCaptureDevice.RotationCoordinator` and **regressed portrait on device** (it came out rotated 90 degrees). Section 5 records the fix. Sections 1-4 are kept as the historical record of the approach that failed and why.
 
 ## Table of contents
 
@@ -8,6 +10,7 @@
 2. [Decision](#2-decision)
 3. [Alternatives considered](#3-alternatives-considered)
 4. [Consequences](#4-consequences)
+5. [Amendment (build 50) — reverted from RotationCoordinator to interface orientation](#5-amendment-build-50--reverted-from-rotationcoordinator-to-interface-orientation)
 
 ## 1. Context
 
@@ -42,3 +45,18 @@ Goal: the camera image upright in portrait and **both** landscapes (skip upside-
 - **Landscape is now allowed app-wide.** Non-camera screens (enrolment, review, settings, roster) can also rotate; they rely on SwiftUI auto-layout and are usable-but-unpolished in landscape. Follow-up if any look wrong — or lock the non-camera screens to portrait later if we decide only the camera should rotate.
 - **The mapping is pure and unit-testable.** `orientation(forCaptureAngle:position:)` is a static pure function; a cheap portrait-anchor regression test (90 deg -> `.right` / `.leftMirrored`) is a sensible future add to lock the contract.
 - **Build trail:** build 48 (orientation-aware capture + enable landscape), build 49 (control reflow). The rigorous-pipeline shutter-latency parallelization shipped alongside in build 47 (independent of orientation).
+
+## 5. Amendment (build 50) — reverted from RotationCoordinator to interface orientation
+
+**What went wrong.** On device, build 48 came out **rotated 90 degrees in portrait** — the one orientation that had always been correct. The decision in section 2 anchored the angle map on the assumption "portrait = `videoRotationAngleForHorizonLevelCapture` of 90 degrees -> `.right`". On the real device the coordinator reports a *different* angle in portrait, so portrait mapped to `.up`/`.upMirrored` (identity) and the native-landscape sensor buffer was shown un-rotated. The fault was twofold: (1) the orientation source (the coordinator's angle convention) **could not be verified in the simulator** because the simulator has no camera, so the wrong assumption shipped untested; and (2) there was **no unit test pinning the portrait case**, so nothing caught the regression.
+
+**The fix (build 50).** Source the upright orientation from the active **`UIWindowScene.interfaceOrientation`** instead of the coordinator's angle:
+
+- The interface orientation is one of exactly portrait / landscapeLeft / landscapeRight (our allowed set) — never face-up/unknown — so it is a reliable, well-defined signal.
+- It is read on the main thread (an `orientationDidChange` observer + an initial read in `configure()`), cached under an `NSLock`, and read by the camera queue under the same lock.
+- A pure static `orientation(for: UIInterfaceOrientation, position:)` maps it to a `CGImagePropertyOrientation`, **anchored so `.portrait` returns the proven `.right` (back) / `.leftMirrored` (front)** — byte-for-byte the original hard-coded values, so portrait is correct-by-construction. The two landscape rows remain device-tunable.
+- `RotationCoordinator` and the angle table were removed. Vision is still fed the already-upright image (`.up`).
+
+**The guard that was missing.** `MyClickTests/CameraOrientationTests.swift` now pins the contract: `orientation(for: .portrait, .back) == .right` and `(.portrait, .front) == .leftMirrored`, plus the landscape table values. These run in the simulator (no camera needed) — the regression class is now caught at test time, not on Carl's phone.
+
+**Lesson for future camera work:** never source a load-bearing behaviour from something that can only be validated on a physical device without a unit test pinning the known-good case. Anchor to a proven constant; let the device only *tune* the unverifiable rows, never *define* the verified one.
