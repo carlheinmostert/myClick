@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "owner": "carlheinmostert",
+  "integrationBranch": "staging",
+  "project": {
+    "number": 4,
+    "id": "PVT_kwHOAXKkPc4BZOKL",
+    "stageFieldId": "PVTSSF_lAHOAXKkPc4BZOKLzhUOaDA",
+    "options": {
+      "Triage": "3a674707",
+      "Needs you": "7e73fa53",
+      "Go": "130fcb42",
+      "Building": "c80b8800",
+      "To merge": "2f03189a",
+      "To test": "98602462",
+      "Hold": "a35a29c9",
+      "Done": "e85dc8de"
+    }
+  },
+  "phoneCursorPath": "docs/phone-build.json",
+  "notifyEmail": "carlhein@me.com",
+  "queueCeiling": 15,
+  "maxNewPrsPerSweep": 5
+}

@@ -188,3 +188,22 @@ myClick was conceptualised across two intensive design sessions on 2026-05-27 �
 Founder: **Carl-Hein Mostert**. Proposed cofounder: **Cat Hermida** (parent, marketer, technically literate, in the right cultural community for the SA launch market).
 
 The codename "Safe Mode Camera" used during workshop discussions in the homefit repo is retired. All new work uses **myClick**.
+
+<!-- managed-issues:intake start -->
+## Issue intake discipline (managed-issues)
+
+During any working session in this repo, do not let new features/bugs/ideas
+derail the task at hand. When something raised is a **distinct, scope-expanding
+unit of work** (not a clarification, sub-step, or correction of the current task):
+
+- Dispatch the **`manage-issues-intake` skill in a background sub-agent** to file
+  it as a GitHub issue (rich, front-loaded body; **bare in TRIAGE** — no labels,
+  no assignee), then carry on. Announce in one line ("Filed #N — parking it, back
+  to X"). A one-word veto from Carl pulls it back (close the issue).
+- Explicit triggers: **park / log / capture / "file an issue"**. Default **one
+  issue per distinct item**; on a burst, **"park these as one"** bundles them
+  into a single checklist issue.
+- Never block the conversation to ask permission first: file + notice + continue.
+
+The sweep (`manage-issues`) classifies and routes from there.
+<!-- managed-issues:intake end -->
