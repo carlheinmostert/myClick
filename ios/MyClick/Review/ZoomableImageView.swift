@@ -68,7 +68,7 @@ struct ZoomableImageView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UIScrollView {
-        let scroll = UIScrollView()
+        let scroll = FittingScrollView()
         scroll.delegate = context.coordinator
         scroll.minimumZoomScale = 1
         scroll.maximumZoomScale = maxZoom
@@ -101,6 +101,11 @@ struct ZoomableImageView: UIViewRepresentable {
         context.coordinator.imageView = imageView
         context.coordinator.annotation = annotation
         context.coordinator.scrollView = scroll
+
+        // Wire the layout callback so `layoutForFit` re-runs when UIKit assigns real bounds.
+        scroll.onBoundsChanged = { [weak coord = context.coordinator] scroll in
+            coord?.layoutIfNeeded(scroll: scroll)
+        }
 
         // Manual-ellipse SELECT tap lives ON the annotation view (its hitTest claims only the ellipse
         // shapes, so this fires only when a manual ellipse is under the finger). Empty / detected taps
@@ -206,6 +211,16 @@ struct ZoomableImageView: UIViewRepresentable {
             annotation.applyZoom(scroll.zoomScale)
 
             publishZoom()
+        }
+
+        /// Called from `FittingScrollView.layoutSubviews` via the `onBoundsChanged` callback. Re-runs
+        /// `layoutForFit` whenever UIKit assigns (or changes) the scroll view's real bounds — guaranteeing
+        /// the photo opens fit-to-screen even on first appearance, when `updateUIView` may have fired
+        /// before the frame was known.
+        func layoutIfNeeded(scroll: UIScrollView) {
+            guard scroll.bounds.size != lastBoundsSize else { return }
+            lastBoundsSize = scroll.bounds.size
+            layoutForFit(scroll: scroll)
         }
 
         /// Size the CONTAINER (and its photo + annotation children) to the aspect-fit rect of the bitmap
@@ -390,5 +405,20 @@ struct ZoomableImageView: UIViewRepresentable {
         func annotationDidTapManual(id: UUID) { parent.onSelectFace(id) }
         func annotationDidUpdateManual(id: UUID, imageRect: CGRect) { parent.onUpdateFace(id, imageRect) }
         func annotationDidRemoveManual(id: UUID) { parent.onRemoveFace(id) }
+    }
+}
+
+// MARK: - FittingScrollView
+
+/// A `UIScrollView` subclass that fires a callback in `layoutSubviews`, giving the coordinator a chance
+/// to call `layoutForFit` after UIKit assigns the scroll view's real frame. Without this, `updateUIView`
+/// can fire before the bounds are known and `layoutForFit` bails on the zero-bounds guard, leaving the
+/// photo fully zoomed-in on first appearance.
+private final class FittingScrollView: UIScrollView {
+    var onBoundsChanged: ((UIScrollView) -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onBoundsChanged?(self)
     }
 }
