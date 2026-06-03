@@ -62,7 +62,7 @@ final class BatchRunner {
 
         for photoURL in allItems {
             let photoName = photoURL.deletingPathExtension().lastPathComponent
-            print("  → \(photoURL.lastPathComponent)")
+            print("  -> \(photoURL.lastPathComponent)")
 
             // Hash the photo content.
             let photoData: Data
@@ -159,6 +159,9 @@ final class BatchRunner {
         } catch {
             fputs("[TestBench] ERROR: could not write manifest: \(error)\n", stderr)
         }
+
+        // Update the run index so the HTML harness can discover this run.
+        updateRunIndex(testbenchRoot: testbenchRoot, timestamp: timestamp)
 
         print("[TestBench] Done. Output: \(runDir.path)")
     }
