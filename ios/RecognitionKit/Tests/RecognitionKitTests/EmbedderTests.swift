@@ -1,0 +1,52 @@
+import XCTest
+import CoreImage
+import CoreGraphics
+@testable import RecognitionKit
+
+final class EmbedderTests: XCTestCase {
+    private func loadFixture(_ base: String) throws -> CGImage {
+        let exts = ["jpg", "jpeg", "JPG", "JPEG", "heic", "HEIC", "png", "PNG"]
+        var url: URL?
+        for e in exts {
+            if let u = Bundle.module.url(forResource: base, withExtension: e) { url = u; break }
+        }
+        guard let found = url else {
+            throw XCTSkip("fixture \(base) not present; drop local face images to run this test")
+        }
+        let ci = try XCTUnwrap(CIImage(contentsOf: found, options: [.applyOrientationProperty: true]))
+        let ctx = CIContext()
+        return try XCTUnwrap(ctx.createCGImage(ci, from: ci.extent))
+    }
+
+    /// Detect the largest face in the fixture, crop to it, and embed — mirrors the real pipeline.
+    private func embedFace(_ base: String) throws -> Embedding {
+        let img = try loadFixture(base)
+        let boxes = try FaceDetector().detectFaces(in: img)
+        let largest = try XCTUnwrap(boxes.max(by: { $0.rect.width * $0.rect.height < $1.rect.width * $1.rect.height }))
+        let crop = try XCTUnwrap(img.cropping(to: largest.rect))
+        return try FaceEmbedder().embed(face: crop)
+    }
+
+    func test_embed_producesUnitNorm512() throws {
+        let e = try embedFace("personA_1")
+        XCTAssertEqual(e.values.count, 512)
+        let norm = sqrt(e.values.reduce(0) { $0 + $1 * $1 })
+        XCTAssertEqual(norm, 1.0, accuracy: 1e-3)
+    }
+
+    func test_samePerson_scoresHigherThanDifferentPerson() throws {
+        // Two photos of person A; person B is a different individual.
+        let a1 = try embedFace("personA_1")
+        let a2 = try embedFace("personA_2")
+        let b1 = try embedFace("personB_1")
+        let same = a1.cosineSimilarity(to: a2)
+        let diff = a1.cosineSimilarity(to: b1)
+        XCTAssertGreaterThan(same, diff)
+    }
+
+    func test_embed_isDeterministic() throws {
+        let e1 = try embedFace("personA_1")
+        let e2 = try embedFace("personA_1")
+        XCTAssertEqual(e1.cosineSimilarity(to: e2), 1.0, accuracy: 1e-4)
+    }
+}

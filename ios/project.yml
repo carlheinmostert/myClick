@@ -1,0 +1,61 @@
+name: MyClick
+options:
+  bundleIdPrefix: camera.myclick
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  minimumXcodeGenVersion: "2.0.0"
+
+packages:
+  RecognitionKit:
+    path: RecognitionKit
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    DEVELOPMENT_TEAM: J9R837QRR6
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  MyClick:
+    type: application
+    platform: iOS
+    sources:
+      - path: MyClick
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait"
+        INFOPLIST_KEY_NSCameraUsageDescription: "MyClick uses the camera to recognise your enrolled people and blur everyone else before a photo is saved."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "MyClick saves the obscured photo to your library. The original is never written to disk."
+    dependencies:
+      - package: RecognitionKit
+        product: RecognitionKit
+
+  MyClickTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: MyClickTests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: MyClick
+      - package: RecognitionKit
+        product: RecognitionKit
+
+schemes:
+  MyClick:
+    build:
+      targets:
+        MyClick: all
+        MyClickTests: [test]
+    test:
+      targets:
+        - MyClickTests

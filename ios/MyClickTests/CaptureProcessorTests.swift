@@ -1,0 +1,177 @@
+// MyClickTests/CaptureProcessorTests.swift
+import XCTest
+import CoreGraphics
+import RecognitionKit
+@testable import MyClick
+
+private struct NoFacePipeline: RecognitionPipeline {
+    func detectFaces(in image: CGImage) -> [FaceBox] { [] }
+    func embed(face: CGImage) throws -> Embedding { Embedding(values: Array(repeating: 0, count: 512)) }
+    func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
+        MatchResult(person: nil, similarity: 0, isMatch: false)
+    }
+}
+
+/// A body detector that returns a fixed set of body rects regardless of the image — lets the head
+/// fallback be exercised deterministically without Vision/hardware.
+private struct FakeBodyDetector: HumanBodyDetecting {
+    let bodies: [CGRect]
+    func detectBodies(in image: CGImage) -> [CGRect] { bodies }
+}
+
+/// A second face detector that returns a fixed box regardless of the image — stands in for a future
+/// CoreML detector (e.g. YuNet) so the dual-engine union seam can be exercised without a real model.
+private struct FakeSecondaryDetector: FaceDetecting {
+    let boxes: [FaceBox]
+    func detectFaces(in image: CGImage) throws -> [FaceBox] { boxes }
+}
+
+final class CaptureProcessorTests: XCTestCase {
+    private func solid() -> CGImage {
+        let ctx = CGContext(data: nil, width: 50, height: 50, bitsPerComponent: 8, bytesPerRow: 200,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 50, height: 50))
+        return ctx.makeImage()!
+    }
+
+    func test_returnsReviewItem_holdingOriginal() {
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: NoFacePipeline())
+        let img = solid()
+        let item = proc.process(img, roster: [])
+        XCTAssertNotNil(item)
+        XCTAssertEqual(item?.original.width, 50)   // original retained, not pre-obscured
+        XCTAssertEqual(item?.faces.count, 0)        // no faces in a solid image
+    }
+
+    func test_temporalUnion_offByDefault_ignoresLiveBoxes() {
+        // A solid image has no detectable faces. With temporal union OFF (default), a recent live
+        // box must NOT inject a face into the review item.
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: NoFacePipeline())
+        let liveBox = CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2)   // normalised
+        let item = proc.process(solid(), roster: [], recentLiveBoxes: [liveBox])
+        XCTAssertEqual(item?.faces.count, 0, "temporal union must stay off by default")
+    }
+
+    func test_temporalUnion_whenEnabled_unionsLiveBoxIntoReview() {
+        // With the flag flipped on, a normalised live box is scaled into still coords and surfaces
+        // as a (fail-closed, hidden) review face — proving the scaffold plumbs through correctly.
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: NoFacePipeline(),
+                                    temporalUnionEnabled: true)
+        let liveBox = CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2)   // -> (20,20,10,10) in 50x50
+        let item = proc.process(solid(), roster: [], recentLiveBoxes: [liveBox])
+        XCTAssertEqual(item?.faces.count, 1, "enabled temporal union should add the live box")
+        XCTAssertEqual(item?.faces.first?.isHidden, true, "unmatched -> fail-closed hidden")
+    }
+
+    // MARK: - Step D: person head fallback
+
+    func test_headFallback_bodyWithNoFace_addsHiddenHeadBox() {
+        // A solid image has no detectable faces; a fake body detector reports one person body.
+        // The head region must surface as a hidden, blur-only review face (fail-closed).
+        let body = CGRect(x: 5, y: 5, width: 30, height: 40)
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: NoFacePipeline(),
+                                    bodyDetector: FakeBodyDetector(bodies: [body]))
+        let item = proc.process(solid(), roster: [])
+        XCTAssertEqual(item?.faces.count, 1, "the body with no face yields one head fallback box")
+        let head = item?.faces.first
+        XCTAssertEqual(head?.isHidden, true, "head fallback is blur-only / fail-closed")
+        XCTAssertEqual(head?.isMatch, false, "head fallback is never matched")
+        // The processor clamps each head box to the image with `.integral.intersection` (FIX 8), so
+        // the surfaced rect is the integral form of the raw head region (here fully in-bounds).
+        let expected = HeadFallback.headRegion(forBody: body)
+            .integral.intersection(CGRect(x: 0, y: 0, width: 50, height: 50))
+        XCTAssertEqual(head?.rect, expected)
+    }
+
+    func test_headFallback_outOfBoundsBody_clampsHeadBoxInBounds() {
+        // A body that extends past the image right/bottom edges would derive a head box that pokes
+        // out of bounds. The processor must clamp it to the image (FIX 8), so the surfaced rect sits
+        // entirely within the 50x50 frame.
+        let body = CGRect(x: 40, y: 45, width: 30, height: 40)   // extends past 50x50 on both axes
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: NoFacePipeline(),
+                                    bodyDetector: FakeBodyDetector(bodies: [body]))
+        let item = proc.process(solid(), roster: [])
+        XCTAssertEqual(item?.faces.count, 1, "the out-of-bounds body still yields one head box")
+        let rect = item!.faces.first!.rect
+        XCTAssertGreaterThanOrEqual(rect.minX, 0)
+        XCTAssertGreaterThanOrEqual(rect.minY, 0)
+        XCTAssertLessThanOrEqual(rect.maxX, 50, "clamped within the image width")
+        XCTAssertLessThanOrEqual(rect.maxY, 50, "clamped within the image height")
+        XCTAssertFalse(rect.isEmpty, "a clamped-but-non-empty head box is still surfaced")
+    }
+
+    func test_headFallback_noBodies_noExtraFaces() {
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: NoFacePipeline(),
+                                    bodyDetector: FakeBodyDetector(bodies: []))
+        let item = proc.process(solid(), roster: [])
+        XCTAssertEqual(item?.faces.count, 0, "no bodies -> no head fallback boxes")
+    }
+
+    func test_headFallback_isOpaqueToTemporalUnion_stillFailSoftDefault() {
+        // The DEFAULT processor uses the real Vision body detector, which returns [] on the simulator
+        // (fail-soft). A solid image must therefore still produce zero faces by default.
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: NoFacePipeline())
+        let item = proc.process(solid(), roster: [])
+        XCTAssertEqual(item?.faces.count, 0, "default real body detector is fail-soft (empty on sim)")
+    }
+
+    // MARK: - Step E: second detector (dual engine)
+
+    func test_secondaryDetector_addsBoxPrimaryMissed_asHiddenFace() {
+        // A solid image has no detectable faces (primary passes find nothing). A secondary detector
+        // reports a box the primary missed — it must surface as a hidden, fail-closed review face,
+        // proving the dual-engine union plumbs through and a face evading the primary is still caught.
+        let extra = FaceBox(rect: CGRect(x: 10, y: 10, width: 20, height: 20))
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: NoFacePipeline(),
+                                    secondaryDetectors: [FakeSecondaryDetector(boxes: [extra])])
+        let item = proc.process(solid(), roster: [])
+        XCTAssertEqual(item?.faces.count, 1, "secondary detector box must be unioned into the review")
+        let face = item?.faces.first
+        XCTAssertEqual(face?.isHidden, true, "unmatched -> fail-closed hidden")
+        XCTAssertEqual(face?.isMatch, false, "secondary box went through embed/match and didn't match")
+        XCTAssertEqual(face?.rect, extra.rect, "box surfaces in the original image's coordinates")
+    }
+
+    func test_secondaryDetectors_emptyByDefault_behaviourUnchanged() {
+        // With no secondary detectors (the default), behaviour is byte-for-byte Vision-only: a solid
+        // image still yields zero faces. This guards the seam against being a behaviour change.
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: NoFacePipeline())
+        XCTAssertTrue(proc.secondaryDetectors.isEmpty, "default must be Vision-only (no secondaries)")
+        let item = proc.process(solid(), roster: [])
+        XCTAssertEqual(item?.faces.count, 0, "no secondary detectors -> identical to before")
+    }
+
+    // MARK: - Rotation passes: tilted-head recall
+
+    func test_defaultRotationAngles_includePlusMinus90_forTiltedHeads() {
+        // The default escalation is [30, -30, 90, -90]: the +/-30 pair recovers moderate tilt, the
+        // +/-90 pair makes a near-sideways / reclined head appear upright in a rotated pass so the
+        // detector locks it. Assert BOTH +90 and -90 are present (and the original +/-30 pair too).
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: NoFacePipeline())
+        XCTAssertTrue(proc.rotationAngles.contains(90), "default must include a +90 pass")
+        XCTAssertTrue(proc.rotationAngles.contains(-90), "default must include a -90 pass")
+        XCTAssertTrue(proc.rotationAngles.contains(30), "default must keep the +30 pass")
+        XCTAssertTrue(proc.rotationAngles.contains(-30), "default must keep the -30 pass")
+    }
+
+    func test_rotationUnion_mapsPlusMinus90BoxesBackIntoFrame() {
+        // The existing rotation-union behaviour must still hold for the new +/-90 angles: a box detected
+        // in the rotated canvas maps back to a valid, in-bounds rect in the original frame (the union
+        // step then NMS-merges it). RotatedBoxMapping.unmap is angle-agnostic; exercise it at +/-90 to
+        // prove the new passes contribute usable boxes (not the off-frame / empty rects the processor
+        // would otherwise drop). A 50x90 frame rotated +/-90 becomes a 90x50 canvas.
+        let original = CGSize(width: 50, height: 90)
+        let rotated = CGSize(width: 90, height: 50)   // dims swap at +/-90
+        let canvasBox = CGRect(x: 30, y: 18, width: 16, height: 16)   // a face found in the rotated canvas
+        for angle in [90.0, -90.0] {
+            let mapped = RotatedBoxMapping.unmap(canvasBox, degrees: angle,
+                                                 originalSize: original, rotatedSize: rotated)
+                .integral.intersection(CGRect(origin: .zero, size: original))
+            XCTAssertFalse(mapped.isEmpty, "a +/-90 rotated box must map back to a non-empty in-frame rect")
+            XCTAssertGreaterThanOrEqual(mapped.minX, 0)
+            XCTAssertGreaterThanOrEqual(mapped.minY, 0)
+            XCTAssertLessThanOrEqual(mapped.maxX, original.width)
+            XCTAssertLessThanOrEqual(mapped.maxY, original.height)
+        }
+    }
+}

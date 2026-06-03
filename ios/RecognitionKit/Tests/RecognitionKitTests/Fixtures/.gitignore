@@ -1,0 +1,11 @@
+# Real face images NEVER enter git — committing them would leak biometric
+# data into history, and this repo is slated to go public. Drop local test
+# faces here to run the recognition tests; they stay on your machine only.
+*.jpg
+*.jpeg
+*.JPG
+*.JPEG
+*.png
+*.PNG
+*.heic
+*.HEIC
