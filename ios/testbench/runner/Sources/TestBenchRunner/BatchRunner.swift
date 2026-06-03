@@ -1,0 +1,165 @@
+import Foundation
+
+// MARK: - Batch runner
+
+final class BatchRunner {
+    let testbenchRoot: URL
+
+    init(testbenchRoot: URL) {
+        self.testbenchRoot = testbenchRoot
+    }
+
+    func run() {
+        // Load dev-account embedding (fail loud if missing or malformed).
+        let devEmbedding: DevEmbedding
+        do {
+            devEmbedding = try DevEmbedding(testbenchRoot: testbenchRoot)
+        } catch {
+            fputs("[TestBench] ERROR: could not load fixtures/embedding.json: \(error)\n", stderr)
+            fputs("[TestBench] Copy fixtures/embedding.json.example to fixtures/embedding.json and populate it with your dev-account embedding.\n", stderr)
+            exit(1)
+        }
+
+        // Collect input photos.
+        let inputDir = testbenchRoot.appendingPathComponent("input")
+        let supportedExtensions: Set<String> = ["jpg", "jpeg", "png", "heic"]
+        let allItems: [URL]
+        do {
+            allItems = try FileManager.default
+                .contentsOfDirectory(at: inputDir, includingPropertiesForKeys: nil)
+                .filter { supportedExtensions.contains($0.pathExtension.lowercased()) }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        } catch {
+            fputs("[TestBench] ERROR: could not read input/: \(error)\n", stderr)
+            exit(1)
+        }
+
+        guard !allItems.isEmpty else {
+            print("[TestBench] No photos found in input/. Drop some .jpg/.png/.heic files there and re-run.")
+            return
+        }
+
+        // Create run output folder.
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+            .replacingOccurrences(of: ":", with: "-")
+            .replacingOccurrences(of: ".", with: "-")
+        let runDir = testbenchRoot
+            .appendingPathComponent("runs")
+            .appendingPathComponent(timestamp)
+        do {
+            try FileManager.default.createDirectory(at: runDir, withIntermediateDirectories: true)
+        } catch {
+            fputs("[TestBench] ERROR: could not create run directory \(runDir.path): \(error)\n", stderr)
+            exit(1)
+        }
+
+        print("[TestBench] Run: \(timestamp)")
+        print("[TestBench] Processing \(allItems.count) photo(s)...")
+
+        var manifestEntries: [ManifestEntry] = []
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+
+        for photoURL in allItems {
+            let photoName = photoURL.deletingPathExtension().lastPathComponent
+            print("  → \(photoURL.lastPathComponent)")
+
+            // Hash the photo content.
+            let photoData: Data
+            do {
+                photoData = try Data(contentsOf: photoURL)
+            } catch {
+                fputs("    [WARN] Could not read file: \(error)\n", stderr)
+                continue
+            }
+            let hash = sha256Hex(photoData)
+
+            // Run viewfinder pipeline.
+            let viewfinderResults: [FaceResult]
+            do {
+                viewfinderResults = try runViewfinderPipeline(
+                    imageURL: photoURL,
+                    devEmbedding: devEmbedding
+                )
+            } catch {
+                fputs("    [WARN] Viewfinder pipeline failed: \(error)\n", stderr)
+                continue
+            }
+
+            // Run post-shutter pipeline.
+            let postShutterResults: [FaceResult]
+            do {
+                postShutterResults = try runPostShutterPipeline(
+                    imageURL: photoURL,
+                    devEmbedding: devEmbedding
+                )
+            } catch {
+                fputs("    [WARN] Post-shutter pipeline failed: \(error)\n", stderr)
+                continue
+            }
+
+            print("    viewfinder: \(viewfinderResults.count) face(s), postshutter: \(postShutterResults.count) face(s)")
+
+            // Render annotated images.
+            let viewfinderImageName = "\(photoName)_viewfinder.jpg"
+            let postShutterImageName = "\(photoName)_postshutter.jpg"
+            let viewfinderImageURL = runDir.appendingPathComponent(viewfinderImageName)
+            let postShutterImageURL = runDir.appendingPathComponent(postShutterImageName)
+
+            do {
+                let vfImage = try renderAnnotatedImage(
+                    sourceURL: photoURL,
+                    faceResults: viewfinderResults,
+                    label: "viewfinder"
+                )
+                try saveJPEG(vfImage, to: viewfinderImageURL)
+
+                let psImage = try renderAnnotatedImage(
+                    sourceURL: photoURL,
+                    faceResults: postShutterResults,
+                    label: "postshutter"
+                )
+                try saveJPEG(psImage, to: postShutterImageURL)
+            } catch {
+                fputs("    [WARN] Image render failed: \(error)\n", stderr)
+                continue
+            }
+
+            // Write JSON sidecar.
+            let sidecar = PhotoSidecar(
+                photo: photoURL.lastPathComponent,
+                hash: hash,
+                viewfinder: viewfinderResults,
+                postshutter: postShutterResults
+            )
+            let sidecarName = "\(photoName).json"
+            let sidecarURL = runDir.appendingPathComponent(sidecarName)
+            do {
+                let sidecarData = try encoder.encode(sidecar)
+                try sidecarData.write(to: sidecarURL)
+            } catch {
+                fputs("    [WARN] Could not write sidecar: \(error)\n", stderr)
+                continue
+            }
+
+            manifestEntries.append(ManifestEntry(
+                photo: photoURL.lastPathComponent,
+                sidecarPath: sidecarName,
+                viewfinderImagePath: viewfinderImageName,
+                postshutterImagePath: postShutterImageName
+            ))
+        }
+
+        // Write manifest.
+        let manifest = Manifest(timestamp: timestamp, entries: manifestEntries)
+        let manifestURL = runDir.appendingPathComponent("manifest.json")
+        do {
+            let data = try encoder.encode(manifest)
+            try data.write(to: manifestURL)
+        } catch {
+            fputs("[TestBench] ERROR: could not write manifest: \(error)\n", stderr)
+        }
+
+        print("[TestBench] Done. Output: \(runDir.path)")
+    }
+}

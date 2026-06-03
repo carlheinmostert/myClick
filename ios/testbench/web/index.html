@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>myClick Face Detection Test Bench</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #111;
+      color: #e0e0e0;
+      min-height: 100vh;
+    }
+
+    header {
+      background: #1a1a1a;
+      border-bottom: 1px solid #333;
+      padding: 16px 24px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    header h1 { font-size: 1.1rem; font-weight: 600; color: #fff; }
+    header p  { font-size: 0.8rem; color: #888; }
+
+    .layout {
+      display: flex;
+      height: calc(100vh - 57px);
+    }
+
+    /* Run list sidebar */
+    .sidebar {
+      width: 240px;
+      min-width: 180px;
+      background: #1a1a1a;
+      border-right: 1px solid #333;
+      overflow-y: auto;
+      padding: 12px 0;
+      flex-shrink: 0;
+    }
+
+    .sidebar h2 {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #666;
+      padding: 0 16px 8px;
+    }
+
+    .run-item {
+      padding: 8px 16px;
+      font-size: 0.78rem;
+      cursor: pointer;
+      border-left: 3px solid transparent;
+      color: #aaa;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .run-item:hover { background: #252525; color: #ddd; }
+    .run-item.active { border-left-color: #4a9eff; background: #1e2a38; color: #fff; }
+
+    /* Main content */
+    .main {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px;
+    }
+
+    .empty-state {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100%;
+      color: #555;
+      gap: 8px;
+    }
+
+    .empty-state p { font-size: 0.9rem; }
+    .empty-state code { font-size: 0.8rem; background: #222; padding: 2px 6px; border-radius: 4px; }
+
+    /* Photo cards */
+    .photo-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 32px;
+    }
+
+    .photo-card {
+      background: #1a1a1a;
+      border: 1px solid #2a2a2a;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .photo-card-header {
+      padding: 10px 16px;
+      background: #222;
+      border-bottom: 1px solid #2a2a2a;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .photo-card-header h3 { font-size: 0.85rem; color: #ccc; font-weight: 500; }
+    .photo-card-header .hash { font-size: 0.7rem; color: #555; font-family: monospace; }
+
+    .pipelines {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1px;
+      background: #2a2a2a;
+    }
+
+    .pipeline-pane {
+      background: #111;
+      padding: 12px;
+    }
+
+    .pipeline-label {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #666;
+      margin-bottom: 8px;
+    }
+
+    .image-wrapper {
+      position: relative;
+      display: inline-block;
+      max-width: 100%;
+    }
+
+    .image-wrapper img {
+      display: block;
+      max-width: 100%;
+      border-radius: 4px;
+    }
+
+    /* Face tags (overlay) */
+    .face-tag {
+      position: absolute;
+      border: 2px solid;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+
+    .face-tag:hover { opacity: 0.8; }
+
+    .face-tag.recognised { border-color: #2ecc71; }
+    .face-tag.stranger   { border-color: #e74c3c; }
+
+    .face-tag-label {
+      position: absolute;
+      top: -22px;
+      left: 0;
+      font-size: 10px;
+      font-family: monospace;
+      white-space: nowrap;
+      padding: 2px 5px;
+      border-radius: 3px;
+      font-weight: 600;
+      pointer-events: none;
+    }
+
+    .face-tag.recognised .face-tag-label { background: #2ecc71; color: #000; }
+    .face-tag.stranger   .face-tag-label { background: #e74c3c; color: #fff; }
+
+    .face-tag-actions {
+      position: absolute;
+      bottom: -26px;
+      left: 0;
+      display: none;
+      gap: 4px;
+    }
+
+    .face-tag:hover .face-tag-actions,
+    .face-tag:focus-within .face-tag-actions { display: flex; }
+
+    .verdict-btn {
+      font-size: 14px;
+      border: none;
+      border-radius: 3px;
+      cursor: pointer;
+      padding: 2px 6px;
+      line-height: 1.4;
+      font-weight: bold;
+    }
+
+    .verdict-btn.approve { background: #27ae60; color: #fff; }
+    .verdict-btn.correct { background: #c0392b; color: #fff; }
+    .verdict-btn:hover { filter: brightness(1.2); }
+
+    .verdict-saved {
+      position: absolute;
+      bottom: -24px;
+      left: 0;
+      font-size: 10px;
+      background: #444;
+      color: #ddd;
+      padding: 2px 6px;
+      border-radius: 3px;
+      white-space: nowrap;
+      pointer-events: none;
+      display: none;
+    }
+
+    .verdict-saved.visible { display: block; }
+
+    /* Toast notifications */
+    #toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: #333;
+      color: #fff;
+      padding: 10px 18px;
+      border-radius: 6px;
+      font-size: 0.82rem;
+      opacity: 0;
+      transition: opacity 0.2s;
+      pointer-events: none;
+      z-index: 999;
+    }
+
+    #toast.visible { opacity: 1; }
+  </style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>myClick — Face Detection Test Bench</h1>
+    <p>Browse pipeline runs, approve or correct face decisions, build ground-truth.</p>
+  </div>
+</header>
+
+<div class="layout">
+  <nav class="sidebar">
+    <h2>Runs</h2>
+    <div id="run-list"></div>
+  </nav>
+  <main class="main" id="main">
+    <div class="empty-state" id="empty-state">
+      <p>Select a run from the sidebar.</p>
+      <p>No runs yet? Run the batch runner first:</p>
+      <code>cd ios/testbench/runner && swift run TestBenchRunner ..</code>
+    </div>
+    <div class="photo-grid" id="photo-grid" style="display:none"></div>
+  </main>
+</div>
+
+<div id="toast"></div>
+
+<script>
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+const VERDICT_SERVER = 'http://localhost:8081';
+// Runs are located relative to this page: ../runs/<timestamp>/manifest.json
+const RUNS_BASE = '../runs';
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+function showToast(msg, durationMs = 2200) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('visible');
+  setTimeout(() => el.classList.remove('visible'), durationMs);
+}
+
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+// ---------------------------------------------------------------------------
+// Run discovery
+// ---------------------------------------------------------------------------
+// We can't list a directory via fetch(), so we use a manifest-of-manifests
+// approach: try to fetch ../runs/index.json (written by the runner) first,
+// and fall back to probing a reasonable number of timestamp-shaped folder names.
+//
+// The runner writes runs/index.json listing all run timestamps.
+async function discoverRuns() {
+  try {
+    const res = await fetch(`${RUNS_BASE}/index.json`);
+    if (res.ok) {
+      const index = await res.json();
+      return (index.runs || []).sort().reverse();
+    }
+  } catch (_) {}
+  return [];
+}
+
+// ---------------------------------------------------------------------------
+// Run loading
+// ---------------------------------------------------------------------------
+async function loadRun(timestamp) {
+  const manifestURL = `${RUNS_BASE}/${timestamp}/manifest.json`;
+  const res = await fetch(manifestURL);
+  if (!res.ok) throw new Error(`Could not fetch ${manifestURL}`);
+  return await res.json();
+}
+
+async function loadSidecar(timestamp, sidecarPath) {
+  const url = `${RUNS_BASE}/${timestamp}/${sidecarPath}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Could not fetch sidecar: ${url}`);
+  return await res.json();
+}
+
+// ---------------------------------------------------------------------------
+// Verdict submission
+// ---------------------------------------------------------------------------
+async function submitVerdict(photoHash, faceIndex, verdict, correctedLabel) {
+  const payload = {
+    photo_hash: photoHash,
+    face_index: faceIndex,
+    verdict: verdict,
+    corrected_label: correctedLabel
+  };
+  try {
+    const res = await fetch(`${VERDICT_SERVER}/verdict`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error(`Server responded ${res.status}`);
+    showToast(`Verdict saved: face[${faceIndex}] = ${correctedLabel}`);
+  } catch (err) {
+    showToast(`Verdict server unreachable — start runner with --server flag`, 4000);
+    console.error(err);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// DOM rendering
+// ---------------------------------------------------------------------------
+function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline) {
+  // Wait for the image to have layout dimensions.
+  function place() {
+    const imgW = imgEl.naturalWidth  || imgEl.offsetWidth;
+    const imgH = imgEl.naturalHeight || imgEl.offsetHeight;
+    const dispW = imgEl.offsetWidth;
+    const dispH = imgEl.offsetHeight;
+    const scaleX = dispW / imgW;
+    const scaleY = dispH / imgH;
+
+    faces.forEach((face, i) => {
+      const [nx, ny, nw, nh] = face.box;
+      // Vision coordinate origin is bottom-left; CSS origin is top-left.
+      const left   = nx * dispW;
+      const bottom = ny * dispH;
+      const width  = nw * dispW;
+      const height = nh * dispH;
+      const top    = dispH - bottom - height;
+
+      const tag = document.createElement('div');
+      tag.className = `face-tag ${face.decision}`;
+      tag.style.left   = `${left}px`;
+      tag.style.top    = `${top}px`;
+      tag.style.width  = `${width}px`;
+      tag.style.height = `${height}px`;
+
+      const label = document.createElement('div');
+      label.className = 'face-tag-label';
+      label.textContent = `${face.decision} d=${face.score.toFixed(2)}`;
+      tag.appendChild(label);
+
+      const actions = document.createElement('div');
+      actions.className = 'face-tag-actions';
+
+      const approveBtn = document.createElement('button');
+      approveBtn.className = 'verdict-btn approve';
+      approveBtn.title = 'Approve — pipeline was correct';
+      approveBtn.textContent = '+';
+      approveBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        submitVerdict(photoHash, i, 'correct', face.decision);
+        savedEl.classList.add('visible');
+        savedEl.textContent = 'approved';
+      });
+
+      const correctBtn = document.createElement('button');
+      correctBtn.className = 'verdict-btn correct';
+      correctBtn.title = 'Correct — pipeline was wrong';
+      correctBtn.textContent = 'x';
+      correctBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const opposite = face.decision === 'recognised' ? 'stranger' : 'recognised';
+        submitVerdict(photoHash, i, 'wrong', opposite);
+        savedEl.classList.add('visible');
+        savedEl.textContent = `corrected → ${opposite}`;
+      });
+
+      actions.appendChild(approveBtn);
+      actions.appendChild(correctBtn);
+      tag.appendChild(actions);
+
+      const savedEl = document.createElement('div');
+      savedEl.className = 'verdict-saved';
+      tag.appendChild(savedEl);
+
+      container.appendChild(tag);
+    });
+  }
+
+  if (imgEl.complete && imgEl.naturalWidth) {
+    place();
+  } else {
+    imgEl.addEventListener('load', place);
+  }
+}
+
+function renderPhotoCard(manifest, sidecar, timestamp) {
+  const card = document.createElement('div');
+  card.className = 'photo-card';
+
+  const header = document.createElement('div');
+  header.className = 'photo-card-header';
+  header.innerHTML = `
+    <h3>${sidecar.photo}</h3>
+    <span class="hash">${sidecar.hash.slice(0, 16)}...</span>
+  `;
+  card.appendChild(header);
+
+  const pipelines = document.createElement('div');
+  pipelines.className = 'pipelines';
+
+  ['viewfinder', 'postshutter'].forEach(pipeline => {
+    const entry = manifest.entries.find(e => e.photo === sidecar.photo);
+    const imgPath = pipeline === 'viewfinder'
+      ? entry.viewfinderImagePath
+      : entry.postshutterImagePath;
+    const imgURL = `${RUNS_BASE}/${timestamp}/${imgPath}`;
+    const faces  = sidecar[pipeline] || [];
+
+    const pane = document.createElement('div');
+    pane.className = 'pipeline-pane';
+
+    const lbl = document.createElement('div');
+    lbl.className = 'pipeline-label';
+    lbl.textContent = pipeline === 'viewfinder' ? 'Viewfinder (realtime)' : 'Post-shutter (precise)';
+    pane.appendChild(lbl);
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'image-wrapper';
+    wrapper.style.position = 'relative';
+
+    const img = document.createElement('img');
+    img.src = imgURL;
+    img.alt = `${pipeline} — ${sidecar.photo}`;
+    wrapper.appendChild(img);
+
+    renderFaceOverlay(wrapper, img, faces, sidecar.hash, pipeline);
+
+    pane.appendChild(wrapper);
+    pipelines.appendChild(pane);
+  });
+
+  card.appendChild(pipelines);
+  return card;
+}
+
+// ---------------------------------------------------------------------------
+// App init
+// ---------------------------------------------------------------------------
+let currentTimestamp = null;
+
+async function selectRun(timestamp) {
+  currentTimestamp = timestamp;
+
+  // Highlight sidebar item.
+  document.querySelectorAll('.run-item').forEach(el => {
+    el.classList.toggle('active', el.dataset.ts === timestamp);
+  });
+
+  const grid = document.getElementById('photo-grid');
+  const emptyState = document.getElementById('empty-state');
+  grid.style.display = 'none';
+  emptyState.style.display = 'flex';
+  grid.innerHTML = '';
+
+  let manifest;
+  try {
+    manifest = await loadRun(timestamp);
+  } catch (err) {
+    emptyState.innerHTML = `<p>Could not load run: ${err.message}</p>`;
+    return;
+  }
+
+  if (!manifest.entries || manifest.entries.length === 0) {
+    emptyState.innerHTML = '<p>This run has no photos.</p>';
+    return;
+  }
+
+  emptyState.style.display = 'none';
+  grid.style.display = 'flex';
+
+  for (const entry of manifest.entries) {
+    try {
+      const sidecar = await loadSidecar(timestamp, entry.sidecarPath);
+      const card = renderPhotoCard(manifest, sidecar, timestamp);
+      grid.appendChild(card);
+    } catch (err) {
+      const errCard = document.createElement('div');
+      errCard.className = 'photo-card';
+      errCard.innerHTML = `<div class="photo-card-header"><h3>${entry.photo}</h3><span style="color:#e74c3c;font-size:0.75rem">${err.message}</span></div>`;
+      grid.appendChild(errCard);
+    }
+  }
+}
+
+async function init() {
+  const runs = await discoverRuns();
+  const runList = document.getElementById('run-list');
+
+  if (runs.length === 0) {
+    runList.innerHTML = '<div class="run-item" style="color:#555;cursor:default">No runs yet</div>';
+    return;
+  }
+
+  runs.forEach(ts => {
+    const item = document.createElement('div');
+    item.className = 'run-item';
+    item.dataset.ts = ts;
+    // Format timestamp for display: 2026-06-03T10-30-00Z -> 2026-06-03 10:30
+    item.textContent = ts.replace('T', ' ').replace(/-([0-9]{2})-([0-9]{2})Z?$/, ':$1');
+    item.addEventListener('click', () => selectRun(ts));
+    runList.appendChild(item);
+  });
+
+  // Auto-select the most recent run.
+  selectRun(runs[0]);
+}
+
+init();
+</script>
+</body>
+</html>
