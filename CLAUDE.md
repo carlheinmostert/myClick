@@ -29,7 +29,7 @@ Web portal and Android come post-v1.0. Schools are a v1.0 user type, not v2.
 
 ## Current phase
 
-**Pre-genesis.** Concept is locked, founding brief v2 drafted for Cat (proposed cofounder, pending), repo just created. **No engineering work yet.** The next concrete actions are upstream of code:
+**Early build.** Concept is locked and the iOS app is in active development, now consolidated into `myClick/ios/` (see [ADR-0003](docs/adr/0003-open-source-posture-private-working-public-mirror.md)) — `myClick` is the private working repo and `myclick-ios` is the public code mirror. In parallel, several non-engineering tracks remain upstream and partly pending; the founding brief v2 is drafted for Cat (proposed cofounder, pending). Key upstream actions:
 
 1. Cat reads the founding brief and decides
 2. Cofounder agreement signed (Clerky template) + mutual NDA
