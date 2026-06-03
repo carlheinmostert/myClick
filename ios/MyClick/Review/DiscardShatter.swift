@@ -25,7 +25,7 @@ import CoreImage.CIFilterBuiltins
 /// Self.pixelated() render caused.
 ///
 /// SIMPLIFICATION (CHANGE 2): the previous per-tile mosaic-drift funnel has been dropped in favour
-/// of a whole-group downward pour plus a multi-level cross-fade. Combining per-tile drift with the
+/// of a whole-group pour (now UPWARD — swipe up = trash) plus a multi-level cross-fade. Combining
 /// 3-level cross-fade was fiddly and the cross-fade carries the "gets chunkier into the bin" read on
 /// its own; the dominant motion (group sliding/shrinking down into the trash) is preserved.
 struct DiscardShatter: View {
@@ -86,16 +86,16 @@ struct DiscardShatter: View {
     var body: some View {
         GeometryReader { geo in
             // The pour vector: from the card's resting centre PLUS the release offset (where the
-            // user let go) to the trash glyph's real on-screen centre (CHANGE 2). The group rests
+            // user let go) to the trash glyph's real on-screen centre. The group rests
             // centred (maxWidth/maxHeight: .infinity), so the resting centre is geo.size/2; the
-            // start point is that centre + initialOffset. Falls back to a downward constant if the
-            // trash centre hasn't resolved yet.
+            // start point is that centre + initialOffset. Falls back to an upward constant if the
+            // trash centre hasn't resolved yet (trash is now at the TOP — swipe up = discard).
             let restCenter = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
             let startPoint = CGPoint(x: restCenter.x + initialOffset.width,
                                      y: restCenter.y + initialOffset.height)
             let endPoint = (trashCenter.x > 0 || trashCenter.y > 0)
                 ? trashCenter
-                : CGPoint(x: restCenter.x, y: max(0, restCenter.y + geo.size.height / 2 - 120))
+                : CGPoint(x: restCenter.x, y: max(0, restCenter.y - geo.size.height / 2 + 120))
             // Group offset relative to its resting (centred) position: starts at initialOffset
             // (dissolveProgress 0), ends so the group centre sits on the trash (dissolveProgress 1).
             let pourDX = (endPoint.x - startPoint.x)
