@@ -294,7 +294,7 @@ function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 // The runner writes runs/index.json listing all run timestamps.
 async function discoverRuns() {
   try {
-    const res = await fetch(`${RUNS_BASE}/index.json`);
+    const res = await fetch(`${RUNS_BASE}/index.json`, { cache: 'no-store' });
     if (res.ok) {
       const index = await res.json();
       return (index.runs || []).sort().reverse();
@@ -322,12 +322,12 @@ async function loadSidecar(timestamp, sidecarPath) {
 
 async function loadFeedback(testCase) {
   if (testCase === undefined || testCase === null) return null;
-  try { const r = await fetch(`../feedback/${testCase}.json`); return r.ok ? await r.json() : null; } catch (_) { return null; }
+  try { const r = await fetch(`../feedback/${testCase}.json`, { cache: 'no-store' }); return r.ok ? await r.json() : null; } catch (_) { return null; }
 }
 
 async function loadGroundTruth(testCase) {
   if (testCase === undefined || testCase === null) return null;
-  try { const r = await fetch(`../ground-truth/${testCase}.json`); return r.ok ? await r.json() : null; } catch (_) { return null; }
+  try { const r = await fetch(`../ground-truth/${testCase}.json`, { cache: 'no-store' }); return r.ok ? await r.json() : null; } catch (_) { return null; }
 }
 
 // ---------------------------------------------------------------------------

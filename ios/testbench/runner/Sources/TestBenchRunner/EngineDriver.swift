@@ -74,7 +74,7 @@ func runViewfinderPipeline(
         // caller skips the photo, matching the previous behaviour.
         throw PipelineError.cannotLoadImage(imageURL)
     }
-    return faces.map { faceResult($0, in: raw, orientation: orientation) }
+    return facesInStableOrder(faces.map { faceResult($0, in: raw, orientation: orientation) })
 }
 
 /// THOROUGH path: `RecognitionEngine.recognizeStill`. Mirrors the post-shutter still.
@@ -89,7 +89,7 @@ func runPostShutterPipeline(
                                             against: roster) else {
         throw PipelineError.cannotLoadImage(imageURL)
     }
-    return faces.map { faceResult($0, in: raw, orientation: orientation) }
+    return facesInStableOrder(faces.map { faceResult($0, in: raw, orientation: orientation) })
 }
 
 /// Maps a `RecognizedFace` (PIXEL rect, top-left origin, in the UPRIGHT image) to
@@ -114,6 +114,20 @@ private func faceResult(_ face: RecognizedFace,
                       decision: face.isMatch ? "recognised" : "stranger",
                       score: face.similarity,
                       name: face.personName)
+}
+
+/// Orders detected faces by position so a face's array index is a STABLE identity
+/// for the SAME physical face across both pipelines. The engine returns faces in
+/// detection order, which differs between the live and still passes (e.g. the left
+/// face is index 0 in one pass and index 1 in the other) — that crosses up the
+/// index-keyed verdicts/notes in the bench. Order left-to-right by the box's x,
+/// tie-broken top-to-bottom (Vision's origin is bottom-left, so higher y is higher
+/// in the image).
+private func facesInStableOrder(_ faces: [FaceResult]) -> [FaceResult] {
+    faces.sorted { lhs, rhs in
+        if lhs.box[0] != rhs.box[0] { return lhs.box[0] < rhs.box[0] }
+        return lhs.box[1] > rhs.box[1]
+    }
 }
 
 /// Upright pixel dimensions after applying `orientation` to a raw `rawWidth x rawHeight`
