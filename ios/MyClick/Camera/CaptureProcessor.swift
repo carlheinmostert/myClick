@@ -206,12 +206,15 @@ struct CaptureProcessor {
         var reviewFaces: [ReviewFace] = []
         for f in merged {
             let matched: Bool
+            var matchedName = ""   // recognised-person name -> caption (issue #3); empty for strangers
             if let crop = image.cropping(to: f.rect), let embedding = try? pipeline.embed(face: crop) {
-                matched = pipeline.match(embedding, against: roster).isMatch
+                let result = pipeline.match(embedding, against: roster)
+                matched = result.isMatch
+                if matched { matchedName = result.person?.name ?? "" }
             } else {
                 matched = false   // fail-closed: couldn't decide -> hide
             }
-            reviewFaces.append(ReviewFace(rect: f.rect, isMatch: matched, isHidden: !matched))
+            reviewFaces.append(ReviewFace(rect: f.rect, isMatch: matched, isHidden: !matched, name: matchedName))
         }
 
         // 5. Person-segmentation head fallback (step D). The body Vision pass already ran in the

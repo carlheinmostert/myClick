@@ -21,6 +21,12 @@ struct ReviewFace: Identifiable {
     var isHidden: Bool    // effective: obscure this face when rendering / saving?
     var source: FaceSource = .detected   // .manual once a human reverse-detects a missed face
     var shape: FaceShape = .rect          // .ellipse for a manual final-fallback drop
+    /// The matched person's name for a RECOGNISED face — the only faces the review screen captions
+    /// (issue #3). Empty for strangers / fail-closed obscures / manual blurs / head fallbacks, which
+    /// are never captioned: a caption is a positive signal of a known person, never a label hung on a
+    /// face we don't have consent to remember. Carried from the capture-time match so the review caption
+    /// matches the live viewfinder caption.
+    var name: String = ""
 
     /// A human-added, blur-only face: hidden, never a match, manual origin.
     static func manual(rect: CGRect, shape: FaceShape) -> ReviewFace {

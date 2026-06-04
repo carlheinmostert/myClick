@@ -943,10 +943,17 @@ struct ReviewView: View {
     /// `onToggleDetected`/`onUpdateFace`/`onRemoveFace`/`onDeselect` closures (which drive `ReviewQueue`).
     private func markerSpecs(for item: ReviewItem) -> [MarkerSpec] {
         item.faces.map { face in
-            MarkerSpec(id: face.id,
-                       imageRect: face.rect,
-                       isManual: face.source == .manual,
-                       isHidden: face.isHidden)
+            // Caption RECOGNISED people only (issue #3, Carl's call): a detected face the machine matched
+            // and that is being kept (sharp), with a name. Strangers, fail-closed obscures, manual blurs,
+            // and head fallbacks pass "" -> the annotation layer draws no caption for them. This mirrors
+            // the live viewfinder caption (RecognisedFaceOverlay), so the two surfaces read as one.
+            let recognised = face.source == .detected && face.isMatch && !face.isHidden
+            let caption = recognised ? face.name : ""
+            return MarkerSpec(id: face.id,
+                              imageRect: face.rect,
+                              isManual: face.source == .manual,
+                              isHidden: face.isHidden,
+                              caption: caption)
         }
     }
 }
