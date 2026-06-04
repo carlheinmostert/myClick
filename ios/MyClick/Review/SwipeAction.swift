@@ -49,10 +49,38 @@ func discardDragShrink(dragHeight: CGFloat, threshold: CGFloat, maxShrink: CGFlo
 /// driven live by the drag; it is fully folded a bit past the save threshold (at 1.3x threshold), so
 /// the hand-off into the folder continues seamlessly from a nearly-folded card. Upward or zero
 /// drag -> 0 (no fold); clamped to 1 above 1.3x threshold downward.
+///
+/// Build 59: the FOLD is no longer used by the save EXIT (the Settle/Frame beats keep the photo
+/// sharp and don't fold). `saveDragProgress` now drives the live save drag-shrink (the mirror of
+/// `discardPixelateAmount` -> `discardDragShrink`); this fold helper is retained for any caller that
+/// still wants the folded preview but is no longer wired into the live down-drag.
 func saveDragFold(dragHeight: CGFloat, threshold: CGFloat) -> CGFloat {
     guard threshold > 0 else { return 0 }
     guard dragHeight > 0 else { return 0 }
     return min(1, dragHeight / (threshold * 1.3))
+}
+
+/// Map a DOWNWARD drag distance to a 0...1 save progress — the exact save mirror of
+/// `discardPixelateAmount` (which maps the UP drag). Zero or upward drag -> 0; clamped to 1 a bit
+/// past the save threshold (at 1.3x threshold). Build 59: this is the single normalised amount the
+/// live save drag-shrink reads, so the down-drag (save) gets the SAME visible "pull the photo in"
+/// shrink the up-drag (discard) already has.
+func saveDragProgress(dragHeight: CGFloat, threshold: CGFloat) -> CGFloat {
+    guard threshold > 0 else { return 0 }
+    return min(1, max(0, dragHeight / (threshold * 1.3)))
+}
+
+/// Map a DOWNWARD drag distance to the LIVE save SCALE the card shows while being dragged down
+/// (build 59) — the exact mirror of `discardDragShrink` for the up-drag discard. Save previously had
+/// NO visible drag-shrink (only the fold), so the down-drag read flat next to the discard's live
+/// shrink. This shrinks the live card PROGRESSIVELY as it is dragged down, tied to `saveDragProgress`,
+/// so by release the photo is already partly pulled in; the save commit beat (Settle/Frame) then
+/// CONTINUES the shrink from this drag-end scale down to its small filed size (no jump back to full).
+/// Returns 1 at rest / upward drag; reaches `1 - maxShrink` at full progress. `maxShrink` matches the
+/// discard's default so the two drags read symmetrically.
+func saveDragShrink(dragHeight: CGFloat, threshold: CGFloat, maxShrink: CGFloat = 0.45) -> CGFloat {
+    let amount = saveDragProgress(dragHeight: dragHeight, threshold: threshold)
+    return 1 - maxShrink * amount
 }
 
 /// Geometry for the fit-to-width review SCRUBBER (`UpcomingStrip`, CHANGE 1). The strip shows EVERY

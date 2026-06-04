@@ -55,9 +55,10 @@ struct DiscardShatter: View {
     /// the hand-off from the live card to the shatter has no scale jump and the total shrink reads the
     /// same on both paths. Defaults to 1 (tap behaviour) for any caller that doesn't pass it.
     var initialScale: CGFloat = 1
-    /// How long the pour runs (FIX 3). Defaults to the shared `ReviewActionTiming.total` so Discard
-    /// completes in the same time as Save, Skip, and Undo. The completion callback fires after exactly
-    /// this duration, so the queue mutates in step with the other actions.
+    /// How long the pour runs (FIX 3). ReviewView passes the locked `ReviewActionTiming.total` (0.2s)
+    /// so Discard completes in the same time as Save, Skip, and Undo. The default is
+    /// `ReviewActionTiming.total` for any caller that doesn't pass it. The completion callback
+    /// fires after exactly this duration, so the queue mutates in step with the other actions.
     var duration: Double = ReviewActionTiming.total
     let onComplete: () -> Void
 
@@ -135,8 +136,8 @@ struct DiscardShatter: View {
             // the hot path and handed over via `pixLevels`. Pour straight away (over `duration`) from
             // the release offset down into the trash, coarsening as it goes. Starting the animation in
             // the same frame the view appears (no Core Image crunch first) is what removes the pause.
-            // `duration` is the shared `ReviewActionTiming.total` so Discard paces with the other three
-            // actions (FIX 3).
+            // `duration` is the runtime exit duration ReviewView passes in (build 58) so Discard paces
+            // with the other actions (FIX 3) at whatever speed the debug panel is set to.
             withAnimation(.easeIn(duration: duration)) { dissolveProgress = 1 }
 
             // Notify caller once the pour lands (same `duration` so the queue mutates in step).

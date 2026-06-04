@@ -2,18 +2,20 @@
 import SwiftUI
 import CoreGraphics
 
-/// The SINGLE SOURCE OF TRUTH for how long a review action's exit/entry animation takes (FIX 3).
-/// Save, Discard, Skip, and Undo each complete their full animation in EXACTLY `total` seconds, so the
-/// four actions feel like one family (Undo previously snapped in at ~0.3s and felt out of step). Each
-/// action keeps its own FEEL (the save/skip eases, the discard pour, the undo spring) but is scaled to
-/// fit this shared total. Device-tunable: change this one value to retune every action's pace at once.
+/// How long a review action's exit/entry animation takes (FIX 3).
+/// Save, Discard, Skip, and Undo each complete their full animation in EXACTLY one shared duration, so
+/// the four actions feel like one family (Undo previously snapped in at ~0.3s and felt out of step).
+/// Each action keeps its own FEEL (the save file beat, the discard pour, the undo spring) but is
+/// scaled to fit that shared total.
 enum ReviewActionTiming {
-    /// Total duration of every review action's exit/entry animation. One number, tuned on device.
+    /// Total duration of every review action's exit/entry animation.
     /// Build 45: doubled 0.42 -> 0.84 on device feedback (the triage exits read a touch fast).
-    /// Build 46: raised 0.84 -> 1.3 on continued device feedback (still read too fast at 0.84). Keeps
-    /// Save/Discard/Skip/Undo uniform — they all scale off this — just slower; Discard's internal beats
-    /// scale with it too.
-    static let total: Double = 1.3
+    /// Build 46: raised 0.84 -> 1.3 on continued device feedback.
+    /// Build 58: dropped to 0.45 — Carl reported 1.3 read ~3x too slow — and made the value
+    /// runtime-tunable via a debug panel to dial it live.
+    /// Build 59: dropped to 0.2 — Carl landed there after the on-device tuning.
+    /// Build 62: locked at 0.2 and the debug panel removed (device-validated, build 61).
+    static let total: Double = 0.2
 }
 
 /// Captures the on-screen centre of the folder ("Save") glyph so the save animation can fly the
@@ -95,6 +97,15 @@ struct ReviewView: View {
     @State private var commitGeneration = 0
     @State private var committedFeedback: SensoryFeedback = .success
     @State private var shatterImage: CGImage?     // non-nil while the discard animation plays
+    // Non-nil while the FANCY SAVE beat plays (build 59). The save mirror of `shatterImage`: the live
+    // card is hidden and the sharp photo flies into the folder (Settle bounce / Frame mat) on this
+    // overlay. Reset to nil when the beat lands. Carried alongside its drag-end offset/scale so the
+    // beat continues seamlessly from where the down-drag released (mirror of the discard pour).
+    @State private var saveSettleImage: CGImage?
+    @State private var saveInitialOffset: CGSize = .zero  // the card's drag at the save commit, handed to the beat
+    @State private var saveInitialScale: CGFloat = 1       // the card's live scale at the save commit, handed to the beat so it continues the shrink
+    @State private var saveInitialTreatment: CGFloat = 0   // the treatment progress the live down-drag already drew (build 61), handed to the beat so it continues rather than slapping on
+    @State private var saveGeneration = 0                  // commitGeneration stamped when the save beat staged; the beat completion bails if superseded (FIX 5)
     // Non-nil while a SAVE / SKIP / UNDO exit (or undo entry) animation plays (build 42). The triage
     // exits transform a SwiftUI card; since they only ever fire at FIT — where the obscured render is
     // pixel-identical to what the ZoomableImageView shows — we HIDE the scroll view and play the
@@ -213,10 +224,11 @@ struct ReviewView: View {
                 )
             }
             if let item = queue.current {
-                // Hide the live card while the DISCARD shatter plays, so we don't see it sitting under
-                // the burst. Save/skip/undo exits keep the card mounted but swap the scroll view for a
-                // SwiftUI exit image (handled inside `card`).
-                if shatterImage == nil { card(for: item) }
+                // Hide the live card while the DISCARD shatter OR the FANCY SAVE beat plays, so we don't
+                // see it sitting under the flying overlay. Skip/undo exits (and the Simple save/discard
+                // slides) keep the card mounted but swap the scroll view for a SwiftUI exit image
+                // (handled inside `card`).
+                if shatterImage == nil && saveSettleImage == nil { card(for: item) }
                 // Exposé carousel (CHANGE 2): the bottom SCRUBBER. Pinned at the very bottom, it shows
                 // every item still in the tray with the current one ringed; dragging along it jumps the
                 // big review card to whichever photo you land on (no reorder). Deck mode adds nothing
@@ -257,7 +269,8 @@ struct ReviewView: View {
                 DiscardShatter(image: img, displaySize: cardSize, trashCenter: trashCenter,
                                initialOffset: discardInitialOffset, pixLevels: pixLevels,
                                standardLevel: ReviewView.discardStandardLevel,
-                               initialScale: discardInitialScale) {
+                               initialScale: discardInitialScale,
+                               duration: ReviewActionTiming.total) {
                     // The shatter IS the discard exit: mutate the queue only when the pour lands.
                     queue.discard()
                     shatterImage = nil
@@ -270,6 +283,27 @@ struct ReviewView: View {
                     trashBump = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { trashBump = false }
                     showToast("Trashed — Undo")
+                }
+                .ignoresSafeArea()
+            }
+            if let img = saveSettleImage {
+                // The SAVE beat (build 59) — the save mirror of DiscardShatter. The sharp photo flies
+                // from its drag-end offset/scale into the real folder centre, matting into a small card
+                // (Frame), then tucks in. Its completion writes the save to the queue and bumps the
+                // folder. The duration is the locked `ReviewActionTiming.total` (0.2s) so Save paces with
+                // the other actions.
+                SaveSettle(image: img, displaySize: cardSize, folderCenter: folderCenter,
+                           initialOffset: saveInitialOffset, initialScale: saveInitialScale,
+                           duration: ReviewActionTiming.total,
+                           initialTreatment: saveInitialTreatment) {
+                    let generation = saveGeneration
+                    saveSettleImage = nil
+                    var reset = Transaction(); reset.disablesAnimations = true
+                    withTransaction(reset) {
+                        saveFold = 0; exitOffset = .zero; drag = .zero
+                        saveInitialOffset = .zero; saveInitialScale = 1; saveInitialTreatment = 0
+                    }
+                    finishSave(generation: generation)
                 }
                 .ignoresSafeArea()
             }
@@ -496,8 +530,14 @@ struct ReviewView: View {
                                               withTransaction(t) { selectedManualFaceId = nil }
                                           },
                                           onTriageChanged: { translation in
+                                              // Build 59: the live down-drag (save) now drives a photo
+                                              // SHRINK, the exact mirror of the up-drag (discard) shrink —
+                                              // applied via the drag-shrink `.scaleEffect` below, which
+                                              // reads `drag.height` directly. The old fold preview is
+                                              // retired (Settle/Frame keep the photo sharp, no fold), so
+                                              // `saveFold` stays 0; setting `drag` is all that's needed.
                                               drag = translation
-                                              saveFold = saveDragFold(dragHeight: translation.height, threshold: threshold)
+                                              saveFold = 0
                                           },
                                           onTriageEnded: { translation in
                                               let action = swipeAction(translation: translation, threshold: threshold)
@@ -514,11 +554,11 @@ struct ReviewView: View {
                                           })
                             .frame(width: display.width, height: display.height)
                     }
-                    // Discard pre-pixelation (CHANGE 2). Plays at FIT only (triage drag is gated to
-                    // fit), where this overlay sits exactly over the scroll view's fit image, so the
-                    // hand-off into the pour is seamless. As the card is dragged DOWN the BLOCK SIZE
-                    // ramps up across the fine -> standard window; on release with .discard the pour
-                    // continues from the same standard level at the same offset.
+                    // Discard pre-pixelation (CHANGE 2). Plays at FIT only (triage drag is
+                    // gated to fit), where this overlay sits exactly over the scroll view's fit image, so
+                    // the hand-off into the pour is seamless. As the card is dragged UP (toward the trash)
+                    // the BLOCK SIZE ramps up across the fine -> standard window; on release with .discard
+                    // the pour continues from the same standard level at the same offset.
                     if drag.height < 0, !pixLevels.isEmpty {
                         let amount = discardPixelateAmount(dragHeight: drag.height, threshold: threshold)
                         let sel = discardDragLevel(progress: amount, stop: ReviewView.discardStandardLevel)
@@ -536,6 +576,36 @@ struct ReviewView: View {
                                 .opacity(amount * sel.blend)
                                 .allowsHitTesting(false)
                         }
+                    }
+                    // Save pre-treatment (build 61) — the exact MIRROR of the discard pre-pixelation
+                    // above. As the card is dragged DOWN (toward Save) the save TREATMENT builds LIVE on
+                    // the actual card, proportional to drag distance (`saveDragProgress`), so the photo no
+                    // longer sits flat until release: a SHARP copy of the obscured render sits exactly over
+                    // the scroll view's fit image (so the swap is invisible) and the Frame treatment draws
+                    // in progressively — the white mat draws in around a sharp photo that rounds into a
+                    // card with a soft shadow. The photo stays sharp (NOT pixelated — that's the discard
+                    // verb). On release with .save, SaveSettle is seeded with this same drag-end progress
+                    // and CONTINUES the treatment to full (no "slap on the frame" — it's already on-screen
+                    // from the drag). Below threshold it springs back.
+                    if drag.height > 0, let sharp = obscured {
+                        let p = saveDragProgress(dragHeight: drag.height, threshold: threshold)
+                        let corner = SaveSettle.liveCornerRadius * p
+                        Image(decorative: sharp, scale: 1, orientation: .up)
+                            .resizable().scaledToFit()
+                            .frame(width: display.width, height: display.height)
+                            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+                            .overlay(
+                                // Frame beat: a clearly-visible white mat draws in with the drag (legible
+                                // width, not a hairline). Neutral white — no colour-coding.
+                                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                                    .stroke(.white.opacity(0.98), lineWidth: SaveSettle.liveMatWidth * p)
+                            )
+                            // A soft shadow fades in with the drag so the matted card reads as a solid kept
+                            // card. The Frame beat carries its read via the mat, so the shadow is light.
+                            .shadow(color: .black.opacity(0.22 * p),
+                                    radius: 8 * p,
+                                    y: 3 * p)
+                            .allowsHitTesting(false)
                     }
                 }
                 .frame(width: display.width, height: display.height)
@@ -555,18 +625,36 @@ struct ReviewView: View {
             }
             // The TRIAGE transforms wrap the whole group. They are identity at rest and during a pan
             // (zoomed); they only animate during a triage drag/exit, all of which happen at fit on the
-            // shown SwiftUI image. Save fold, discard drag-shrink, drag offset, exit/entry scale +
-            // offset, fade, and the rightward tilt — all preserved exactly from build 41.
+            // shown SwiftUI image. Drag-shrink (both directions), drag offset, exit/entry scale +
+            // offset, fade. `saveFold` is retired from the live drag (build 59 — the Settle/Frame save
+            // beats keep the photo sharp, no fold), so this stays identity; it is kept only so any
+            // residual fold springs cleanly back to 0.
             .scaleEffect(x: 1 - saveFold * 0.9,
                          y: 1 - min(1, saveFold * 1.35) * 0.9,
                          anchor: .center)
-            .scaleEffect(discardDragShrink(dragHeight: drag.height, threshold: threshold), anchor: .center)
-            .offset(x: drag.width + exitOffset.width + entryOffset.width + browseDrag,
+            // Live drag-shrink. Build 59: the DOWN-drag (save) now shrinks too, the exact mirror of the
+            // UP-drag (discard) shrink, so save has the same visible "pull the photo in" phase.
+            // `discardDragShrink` returns 1 on a down-drag and `saveDragShrink` returns 1 on an up-drag,
+            // so multiplying them gives one combined shrink that follows whichever direction the finger
+            // is going.
+            .scaleEffect(discardDragShrink(dragHeight: drag.height, threshold: threshold)
+                         * saveDragShrink(dragHeight: drag.height, threshold: threshold),
+                         anchor: .center)
+            // Build 61: the TRIAGE drag is locked to PURE VERTICAL for BOTH directions — `drag.width`
+            // (the finger's small horizontal drift on a vertical triage) is dropped from the card
+            // offset, so a save (down) drag tracks straight down exactly as a discard (up) drag tracks
+            // straight up. Horizontal PAGING is a separate axis-locked gesture and rides `browseDrag`,
+            // which is unaffected. Previously the down-drag carried the drift AND a rightward tilt, so
+            // it "fell through" to a free tilting card; the discard up-drag never did. Now neither does.
+            .offset(x: exitOffset.width + entryOffset.width + browseDrag,
                     y: drag.height + exitOffset.height + entryOffset.height)
             .scaleEffect(exitScale)
             .scaleEffect(entryScale, anchor: .center)
             .opacity(exitOpacity)
-            .rotationEffect(.degrees(drag.height > 0 ? Double(drag.height / 40) : 0))
+            // Build 61: NO rotation on a triage drag, in EITHER direction. The save down-drag used to
+            // rotate rightward (`drag.height > 0`) which read as the card tilting/falling; the discard
+            // up-drag never rotated. Removing it entirely makes save a true mirror of discard — pure
+            // vertical, no tilt, no bounce.
             .onAppear {
                 cardSize = display
                 renderPixPreview(for: item)
@@ -760,13 +848,21 @@ struct ReviewView: View {
         }
     }
 
-    /// Commit a triage action. `seedOffset` is the LIVE release offset when the action came from a SWIPE
-    /// (so the exit animation continues from where the finger let go, fix #2); it is `.zero` for the
-    /// BUTTON path (the exit starts from centre). The swipe path always passes its release translation,
-    /// which already equals the live `drag` (the pan reported it through `onTriageChanged`), so save /
-    /// skip / discard each START their exit at `seedOffset` and travel to their target — matching the
-    /// button animation otherwise. Undo has no live card to continue, so its right-swipe drag is simply
-    /// sprung away before the restored card grows out of the Undo glyph.
+    /// Commit a triage action. THE SINGLE COMMIT PATH (build 58): both the on-screen control taps
+    /// (`directionControl { commit(action) }`) and the finger swipes (`onTriageEnded -> commit(action,
+    /// seedOffset:)`) route through here, so the down-drag save and up-drag trash commit through the
+    /// SAME animation + timing as their button counterparts — one commit path, one animation, per
+    /// action, regardless of how it was triggered.
+    ///
+    /// `seedOffset` is the LIVE release offset when the action came from a SWIPE (so the exit animation
+    /// continues from where the finger let go, fix #2); it is `.zero` for the BUTTON path (the exit
+    /// starts from centre). The swipe path always passes its release translation, which already equals
+    /// the live `drag` (the pan reported it through `onTriageChanged`), so save / discard each START
+    /// their exit at `seedOffset` and travel to their target — matching the button animation otherwise.
+    /// (On a button tap `drag`/`saveFold` are 0 so the beat/pour plays its full span; on a drag they
+    /// hold the live drag-end values and the exit CONTINUES them — same target, same duration.)
+    /// Undo has no live card to continue, so its drag is simply sprung away before the restored card
+    /// grows out of the Undo glyph.
     private func commit(_ action: SwipeAction, seedOffset: CGSize = .zero) {
         // Empty-undo guard (CHANGE 2): if there is nothing to restore (e.g. right after a save, which
         // is not undoable), an Undo does NOTHING — no entry animation, no bump, no haptic. Both the
@@ -796,65 +892,54 @@ struct ReviewView: View {
         switch action {
         case .save:
             fireCommit(.impact(flexibility: .rigid))   // crisp single tap
-            // Hide the scroll view and play the fold on a SwiftUI image of the obscured render (build
-            // 42): the save fold is a SwiftUI transform, so it animates the exit image. At fit the
-            // image equals the scroll view, so the swap is invisible.
-            triageExitImage = obscuredCache ?? queue.current.flatMap { queue.obscured($0) }
-            // Drag-driven FOLD (CHANGE 1): no swivel, no positional jump, no restart. `saveFold`
-            // already holds the live fold value reached during the leftward drag. Hand the current
-            // visual offset to exitOffset and zero drag (rotation source -> 0) WITHOUT animation, so
-            // the card does not move and the tilt stays at 0. Then continue the SAME fold value
-            // seamlessly to 1 while travelling into the folder; because saveFold starts from its live
-            // state there is no jump. The queue mutates only in the completion (deferred-mutation).
-            var snap = Transaction(); snap.disablesAnimations = true
-            withTransaction(snap) { exitOffset = drag; drag = .zero }   // preserve position; drag->0 so rotation source is 0
-            let target = saveTravel()
-            // Runs for the shared action total so Save paces with the other three (FIX 3).
-            withAnimation(.easeIn(duration: ReviewActionTiming.total)) { saveFold = 1; exitOffset = target } completion: {
-                guard generation == commitGeneration else { return }   // a newer action superseded this (FIX 5)
-                Task { @MainActor in
-                    // Surface save failures, no silent fallback (FIX 6): only advance the counter +
-                    // file into the folder on a real success. On failure the (still-current) item
-                    // must re-render sharp, so reset the card transforms and DON'T increment.
-                    let ok = await queue.save()
-                    guard generation == commitGeneration else { return }
-                    var reset = Transaction(); reset.disablesAnimations = true
-                    // Clear the exit image so the scroll view returns (showing the NEXT card on success,
-                    // or the SAME sharp card on failure — both at fit, build 42).
-                    withTransaction(reset) { saveFold = 0; exitOffset = .zero; entryOffset = .zero; entryScale = 1; drag = .zero; triageExitImage = nil }
-                    if ok {
-                        reviewedCount += 1
-                        folderBump = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { folderBump = false }
-                        showToast("Saved — Undo")
-                    }
-                    // On failure the .alert (bound to queue.lastError) presents; the card is back at
-                    // rest and sharp, ready to retry.
-                }
+            // The SAVE beat (build 59), the save mirror of the discard pour. The live card has already
+            // shrunk as it was dragged DOWN (`saveDragShrink`), sitting at `drag`. Hand that exact
+            // offset + drag-end scale to SaveSettle so it starts at the same position and size (no jump
+            // back to full-size centre), then flies SHARP into the folder, matting into a small card
+            // (Frame). Its completion (in the body) writes the save + bumps the folder. The live card is
+            // hidden while it plays.
+            if let item = queue.current, let img = obscuredCache ?? queue.obscured(item) {
+                saveInitialOffset = drag
+                // Continue the shrink from the live card's CURRENT scale (FIX 2 mirror): on a TAP
+                // drag.height == 0 so this is 1 (full-from-centre); on a DRAG it is the pre-shrunk
+                // drag-end scale, and the beat continues from it — so both paths read the same shrink.
+                saveInitialScale = saveDragShrink(dragHeight: drag.height, threshold: threshold)
+                // Continue the TREATMENT from what the live down-drag already drew (build 61): the
+                // beat picks up the corner-round / mat at this exact progress and finishes it, so
+                // there's no "slap on the frame" on release. 0 on a TAP (full treatment from scratch).
+                saveInitialTreatment = saveDragProgress(dragHeight: drag.height, threshold: threshold)
+                saveGeneration = generation
+                saveSettleImage = img
+                var snap = Transaction(); snap.disablesAnimations = true
+                withTransaction(snap) { drag = .zero; saveFold = 0 }   // beat owns the offset now; zero drag so the hidden card carries nothing
+            } else {
+                // Fail-safe if rendering failed: save straight away with no beat.
+                finishSave(generation: generation)
             }
         case .discard:
             fireCommit(.warning)
-            // Seamless pour (CHANGE 3): the live card has already pixelated as it was dragged down,
-            // and is sitting at `drag`. Hand that exact offset to DiscardShatter so it starts at the
-            // same position with the same pixels (no reset to full-size centre, no pixelation
-            // restart), then pours into the trash. Its completion (in the body) mutates the queue.
-            // The live card is hidden while it plays.
+            // Seamless pour (CHANGE 3): the live card has already pixelated as it was dragged up, and is
+            // sitting at `drag`. Hand that exact offset to DiscardShatter so it starts at the same
+            // position with the same pixels (no reset to full-size centre, no pixelation restart), then
+            // pours into the trash. Its completion (in the body) mutates the queue. The live card is
+            // hidden while it plays. DiscardShatter is handed the locked `ReviewActionTiming.total` so
+            // the pour paces with Save.
             if let item = queue.current, let img = queue.obscured(item) {
                 discardInitialOffset = drag
-                // Hand the live card's CURRENT scale to the pour so it continues the shrink from there
-                // with no jump (FIX 2). On a TAP drag.height == 0, so this is 1 (full-from-centre, deep
-                // shrink over the long pour); on a DRAG it is the pre-shrunk drag-end scale, and the
-                // pour continues from it — so both paths read the same deep shrink.
+                // Hand the live card's CURRENT scale to the pour so it continues the shrink from
+                // there with no jump (FIX 2). On a TAP drag.height == 0, so this is 1 (full-from-
+                // centre); on a DRAG it is the pre-shrunk drag-end scale, and the pour continues
+                // from it — so both paths read the same deep shrink.
                 discardInitialScale = discardDragShrink(dragHeight: drag.height, threshold: threshold)
                 shatterImage = img
             } else {
-                // Fail-safe if rendering failed. Reset drag/discardInitialOffset/scale (FIX 2) so the
-                // next card doesn't inherit a downward offset (pre-pixelated) or a shrunk scale.
+                // Fail-safe if rendering failed. Reset drag/discardInitialOffset/scale (FIX 2) so
+                // the next card doesn't inherit an offset (pre-pixelated) or a shrunk scale.
                 queue.discard(); reviewedCount += 1
                 var reset = Transaction(); reset.disablesAnimations = true
                 withTransaction(reset) { drag = .zero; discardInitialOffset = .zero; discardInitialScale = 1 }
             }
-            // Spring any partial leftward fold back to 0 (a drag that resolved to discard) (CHANGE 1).
+            // Spring any partial fold back to 0 (a drag that resolved to discard) (CHANGE 1).
             withAnimation(.spring()) { saveFold = 0 }
         case .skip:
             fireCommit(.impact(weight: .light))
@@ -874,7 +959,7 @@ struct ReviewView: View {
             var seed = Transaction(); seed.disablesAnimations = true
             withTransaction(seed) { exitOffset = drag; drag = .zero }
             let target = skipTravel()
-            // Runs for the shared action total so Skip paces with the other three (FIX 3).
+            // Runs for the shared exit duration so Skip paces with the other actions (FIX 3 / build 58).
             withAnimation(.easeIn(duration: ReviewActionTiming.total)) {
                 exitOffset = target
                 exitScale = 0.06           // shrink into the icon
@@ -944,14 +1029,33 @@ struct ReviewView: View {
         }
     }
 
-    /// The offset that carries the card downward off screen for the SAVE exit animation.
-    /// Card settles downward (swipe down = save).
-    private func saveTravel() -> CGSize {
-        CGSize(width: 0, height: rootSize.height * 0.6)
+    /// Shared SAVE completion (build 58): identical for both the Fancy fold and the Simple slide+fade,
+    /// so the one commit path resolves to one finish. Writes the obscured image, then on success advances
+    /// the counter + bumps the folder + toasts; on failure leaves the (still-current) item sharp and ready
+    /// to retry (FIX 6, no silent fallback). Resets all card transforms so the scroll view returns at fit.
+    private func finishSave(generation: Int) {
+        guard generation == commitGeneration else { return }   // a newer action superseded this (FIX 5)
+        Task { @MainActor in
+            let ok = await queue.save()
+            guard generation == commitGeneration else { return }
+            var reset = Transaction(); reset.disablesAnimations = true
+            // Clear every exit transform (incl. the Simple fade's opacity) so the scroll view returns
+            // showing the NEXT card on success or the SAME sharp card on failure — both at fit.
+            withTransaction(reset) {
+                saveFold = 0; exitOffset = .zero; exitOpacity = 1
+                entryOffset = .zero; entryScale = 1; drag = .zero; triageExitImage = nil
+            }
+            if ok {
+                reviewedCount += 1
+                folderBump = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { folderBump = false }
+                showToast("Saved — Undo")
+            }
+        }
     }
 
     /// The offset that carries the card's centre from screen-centre onto the real folder glyph.
-    /// Kept for the folderBump anchor; the save EXIT now uses `saveTravel()` (downward).
+    /// Kept for the folderBump anchor; the save EXIT now files into the folder via SaveSettle.
     private func folderTravel() -> CGSize {
         guard folderCenter != .zero else {
             return CGSize(width: -rootSize.width * 0.42, height: 0)
