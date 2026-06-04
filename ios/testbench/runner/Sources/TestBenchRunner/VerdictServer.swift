@@ -63,6 +63,8 @@ final class VerdictServer: NSObject {
     // In-memory test-case lookup: hash -> permanent number (from testcases.json).
     private var hashToNumber: [String: Int] = [:]
 
+    private let isoFormatter = ISO8601DateFormatter()
+
     init(testbenchRoot: URL, port: UInt16) {
         self.testbenchRoot = testbenchRoot
         self.port = port
@@ -346,7 +348,7 @@ final class VerdictServer: NSObject {
             record = decoded
         } else {
             let photoName = hashToPhotoName[req.photoHash] ?? "unknown"
-            record = FeedbackRecord(testCase: number, photo: photoName,
+            record = FeedbackRecord(testCase: number, hash: req.photoHash, photo: photoName,
                                     compositionNote: "", faces: [], updatedAt: "")
         }
 
@@ -360,7 +362,7 @@ final class VerdictServer: NSObject {
         } else {
             record.compositionNote = req.note
         }
-        record.updatedAt = ISO8601DateFormatter().string(from: Date())
+        record.updatedAt = isoFormatter.string(from: Date())
 
         let data = try encoder.encode(record)
         try data.write(to: url)

@@ -9,6 +9,7 @@ struct FeedbackFaceNote: Codable {
 
 struct FeedbackRecord: Codable {
     let testCase: Int
+    let hash: String
     let photo: String
     var compositionNote: String
     var faces: [FeedbackFaceNote]
@@ -16,6 +17,7 @@ struct FeedbackRecord: Codable {
 
     enum CodingKeys: String, CodingKey {
         case testCase = "test_case"
+        case hash
         case photo
         case compositionNote = "composition_note"
         case faces

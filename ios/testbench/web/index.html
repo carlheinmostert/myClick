@@ -445,10 +445,12 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
         const v = select.value;
         if (!v) return;
         if (v === 'stranger' || v === 'not a face') {
+          // "not a face" is recorded as stranger; no third decision value exists yet
           submitVerdict(photoHash, i, 'wrong', 'stranger');
         } else {
           submitVerdict(photoHash, i, 'wrong', 'recognised', v);
         }
+        select.selectedIndex = 0;
       });
       actions.appendChild(select);
 
@@ -458,6 +460,7 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
       noteInput.className = 'face-note';
       noteInput.placeholder = 'note…';
       noteInput.addEventListener('click', (e) => e.stopPropagation());
+      noteInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); noteInput.blur(); } });
       noteInput.addEventListener('blur', () => {
         if (noteInput.value.trim()) submitNote(photoHash, i, noteInput.value.trim());
       });
@@ -499,6 +502,7 @@ function renderPhotoCard(manifest, sidecar, timestamp) {
   comp.type = 'text';
   comp.className = 'composition-note';
   comp.placeholder = 'composition note for the whole picture…';
+  comp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); comp.blur(); } });
   comp.addEventListener('blur', () => {
     if (comp.value.trim()) submitNote(sidecar.hash, null, comp.value.trim());
   });
