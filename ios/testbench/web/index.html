@@ -320,6 +320,16 @@ async function loadSidecar(timestamp, sidecarPath) {
   return await res.json();
 }
 
+async function loadFeedback(testCase) {
+  if (testCase === undefined || testCase === null) return null;
+  try { const r = await fetch(`../feedback/${testCase}.json`); return r.ok ? await r.json() : null; } catch (_) { return null; }
+}
+
+async function loadGroundTruth(testCase) {
+  if (testCase === undefined || testCase === null) return null;
+  try { const r = await fetch(`../ground-truth/${testCase}.json`); return r.ok ? await r.json() : null; } catch (_) { return null; }
+}
+
 // ---------------------------------------------------------------------------
 // Verdict submission
 // ---------------------------------------------------------------------------
@@ -369,7 +379,7 @@ async function submitNote(photoHash, faceIndex, note) {
 // ---------------------------------------------------------------------------
 // DOM rendering
 // ---------------------------------------------------------------------------
-function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterNames) {
+function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterNames, feedback, groundTruth) {
   // Wait for the image to have layout dimensions.
   function place() {
     const imgW = imgEl.naturalWidth  || imgEl.offsetWidth;
@@ -472,6 +482,17 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
       savedEl.className = 'verdict-saved';
       tag.appendChild(savedEl);
 
+      // Rehydrate saved per-face note.
+      const fbNote = feedback && feedback.faces && feedback.faces.find(f => f.index === i);
+      if (fbNote && fbNote.note) noteInput.value = fbNote.note;
+
+      // Rehydrate ground-truth verdict (shown persistently).
+      const gt = groundTruth && groundTruth.faces && groundTruth.faces.find(f => f.index === i);
+      if (gt) {
+        savedEl.classList.add('visible');
+        savedEl.textContent = 'recorded: ' + (gt.expected_person || gt.expected_decision);
+      }
+
       container.appendChild(tag);
     });
   }
@@ -483,7 +504,7 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
   }
 }
 
-function renderPhotoCard(manifest, sidecar, timestamp) {
+function renderPhotoCard(manifest, sidecar, timestamp, feedback, groundTruth) {
   const card = document.createElement('div');
   card.className = 'photo-card';
 
@@ -506,6 +527,7 @@ function renderPhotoCard(manifest, sidecar, timestamp) {
   comp.addEventListener('blur', () => {
     if (comp.value.trim()) submitNote(sidecar.hash, null, comp.value.trim());
   });
+  comp.value = (feedback && feedback.composition_note) || '';
   card.appendChild(comp);
 
   const pipelines = document.createElement('div');
@@ -535,7 +557,7 @@ function renderPhotoCard(manifest, sidecar, timestamp) {
     img.alt = `${pipeline} — ${sidecar.photo}`;
     wrapper.appendChild(img);
 
-    renderFaceOverlay(wrapper, img, faces, sidecar.hash, pipeline, manifest.rosterNames);
+    renderFaceOverlay(wrapper, img, faces, sidecar.hash, pipeline, manifest.rosterNames, feedback, groundTruth);
 
     pane.appendChild(wrapper);
     pipelines.appendChild(pane);
@@ -583,7 +605,9 @@ async function selectRun(timestamp) {
   for (const entry of manifest.entries) {
     try {
       const sidecar = await loadSidecar(timestamp, entry.sidecarPath);
-      const card = renderPhotoCard(manifest, sidecar, timestamp);
+      const feedback = await loadFeedback(entry.testCase);
+      const groundTruth = await loadGroundTruth(entry.testCase);
+      const card = renderPhotoCard(manifest, sidecar, timestamp, feedback, groundTruth);
       grid.appendChild(card);
     } catch (err) {
       const errCard = document.createElement('div');
