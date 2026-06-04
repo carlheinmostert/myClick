@@ -21,6 +21,20 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// the system won't rotate the glyphs for us — we drive this angle from the physical device
     /// orientation instead. Updated on the main thread from `UIDevice.orientationDidChangeNotification`.
     @Published var glyphRotation: Angle = .zero
+    /// Live-detection PREVIEW toggle (issue #5, Option A). When `true` (the default), the per-frame
+    /// recognition pass runs and the live "trust display" overlay is drawn over recognised faces. When
+    /// `false`, the photographer has chosen to drop ONLY the realtime preview pass to remove the slight
+    /// shutter lag it introduces — the live feed is shown without the per-frame inference and the
+    /// recognised-face markers are cleared.
+    ///
+    /// This is PREVIEW-ONLY and is NOT a Normal Mode. It NEVER affects the post-shutter pipeline:
+    /// `shutter()` always runs the full capture pipeline, so unrecognised faces are still obscured
+    /// before anything is written to Photos. There is no path in this app that skips obscuring on
+    /// capture — the camera must always obscure (Carl, issue #5).
+    ///
+    /// Per-session by design: it is NOT persisted, so it resets to ON every time the camera opens. A
+    /// photographer never silently inherits a "preview off" state from a previous session.
+    @Published var livePreviewEnabled: Bool = true
 
     let store: RosterStore
     let camera = CameraSession()
@@ -119,6 +133,19 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Flip between the rear (photograph others) and front (selfie) cameras.
     func flipCamera() { camera.switchCamera() }
 
+    /// Toggle the live-detection PREVIEW pass (issue #5, Option A). Off = drop the realtime overlay and
+    /// the per-frame inference to remove shutter lag; obscuring at capture is unaffected. When turning
+    /// it OFF we clear the carried-over markers immediately so a stale outline doesn't linger on the feed
+    /// while the smoother would otherwise age it out. Main-thread only (drives @Published state).
+    @MainActor
+    func toggleLivePreview() {
+        livePreviewEnabled.toggle()
+        if !livePreviewEnabled {
+            stabilized = []
+            recognisedFaces = []
+        }
+    }
+
     /// Re-snapshot the roster (call after enrolment changes it).
     func refreshRoster() {
         let r = store.all()
@@ -170,7 +197,25 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
 extension ViewfinderModel: CameraSessionDelegate {
     func cameraSession(_ s: CameraSession, didOutput frame: CGImage) {
-        // On the camera background queue. Fail-closed: a nil result publishes nil (no clear frame).
+        // On the camera background queue.
+        //
+        // Live-detection PREVIEW toggle (issue #5, Option A): when the photographer has turned the live
+        // preview OFF, we SKIP the per-frame recognition pass entirely — that per-frame detect/embed/
+        // match is the cost that introduces the slight shutter lag — and show the raw camera frame for
+        // the live feed only. This changes the PREVIEW only; it does NOT touch the post-shutter pipeline
+        // in `shutter()`, which always runs the full capture pipeline and still obscures unrecognised
+        // faces before anything is written to Photos. The live feed is never saved.
+        guard livePreviewEnabled else {
+            DispatchQueue.main.async {
+                self.displayImage = frame
+                // No recognition ran this frame; drop any carried-over markers so nothing stale lingers.
+                self.stabilized = []
+                self.recognisedFaces = []
+                self.lastFrameClock = nil
+            }
+            return
+        }
+        // Fail-closed: a nil result publishes nil (no clear frame).
         let result = processor.process(frame, roster: currentRoster())
         DispatchQueue.main.async {
             self.displayImage = result?.image

@@ -179,6 +179,28 @@ struct ViewfinderView: View {
         }
     }
 
+    /// Live-detection PREVIEW toggle (issue #5, Option A). A small persistent icon button in the
+    /// chrome, one-handed reachable, sat opposite the flip button so the shutter stays centred. ON
+    /// (default) draws the realtime "trust display" overlay; OFF drops only that preview pass to remove
+    /// the slight shutter lag. It is NOT a Normal Mode and never disables obscuring — the post-shutter
+    /// pipeline always obscures strangers (see the persistent "Live off — strangers still hidden"
+    /// indicator below). The glyph counter-rotates like the flip button so it stays upright.
+    @ViewBuilder private var livePreviewButton: some View {
+        Button { model.toggleLivePreview() } label: {
+            Image(systemName: model.livePreviewEnabled
+                  ? "viewfinder.circle.fill"
+                  : "viewfinder.circle")
+                .font(.title2)
+                .foregroundStyle(model.livePreviewEnabled ? Color.brandAccent : .white)
+                .frame(width: 56, height: 56)
+                .rotationEffect(model.glyphRotation)
+                .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
+        }
+        .accessibilityLabel("Live preview")
+        .accessibilityValue(model.livePreviewEnabled ? "On" : "Off")
+        .accessibilityHint("Turns the live face-detection preview on or off. Photos are always obscured at capture either way.")
+    }
+
     var body: some View {
         let isLandscape = vSizeClass == .compact
         ZStack {
@@ -192,9 +214,15 @@ struct ViewfinderView: View {
                     // these markers are NEVER written into the saved photo (the shutter saves the
                     // obscured CGImage with no overlays). Non-hit-testing so it never blocks the shutter.
                     .overlay {
-                        RecognisedFaceOverlay(
-                            faces: model.recognisedFaces,
-                            imageSize: CGSize(width: img.width, height: img.height))
+                        // Live "trust display" overlay — drawn only while the live-detection preview is
+                        // ON (issue #5, Option A). When OFF, `recognisedFaces` is already cleared by the
+                        // model; gating here too keeps the intent explicit. Either way these markers are
+                        // never baked into the saved photo.
+                        if model.livePreviewEnabled {
+                            RecognisedFaceOverlay(
+                                faces: model.recognisedFaces,
+                                imageSize: CGSize(width: img.width, height: img.height))
+                        }
                     }
                     // Full-bleed the live preview so scaledToFit fits the WHOLE screen, matching the
                     // black background's .ignoresSafeArea(). Without this the preview is confined to the
@@ -221,7 +249,7 @@ struct ViewfinderView: View {
                     Spacer()
                     shutterButton
                     Spacer()
-                    Color.clear.frame(width: 56, height: 56)   // balances the flip button so the shutter stays centred
+                    livePreviewButton   // sits opposite the flip button, keeping the shutter centred
                 }
                 .padding(.horizontal, 28)
                 .padding(.bottom, 40)
@@ -268,6 +296,24 @@ struct ViewfinderView: View {
                 // Text labels are NOT counter-rotated (build 56, Carl: text labels shouldn't rotate);
                 // only icon glyphs (e.g. the flip-camera button) spin to stay upright.
                 .padding(.trailing, 14).padding(.bottom, 52)
+        }
+        // Persistent indicator while the live-detection preview is OFF (issue #5, Option A). The live
+        // overlay is gone, so this makes the protection state unambiguous: obscuring STILL runs after
+        // the shutter. Deliberately worded so it never reads as "no protection" — this is faster
+        // shutter, still protected, NOT a Normal Mode. A text label, so it is not counter-rotated
+        // (build 56 rule). Offset below the "to review" pill's row so the two never overlap.
+        .overlay(alignment: .top) {
+            if !model.livePreviewEnabled {
+                HStack(spacing: 6) {
+                    Image(systemName: "eye.slash")
+                    Text("Live off - strangers still hidden")
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(.black.opacity(0.55), in: Capsule())
+                .padding(.top, queue.count > 0 ? 52 : 8)
+            }
         }
         .overlay(alignment: .top) {
             if queue.count > 0 {
