@@ -420,6 +420,10 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
         submitVerdict(photoHash, i, 'correct', face.decision);
         savedEl.classList.add('visible');
         savedEl.textContent = 'recorded: ' + face.decision;
+        // Approve = no correction: re-hide and reset the should-be dropdown + note.
+        select.selectedIndex = 0;
+        select.style.display = 'none';
+        noteInput.style.display = 'none';
       });
 
       const correctBtn = document.createElement('button');
