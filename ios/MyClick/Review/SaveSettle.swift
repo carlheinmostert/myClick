@@ -7,10 +7,11 @@ import SwiftUI
 /// to a READABLE card, plays a clearly-legible treatment at that size, and only then tucks cleanly
 /// into the folder glyph. They differ in the treatment that plays at the readable size:
 /// - `.settle` (DEFAULT) — "consolidate / keep clear": the sharp photo rounds into a clean, BORDERLESS
-///                          solid photo-card (clear corner rounding + a soft shadow, NO frame) and gives
-///                          a clear settle-bounce. The read is "filed, kept, clear".
+///                          solid photo-card (clear corner rounding + a soft shadow, NO frame). The read
+///                          is "filed, kept, clear". (Build 61: the settle-bounce was removed — discard
+///                          has no bounce, and save is now its exact mirror.)
 /// - `.frame`  — "matting a keeper": the sharp photo gets a clearly-visible MAT/FRAME drawn around it
-///               (a legible white mat border, NOT a hairline) and does NOT bounce. The read is "matted".
+///               (a legible white mat border, NOT a hairline). The read is "matted".
 enum ReviewSaveBeat: String, CaseIterable, Identifiable {
     case settle, frame
     var id: String { rawValue }
@@ -31,12 +32,13 @@ enum ReviewSaveBeat: String, CaseIterable, Identifiable {
 ///
 /// **Phase 1 — the treatment (owns ~72% of the duration).** The sharp photo shrinks only from
 /// `initialScale` to a clearly-READABLE card size (`Self.readableScale`, ~half size — visible, NOT a
-/// dot) and STAYS PUT at the drag offset (no flight yet). At that readable size the distinguishing
-/// beat plays clearly:
-///   - Settle: corners round into a clean borderless photo-card with a soft shadow, then a clear
-///             settle-bounce.
-///   - Frame:  a clearly-visible white mat draws around the sharp photo (legible width), no bounce.
-/// A viewer can instantly tell the two apart at this size.
+/// dot) and STAYS PUT at the drag offset (no flight yet). The treatment CONTINUES from whatever the
+/// live down-drag already drew (`initialTreatment`) up to full, so there is no "slap" on release — it
+/// finishes the on-screen treatment. At the readable size the distinguishing beat reads clearly:
+///   - Settle: corners round into a clean borderless photo-card with a soft shadow.
+///   - Frame:  a clearly-visible white mat draws around the sharp photo (legible width).
+/// A viewer can instantly tell the two apart at this size. (Build 61: no settle-bounce — discard has
+/// none, and save is its mirror.)
 ///
 /// **Phase 2 — the file (fast tail, ~28%).** The small readable card flies from the drag offset into
 /// the folder glyph's real on-screen centre (`folderCenter`), shrinking the rest of the way to the
@@ -70,8 +72,15 @@ struct SaveSettle: View {
     /// the same time as Discard, Skip, and Undo. The completion fires after exactly this duration so
     /// the queue mutates in step.
     var duration: Double = ReviewActionTiming.defaultTotal
-    /// Which treatment plays at the readable size (Settle = borderless card + bounce; Frame = mat).
+    /// Which treatment plays at the readable size (Settle = borderless card; Frame = mat).
     var beat: ReviewSaveBeat = .settle
+    /// 0...1 treatment progress the live DOWN-drag already built on-screen before release (build 61).
+    /// The live save pre-treatment overlay in ReviewView draws the SAME beat treatment (corner-round +
+    /// shadow for Settle, mat for Frame) proportional to the drag distance, so by release it is already
+    /// partly drawn. SaveSettle CONTINUES phase 1 from this seed up to 1 rather than restarting at 0 —
+    /// so there is no "slap on the frame" moment; the treatment that's already on-screen simply finishes.
+    /// On a button TAP this is 0 (no drag) and phase 1 plays its full span from scratch.
+    var initialTreatment: CGFloat = 0
     let onComplete: () -> Void
 
     /// Fraction of the total duration the TREATMENT phase (phase 1) owns. The treatment is the point,
@@ -89,13 +98,12 @@ struct SaveSettle: View {
 
     /// 0 -> 1 progress of PHASE 1 (the treatment): drives the shrink to the readable size + the
     /// corner-rounding / mat-draw of the chosen beat. Stays centred at the drag offset (no flight).
+    /// Seeded at `initialTreatment` (what the live drag already drew) so the treatment CONTINUES rather
+    /// than restarting from 0.
     @State private var treatment: CGFloat = 0
     /// 0 -> 1 progress of PHASE 2 (the file tuck): drives the flight to the folder + the rest of the
     /// shrink to the filed size + the fade. Only animates after phase 1 completes.
     @State private var filed: CGFloat = 0
-    /// The settle-bounce on landing of phase 1 (Settle beat only): nudged at the end of the treatment
-    /// so the readable card gives a small acknowledging bounce at full readable size. Spring-animated.
-    @State private var bounced = false
 
     var body: some View {
         GeometryReader { geo in
@@ -120,12 +128,9 @@ struct SaveSettle: View {
 
             // Corner radius grows with the TREATMENT (phase 1) so the photo rounds into a readable card
             // at the readable size — clearly visible rounding, not a hint. Holds through the tuck.
+            // `readableCornerRadius` equals `Self.liveCornerRadius`, so at the seeded `initialTreatment`
+            // this matches exactly what the live drag drew (no jump on the hand-off).
             let cornerRadius = readableCornerRadius * treatment
-            // Settle bounce (Settle beat only): a small overshoot at the end of the treatment, layered
-            // on top of the phase scale via the `bounced` spring. Before the bounce fires the readable
-            // card sits at 1.0; the under-damped spring gives the small acknowledging bounce at the
-            // readable size, then settles to 1.0. Frame beat has no bounce (always 1.0).
-            let bounce: CGFloat = beat == .settle ? (bounced ? 1.0 : 1.08) : 1.0
 
             ZStack {
                 // The SHARP photo — never pixelated. Clipped to a rounded rect that rounds into a
@@ -154,7 +159,8 @@ struct SaveSettle: View {
             .frame(width: displaySize.width, height: displaySize.height)
             // Transforms. Phase 1: shrink to readable, stay at the drag offset (flyD * filed == 0).
             // Phase 2: continue shrink to filed AND fly onto the folder (filed ramps 0 -> 1).
-            .scaleEffect(scale * bounce)
+            // Build 61: no settle-bounce — discard has none, and save is its mirror.
+            .scaleEffect(scale)
             .offset(x: initialOffset.width + flyDX * filed,
                     y: initialOffset.height + flyDY * filed)
             // The photo stays fully visible through the treatment and only fades during the file tuck
@@ -166,24 +172,17 @@ struct SaveSettle: View {
             let treatmentTime = duration * Self.treatmentFraction
             let fileTime = duration - treatmentTime
 
-            // PHASE 1 — the treatment. Shrink to the readable size while the beat's distinguishing
-            // flourish plays (corner-rounding for both; the mat draws for Frame). Held at the drag
-            // offset (no flight) so the treatment is legible at the readable size.
-            withAnimation(.easeOut(duration: treatmentTime)) { treatment = 1 }
+            // CONTINUE the treatment from what the live drag already drew (build 61): seed `treatment`
+            // at the drag-end progress WITHOUT animation, so the corner-round / mat that's already
+            // on-screen doesn't pop back to 0 and "slap" in again. On a button TAP this is 0.
+            var seed = Transaction(); seed.disablesAnimations = true
+            withTransaction(seed) { treatment = max(0, min(1, initialTreatment)) }
 
-            switch beat {
-            case .settle:
-                // Settle: a clear settle-bounce at the END of the treatment, at full readable size, so
-                // the bounce reads before the tuck begins. Short under-damped spring.
-                DispatchQueue.main.asyncAfter(deadline: .now() + treatmentTime * 0.82) {
-                    withAnimation(.spring(response: max(0.12, treatmentTime * 0.45), dampingFraction: 0.42)) {
-                        bounced = true
-                    }
-                }
-            case .frame:
-                // Frame: no bounce — the mat IS the treatment. Nothing extra to schedule.
-                break
-            }
+            // PHASE 1 — the treatment. Shrink to the readable size while the beat's distinguishing
+            // flourish FINISHES drawing (corner-rounding for both; the mat draws for Frame). Held at the
+            // drag offset (no flight) so the treatment is legible at the readable size. No bounce —
+            // discard has none, save is its mirror (build 61).
+            withAnimation(.easeOut(duration: treatmentTime)) { treatment = 1 }
 
             // PHASE 2 — the file tuck. After the treatment lands, fly the small readable card into the
             // folder, shrinking the rest of the way and fading as it lands. Same for both beats.
@@ -198,11 +197,23 @@ struct SaveSettle: View {
         .allowsHitTesting(false)
     }
 
-    /// The corner radius the readable card rounds to in phase 1. Clearly visible rounding at the
-    /// readable size — reads as a card, not a hint. Device-tunable.
-    private var readableCornerRadius: CGFloat { 22 }
+    /// The corner radius the readable card rounds to at FULL treatment. Clearly visible rounding —
+    /// reads as a card, not a hint. Equals `Self.liveCornerRadius` so the live down-drag overlay and
+    /// this beat share one endpoint and hand off with no jump. Device-tunable.
+    private var readableCornerRadius: CGFloat { Self.liveCornerRadius }
 
-    /// The mat thickness for the Frame beat at full treatment. A clearly-LEGIBLE mat (not a hairline)
-    /// so Frame is obviously distinct from Settle's borderless card at the readable size. Device-tunable.
-    private var matWidth: CGFloat { 14 }
+    /// The mat thickness for the Frame beat at FULL treatment. A clearly-LEGIBLE mat (not a hairline)
+    /// so Frame is obviously distinct from Settle's borderless card. Equals `Self.liveMatWidth` so the
+    /// live down-drag overlay and this beat share one endpoint. Device-tunable.
+    private var matWidth: CGFloat { Self.liveMatWidth }
+
+    /// The full-treatment corner radius, shared with the LIVE save pre-treatment overlay in ReviewView
+    /// (build 61) so what the drag draws and what the beat finishes are the same scale of rounding —
+    /// the live overlay shows `liveCornerRadius * saveDragProgress`, and SaveSettle continues that same
+    /// curve up to full. One source of truth for both surfaces.
+    static let liveCornerRadius: CGFloat = 22
+    /// The full-treatment Frame mat width, shared with the LIVE save pre-treatment overlay in ReviewView
+    /// (build 61): the live overlay draws `liveMatWidth * saveDragProgress` so the mat builds in with the
+    /// drag, and SaveSettle continues to this full width. One source of truth for both surfaces.
+    static let liveMatWidth: CGFloat = 14
 }

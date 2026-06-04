@@ -143,6 +143,7 @@ struct ReviewView: View {
     @State private var saveSettleImage: CGImage?
     @State private var saveInitialOffset: CGSize = .zero  // the card's drag at the save commit, handed to the beat
     @State private var saveInitialScale: CGFloat = 1       // the card's live scale at the save commit, handed to the beat so it continues the shrink
+    @State private var saveInitialTreatment: CGFloat = 0   // the treatment progress the live down-drag already drew (build 61), handed to the beat so it continues rather than slapping on
     @State private var saveGeneration = 0                  // commitGeneration stamped when the save beat staged; the beat completion bails if superseded (FIX 5)
     // Non-nil while a SAVE / SKIP / UNDO exit (or undo entry) animation plays (build 42). The triage
     // exits transform a SwiftUI card; since they only ever fire at FIT — where the obscured render is
@@ -333,13 +334,14 @@ struct ReviewView: View {
                 // the other actions.
                 SaveSettle(image: img, displaySize: cardSize, folderCenter: folderCenter,
                            initialOffset: saveInitialOffset, initialScale: saveInitialScale,
-                           duration: exitDuration, beat: saveBeat) {
+                           duration: exitDuration, beat: saveBeat,
+                           initialTreatment: saveInitialTreatment) {
                     let generation = saveGeneration
                     saveSettleImage = nil
                     var reset = Transaction(); reset.disablesAnimations = true
                     withTransaction(reset) {
                         saveFold = 0; exitOffset = .zero; drag = .zero
-                        saveInitialOffset = .zero; saveInitialScale = 1
+                        saveInitialOffset = .zero; saveInitialScale = 1; saveInitialTreatment = 0
                     }
                     finishSave(generation: generation)
                 }
@@ -725,6 +727,38 @@ struct ReviewView: View {
                                 .allowsHitTesting(false)
                         }
                     }
+                    // Save pre-treatment (build 61) — FANCY only, the exact MIRROR of the discard
+                    // pre-pixelation above. As the card is dragged DOWN (toward Save) the save TREATMENT
+                    // builds LIVE on the actual card, proportional to drag distance (`saveDragProgress`),
+                    // so the photo no longer sits flat until release: a SHARP copy of the obscured render
+                    // sits exactly over the scroll view's fit image (so the swap is invisible) and the
+                    // beat's treatment draws in progressively — Frame: the white mat draws in; Settle: the
+                    // corners round into a card + a soft shadow fades in. The photo stays sharp (NOT
+                    // pixelated — that's the discard verb). On release with .save, SaveSettle is seeded
+                    // with this same drag-end progress and CONTINUES the treatment to full (no "slap on
+                    // the frame" — it's already on-screen from the drag). Below threshold it springs back.
+                    if exitStyle == .fancy, drag.height > 0, let sharp = obscured {
+                        let p = saveDragProgress(dragHeight: drag.height, threshold: threshold)
+                        let corner = SaveSettle.liveCornerRadius * p
+                        Image(decorative: sharp, scale: 1, orientation: .up)
+                            .resizable().scaledToFit()
+                            .frame(width: display.width, height: display.height)
+                            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+                            .overlay(
+                                // Frame beat: a clearly-visible white mat draws in with the drag (legible
+                                // width, not a hairline). Settle beat: NO border (borderless card). Neutral
+                                // white — no colour-coding.
+                                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                                    .stroke(.white.opacity(saveBeat == .frame ? 0.98 : 0),
+                                            lineWidth: saveBeat == .frame ? SaveSettle.liveMatWidth * p : 0)
+                            )
+                            // Settle beat: a soft shadow fades in with the drag so the borderless card
+                            // reads as a solid kept card. Frame carries its read via the mat (lighter shadow).
+                            .shadow(color: .black.opacity((saveBeat == .settle ? 0.4 : 0.22) * p),
+                                    radius: (saveBeat == .settle ? 14 : 8) * p,
+                                    y: (saveBeat == .settle ? 6 : 3) * p)
+                            .allowsHitTesting(false)
+                    }
                 }
                 .frame(width: display.width, height: display.height)
 
@@ -744,9 +778,9 @@ struct ReviewView: View {
             // The TRIAGE transforms wrap the whole group. They are identity at rest and during a pan
             // (zoomed); they only animate during a triage drag/exit, all of which happen at fit on the
             // shown SwiftUI image. Drag-shrink (both directions), drag offset, exit/entry scale +
-            // offset, fade, and the downward tilt. `saveFold` is retired from the live drag (build 59 —
-            // the Settle/Frame save beats keep the photo sharp, no fold), so this stays identity; it is
-            // kept only so any residual fold springs cleanly back to 0.
+            // offset, fade. `saveFold` is retired from the live drag (build 59 — the Settle/Frame save
+            // beats keep the photo sharp, no fold), so this stays identity; it is kept only so any
+            // residual fold springs cleanly back to 0.
             .scaleEffect(x: 1 - saveFold * 0.9,
                          y: 1 - min(1, saveFold * 1.35) * 0.9,
                          anchor: .center)
@@ -759,12 +793,21 @@ struct ReviewView: View {
                          ? discardDragShrink(dragHeight: drag.height, threshold: threshold)
                            * saveDragShrink(dragHeight: drag.height, threshold: threshold)
                          : 1, anchor: .center)
-            .offset(x: drag.width + exitOffset.width + entryOffset.width + browseDrag,
+            // Build 61: the TRIAGE drag is locked to PURE VERTICAL for BOTH directions — `drag.width`
+            // (the finger's small horizontal drift on a vertical triage) is dropped from the card
+            // offset, so a save (down) drag tracks straight down exactly as a discard (up) drag tracks
+            // straight up. Horizontal PAGING is a separate axis-locked gesture and rides `browseDrag`,
+            // which is unaffected. Previously the down-drag carried the drift AND a rightward tilt, so
+            // it "fell through" to a free tilting card; the discard up-drag never did. Now neither does.
+            .offset(x: exitOffset.width + entryOffset.width + browseDrag,
                     y: drag.height + exitOffset.height + entryOffset.height)
             .scaleEffect(exitScale)
             .scaleEffect(entryScale, anchor: .center)
             .opacity(exitOpacity)
-            .rotationEffect(.degrees(drag.height > 0 ? Double(drag.height / 40) : 0))
+            // Build 61: NO rotation on a triage drag, in EITHER direction. The save down-drag used to
+            // rotate rightward (`drag.height > 0`) which read as the card tilting/falling; the discard
+            // up-drag never rotated. Removing it entirely makes save a true mirror of discard — pure
+            // vertical, no tilt, no bounce.
             .onAppear {
                 cardSize = display
                 renderPixPreview(for: item)
@@ -1016,6 +1059,10 @@ struct ReviewView: View {
                     // drag.height == 0 so this is 1 (full-from-centre); on a DRAG it is the pre-shrunk
                     // drag-end scale, and the beat continues from it — so both paths read the same shrink.
                     saveInitialScale = saveDragShrink(dragHeight: drag.height, threshold: threshold)
+                    // Continue the TREATMENT from what the live down-drag already drew (build 61): the
+                    // beat picks up the corner-round / mat at this exact progress and finishes it, so
+                    // there's no "slap on the frame" on release. 0 on a TAP (full treatment from scratch).
+                    saveInitialTreatment = saveDragProgress(dragHeight: drag.height, threshold: threshold)
                     saveGeneration = generation
                     saveSettleImage = img
                     var snap = Transaction(); snap.disablesAnimations = true
