@@ -88,7 +88,7 @@ final class VerdictServer: NSObject {
                                      retain: nil, release: nil, copyDescription: nil)
         listener = CFSocketCreate(
             kCFAllocatorDefault,
-            PF_INET,
+            PF_INET6,
             SOCK_STREAM,
             IPPROTO_TCP,
             CFSocketCallBackType.acceptCallBack.rawValue,
@@ -113,12 +113,18 @@ final class VerdictServer: NSObject {
         var yes: Int32 = 1
         setsockopt(CFSocketGetNative(sock), SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
 
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = in_port_t(port).bigEndian
-        addr.sin_addr = in_addr(s_addr: INADDR_ANY)
-        addr.sin_zero = (0, 0, 0, 0, 0, 0, 0, 0)
+        // Dual-stack: serve both IPv6 (::1) and IPv4-mapped (127.0.0.1) connections
+        // from this single PF_INET6 listener. Without IPV6_V6ONLY = 0 the listener
+        // answers only one address family, so a browser that resolves `localhost` to
+        // the other family sees the server as unreachable even though it's running.
+        var off: Int32 = 0
+        setsockopt(CFSocketGetNative(sock), IPPROTO_IPV6, IPV6_V6ONLY, &off, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in6()
+        addr.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        addr.sin6_family = sa_family_t(AF_INET6)
+        addr.sin6_port = in_port_t(port).bigEndian
+        addr.sin6_addr = in6_addr()  // all-zero == in6addr_any (::)
 
         let addrData = withUnsafeBytes(of: &addr) { Data($0) } as CFData
         let bindResult = CFSocketSetAddress(sock, addrData)
@@ -133,11 +139,51 @@ final class VerdictServer: NSObject {
 
     // MARK: - Request handling
 
+    /// Parse the Content-Length value (case-insensitive) from raw request headers.
+    /// Returns 0 when absent (e.g. GET/OPTIONS), meaning "no body expected".
+    private static func parseContentLength(_ headers: String) -> Int {
+        for line in headers.components(separatedBy: "\r\n") {
+            let parts = line.split(separator: ":", maxSplits: 1).map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }
+            if parts.count == 2, parts[0].lowercased() == "content-length" {
+                return Int(parts[1]) ?? 0
+            }
+        }
+        return 0
+    }
+
     private func handleConnection(_ fd: CFSocketNativeHandle) {
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        let bytesRead = recv(fd, &buffer, buffer.count - 1, 0)
-        guard bytesRead > 0 else { close(fd); return }
-        let requestStr = String(bytes: buffer.prefix(bytesRead), encoding: .utf8) ?? ""
+        // Read the COMPLETE request before parsing. A single recv() is not enough:
+        // browsers routinely send the request headers and the JSON body in separate
+        // TCP segments, so one read can capture the headers with an empty body and
+        // make the verdict look malformed (=> spurious 400). It also truncated any
+        // request over 4 KB. Loop until the headers arrive, read Content-Length, then
+        // keep reading until that many body bytes have been received.
+        var data = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        let separator = Data("\r\n\r\n".utf8)
+        var bodyStart: Data.Index? = nil
+        var contentLength = 0
+
+        while true {
+            if let start = bodyStart,
+               data.distance(from: start, to: data.endIndex) >= contentLength {
+                break  // headers complete and full body received
+            }
+            let n = recv(fd, &chunk, chunk.count, 0)
+            if n <= 0 { break }  // peer closed or error
+            data.append(contentsOf: chunk[0..<n])
+
+            if bodyStart == nil, let sep = data.range(of: separator) {
+                bodyStart = sep.upperBound
+                let headerStr = String(bytes: data[data.startIndex..<sep.lowerBound], encoding: .utf8) ?? ""
+                contentLength = Self.parseContentLength(headerStr)
+            }
+        }
+
+        guard !data.isEmpty else { close(fd); return }
+        let requestStr = String(bytes: data, encoding: .utf8) ?? ""
 
         // Extract the request body (after the blank line separator).
         var responseStatus = "200 OK"

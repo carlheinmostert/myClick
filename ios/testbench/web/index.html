@@ -261,7 +261,10 @@
 // ---------------------------------------------------------------------------
 // Configuration
 // ---------------------------------------------------------------------------
-const VERDICT_SERVER = 'http://localhost:8081';
+// Use the literal IPv4 loopback, not `localhost`. On macOS `localhost` resolves to
+// both ::1 (IPv6) and 127.0.0.1 (IPv4); some browsers try IPv6 first and don't fall
+// back, so an ambiguous `localhost` can read as unreachable. 127.0.0.1 is deterministic.
+const VERDICT_SERVER = 'http://127.0.0.1:8081';
 // Runs are located relative to this page: ../runs/<timestamp>/manifest.json
 const RUNS_BASE = '../runs';
 
@@ -332,8 +335,12 @@ async function submitVerdict(photoHash, faceIndex, verdict, correctedLabel) {
     if (!res.ok) throw new Error(`Server responded ${res.status}`);
     showToast(`Verdict saved: face[${faceIndex}] = ${correctedLabel}`);
   } catch (err) {
-    showToast(`Verdict server unreachable — start runner with --server flag`, 4000);
-    console.error(err);
+    // Report the actual failure rather than always blaming a stopped server. A
+    // "Failed to fetch" means the request never reached the server (is the runner
+    // started with --server?); a "Server responded 4xx" means it got there but
+    // rejected the payload. Full error in the console either way.
+    showToast(`Couldn't save verdict: ${err.message} — see console`, 4000);
+    console.error('Verdict POST failed:', err);
   }
 }
 
