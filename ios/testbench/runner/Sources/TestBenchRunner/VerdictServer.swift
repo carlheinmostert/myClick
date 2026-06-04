@@ -17,14 +17,6 @@ struct VerdictRequest: Codable {
         case expectedPerson = "expected_person"
     }
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        photoHash = try container.decode(String.self, forKey: .photoHash)
-        faceIndex = try container.decode(Int.self, forKey: .faceIndex)
-        verdict = try container.decode(String.self, forKey: .verdict)
-        correctedLabel = try container.decode(String.self, forKey: .correctedLabel)
-        expectedPerson = try container.decodeIfPresent(String.self, forKey: .expectedPerson)
-    }
 }
 
 struct GroundTruthFace: Codable {
@@ -56,7 +48,7 @@ struct GroundTruthRecord: Codable {
 // MARK: - Verdict server
 //
 // Minimal HTTP server that listens on localhost:8081 and persists verdicts
-// from the HTML harness to ground-truth/<photo_hash>.json.
+// from the HTML harness to ground-truth/<number>.json.
 
 final class VerdictServer: NSObject {
     let testbenchRoot: URL
