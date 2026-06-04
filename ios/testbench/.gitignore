@@ -10,3 +10,6 @@ runs/
 
 # macOS cruft
 .DS_Store
+
+# Synced roster — real names + face templates pulled from device; never commit
+fixtures/roster.json

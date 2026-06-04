@@ -69,3 +69,6 @@ node_modules/
 
 # Visual-companion brainstorm artifacts (local only)
 .superpowers/
+
+# Xcode simulator build cache (local only)
+ios/.build-sim/
