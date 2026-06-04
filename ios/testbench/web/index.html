@@ -429,10 +429,13 @@ function renderPhotoCard(manifest, sidecar, timestamp) {
   const card = document.createElement('div');
   card.className = 'photo-card';
 
+  const entry = manifest.entries.find(e => e.photo === sidecar.photo);
+  const caseNo = entry ? entry.testCase : '?';
+
   const header = document.createElement('div');
   header.className = 'photo-card-header';
   header.innerHTML = `
-    <h3>${sidecar.photo}</h3>
+    <h3>Test case ${caseNo} — ${sidecar.photo}</h3>
     <span class="hash">${sidecar.hash.slice(0, 16)}...</span>
   `;
   card.appendChild(header);
@@ -441,7 +444,6 @@ function renderPhotoCard(manifest, sidecar, timestamp) {
   pipelines.className = 'pipelines';
 
   ['viewfinder', 'postshutter'].forEach(pipeline => {
-    const entry = manifest.entries.find(e => e.photo === sidecar.photo);
     const imgPath = pipeline === 'viewfinder'
       ? entry.viewfinderImagePath
       : entry.postshutterImagePath;
