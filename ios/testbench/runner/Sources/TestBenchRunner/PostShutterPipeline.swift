@@ -15,6 +15,11 @@ func runPostShutterPipeline(
     guard let ciImage = CIImage(contentsOf: imageURL) else {
         throw PipelineError.cannotLoadImage(imageURL)
     }
+    // Render once to a CGImage so the matcher can crop face regions out of it
+    // and run them through the real MobileFaceNet embedder.
+    guard let cgImage = sharedCIContext.createCGImage(ciImage, from: ciImage.extent) else {
+        throw PipelineError.cannotLoadImage(imageURL)
+    }
 
     var results: [FaceResult] = []
     let semaphore = DispatchSemaphore(value: 0)
@@ -28,7 +33,7 @@ func runPostShutterPipeline(
             let box = obs.boundingBox
             let match = matchFace(
                 observation: obs,
-                imageSize: CGSize(width: ciImage.extent.width, height: ciImage.extent.height),
+                image: cgImage,
                 devEmbedding: devEmbedding
             )
             results.append(FaceResult(
