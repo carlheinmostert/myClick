@@ -7,31 +7,50 @@ struct VerdictRequest: Codable {
     let faceIndex: Int
     let verdict: String         // "correct" | "wrong"
     let correctedLabel: String  // "recognised" | "stranger"
+    let expectedPerson: String? // roster name when correcting to a recognised face
 
     enum CodingKeys: String, CodingKey {
         case photoHash = "photo_hash"
         case faceIndex = "face_index"
         case verdict
         case correctedLabel = "corrected_label"
+        case expectedPerson = "expected_person"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        photoHash = try container.decode(String.self, forKey: .photoHash)
+        faceIndex = try container.decode(Int.self, forKey: .faceIndex)
+        verdict = try container.decode(String.self, forKey: .verdict)
+        correctedLabel = try container.decode(String.self, forKey: .correctedLabel)
+        expectedPerson = try container.decodeIfPresent(String.self, forKey: .expectedPerson)
     }
 }
 
 struct GroundTruthFace: Codable {
     let index: Int
-    let expectedDecision: String  // "recognised" | "stranger"
+    let expectedDecision: String   // "recognised" | "stranger"
+    let expectedPerson: String?    // roster name for recognised; nil for stranger
     let expectedScoreMin: Double
 
     enum CodingKeys: String, CodingKey {
         case index
         case expectedDecision = "expected_decision"
+        case expectedPerson = "expected_person"
         case expectedScoreMin = "expected_score_min"
     }
 }
 
 struct GroundTruthRecord: Codable {
+    let testCase: Int
     let hash: String
     let photo: String
     var faces: [GroundTruthFace]
+
+    enum CodingKeys: String, CodingKey {
+        case testCase = "test_case"
+        case hash, photo, faces
+    }
 }
 
 // MARK: - Verdict server
@@ -49,11 +68,15 @@ final class VerdictServer: NSObject {
     // Populated by scanning all run manifests at start.
     private var hashToPhotoName: [String: String] = [:]
 
+    // In-memory test-case lookup: hash -> permanent number (from testcases.json).
+    private var hashToNumber: [String: Int] = [:]
+
     init(testbenchRoot: URL, port: UInt16) {
         self.testbenchRoot = testbenchRoot
         self.port = port
         super.init()
         loadHashIndex()
+        loadNumberIndex()
     }
 
     // MARK: - Hash index
@@ -79,6 +102,12 @@ final class VerdictServer: NSObject {
             }
         }
         print("[VerdictServer] Indexed \(hashToPhotoName.count) photo hash(es) from runs/")
+    }
+
+    private func loadNumberIndex() {
+        let registry = TestCaseRegistry.load(testbenchRoot: testbenchRoot)
+        hashToNumber = Dictionary(uniqueKeysWithValues: registry.cases.map { ($0.hash, $0.number) })
+        print("[VerdictServer] Indexed \(hashToNumber.count) test-case number(s) from testcases.json")
     }
 
     // MARK: - HTTP server (using POSIX sockets + CFSocket)
@@ -240,7 +269,12 @@ final class VerdictServer: NSObject {
         let gtDir = testbenchRoot.appendingPathComponent("ground-truth")
         try FileManager.default.createDirectory(at: gtDir, withIntermediateDirectories: true)
 
-        let recordURL = gtDir.appendingPathComponent("\(verdict.photoHash).json")
+        guard let number = hashToNumber[verdict.photoHash] else {
+            throw NSError(domain: "VerdictServer", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch first"])
+        }
+
+        let recordURL = gtDir.appendingPathComponent("\(number).json")
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -252,13 +286,16 @@ final class VerdictServer: NSObject {
             record = decoded
         } else {
             let photoName = hashToPhotoName[verdict.photoHash] ?? "unknown"
-            record = GroundTruthRecord(hash: verdict.photoHash, photo: photoName, faces: [])
+            record = GroundTruthRecord(testCase: number, hash: verdict.photoHash, photo: photoName, faces: [])
         }
 
         // The expected decision is the label the harness sends: on "approve" it's
         // the pipeline's own decision, on "correct" it's the opposite the user
         // picked. Either way it arrives as corrected_label.
         let expectedDecision = verdict.correctedLabel
+
+        // The named person is only meaningful for a recognised face.
+        let expectedPerson = expectedDecision == "recognised" ? verdict.expectedPerson : nil
 
         // Upsert the face entry. Floor the score by the EXPECTED DECISION, not by
         // whether the verdict was "approve": a recognised face must stay above the
@@ -268,6 +305,7 @@ final class VerdictServer: NSObject {
         let faceEntry = GroundTruthFace(
             index: verdict.faceIndex,
             expectedDecision: expectedDecision,
+            expectedPerson: expectedPerson,
             expectedScoreMin: expectedDecision == "recognised" ? RECOGNITION_THRESHOLD : 0.0
         )
         if let idx = record.faces.firstIndex(where: { $0.index == verdict.faceIndex }) {
@@ -279,6 +317,6 @@ final class VerdictServer: NSObject {
 
         let data = try encoder.encode(record)
         try data.write(to: recordURL)
-        print("[VerdictServer] Persisted verdict for \(verdict.photoHash) face[\(verdict.faceIndex)]")
+        print("[VerdictServer] Persisted verdict for case \(number) face[\(verdict.faceIndex)]")
     }
 }
