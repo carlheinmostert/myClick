@@ -4,25 +4,27 @@ import CoreGraphics
 enum SwipeAction: Equatable { case save, discard, skip, undo, none }
 
 /// Map a drag translation to a committed action once it passes `threshold`. The dominant axis
-/// decides (horizontal wins ties): left=save, right=undo, up=skip, down=discard.
+/// decides: horizontal (left or right) = browse (non-destructive, handled separately by the
+/// carousel), vertical up past threshold = discard, vertical down past threshold = save.
 func swipeAction(translation t: CGSize, threshold: CGFloat) -> SwipeAction {
     if abs(t.width) >= abs(t.height) {
-        if t.width <= -threshold { return .save }
-        if t.width >= threshold { return .undo }
+        // Horizontal dominant -> browsing; handled by the onBrowse callbacks, not a triage action.
+        return .none
     } else {
-        if t.height <= -threshold { return .skip }
-        if t.height >= threshold { return .discard }
+        if t.height <= -threshold { return .discard }   // swipe UP = trash
+        if t.height >= threshold  { return .save }      // swipe DOWN = keep
     }
     return .none
 }
 
-/// Map a downward drag distance to a 0...1 pixelation amount for the discard preview (CHANGE 3).
-/// The live card progressively pixelates as it is dragged DOWN; it is fully pixelated a bit past
-/// the discard threshold (at 1.3x threshold), so the hand-off into the trash pour starts from a
-/// fully blocky card. Zero or upward drag -> 0; clamped to 1 above 1.3x threshold.
+/// Map an upward drag distance to a 0...1 pixelation amount for the discard preview.
+/// The live card progressively pixelates as it is dragged UP (toward discard); it is fully
+/// pixelated a bit past the discard threshold (at 1.3x threshold), so the hand-off into the
+/// trash pour starts from a fully blocky card. Zero or downward drag -> 0; clamped to 1 above
+/// 1.3x threshold upward.
 func discardPixelateAmount(dragHeight: CGFloat, threshold: CGFloat) -> CGFloat {
     guard threshold > 0 else { return 0 }
-    return min(1, max(0, dragHeight / (threshold * 1.3)))
+    return min(1, max(0, -dragHeight / (threshold * 1.3)))
 }
 
 /// Map a downward drag distance to the LIVE discard SCALE the card shows while being dragged down
@@ -34,7 +36,7 @@ func discardPixelateAmount(dragHeight: CGFloat, threshold: CGFloat) -> CGFloat {
 /// card is already partly shrunk. `DiscardShatter` is then handed this drag-end scale and CONTINUES
 /// the shrink from it down to the same deep in-bin scale (no jump back to full size) — so the total
 /// shrink reads the same whether tapped (full-from-centre) or dragged (pre-shrunk, then continued).
-/// Returns 1 at rest / upward drag; reaches `1 - maxShrink` at full pixelation (a bit past threshold).
+/// Returns 1 at rest / downward drag; reaches `1 - maxShrink` at full pixelation (a bit past threshold).
 /// `maxShrink` is device-tunable: how much of the shrink happens DURING the drag before the pour
 /// continues the rest.
 func discardDragShrink(dragHeight: CGFloat, threshold: CGFloat, maxShrink: CGFloat = 0.45) -> CGFloat {
@@ -42,15 +44,15 @@ func discardDragShrink(dragHeight: CGFloat, threshold: CGFloat, maxShrink: CGFlo
     return 1 - maxShrink * amount
 }
 
-/// Map a leftward drag distance to a 0...1 SAVE FOLD amount (CHANGE 1), the save mirror of
-/// `discardPixelateAmount`. The card progressively folds as it is dragged LEFT (toward the folder),
+/// Map a downward drag distance to a 0...1 SAVE FOLD amount, the save mirror of
+/// `discardPixelateAmount`. The card progressively folds as it is dragged DOWN (toward save),
 /// driven live by the drag; it is fully folded a bit past the save threshold (at 1.3x threshold), so
-/// the hand-off into the folder continues seamlessly from a nearly-folded card. Rightward or zero
-/// drag -> 0 (no fold); clamped to 1 above 1.3x threshold to the left.
-func saveDragFold(dragWidth: CGFloat, threshold: CGFloat) -> CGFloat {
+/// the hand-off into the folder continues seamlessly from a nearly-folded card. Upward or zero
+/// drag -> 0 (no fold); clamped to 1 above 1.3x threshold downward.
+func saveDragFold(dragHeight: CGFloat, threshold: CGFloat) -> CGFloat {
     guard threshold > 0 else { return 0 }
-    guard dragWidth < 0 else { return 0 }
-    return min(1, -dragWidth / (threshold * 1.3))
+    guard dragHeight > 0 else { return 0 }
+    return min(1, dragHeight / (threshold * 1.3))
 }
 
 /// Geometry for the fit-to-width review SCRUBBER (`UpcomingStrip`, CHANGE 1). The strip shows EVERY

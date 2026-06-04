@@ -60,10 +60,14 @@ struct ZoomableImageView: UIViewRepresentable {
     var onRemoveFace: (UUID) -> Void = { _ in }          // manual delete handle
     var onDeselect: () -> Void = {}                      // empty tap while a face is selected
 
-    // Triage swipe callbacks (unchanged from build 43).
+    // Triage swipe callbacks (vertical axis: down=save, up=discard).
     var onTriageChanged: (CGSize) -> Void = { _ in }
     var onTriageEnded: (CGSize) -> Void = { _ in }
     var onTriageCancelled: () -> Void = {}
+
+    // Browse callbacks (horizontal axis: left/right scrolls the carousel, non-destructive).
+    var onBrowseChanged: (CGFloat) -> Void = { _ in }   // horizontal offset during drag
+    var onBrowseEnded: (CGFloat) -> Void = { _ in }     // committed horizontal swipe
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -350,21 +354,51 @@ struct ZoomableImageView: UIViewRepresentable {
 
         // MARK: triage swipe (build 43, unchanged)
 
+        /// Axis enum to lock the drag direction once determined on .began / first .changed.
+        private enum DragAxis { case undetermined, horizontal, vertical }
+        private var dragAxis: DragAxis = .undetermined
+
         @objc func handleTriagePan(_ gr: UIPanGestureRecognizer) {
             guard let scroll = scrollView else { return }
             guard scroll.zoomScale <= scroll.minimumZoomScale + 0.001 else { return }
             let t = gr.translation(in: scroll)
             let offset = CGSize(width: t.x, height: t.y)
+
             switch gr.state {
-            case .began, .changed:
-                triageActive = true
-                parent.onTriageChanged(offset)
-            case .ended:
-                if triageActive { parent.onTriageEnded(offset) }
+            case .began:
+                dragAxis = .undetermined
                 triageActive = false
+            case .changed:
+                // Lock axis once we have enough movement to distinguish horizontal vs vertical.
+                if dragAxis == .undetermined, (abs(t.x) > 4 || abs(t.y) > 4) {
+                    dragAxis = abs(t.x) > abs(t.y) ? .horizontal : .vertical
+                }
+                switch dragAxis {
+                case .horizontal:
+                    parent.onBrowseChanged(t.x)
+                case .vertical:
+                    triageActive = true
+                    parent.onTriageChanged(offset)
+                case .undetermined:
+                    break
+                }
+            case .ended:
+                switch dragAxis {
+                case .horizontal:
+                    parent.onBrowseEnded(t.x)
+                case .vertical:
+                    if triageActive { parent.onTriageEnded(offset) }
+                case .undetermined:
+                    parent.onTriageCancelled()
+                }
+                triageActive = false
+                dragAxis = .undetermined
             case .cancelled, .failed:
                 if triageActive { parent.onTriageCancelled() }
+                // For a cancelled horizontal browse, call onBrowseEnded with 0 to spring back.
+                if dragAxis == .horizontal { parent.onBrowseEnded(0) }
                 triageActive = false
+                dragAxis = .undetermined
             default:
                 break
             }

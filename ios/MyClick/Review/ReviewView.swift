@@ -123,6 +123,9 @@ struct ReviewView: View {
     @State private var trashBump = false           // trash target bumps as the discard pour lands
     @State private var skipBump = false            // Skip control bumps as the card tucks to the back (CHANGE 4)
     @State private var undoBump = false            // Undo control bumps as the restored card slides in (CHANGE 5)
+    @State private var browseDrag: CGFloat = 0     // horizontal parallax offset during carousel browse
+    @State private var toastMessage: String? = nil  // post-action toast ("Saved — Undo" / "Trashed — Undo")
+    @State private var toastTask: Task<Void, Never>? = nil  // auto-dismiss timer
     @State private var showSaveError = false        // drives the save-failure alert (FIX 6)
     @State private var cardSize: CGSize = UIScreen.main.bounds.size  // captured from the card's GeometryReader
     @State private var reviewedCount = 0          // controls fade once the user is fluent
@@ -253,8 +256,29 @@ struct ReviewView: View {
                     // Trash target bumps as the blocks land in it.
                     trashBump = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { trashBump = false }
+                    showToast("Trashed — Undo")
                 }
                 .ignoresSafeArea()
+            }
+            // Post-action toast ("Saved — Undo" / "Trashed — Undo").
+            if let msg = toastMessage {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 12) {
+                        Text(msg).font(.subheadline).foregroundStyle(.white)
+                        Button("Undo") {
+                            dismissToast()
+                            commit(.undo)
+                        }
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 20).padding(.vertical, 12)
+                    .background(.black.opacity(0.75), in: Capsule())
+                    .padding(.bottom, 48)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                .allowsHitTesting(true)
             }
         }
         // Resolve the folder + trash glyph anchors into this ZStack's coordinate space, and track
@@ -433,14 +457,29 @@ struct ReviewView: View {
                                           },
                                           onTriageChanged: { translation in
                                               drag = translation
-                                              saveFold = saveDragFold(dragWidth: translation.width, threshold: threshold)
+                                              saveFold = saveDragFold(dragHeight: translation.height, threshold: threshold)
                                           },
                                           onTriageEnded: { translation in
                                               let action = swipeAction(translation: translation, threshold: threshold)
                                               commit(action, seedOffset: translation)
                                           },
                                           onTriageCancelled: {
-                                              withAnimation(.spring()) { drag = .zero; saveFold = 0 }
+                                              withAnimation(.spring()) { drag = .zero; saveFold = 0; browseDrag = 0 }
+                                          },
+                                          onBrowseChanged: { dx in
+                                              browseDrag = dx * 0.25
+                                          },
+                                          onBrowseEnded: { dx in
+                                              let browseThreshold = threshold
+                                              if dx < -browseThreshold {
+                                                  withAnimation(.spring()) { browseDrag = 0 }
+                                                  commit(.skip)
+                                              } else if dx > browseThreshold {
+                                                  withAnimation(.spring()) { browseDrag = 0 }
+                                                  commit(.undo)
+                                              } else {
+                                                  withAnimation(.spring()) { browseDrag = 0 }
+                                              }
                                           })
                             .frame(width: display.width, height: display.height)
                     }
@@ -449,7 +488,7 @@ struct ReviewView: View {
                     // hand-off into the pour is seamless. As the card is dragged DOWN the BLOCK SIZE
                     // ramps up across the fine -> standard window; on release with .discard the pour
                     // continues from the same standard level at the same offset.
-                    if drag.height > 0, !pixLevels.isEmpty {
+                    if drag.height < 0, !pixLevels.isEmpty {
                         let amount = discardPixelateAmount(dragHeight: drag.height, threshold: threshold)
                         let sel = discardDragLevel(progress: amount, stop: ReviewView.discardStandardLevel)
                         if pixLevels.indices.contains(sel.lower) {
@@ -491,12 +530,12 @@ struct ReviewView: View {
                          y: 1 - min(1, saveFold * 1.35) * 0.9,
                          anchor: .center)
             .scaleEffect(discardDragShrink(dragHeight: drag.height, threshold: threshold), anchor: .center)
-            .offset(x: drag.width + exitOffset.width + entryOffset.width,
+            .offset(x: drag.width + exitOffset.width + entryOffset.width + browseDrag,
                     y: drag.height + exitOffset.height + entryOffset.height)
             .scaleEffect(exitScale)
             .scaleEffect(entryScale, anchor: .center)
             .opacity(exitOpacity)
-            .rotationEffect(.degrees(drag.width < 0 ? 0 : Double(drag.width / 20)))
+            .rotationEffect(.degrees(drag.height > 0 ? Double(drag.height / 40) : 0))
             .onAppear {
                 cardSize = display
                 renderPixPreview(for: item)
@@ -517,7 +556,7 @@ struct ReviewView: View {
                 resetToken += 1   // tell the scroll view to return to fit for the new card (build 42)
                 var t = Transaction(); t.disablesAnimations = true
                 withTransaction(t) {
-                    drag = .zero; saveFold = 0
+                    drag = .zero; saveFold = 0; browseDrag = 0
                     exitOffset = .zero; exitScale = 1; exitOpacity = 1
                     if !undoInFlight { entryOffset = .zero; entryScale = 1 }
                     selectedManualFaceId = nil
@@ -561,65 +600,49 @@ struct ReviewView: View {
     }
 
     // MARK: directional gesture controls (discoverability + tap targets)
-    // Laid out around the card in their swipe directions so the layout teaches the gesture map.
-    // The glyphs are the literal targets the card animates INTO (folder at left, trash at bottom):
-    //              [ up: Skip ]
-    // [ left: Save (folder) ]   photo   [ right: Undo ]
-    //           [ down: Discard (trash) ]
-    // All one accent colour; direction reads from position + label. They start prominent and
-    // quieten once the user is fluent. Tapping routes through commit(_:) so taps fire the same
-    // exit animation + haptics as a swipe.
+    // New gesture model: horizontal = browse carousel, down = save, up = discard.
+    // Controls are laid out in their swipe directions so the layout teaches the gesture map:
+    //              [ up: Discard (trash) ]
+    //    photo (left=skip, right=undo via horizontal browse)
+    //              [ down: Save (folder) ]
+    // No permanent side buttons — horizontal browse is gesture-only. Undo is toast-only.
+    // All one accent colour; they start prominent and quieten once the user is fluent.
     private var controlsOpacity: Double { reviewedCount >= fluentAfter ? 0.25 : 0.7 }
 
-    // All four controls share one accent colour (provisional coral placeholder for the
-    // not-yet-chosen key colour). Direction stays readable from position + label, not hue.
     private let controlAccent: Color = .brandAccent
 
     private var directionalControls: some View {
         ZStack {
-            // up: Skip (clear of the header). Bumps as the card is absorbed into it (CHANGE 2).
+            // up: Discard (trash) — swipe up = trash.
             VStack {
-                directionControl("clock.arrow.circlepath", "Skip", controlAccent, .skip)
-                    .scaleEffect(skipBump ? 1.18 : 1)
-                    .animation(.spring(response: 0.25, dampingFraction: 0.5), value: skipBump)
-                    // Publish this glyph's bounds so the skip animation can absorb the card into it (CHANGE 2).
-                    .anchorPreference(key: SkipCenterKey.self, value: .bounds) { $0 }
-                    .padding(.top, 96)
-                Spacer()
-            }
-            // down: Discard -> the trash can the discard pour falls into. In Deck mode it sits at the
-            // very bottom edge; in Exposé it floats ABOVE the carousel (CHANGE 1 revert of the trash
-            // island). The pour in DiscardShatter terminates at the resolved TrashCenterKey anchor,
-            // so it follows wherever this control lands (see discardBottomInset).
-            VStack {
-                Spacer()
                 trashControl
                     .scaleEffect(trashBump ? 1.18 : 1)
                     .animation(.spring(response: 0.25, dampingFraction: 0.5), value: trashBump)
-                    // Publish this glyph's bounds so the pour terminates exactly here.
                     .anchorPreference(key: TrashCenterKey.self, value: .bounds) { $0 }
-                    .padding(.bottom, discardBottomInset)
+                    .padding(.top, 96)
+                Spacer()
             }
-            // left: Save -> the folder the card folds into / right: Undo
-            HStack {
+            // down: Save -> the folder. Swipe down = keep. Card settles downward.
+            VStack {
+                Spacer()
                 directionControl("folder.fill", "Save", controlAccent, .save)
                     .scaleEffect(folderBump ? 1.18 : 1)
                     .animation(.spring(response: 0.25, dampingFraction: 0.5), value: folderBump)
-                    // Publish this glyph's bounds so the save animation can target it (CHANGE 1).
                     .anchorPreference(key: FolderCenterKey.self, value: .bounds) { $0 }
+                    .padding(.bottom, discardBottomInset)
+            }
+            // Horizontal browse: left=skip, right=undo (gesture-only, no permanent buttons).
+            // Hidden anchor controls so the skip absorb and undo grow-in animations still have targets.
+            HStack {
+                directionControl("clock.arrow.circlepath", "Skip", controlAccent, .skip)
+                    .scaleEffect(skipBump ? 1.18 : 1)
+                    .animation(.spring(response: 0.25, dampingFraction: 0.5), value: skipBump)
+                    .anchorPreference(key: SkipCenterKey.self, value: .bounds) { $0 }
+                    .opacity(0).allowsHitTesting(false)
                     .padding(.leading, 12)
                 Spacer()
-                directionControl("arrow.uturn.backward", "Undo", controlAccent, .undo)
-                    .scaleEffect(undoBump ? 1.18 : 1)
-                    .animation(.spring(response: 0.25, dampingFraction: 0.5), value: undoBump)
-                    // Disabled state (CHANGE 2): when there's nothing to undo, the control DIMS and
-                    // stops taking taps, so it's clear an Undo would do nothing (the right-swipe is
-                    // separately guarded in `commit`). Re-brightens the instant a discard/skip makes a
-                    // card restorable.
-                    .opacity(queue.canUndo ? 1 : 0.3)
-                    .allowsHitTesting(queue.canUndo)
-                    .animation(.easeInOut(duration: 0.2), value: queue.canUndo)
-                    // Publish this glyph's bounds so the restored card grows OUT of it (FIX 3 mirror of save).
+                // Undo is toast-only ("Saved — Undo" / "Trashed — Undo"); permanent button removed.
+                Color.clear.frame(width: 1, height: 1)
                     .anchorPreference(key: UndoCenterKey.self, value: .bounds) { $0 }
                     .padding(.trailing, 12)
             }
@@ -642,10 +665,7 @@ struct ReviewView: View {
         .buttonStyle(.plain)
     }
 
-    /// The Discard target. The same plain translucent control in BOTH modes (CHANGE 1: the Exposé
-    /// "trash island" special-case is reverted). In Exposé it sits ABOVE the carousel (its bottom
-    /// padding clears the strip); in Deck mode it sits at the bottom edge. The discard pour reads the
-    /// resolved TrashCenterKey anchor, so it follows wherever this control lands.
+    /// The Discard target (now at the TOP — swipe up = trash).
     private var trashControl: some View {
         directionControl("trash.fill", "Discard", controlAccent, .discard)
     }
@@ -715,7 +735,7 @@ struct ReviewView: View {
             // state there is no jump. The queue mutates only in the completion (deferred-mutation).
             var snap = Transaction(); snap.disablesAnimations = true
             withTransaction(snap) { exitOffset = drag; drag = .zero }   // preserve position; drag->0 so rotation source is 0
-            let target = folderTravel()
+            let target = saveTravel()
             // Runs for the shared action total so Save paces with the other three (FIX 3).
             withAnimation(.easeIn(duration: ReviewActionTiming.total)) { saveFold = 1; exitOffset = target } completion: {
                 guard generation == commitGeneration else { return }   // a newer action superseded this (FIX 5)
@@ -733,6 +753,7 @@ struct ReviewView: View {
                         reviewedCount += 1
                         folderBump = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { folderBump = false }
+                        showToast("Saved — Undo")
                     }
                     // On failure the .alert (bound to queue.lastError) presents; the card is back at
                     // rest and sharp, ready to retry.
@@ -850,10 +871,14 @@ struct ReviewView: View {
         }
     }
 
+    /// The offset that carries the card downward off screen for the SAVE exit animation.
+    /// Card settles downward (swipe down = save).
+    private func saveTravel() -> CGSize {
+        CGSize(width: 0, height: rootSize.height * 0.6)
+    }
+
     /// The offset that carries the card's centre from screen-centre onto the real folder glyph.
-    /// The card fills the root ZStack, so its resting centre is the ZStack centre; the travel
-    /// vector is therefore folderCenter - rootCentre. Falls back to a left-ward slide if the
-    /// anchor hasn't resolved yet (e.g. first frame), so the save never animates to (0,0).
+    /// Kept for the folderBump anchor; the save EXIT now uses `saveTravel()` (downward).
     private func folderTravel() -> CGSize {
         guard folderCenter != .zero else {
             return CGSize(width: -rootSize.width * 0.42, height: 0)
@@ -885,6 +910,23 @@ struct ReviewView: View {
         let rootCenter = CGPoint(x: rootSize.width / 2, y: rootSize.height / 2)
         return CGSize(width: undoCenter.x - rootCenter.x,
                       height: undoCenter.y - rootCenter.y)
+    }
+
+    /// Show a toast at the bottom of the screen, auto-dismissed after 2.5 s.
+    private func showToast(_ message: String) {
+        toastTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.2)) { toastMessage = message }
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
+            dismissToast()
+        }
+    }
+
+    private func dismissToast() {
+        toastTask?.cancel()
+        toastTask = nil
+        withAnimation(.easeInOut(duration: 0.2)) { toastMessage = nil }
     }
 
     /// Set the flavour then bump the tick so the commit `.sensoryFeedback` fires once.
