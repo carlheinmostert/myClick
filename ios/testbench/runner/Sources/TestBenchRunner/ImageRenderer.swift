@@ -16,9 +16,13 @@ func renderAnnotatedImage(
     faceResults: [FaceResult],
     label pipelineLabel: String
 ) throws -> NSImage {
-    guard let baseCI = loadOrientedCIImage(sourceURL) else {
+    // Load the base image in the SAME upright space the engine detected in: apply
+    // the file's EXIF orientation to the raw pixels. FaceResult boxes are normalised
+    // bottom-left in this upright space, so the drawn rects line up.
+    guard let rawCG = loadRawCGImage(sourceURL) else {
         throw RenderError.cannotLoadImage(sourceURL)
     }
+    let baseCI = CIImage(cgImage: rawCG).oriented(exifOrientation(of: sourceURL))
     let extent = baseCI.extent
     let w = extent.width, h = extent.height
 
