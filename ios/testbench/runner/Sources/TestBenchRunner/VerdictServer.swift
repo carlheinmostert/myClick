@@ -233,6 +233,20 @@ final class VerdictServer: NSObject {
                 responseStatus = "400 Bad Request"
                 responseBody = "{\"error\": \"could not parse body\"}"
             }
+        } else if requestStr.hasPrefix("POST /note") {
+            if let bodyRange = requestStr.range(of: "\r\n\r\n"),
+               let bodyData = requestStr[bodyRange.upperBound...].data(using: .utf8) {
+                do {
+                    let noteReq = try JSONDecoder().decode(NoteRequest.self, from: bodyData)
+                    try persistNote(noteReq)
+                } catch {
+                    responseStatus = "400 Bad Request"
+                    responseBody = "{\"error\": \"\(error.localizedDescription)\"}"
+                }
+            } else {
+                responseStatus = "400 Bad Request"
+                responseBody = "{\"error\": \"could not parse body\"}"
+            }
         } else {
             responseStatus = "404 Not Found"
             responseBody = "{\"error\": \"not found\"}"
@@ -310,5 +324,46 @@ final class VerdictServer: NSObject {
         let data = try encoder.encode(record)
         try data.write(to: recordURL)
         print("[VerdictServer] Persisted verdict for case \(number) face[\(verdict.faceIndex)]")
+    }
+
+    private func persistNote(_ req: NoteRequest) throws {
+        let fbDir = testbenchRoot.appendingPathComponent("feedback")
+        try FileManager.default.createDirectory(at: fbDir, withIntermediateDirectories: true)
+
+        guard let number = hashToNumber[req.photoHash] else {
+            throw NSError(domain: "VerdictServer", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json)"])
+        }
+
+        let url = fbDir.appendingPathComponent("\(number).json")
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+
+        var record: FeedbackRecord
+        if let existing = try? Data(contentsOf: url),
+           let decoded = try? decoder.decode(FeedbackRecord.self, from: existing) {
+            record = decoded
+        } else {
+            let photoName = hashToPhotoName[req.photoHash] ?? "unknown"
+            record = FeedbackRecord(testCase: number, photo: photoName,
+                                    compositionNote: "", faces: [], updatedAt: "")
+        }
+
+        if let faceIndex = req.faceIndex {
+            if let i = record.faces.firstIndex(where: { $0.index == faceIndex }) {
+                record.faces[i].note = req.note
+            } else {
+                record.faces.append(FeedbackFaceNote(index: faceIndex, note: req.note))
+            }
+            record.faces.sort { $0.index < $1.index }
+        } else {
+            record.compositionNote = req.note
+        }
+        record.updatedAt = ISO8601DateFormatter().string(from: Date())
+
+        let data = try encoder.encode(record)
+        try data.write(to: url)
+        print("[VerdictServer] Persisted note for case \(number) \(req.faceIndex.map { "face[\($0)]" } ?? "composition")")
     }
 }
