@@ -19,10 +19,15 @@ struct MyClickApp: App {
                                     onChange: { viewfinder.refreshRoster() }
                                 )
                             } label: {
-                                // NOT counter-rotated (build 55): rotating this pill's text just clips
-                                // it inside the fixed-width chip (Carl's device feedback). Left upright in
-                                // the portrait frame; a nicer landscape treatment is a parked follow-up.
-                                Text("People")
+                                // Icon-only People glyph (issue #9, Carl: both orientations). The old
+                                // "People" Text clipped when counter-rotated inside the fixed-width nav-bar
+                                // chip (build 55). An SF Symbol fits its square slot cleanly at any rotation,
+                                // so the clip disappears by construction and it stays consistent with the
+                                // build-56 rule (glyphs counter-rotate, text labels don't). Counter-rotated
+                                // via the shared glyphRotation so it stays upright as the device turns.
+                                Image(systemName: "person.2")
+                                    .rotationEffect(viewfinder.glyphRotation)
+                                    .animation(.easeInOut(duration: 0.25), value: viewfinder.glyphRotation)
                             }
                         }
                         ToolbarItem(placement: .topBarTrailing) {
@@ -30,6 +35,8 @@ struct MyClickApp: App {
                                 SettingsView(settings: settings)
                             } label: {
                                 Image(systemName: "gearshape")
+                                    .rotationEffect(viewfinder.glyphRotation)
+                                    .animation(.easeInOut(duration: 0.25), value: viewfinder.glyphRotation)
                             }
                         }
                     }

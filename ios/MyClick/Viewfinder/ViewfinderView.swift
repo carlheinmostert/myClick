@@ -275,15 +275,20 @@ struct ViewfinderView: View {
                     showReview = true
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "tray.full.fill")
-                        Text("\(queue.count) to review")
+                        Image(systemName: "photo.stack")
+                        Text("\(queue.count)").monospacedDigit()
                     }
                     .font(.subheadline.bold())
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .background(Color.brandAccent, in: Capsule())
+                    // Icon + count only (issue #9, Carl: drop "to review"). Now that the pill is a glyph
+                    // plus a bare number — no prose label — it counter-rotates with the rest of the chrome
+                    // to stay upright in both orientations, consistent with the build-56 rule (glyphs
+                    // rotate, text labels don't) and the flip-camera / People / gear glyphs.
+                    .rotationEffect(model.glyphRotation)
+                    .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
                 }
-                // Text label -> NOT counter-rotated (build 56, Carl: text labels shouldn't rotate).
                 .padding(.top, 8)
             }
         }
