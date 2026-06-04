@@ -70,6 +70,11 @@ struct ReviewView: View {
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
     @Environment(\.dismiss) private var dismiss
+    // Issue #38: the Save/Discard tap targets are pinned to the screen EDGE, clear of the central
+    // photo / face-tap column. Landscape (compact height on iPhone) is even more crowded centrally and
+    // has a shorter header, so the vertical insets tighten — this is the first size-class branch in the
+    // Review module (it previously had none). Both orientations pin the controls to the trailing edge.
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var drag: CGSize = .zero
     // The currently SELECTED manual ellipse (build 35). Only the selected manual face shows the three
@@ -173,12 +178,24 @@ struct ReviewView: View {
     static let carouselBottomPad: CGFloat = 24
     static let discardGapAboveCarousel: CGFloat = 14
 
-    /// Bottom padding for the Discard control. In Exposé it clears the carousel band (so Discard
-    /// floats above it); in Deck mode it sits at the bottom edge.
+    /// Bottom padding for the Save control. In Exposé it clears the carousel band (so Save floats above
+    /// it); in Deck mode it sits near the bottom edge. (Named `discardBottomInset` historically — it now
+    /// insets the Save/folder control, which lives at the bottom in the down=save model.)
     private var discardBottomInset: CGFloat {
         settings.cardAdvanceStyle == .expose
             ? ReviewView.carouselBottomPad + ReviewView.carouselHeight + ReviewView.discardGapAboveCarousel
             : ReviewView.discardTrashBottomInset
+    }
+
+    /// Issue #38: how far the Save/Discard controls sit IN from the trailing screen edge, so they clear
+    /// the central photo / face-tap column instead of sitting centred over it. Device-tunable.
+    static let controlEdgeInset: CGFloat = 12
+
+    /// Top padding for the Discard control (it lives at the top — swipe up = trash). Portrait clears the
+    /// header counter (96); landscape (compact height) has a shorter header and far less vertical room,
+    /// so it tightens. First size-class branch in the Review module.
+    private var discardTopInset: CGFloat {
+        verticalSizeClass == .compact ? 48 : 96
     }
 
     /// Index into `pixLevels` of the "standard" block size (w/24) — the drag-end / pour-start hinge
@@ -720,10 +737,14 @@ struct ReviewView: View {
 
     // MARK: directional gesture controls (discoverability + tap targets)
     // New gesture model: horizontal = browse carousel, down = save, up = discard.
-    // Controls are laid out in their swipe directions so the layout teaches the gesture map:
-    //              [ up: Discard (trash) ]
+    // Controls keep their swipe-direction vertical position so the layout still teaches the gesture map
+    // (Discard high = swipe up; Save low = swipe down), but issue #38 pulls them OFF the central photo
+    // column to the TRAILING screen edge, clear of the tap-to-fix-a-face target — a face tap near the
+    // top or bottom of the frame used to land on the centred Discard / Save button instead, and Discard
+    // is destructive. They no longer sit over the photo:
+    //              [ Discard (trash) ] -> top-trailing edge
     //    photo (left=skip, right=undo via horizontal browse)
-    //              [ down: Save (folder) ]
+    //                 [ Save (folder) ] -> bottom-trailing edge
     // No permanent side buttons — horizontal browse is gesture-only. Undo is toast-only.
     // All one accent colour; they start prominent and quieten once the user is fluent.
     private var controlsOpacity: Double { reviewedCount >= fluentAfter ? 0.25 : 0.7 }
@@ -732,24 +753,35 @@ struct ReviewView: View {
 
     private var directionalControls: some View {
         ZStack {
-            // up: Discard (trash) — swipe up = trash.
-            VStack {
+            // up: Discard (trash) — swipe up = trash. Pinned TOP-TRAILING (issue #38): the VStack's
+            // .trailing alignment + trailing inset pull it off the central face-tap column to the edge,
+            // while it stays HIGH so the swipe-up mapping still reads. The TrashCenterKey anchor rides
+            // the control, so the discard pour terminates at the relocated edge position automatically.
+            VStack(alignment: .trailing) {
                 trashControl
                     .scaleEffect(trashBump ? 1.18 : 1)
                     .animation(.spring(response: 0.25, dampingFraction: 0.5), value: trashBump)
                     .anchorPreference(key: TrashCenterKey.self, value: .bounds) { $0 }
-                    .padding(.top, 96)
+                    .padding(.top, discardTopInset)
+                    .padding(.trailing, ReviewView.controlEdgeInset)
                 Spacer()
             }
-            // down: Save -> the folder. Swipe down = keep. Card settles downward.
-            VStack {
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            // down: Save -> the folder. Swipe down = keep. Pinned BOTTOM-TRAILING (issue #38): off the
+            // central column, stays LOW so the swipe-down mapping still reads. Keeps the Exposé
+            // bottom-inset (discardBottomInset) so Save still floats above the carousel scrubber and
+            // never embeds in it. The FolderCenterKey anchor rides the control, so the save settle flies
+            // into the relocated edge position automatically.
+            VStack(alignment: .trailing) {
                 Spacer()
                 directionControl("folder.fill", "Save", controlAccent, .save)
                     .scaleEffect(folderBump ? 1.18 : 1)
                     .animation(.spring(response: 0.25, dampingFraction: 0.5), value: folderBump)
                     .anchorPreference(key: FolderCenterKey.self, value: .bounds) { $0 }
                     .padding(.bottom, discardBottomInset)
+                    .padding(.trailing, ReviewView.controlEdgeInset)
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
             // Horizontal browse: left=skip, right=undo (gesture-only, no permanent buttons).
             // Hidden anchor controls so the skip absorb and undo grow-in animations still have targets.
             HStack {
