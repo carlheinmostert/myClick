@@ -379,15 +379,17 @@ struct ZoomableImageView: UIViewRepresentable {
             true
         }
 
-        /// Don't let the single-finger TRIAGE swipe start on a marker HANDLE: a handle drag (move/resize)
-        /// must own the gesture, not fire a save/discard swipe. The handle's own pan recogniser lives on
-        /// the handle subview inside the annotation layer; the triage pan lives on the scroll view and
-        /// (because recognisers on a superview get subview touches) would otherwise also fire. Rejecting
-        /// the touch here when it lands inside the annotation view's interactive hit-test region keeps the
-        /// handle drag clean. Empty-image / detected-marker touches return true so the triage swipe still
-        /// works everywhere else. The single TAP is unaffected (it isn't a pan).
+        /// Don't let the single-finger TRIAGE swipe or the SINGLE TAP start on a marker HANDLE. A handle
+        /// drag (move/resize) must own the gesture, not fire a save/discard swipe. Equally, a delete-handle
+        /// tap must NOT also fire the scroll-view's singleTap (which would immediately re-add the blur that
+        /// was just deleted). The handle's own recognisers live on the handle subview inside the annotation
+        /// layer; the triage pan and singleTap live on the scroll view and (because recognisers on a
+        /// superview get subview touches) would otherwise also fire. Rejecting both here when the touch
+        /// lands on a handle keeps the delete and drag interactions clean. Empty-image / detected-marker /
+        /// ellipse-body touches return true so the triage swipe and tap still work everywhere else.
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard gestureRecognizer === triagePan, let annotation = annotation, annotation.isUserInteractionEnabled else { return true }
+            guard (gestureRecognizer === triagePan || gestureRecognizer === singleTap),
+                  let annotation = annotation, annotation.isUserInteractionEnabled else { return true }
             // hitTest returns a handle (or the annotation view for a manual ellipse) only on a marker;
             // nil on empty space. Reject the triage pan only when it would start ON a handle, so a
             // 1-finger drag of a handle resizes/moves rather than swiping the card away.
