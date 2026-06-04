@@ -1,0 +1,8 @@
+# Dev-account biometric embedding — never commit real face data
+fixtures/embedding.json
+
+# Run outputs — treated images and per-run manifests
+runs/*/
+
+# macOS cruft
+.DS_Store

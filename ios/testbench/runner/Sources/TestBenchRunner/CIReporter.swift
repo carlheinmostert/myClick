@@ -1,0 +1,124 @@
+import Foundation
+
+// MARK: - CI regression reporter
+
+final class CIReporter {
+    let testbenchRoot: URL
+
+    init(testbenchRoot: URL) {
+        self.testbenchRoot = testbenchRoot
+    }
+
+    /// Returns true if all ground-truth checks pass.
+    func run() -> Bool {
+        let gtDir = testbenchRoot.appendingPathComponent("ground-truth")
+        let decoder = JSONDecoder()
+
+        let gtFiles: [URL]
+        do {
+            gtFiles = try FileManager.default
+                .contentsOfDirectory(at: gtDir, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" && $0.lastPathComponent != ".gitkeep" }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        } catch {
+            print("[CI] No ground-truth records found in ground-truth/ — nothing to check.")
+            return true
+        }
+
+        guard !gtFiles.isEmpty else {
+            print("[CI] No ground-truth records — nothing to check.")
+            return true
+        }
+
+        // Load dev embedding.
+        let devEmbedding: DevEmbedding
+        do {
+            devEmbedding = try DevEmbedding(testbenchRoot: testbenchRoot)
+        } catch {
+            fputs("[CI] ERROR: could not load fixtures/embedding.json: \(error)\n", stderr)
+            return false
+        }
+
+        var allPassed = true
+
+        for gtURL in gtFiles {
+            guard let data = try? Data(contentsOf: gtURL),
+                  let record = try? decoder.decode(GroundTruthRecord.self, from: data)
+            else {
+                fputs("[CI] WARN: could not parse \(gtURL.lastPathComponent) — skipping\n", stderr)
+                continue
+            }
+
+            // Find the source photo in input/.
+            let photoURL = testbenchRoot
+                .appendingPathComponent("input")
+                .appendingPathComponent(record.photo)
+            guard FileManager.default.fileExists(atPath: photoURL.path) else {
+                fputs("[CI] WARN: photo '\(record.photo)' not in input/ — skipping \(record.hash)\n", stderr)
+                continue
+            }
+
+            var viewfinderPass = 0, viewfinderTotal = 0
+            var postShutterPass = 0, postShutterTotal = 0
+            var failMessages: [String] = []
+
+            let vfResults: [FaceResult]
+            let psResults: [FaceResult]
+            do {
+                vfResults = try runViewfinderPipeline(imageURL: photoURL, devEmbedding: devEmbedding)
+                psResults = try runPostShutterPipeline(imageURL: photoURL, devEmbedding: devEmbedding)
+            } catch {
+                fputs("[CI] ERROR running pipeline for \(record.photo): \(error)\n", stderr)
+                allPassed = false
+                continue
+            }
+
+            for expected in record.faces {
+                let idx = expected.index
+
+                // Viewfinder check
+                viewfinderTotal += 1
+                if idx < vfResults.count {
+                    let actual = vfResults[idx]
+                    if actual.decision == expected.expectedDecision
+                       && actual.score >= expected.expectedScoreMin {
+                        viewfinderPass += 1
+                    } else {
+                        failMessages.append(
+                            "viewfinder face[\(idx)]: expected=\(expected.expectedDecision) got=\(actual.decision) (score \(String(format: "%.2f", actual.score)) < \(String(format: "%.2f", expected.expectedScoreMin)))"
+                        )
+                    }
+                } else {
+                    failMessages.append("viewfinder face[\(idx)]: face no longer detected")
+                }
+
+                // Post-shutter check
+                postShutterTotal += 1
+                if idx < psResults.count {
+                    let actual = psResults[idx]
+                    if actual.decision == expected.expectedDecision
+                       && actual.score >= expected.expectedScoreMin {
+                        postShutterPass += 1
+                    } else {
+                        failMessages.append(
+                            "postshutter face[\(idx)]: expected=\(expected.expectedDecision) got=\(actual.decision) (score \(String(format: "%.2f", actual.score)) < \(String(format: "%.2f", expected.expectedScoreMin)))"
+                        )
+                    }
+                } else {
+                    failMessages.append("postshutter face[\(idx)]: face no longer detected")
+                }
+            }
+
+            if failMessages.isEmpty {
+                print("PASS: \(record.photo) (viewfinder: \(viewfinderPass)/\(viewfinderTotal), postshutter: \(postShutterPass)/\(postShutterTotal))")
+            } else {
+                for msg in failMessages {
+                    print("FAIL: \(record.photo) \(msg)")
+                }
+                allPassed = false
+            }
+        }
+
+        return allPassed
+    }
+}
