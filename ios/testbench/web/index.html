@@ -198,8 +198,8 @@
 
     .verdict-saved {
       position: absolute;
-      bottom: -24px;
-      left: 0;
+      top: -22px;
+      right: 0;
       font-size: 10px;
       background: #444;
       color: #ddd;
@@ -490,7 +490,7 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
       const gt = groundTruth && groundTruth.faces && groundTruth.faces.find(f => f.index === i);
       if (gt) {
         savedEl.classList.add('visible');
-        savedEl.textContent = 'recorded: ' + (gt.expected_person || gt.expected_decision);
+        savedEl.textContent = 'recorded: ' + (gt.expected_person || gt.expected_decision || '?');
       }
 
       container.appendChild(tag);
@@ -605,8 +605,10 @@ async function selectRun(timestamp) {
   for (const entry of manifest.entries) {
     try {
       const sidecar = await loadSidecar(timestamp, entry.sidecarPath);
-      const feedback = await loadFeedback(entry.testCase);
-      const groundTruth = await loadGroundTruth(entry.testCase);
+      const [feedback, groundTruth] = await Promise.all([
+        loadFeedback(entry.testCase),
+        loadGroundTruth(entry.testCase)
+      ]);
       const card = renderPhotoCard(manifest, sidecar, timestamp, feedback, groundTruth);
       grid.appendChild(card);
     } catch (err) {
