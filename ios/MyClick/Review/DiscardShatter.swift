@@ -55,11 +55,11 @@ struct DiscardShatter: View {
     /// the hand-off from the live card to the shatter has no scale jump and the total shrink reads the
     /// same on both paths. Defaults to 1 (tap behaviour) for any caller that doesn't pass it.
     var initialScale: CGFloat = 1
-    /// How long the pour runs (FIX 3). ReviewView passes the runtime `exitDuration` (the debug-panel
-    /// value) so Discard completes in the same time as Save, Skip, and Undo. The default is the seed
-    /// `ReviewActionTiming.defaultTotal` for any caller that doesn't pass it. The completion callback
+    /// How long the pour runs (FIX 3). ReviewView passes the locked `ReviewActionTiming.total` (0.2s)
+    /// so Discard completes in the same time as Save, Skip, and Undo. The default is
+    /// `ReviewActionTiming.total` for any caller that doesn't pass it. The completion callback
     /// fires after exactly this duration, so the queue mutates in step with the other actions.
-    var duration: Double = ReviewActionTiming.defaultTotal
+    var duration: Double = ReviewActionTiming.total
     let onComplete: () -> Void
 
     /// How far the pouring group shrinks INTO the bin (FIX 2). At 0.9 the deep in-bin scale is ~0.1, so

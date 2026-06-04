@@ -1,24 +1,7 @@
 // MyClick/Review/SaveSettle.swift
 import SwiftUI
 
-/// Which SAVE commit beat plays in Fancy mode (build 60). Runtime-tunable via the debug panel,
-/// backed by `@AppStorage("reviewSaveBeat")`. Both beats are the deliberate OPPOSITE of the discard:
-/// the photo stays SHARP (pointedly NOT pixelated — pixelation is the obscure/discard verb), shrinks
-/// to a READABLE card, plays a clearly-legible treatment at that size, and only then tucks cleanly
-/// into the folder glyph. They differ in the treatment that plays at the readable size:
-/// - `.settle` (DEFAULT) — "consolidate / keep clear": the sharp photo rounds into a clean, BORDERLESS
-///                          solid photo-card (clear corner rounding + a soft shadow, NO frame). The read
-///                          is "filed, kept, clear". (Build 61: the settle-bounce was removed — discard
-///                          has no bounce, and save is now its exact mirror.)
-/// - `.frame`  — "matting a keeper": the sharp photo gets a clearly-visible MAT/FRAME drawn around it
-///               (a legible white mat border, NOT a hairline). The read is "matted".
-enum ReviewSaveBeat: String, CaseIterable, Identifiable {
-    case settle, frame
-    var id: String { rawValue }
-    var label: String { self == .settle ? "Settle" : "Frame" }
-}
-
-/// The SAVE exit beat (build 60). The save mirror of `DiscardShatter`, redesigned into TWO legible
+/// The SAVE exit beat (build 60, locked build 62). The save mirror of `DiscardShatter`, redesigned into TWO legible
 /// phases so the Settle/Frame treatment actually reads (build 59 buried it inside a 15% fast-moving
 /// card flying into the folder over the whole duration, so the two beats looked identical — Carl
 /// correctly reported "no difference"). The discard already has this two-phase legibility (drag-end
@@ -34,16 +17,13 @@ enum ReviewSaveBeat: String, CaseIterable, Identifiable {
 /// `initialScale` to a clearly-READABLE card size (`Self.readableScale`, ~half size — visible, NOT a
 /// dot) and STAYS PUT at the drag offset (no flight yet). The treatment CONTINUES from whatever the
 /// live down-drag already drew (`initialTreatment`) up to full, so there is no "slap" on release — it
-/// finishes the on-screen treatment. At the readable size the distinguishing beat reads clearly:
-///   - Settle: corners round into a clean borderless photo-card with a soft shadow.
-///   - Frame:  a clearly-visible white mat draws around the sharp photo (legible width).
-/// A viewer can instantly tell the two apart at this size. (Build 61: no settle-bounce — discard has
-/// none, and save is its mirror.)
+/// finishes the on-screen treatment. At the readable size the Frame beat reads clearly: a
+/// clearly-visible white mat draws around the sharp photo (legible width) — the "matting a keeper"
+/// read. (Build 61: no bounce — discard has none, and save is its mirror.)
 ///
 /// **Phase 2 — the file (fast tail, ~28%).** The small readable card flies from the drag offset into
 /// the folder glyph's real on-screen centre (`folderCenter`), shrinking the rest of the way to the
-/// small filed size and fading as it lands. This phase is IDENTICAL for both beats — it's just the
-/// "filed" punctuation.
+/// small filed size and fading as it lands — the "filed" punctuation.
 ///
 /// The photo NEVER pixelates — sharpness is the whole point (it is the opposite verb to discard's
 /// dissolve).
@@ -68,15 +48,13 @@ struct SaveSettle: View {
     /// ~0.55 at a full drag). Phase 1 CONTINUES the shrink from here down to `readableScale`, so the
     /// hand-off has no scale jump. Defaults to 1 (tap behaviour).
     var initialScale: CGFloat = 1
-    /// How long the whole beat runs. ReviewView passes the runtime `exitDuration` so Save completes in
-    /// the same time as Discard, Skip, and Undo. The completion fires after exactly this duration so
-    /// the queue mutates in step.
-    var duration: Double = ReviewActionTiming.defaultTotal
-    /// Which treatment plays at the readable size (Settle = borderless card; Frame = mat).
-    var beat: ReviewSaveBeat = .settle
+    /// How long the whole beat runs. ReviewView passes the locked `ReviewActionTiming.total` (0.2s) so
+    /// Save completes in the same time as Discard, Skip, and Undo. The completion fires after exactly
+    /// this duration so the queue mutates in step.
+    var duration: Double = ReviewActionTiming.total
     /// 0...1 treatment progress the live DOWN-drag already built on-screen before release (build 61).
-    /// The live save pre-treatment overlay in ReviewView draws the SAME beat treatment (corner-round +
-    /// shadow for Settle, mat for Frame) proportional to the drag distance, so by release it is already
+    /// The live save pre-treatment overlay in ReviewView draws the SAME Frame treatment (corner-round +
+    /// the white mat) proportional to the drag distance, so by release it is already
     /// partly drawn. SaveSettle CONTINUES phase 1 from this seed up to 1 rather than restarting at 0 —
     /// so there is no "slap on the frame" moment; the treatment that's already on-screen simply finishes.
     /// On a button TAP this is 0 (no drag) and phase 1 plays its full span from scratch.
@@ -143,18 +121,15 @@ struct SaveSettle: View {
                     .overlay(
                         // Frame beat: a clearly-VISIBLE white mat draws around the photo as the
                         // treatment advances (legible width, not a hairline) — the "matting a keeper"
-                        // read. Settle beat: NO border at all (a clean borderless card). Neutral white,
-                        // no colour-coding.
+                        // read. Neutral white, no colour-coding.
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .stroke(.white.opacity(beat == .frame ? 0.98 : 0),
-                                    lineWidth: beat == .frame ? matWidth * treatment : 0)
+                            .stroke(.white.opacity(0.98), lineWidth: matWidth * treatment)
                     )
-                    // Settle beat: a soft shadow fades in with the treatment so the borderless card
-                    // reads as a solid kept card. Frame beat carries its read via the mat, so it gets a
-                    // lighter shadow.
-                    .shadow(color: .black.opacity((beat == .settle ? 0.4 : 0.22) * treatment),
-                            radius: (beat == .settle ? 14 : 8) * treatment,
-                            y: (beat == .settle ? 6 : 3) * treatment)
+                    // A soft shadow fades in with the treatment so the matted card reads as a solid
+                    // kept card. The Frame beat carries its read via the mat, so the shadow is light.
+                    .shadow(color: .black.opacity(0.22 * treatment),
+                            radius: 8 * treatment,
+                            y: 3 * treatment)
             }
             .frame(width: displaySize.width, height: displaySize.height)
             // Transforms. Phase 1: shrink to readable, stay at the drag offset (flyD * filed == 0).
