@@ -14,6 +14,11 @@ func runViewfinderPipeline(
     guard let ciImage = CIImage(contentsOf: imageURL) else {
         throw PipelineError.cannotLoadImage(imageURL)
     }
+    // Render once to a CGImage so the matcher can crop face regions out of it
+    // and run them through the real MobileFaceNet embedder.
+    guard let cgImage = sharedCIContext.createCGImage(ciImage, from: ciImage.extent) else {
+        throw PipelineError.cannotLoadImage(imageURL)
+    }
 
     var results: [FaceResult] = []
     let semaphore = DispatchSemaphore(value: 0)
@@ -27,7 +32,7 @@ func runViewfinderPipeline(
             let box = obs.boundingBox
             let match = matchFace(
                 observation: obs,
-                imageSize: CGSize(width: ciImage.extent.width, height: ciImage.extent.height),
+                image: cgImage,
                 devEmbedding: devEmbedding
             )
             results.append(FaceResult(
@@ -49,3 +54,8 @@ func runViewfinderPipeline(
 enum PipelineError: Error {
     case cannotLoadImage(URL)
 }
+
+/// Reused across pipeline passes to rasterise the source CIImage to a CGImage
+/// for face cropping. A single context avoids re-allocating GPU/CPU state per
+/// photo.
+let sharedCIContext = CIContext(options: nil)

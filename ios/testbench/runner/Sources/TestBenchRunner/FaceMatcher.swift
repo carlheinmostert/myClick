@@ -1,27 +1,19 @@
 import Foundation
 import Vision
 import CoreImage
+import CoreGraphics
+import RecognitionKit
 
 // MARK: - Face matcher
 //
-// This matcher uses VNGenerateImageFeaturePrintRequest as a stand-in for a real
-// MobileFaceNet CoreML embedding. VNGenerateImageFeaturePrintRequest produces an
-// opaque feature vector whose dimension and encoding differ from a MobileFaceNet
-// 2048-float embedding, so direct cosine similarity against the dev-account
-// embedding is not meaningful here.
+// The real recognition path: crop the detected face out of the source image,
+// run it through RecognitionKit's MobileFaceNetEmbedder to get a 512-d
+// L2-normalised Embedding, and compare against the dev-account embedding with
+// cosine similarity. This is the identical embedder + Embedding type the iOS
+// app ships, so a score here means the same thing it would on device.
 //
-// The current implementation uses the normalised face bounding-box area as a
-// deterministic placeholder score. This preserves the full regression machinery
-// (score stored in sidecar, compared against ground-truth threshold) while
-// making it obvious that the real model is not yet wired.
-//
-// TODO: wire real MobileFaceNet CoreML embedding
-//   1. Add the MobileFaceNet .mlpackage to ios/testbench/runner/Resources/
-//   2. Generate CoreML class: `xcrun coremlc generate MobileFaceNet.mlpackage ...`
-//   3. Replace the placeholder score below with:
-//        let embedding = try mobileFaceNet.predict(croppedFacePixelBuffer)
-//        let score = cosineSimilarity(embedding.vector, devEmbedding.vector)
-//   4. Keep the RECOGNITION_THRESHOLD at 0.7.
+// Threshold stays at 0.7 to match RecognitionKit's Matcher default and the
+// ground-truth verdicts already recorded against it.
 
 let RECOGNITION_THRESHOLD: Double = 0.7
 
@@ -30,19 +22,54 @@ struct MatchResult {
     let score: Double
 }
 
+// One embedder for the whole run (it lazily loads the CoreML model once).
+private let benchEmbedder = FaceEmbedder()
+
+/// Crop the face out of `image` (Vision-normalised box, bottom-left origin),
+/// embed it, and score it against the dev embedding.
+///
+/// Fails closed: any failure to crop or embed yields a `stranger` verdict with
+/// score 0 rather than a crash, matching the pipeline's fail-closed posture.
 func matchFace(
     observation: VNFaceObservation,
-    imageSize: CGSize,
+    image: CGImage,
     devEmbedding: DevEmbedding
 ) -> MatchResult {
-    // TODO: wire real MobileFaceNet CoreML embedding — replace this placeholder
-    // The placeholder uses normalised bounding-box area as a fake deterministic score.
-    // Area ranges 0–1; a face filling roughly 1/4 of the frame scores ~0.25 (stranger).
-    let box = observation.boundingBox  // normalised, origin bottom-left
-    let area = Double(box.width * box.height)
-    // Clamp to [0, 1]
-    let score = min(max(area, 0.0), 1.0)
+    guard let faceCrop = cropFace(observation.boundingBox, from: image) else {
+        return MatchResult(decision: "stranger", score: 0.0)
+    }
+
+    let score: Double
+    do {
+        let faceEmbedding = try benchEmbedder.embed(face: faceCrop)
+        score = faceEmbedding.cosineSimilarity(to: devEmbedding.embedding)
+    } catch {
+        FileHandle.standardError.write(
+            Data("    embed failed (fail-closed -> stranger): \(error)\n".utf8)
+        )
+        return MatchResult(decision: "stranger", score: 0.0)
+    }
 
     let decision = score >= RECOGNITION_THRESHOLD ? "recognised" : "stranger"
     return MatchResult(decision: decision, score: score)
+}
+
+/// Maps a Vision normalised bounding box (origin bottom-left, [0,1]) to a
+/// pixel rect (origin top-left) and crops it out of the CGImage. Mirrors
+/// RecognitionKit.FaceDetector's box mapping so crops are consistent with the
+/// on-device pipeline.
+private func cropFace(_ box: CGRect, from image: CGImage) -> CGImage? {
+    let w = CGFloat(image.width)
+    let h = CGFloat(image.height)
+    let rect = CGRect(
+        x: box.minX * w,
+        y: (1 - box.maxY) * h,
+        width: box.width * w,
+        height: box.height * h
+    )
+    .integral
+    .intersection(CGRect(x: 0, y: 0, width: w, height: h))
+
+    guard !rect.isNull, rect.width >= 1, rect.height >= 1 else { return nil }
+    return image.cropping(to: rect)
 }

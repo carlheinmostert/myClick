@@ -27,7 +27,7 @@ This bench uses Carl's dev-account embedding as the single known face. Every oth
 ios/testbench/
   input/               Drop sample photos here (.jpg / .heic / .png)
   fixtures/            Dev-account embedding + reference frames (gitignored)
-    embedding.json     2048-float array — see below for how to generate
+    embedding.json     512-float array — see below for how to generate
     embedding.json.example  Zero-filled example showing expected format
   runs/                Per-run output folders (gitignored)
     <timestamp>/
@@ -66,7 +66,7 @@ The single argument is the path to the testbench root (the directory containing 
 The runner will:
 - Walk `input/` for `.jpg`, `.png`, `.heic` files
 - Run each photo through both the viewfinder and post-shutter pipelines
-- Match detected faces against `fixtures/embedding.json` (cosine similarity, threshold 0.7)
+- Crop each detected face and embed it with RecognitionKit's real MobileFaceNet model, then match against `fixtures/embedding.json` (cosine similarity, threshold 0.7)
 - Write treated images and JSON sidecars to `runs/<timestamp>/`
 - Write `runs/<timestamp>/manifest.json`
 
@@ -130,8 +130,8 @@ The runner will:
 
 ## Generating your dev-account embedding
 
-The `fixtures/embedding.json` file must be a JSON array of exactly 2048 floats — the MobileFaceNet embedding for the dev account's enrolled face.
+The `fixtures/embedding.json` file must be a JSON array of exactly 512 floats — the MobileFaceNet embedding for the dev account's enrolled face. (512 FP32 values are the same 2048-byte blob the model emits on device; the bench reads the float array.)
 
-Once the iOS app has an enrolment flow, export your embedding from the Secure Enclave debug screen and copy the resulting JSON array here. Until then, use the zero-filled example to confirm the runner plumbing works end-to-end (all faces will score 0.0 and be labelled `stranger`).
+The iOS app has an enrolment flow plus a debug export. Enrol yourself in the app (People -> Enrol a new person), then long-press your row in the People list and choose **Copy embedding (debug)** — that puts the 512-float JSON array on the clipboard in exactly the shape this loader reads. Paste it into `fixtures/embedding.json`. Until you have a real embedding, use the zero-filled example to confirm the runner plumbing works end-to-end (all faces will score ~0.0 and be labelled `stranger`).
 
 The embedding file is gitignored. Never commit a real face embedding to version control.
