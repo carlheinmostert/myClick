@@ -460,7 +460,8 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
         } else {
           submitVerdict(photoHash, i, 'wrong', 'recognised', v);
         }
-        select.selectedIndex = 0;
+        savedEl.classList.add('visible');
+        savedEl.textContent = 'recorded: ' + ((v === 'stranger' || v === 'not a face') ? 'stranger' : v);
       });
       actions.appendChild(select);
 
@@ -491,6 +492,8 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
       if (gt) {
         savedEl.classList.add('visible');
         savedEl.textContent = 'recorded: ' + (gt.expected_person || gt.expected_decision || '?');
+        select.value = gt.expected_person ? gt.expected_person
+                      : (gt.expected_decision === 'stranger' ? 'stranger' : '');
       }
 
       container.appendChild(tag);
