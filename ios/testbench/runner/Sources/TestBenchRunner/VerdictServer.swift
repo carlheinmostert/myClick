@@ -279,7 +279,7 @@ final class VerdictServer: NSObject {
 
         guard let number = hashToNumber[verdict.photoHash] else {
             throw NSError(domain: "VerdictServer", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch first"])
+                          userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch, then restart the server"])
         }
 
         let recordURL = gtDir.appendingPathComponent("\(number).json")
@@ -334,7 +334,7 @@ final class VerdictServer: NSObject {
 
         guard let number = hashToNumber[req.photoHash] else {
             throw NSError(domain: "VerdictServer", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json)"])
+                          userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch, then restart the server"])
         }
 
         let url = fbDir.appendingPathComponent("\(number).json")
