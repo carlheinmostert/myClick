@@ -12,7 +12,9 @@ func runPostShutterPipeline(
     imageURL: URL,
     devEmbedding: DevEmbedding
 ) throws -> [FaceResult] {
-    guard let ciImage = CIImage(contentsOf: imageURL) else {
+    // Apply EXIF orientation up front so detection + crop share the upright
+    // space the renderer draws in (see Orientation.swift).
+    guard let ciImage = loadOrientedCIImage(imageURL) else {
         throw PipelineError.cannotLoadImage(imageURL)
     }
     // Render once to a CGImage so the matcher can crop face regions out of it

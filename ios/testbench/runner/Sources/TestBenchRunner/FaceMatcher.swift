@@ -42,7 +42,11 @@ func matchFace(
     let score: Double
     do {
         let faceEmbedding = try benchEmbedder.embed(face: faceCrop)
-        score = faceEmbedding.cosineSimilarity(to: devEmbedding.embedding)
+        // Match against the MAX similarity over all enrolment poses, exactly
+        // like RecognitionKit's Matcher (a person is their best-matching pose).
+        score = devEmbedding.embeddings
+            .map { faceEmbedding.cosineSimilarity(to: $0) }
+            .max() ?? 0.0
     } catch {
         FileHandle.standardError.write(
             Data("    embed failed (fail-closed -> stranger): \(error)\n".utf8)

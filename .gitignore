@@ -12,6 +12,12 @@ xcuserdata/
 *.xcscmblueprint
 *.xccheckout
 
+# Xcode device build cache (local only)
+ios/.build-device/
+
+# xcodegen-generated project (regenerated from project.yml, never committed)
+ios/MyClick.xcodeproj/
+
 # Swift Package Manager
 .build/
 .swiftpm/

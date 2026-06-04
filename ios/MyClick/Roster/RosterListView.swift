@@ -17,8 +17,8 @@ struct RosterListView: View {
                 ForEach(people) { person in
                     Text(person.name)
                         .contextMenu {
-                            // Debug-only: exports the person's first template
-                            // (512 floats) as a bare JSON array to the clipboard,
+                            // Debug-only: exports ALL of the person's pose
+                            // templates as a JSON array-of-arrays to the clipboard,
                             // in the exact shape the test bench's embedding.json
                             // loader reads (ios/testbench/fixtures/embedding.json).
                             // Lets Carl populate the bench with a real embedding.
@@ -55,14 +55,16 @@ struct RosterListView: View {
         onChange()
     }
 
-    /// Debug affordance: serialises the person's first template (512 Float values)
-    /// to a bare JSON array string and puts it on the clipboard, matching the
-    /// format `DevEmbedding` reads in the test bench. Not part of the product
-    /// surface — it exists so a dev embedding can populate the bench fixture.
+    /// Debug affordance: serialises ALL of the person's pose templates (each a
+    /// 512-Float array) to a bare JSON array-of-arrays on the clipboard, matching
+    /// the format `DevEmbedding` reads in the test bench. The bench matches a face
+    /// against the MAX similarity over these, exactly like the real `Matcher`.
+    /// Not part of the product surface — it exists to populate the bench fixture.
     private func copyEmbeddingToClipboard(_ person: EnrolledPerson) {
-        guard let template = person.templates.first else { return }
+        guard !person.templates.isEmpty else { return }
+        let allTemplates = person.templates.map { $0.values }   // [[Float]], one per pose
         let encoder = JSONEncoder()
-        guard let data = try? encoder.encode(template.values),
+        guard let data = try? encoder.encode(allTemplates),
               let json = String(data: data, encoding: .utf8) else { return }
         UIPasteboard.general.string = json
     }

@@ -5,8 +5,8 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 
-const PORT = process.env.PORT || 4173;
-const FILE = 'docs/data-model-diagrams.html';
+const FILE = process.argv[2] || 'docs/data-model-diagrams.html';
+const PORT = process.argv[3] || process.env.PORT || 4173;
 
 createServer(async (req, res) => {
   try {
