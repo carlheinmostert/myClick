@@ -382,28 +382,24 @@ async function submitNote(photoHash, faceIndex, note) {
 function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterNames, feedback, groundTruth) {
   // Wait for the image to have layout dimensions.
   function place() {
-    const imgW = imgEl.naturalWidth  || imgEl.offsetWidth;
-    const imgH = imgEl.naturalHeight || imgEl.offsetHeight;
-    const dispW = imgEl.offsetWidth;
-    const dispH = imgEl.offsetHeight;
-    const scaleX = dispW / imgW;
-    const scaleY = dispH / imgH;
-
     faces.forEach((face, i) => {
       const [nx, ny, nw, nh] = face.box;
       // Vision coordinate origin is bottom-left; CSS origin is top-left.
-      const left   = nx * dispW;
-      const bottom = ny * dispH;
-      const width  = nw * dispW;
-      const height = nh * dispH;
-      const top    = dispH - bottom - height;
+      // Position as PERCENTAGES of the image wrapper so placement never depends on
+      // the image's measured pixel size (offsetWidth) — which is 0 when a cached
+      // image's load has already fired before layout, the cause of overlays
+      // jumping to the top-left corner on refresh.
+      const leftPct   = nx * 100;
+      const widthPct  = nw * 100;
+      const heightPct = nh * 100;
+      const topPct    = (1 - ny - nh) * 100;
 
       const tag = document.createElement('div');
       tag.className = `face-tag ${face.decision}`;
-      tag.style.left   = `${left}px`;
-      tag.style.top    = `${top}px`;
-      tag.style.width  = `${width}px`;
-      tag.style.height = `${height}px`;
+      tag.style.left   = `${leftPct}%`;
+      tag.style.top    = `${topPct}%`;
+      tag.style.width  = `${widthPct}%`;
+      tag.style.height = `${heightPct}%`;
 
       const label = document.createElement('div');
       label.className = 'face-tag-label';
@@ -510,11 +506,9 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
     });
   }
 
-  if (imgEl.complete && imgEl.naturalWidth) {
-    place();
-  } else {
-    imgEl.addEventListener('load', place);
-  }
+  // Percentage positioning is independent of image load/layout timing, so place
+  // immediately — no need to wait for (or race) the image's load event.
+  place();
 }
 
 function renderPhotoCard(manifest, sidecar, timestamp, feedback, groundTruth) {
