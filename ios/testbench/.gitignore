@@ -1,8 +1,15 @@
 # Dev-account biometric embedding — never commit real face data
 fixtures/embedding.json
 
-# Run outputs — treated images and per-run manifests
-runs/*/
+# Input photos — real face data, never commit; keep only the placeholder
+input/*
+!input/.gitkeep
+
+# Run outputs — treated face images, per-run manifests, and the run index
+runs/
 
 # macOS cruft
 .DS_Store
+
+# Synced roster — real names + face templates pulled from device; never commit
+fixtures/roster.json

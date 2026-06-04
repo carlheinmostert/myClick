@@ -209,17 +209,20 @@ final class VerdictServer: NSObject {
             record = GroundTruthRecord(hash: verdict.photoHash, photo: photoName, faces: [])
         }
 
-        // The expected label: if verdict is "correct", use the pipeline's decision;
-        // if "wrong", use the corrected label.
-        let expectedLabel = verdict.verdict == "correct"
-            ? nil  // We don't know what the pipeline decided — the HTML sends corrected_label only on wrong
-            : verdict.correctedLabel
+        // The expected decision is the label the harness sends: on "approve" it's
+        // the pipeline's own decision, on "correct" it's the opposite the user
+        // picked. Either way it arrives as corrected_label.
+        let expectedDecision = verdict.correctedLabel
 
-        // Upsert the face entry.
+        // Upsert the face entry. Floor the score by the EXPECTED DECISION, not by
+        // whether the verdict was "approve": a recognised face must stay above the
+        // threshold; a stranger has no lower bound (it only has to read as a
+        // stranger). Keying the floor to "approve" made every approved stranger
+        // fail CI, because a stranger can never score >= the threshold.
         let faceEntry = GroundTruthFace(
             index: verdict.faceIndex,
-            expectedDecision: expectedLabel ?? verdict.correctedLabel,
-            expectedScoreMin: verdict.verdict == "correct" ? RECOGNITION_THRESHOLD : 0.0
+            expectedDecision: expectedDecision,
+            expectedScoreMin: expectedDecision == "recognised" ? RECOGNITION_THRESHOLD : 0.0
         )
         if let idx = record.faces.firstIndex(where: { $0.index == verdict.faceIndex }) {
             record.faces[idx] = faceEntry

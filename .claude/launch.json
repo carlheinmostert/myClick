@@ -6,6 +6,18 @@
       "runtimeExecutable": "node",
       "runtimeArgs": ["scripts/preview-server.mjs"],
       "port": 4173
+    },
+    {
+      "name": "explainer",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["scripts/preview-server.mjs", "docs/explainer-diagrams.html", "4174"],
+      "port": 4174
+    },
+    {
+      "name": "testbench",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "8080", "--directory", "ios/testbench"],
+      "port": 8080
     }
   ]
 }

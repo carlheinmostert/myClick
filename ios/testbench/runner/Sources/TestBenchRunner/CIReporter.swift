@@ -30,7 +30,7 @@ final class CIReporter {
             return true
         }
 
-        // Load dev embedding.
+        // Load dev embedding (fallback roster source when roster.json is absent).
         let devEmbedding: DevEmbedding
         do {
             devEmbedding = try DevEmbedding(testbenchRoot: testbenchRoot)
@@ -38,6 +38,10 @@ final class CIReporter {
             fputs("[CI] ERROR: could not load fixtures/embedding.json: \(error)\n", stderr)
             return false
         }
+
+        // Prefer the real device roster (fixtures/roster.json); fall back to the
+        // single-person dev roster. Same source as the batch runner.
+        let roster = loadRoster(testbenchRoot: testbenchRoot, devEmbedding: devEmbedding)
 
         var allPassed = true
 
@@ -65,8 +69,8 @@ final class CIReporter {
             let vfResults: [FaceResult]
             let psResults: [FaceResult]
             do {
-                vfResults = try runViewfinderPipeline(imageURL: photoURL, devEmbedding: devEmbedding)
-                psResults = try runPostShutterPipeline(imageURL: photoURL, devEmbedding: devEmbedding)
+                vfResults = try runViewfinderPipeline(imageURL: photoURL, roster: roster)
+                psResults = try runPostShutterPipeline(imageURL: photoURL, roster: roster)
             } catch {
                 fputs("[CI] ERROR running pipeline for \(record.photo): \(error)\n", stderr)
                 allPassed = false

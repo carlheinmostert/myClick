@@ -17,34 +17,43 @@ struct FrameResult {
     let recognised: [RecognisedFace]
 }
 
-/// The shared trunk for both the live viewfinder and the shutter:
-/// detect -> embed -> match -> collect stranger boxes (fail-closed) -> obscure.
-/// Recognised faces are ALSO surfaced (with names) for the live "trust display"; this never changes
-/// the obscured output, and the markers are drawn as a SwiftUI overlay only, never baked into a photo.
+/// The live-viewfinder trunk. Delegates the whole detect -> crop -> embed -> match decision to the
+/// shared `RecognitionEngine` (the FAST single-pass `recognizeLive` path the bench measures), then
+/// layers on the app-only concern: split the engine's verdicts into the obscure pass (strangers /
+/// fail-closed) and the recognised-face "trust display" (matches, with names). The obscure output is
+/// the saved-frame contract; the recognised markers are drawn as a SwiftUI overlay only, never baked
+/// into a photo.
 struct FrameProcessor {
     let pipeline: RecognitionPipeline
     let obscurer: ImageObscuring
+    /// The shared recognition engine, composed from this processor's pipeline so the live path runs
+    /// the identical detect -> crop -> embed -> match kernel the still path and the bench share.
+    private let engine: RecognitionEngine
+
+    init(pipeline: RecognitionPipeline, obscurer: ImageObscuring) {
+        self.pipeline = pipeline
+        self.obscurer = obscurer
+        self.engine = RecognitionEngine(pipeline: pipeline)
+    }
 
     func process(_ image: CGImage, roster: [EnrolledPerson]) -> FrameResult? {
-        let faces: [FaceBox]
-        do {
-            faces = try pipeline.detectFaces(in: image)
-        } catch {
-            return nil   // detector failed: cannot guarantee obscuring -> fail closed (no frame)
-        }
+        // The app delivers an already-upright preview frame, so orientation is `.up` (a no-op in the
+        // engine). Detection and the per-face embed -> match now live ONCE in the engine; nothing about
+        // that decision is duplicated here. Fail-closed: engine returns nil (detector failed) -> nil
+        // (no clear frame), so the viewfinder never shows an unguarded image.
+        guard let recognized = engine.recognizeLive(in: image, orientation: .up, against: roster)
+        else { return nil }
+
+        // Split the engine's verdicts: a match feeds the live trust display (box + name); everything
+        // else (strangers AND fail-closed undecidables, which the engine returns as non-matches) goes
+        // into the obscure pass. A stranger's embedding was already discarded inside the engine.
         var blurBoxes: [CGRect] = []
         var recognised: [RecognisedFace] = []
-        for face in faces {
-            guard let crop = image.cropping(to: face.rect),
-                  let embedding = try? pipeline.embed(face: crop) else {
-                blurBoxes.append(face.rect)   // fail-closed: cannot decide -> obscure
-                continue
-            }
-            let result = pipeline.match(embedding, against: roster)
-            if result.isMatch {
-                recognised.append(RecognisedFace(rect: face.rect, name: result.person?.name ?? ""))
+        for face in recognized {
+            if face.isMatch {
+                recognised.append(RecognisedFace(rect: face.rect, name: face.personName ?? ""))
             } else {
-                blurBoxes.append(face.rect)   // stranger embedding discarded after the decision
+                blurBoxes.append(face.rect)
             }
         }
         guard let out = obscurer.obscure(image, blurring: blurBoxes) else { return nil }

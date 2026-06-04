@@ -1,0 +1,240 @@
+import CoreImage
+import CoreGraphics
+import Dispatch
+
+/// One recognised (or unrecognised) face, in the UPRIGHT image's pixel space.
+///
+/// `rect` is in pixel coordinates with a top-left origin — the same space as `FaceBox.rect`,
+/// measured against the upright image the engine detected in (orientation already applied).
+public struct RecognizedFace: Sendable {
+    /// Pixel coords, top-left origin, in the UPRIGHT image (same space as `FaceBox.rect`).
+    public let rect: CGRect
+    public let isMatch: Bool
+    /// nil for a stranger; the matched person's name for a recognised face.
+    public let personName: String?
+    public let similarity: Double
+
+    public init(rect: CGRect, isMatch: Bool, personName: String?, similarity: Double) {
+        self.rect = rect
+        self.isMatch = isMatch
+        self.personName = personName
+        self.similarity = similarity
+    }
+}
+
+/// The ONE shared recognition engine. Composes RecognitionKit's building blocks
+/// (`RecognitionPipeline`, `TiledFaceDetector`, `FaceDetector`, `ImageRotation`,
+/// `RotatedBoxMapping`, `BoxMerging`) into the two recognition paths the product runs:
+///
+///  - `recognizeLive`   — the FAST single-pass path the live viewfinder uses.
+///  - `recognizeStill`  — the THOROUGH multi-pass path the shutter still uses.
+///
+/// Both paths share ONE per-face crop -> embed -> match kernel, so the crop is defined exactly
+/// once. The engine knows nothing about cameras, app state, crypto, storage, UI, or obscuring —
+/// it turns (image, orientation, roster) into `[RecognizedFace]`. The phone app's processors and
+/// the test bench both drive this same code, so the bench measures what the phone will run.
+///
+/// Orientation is applied ONCE at the top of each path: `(image, orientation)` becomes an upright
+/// CGImage and ALL detection, cropping, and returned rects live in that upright pixel space.
+/// `.up` is a no-op, so an already-upright frame (as the app passes) is byte-identical to passing
+/// the raw CGImage straight through.
+///
+/// Fail-closed: a detector throw returns nil (the caller treats nil as "cannot decide" and hides).
+/// A face that can't be cropped or embedded is returned as a non-match with whatever similarity the
+/// (skipped) match would give, i.e. a stranger.
+public struct RecognitionEngine {
+    private let pipeline: RecognitionPipeline
+    private let tiledDetector: TiledFaceDetector
+    private let baseDetector: FaceDetector
+    private let rotationAngles: [Double]
+    private let mergeIoUThreshold: Double
+    private let secondaryDetectors: [FaceDetecting]
+
+    /// Mirrors `CaptureProcessor`'s init defaults so the bench and the app compose the engine
+    /// identically.
+    public init(pipeline: RecognitionPipeline,
+                tiledDetector: TiledFaceDetector = TiledFaceDetector(),
+                baseDetector: FaceDetector = FaceDetector(),
+                rotationAngles: [Double] = [30, -30, 90, -90],
+                mergeIoUThreshold: Double = 0.4,
+                secondaryDetectors: [FaceDetecting] = []) {
+        self.pipeline = pipeline
+        self.tiledDetector = tiledDetector
+        self.baseDetector = baseDetector
+        self.rotationAngles = rotationAngles
+        self.mergeIoUThreshold = mergeIoUThreshold
+        self.secondaryDetectors = secondaryDetectors
+    }
+
+    // MARK: - Public paths
+
+    /// FAST single-pass path (live viewfinder equivalent). Runs the pipeline's own single-pass detect
+    /// once on the upright image, then the shared crop -> embed -> match kernel per face. Returns EVERY
+    /// detected face (matches AND strangers). Returns nil if detection throws (fail-closed).
+    ///
+    /// Detection here goes through `pipeline.detectFaces` (not the still path's tiled/base detectors):
+    /// this is the verbatim relocation of `FrameProcessor`'s old single-pass detect, and in
+    /// `DefaultRecognitionPipeline` that IS a `FaceDetector`, so production behaviour is unchanged while
+    /// an injected pipeline (tests) still drives detection.
+    public func recognizeLive(in image: CGImage,
+                              orientation: CGImagePropertyOrientation,
+                              against roster: [EnrolledPerson]) -> [RecognizedFace]? {
+        let upright = Self.makeUpright(image, orientation: orientation)
+        let faces: [FaceBox]
+        do {
+            faces = try pipeline.detectFaces(in: upright)
+        } catch {
+            return nil   // detector failed: cannot decide -> fail closed
+        }
+        return faces.map { recognise($0, in: upright, against: roster) }
+    }
+
+    /// THOROUGH multi-pass path (shutter still equivalent). Relocates `CaptureProcessor.process`'s
+    /// detection: the tiled pass, the in-plane rotation passes (`ImageRotation` + `RotatedBoxMapping`),
+    /// the temporal/burst union (gated, see below), the secondary-detector union, the concurrent
+    /// fan-out, and the final `BoxMerging` NMS. Then the shared crop -> embed -> match kernel per
+    /// merged face. (No head-fallback, no ReviewItem — those stay app-side.) Returns nil if the tiled
+    /// pass throws (fail-closed).
+    ///
+    /// - Parameter recentLiveBoxes: face boxes carried forward from recent live-preview frames,
+    ///   normalised to the live frame's [0,1] space (origin top-left). Unioned into the candidate set
+    ///   ONLY when `temporalUnionEnabled` is true. The normalisation makes the scale to the still
+    ///   resolution-independent, but it assumes the live preview and the still share aspect ratio and
+    ///   orientation; that mapping is not yet verified on device, which is why the union is gated off
+    ///   by default. Over-detection here is otherwise safe (fail-closed + reviewable); a mis-placed box
+    ///   is the one failure we will not risk. The bench passes none, so the default leaves it unaffected.
+    public func recognizeStill(in image: CGImage,
+                               orientation: CGImagePropertyOrientation,
+                               against roster: [EnrolledPerson],
+                               recentLiveBoxes: [CGRect] = [],
+                               temporalUnionEnabled: Bool = false) -> [RecognizedFace]? {
+        let upright = Self.makeUpright(image, orientation: orientation)
+        let originalSize = CGSize(width: upright.width, height: upright.height)
+
+        // Parallel fan-out of the independent recall passes (mirrors CaptureProcessor). Each
+        // iteration writes ONLY its own preallocated slot, so completion order is irrelevant and the
+        // reassembled candidate list is byte-identical to the serial order: tiled, then rotations in
+        // `rotationAngles` order, then secondaries in array order. Detectors are stateless (fresh
+        // VNImageRequestHandler per call; pure CG/CI rotation) so concurrent calls are safe.
+        //
+        // FAIL-CLOSED: a tiled-pass throw fails the whole still (returns nil). Rotation / secondary
+        // failures contribute nothing (fail-soft) — they can only ever ADD candidate boxes, which can
+        // only ever cause MORE coverage, never less.
+        let nRotations = rotationAngles.count
+        let nSecondary = secondaryDetectors.count
+        let tiledIndex = 0
+        let rotationBase = 1
+        let secondaryBase = rotationBase + nRotations
+        let slotCount = secondaryBase + nSecondary
+
+        var slots = Array<[FaceBox]>(repeating: [], count: slotCount)
+        var tiledFailed = false
+
+        slots.withUnsafeMutableBufferPointer { slotBuf in
+            withUnsafeMutablePointer(to: &tiledFailed) { tiledFailedPtr in
+                DispatchQueue.concurrentPerform(iterations: slotCount) { i in
+                    switch i {
+                    case tiledIndex:
+                        // Tiled pass on the upright full-res frame.
+                        do { slotBuf[tiledIndex] = try tiledDetector.detectFaces(in: upright) }
+                        catch { tiledFailedPtr.pointee = true }
+                    case secondaryBase..<slotCount:
+                        // Second detector / dual engine. Runs on the upright full-res frame; fail-soft
+                        // (try?) so a bad model contributes nothing.
+                        let s = i - secondaryBase
+                        guard let boxes = try? secondaryDetectors[s].detectFaces(in: upright) else { return }
+                        var out: [FaceBox] = []
+                        for b in boxes {
+                            let r = b.rect.integral.intersection(CGRect(origin: .zero, size: originalSize))
+                            guard !r.isEmpty else { continue }
+                            out.append(FaceBox(rect: r, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
+                        }
+                        slotBuf[i] = out
+                    default:
+                        // Rotation pass: detect on one in-plane rotation of the FULL frame, map back.
+                        let a = i - rotationBase
+                        let angle = rotationAngles[a]
+                        guard let rotated = ImageRotation.rotate(upright, degrees: angle),
+                              let boxes = try? baseDetector.detectFaces(in: rotated.image) else { return }
+                        var out: [FaceBox] = []
+                        for b in boxes {
+                            let mapped = RotatedBoxMapping.unmap(b.rect, degrees: angle,
+                                                                originalSize: originalSize,
+                                                                rotatedSize: rotated.size)
+                                .integral.intersection(CGRect(origin: .zero, size: originalSize))
+                            guard !mapped.isEmpty else { continue }
+                            out.append(FaceBox(rect: mapped, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
+                        }
+                        slotBuf[i] = out
+                    }
+                }
+            }
+        }
+
+        if tiledFailed { return nil }   // detection failed -> fail closed
+
+        // Deterministic reassembly: tiled, then rotations (rotationAngles order), then temporal
+        // (gated), then secondaries (array order). Identical to the serial candidate list, so NMS
+        // output is unchanged.
+        var candidates: [FaceBox] = slots[tiledIndex]
+        for a in 0..<nRotations { candidates.append(contentsOf: slots[rotationBase + a]) }
+
+        // Temporal/burst union (gated OFF by default). Scale normalised live boxes into still pixel
+        // coords and union them in BEFORE the secondaries, exactly where the serial pipeline placed
+        // them. Empty / out-of-frame boxes are dropped. Off by default, so the bench (which passes
+        // none) and any caller that leaves the flag off are byte-for-byte unchanged.
+        if temporalUnionEnabled {
+            for n in recentLiveBoxes {
+                let r = CGRect(x: n.minX * originalSize.width, y: n.minY * originalSize.height,
+                               width: n.width * originalSize.width, height: n.height * originalSize.height)
+                    .integral.intersection(CGRect(origin: .zero, size: originalSize))
+                guard !r.isEmpty else { continue }
+                candidates.append(FaceBox(rect: r))
+            }
+        }
+
+        for s in 0..<nSecondary { candidates.append(contentsOf: slots[secondaryBase + s]) }
+
+        // Merge all passes into one box per face (NMS), then decide per merged face.
+        let merged = BoxMerging.nonMaxSuppress(candidates, iouThreshold: mergeIoUThreshold)
+        return merged.map { recognise($0, in: upright, against: roster) }
+    }
+
+    // MARK: - Shared crop -> embed -> match kernel
+
+    /// The ONE place a face is cropped, embedded, and matched. Used by both paths so the crop is
+    /// defined exactly once. Fail-closed: a face that can't be cropped or embedded is a stranger
+    /// (isMatch=false, no name) with similarity 0.
+    private func recognise(_ box: FaceBox,
+                           in upright: CGImage,
+                           against roster: [EnrolledPerson]) -> RecognizedFace {
+        guard let crop = upright.cropping(to: box.rect),
+              let embedding = try? pipeline.embed(face: crop) else {
+            // Couldn't decide -> hide (stranger). No embedding -> no similarity.
+            return RecognizedFace(rect: box.rect, isMatch: false, personName: nil, similarity: 0)
+        }
+        let result = pipeline.match(embedding, against: roster)
+        return RecognizedFace(rect: box.rect,
+                              isMatch: result.isMatch,
+                              personName: result.isMatch ? result.person?.name : nil,
+                              similarity: result.similarity)
+    }
+
+    // MARK: - Orientation
+
+    /// Turns `(image, orientation)` into an upright CGImage. `.up` is a no-op (returns the same image
+    /// untouched), so an already-upright frame is byte-identical to passing the raw CGImage through.
+    /// Otherwise the EXIF orientation is baked in via CoreImage so all downstream detection, cropping,
+    /// and returned rects share one upright pixel space.
+    private static func makeUpright(_ image: CGImage,
+                                    orientation: CGImagePropertyOrientation) -> CGImage {
+        guard orientation != .up else { return image }
+        let oriented = CIImage(cgImage: image).oriented(orientation)
+        // Fall back to the raw image if rendering somehow fails; a failed orient is never worth
+        // dropping the frame, and downstream detection still runs on real pixels.
+        return uprightContext.createCGImage(oriented, from: oriented.extent) ?? image
+    }
+
+    /// One CIContext for orientation baking, reused across calls to avoid re-allocating GPU/CPU state.
+    private static let uprightContext = CIContext(options: nil)
+}

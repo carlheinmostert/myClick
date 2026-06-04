@@ -368,7 +368,9 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline) {
 
       const label = document.createElement('div');
       label.className = 'face-tag-label';
-      label.textContent = `${face.decision} d=${face.score.toFixed(2)}`;
+      // Recognised faces show the matched person's name; strangers stay "stranger".
+      const tagName = (face.decision === 'recognised' && face.name) ? face.name : 'stranger';
+      label.textContent = `${tagName} ${face.score.toFixed(2)}`;
       tag.appendChild(label);
 
       const actions = document.createElement('div');
