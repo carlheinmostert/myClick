@@ -423,7 +423,7 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
         e.stopPropagation();
         submitVerdict(photoHash, i, 'correct', face.decision);
         savedEl.classList.add('visible');
-        savedEl.textContent = 'approved';
+        savedEl.textContent = 'recorded: ' + face.decision;
       });
 
       const correctBtn = document.createElement('button');
@@ -435,7 +435,9 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
         const opposite = face.decision === 'recognised' ? 'stranger' : 'recognised';
         submitVerdict(photoHash, i, 'wrong', opposite);
         savedEl.classList.add('visible');
-        savedEl.textContent = `corrected → ${opposite}`;
+        savedEl.textContent = 'recorded: ' + opposite;
+        select.style.display = '';
+        noteInput.style.display = '';
       });
 
       actions.appendChild(approveBtn);
@@ -463,6 +465,7 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
         savedEl.classList.add('visible');
         savedEl.textContent = 'recorded: ' + ((v === 'stranger' || v === 'not a face') ? 'stranger' : v);
       });
+      select.style.display = 'none';
       actions.appendChild(select);
 
       // Free-text per-face note, auto-saving on blur.
@@ -475,6 +478,7 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
       noteInput.addEventListener('blur', () => {
         if (noteInput.value.trim()) submitNote(photoHash, i, noteInput.value.trim());
       });
+      noteInput.style.display = 'none';
       actions.appendChild(noteInput);
 
       tag.appendChild(actions);
@@ -494,6 +498,12 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
         savedEl.textContent = 'recorded: ' + (gt.expected_person || gt.expected_decision || '?');
         select.value = gt.expected_person ? gt.expected_person
                       : (gt.expected_decision === 'stranger' ? 'stranger' : '');
+      }
+
+      // Reveal dropdown + note if correction data already exists.
+      if ((fbNote && fbNote.note) || (gt && gt.expected_person)) {
+        select.style.display = '';
+        noteInput.style.display = '';
       }
 
       container.appendChild(tag);
