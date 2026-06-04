@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import CoreGraphics
 import ImageIO
+import os
 import QuartzCore
 import UIKit
 
@@ -18,6 +19,7 @@ final class CameraSession: NSObject {
     private let queue = DispatchQueue(label: "camera.myclick.session")
     private let ciContext = CIContext()
     private var photoCompletions: [Int64: (CGImage?) -> Void] = [:]
+    private let log = Logger(subsystem: "camera.myclick", category: "session")
 
     private(set) var position: AVCaptureDevice.Position
     private var videoInput: AVCaptureDeviceInput?
@@ -175,6 +177,14 @@ extension CameraSession: AVCaptureVideoDataOutputSampleBufferDelegate {
 extension CameraSession: AVCapturePhotoCaptureDelegate {
     func photoOutput(_ o: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto,
                      error: Error?) {
+        // Log AVFoundation's capture error so failures (insufficient storage, hardware error,
+        // session interruption, orientation mismatch) leave a diagnostic trace instead of
+        // collapsing to a nil image the caller can only read as "pipeline rejected this frame".
+        // .error, not .fault — a failed capture is recoverable. localizedDescription only, marked
+        // public: it carries no biometrics or PII. Never log error.userInfo (may carry file paths).
+        if let error = error {
+            log.error("photo capture error: \(error.localizedDescription, privacy: .public)")
+        }
         queue.async {
             let image = self.cgImage(from: photo, error: error)
             let completion = self.photoCompletions.removeValue(forKey: photo.resolvedSettings.uniqueID)
