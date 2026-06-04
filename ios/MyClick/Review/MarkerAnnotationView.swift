@@ -11,6 +11,11 @@ struct MarkerSpec: Equatable {
     let imageRect: CGRect       // image pixel coords, top-left origin
     let isManual: Bool          // manual ellipse (interactive) vs detected outline (display-only)
     let isHidden: Bool          // detected: obscured (white) vs kept (green); manual is always hidden
+    /// The caption to draw under this face (issue #3). NON-EMPTY only for a RECOGNISED person (a kept,
+    /// detected face with a matched name). Strangers / obscured faces / manual blurs pass "" and get NO
+    /// caption — a caption is a positive signal of a known person, never a label on an obscured face.
+    /// Mirrors the live viewfinder caption so the two surfaces read as one experience.
+    let caption: String
 }
 
 /// What the annotation layer reports back to SwiftUI (which owns the `ReviewQueue` model). The UIKit
@@ -68,9 +73,18 @@ final class MarkerAnnotationView: UIView {
 
     /// Per-marker drawn layers (ellipse stroke for manual, rect stroke for detected), keyed by face id.
     private var markerLayers: [UUID: CAShapeLayer] = [:]
+    /// Per-marker caption pills (issue #3), keyed by face id. Present ONLY for a marker whose `caption`
+    /// is non-empty (a recognised person). Display-only, never interactive — they sit below the face and
+    /// counter-scale like the stroke so they hold a constant screen size at any zoom. Mirrors the live
+    /// viewfinder caption (coral text on a dark capsule, small semibold).
+    private var captionViews: [UUID: CaptionPill] = [:]
     /// The three handle buttons for the selected manual ellipse (move / resize / delete). Recreated when
     /// the selection changes; empty when nothing is selected.
     private var handleViews: [HandleKind: UIView] = [:]
+
+    /// Vertical gap (constant SCREEN points) between a face's bottom edge and its caption pill, matching
+    /// the viewfinder's `r.maxY + 12` offset.
+    static let captionGap: CGFloat = 12
 
     private enum HandleKind { case move, resize, delete }
 
@@ -114,6 +128,11 @@ final class MarkerAnnotationView: UIView {
         guard scale != zoomScale else { return }
         zoomScale = max(0.0001, scale)
         applyCounterScale()
+        // The caption pill's gap below its face is held in constant SCREEN points (a `* 1/zoom` term in
+        // positionMarkers), so its container-space centre depends on the live zoom. Re-position the
+        // captions when the zoom changes so that gap stays constant as you pinch (the stroke/handles
+        // ride the counter-scale alone and don't need this).
+        if !captionViews.isEmpty { positionCaptions() }
     }
 
     // MARK: rendering
@@ -148,6 +167,25 @@ final class MarkerAnnotationView: UIView {
                 layer.strokeColor = (m.isHidden ? UIColor.white.withAlphaComponent(0.7) : UIColor.green).cgColor
                 layer.lineDashPattern = nil
             }
+        }
+
+        // Caption pills (issue #3): a pill exists ONLY for a marker with a non-empty caption (a
+        // recognised person). Drop pills whose marker is gone OR no longer captioned; create/refresh the
+        // rest. Display-only — added with `isUserInteractionEnabled = false` so they never affect hit-
+        // testing (a caption must not swallow a tap meant for the face/letterbox below it).
+        let captionedIds = Set(markers.filter { !$0.caption.isEmpty }.map { $0.id })
+        for (id, pill) in captionViews where !captionedIds.contains(id) {
+            pill.removeFromSuperview()
+            captionViews.removeValue(forKey: id)
+        }
+        for m in markers where !m.caption.isEmpty {
+            let pill = captionViews[m.id] ?? {
+                let p = CaptionPill()
+                addSubview(p)
+                captionViews[m.id] = p
+                return p
+            }()
+            pill.setText(m.caption)
         }
 
         // Handle toolbar: rebuild only when the selected manual face is present.
@@ -224,6 +262,8 @@ final class MarkerAnnotationView: UIView {
         }
         CATransaction.commit()
 
+        positionCaptions()
+
         // Handle toolbar below the selected ellipse, constant screen size (counter-scaled in
         // applyCounterScale). Positions come from the shared, tested `manualHandleRow` in the marker's
         // CONTAINER space (viewport == bounds).
@@ -237,6 +277,24 @@ final class MarkerAnnotationView: UIView {
             handleViews[.move]?.center = centres.move
             handleViews[.resize]?.center = centres.resize
             handleViews[.delete]?.center = centres.delete
+        }
+    }
+
+    /// Place each caption pill centred just below its face (issue #3), mirroring the viewfinder's
+    /// "name below the box" placement. Each pill is sized to its text in constant SCREEN points and is
+    /// counter-scaled about its centre in `applyCounterScale`; the `captionGap` below the face's bottom
+    /// edge is therefore divided by the live zoom so the on-screen gap stays constant as you pinch. Run
+    /// from both `positionMarkers` (layout) and `applyZoom` (pinch), since the gap term depends on zoom.
+    private func positionCaptions() {
+        guard !captionViews.isEmpty else { return }
+        let inv = 1 / zoomScale
+        for m in markers where !m.caption.isEmpty {
+            guard let pill = captionViews[m.id] else { continue }
+            let r = projectedRect(for: m)
+            pill.sizeToFitText()
+            // Setting `center` sets the layer position; the counter-scale transform is applied about it,
+            // so the pill shrinks/grows toward this point and the gap reads constant on screen.
+            pill.center = CGPoint(x: r.midX, y: r.maxY + (Self.captionGap + pill.bounds.height / 2) * inv)
         }
     }
 
@@ -257,6 +315,9 @@ final class MarkerAnnotationView: UIView {
         CATransaction.commit()
         let t = CGAffineTransform(scaleX: inv, y: inv)
         for (_, v) in handleViews { v.transform = t }
+        // Caption pills hold a constant SCREEN size too (issue #3) — counter-scale about their centre,
+        // which `positionMarkers` already placed accounting for this transform.
+        for (_, p) in captionViews { p.transform = t }
     }
 
     // MARK: hit testing
@@ -344,5 +405,56 @@ final class MarkerAnnotationView: UIView {
         let cr = projectedRect(for: m)
         let ir = imageRect(fromContainerRect: cr, imageSize: imageSize, containerSize: bounds.size)
         delegate?.annotationDidUpdateManual(id: sel, imageRect: ir)
+    }
+}
+
+/// One recognised-person caption pill on the review screen (issue #3): the matched name in the brand
+/// accent on a dark capsule, sized to its text. It is the UIKit twin of the viewfinder's SwiftUI
+/// caption (`RecognisedFaceOverlay`'s name label) — same accent colour, same small semibold type, same
+/// dark capsule backing, same "below the face" placement — so the live preview and the post-shutter
+/// review read as one continuous experience. Display-only: `isUserInteractionEnabled` is false so it
+/// never intercepts a tap meant for the face or the letterbox below it. It lives inside the scroll
+/// view's zooming container (ADR-0001) and so rides zoom/pan natively; `MarkerAnnotationView`
+/// counter-scales it so it holds a constant on-screen size.
+final class CaptionPill: UIView {
+    private let label = UILabel()
+    /// Matches the viewfinder caption's `.horizontal, 6` / `.vertical, 2` padding.
+    private static let hPad: CGFloat = 6
+    private static let vPad: CGFloat = 2
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false        // display-only: never swallow a tap
+        backgroundColor = UIColor.black.withAlphaComponent(0.45)   // viewfinder: .black.opacity(0.45)
+        label.textColor = brandAccentUIColor                       // viewfinder: Color.brandAccent
+        // .caption ~ 12pt; .semibold weight — matches `.font(.caption.weight(.semibold))`.
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.numberOfLines = 1
+        label.lineBreakMode = .byTruncatingTail
+        label.textAlignment = .center
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setText(_ text: String) {
+        guard label.text != text else { return }
+        label.text = text
+        sizeToFitText()
+    }
+
+    /// Size the pill to its text (constant SCREEN points; the annotation view counter-scales it) and
+    /// re-round the capsule to a full pill. Idempotent — safe to call every layout pass.
+    func sizeToFitText() {
+        let textSize = label.intrinsicContentSize
+        let w = ceil(textSize.width) + Self.hPad * 2
+        let h = ceil(textSize.height) + Self.vPad * 2
+        // Preserve the centre across the resize so re-layout doesn't jump the pill.
+        let c = center
+        bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        center = c
+        label.frame = bounds
+        layer.cornerRadius = h / 2              // full capsule, like the viewfinder's `in: Capsule()`
+        layer.masksToBounds = true
     }
 }
