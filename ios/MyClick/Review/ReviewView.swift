@@ -123,7 +123,7 @@ struct ReviewView: View {
     @State private var trashBump = false           // trash target bumps as the discard pour lands
     @State private var skipBump = false            // Skip control bumps as the card tucks to the back (CHANGE 4)
     @State private var undoBump = false            // Undo control bumps as the restored card slides in (CHANGE 5)
-    @State private var browseDrag: CGFloat = 0     // horizontal parallax offset during carousel browse
+    @State private var browseDrag: CGFloat = 0     // horizontal PAGING offset: the current card tracks the finger 1:1 (issue #6, Photos-style)
     @State private var toastMessage: String? = nil  // post-action toast ("Saved — Undo" / "Trashed — Undo")
     @State private var toastTask: Task<Void, Never>? = nil  // auto-dismiss timer
     @State private var showSaveError = false        // drives the save-failure alert (FIX 6)
@@ -187,6 +187,19 @@ struct ReviewView: View {
         let after = queue.items[(queue.currentIndex + 1)...]
         let before = queue.items[..<queue.currentIndex]
         return Array(after) + Array(before)
+    }
+
+    /// The next/previous photo in tray order (issue #6 — Photos-style horizontal paging). Left swipe
+    /// reveals `nextItem` (entering from the right); right swipe reveals `previousItem` (entering from
+    /// the left). Nil at the respective end of the tray, so a swipe past an end has no neighbour to
+    /// slide in and snaps back instead of paging into nothing.
+    private var nextItem: ReviewItem? {
+        let i = queue.currentIndex + 1
+        return queue.items.indices.contains(i) ? queue.items[i] : nil
+    }
+    private var previousItem: ReviewItem? {
+        let i = queue.currentIndex - 1
+        return queue.items.indices.contains(i) ? queue.items[i] : nil
     }
 
     var body: some View {
@@ -394,6 +407,33 @@ struct ReviewView: View {
             // animate the SwiftUI image, not the scroll view. There is no separate SwiftUI marker overlay
             // any more — the markers ride the photo natively inside the scroll view.
             ZStack {
+                // (0) PAGING NEIGHBOURS (issue #6 — Photos-style horizontal paging). While a horizontal
+                // browse is in flight, the next/previous photo sits exactly one card-width to the side
+                // and rides the SAME `browseDrag` as the current card (applied to the whole group below).
+                // So as the current photo slides off one edge, its neighbour slides in from the other —
+                // "as if you're dragging the paper across the viewport" — instead of a parallax that
+                // springs back. They are plain static obscured images (no scroll view, no gestures): the
+                // real interactive card swaps in once `jumpTo` lands (see browseRelease). Shown only
+                // during a browse so they never intercept anything at rest. The horizontal browse is
+                // axis-locked against triage, so `drag`/`saveFold`/exit transforms are all identity here.
+                if browseDrag != 0 {
+                    // Left swipe (browseDrag < 0): the NEXT photo enters from the right (+width).
+                    if browseDrag < 0, let next = nextItem, let img = queue.obscured(next) {
+                        Image(decorative: img, scale: 1, orientation: .up)
+                            .resizable().scaledToFit()
+                            .frame(width: display.width, height: display.height)
+                            .offset(x: display.width)
+                            .allowsHitTesting(false)
+                    }
+                    // Right swipe (browseDrag > 0): the PREVIOUS photo enters from the left (-width).
+                    if browseDrag > 0, let prev = previousItem, let img = queue.obscured(prev) {
+                        Image(decorative: img, scale: 1, orientation: .up)
+                            .resizable().scaledToFit()
+                            .frame(width: display.width, height: display.height)
+                            .offset(x: -display.width)
+                            .allowsHitTesting(false)
+                    }
+                }
                 // (1) ZOOM/PAN SURFACE.
                 ZStack {
                     if exiting, let exitImg = triageExitImage {
@@ -467,19 +507,10 @@ struct ReviewView: View {
                                               withAnimation(.spring()) { drag = .zero; saveFold = 0; browseDrag = 0 }
                                           },
                                           onBrowseChanged: { dx in
-                                              browseDrag = dx * 0.25
+                                              browsePan(dx, cardWidth: display.width)
                                           },
                                           onBrowseEnded: { dx in
-                                              let browseThreshold = threshold
-                                              if dx < -browseThreshold {
-                                                  withAnimation(.spring()) { browseDrag = 0 }
-                                                  commit(.skip)
-                                              } else if dx > browseThreshold {
-                                                  withAnimation(.spring()) { browseDrag = 0 }
-                                                  commit(.undo)
-                                              } else {
-                                                  withAnimation(.spring()) { browseDrag = 0 }
-                                              }
+                                              browseRelease(dx, cardWidth: display.width)
                                           })
                             .frame(width: display.width, height: display.height)
                     }
@@ -685,6 +716,48 @@ struct ReviewView: View {
     /// returns. Driven by the top-right reset button.
     private func resetZoom() {
         resetToken += 1
+    }
+
+    // MARK: horizontal paging (issue #6)
+    // Left/right swipe pages the carousel like Photos: the current photo tracks the finger 1:1 and,
+    // past a commit threshold, slides the rest of the way off-screen as its neighbour slides in (via
+    // `queue.jumpTo(currentIndex ± 1)`); below threshold it snaps back. This REPLACES the old parallax-
+    // spring-back that committed `.skip`/`.undo` (which only animated and never advanced the index).
+    // Vertical triage (down = save, up = trash) is untouched — the two axes are locked independently in
+    // ZoomableImageView, so a browse and a triage can never both be live.
+
+    /// Live finger tracking during a horizontal browse. The current card translates 1:1 with the
+    /// finger (`browseDrag = dx`) so it feels like dragging the photo across the viewport. At an end of
+    /// the tray there is no neighbour to reveal, so the pull RUBBER-BANDS (heavily damped) instead of
+    /// tracking into empty space — matching Photos' resistance at the first/last photo.
+    private func browsePan(_ dx: CGFloat, cardWidth: CGFloat) {
+        // Is there a neighbour in the drag direction? Left (dx < 0) reveals next; right (dx > 0) reveals previous.
+        let hasNeighbour = dx < 0 ? (nextItem != nil) : (previousItem != nil)
+        browseDrag = hasNeighbour ? dx : dx * 0.2   // 1:1 when a neighbour can slide in; rubber-band at the ends
+    }
+
+    /// Commit or cancel a horizontal browse on finger-up. Past the threshold (and with a neighbour to
+    /// page to), slide the current card the rest of the way off-screen while its neighbour slides in,
+    /// THEN move the queue's current index — the real interactive card for the new photo seats at fit
+    /// via the card's `.onChange(of: item.id)` reset, which also zeroes `browseDrag`. Below threshold
+    /// (or at an end with nothing to page to), spring back to centre. `jumpTo` clamps, so this is always
+    /// a safe no-op past the ends even if a neighbour check were ever skipped.
+    private func browseRelease(_ dx: CGFloat, cardWidth: CGFloat) {
+        let pageThreshold = threshold
+        if dx <= -pageThreshold, nextItem != nil {
+            // Left swipe -> next photo. Slide the current card off the LEFT edge as the next enters.
+            withAnimation(.easeOut(duration: 0.22)) { browseDrag = -cardWidth } completion: {
+                queue.jumpTo(queue.currentIndex + 1)   // .onChange(of: item.id) reseats at fit + zeroes browseDrag
+            }
+        } else if dx >= pageThreshold, previousItem != nil {
+            // Right swipe -> previous photo. Slide the current card off the RIGHT edge as the previous enters.
+            withAnimation(.easeOut(duration: 0.22)) { browseDrag = cardWidth } completion: {
+                queue.jumpTo(queue.currentIndex - 1)
+            }
+        } else {
+            // Below threshold, or no neighbour in that direction: snap the current photo back to centre.
+            withAnimation(.spring()) { browseDrag = 0 }
+        }
     }
 
     /// Commit a triage action. `seedOffset` is the LIVE release offset when the action came from a SWIPE
