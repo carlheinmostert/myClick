@@ -53,8 +53,14 @@ final class BatchRunner {
         }
         var registry = TestCaseRegistry.load(testbenchRoot: testbenchRoot)
         registry = registry.registering(photoHashes.map { (hash: $0.hash, photo: $0.url.lastPathComponent) })
-        registry.save(testbenchRoot: testbenchRoot)
+        do {
+            try registry.save(testbenchRoot: testbenchRoot)
+        } catch {
+            fputs("[TestBench] ERROR: could not write testcases.json: \(error)\n", stderr)
+            exit(1)
+        }
         let numberForHash = Dictionary(uniqueKeysWithValues: registry.cases.map { ($0.hash, $0.number) })
+        let hashForURL = Dictionary(uniqueKeysWithValues: photoHashes.map { ($0.url, $0.hash) })
 
         // Create run output folder.
         let timestamp = ISO8601DateFormatter().string(from: Date())
@@ -82,7 +88,7 @@ final class BatchRunner {
             print("  -> \(photoURL.lastPathComponent)")
 
             // Hash already computed above for the registry.
-            guard let hash = photoHashes.first(where: { $0.url == photoURL })?.hash,
+            guard let hash = hashForURL[photoURL],
                   let testCaseNumber = numberForHash[hash] else {
                 fputs("    [WARN] No registry entry for \(photoURL.lastPathComponent) — skipping\n", stderr)
                 continue

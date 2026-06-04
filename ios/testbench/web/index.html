@@ -445,8 +445,8 @@ function renderPhotoCard(manifest, sidecar, timestamp) {
 
   ['viewfinder', 'postshutter'].forEach(pipeline => {
     const imgPath = pipeline === 'viewfinder'
-      ? entry.viewfinderImagePath
-      : entry.postshutterImagePath;
+      ? entry?.viewfinderImagePath
+      : entry?.postshutterImagePath;
     const imgURL = `${RUNS_BASE}/${timestamp}/${imgPath}`;
     const faces  = sidecar[pipeline] || [];
 

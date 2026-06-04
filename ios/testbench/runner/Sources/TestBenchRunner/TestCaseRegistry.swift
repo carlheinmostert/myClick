@@ -52,12 +52,11 @@ extension TestCaseRegistry {
         return decoded
     }
 
-    func save(testbenchRoot: URL) {
+    func save(testbenchRoot: URL) throws {
         let url = testbenchRoot.appendingPathComponent("testcases.json")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(self) {
-            try? data.write(to: url)
-        }
+        let data = try encoder.encode(self)
+        try data.write(to: url)
     }
 }
