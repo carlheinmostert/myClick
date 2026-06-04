@@ -68,16 +68,21 @@ public struct RecognitionEngine {
 
     // MARK: - Public paths
 
-    /// FAST single-pass path (live viewfinder equivalent). Runs the base `FaceDetector` once on the
-    /// upright image, then the shared crop -> embed -> match kernel per face. Returns EVERY detected
-    /// face (matches AND strangers). Returns nil if detection throws (fail-closed).
+    /// FAST single-pass path (live viewfinder equivalent). Runs the pipeline's own single-pass detect
+    /// once on the upright image, then the shared crop -> embed -> match kernel per face. Returns EVERY
+    /// detected face (matches AND strangers). Returns nil if detection throws (fail-closed).
+    ///
+    /// Detection here goes through `pipeline.detectFaces` (not the still path's tiled/base detectors):
+    /// this is the verbatim relocation of `FrameProcessor`'s old single-pass detect, and in
+    /// `DefaultRecognitionPipeline` that IS a `FaceDetector`, so production behaviour is unchanged while
+    /// an injected pipeline (tests) still drives detection.
     public func recognizeLive(in image: CGImage,
                               orientation: CGImagePropertyOrientation,
                               against roster: [EnrolledPerson]) -> [RecognizedFace]? {
         let upright = Self.makeUpright(image, orientation: orientation)
         let faces: [FaceBox]
         do {
-            faces = try baseDetector.detectFaces(in: upright)
+            faces = try pipeline.detectFaces(in: upright)
         } catch {
             return nil   // detector failed: cannot decide -> fail closed
         }
@@ -86,12 +91,23 @@ public struct RecognitionEngine {
 
     /// THOROUGH multi-pass path (shutter still equivalent). Relocates `CaptureProcessor.process`'s
     /// detection: the tiled pass, the in-plane rotation passes (`ImageRotation` + `RotatedBoxMapping`),
-    /// the secondary-detector union, the concurrent fan-out, and the final `BoxMerging` NMS. Then the
-    /// shared crop -> embed -> match kernel per merged face. (No head-fallback, no ReviewItem — those
-    /// stay app-side.) Returns nil if the tiled pass throws (fail-closed).
+    /// the temporal/burst union (gated, see below), the secondary-detector union, the concurrent
+    /// fan-out, and the final `BoxMerging` NMS. Then the shared crop -> embed -> match kernel per
+    /// merged face. (No head-fallback, no ReviewItem — those stay app-side.) Returns nil if the tiled
+    /// pass throws (fail-closed).
+    ///
+    /// - Parameter recentLiveBoxes: face boxes carried forward from recent live-preview frames,
+    ///   normalised to the live frame's [0,1] space (origin top-left). Unioned into the candidate set
+    ///   ONLY when `temporalUnionEnabled` is true. The normalisation makes the scale to the still
+    ///   resolution-independent, but it assumes the live preview and the still share aspect ratio and
+    ///   orientation; that mapping is not yet verified on device, which is why the union is gated off
+    ///   by default. Over-detection here is otherwise safe (fail-closed + reviewable); a mis-placed box
+    ///   is the one failure we will not risk. The bench passes none, so the default leaves it unaffected.
     public func recognizeStill(in image: CGImage,
                                orientation: CGImagePropertyOrientation,
-                               against roster: [EnrolledPerson]) -> [RecognizedFace]? {
+                               against roster: [EnrolledPerson],
+                               recentLiveBoxes: [CGRect] = [],
+                               temporalUnionEnabled: Bool = false) -> [RecognizedFace]? {
         let upright = Self.makeUpright(image, orientation: orientation)
         let originalSize = CGSize(width: upright.width, height: upright.height)
 
@@ -157,10 +173,26 @@ public struct RecognitionEngine {
 
         if tiledFailed { return nil }   // detection failed -> fail closed
 
-        // Deterministic reassembly: tiled, then rotations (rotationAngles order), then secondaries
-        // (array order). Identical to the serial candidate list, so NMS output is unchanged.
+        // Deterministic reassembly: tiled, then rotations (rotationAngles order), then temporal
+        // (gated), then secondaries (array order). Identical to the serial candidate list, so NMS
+        // output is unchanged.
         var candidates: [FaceBox] = slots[tiledIndex]
         for a in 0..<nRotations { candidates.append(contentsOf: slots[rotationBase + a]) }
+
+        // Temporal/burst union (gated OFF by default). Scale normalised live boxes into still pixel
+        // coords and union them in BEFORE the secondaries, exactly where the serial pipeline placed
+        // them. Empty / out-of-frame boxes are dropped. Off by default, so the bench (which passes
+        // none) and any caller that leaves the flag off are byte-for-byte unchanged.
+        if temporalUnionEnabled {
+            for n in recentLiveBoxes {
+                let r = CGRect(x: n.minX * originalSize.width, y: n.minY * originalSize.height,
+                               width: n.width * originalSize.width, height: n.height * originalSize.height)
+                    .integral.intersection(CGRect(origin: .zero, size: originalSize))
+                guard !r.isEmpty else { continue }
+                candidates.append(FaceBox(rect: r))
+            }
+        }
+
         for s in 0..<nSecondary { candidates.append(contentsOf: slots[secondaryBase + s]) }
 
         // Merge all passes into one box per face (NMS), then decide per merged face.
