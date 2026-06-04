@@ -77,47 +77,49 @@ final class CIReporter {
                 continue
             }
 
+            func faceMatches(_ actual: FaceResult, _ expected: GroundTruthFace) -> String? {
+                if actual.decision != expected.expectedDecision {
+                    return "expected=\(expected.expectedDecision) got=\(actual.decision)"
+                }
+                if actual.score < expected.expectedScoreMin {
+                    return "score \(String(format: "%.2f", actual.score)) < \(String(format: "%.2f", expected.expectedScoreMin))"
+                }
+                if expected.expectedDecision == "recognised",
+                   let want = expected.expectedPerson, actual.name != want {
+                    return "expected person=\(want) got=\(actual.name ?? "nil")"
+                }
+                return nil
+            }
+
             for expected in record.faces {
                 let idx = expected.index
 
                 // Viewfinder check
                 viewfinderTotal += 1
                 if idx < vfResults.count {
-                    let actual = vfResults[idx]
-                    if actual.decision == expected.expectedDecision
-                       && actual.score >= expected.expectedScoreMin {
-                        viewfinderPass += 1
-                    } else {
-                        failMessages.append(
-                            "viewfinder face[\(idx)]: expected=\(expected.expectedDecision) got=\(actual.decision) (score \(String(format: "%.2f", actual.score)) < \(String(format: "%.2f", expected.expectedScoreMin)))"
-                        )
-                    }
+                    if let why = faceMatches(vfResults[idx], expected) {
+                        failMessages.append("viewfinder face \(record.testCase).\(idx + 1): \(why)")
+                    } else { viewfinderPass += 1 }
                 } else {
-                    failMessages.append("viewfinder face[\(idx)]: face no longer detected")
+                    failMessages.append("viewfinder face \(record.testCase).\(idx + 1): face no longer detected")
                 }
 
                 // Post-shutter check
                 postShutterTotal += 1
                 if idx < psResults.count {
-                    let actual = psResults[idx]
-                    if actual.decision == expected.expectedDecision
-                       && actual.score >= expected.expectedScoreMin {
-                        postShutterPass += 1
-                    } else {
-                        failMessages.append(
-                            "postshutter face[\(idx)]: expected=\(expected.expectedDecision) got=\(actual.decision) (score \(String(format: "%.2f", actual.score)) < \(String(format: "%.2f", expected.expectedScoreMin)))"
-                        )
-                    }
+                    if let why = faceMatches(psResults[idx], expected) {
+                        failMessages.append("postshutter face \(record.testCase).\(idx + 1): \(why)")
+                    } else { postShutterPass += 1 }
                 } else {
-                    failMessages.append("postshutter face[\(idx)]: face no longer detected")
+                    failMessages.append("postshutter face \(record.testCase).\(idx + 1): face no longer detected")
                 }
             }
 
             if failMessages.isEmpty {
-                print("PASS: \(record.photo) (viewfinder: \(viewfinderPass)/\(viewfinderTotal), postshutter: \(postShutterPass)/\(postShutterTotal))")
+                print("PASS: case \(record.testCase) (\(record.photo)) viewfinder: \(viewfinderPass)/\(viewfinderTotal), postshutter: \(postShutterPass)/\(postShutterTotal)")
             } else {
                 for msg in failMessages {
-                    print("FAIL: \(record.photo) \(msg)")
+                    print("FAIL: \(msg)")
                 }
                 allPassed = false
             }

@@ -7,37 +7,48 @@ struct VerdictRequest: Codable {
     let faceIndex: Int
     let verdict: String         // "correct" | "wrong"
     let correctedLabel: String  // "recognised" | "stranger"
+    let expectedPerson: String? // roster name when correcting to a recognised face
 
     enum CodingKeys: String, CodingKey {
         case photoHash = "photo_hash"
         case faceIndex = "face_index"
         case verdict
         case correctedLabel = "corrected_label"
+        case expectedPerson = "expected_person"
     }
+
 }
 
 struct GroundTruthFace: Codable {
     let index: Int
-    let expectedDecision: String  // "recognised" | "stranger"
+    let expectedDecision: String   // "recognised" | "stranger"
+    let expectedPerson: String?    // roster name for recognised; nil for stranger
     let expectedScoreMin: Double
 
     enum CodingKeys: String, CodingKey {
         case index
         case expectedDecision = "expected_decision"
+        case expectedPerson = "expected_person"
         case expectedScoreMin = "expected_score_min"
     }
 }
 
 struct GroundTruthRecord: Codable {
+    let testCase: Int
     let hash: String
     let photo: String
     var faces: [GroundTruthFace]
+
+    enum CodingKeys: String, CodingKey {
+        case testCase = "test_case"
+        case hash, photo, faces
+    }
 }
 
 // MARK: - Verdict server
 //
 // Minimal HTTP server that listens on localhost:8081 and persists verdicts
-// from the HTML harness to ground-truth/<photo_hash>.json.
+// from the HTML harness to ground-truth/<number>.json.
 
 final class VerdictServer: NSObject {
     let testbenchRoot: URL
@@ -49,11 +60,17 @@ final class VerdictServer: NSObject {
     // Populated by scanning all run manifests at start.
     private var hashToPhotoName: [String: String] = [:]
 
+    // In-memory test-case lookup: hash -> permanent number (from testcases.json).
+    private var hashToNumber: [String: Int] = [:]
+
+    private let isoFormatter = ISO8601DateFormatter()
+
     init(testbenchRoot: URL, port: UInt16) {
         self.testbenchRoot = testbenchRoot
         self.port = port
         super.init()
         loadHashIndex()
+        loadNumberIndex()
     }
 
     // MARK: - Hash index
@@ -79,6 +96,12 @@ final class VerdictServer: NSObject {
             }
         }
         print("[VerdictServer] Indexed \(hashToPhotoName.count) photo hash(es) from runs/")
+    }
+
+    private func loadNumberIndex() {
+        let registry = TestCaseRegistry.load(testbenchRoot: testbenchRoot)
+        hashToNumber = Dictionary(uniqueKeysWithValues: registry.cases.map { ($0.hash, $0.number) })
+        print("[VerdictServer] Indexed \(hashToNumber.count) test-case number(s) from testcases.json")
     }
 
     // MARK: - HTTP server (using POSIX sockets + CFSocket)
@@ -212,6 +235,20 @@ final class VerdictServer: NSObject {
                 responseStatus = "400 Bad Request"
                 responseBody = "{\"error\": \"could not parse body\"}"
             }
+        } else if requestStr.hasPrefix("POST /note") {
+            if let bodyRange = requestStr.range(of: "\r\n\r\n"),
+               let bodyData = requestStr[bodyRange.upperBound...].data(using: .utf8) {
+                do {
+                    let noteReq = try JSONDecoder().decode(NoteRequest.self, from: bodyData)
+                    try persistNote(noteReq)
+                } catch {
+                    responseStatus = "400 Bad Request"
+                    responseBody = "{\"error\": \"\(error.localizedDescription)\"}"
+                }
+            } else {
+                responseStatus = "400 Bad Request"
+                responseBody = "{\"error\": \"could not parse body\"}"
+            }
         } else {
             responseStatus = "404 Not Found"
             responseBody = "{\"error\": \"not found\"}"
@@ -240,7 +277,12 @@ final class VerdictServer: NSObject {
         let gtDir = testbenchRoot.appendingPathComponent("ground-truth")
         try FileManager.default.createDirectory(at: gtDir, withIntermediateDirectories: true)
 
-        let recordURL = gtDir.appendingPathComponent("\(verdict.photoHash).json")
+        guard let number = hashToNumber[verdict.photoHash] else {
+            throw NSError(domain: "VerdictServer", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch, then restart the server"])
+        }
+
+        let recordURL = gtDir.appendingPathComponent("\(number).json")
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -252,13 +294,16 @@ final class VerdictServer: NSObject {
             record = decoded
         } else {
             let photoName = hashToPhotoName[verdict.photoHash] ?? "unknown"
-            record = GroundTruthRecord(hash: verdict.photoHash, photo: photoName, faces: [])
+            record = GroundTruthRecord(testCase: number, hash: verdict.photoHash, photo: photoName, faces: [])
         }
 
         // The expected decision is the label the harness sends: on "approve" it's
         // the pipeline's own decision, on "correct" it's the opposite the user
         // picked. Either way it arrives as corrected_label.
         let expectedDecision = verdict.correctedLabel
+
+        // The named person is only meaningful for a recognised face.
+        let expectedPerson = expectedDecision == "recognised" ? verdict.expectedPerson : nil
 
         // Upsert the face entry. Floor the score by the EXPECTED DECISION, not by
         // whether the verdict was "approve": a recognised face must stay above the
@@ -268,6 +313,7 @@ final class VerdictServer: NSObject {
         let faceEntry = GroundTruthFace(
             index: verdict.faceIndex,
             expectedDecision: expectedDecision,
+            expectedPerson: expectedPerson,
             expectedScoreMin: expectedDecision == "recognised" ? RECOGNITION_THRESHOLD : 0.0
         )
         if let idx = record.faces.firstIndex(where: { $0.index == verdict.faceIndex }) {
@@ -279,6 +325,47 @@ final class VerdictServer: NSObject {
 
         let data = try encoder.encode(record)
         try data.write(to: recordURL)
-        print("[VerdictServer] Persisted verdict for \(verdict.photoHash) face[\(verdict.faceIndex)]")
+        print("[VerdictServer] Persisted verdict for case \(number) face[\(verdict.faceIndex)]")
+    }
+
+    private func persistNote(_ req: NoteRequest) throws {
+        let fbDir = testbenchRoot.appendingPathComponent("feedback")
+        try FileManager.default.createDirectory(at: fbDir, withIntermediateDirectories: true)
+
+        guard let number = hashToNumber[req.photoHash] else {
+            throw NSError(domain: "VerdictServer", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch, then restart the server"])
+        }
+
+        let url = fbDir.appendingPathComponent("\(number).json")
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+
+        var record: FeedbackRecord
+        if let existing = try? Data(contentsOf: url),
+           let decoded = try? decoder.decode(FeedbackRecord.self, from: existing) {
+            record = decoded
+        } else {
+            let photoName = hashToPhotoName[req.photoHash] ?? "unknown"
+            record = FeedbackRecord(testCase: number, hash: req.photoHash, photo: photoName,
+                                    compositionNote: "", faces: [], updatedAt: "")
+        }
+
+        if let faceIndex = req.faceIndex {
+            if let i = record.faces.firstIndex(where: { $0.index == faceIndex }) {
+                record.faces[i].note = req.note
+            } else {
+                record.faces.append(FeedbackFaceNote(index: faceIndex, note: req.note))
+            }
+            record.faces.sort { $0.index < $1.index }
+        } else {
+            record.compositionNote = req.note
+        }
+        record.updatedAt = isoFormatter.string(from: Date())
+
+        let data = try encoder.encode(record)
+        try data.write(to: url)
+        print("[VerdictServer] Persisted note for case \(number) \(req.faceIndex.map { "face[\($0)]" } ?? "composition")")
     }
 }

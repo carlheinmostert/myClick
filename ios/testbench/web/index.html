@@ -198,8 +198,8 @@
 
     .verdict-saved {
       position: absolute;
-      bottom: -24px;
-      left: 0;
+      bottom: 2px;
+      left: 2px;
       font-size: 10px;
       background: #444;
       color: #ddd;
@@ -229,6 +229,10 @@
     }
 
     #toast.visible { opacity: 1; }
+
+    .face-should-be, .face-note { font-size: 11px; margin-left: 4px; }
+    .composition-note { display:block; width:100%; margin:8px 0 0; padding:6px 8px;
+      background:#161616; border:1px solid #333; color:#ddd; border-radius:4px; font-size:0.8rem; }
   </style>
 </head>
 <body>
@@ -316,16 +320,27 @@ async function loadSidecar(timestamp, sidecarPath) {
   return await res.json();
 }
 
+async function loadFeedback(testCase) {
+  if (testCase === undefined || testCase === null) return null;
+  try { const r = await fetch(`../feedback/${testCase}.json`); return r.ok ? await r.json() : null; } catch (_) { return null; }
+}
+
+async function loadGroundTruth(testCase) {
+  if (testCase === undefined || testCase === null) return null;
+  try { const r = await fetch(`../ground-truth/${testCase}.json`); return r.ok ? await r.json() : null; } catch (_) { return null; }
+}
+
 // ---------------------------------------------------------------------------
 // Verdict submission
 // ---------------------------------------------------------------------------
-async function submitVerdict(photoHash, faceIndex, verdict, correctedLabel) {
+async function submitVerdict(photoHash, faceIndex, verdict, correctedLabel, expectedPerson) {
   const payload = {
     photo_hash: photoHash,
     face_index: faceIndex,
     verdict: verdict,
     corrected_label: correctedLabel
   };
+  if (expectedPerson) payload.expected_person = expectedPerson;
   try {
     const res = await fetch(`${VERDICT_SERVER}/verdict`, {
       method: 'POST',
@@ -344,10 +359,27 @@ async function submitVerdict(photoHash, faceIndex, verdict, correctedLabel) {
   }
 }
 
+async function submitNote(photoHash, faceIndex, note) {
+  const payload = { photo_hash: photoHash, note: note };
+  if (faceIndex !== null && faceIndex !== undefined) payload.face_index = faceIndex;
+  try {
+    const res = await fetch(`${VERDICT_SERVER}/note`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error(`Server responded ${res.status}`);
+    showToast('Note saved');
+  } catch (err) {
+    showToast(`Couldn't save note: ${err.message} — see console`, 4000);
+    console.error('Note POST failed:', err);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // DOM rendering
 // ---------------------------------------------------------------------------
-function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline) {
+function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterNames, feedback, groundTruth) {
   // Wait for the image to have layout dimensions.
   function place() {
     const imgW = imgEl.naturalWidth  || imgEl.offsetWidth;
@@ -408,11 +440,61 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline) {
 
       actions.appendChild(approveBtn);
       actions.appendChild(correctBtn);
+
+      // "Should be" dropdown — roster names + stranger + not a face.
+      const select = document.createElement('select');
+      select.className = 'face-should-be';
+      ['(should be…)', ...(rosterNames || []), 'stranger', 'not a face'].forEach((opt, oi) => {
+        const o = document.createElement('option');
+        o.value = oi === 0 ? '' : opt;
+        o.textContent = opt;
+        select.appendChild(o);
+      });
+      select.addEventListener('change', (e) => {
+        e.stopPropagation();
+        const v = select.value;
+        if (!v) return;
+        if (v === 'stranger' || v === 'not a face') {
+          // "not a face" is recorded as stranger; no third decision value exists yet
+          submitVerdict(photoHash, i, 'wrong', 'stranger');
+        } else {
+          submitVerdict(photoHash, i, 'wrong', 'recognised', v);
+        }
+        savedEl.classList.add('visible');
+        savedEl.textContent = 'recorded: ' + ((v === 'stranger' || v === 'not a face') ? 'stranger' : v);
+      });
+      actions.appendChild(select);
+
+      // Free-text per-face note, auto-saving on blur.
+      const noteInput = document.createElement('input');
+      noteInput.type = 'text';
+      noteInput.className = 'face-note';
+      noteInput.placeholder = 'note…';
+      noteInput.addEventListener('click', (e) => e.stopPropagation());
+      noteInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); noteInput.blur(); } });
+      noteInput.addEventListener('blur', () => {
+        if (noteInput.value.trim()) submitNote(photoHash, i, noteInput.value.trim());
+      });
+      actions.appendChild(noteInput);
+
       tag.appendChild(actions);
 
       const savedEl = document.createElement('div');
       savedEl.className = 'verdict-saved';
       tag.appendChild(savedEl);
+
+      // Rehydrate saved per-face note.
+      const fbNote = feedback && feedback.faces && feedback.faces.find(f => f.index === i);
+      if (fbNote && fbNote.note) noteInput.value = fbNote.note;
+
+      // Rehydrate ground-truth verdict (shown persistently).
+      const gt = groundTruth && groundTruth.faces && groundTruth.faces.find(f => f.index === i);
+      if (gt) {
+        savedEl.classList.add('visible');
+        savedEl.textContent = 'recorded: ' + (gt.expected_person || gt.expected_decision || '?');
+        select.value = gt.expected_person ? gt.expected_person
+                      : (gt.expected_decision === 'stranger' ? 'stranger' : '');
+      }
 
       container.appendChild(tag);
     });
@@ -425,26 +507,39 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline) {
   }
 }
 
-function renderPhotoCard(manifest, sidecar, timestamp) {
+function renderPhotoCard(manifest, sidecar, timestamp, feedback, groundTruth) {
   const card = document.createElement('div');
   card.className = 'photo-card';
+
+  const entry = manifest.entries.find(e => e.photo === sidecar.photo);
+  const caseNo = entry ? entry.testCase : '?';
 
   const header = document.createElement('div');
   header.className = 'photo-card-header';
   header.innerHTML = `
-    <h3>${sidecar.photo}</h3>
+    <h3>Test case ${caseNo} — ${sidecar.photo}</h3>
     <span class="hash">${sidecar.hash.slice(0, 16)}...</span>
   `;
   card.appendChild(header);
+
+  const comp = document.createElement('input');
+  comp.type = 'text';
+  comp.className = 'composition-note';
+  comp.placeholder = 'composition note for the whole picture…';
+  comp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); comp.blur(); } });
+  comp.addEventListener('blur', () => {
+    if (comp.value.trim()) submitNote(sidecar.hash, null, comp.value.trim());
+  });
+  comp.value = (feedback && feedback.composition_note) || '';
+  card.appendChild(comp);
 
   const pipelines = document.createElement('div');
   pipelines.className = 'pipelines';
 
   ['viewfinder', 'postshutter'].forEach(pipeline => {
-    const entry = manifest.entries.find(e => e.photo === sidecar.photo);
     const imgPath = pipeline === 'viewfinder'
-      ? entry.viewfinderImagePath
-      : entry.postshutterImagePath;
+      ? entry?.viewfinderImagePath
+      : entry?.postshutterImagePath;
     const imgURL = `${RUNS_BASE}/${timestamp}/${imgPath}`;
     const faces  = sidecar[pipeline] || [];
 
@@ -465,7 +560,7 @@ function renderPhotoCard(manifest, sidecar, timestamp) {
     img.alt = `${pipeline} — ${sidecar.photo}`;
     wrapper.appendChild(img);
 
-    renderFaceOverlay(wrapper, img, faces, sidecar.hash, pipeline);
+    renderFaceOverlay(wrapper, img, faces, sidecar.hash, pipeline, manifest.rosterNames, feedback, groundTruth);
 
     pane.appendChild(wrapper);
     pipelines.appendChild(pane);
@@ -513,7 +608,11 @@ async function selectRun(timestamp) {
   for (const entry of manifest.entries) {
     try {
       const sidecar = await loadSidecar(timestamp, entry.sidecarPath);
-      const card = renderPhotoCard(manifest, sidecar, timestamp);
+      const [feedback, groundTruth] = await Promise.all([
+        loadFeedback(entry.testCase),
+        loadGroundTruth(entry.testCase)
+      ]);
+      const card = renderPhotoCard(manifest, sidecar, timestamp, feedback, groundTruth);
       grid.appendChild(card);
     } catch (err) {
       const errCard = document.createElement('div');

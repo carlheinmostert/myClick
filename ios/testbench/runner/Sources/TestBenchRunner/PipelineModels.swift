@@ -20,6 +20,7 @@ struct PhotoSidecar: Codable {
 }
 
 struct ManifestEntry: Codable {
+    let testCase: Int?
     let photo: String
     let sidecarPath: String
     let viewfinderImagePath: String
@@ -28,5 +29,6 @@ struct ManifestEntry: Codable {
 
 struct Manifest: Codable {
     let timestamp: String
+    let rosterNames: [String]?
     let entries: [ManifestEntry]
 }

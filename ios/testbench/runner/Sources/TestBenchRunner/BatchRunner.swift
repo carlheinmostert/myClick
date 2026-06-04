@@ -45,6 +45,23 @@ final class BatchRunner {
             return
         }
 
+        // Maintain the permanent test-case registry. Hash every input photo, then
+        // register (assigning numbers to any new ones) in sorted-filename order.
+        let photoHashes: [(url: URL, hash: String)] = allItems.compactMap { url in
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return (url, sha256Hex(data))
+        }
+        var registry = TestCaseRegistry.load(testbenchRoot: testbenchRoot)
+        registry = registry.registering(photoHashes.map { (hash: $0.hash, photo: $0.url.lastPathComponent) })
+        do {
+            try registry.save(testbenchRoot: testbenchRoot)
+        } catch {
+            fputs("[TestBench] ERROR: could not write testcases.json: \(error)\n", stderr)
+            exit(1)
+        }
+        let numberForHash = Dictionary(uniqueKeysWithValues: registry.cases.map { ($0.hash, $0.number) })
+        let hashForURL = Dictionary(uniqueKeysWithValues: photoHashes.map { ($0.url, $0.hash) })
+
         // Create run output folder.
         let timestamp = ISO8601DateFormatter().string(from: Date())
             .replacingOccurrences(of: ":", with: "-")
@@ -70,15 +87,12 @@ final class BatchRunner {
             let photoName = photoURL.deletingPathExtension().lastPathComponent
             print("  -> \(photoURL.lastPathComponent)")
 
-            // Hash the photo content.
-            let photoData: Data
-            do {
-                photoData = try Data(contentsOf: photoURL)
-            } catch {
-                fputs("    [WARN] Could not read file: \(error)\n", stderr)
+            // Hash already computed above for the registry.
+            guard let hash = hashForURL[photoURL],
+                  let testCaseNumber = numberForHash[hash] else {
+                fputs("    [WARN] No registry entry for \(photoURL.lastPathComponent) — skipping\n", stderr)
                 continue
             }
-            let hash = sha256Hex(photoData)
 
             // Run viewfinder pipeline.
             let viewfinderResults: [FaceResult]
@@ -157,6 +171,7 @@ final class BatchRunner {
             }
 
             manifestEntries.append(ManifestEntry(
+                testCase: testCaseNumber,
                 photo: photoURL.lastPathComponent,
                 sidecarPath: sidecarName,
                 viewfinderImagePath: viewfinderImageName,
@@ -165,7 +180,11 @@ final class BatchRunner {
         }
 
         // Write manifest.
-        let manifest = Manifest(timestamp: timestamp, entries: manifestEntries)
+        let manifest = Manifest(
+            timestamp: timestamp,
+            rosterNames: roster.map { $0.name },
+            entries: manifestEntries
+        )
         let manifestURL = runDir.appendingPathComponent("manifest.json")
         do {
             let data = try encoder.encode(manifest)
