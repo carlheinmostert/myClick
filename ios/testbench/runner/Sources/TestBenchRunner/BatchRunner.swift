@@ -10,7 +10,8 @@ final class BatchRunner {
     }
 
     func run() {
-        // Load dev-account embedding (fail loud if missing or malformed).
+        // Load dev-account embedding (fail loud if missing or malformed). This is
+        // the fallback roster source when fixtures/roster.json is absent.
         let devEmbedding: DevEmbedding
         do {
             devEmbedding = try DevEmbedding(testbenchRoot: testbenchRoot)
@@ -19,6 +20,11 @@ final class BatchRunner {
             fputs("[TestBench] Copy fixtures/embedding.json.example to fixtures/embedding.json and populate it with your dev-account embedding.\n", stderr)
             exit(1)
         }
+
+        // Prefer the real device roster (fixtures/roster.json); fall back to the
+        // single-person dev roster built from the embedding above.
+        let roster = loadRoster(testbenchRoot: testbenchRoot, devEmbedding: devEmbedding)
+        print("[TestBench] Roster: \(roster.count) person(s) — \(roster.map { $0.name }.joined(separator: ", "))")
 
         // Collect input photos.
         let inputDir = testbenchRoot.appendingPathComponent("input")
@@ -79,7 +85,7 @@ final class BatchRunner {
             do {
                 viewfinderResults = try runViewfinderPipeline(
                     imageURL: photoURL,
-                    devEmbedding: devEmbedding
+                    roster: roster
                 )
             } catch {
                 fputs("    [WARN] Viewfinder pipeline failed: \(error)\n", stderr)
@@ -91,14 +97,22 @@ final class BatchRunner {
             do {
                 postShutterResults = try runPostShutterPipeline(
                     imageURL: photoURL,
-                    devEmbedding: devEmbedding
+                    roster: roster
                 )
             } catch {
                 fputs("    [WARN] Post-shutter pipeline failed: \(error)\n", stderr)
                 continue
             }
 
-            print("    viewfinder: \(viewfinderResults.count) face(s), postshutter: \(postShutterResults.count) face(s)")
+            func describe(_ faces: [FaceResult]) -> String {
+                guard !faces.isEmpty else { return "none" }
+                return faces.map { f in
+                    let label = f.decision == "recognised" ? (f.name ?? "recognised") : "stranger"
+                    return "\(label)(\(String(format: "%.2f", f.score)))"
+                }.joined(separator: ", ")
+            }
+            print("    viewfinder: \(viewfinderResults.count) face(s) [\(describe(viewfinderResults))]")
+            print("    postshutter: \(postShutterResults.count) face(s) [\(describe(postShutterResults))]")
 
             // Render annotated images.
             let viewfinderImageName = "\(photoName)_viewfinder.jpg"

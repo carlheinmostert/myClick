@@ -8,6 +8,8 @@ struct FaceResult: Codable {
     let box: [Double]
     let decision: String  // "recognised" | "stranger"
     let score: Double
+    /// Name of the matched person for a recognised face; nil for a stranger.
+    let name: String?
 }
 
 struct PhotoSidecar: Codable {

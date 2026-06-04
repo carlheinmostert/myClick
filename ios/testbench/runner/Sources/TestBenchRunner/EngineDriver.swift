@@ -9,7 +9,7 @@ import RecognitionKit
 // no fabricated recognition logic here: detection, cropping, embedding, and
 // matching all live inside RecognitionKit. This file only:
 //   1. loads the raw image + its EXIF orientation,
-//   2. builds the engine and the one-person dev roster,
+//   2. builds the engine and the recognition roster,
 //   3. runs the two paths (live = viewfinder, still = post-shutter),
 //   4. maps each RecognizedFace to the bench's FaceResult.
 //
@@ -31,21 +31,45 @@ private func makeEngine() -> RecognitionEngine {
     RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: RECOGNITION_THRESHOLD))
 }
 
-/// Builds the one-person dev roster from the loaded pose templates.
-private func devRoster(_ devEmbedding: DevEmbedding) -> [EnrolledPerson] {
-    [EnrolledPerson(name: "dev", templates: devEmbedding.embeddings)]
+/// Loads the recognition roster for a run.
+///
+/// Preferred source is `fixtures/roster.json` — the app's REAL device roster,
+/// a JSON array of `EnrolledPerson` (each with `id`, `name`, and multi-pose
+/// `templates`). RecognitionKit's `EnrolledPerson`/`Embedding` decode it
+/// directly; `Embedding.init(from:)` re-normalises, which is fine.
+///
+/// If `roster.json` is absent, fall back to the single-person dev roster built
+/// from `fixtures/embedding.json` (so the bench still runs without a sync).
+func loadRoster(testbenchRoot: URL, devEmbedding: DevEmbedding) -> [EnrolledPerson] {
+    let rosterURL = testbenchRoot
+        .appendingPathComponent("fixtures")
+        .appendingPathComponent("roster.json")
+    if FileManager.default.fileExists(atPath: rosterURL.path) {
+        do {
+            let data = try Data(contentsOf: rosterURL)
+            let roster = try JSONDecoder().decode([EnrolledPerson].self, from: data)
+            if !roster.isEmpty {
+                return roster
+            }
+            fputs("[TestBench] WARN: fixtures/roster.json decoded to an empty roster — falling back to dev roster.\n", stderr)
+        } catch {
+            // Fail loud about the malformed sync, but still fall back so the bench runs.
+            fputs("[TestBench] WARN: could not decode fixtures/roster.json (\(error)) — falling back to dev roster.\n", stderr)
+        }
+    }
+    return [EnrolledPerson(name: "dev", templates: devEmbedding.embeddings)]
 }
 
 /// FAST path: `RecognitionEngine.recognizeLive`. Mirrors the live viewfinder.
 func runViewfinderPipeline(
     imageURL: URL,
-    devEmbedding: DevEmbedding
+    roster: [EnrolledPerson]
 ) throws -> [FaceResult] {
     guard let raw = loadRawCGImage(imageURL) else { throw PipelineError.cannotLoadImage(imageURL) }
     let orientation = exifOrientation(of: imageURL)
     let engine = makeEngine()
     guard let faces = engine.recognizeLive(in: raw, orientation: orientation,
-                                           against: devRoster(devEmbedding)) else {
+                                           against: roster) else {
         // nil = detector failed (fail-closed). Surface it as a thrown error so the
         // caller skips the photo, matching the previous behaviour.
         throw PipelineError.cannotLoadImage(imageURL)
@@ -56,13 +80,13 @@ func runViewfinderPipeline(
 /// THOROUGH path: `RecognitionEngine.recognizeStill`. Mirrors the post-shutter still.
 func runPostShutterPipeline(
     imageURL: URL,
-    devEmbedding: DevEmbedding
+    roster: [EnrolledPerson]
 ) throws -> [FaceResult] {
     guard let raw = loadRawCGImage(imageURL) else { throw PipelineError.cannotLoadImage(imageURL) }
     let orientation = exifOrientation(of: imageURL)
     let engine = makeEngine()
     guard let faces = engine.recognizeStill(in: raw, orientation: orientation,
-                                            against: devRoster(devEmbedding)) else {
+                                            against: roster) else {
         throw PipelineError.cannotLoadImage(imageURL)
     }
     return faces.map { faceResult($0, in: raw, orientation: orientation) }
@@ -88,7 +112,8 @@ private func faceResult(_ face: RecognizedFace,
     ]
     return FaceResult(box: box,
                       decision: face.isMatch ? "recognised" : "stranger",
-                      score: face.similarity)
+                      score: face.similarity,
+                      name: face.personName)
 }
 
 /// Upright pixel dimensions after applying `orientation` to a raw `rawWidth x rawHeight`
