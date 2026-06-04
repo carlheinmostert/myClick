@@ -76,25 +76,27 @@ final class SwipeActionTests: XCTestCase {
     }
 
     // MARK: save drag-driven fold mapping (CHANGE 1)
-    func test_saveFold_rightDrag_isZero() {
-        // rightward drag (undo direction) never folds the save card
-        XCTAssertEqual(saveDragFold(dragWidth: 90, threshold: t), 0, accuracy: 0.0001)
+    // The save drag is now VERTICAL-DOWN (build 61: the save-drag became vertical): a DOWNWARD
+    // (positive dragHeight) drag folds; upward/zero never folds. Mirrors discardPixelateAmount.
+    func test_saveFold_upDrag_isZero() {
+        // upward drag (discard direction) never folds the save card
+        XCTAssertEqual(saveDragFold(dragHeight: -90, threshold: t), 0, accuracy: 0.0001)
     }
     func test_saveFold_zeroDrag_isZero() {
-        XCTAssertEqual(saveDragFold(dragWidth: 0, threshold: t), 0, accuracy: 0.0001)
+        XCTAssertEqual(saveDragFold(dragHeight: 0, threshold: t), 0, accuracy: 0.0001)
     }
     func test_saveFold_atThreshold_isPartial() {
-        // at exactly the (left) threshold the card is partway folded (1 / 1.3)
-        XCTAssertEqual(saveDragFold(dragWidth: -t, threshold: t), 1 / 1.3, accuracy: 0.0001)
+        // at exactly the (down) threshold the card is partway folded (1 / 1.3)
+        XCTAssertEqual(saveDragFold(dragHeight: t, threshold: t), 1 / 1.3, accuracy: 0.0001)
     }
     func test_saveFold_at1Point3xThreshold_isOne() {
-        XCTAssertEqual(saveDragFold(dragWidth: -t * 1.3, threshold: t), 1, accuracy: 0.0001)
+        XCTAssertEqual(saveDragFold(dragHeight: t * 1.3, threshold: t), 1, accuracy: 0.0001)
     }
     func test_saveFold_aboveClamps_toOne() {
-        XCTAssertEqual(saveDragFold(dragWidth: -t * 5, threshold: t), 1, accuracy: 0.0001)
+        XCTAssertEqual(saveDragFold(dragHeight: t * 5, threshold: t), 1, accuracy: 0.0001)
     }
     func test_saveFold_zeroThreshold_isZero() {
-        XCTAssertEqual(saveDragFold(dragWidth: -100, threshold: 0), 0, accuracy: 0.0001)
+        XCTAssertEqual(saveDragFold(dragHeight: 100, threshold: 0), 0, accuracy: 0.0001)
     }
 
     // MARK: discard drag-down block-size ramp (CHANGE 2)
