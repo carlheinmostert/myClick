@@ -18,12 +18,41 @@ import SwiftUI
 /// a shadow, not coral) and DEEPENS as the photo goes over (`armed`). The icon + label sit on the dark
 /// inner half, so they are white with a subtle shadow for legibility against the dark->white sweep.
 enum DockShading {
-    /// The dark inner-edge tone (photo-facing). Near-black so the precipice reads as a true edge.
-    static let inner = Color(white: 0.10)
-    /// The mid tone the gradient passes through.
-    static let mid = Color(white: 0.42)
+    /// The dark inner-edge tone (photo-facing). NOT pure black — a soft charcoal so the inner edge eases
+    /// in gently with no discrete black band (build-66 fix). The cast shadow (below) supplies the
+    /// "precipice" depth; the gradient itself need not bottom out at black.
+    static let inner = Color(white: 0.16)
     /// The white outer-edge tone (screen edge — the edge the photo falls toward).
     static let outer = Color(white: 0.98)
+
+    /// Number of interior stops used to build the EASE-IN luminance ramp (build-66 fix). The previous
+    /// 3-stop linear gradient left a discrete black line at the dark (inner) end. We now place many stops
+    /// whose POSITIONS follow a gamma curve so the change is gentle near the dark inner edge and
+    /// accelerates "faster and faster" toward white at the outer edge — no hard black band, the rate of
+    /// lightening increasing toward white.
+    static let rampStops = 10
+    /// Ease-in exponent (gamma). > 1 biases the lightening toward the WHITE (outer) end: near the dark
+    /// inner edge successive stops are luminance-close (subtle), then they pull apart toward white.
+    static let rampGamma: Double = 2.4
+
+    /// The non-linear (ease-in) luminance ramp from the OUTER (white, screen) edge to the INNER (dark,
+    /// photo) edge. Stop `k` of `rampStops` sits at parametric position `t = k/(rampStops-1)` measured
+    /// from the white end; its luminance follows a gamma curve so the dark end ramps in gently (no
+    /// discrete black edge) and lightening accelerates toward white. Built once and reused by both docks.
+    static var rampGradientStops: [Gradient.Stop] {
+        let innerL = 0.16   // matches `inner`
+        let outerL = 0.98   // matches `outer`
+        return (0..<rampStops).map { k in
+            let t = Double(k) / Double(rampStops - 1)          // 0 at white (outer) -> 1 at dark (inner)
+            // We want the luminance to change SLOWLY near the dark (inner) edge — so successive dark-end
+            // stops are luminance-close and there is no discrete black band — and FASTER toward the white
+            // (outer) edge. `eased = (1 - t)^gamma` (gamma > 1) is flat as t -> 1 (gentle near dark) and
+            // steep as t -> 0 (accelerating toward white). It runs 1 at white -> 0 at dark.
+            let eased = pow(1.0 - t, rampGamma)
+            let lum = innerL + (outerL - innerL) * eased
+            return Gradient.Stop(color: Color(white: lum), location: t)
+        }
+    }
 
     // Cast-shadow geometry — the soft "precipice" the dock throws onto the photo at its inner edge.
     // Ported from the prototype's applyShade() at t = 0.70 (these are about the SHADOW depth, not the
@@ -65,11 +94,10 @@ struct EdgeDock: View {
     /// inner edge, WHITE at the outer edge. For the top dock the inner edge is the BOTTOM (toward the
     /// photo) and the outer edge is the TOP (screen); for the bottom dock it is reversed.
     private var gradient: LinearGradient {
-        let stops: [Gradient.Stop] = [
-            .init(color: DockShading.outer, location: 0.0),
-            .init(color: DockShading.mid, location: 0.55),
-            .init(color: DockShading.inner, location: 1.0),
-        ]
+        // EASE-IN luminance ramp (build-66 fix): many stops on a gamma curve, gentle near the dark inner
+        // edge (no discrete black band) and accelerating toward white at the outer (screen) edge. Stop
+        // locations run from the outer edge (0.0, white) to the inner edge (1.0, dark).
+        let stops = DockShading.rampGradientStops
         // outer edge -> inner edge
         let (start, end): (UnitPoint, UnitPoint) = edge == .top
             ? (.top, .bottom)   // top dock: outer = top (screen), inner = bottom (photo)

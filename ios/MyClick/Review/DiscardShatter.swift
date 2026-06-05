@@ -41,7 +41,13 @@ struct DiscardShatter: View {
     /// How far each strip lifts during the DRAG, as a fraction of its full travel (at engage == 1,
     /// finger at threshold): a partial tear/lift under the finger; the remainder lands on the commit
     /// ease-to-1 so the strips clear the dock.
-    static let liftOnset: CGFloat = 0.28
+    static let liftOnset: CGFloat = 0.55
+    /// Peak per-strip differential rise during the DRAG, in points: the amount by which a "high" strip
+    /// out-rises a "low" strip at full engage. THIS is what makes the cut VISIBLE — without it all 16
+    /// strips lift by the same amount and reassemble into the whole photo (the build-66 bug: "moves
+    /// straight up, no cutting"). Matches the prototype's variant-A ripple (per-strip stagger that
+    /// separates the columns as they tear).
+    static let tearSpread: CGFloat = 46
 
     var body: some View {
         GeometryReader { geo in
@@ -71,20 +77,43 @@ struct DiscardShatter: View {
     }
 
     /// One vertical strip: a full-width copy of the photo masked to column `i`, then translated up by its
-    /// share of the rise (a tear onset from `engage`, completed by `commit`, with a small per-strip
-    /// stagger so it ripples) and faded as it climbs into the dock.
+    /// share of the rise. The KEY to a visible cut (build-66 fix) is that strips do NOT rise uniformly:
+    /// during the DRAG each strip lifts by a DIFFERENT amount (`tearSpread` ripple) so the columns
+    /// visibly separate and the photo tears into 16 pieces under the finger, instead of sliding up as one
+    /// slab. The COMMIT phase then carries every strip the rest of the way up through the dock with a
+    /// per-strip stagger so the shred ripples across as it's consumed.
     private func strip(i: Int, photoW: CGFloat, fullTravel: CGFloat) -> some View {
-        let stripW = photoW / CGFloat(Self.strips)
+        let n = CGFloat(Self.strips)
+        let stripW = photoW / n
         let columnCentre = (CGFloat(i) + 0.5) * stripW
         let dx = columnCentre - displaySize.width / 2
-        // Per-strip stagger so the tear ripples across the photo rather than lifting as a slab. Applied
-        // to the COMMIT phase so the finger-drag tear stays uniform and only the final shred staggers.
-        let phase = CGFloat(i) / CGFloat(Self.strips) * 0.18
+
+        // --- VISIBLE TEAR under the finger (driven by `engage`). ---
+        // A per-strip ripple factor in 0...1 so adjacent columns lift by different amounts the moment the
+        // drag starts — this is the "cutting". A smooth wave across the columns plus an odd/even split
+        // gives a jagged shredded edge rather than a clean diagonal.
+        let wave = (1 - cos(CGFloat(i) / max(1, n - 1) * .pi * 2)) / 2     // 0..1..0 across the width
+        let oddEven: CGFloat = (i % 2 == 0) ? 0.0 : 1.0
+        let rippleFactor = 0.35 + 0.45 * wave + 0.20 * oddEven            // each column a distinct lift
+        // Base tear lift (uniform part) + the differential (what separates the columns).
+        let tearBase = engage * Self.liftOnset * min(fullTravel, Self.tearSpread * 3)
+        let tearDiff = engage * Self.tearSpread * rippleFactor
+        // A small horizontal drift so the columns also fan apart sideways as they tear (prototype jitter).
+        let tearX = engage * ((i % 2 == 0 ? -1 : 1) * 3 + (wave - 0.5) * 6)
+
+        // --- COMMIT carry: each strip finishes rising up through the dock, staggered so it ripples. ---
+        let phase = CGFloat(i) / n * 0.18
         let c = min(1, max(0, (commit - phase) / max(0.0001, 1 - phase)))
-        // Rise = a tear onset under the finger (engage * liftOnset of full travel) + the remaining travel
-        // on commit. At engage 0 / commit 0 the strip sits whole; at commit 1 it has fully cleared.
-        let p = min(1, engage * Self.liftOnset + c * (1 - Self.liftOnset))
-        let rise = fullTravel * p
+        // The drag has already lifted the strip by (tearBase + tearDiff); the commit carries it the
+        // REMAINING distance up to fullTravel. Blend so there is no jump from drag to commit.
+        let dragRise = tearBase + tearDiff
+        let rise = dragRise + c * max(0, fullTravel - dragRise)
+
+        // Fade only as the strip nears the top of its travel (so the tear stays fully visible during the
+        // drag and only the final climb into the shredder dims out).
+        let fadeProgress = fullTravel > 0 ? min(1, rise / fullTravel) : 0
+        let opacity = 1 - max(0, (fadeProgress - 0.55) / 0.45)   // opaque until 55% up, then fades out
+
         return Image(decorative: image, scale: 1, orientation: .up)
             .resizable()
             .scaledToFit()
@@ -95,9 +124,8 @@ struct DiscardShatter: View {
                     .frame(width: stripW, height: displaySize.height)
                     .offset(x: dx)
             )
-            // Tear + rise up toward / through the dock.
-            .offset(y: -rise)
-            // Fade as it climbs (fully gone at full rise).
-            .opacity(Double(1 - p))
+            // Tear + rise up toward / through the dock — per-strip so the columns visibly separate.
+            .offset(x: tearX, y: -rise)
+            .opacity(Double(opacity))
     }
 }

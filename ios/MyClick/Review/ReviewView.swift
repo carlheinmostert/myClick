@@ -194,6 +194,17 @@ struct ReviewView: View {
     /// The action the current drag would commit to right now (drives the armed pulse).
     private var activeCue: SwipeAction { swipeAction(translation: drag, threshold: threshold) }
 
+    /// True while a triage effect is COMMITTING (release past threshold, or a dock-button tap) — i.e. one
+    /// of the `*Commit` drivers is animating 0 -> 1. ONLY then is the live card unmounted (the overlay
+    /// finishes the effect on its own). While merely ENGAGED by a live drag (`*Commit == 0`) the card
+    /// stays mounted so its scroll-view pan recogniser keeps delivering events — the dead-drag fix (#38).
+    private var committing: Bool { discardCommit > 0 || saveCommit > 0 }
+
+    /// True while a triage effect overlay is mounted at all (engaged by a live drag OR committing). While
+    /// engaged-only, the live card is kept mounted but HIDDEN (opacity 0) so the overlay alone is visible
+    /// over the still-alive scroll view; on commit the card is unmounted entirely (see `committing`).
+    private var triageEffectMounted: Bool { shatterImage != nil || saveSettleImage != nil }
+
     /// The cards that sit BEHIND the focus card in Deck mode (CHANGE 2: index-based). Everything in
     /// the tray except the current item, in tray order starting just after it, so the deck shows the
     /// items the user will reach next rather than always the head of the queue.
@@ -230,11 +241,22 @@ struct ReviewView: View {
             if let item = queue.current {
                 switch item.status {
                 case .ready:
-                    // Hide the live card while the DISCARD shatter OR the FANCY SAVE beat plays, so we
-                    // don't see it sitting under the flying overlay. Skip/undo exits (and the Simple
-                    // save/discard slides) keep the card mounted but swap the scroll view for a SwiftUI
-                    // exit image (handled inside `card`).
-                    if shatterImage == nil && saveSettleImage == nil { card(for: item) }
+                    // ROOT-CAUSE FIX (#38, build 66): the live triage DRAG is a UIPanGestureRecognizer that
+                    // lives ON the scroll view INSIDE `card(for:)`. Previously this switch unmounted the
+                    // card the instant the effect overlay mounted (`shatterImage`/`saveSettleImage` set on
+                    // the first `.changed` event of the drag). Unmounting the card tore down the scroll view
+                    // and its in-flight pan recogniser, so the drag died after one frame — no further
+                    // `.changed`, no `.ended`, the strips/fold never progressed, and nothing committed. The
+                    // BUTTONS worked because they call `commit()` directly and animate the overlay's `commit`
+                    // driver, needing no live recogniser.
+                    //
+                    // FIX: keep the card MOUNTED while the overlay is only ENGAGED by the live drag (so the
+                    // recogniser keeps delivering events); unmount it only once a COMMIT is actually running
+                    // (`*Commit > 0`, i.e. release past threshold or a dock-button tap). During the live drag
+                    // the card is hidden via `.opacity(0)` (see `card`), so the overlay is the only thing the
+                    // user sees while the scroll view stays alive underneath. `committing` therefore gates the
+                    // UNMOUNT; the drag gates only the HIDE.
+                    if !committing { card(for: item) }
                 case .processing:
                     // Async pipeline (issue #40): a placeholder card while the obscure pass runs. NO
                     // photo is shown (we have not decided which faces to hide — showing the raw frame
@@ -612,7 +634,11 @@ struct ReviewView: View {
                     y: drag.height + exitOffset.height + entryOffset.height)
             .scaleEffect(exitScale)
             .scaleEffect(entryScale, anchor: .center)
-            .opacity(exitOpacity)
+            // While a triage effect overlay is mounted by a LIVE DRAG (engaged, not yet committing), the
+            // card stays in the tree — so its scroll-view pan recogniser keeps firing (dead-drag fix, #38)
+            // — but is hidden so only the overlay (the tearing strips / drawing-on frame) shows. On commit
+            // the card is unmounted entirely by the body switch, so this is moot then.
+            .opacity(triageEffectMounted ? 0 : exitOpacity)
             .onAppear {
                 cardSize = display
                 refreshObscuredCache(for: item)
