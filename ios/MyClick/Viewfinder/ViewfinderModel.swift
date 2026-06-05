@@ -3,6 +3,7 @@ import CoreGraphics
 import QuartzCore
 import UIKit
 import RecognitionKit
+import os
 
 /// Owns the live camera, the shared detect-blur trunk, and the shutter path.
 /// Not @MainActor: the camera delivers frames on a background queue; we process there and
@@ -177,9 +178,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
                     self.reviewQueue.enqueue(item)
                 }
             } catch {
+                // One generic, calm user message (unified with the capture-failure copy above): the
+                // user never needs to know which stage failed. The engineering signal — WHICH stage —
+                // lives in the log, where it can be read from a sysdiagnose without attaching Xcode in
+                // the field. `ProcessingFailed` is a CustomStringConvertible enum (detection / embedding
+                // / matching / obscuring / encoding), so the description names the failing stage (#19).
+                os_log("capture pipeline failed: %{public}@", log: .default, type: .error,
+                       String(describing: error))
                 await MainActor.run {
                     self.processingCount -= 1
-                    self.lastError = "Couldn't make a safe photo - nothing was saved."
+                    self.lastError = "Couldn't take the photo - nothing was saved."
                 }
             }
         }
@@ -188,8 +196,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
     private func captureFullRes() async throws -> CGImage {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<CGImage, Error>) in
             camera.capturePhoto { image in
+                // Camera produced no CGImage: name it `.encoding` (the capture output / final image could
+                // not be produced) instead of the old contextless empty error (#19).
                 if let image { cont.resume(returning: image) }
-                else { cont.resume(throwing: CapturePipeline.ProcessingFailed()) }
+                else { cont.resume(throwing: CapturePipeline.ProcessingFailed.encoding) }
             }
         }
     }
