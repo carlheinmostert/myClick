@@ -9,6 +9,10 @@ enum EnrolmentPose: Int, CaseIterable, Identifiable {
     case straight, left, right, up, down, smile
     var id: Int { rawValue }
 
+    /// The pose label stored on a `QualityCapture` (e.g. "straight", "left"). Derived from the case
+    /// name so it stays in lockstep with the enum.
+    var name: String { String(describing: self) }
+
     var instruction: String {
         switch self {
         case .straight: return "Look straight at the camera"
@@ -85,11 +89,14 @@ final class EnrolmentModel: NSObject, ObservableObject {
 
     let camera: CameraSession
     private let pipeline: RecognitionPipeline
+    /// Image-derived capture-quality scorer (shared RecognitionKit type, so the app and the bench
+    /// compute the identical number). Scores the full captured frame; recognition is unaffected.
+    private let scorer = CaptureQualityScorer()
     private let haptic = UINotificationFeedbackGenerator()
 
     // Canonical state guarded by `lock` (touched from the camera background queue + UI).
     private let lock = NSLock()
-    private var templates: [EnrolmentPose: Embedding] = [:]
+    private var captures: [EnrolmentPose: QualityCapture] = [:]
     private var workingPose: EnrolmentPose = .straight
     private var holdCount = 0
     private let holdFramesRequired = 4   // debounce: ignore blurry mid-movement frames
@@ -117,7 +124,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// In recapture mode the name is fixed to the existing person, so it is preserved, not regenerated.
     func reset() {
         lock.lock()
-        templates.removeAll()
+        captures.removeAll()
         workingPose = .straight
         holdCount = 0
         lock.unlock()
@@ -218,24 +225,24 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// Re-capture a single pose: clear it and make it the current target.
     func redo(_ pose: EnrolmentPose) {
         lock.lock()
-        templates[pose] = nil
+        captures[pose] = nil
         workingPose = pose
         holdCount = 0
-        let capturedNow = Set(templates.keys)
+        let capturedNow = Set(captures.keys)
         lock.unlock()
         captured = capturedNow
         currentPose = pose
     }
 
     func finishedPerson() -> EnrolledPerson? {
-        lock.lock(); let t = templates; lock.unlock()
-        guard Self.isComplete(capturedCount: t.count), !name.isEmpty else { return nil }
-        let ordered = Self.allPoses.compactMap { t[$0] }
+        lock.lock(); let c = captures; lock.unlock()
+        guard Self.isComplete(capturedCount: c.count), !name.isEmpty else { return nil }
+        let ordered = Self.allPoses.compactMap { c[$0] }
         // Recapture keeps the existing id so the roster overwrites in place; a new enrolment mints one.
         if let id = existingID {
-            return EnrolledPerson(id: id, name: name, templates: ordered)
+            return EnrolledPerson(id: id, name: name, captures: ordered)
         }
-        return EnrolledPerson(name: name, templates: ordered)
+        return EnrolledPerson(name: name, captures: ordered)
     }
 
     /// Called per live frame on the camera background queue.
@@ -251,7 +258,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // user has armed capture. Before Start, frames are display-only — nothing is detected or stored.
         guard isCapturing else { return }
 
-        lock.lock(); let target = workingPose; let done = templates.count >= Self.allPoses.count; lock.unlock()
+        lock.lock(); let target = workingPose; let done = captures.count >= Self.allPoses.count; lock.unlock()
         guard !done else { return }
 
         // The detect/count/pose-nil guard is broken into three explicit steps; this is behavior-identical
@@ -289,11 +296,19 @@ final class EnrolmentModel: NSObject, ObservableObject {
             return
         }
 
+        // Score the FULL captured frame (not the 112x112 alignment crop) with Apple's
+        // faceCaptureQuality; -1 is the "unknown" sentinel (e.g. Simulator, no real signal).
+        // This is purely instrumentation recorded alongside the embedding — recognition is
+        // unaffected (the matcher reads the embedding, never the score).
+        let score = scorer.faceCaptureQuality(frame) ?? -1
+        let capture = QualityCapture(pose: target.name, embedding: embedding,
+                                     score: score, yaw: yaw, pitch: pitch)
+
         lock.lock()
-        templates[target] = embedding
+        captures[target] = capture
         holdCount = 0
-        workingPose = Self.allPoses.first { templates[$0] == nil } ?? target
-        let capturedNow = Set(templates.keys)
+        workingPose = Self.allPoses.first { captures[$0] == nil } ?? target
+        let capturedNow = Set(captures.keys)
         let nextPose = workingPose
         lock.unlock()
 
