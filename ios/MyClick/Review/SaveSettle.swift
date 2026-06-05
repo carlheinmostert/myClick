@@ -19,9 +19,11 @@ import SwiftUI
 ///   - `dragOffset` (points, vertical): the live finger translation, so the photo tracks the finger 1:1
 ///     like sliding paper. VERTICAL ONLY — there is no horizontal drift on a save.
 ///
-/// The glaze (driven by `glaze = max(engage, commit)`) matches the web prototype's SAVE: a
-/// `blur(13px) brightness(1.06) saturate(.92)` filter on the photo plus a ~135deg frosted sheen
-/// (cool blue-white, screen blend) fading in over the image.
+/// The glaze (driven by `glaze = max(engage, commit)`, then EASED as `glaze ^ glazeRampExponent` per
+/// Carl's build-68 device feedback so the frost builds gently and only fills in near the bottom of the
+/// drag) matches the web prototype's SAVE: a `blur(13px) brightness(1.06) saturate(.92)` filter on the
+/// photo plus a ~135deg frosted sheen (cool blue-white, screen blend) fading in over the image. The
+/// SLIDE timing is driven by the raw drivers and is unaffected by the ease.
 struct SaveSettle: View {
     let image: CGImage
     /// The size the photo occupied in the review card.
@@ -44,6 +46,11 @@ struct SaveSettle: View {
     static let glazeBrightness: Double = 0.06
     /// The desaturation amount at full glaze (1 -> 0.92, matching `saturate(.92)`).
     static let glazeDesaturate: Double = 0.08
+    /// Ease-in exponent for the frost RAMP. The frost (blur + sheen) builds as `glaze ^ exponent`, so a
+    /// small drag yields only a whisper of frost and it fills in toward the end of the pull (~3x gentler
+    /// than the raw drag). Carl device feedback (build 68): the linear ramp looked fully blurred almost
+    /// immediately. The SLIDE timing is unaffected — only the frost visual eases.
+    static let glazeRampExponent: Double = 3
 
     var body: some View {
         GeometryReader { geo in
@@ -52,6 +59,9 @@ struct SaveSettle: View {
             let photoH = min(displaySize.height, photoW / aspect)
             // The glaze driver: ramps in under the finger (engage) and holds full through commit.
             let glaze = max(engage, commit)
+            // Ease the frost ramp (Carl build-68 feedback): build gently, reaching full only near the
+            // bottom of the drag, instead of snapping to full almost immediately. Slide timing unchanged.
+            let frost = CGFloat(pow(Double(glaze), Self.glazeRampExponent))
             // The committed slide carries the photo FULLY off the bottom of the screen — from its rest
             // centre, past the bottom edge by its own half-height plus a margin (the prototype adds ~320pt
             // beyond the lip). Travel from rest centre to fully-exited = (screen height / 2 + photoH / 2)
@@ -64,12 +74,12 @@ struct SaveSettle: View {
                 .frame(width: displaySize.width, height: displaySize.height)
                 // The glaze filter — the face-obscure treatment applied to the WHOLE image
                 // (blur(13px) brightness(1.06) saturate(.92)), ramped by the glaze driver.
-                .blur(radius: Self.glazeBlur * glaze)
-                .brightness(Self.glazeBrightness * Double(glaze))
-                .saturation(1 - Self.glazeDesaturate * Double(glaze))
+                .blur(radius: Self.glazeBlur * frost)
+                .brightness(Self.glazeBrightness * Double(frost))
+                .saturation(1 - Self.glazeDesaturate * Double(frost))
                 // The frosted sheen — a ~135deg cool blue-white sweep, screen-blended, fading in with the
                 // glaze. Matches the prototype `.glaze` rule.
-                .overlay(glazeSheen(glaze: glaze))
+                .overlay(glazeSheen(glaze: frost))
                 .frame(width: displaySize.width, height: displaySize.height)
                 // The photo rides the live finger translation (vertical only), plus the committed slide
                 // that carries it fully off the bottom of the screen. No resize, no fold, no horizontal
