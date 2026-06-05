@@ -1,194 +1,133 @@
 // MyClick/Review/SaveSettle.swift
 import SwiftUI
 
-/// The SAVE exit beat (build 60, locked build 62). The save mirror of `DiscardShatter`, redesigned into TWO legible
-/// phases so the Settle/Frame treatment actually reads (build 59 buried it inside a 15% fast-moving
-/// card flying into the folder over the whole duration, so the two beats looked identical — Carl
-/// correctly reported "no difference"). The discard already has this two-phase legibility (drag-end
-/// pixels visibly coarsen, THEN the pour). Save now matches:
+/// The SAVE effect in the sorting-table model (issue #38), reworked for build-68 to GLAZE instead of
+/// fold. There is NO keep-frame and NO 3D fold any more. As the finger drags DOWN toward the bottom dock
+/// (the filing cabinet), a progressive frosted "glaze" sweeps over the WHOLE photo — the same face-obscure
+/// treatment applied to the entire image, reading as "sealed / safe / saved" — and the rigid sheet slides
+/// straight down 1:1 with the finger. On release past the commit threshold the glaze holds full and the
+/// photo slides FULLY off the bottom of the screen; below threshold it reverses back to a bare, un-glazed
+/// photo. The photo never resizes or pixelates from a transform — sharpness + rigidity is the point; the
+/// only "blur" is the glaze filter.
 ///
-/// It continues SEAMLESSLY from the live card the user just released. The live review card already
-/// shrinks progressively as it is dragged DOWN (`saveDragShrink`), so by release the photo is sitting
-/// at some drag offset (`initialOffset`) and drag-end scale (`initialScale`) already partly pulled in.
-/// SaveSettle is handed the SAME obscured image at that SAME offset and scale, so the swap from the
-/// live card to this view is invisible — no jump in position or size.
+/// Two continuous drivers, BOTH supplied by ReviewView (no internal `.onAppear` timer any more):
+///   - `engage` (0...1): the live DRAG ENGAGEMENT (`clamp(|dy| / commitThreshold, 0...1)`). Ramps the
+///     glaze in under the finger. Reverses to 0 if the finger lets go below threshold.
+///   - `commit` (0...1): the COMMIT completion. Stays 0 during the drag; on release PAST threshold
+///     ReviewView animates it 0 -> 1, which holds the glaze full and slides the photo fully off the
+///     bottom of the screen. (On a button tap, ReviewView animates BOTH 0 -> 1.)
+///   - `dragOffset` (points, vertical): the live finger translation, so the photo tracks the finger 1:1
+///     like sliding paper. VERTICAL ONLY — there is no horizontal drift on a save.
 ///
-/// **Phase 1 — the treatment (owns ~72% of the duration).** The sharp photo shrinks only from
-/// `initialScale` to a clearly-READABLE card size (`Self.readableScale`, ~half size — visible, NOT a
-/// dot) and STAYS PUT at the drag offset (no flight yet). The treatment CONTINUES from whatever the
-/// live down-drag already drew (`initialTreatment`) up to full, so there is no "slap" on release — it
-/// finishes the on-screen treatment. At the readable size the Frame beat reads clearly: a
-/// clearly-visible white mat draws around the sharp photo (legible width) — the "matting a keeper"
-/// read. (Build 61: no bounce — discard has none, and save is its mirror.)
-///
-/// **Phase 2 — the file (fast tail, ~28%).** The small readable card flies from the drag offset into
-/// the folder glyph's real on-screen centre (`folderCenter`), shrinking the rest of the way to the
-/// small filed size and fading as it lands — the "filed" punctuation.
-///
-/// The photo NEVER pixelates — sharpness is the whole point (it is the opposite verb to discard's
-/// dissolve).
-///
-/// CRITICAL: there is NO Core Image / heavy render here — it draws the already-rendered obscured
-/// `image` directly, so the whole beat is pure SwiftUI transform animation off the hot path (mirrors
-/// DiscardShatter, which pre-renders its pixel levels in ReviewView).
+/// The glaze is keyed to the ACTUAL drag DISTANCE (`dragOffset.height / frostDistance`, where
+/// `frostDistance` is 3x ReviewView's 90pt commit threshold) rather than to `engage` (which saturates at
+/// that 90pt threshold, so the frost used to hit full within a short pull). It builds gradually over a
+/// long pull and is SEALED to full by `commit` on release. This matches the web prototype's SAVE: a
+/// `blur(13px) brightness(1.06) saturate(.92)` filter on the photo plus a ~135deg frosted sheen (cool
+/// blue-white, screen blend) fading in over the image. The SLIDE timing is driven by the raw drivers and
+/// is unaffected by the frost keying.
 struct SaveSettle: View {
     let image: CGImage
-    /// The size the photo occupied in the review card. The beat renders at this size so it shrinks
-    /// and files away from exactly where the photo was.
+    /// The size the photo occupied in the review card.
     let displaySize: CGSize
-    /// The folder glyph's on-screen centre in full-screen (ignoresSafeArea) coordinates. In phase 2
-    /// the readable card flies here and is filed into it, so the landing coincides with the real Save
-    /// control. Falls back to a downward slide if it hasn't resolved yet (mirrors DiscardShatter).
-    let folderCenter: CGPoint
-    /// The card's drag translation at the moment of the save commit. The photo starts here so the
-    /// swap from the live (dragged, pre-shrunk) card to this beat is seamless. `.zero` on a button tap.
-    let initialOffset: CGSize
-    /// The card's SCALE at the moment of the save commit. On a TAP this is 1 (the card was at full
-    /// size); on a DRAG it is the drag-end scale the live card had already shrunk to (`saveDragShrink`,
-    /// ~0.55 at a full drag). Phase 1 CONTINUES the shrink from here down to `readableScale`, so the
-    /// hand-off has no scale jump. Defaults to 1 (tap behaviour).
-    var initialScale: CGFloat = 1
-    /// How long the whole beat runs. ReviewView passes the locked `ReviewActionTiming.total` (0.2s) so
-    /// Save completes in the same time as Discard, Skip, and Undo. The completion fires after exactly
-    /// this duration so the queue mutates in step.
-    var duration: Double = ReviewActionTiming.total
-    /// 0...1 treatment progress the live DOWN-drag already built on-screen before release (build 61).
-    /// The live save pre-treatment overlay in ReviewView draws the SAME Frame treatment (corner-round +
-    /// the white mat) proportional to the drag distance, so by release it is already
-    /// partly drawn. SaveSettle CONTINUES phase 1 from this seed up to 1 rather than restarting at 0 —
-    /// so there is no "slap on the frame" moment; the treatment that's already on-screen simply finishes.
-    /// On a button TAP this is 0 (no drag) and phase 1 plays its full span from scratch.
-    var initialTreatment: CGFloat = 0
-    let onComplete: () -> Void
+    /// The live finger translation (vertical only). The photo rides this 1:1.
+    let dragOffset: CGSize
+    /// Live drag engagement, 0...1 — ramps the glaze in under the finger.
+    let engage: CGFloat
+    /// Commit completion, 0...1 — holds the glaze full and slides the photo off the bottom. 0 until
+    /// release past threshold (or a button tap), then animated to 1 by ReviewView.
+    let commit: CGFloat
+    /// The y, in full-screen (ignoresSafeArea) coordinates, of the bottom dock's INNER (top) edge — the
+    /// filing lip. Retained in the public init for the call site; the committed slide now carries the
+    /// photo PAST this lip and fully off the bottom of the screen.
+    let dockTopY: CGFloat
 
-    /// Fraction of the total duration the TREATMENT phase (phase 1) owns. The treatment is the point,
-    /// so it gets the bulk of the time at the readable size; the file tuck is a fast tail. Device-tunable.
-    static let treatmentFraction: Double = 0.72
-
-    /// The READABLE card scale phase 1 settles at — roughly half size, clearly visible (NOT a dot).
-    /// Both the tap path (starts at scale 1) and the drag path (starts at the pre-shrunk
-    /// `initialScale`, ~0.55) end phase 1 here, so the treatment always plays at the same readable size.
-    static let readableScale: CGFloat = 0.52
-
-    /// The small filed-card scale phase 2 tucks the readable card down to as it lands in the folder.
-    /// Small, but still a little card (not a dissolved nothing — that's the discard verb). Device-tunable.
-    static let filedScale: CGFloat = 0.16
-
-    /// 0 -> 1 progress of PHASE 1 (the treatment): drives the shrink to the readable size + the
-    /// corner-rounding / mat-draw of the chosen beat. Stays centred at the drag offset (no flight).
-    /// Seeded at `initialTreatment` (what the live drag already drew) so the treatment CONTINUES rather
-    /// than restarting from 0.
-    @State private var treatment: CGFloat = 0
-    /// 0 -> 1 progress of PHASE 2 (the file tuck): drives the flight to the folder + the rest of the
-    /// shrink to the filed size + the fade. Only animates after phase 1 completes.
-    @State private var filed: CGFloat = 0
+    /// The frosted glaze radius at full glaze, matching the prototype's `blur(13px)`.
+    static let glazeBlur: CGFloat = 13
+    /// The additive brightness lift at full glaze (SwiftUI brightness is additive; ~the 1.06 multiply).
+    static let glazeBrightness: Double = 0.06
+    /// The desaturation amount at full glaze (1 -> 0.92, matching `saturate(.92)`).
+    static let glazeDesaturate: Double = 0.08
+    /// The drag distance (points) over which the frost builds to full by pulling alone — 3x ReviewView's
+    /// 90pt commit threshold, so the frost is spread over a much longer pull than the save trigger. A
+    /// normal quick save only reaches a partial frost here and the `commit` driver seals it the rest of
+    /// the way as the photo slides off the bottom; a deliberate long pull builds it fully by hand. Bump
+    /// this to slow the frost further. Carl device feedback (build 68/69).
+    static let frostDistance: CGFloat = 270
 
     var body: some View {
         GeometryReader { geo in
-            // The flight vector (phase 2 only): from the card's resting centre PLUS the release offset
-            // (where the user let go, where phase 1 sat) to the folder glyph's real on-screen centre.
-            // The group rests centred, so the resting centre is geo.size/2; the start point is that
-            // centre + initialOffset. Falls back to a downward constant if the folder centre hasn't
-            // resolved yet (Save sits at the bottom — swipe down = save).
-            let restCenter = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
-            let startPoint = CGPoint(x: restCenter.x + initialOffset.width,
-                                     y: restCenter.y + initialOffset.height)
-            let endPoint = (folderCenter.x > 0 || folderCenter.y > 0)
-                ? folderCenter
-                : CGPoint(x: restCenter.x, y: min(geo.size.height, restCenter.y + geo.size.height / 2 - 120))
-            let flyDX = endPoint.x - startPoint.x
-            let flyDY = endPoint.y - startPoint.y
+            let aspect = CGFloat(image.width) / CGFloat(max(1, image.height))
+            let photoW = displaySize.width
+            let photoH = min(displaySize.height, photoW / aspect)
+            // Frost keyed to ACTUAL drag distance, not `engage` (which saturates at ReviewView's 90pt
+            // commit threshold ~1.6cm, so the frost was hitting full within a short pull). It builds over
+            // `frostDistance` (3x that threshold); a normal quick save reaches only a partial frost by the
+            // commit point and the `commit` driver SEALS it to full as the photo files off the bottom. A
+            // save drag is downward, so dragOffset.height is positive. Carl device feedback (build 68/69).
+            let dragFrost = max(0, min(1, dragOffset.height / Self.frostDistance))
+            let frost = max(dragFrost, commit)
+            // The committed slide carries the photo FULLY off the bottom of the screen — from its rest
+            // centre, past the bottom edge by its own half-height plus a margin (the prototype adds ~320pt
+            // beyond the lip). Travel from rest centre to fully-exited = (screen height / 2 + photoH / 2)
+            // plus the margin; applied on the commit driver (the live drag already moved it partway).
+            let exitTravel = geo.size.height / 2 + photoH / 2 + 320
 
-            // PHASE 1 scale: continue the shrink from initialScale down to the readable size.
-            // PHASE 2 scale: continue from the readable size down to the small filed size.
-            let phase1Scale = initialScale + (Self.readableScale - initialScale) * treatment
-            let scale = phase1Scale + (Self.filedScale - phase1Scale) * filed
-
-            // Corner radius grows with the TREATMENT (phase 1) so the photo rounds into a readable card
-            // at the readable size — clearly visible rounding, not a hint. Holds through the tuck.
-            // `readableCornerRadius` equals `Self.liveCornerRadius`, so at the seeded `initialTreatment`
-            // this matches exactly what the live drag drew (no jump on the hand-off).
-            let cornerRadius = readableCornerRadius * treatment
-
-            ZStack {
-                // The SHARP photo — never pixelated. Clipped to a rounded rect that rounds into a
-                // readable photo-card during phase 1.
-                Image(decorative: image, scale: 1, orientation: .up)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: displaySize.width, height: displaySize.height)
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                    .overlay(
-                        // Frame beat: a clearly-VISIBLE white mat draws around the photo as the
-                        // treatment advances (legible width, not a hairline) — the "matting a keeper"
-                        // read. Neutral white, no colour-coding.
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .stroke(.white.opacity(0.98), lineWidth: matWidth * treatment)
-                    )
-                    // A soft shadow fades in with the treatment so the matted card reads as a solid
-                    // kept card. The Frame beat carries its read via the mat, so the shadow is light.
-                    .shadow(color: .black.opacity(0.22 * treatment),
-                            radius: 8 * treatment,
-                            y: 3 * treatment)
-            }
-            .frame(width: displaySize.width, height: displaySize.height)
-            // Transforms. Phase 1: shrink to readable, stay at the drag offset (flyD * filed == 0).
-            // Phase 2: continue shrink to filed AND fly onto the folder (filed ramps 0 -> 1).
-            // Build 61: no settle-bounce — discard has none, and save is its mirror.
-            .scaleEffect(scale)
-            .offset(x: initialOffset.width + flyDX * filed,
-                    y: initialOffset.height + flyDY * filed)
-            // The photo stays fully visible through the treatment and only fades during the file tuck
-            // (it does NOT dissolve — that's the discard verb).
-            .opacity(1 - filed * 0.85)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)   // centre the card-sized group
-        }
-        .onAppear {
-            let treatmentTime = duration * Self.treatmentFraction
-            let fileTime = duration - treatmentTime
-
-            // CONTINUE the treatment from what the live drag already drew (build 61): seed `treatment`
-            // at the drag-end progress WITHOUT animation, so the corner-round / mat that's already
-            // on-screen doesn't pop back to 0 and "slap" in again. On a button TAP this is 0.
-            var seed = Transaction(); seed.disablesAnimations = true
-            withTransaction(seed) { treatment = max(0, min(1, initialTreatment)) }
-
-            // PHASE 1 — the treatment. Shrink to the readable size while the beat's distinguishing
-            // flourish FINISHES drawing (corner-rounding for both; the mat draws for Frame). Held at the
-            // drag offset (no flight) so the treatment is legible at the readable size. No bounce —
-            // discard has none, save is its mirror (build 61).
-            withAnimation(.easeOut(duration: treatmentTime)) { treatment = 1 }
-
-            // PHASE 2 — the file tuck. After the treatment lands, fly the small readable card into the
-            // folder, shrinking the rest of the way and fading as it lands. Same for both beats.
-            DispatchQueue.main.asyncAfter(deadline: .now() + treatmentTime) {
-                withAnimation(.easeIn(duration: fileTime)) { filed = 1 }
-            }
-
-            // Notify the caller once the whole beat lands (same total `duration` so the queue mutates
-            // in step with the other actions).
-            DispatchQueue.main.asyncAfter(deadline: .now() + duration) { onComplete() }
+            Image(decorative: image, scale: 1, orientation: .up)
+                .resizable()
+                .scaledToFit()
+                .frame(width: displaySize.width, height: displaySize.height)
+                // The glaze filter — the face-obscure treatment applied to the WHOLE image
+                // (blur(13px) brightness(1.06) saturate(.92)), ramped by the glaze driver.
+                .blur(radius: Self.glazeBlur * frost)
+                .brightness(Self.glazeBrightness * Double(frost))
+                .saturation(1 - Self.glazeDesaturate * Double(frost))
+                // The frosted sheen — a ~135deg cool blue-white sweep, screen-blended, fading in with the
+                // glaze. Matches the prototype `.glaze` rule.
+                .overlay(glazeSheen(glaze: frost))
+                .frame(width: displaySize.width, height: displaySize.height)
+                // The photo rides the live finger translation (vertical only), plus the committed slide
+                // that carries it fully off the bottom of the screen. No resize, no fold, no horizontal
+                // drift — a rigid sheet sliding straight down.
+                .offset(x: 0,
+                        y: dragOffset.height + exitTravel * Double(commit))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .allowsHitTesting(false)
     }
 
-    /// The corner radius the readable card rounds to at FULL treatment. Clearly visible rounding —
-    /// reads as a card, not a hint. Equals `Self.liveCornerRadius` so the live down-drag overlay and
-    /// this beat share one endpoint and hand off with no jump. Device-tunable.
-    private var readableCornerRadius: CGFloat { Self.liveCornerRadius }
-
-    /// The mat thickness for the Frame beat at FULL treatment. A clearly-LEGIBLE mat (not a hairline)
-    /// so Frame is obviously distinct from Settle's borderless card. Equals `Self.liveMatWidth` so the
-    /// live down-drag overlay and this beat share one endpoint. Device-tunable.
-    private var matWidth: CGFloat { Self.liveMatWidth }
-
-    /// The full-treatment corner radius, shared with the LIVE save pre-treatment overlay in ReviewView
-    /// (build 61) so what the drag draws and what the beat finishes are the same scale of rounding —
-    /// the live overlay shows `liveCornerRadius * saveDragProgress`, and SaveSettle continues that same
-    /// curve up to full. One source of truth for both surfaces.
-    static let liveCornerRadius: CGFloat = 22
-    /// The full-treatment Frame mat width, shared with the LIVE save pre-treatment overlay in ReviewView
-    /// (build 61): the live overlay draws `liveMatWidth * saveDragProgress` so the mat builds in with the
-    /// drag, and SaveSettle continues to this full width. One source of truth for both surfaces.
-    static let liveMatWidth: CGFloat = 14
+    /// The frosted "sealed / safe / saved" sheen, clipped to the photo. A ~135deg (topLeading ->
+    /// bottomTrailing) cool blue-white linear sweep plus a soft inner glow + 1pt inner stroke, screen
+    /// blended, the whole thing faded in by `glaze`. Matches the prototype `.glaze` CSS.
+    @ViewBuilder
+    private func glazeSheen(glaze: CGFloat) -> some View {
+        let cool = Color(red: 0.83, green: 0.886, blue: 0.94)   // rgba(212,226,240) — the cool blue-white
+        Rectangle()
+            .fill(
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.white.opacity(0.32), location: 0.0),
+                        .init(color: cool.opacity(0.42), location: 0.55),
+                        .init(color: Color.white.opacity(0.30), location: 1.0)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            // Inner glow approximating `inset 0 0 48px rgba(255,255,255,.30)` + the 1pt inner edge
+            // `inset 0 0 0 1px rgba(255,255,255,.22)`: a soft white-blur fill plus a thin white stroke.
+            .overlay(
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .stroke(Color.white.opacity(0.22), lineWidth: 1)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .stroke(Color.white.opacity(0.30), lineWidth: 6)
+                    .blur(radius: 10)
+                    .mask(RoundedRectangle(cornerRadius: 2, style: .continuous))
+            )
+            .blendMode(.screen)
+            .opacity(Double(glaze))
+            .allowsHitTesting(false)
+    }
 }

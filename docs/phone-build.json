@@ -1,6 +1,6 @@
 {
-  "sha": "674cb41c74906bacb96f5ebdab6a2525a9ec82e0",
-  "build": 64,
-  "branch": "staging",
-  "installedAt": "2026-06-05T07:48:31Z"
+  "sha": "97ac6a288f553b53d3acc24fb4bd638b8f8e9544",
+  "build": 70,
+  "branch": "fix/hotfix-review-sorting-table",
+  "installedAt": "2026-06-05T10:53:32Z"
 }
