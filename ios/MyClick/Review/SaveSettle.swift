@@ -47,7 +47,6 @@ struct SaveSettle: View {
 
     var body: some View {
         GeometryReader { geo in
-            let restCenter = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
             let aspect = CGFloat(image.width) / CGFloat(max(1, image.height))
             let photoW = displaySize.width
             let photoH = min(displaySize.height, photoW / aspect)
