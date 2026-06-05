@@ -15,34 +15,52 @@ struct RosterListView: View {
                     Text("No one enrolled yet").foregroundStyle(.secondary)
                 }
                 ForEach(people) { person in
-                    Text(person.name)
-                        .contextMenu {
-                            // Debug-only: exports ALL of the person's pose
-                            // templates as a JSON array-of-arrays to the clipboard,
-                            // in the exact shape the test bench's embedding.json
-                            // loader reads (ios/testbench/fixtures/embedding.json).
-                            // Lets Carl populate the bench with a real embedding.
-                            if person.templates.first != nil {
-                                Button {
-                                    copyEmbeddingToClipboard(person)
-                                } label: {
-                                    Label("Copy embedding (debug)", systemImage: "doc.on.clipboard")
-                                }
+                    NavigationLink {
+                        PersonDetailView(person: person,
+                                         store: store,
+                                         pipeline: pipeline,
+                                         onChange: reload)
+                    } label: {
+                        // Option A (privacy-strict default): names only, no reference image. Enrolment
+                        // frames are zeroed after the embedding is extracted, so there is no photo to show.
+                        // A pose count gives a little "is this person fully enrolled" reassurance.
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(person.name)
+                            Text("^[\(person.templates.count) pose](inflect: true) on file")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .contextMenu {
+                        // Debug-only: exports ALL of the person's pose templates as a JSON
+                        // array-of-arrays to the clipboard, in the exact shape the test bench's
+                        // embedding.json loader reads. Lets Carl populate the bench with a real embedding.
+                        if person.templates.first != nil {
+                            Button {
+                                copyEmbeddingToClipboard(person)
+                            } label: {
+                                Label("Copy embedding (debug)", systemImage: "doc.on.clipboard")
                             }
                         }
+                    }
                 }
                 .onDelete { offsets in
                     for i in offsets { try? store.delete(people[i].id) }
                     reload()
                 }
             }
-            NavigationLink("Enrol a new person") {
-                EnrolmentView(pipeline: pipeline,
-                              isNameTaken: { name in
-                                  store.all().contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
-                              }) { person in
-                    try? store.add(person)
-                    reload()
+            Section {
+                // Deliberate enrolment entry point. Opening this no longer fires the camera — the user
+                // chooses to begin capture on the next screen (see EnrolmentView.beginPrompt).
+                NavigationLink {
+                    EnrolmentView(pipeline: pipeline,
+                                  isNameTaken: { name in
+                                      store.all().contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+                                  }) { person in
+                        try? store.add(person)
+                        reload()
+                    }
+                } label: {
+                    Label("Enroll a Person", systemImage: "person.crop.circle.badge.plus")
                 }
             }
         }
@@ -55,10 +73,9 @@ struct RosterListView: View {
         onChange()
     }
 
-    /// Debug affordance: serialises ALL of the person's pose templates (each a
-    /// 512-Float array) to a bare JSON array-of-arrays on the clipboard, matching
-    /// the format `DevEmbedding` reads in the test bench. The bench matches a face
-    /// against the MAX similarity over these, exactly like the real `Matcher`.
+    /// Debug affordance: serialises ALL of the person's pose templates (each a 512-Float array) to a
+    /// bare JSON array-of-arrays on the clipboard, matching the format `DevEmbedding` reads in the test
+    /// bench. The bench matches a face against the MAX similarity over these, like the real `Matcher`.
     /// Not part of the product surface — it exists to populate the bench fixture.
     private func copyEmbeddingToClipboard(_ person: EnrolledPerson) {
         guard !person.templates.isEmpty else { return }
@@ -67,5 +84,112 @@ struct RosterListView: View {
         guard let data = try? encoder.encode(allTemplates),
               let json = String(data: data, encoding: .utf8) else { return }
         UIPasteboard.general.string = json
+    }
+}
+
+/// Per-person management surface: rename inline, recapture (re-run enrolment and overwrite the
+/// embeddings), or remove. There is no stored face image to review (Option A / privacy-strict default) —
+/// only the math vectors are kept — so this screen represents a person by name and pose count.
+struct PersonDetailView: View {
+    @State var person: EnrolledPerson
+    let store: RosterStore
+    let pipeline: RecognitionPipeline
+    let onChange: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var editedName: String
+    @FocusState private var nameFocused: Bool
+
+    init(person: EnrolledPerson, store: RosterStore, pipeline: RecognitionPipeline,
+         onChange: @escaping () -> Void) {
+        _person = State(initialValue: person)
+        self.store = store
+        self.pipeline = pipeline
+        self.onChange = onChange
+        _editedName = State(initialValue: person.name)
+    }
+
+    /// A trimmed name that collides with a *different* person (case-insensitive). The person's own
+    /// current name never counts as a clash.
+    private var nameClashes: Bool {
+        let trimmed = editedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return store.all().contains {
+            $0.id != person.id && $0.name.caseInsensitiveCompare(trimmed) == .orderedSame
+        }
+    }
+
+    private var nameEmpty: Bool {
+        editedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        List {
+            Section("Name") {
+                // Inline rename per the house rule: tap the dashed-underlined name to edit in place,
+                // no Save button, auto-persists. The name is committed when editing ends (or on each
+                // change once it is valid), via the existing RosterStore.rename(_:to:).
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("Name", text: $editedName)
+                        .font(.title3)
+                        .focused($nameFocused)
+                        .submitLabel(.done)
+                        .onSubmit { commitName() }
+                    DashedUnderline().frame(width: 180)
+                    if nameClashes {
+                        Text("Another person already uses that name")
+                            .font(.caption).foregroundStyle(.red)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { nameFocused = true }
+            }
+            // Commit when focus leaves the field (no explicit Save step).
+            .onChange(of: nameFocused) { _, focused in
+                if !focused { commitName() }
+            }
+
+            Section("Face") {
+                Text("^[\(person.templates.count) face pose](inflect: true) stored. No photo is kept — "
+                     + "myClick keeps only the math signature of a face, never the picture.")
+                    .font(.footnote).foregroundStyle(.secondary)
+
+                // Recapture = re-run guided enrolment for this same person and overwrite their templates.
+                NavigationLink {
+                    EnrolmentView(pipeline: pipeline, recapturing: person) { updated in
+                        try? store.replaceTemplates(updated.id, with: updated.templates)
+                        person.templates = updated.templates   // reflect the new count immediately
+                        onChange()
+                    }
+                } label: {
+                    Label("Recapture face", systemImage: "arrow.triangle.2.circlepath.camera")
+                }
+            }
+
+            Section {
+                Button(role: .destructive) {
+                    try? store.delete(person.id)
+                    onChange()
+                    dismiss()
+                } label: {
+                    Label("Remove from roster", systemImage: "trash")
+                }
+            }
+        }
+        .navigationTitle(person.name)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// Persist the edited name if it is non-empty and doesn't clash; otherwise revert the field to the
+    /// last good name. No exceptions drive control flow — rename is a no-op for an unknown id.
+    private func commitName() {
+        let trimmed = editedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !nameClashes, trimmed != person.name else {
+            editedName = person.name   // revert invalid / unchanged edits
+            return
+        }
+        try? store.rename(person.id, to: trimmed)
+        person.name = trimmed
+        onChange()
     }
 }

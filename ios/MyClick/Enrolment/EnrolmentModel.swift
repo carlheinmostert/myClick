@@ -40,6 +40,16 @@ final class EnrolmentModel: NSObject, ObservableObject {
     @Published private(set) var currentPose: EnrolmentPose = .straight
     @Published private(set) var captured: Set<EnrolmentPose> = []
     @Published private(set) var cameraIsFront: Bool = true
+    /// Has the user deliberately begun capture? The camera and pose detection stay idle until this
+    /// flips true via `start()`. Replaces the old "fire the camera the instant the screen appears"
+    /// behaviour — beginning biometric capture is now a chosen action, not a side effect of navigation.
+    @Published private(set) var hasStarted: Bool = false
+
+    /// When recapturing an existing person, the id and name are fixed up front and the finished person
+    /// reuses this id so the roster overwrites in place rather than creating a duplicate. nil for a
+    /// brand-new enrolment.
+    let existingID: UUID?
+    var isRecapture: Bool { existingID != nil }
 
     let camera: CameraSession
     private let pipeline: RecognitionPipeline
@@ -52,12 +62,17 @@ final class EnrolmentModel: NSObject, ObservableObject {
     private var holdCount = 0
     private let holdFramesRequired = 4   // debounce: ignore blurry mid-movement frames
 
-    init(pipeline: RecognitionPipeline) {
+    /// - Parameters:
+    ///   - existingID: pass an existing person's id to run enrolment in *recapture* mode — the finished
+    ///     person keeps this id (and the supplied `name`) so the roster replaces their templates in place.
+    ///   - name: a fixed starting name. nil mints a fresh "Member XXXX" default (new enrolment).
+    init(pipeline: RecognitionPipeline, existingID: UUID? = nil, name: String? = nil) {
         self.pipeline = pipeline
+        self.existingID = existingID
         self.camera = CameraSession(position: .front)   // selfie by default; flip for others
         super.init()
         camera.delegate = self
-        self.name = Self.defaultName()
+        self.name = name ?? Self.defaultName()
     }
 
     /// A unique-ish default label so a just-created, un-renamed person is still distinguishable.
@@ -67,6 +82,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
     }
 
     /// Clear all captured poses and start a fresh person with a new default name. Camera keeps running.
+    /// In recapture mode the name is fixed to the existing person, so it is preserved, not regenerated.
     func reset() {
         lock.lock()
         templates.removeAll()
@@ -75,7 +91,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.unlock()
         captured = []
         currentPose = .straight
-        name = Self.defaultName()
+        if !isRecapture { name = Self.defaultName() }
     }
 
     static let allPoses = EnrolmentPose.allCases
@@ -102,7 +118,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
     }
 
-    func start() { haptic.prepare(); camera.configure(); camera.start() }
+    /// Deliberately begin capture: spin up the camera and arm pose detection. Idempotent — calling it
+    /// again while already started is a no-op, so a re-render can't double-start the session.
+    func start() {
+        guard !hasStarted else { return }
+        hasStarted = true
+        haptic.prepare(); camera.configure(); camera.start()
+    }
     func stop() { camera.stop() }
 
     func flipCamera() {
@@ -127,6 +149,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.lock(); let t = templates; lock.unlock()
         guard Self.isComplete(capturedCount: t.count), !name.isEmpty else { return nil }
         let ordered = Self.allPoses.compactMap { t[$0] }
+        // Recapture keeps the existing id so the roster overwrites in place; a new enrolment mints one.
+        if let id = existingID {
+            return EnrolledPerson(id: id, name: name, templates: ordered)
+        }
         return EnrolledPerson(name: name, templates: ordered)
     }
 
