@@ -77,6 +77,23 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// state instead of a forever-spinner when access is denied or no input attaches.
     @Published private(set) var cameraState: CameraAccessState = .starting
 
+    // MARK: - TEMP capture diagnostics (build 72) — observability ONLY, no behavior change.
+    // These mirror, from inside offer(), which gate the capture loop is sitting at on this device,
+    // so the no-first-pose bug can be localised on hardware. Remove once the cause is found (Refs #42).
+    // Throttled to ~every 6th frame plus state-changes of interest to avoid 60fps main-thread churn.
+    @Published private(set) var dbgFrames: Int = 0          // total frames offered (post-arm)
+    @Published private(set) var dbgDetect: String = "-"     // "threw" / "0 faces" / "N faces" / "1 face" / "1 face (pose nil)"
+    @Published private(set) var dbgYaw: Double? = nil        // faces[0].yaw when exactly one face, else nil
+    @Published private(set) var dbgPitch: Double? = nil      // faces[0].pitch when exactly one face, else nil
+    @Published private(set) var dbgTarget: String = "-"      // current workingPose name
+    @Published private(set) var dbgMatched: Bool = false     // matches(...) for the current target
+    @Published private(set) var dbgFront: Bool = true        // cameraIsFront passed in
+    @Published private(set) var dbgHold: Int = 0             // current holdCount
+    let dbgHoldReq: Int                                      // holdFramesRequired, surfaced for the readout
+    @Published private(set) var dbgCrop: String = "-"        // "-" until held; then "ok"/"nil"
+    @Published private(set) var dbgEmbed: String = "-"       // "-" until crop ok; then "ok"/"nil"
+    @Published private(set) var dbgLastCapture: String = "none"  // "<pose> @<frame>" on each capture
+
     /// When recapturing an existing person, the id and name are fixed up front and the finished person
     /// reuses this id so the roster overwrites in place rather than creating a duplicate. nil for a
     /// brand-new enrolment.
@@ -102,6 +119,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         self.pipeline = pipeline
         self.existingID = existingID
         self.camera = CameraSession(position: .front)   // selfie by default; flip for others
+        self.dbgHoldReq = holdFramesRequired            // TEMP diag (b72): surface the hold threshold to the readout
         super.init()
         camera.delegate = self
         self.name = name ?? Self.defaultName()
@@ -251,28 +269,68 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // user has armed capture. Before Start, frames are display-only — nothing is detected or stored.
         guard isCapturing else { return }
 
+        // TEMP diag (b72): count every armed frame. Behavior-neutral; just a local counter we snapshot.
+        dbgState.frames += 1
+        dbgState.front = cameraIsFront
+
         lock.lock(); let target = workingPose; let done = templates.count >= Self.allPoses.count; lock.unlock()
+        dbgState.target = String(describing: target)
         guard !done else { return }
 
-        guard let faces = try? pipeline.detectFaces(in: frame),
-              faces.count == 1,
-              let yaw = faces[0].yaw, let pitch = faces[0].pitch else {
-            lock.lock(); holdCount = 0; lock.unlock()   // no single clear face -> reset hold
+        // The capture chain below is byte-for-byte equivalent to the original combined guards: the
+        // detect/count/pose-nil guard is broken into three explicit steps ONLY to record which sub-case
+        // fails (the diagnostic). Every reset (holdCount = 0), every early return, and the capture/advance
+        // path are preserved exactly. detected[0] replaces the old faces[0] 1:1.
+        let detected: [FaceBox]
+        do {
+            detected = try pipeline.detectFaces(in: frame)
+        } catch {
+            lock.lock(); holdCount = 0; lock.unlock()   // (matches the old `try?` failure -> reset hold path)
+            dbgState.detect = "threw"; dbgState.yaw = nil; dbgState.pitch = nil
+            dbgState.matched = false; dbgState.hold = 0; dbgState.crop = "-"; dbgState.embed = "-"
+            publishDebug()   // throttled; a detect-status change forces a publish inside publishDebug
+            return
+        }
+        guard detected.count == 1 else {
+            lock.lock(); holdCount = 0; lock.unlock()   // no single face -> reset hold
+            dbgState.detect = detected.isEmpty ? "0 faces" : "\(detected.count) faces"
+            dbgState.yaw = nil; dbgState.pitch = nil
+            dbgState.matched = false; dbgState.hold = 0; dbgState.crop = "-"; dbgState.embed = "-"
+            publishDebug()
+            return
+        }
+        guard let yaw = detected[0].yaw, let pitch = detected[0].pitch else {
+            lock.lock(); holdCount = 0; lock.unlock()   // single face but no pose -> reset hold
+            dbgState.detect = "1 face (pose nil)"; dbgState.yaw = nil; dbgState.pitch = nil
+            dbgState.matched = false; dbgState.hold = 0; dbgState.crop = "-"; dbgState.embed = "-"
+            publishDebug()
             return
         }
 
-        guard Self.matches(target, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront) else {
+        let matched = Self.matches(target, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
+        dbgState.detect = "1 face"; dbgState.yaw = yaw; dbgState.pitch = pitch; dbgState.matched = matched
+
+        guard matched else {
             lock.lock(); holdCount = 0; lock.unlock()
+            dbgState.hold = 0; dbgState.crop = "-"; dbgState.embed = "-"
+            publishDebug()
             return
         }
 
-        lock.lock(); holdCount += 1; let ready = holdCount >= holdFramesRequired; lock.unlock()
+        lock.lock(); holdCount += 1; let liveHold = holdCount; let ready = holdCount >= holdFramesRequired; lock.unlock()
+        dbgState.hold = liveHold
         // Enrol via the SAME standardise + landmark-align crop the recognition kernel uses
         // (FaceAlignment), so the stored template and the probe at capture time live in one
         // canonical space and are directly comparable (issue #44). Was a bare rect crop.
-        guard ready,
-              let crop = FaceAlignment.alignedCrop(frame, faces[0]),
-              let embedding = try? pipeline.embed(face: crop) else { return }
+        let crop = ready ? FaceAlignment.alignedCrop(frame, detected[0]) : nil
+        dbgState.crop = !ready ? "-" : (crop == nil ? "nil" : "ok")
+        guard ready, let crop, let embedding = try? pipeline.embed(face: crop) else {
+            // embed nil only reachable when ready+crop both ok; reflect that in the readout.
+            dbgState.embed = (ready && crop != nil) ? "nil" : "-"
+            publishDebug()
+            return
+        }
+        dbgState.embed = "ok"
 
         lock.lock()
         templates[target] = embedding
@@ -282,10 +340,59 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let nextPose = workingPose
         lock.unlock()
 
+        dbgState.lastCapture = "\(String(describing: target)) @\(dbgState.frames)"
+        dbgState.hold = 0
+        publishDebug(changed: true)   // a capture is always a state-change of interest
+
         DispatchQueue.main.async {
             self.captured = capturedNow
             self.currentPose = nextPose
             self.haptic.notificationOccurred(.success)   // buzz: this pose was captured
+        }
+    }
+
+    // MARK: - TEMP capture diagnostics plumbing (build 72)
+
+    /// Local (camera-queue) snapshot of the diagnostic counters. Written only from `offer()` on the
+    /// camera background queue, then copied to the @Published mirrors on the main queue via publishDebug.
+    /// Keeping it off the lock is fine: it is observability, never a capture-decision input.
+    private struct DebugSnapshot {
+        var frames = 0
+        var detect = "-"
+        var yaw: Double? = nil
+        var pitch: Double? = nil
+        var target = "-"
+        var matched = false
+        var front = true
+        var hold = 0
+        var crop = "-"
+        var embed = "-"
+        var lastCapture = "none"
+    }
+    private var dbgState = DebugSnapshot()
+    /// Remembered to fire a publish whenever the detect-status string changes (a state-change of interest).
+    private var lastPublishedDetect = "-"
+
+    /// Push the current diagnostic snapshot to the @Published mirrors on the main thread. Throttled:
+    /// publishes on roughly every 6th frame, plus always when `changed` is true (a capture or a
+    /// detect-status change) so meaningful transitions are never dropped by the throttle.
+    private func publishDebug(changed: Bool = false) {
+        let detectChanged = (dbgState.detect != lastPublishedDetect)
+        guard changed || detectChanged || dbgState.frames % 6 == 0 else { return }
+        lastPublishedDetect = dbgState.detect
+        let s = dbgState
+        DispatchQueue.main.async {
+            self.dbgFrames = s.frames
+            self.dbgDetect = s.detect
+            self.dbgYaw = s.yaw
+            self.dbgPitch = s.pitch
+            self.dbgTarget = s.target
+            self.dbgMatched = s.matched
+            self.dbgFront = s.front
+            self.dbgHold = s.hold
+            self.dbgCrop = s.crop
+            self.dbgEmbed = s.embed
+            self.dbgLastCapture = s.lastCapture
         }
     }
 }
