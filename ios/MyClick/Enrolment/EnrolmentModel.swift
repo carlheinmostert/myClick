@@ -150,8 +150,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
 
         lock.lock(); holdCount += 1; let ready = holdCount >= holdFramesRequired; lock.unlock()
+        // Enrol via the SAME standardise + landmark-align crop the recognition kernel uses
+        // (FaceAlignment), so the stored template and the probe at capture time live in one
+        // canonical space and are directly comparable (issue #44). Was a bare rect crop.
         guard ready,
-              let crop = frame.cropping(to: faces[0].rect),
+              let crop = FaceAlignment.alignedCrop(frame, faces[0]),
               let embedding = try? pipeline.embed(face: crop) else { return }
 
         lock.lock()
