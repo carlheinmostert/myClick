@@ -31,8 +31,6 @@ struct SegmentationObscurer: ImageObscuring {
         self.ellipse = ellipse
     }
 
-    private let ciContext = CIContext(options: [.workingColorSpace: NSNull()])
-
     func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? {
         guard !boxes.isEmpty else { return image }
 
@@ -57,7 +55,7 @@ struct SegmentationObscurer: ImageObscuring {
             // Grow upward (toward crown). Top-left origin: smaller y is higher, so reduce minY.
             let grown = CGRect(x: box.minX - dw, y: box.minY - dh,
                                width: box.width + 2 * dw, height: box.height + dh)
-            let ciRect = CGRect(x: grown.minX, y: h - grown.maxY, width: grown.width, height: grown.height)
+            let ciRect = grown.flippedForCoreImage(imageHeight: h)
             let white = whiteFill.cropped(to: ciRect.intersection(extent))
             headRegions = white.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: headRegions])
         }
@@ -74,12 +72,13 @@ struct SegmentationObscurer: ImageObscuring {
         let union = segMask.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: ellipseMask])
 
         // Feather the combined mask for a soft blend.
-        let maxFeather = max(minFeather, (boxes.map { Double($0.width) }.max() ?? 0) * featherScale)
+        let maxBoxWidth = boxes.map { Double($0.width) }.max() ?? 0
+        let maxFeather = max(minFeather, maxBoxWidth * featherScale)
         let mask = union.clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: maxFeather])
             .cropped(to: extent)
 
-        let radius = max(minRadius, (boxes.map { Double($0.width) }.max() ?? minRadius) * blurScale)
+        let radius = max(minRadius, maxBoxWidth * blurScale)
         let blurred = base.clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
             .cropped(to: extent)
@@ -88,6 +87,6 @@ struct SegmentationObscurer: ImageObscuring {
             kCIInputBackgroundImageKey: base,
             kCIInputMaskImageKey: mask,
         ])
-        return ciContext.createCGImage(composited, from: extent)
+        return sharedObscurerContext.createCGImage(composited, from: extent)
     }
 }

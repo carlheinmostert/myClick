@@ -45,7 +45,7 @@ public struct TiledFaceDetector {
                 for b in boxes {
                     // Reject boxes that are too small relative to the tile — these are
                     // almost always false positives from low-context edge crops.
-                    guard b.rect.width >= minFacePx else { continue }
+                    guard b.rect.width >= minFacePx, b.rect.height >= minFacePx else { continue }
                     // Tile-local pixel coords -> full-image coords.
                     let r = b.rect.offsetBy(dx: tile.minX, dy: tile.minY)
                     all.append(FaceBox(rect: r, yaw: b.yaw, pitch: b.pitch, roll: b.roll))

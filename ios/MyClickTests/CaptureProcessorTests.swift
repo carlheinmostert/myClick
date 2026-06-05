@@ -76,10 +76,11 @@ final class CaptureProcessorTests: XCTestCase {
         let head = item?.faces.first
         XCTAssertEqual(head?.isHidden, true, "head fallback is blur-only / fail-closed")
         XCTAssertEqual(head?.isMatch, false, "head fallback is never matched")
-        // The processor clamps each head box to the image with `.integral.intersection` (FIX 8), so
-        // the surfaced rect is the integral form of the raw head region (here fully in-bounds).
-        let expected = HeadFallback.headRegion(forBody: body)
-            .integral.intersection(CGRect(x: 0, y: 0, width: 50, height: 50))
+        // body = {5, 5, 30, 40}
+        // headW = 30 * 0.60 = 18,  headH = 40 * 0.28 = 11.2
+        // x = 5 + (30-18)/2 = 11,  y = 5
+        // After .integral: {11, 5, 18, 12} (height rounds up from 11.2 to 12)
+        let expected = CGRect(x: 11, y: 5, width: 18, height: 12)
         XCTAssertEqual(head?.rect, expected)
     }
 

@@ -14,8 +14,6 @@ struct FaceObscurer {
     // Scale the blur with face width so large faces are genuinely obscured at any capture resolution.
     var blurScale: Double = 0.6
     var minRadius: Double = 8
-    // Preserve colours: no working-colour-space conversion of untouched pixels.
-    private let ciContext = CIContext(options: [.workingColorSpace: NSNull()])
 
     func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? {
         guard !boxes.isEmpty else { return image }
@@ -33,12 +31,12 @@ struct FaceObscurer {
         let h = CGFloat(height)
         for box in boxes {
             let radius = max(minRadius, Double(box.width) * blurScale)
-            let ciBox = CGRect(x: box.minX, y: h - box.maxY, width: box.width, height: box.height)
+            let ciBox = box.flippedForCoreImage(imageHeight: h)
             let blurred = base
                 .clampedToExtent()
                 .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
                 .cropped(to: ciBox)
-            guard let patch = ciContext.createCGImage(blurred, from: ciBox) else { continue }
+            guard let patch = sharedObscurerContext.createCGImage(blurred, from: ciBox) else { continue }
             ctx.draw(patch, in: ciBox)
         }
         return ctx.makeImage()

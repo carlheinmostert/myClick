@@ -37,8 +37,6 @@ struct EllipseObscurer: ImageObscuring {
     var featherScale: Double = 0.12
     var minFeather: Double = 3
 
-    private let ciContext = CIContext(options: [.workingColorSpace: NSNull()])
-
     func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? {
         guard !boxes.isEmpty else { return image }
         let width = image.width, height = image.height
@@ -61,7 +59,7 @@ struct EllipseObscurer: ImageObscuring {
             kCIInputMaskImageKey: mask,
         ])
 
-        return ciContext.createCGImage(composited, from: extent)
+        return sharedObscurerContext.createCGImage(composited, from: extent)
     }
 
     /// Build a single soft-edged white-on-black mask: a filled ellipse per box (expanded outward),
@@ -76,7 +74,7 @@ struct EllipseObscurer: ImageObscuring {
             // Expand the box outward (never inward) so the ellipse fully contains the face.
             let grown = box.insetBy(dx: -dw, dy: -dh)
             // Flip Y: top-left rect -> bottom-left CoreImage rect.
-            let ciRect = CGRect(x: grown.minX, y: h - grown.maxY, width: grown.width, height: grown.height)
+            let ciRect = grown.flippedForCoreImage(imageHeight: h)
             let ellipse = filledEllipse(in: ciRect, extent: extent)
             mask = ellipse.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: mask])
             maxFeather = max(maxFeather, Double(box.width) * featherScale)
