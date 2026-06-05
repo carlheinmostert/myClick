@@ -1,52 +1,49 @@
 // MyClick/Review/SaveSettle.swift
 import SwiftUI
 
-/// The SAVE effect in the sorting-table model (issue #38), reworked for build-65 feedback to be
-/// DRAG-PROGRESSIVE rather than fire-on-commit. As the finger drags DOWN toward the bottom dock (the
-/// filing cabinet), a keep-frame DRAWS ON around the photo (the "I'm keeping this" tell) AND the bottom
-/// edge begins to TIP — the fold starts — continuously, the whole time the finger moves. On release past
-/// the commit threshold the frame completes and the photo folds the rest of the way over the lip into the
-/// cabinet, sliding straight down; below threshold it reverses back to a bare, un-folded photo.
+/// The SAVE effect in the sorting-table model (issue #38), reworked for build-68 to GLAZE instead of
+/// fold. There is NO keep-frame and NO 3D fold any more. As the finger drags DOWN toward the bottom dock
+/// (the filing cabinet), a progressive frosted "glaze" sweeps over the WHOLE photo — the same face-obscure
+/// treatment applied to the entire image, reading as "sealed / safe / saved" — and the rigid sheet slides
+/// straight down 1:1 with the finger. On release past the commit threshold the glaze holds full and the
+/// photo slides FULLY off the bottom of the screen; below threshold it reverses back to a bare, un-glazed
+/// photo. The photo never resizes or pixelates from a transform — sharpness + rigidity is the point; the
+/// only "blur" is the glaze filter.
 ///
 /// Two continuous drivers, BOTH supplied by ReviewView (no internal `.onAppear` timer any more):
-///   - `engage` (0...1): the live DRAG ENGAGEMENT (`clamp(|dy| / commitThreshold, 0...1)`). Drives the
-///     keep-frame draw-on and the fold ONSET — a gentle tip that begins under the finger. Reverses to 0
-///     if the finger lets go below threshold.
+///   - `engage` (0...1): the live DRAG ENGAGEMENT (`clamp(|dy| / commitThreshold, 0...1)`). Ramps the
+///     glaze in under the finger. Reverses to 0 if the finger lets go below threshold.
 ///   - `commit` (0...1): the COMMIT completion. Stays 0 during the drag; on release PAST threshold
-///     ReviewView animates it 0 -> 1, which completes the fold over the lip and slides the framed photo
-///     the rest of the way down to the cabinet. (On a button tap, ReviewView animates BOTH 0 -> 1.)
-///   - `dragOffset` (points, vertical): the live finger translation, so the framed photo tracks the
-///     finger 1:1 like sliding paper. VERTICAL ONLY — there is no horizontal drift on a save.
+///     ReviewView animates it 0 -> 1, which holds the glaze full and slides the photo fully off the
+///     bottom of the screen. (On a button tap, ReviewView animates BOTH 0 -> 1.)
+///   - `dragOffset` (points, vertical): the live finger translation, so the photo tracks the finger 1:1
+///     like sliding paper. VERTICAL ONLY — there is no horizontal drift on a save.
 ///
-/// The photo NEVER pixelates and never resizes — sharpness + rigidity are the point (the opposite verb
-/// to discard's shred). No Core Image / heavy render; it draws the already-rendered obscured `image`
-/// directly, so the beat is pure SwiftUI transform animation.
+/// The glaze (driven by `glaze = max(engage, commit)`) matches the web prototype's SAVE: a
+/// `blur(13px) brightness(1.06) saturate(.92)` filter on the photo plus a ~135deg frosted sheen
+/// (cool blue-white, screen blend) fading in over the image.
 struct SaveSettle: View {
     let image: CGImage
     /// The size the photo occupied in the review card.
     let displaySize: CGSize
-    /// The live finger translation (vertical only). The framed photo rides this 1:1.
+    /// The live finger translation (vertical only). The photo rides this 1:1.
     let dragOffset: CGSize
-    /// Live drag engagement, 0...1 — drives the frame draw-on + fold onset.
+    /// Live drag engagement, 0...1 — ramps the glaze in under the finger.
     let engage: CGFloat
-    /// Commit completion, 0...1 — drives the final fold + slide to the lip. 0 until release past
-    /// threshold (or a button tap), then animated to 1 by ReviewView.
+    /// Commit completion, 0...1 — holds the glaze full and slides the photo off the bottom. 0 until
+    /// release past threshold (or a button tap), then animated to 1 by ReviewView.
     let commit: CGFloat
     /// The y, in full-screen (ignoresSafeArea) coordinates, of the bottom dock's INNER (top) edge — the
-    /// filing lip the photo folds over.
+    /// filing lip. Retained in the public init for the call site; the committed slide now carries the
+    /// photo PAST this lip and fully off the bottom of the screen.
     let dockTopY: CGFloat
 
-    /// The fold angle at full commit: a rotation around the bottom edge, tipping into the cabinet.
-    static let foldAngle: Double = -100
-    /// The light keep-frame border width at full draw-on. Neutral white, no colour-coding.
-    static let frameWidth: CGFloat = 6
-    /// The keep-frame corner radius.
-    static let frameCorner: CGFloat = 6
-    /// Perspective for the fold so the tip-over reads as 3D depth, not a flat squash.
-    static let foldPerspective: CGFloat = 0.55
-    /// How far the fold tips during the DRAG (at engage == 1, finger at threshold): a gentle onset; the
-    /// remaining fold lands on the commit ease-to-1.
-    static let foldOnset: Double = 0.30
+    /// The frosted glaze radius at full glaze, matching the prototype's `blur(13px)`.
+    static let glazeBlur: CGFloat = 13
+    /// The additive brightness lift at full glaze (SwiftUI brightness is additive; ~the 1.06 multiply).
+    static let glazeBrightness: Double = 0.06
+    /// The desaturation amount at full glaze (1 -> 0.92, matching `saturate(.92)`).
+    static let glazeDesaturate: Double = 0.08
 
     var body: some View {
         GeometryReader { geo in
@@ -54,42 +51,69 @@ struct SaveSettle: View {
             let aspect = CGFloat(image.width) / CGFloat(max(1, image.height))
             let photoW = displaySize.width
             let photoH = min(displaySize.height, photoW / aspect)
-            let lipY = dockTopY > 0 ? dockTopY : (geo.size.height - 80)
-            let photoBottomAtRest = restCenter.y + dragOffset.height + photoH / 2
-            // The slide still needed to carry the bottom edge down to the lip once committed; supplied by
-            // the commit driver (the live drag already moved the photo partway under the finger).
-            let remainingSlide = max(0, lipY - photoBottomAtRest)
-            // The keep-frame strength: drawn on by the drag, held full through the commit.
-            let frame = max(engage, commit)
-            // The fold: a gentle onset under the finger (engage * foldOnset), then the remaining fold on
-            // commit so it completes exactly at commit == 1.
-            let fold = min(1, Double(engage) * Self.foldOnset + Double(commit) * (1 - Self.foldOnset))
+            // The glaze driver: ramps in under the finger (engage) and holds full through commit.
+            let glaze = max(engage, commit)
+            // The committed slide carries the photo FULLY off the bottom of the screen — from its rest
+            // centre, past the bottom edge by its own half-height plus a margin (the prototype adds ~320pt
+            // beyond the lip). Travel from rest centre to fully-exited = (screen height / 2 + photoH / 2)
+            // plus the margin; applied on the commit driver (the live drag already moved it partway).
+            let exitTravel = geo.size.height / 2 + photoH / 2 + 320
 
             Image(decorative: image, scale: 1, orientation: .up)
                 .resizable()
                 .scaledToFit()
                 .frame(width: displaySize.width, height: displaySize.height)
-                // PHASE 1 — the keep-frame draws on (fades + scales in with engagement). Corners round
-                // in with it. Absent at rest / on discard.
-                .clipShape(RoundedRectangle(cornerRadius: Self.frameCorner * frame, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Self.frameCorner * frame, style: .continuous)
-                        .stroke(.white.opacity(0.95), lineWidth: Self.frameWidth * frame)
-                )
-                .shadow(color: .black.opacity(0.30 * Double(frame)), radius: 10 * frame, y: 4 * frame)
+                // The glaze filter — the face-obscure treatment applied to the WHOLE image
+                // (blur(13px) brightness(1.06) saturate(.92)), ramped by the glaze driver.
+                .blur(radius: Self.glazeBlur * glaze)
+                .brightness(Self.glazeBrightness * Double(glaze))
+                .saturation(1 - Self.glazeDesaturate * Double(glaze))
+                // The frosted sheen — a ~135deg cool blue-white sweep, screen-blended, fading in with the
+                // glaze. Matches the prototype `.glaze` rule.
+                .overlay(glazeSheen(glaze: glaze))
                 .frame(width: displaySize.width, height: displaySize.height)
-                // PHASE 2 — fold over the bottom edge. Begins under the finger (onset) and completes on
-                // commit.
-                .rotation3DEffect(.degrees(Self.foldAngle * fold),
-                                  axis: (x: 1, y: 0, z: 0),
-                                  anchor: .bottom,
-                                  perspective: Self.foldPerspective)
-                // The framed photo rides the live finger translation (vertical only), plus the remaining
-                // slide to the lip applied by the commit driver so it reaches the lip exactly as it folds.
+                // The photo rides the live finger translation (vertical only), plus the committed slide
+                // that carries it fully off the bottom of the screen. No resize, no fold, no horizontal
+                // drift — a rigid sheet sliding straight down.
                 .offset(x: 0,
-                        y: dragOffset.height + remainingSlide * Double(commit))
+                        y: dragOffset.height + exitTravel * Double(commit))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .allowsHitTesting(false)
+    }
+
+    /// The frosted "sealed / safe / saved" sheen, clipped to the photo. A ~135deg (topLeading ->
+    /// bottomTrailing) cool blue-white linear sweep plus a soft inner glow + 1pt inner stroke, screen
+    /// blended, the whole thing faded in by `glaze`. Matches the prototype `.glaze` CSS.
+    @ViewBuilder
+    private func glazeSheen(glaze: CGFloat) -> some View {
+        let cool = Color(red: 0.83, green: 0.886, blue: 0.94)   // rgba(212,226,240) — the cool blue-white
+        Rectangle()
+            .fill(
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.white.opacity(0.32), location: 0.0),
+                        .init(color: cool.opacity(0.42), location: 0.55),
+                        .init(color: Color.white.opacity(0.30), location: 1.0)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            // Inner glow approximating `inset 0 0 48px rgba(255,255,255,.30)` + the 1pt inner edge
+            // `inset 0 0 0 1px rgba(255,255,255,.22)`: a soft white-blur fill plus a thin white stroke.
+            .overlay(
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .stroke(Color.white.opacity(0.22), lineWidth: 1)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .stroke(Color.white.opacity(0.30), lineWidth: 6)
+                    .blur(radius: 10)
+                    .mask(RoundedRectangle(cornerRadius: 2, style: .continuous))
+            )
+            .blendMode(.screen)
+            .opacity(Double(glaze))
+            .allowsHitTesting(false)
     }
 }

@@ -141,14 +141,14 @@ struct ReviewView: View {
     @State private var undoCenter: CGPoint = .zero     // live on-screen centre of the Undo glyph (FIX 3 grow-out origin)
     // Sorting-table edges (issue #38). The Discard dock's INNER (bottom) edge is the shredder slot the
     // discard rise stops at and the strips clip through; the Save dock's INNER (top) edge is the filing
-    // lip the save fold tips over. Resolved from the full-width dock anchors.
+    // lip the save slides past on its way off the bottom. Resolved from the full-width dock anchors.
     @State private var discardDockBottomY: CGFloat = 0
     @State private var saveDockTopY: CGFloat = 0
     // The lips DEEPEN their cast shadow (armed) the moment the photo goes over the edge — the shred
-    // starts (discardArmed) / the fold starts (saveArmed) — then relax back on reset (issue #38).
+    // starts (discardArmed) / the glaze starts (saveArmed) — then relax back on reset (issue #38).
     @State private var discardArmed = false
     @State private var saveArmed = false
-    // Progressive drag-driven shred/fold (build-65 feedback, #38). The triage effect is now bound to the
+    // Progressive drag-driven shred/glaze (build-65 feedback, build-68; #38). The triage effect is now bound to the
     // LIVE drag rather than fired on commit. While the finger is dragging up/down the matching overlay is
     // mounted and its `*Engage` (0...1) tracks the drag (`clamp(|dy| / threshold)`), so the shred tears /
     // the fold begins continuously under the finger. On release past threshold the `*Commit` driver
@@ -181,15 +181,15 @@ struct ReviewView: View {
     static let carouselHeight: CGFloat = 64
     static let carouselBottomPad: CGFloat = 24
 
-    /// Sorting-table COMMIT-completion durations (issue #38, build-65 feedback). The shred/fold is now
+    /// Sorting-table COMMIT-completion durations (issue #38, build-65 feedback). The shred/glaze is now
     /// DRAG-PROGRESSIVE: the effect engages live with the finger, and these durations are how long the
     /// COMMIT phase takes to animate the effect the rest of the way to 1 on release past threshold (or
     /// on a dock button tap, where the whole effect animates from rest). They are RICHER than the shared
-    /// `ReviewActionTiming.total` (0.2s) used by Skip/Undo because the shred and the fold are the
+    /// `ReviewActionTiming.total` (0.2s) used by Skip/Undo because the shred and the glaze are the
     /// signature beats of the model and carry the metaphor — Carl tuned their feel in the prototype.
     /// Device-tunable.
     static let discardDuration: Double = 0.45   // strips finish rising up through the dock + fade
-    static let saveDuration: Double = 0.40      // frame completes + fold over the lip + slide in
+    static let saveDuration: Double = 0.40      // glaze holds full + slide fully off the bottom
 
     /// The action the current drag would commit to right now (drives the armed pulse).
     private var activeCue: SwipeAction { swipeAction(translation: drag, threshold: threshold) }
@@ -327,12 +327,13 @@ struct ReviewView: View {
             }
             if let img = saveSettleImage {
                 // The SAVE effect in the sorting-table model (issue #38), now DRAG-PROGRESSIVE (build-65
-                // feedback): the overlay is mounted the moment a vertical DOWN drag begins; the keep-frame
-                // draws on and the bottom edge tips live with `saveEngage` (the drag), riding the finger
-                // via `triageLiveDrag`. On release past threshold `saveCommit` animates 0 -> 1 to complete
-                // the fold + slide the framed photo down to the lip; below threshold `saveEngage` reverses
-                // to 0 and the overlay unmounts. The bottom lip's cast shadow deepens (`saveArmed`) while
-                // engaged.
+                // feedback) and GLAZED (build-68): the overlay is mounted the moment a vertical DOWN drag
+                // begins; a frosted "glaze" sheen sweeps over the whole photo, ramping in live with
+                // `saveEngage` (the drag) while the photo rides the finger 1:1 via `triageLiveDrag`. On
+                // release past threshold `saveCommit` animates 0 -> 1 to hold the glaze full and slide the
+                // photo fully off the bottom of the screen; below threshold `saveEngage` reverses to 0 and
+                // the overlay unmounts. No frame, no fold. The bottom lip's cast shadow deepens
+                // (`saveArmed`) while engaged.
                 SaveSettle(image: img, displaySize: cardSize,
                            dragOffset: triageLiveDrag,
                            engage: saveEngage,
@@ -372,7 +373,8 @@ struct ReviewView: View {
                 let folderRect = folderAnchor.map { proxy[$0] }
                 let folder = folderRect?.center ?? .zero
                 // The save dock is full-width and pinned to the BOTTOM edge; its INNER (top) edge is the
-                // filing lip the save fold tips over (issue #38). Resolve it from the dock's bounds.
+                // filing lip the save slides past on its way off the bottom (issue #38). Resolve it from
+                // the dock's bounds.
                 let saveLip = folderRect?.minY ?? 0
                 Color.clear
                     .backgroundPreferenceValue(TrashCenterKey.self) { trashAnchor in
@@ -579,10 +581,10 @@ struct ReviewView: View {
                                               withTransaction(t) { selectedManualFaceId = nil }
                                           },
                                           onTriageChanged: { translation in
-                                              // Progressive drag-driven shred/fold (build-65 feedback,
-                                              // #38): mount the matching effect overlay and bind its
-                                              // engagement to the LIVE drag so the strips tear / the fold
-                                              // begins continuously under the finger — not on commit.
+                                              // Progressive drag-driven shred/glaze (build-65 feedback,
+                                              // build-68; #38): mount the matching effect overlay and bind
+                                              // its engagement to the LIVE drag so the strips tear / the
+                                              // glaze sweeps on continuously under the finger — not on commit.
                                               triageChanged(translation)
                                           },
                                           onTriageEnded: { translation in
@@ -599,13 +601,12 @@ struct ReviewView: View {
                                           })
                             .frame(width: display.width, height: display.height)
                     }
-                    // Sorting-table model (issue #38): there is NO live drag treatment in either
-                    // direction. The photo is a rigid sheet that slides with the finger (pure
-                    // translation, applied below) — it must NOT resize, pixelate, fold, or grow a frame
-                    // during the drag. The destructive/keep verbs are deferred to commit: the up-drag
-                    // shreds (DiscardShatter) and the down-drag folds with a frame drawn on (SaveSettle).
-                    // The frame is the keep tell, so it appears only on the save fold — never at rest or
-                    // during the drag.
+                    // Sorting-table model (issue #38): the photo is a rigid sheet that slides with the
+                    // finger (pure translation, applied below) — it must NOT resize or pixelate from a
+                    // transform during the drag. The destructive/keep verbs are deferred to commit-driven
+                    // overlays: the up-drag shreds (DiscardShatter) and the down-drag glazes — a frosted
+                    // sheen sweeps over the whole photo (SaveSettle, build-68; no frame, no fold) before it
+                    // slides off the bottom. The glaze ramps in with the drag, never at rest.
                 }
                 .frame(width: display.width, height: display.height)
 
@@ -625,7 +626,7 @@ struct ReviewView: View {
             // The TRIAGE transforms wrap the whole group. Sorting-table model (issue #38): the live
             // triage drag is a PURE RIGID TRANSLATION — the photo is a sheet of paper sliding on the
             // table. NO scale, NO fold, NO pixelation while dragging, in EITHER direction; the shred
-            // (up) and the framed fold (down) play only on commit, on their own overlays. The drag is
+            // (up) and the glaze + slide-off (down) play on their own overlays. The drag is
             // also locked to pure VERTICAL (`drag.width` dropped) so up tracks straight up and down
             // tracks straight down; horizontal PAGING is a separate axis-locked gesture on `browseDrag`.
             // The exit/entry scale + offset + fade below are still used by the SKIP absorb and the UNDO
@@ -865,10 +866,10 @@ struct ReviewView: View {
         }
     }
 
-    // MARK: progressive drag-driven shred/fold (build-65 feedback, #38)
+    // MARK: progressive drag-driven shred/glaze (build-65 feedback, build-68; #38)
     // The triage effect is bound to the LIVE drag, not fired on commit. A vertical UP drag mounts the
     // DiscardShatter overlay and tears its strips with `discardEngage`; a vertical DOWN drag mounts the
-    // SaveSettle overlay and draws the frame on + tips the fold with `saveEngage`. The overlay rides the
+    // SaveSettle overlay and sweeps the frosted glaze on with `saveEngage`. The overlay rides the
     // finger via `triageLiveDrag`. On release past threshold the matching `*Commit` driver animates to 1
     // and the queue mutates; below threshold the engage reverses to 0 and the overlay unmounts. The live
     // card is hidden whenever an effect overlay is mounted (the body switch gates on
@@ -898,7 +899,7 @@ struct ReviewView: View {
                 discardEngage = progress
                 discardCommit = 0
             } else if dy > 0 {
-                // Dragging DOWN -> save. Mount the fold overlay; draw the frame on + tip the fold.
+                // Dragging DOWN -> save. Mount the glaze overlay; sweep the frosted glaze on.
                 if saveSettleImage == nil, let item = queue.current, let img = obscuredCache ?? queue.obscured(item) {
                     saveSettleImage = img
                     shatterImage = nil; discardEngage = 0; discardCommit = 0
@@ -962,9 +963,9 @@ struct ReviewView: View {
         }
     }
 
-    /// Drive the SAVE commit: animate engage + commit to 1 (the keep-frame completes, the framed photo
-    /// folds over the lip and slides into the cabinet), arm the lip, then write the save when the fold
-    /// lands. Used by both the swipe release past threshold and the dock button tap.
+    /// Drive the SAVE commit: animate engage + commit to 1 (the glaze holds full and the photo slides
+    /// fully off the bottom of the screen), arm the lip, then write the save when the slide lands. Used by
+    /// both the swipe release past threshold and the dock button tap.
     private func runSaveCommit(generation: Int) {
         saveArmed = true
         withAnimation(.easeIn(duration: ReviewView.saveDuration)) {
@@ -1050,8 +1051,8 @@ struct ReviewView: View {
             fireCommit(.impact(flexibility: .rigid))   // crisp single tap
             // BUTTON-tap save (build-65 feedback, #38). The swipe path commits through `triageEnded`; the
             // dock button routes here. Mount the SaveSettle overlay from rest (zero live drag), then
-            // animate BOTH the engage (frame draw-on + fold onset) and the commit (full fold + slide to
-            // the lip) 0 -> 1 straight DOWN, and write the save when the fold lands. The live card is
+            // animate BOTH the engage (glaze sweep-on) and the commit (glaze held full + slide fully off
+            // the bottom) 0 -> 1 straight DOWN, and write the save when the slide lands. The live card is
             // hidden while it plays.
             if let item = queue.current, let img = obscuredCache ?? queue.obscured(item) {
                 saveGeneration = generation

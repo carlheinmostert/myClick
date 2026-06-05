@@ -10,47 +10,39 @@ import SwiftUI
 /// target and triggers its action. It is a clean icon + label button — no slot, no drawer, no
 /// skeuomorphism.
 ///
-/// **Greyscale rolled-lip shading** (build-65 feedback, #38): the coral/orange fill is GONE. Each dock
-/// is a vertical greyscale gradient — DARK at the INNER (photo-facing) edge -> WHITE at the OUTER
-/// (screen) edge, i.e. white at the edge the photo falls TOWARD. Top dock: white at the top (screen)
-/// edge, dark at the bottom (photo) edge. Bottom dock: white at the bottom (screen) edge, dark at the
-/// top (photo) edge. A soft cast-shadow "precipice" still falls onto the photo at the inner edge (it is
-/// a shadow, not coral) and DEEPENS as the photo goes over (`armed`). The icon + label sit on the dark
-/// inner half, so they are white with a subtle shadow for legibility against the dark->white sweep.
+/// **White-to-transparent dissolve fill** (build-68, #38 "Option B"): the coral/orange fill is GONE and
+/// the old opaque dark->white greyscale ramp is GONE too. Each dock fill is now OPAQUE WHITE at the OUTER
+/// (screen) edge fading to FULLY TRANSPARENT at the INNER (photo-facing) edge, so the bar dissolves into
+/// whatever is behind it (the black band OR the photo) with NO seam anywhere — the old dark inner end sat
+/// over black and left a visible hard line. Top dock: white at the top (screen) edge, transparent at the
+/// bottom (photo) edge. Bottom dock: white at the bottom (screen) edge, transparent at the top (photo)
+/// edge. A soft cast-shadow "precipice" still falls onto the photo at the inner edge (it is a shadow, not
+/// coral) and DEEPENS as the photo goes over (`armed`) — that shadow is what reads as the drop-off. The
+/// icon + label are anchored to the inner (now-transparent) edge and stay white with a drop-shadow for
+/// legibility over the photo or black.
 enum DockShading {
-    /// The dark inner-edge tone (photo-facing). NOT pure black — a soft charcoal so the inner edge eases
-    /// in gently with no discrete black band (build-66 fix). The cast shadow (below) supplies the
-    /// "precipice" depth; the gradient itself need not bottom out at black.
-    static let inner = Color(white: 0.16)
-    /// The white outer-edge tone (screen edge — the edge the photo falls toward).
-    static let outer = Color(white: 0.98)
-
-    /// Number of interior stops used to build the EASE-IN luminance ramp (build-66 fix). The previous
-    /// 3-stop linear gradient left a discrete black line at the dark (inner) end. We now place many stops
-    /// whose POSITIONS follow a gamma curve so the change is gentle near the dark inner edge and
-    /// accelerates "faster and faster" toward white at the outer edge — no hard black band, the rate of
-    /// lightening increasing toward white.
+    /// Number of interior stops used to build the EASE alpha ramp. Many stops on a gamma curve so the
+    /// fade is gentle near the transparent inner edge and accelerates toward opaque white at the outer
+    /// (screen) edge — no hard band, the fill dissolving smoothly into whatever sits behind it.
     static let rampStops = 10
-    /// Ease-in exponent (gamma). > 1 biases the lightening toward the WHITE (outer) end: near the dark
-    /// inner edge successive stops are luminance-close (subtle), then they pull apart toward white.
+    /// Ease exponent (gamma). > 1 biases the opacity toward the WHITE (outer) end: near the transparent
+    /// inner edge successive stops are alpha-close (subtle), then they pull apart toward opaque white.
     static let rampGamma: Double = 2.4
 
-    /// The non-linear (ease-in) luminance ramp from the OUTER (white, screen) edge to the INNER (dark,
-    /// photo) edge. Stop `k` of `rampStops` sits at parametric position `t = k/(rampStops-1)` measured
-    /// from the white end; its luminance follows a gamma curve so the dark end ramps in gently (no
-    /// discrete black edge) and lightening accelerates toward white. Built once and reused by both docks.
+    /// The non-linear (ease) ALPHA ramp from the OUTER (opaque white, screen) edge to the INNER
+    /// (fully transparent, photo) edge. Stop `k` of `rampStops` sits at parametric position
+    /// `t = k/(rampStops-1)` measured from the white end; its alpha follows a gamma curve so the fill is
+    /// opaque white at the outer edge (t = 0) and dissolves to fully transparent at the inner edge
+    /// (t = 1). Built once and reused by both docks.
     static var rampGradientStops: [Gradient.Stop] {
-        let innerL = 0.16   // matches `inner`
-        let outerL = 0.98   // matches `outer`
         return (0..<rampStops).map { k in
-            let t = Double(k) / Double(rampStops - 1)          // 0 at white (outer) -> 1 at dark (inner)
-            // We want the luminance to change SLOWLY near the dark (inner) edge — so successive dark-end
-            // stops are luminance-close and there is no discrete black band — and FASTER toward the white
-            // (outer) edge. `eased = (1 - t)^gamma` (gamma > 1) is flat as t -> 1 (gentle near dark) and
-            // steep as t -> 0 (accelerating toward white). It runs 1 at white -> 0 at dark.
+            let t = Double(k) / Double(rampStops - 1)          // 0 at white (outer) -> 1 at transparent (inner)
+            // `eased = (1 - t)^gamma` (gamma > 1) runs 1 at the white outer edge -> 0 at the transparent
+            // inner edge, flat as t -> 1 (gentle near the transparent end) and steep as t -> 0
+            // (accelerating toward opaque white). Reuse it directly as the alpha so the fill is white with
+            // an opacity ramp: opaque at the screen edge, transparent at the photo edge.
             let eased = pow(1.0 - t, rampGamma)
-            let lum = innerL + (outerL - innerL) * eased
-            return Gradient.Stop(color: Color(white: lum), location: t)
+            return Gradient.Stop(color: Color.white.opacity(eased), location: t)
         }
     }
 
@@ -68,9 +60,10 @@ enum DockShading {
 }
 
 /// One full-width edge dock. `edge` is `.top` (Discard) or `.bottom` (Save). `armed` deepens the cast
-/// shadow while the photo is going over this edge. The gradient runs DARK inner-edge -> WHITE
-/// outer-edge so the white sits at the screen edge (the edge the photo falls toward) and the dark sits
-/// at the photo-facing edge, with the cast shadow thrown toward the photo (down for top, up for bottom).
+/// shadow while the photo is going over this edge. The fill runs OPAQUE WHITE at the outer (screen) edge
+/// -> FULLY TRANSPARENT at the inner (photo-facing) edge, so it dissolves into whatever is behind it (the
+/// black band or the photo) with no seam, with the cast shadow thrown toward the photo (down for top, up
+/// for bottom) supplying the "precipice" depth.
 struct EdgeDock: View {
     let edge: VerticalEdge
     let symbol: String
@@ -90,15 +83,16 @@ struct EdgeDock: View {
     /// once the top's safe-area context is accounted for.
     static let bottomHeight: CGFloat = 42
 
-    /// The gradient runs from the inner (photo-facing) edge to the outer (screen) edge: DARK at the
-    /// inner edge, WHITE at the outer edge. For the top dock the inner edge is the BOTTOM (toward the
-    /// photo) and the outer edge is the TOP (screen); for the bottom dock it is reversed.
+    /// The fill runs from the outer (screen) edge to the inner (photo-facing) edge: OPAQUE WHITE at the
+    /// outer edge, FULLY TRANSPARENT at the inner edge. For the top dock the outer edge is the TOP
+    /// (screen) and the inner edge is the BOTTOM (toward the photo); for the bottom dock it is reversed.
     private var gradient: LinearGradient {
-        // EASE-IN luminance ramp (build-66 fix): many stops on a gamma curve, gentle near the dark inner
-        // edge (no discrete black band) and accelerating toward white at the outer (screen) edge. Stop
-        // locations run from the outer edge (0.0, white) to the inner edge (1.0, dark).
+        // EASE alpha ramp: many stops on a gamma curve, gentle near the transparent inner edge and
+        // accelerating toward opaque white at the outer (screen) edge, so the fill dissolves into whatever
+        // sits behind it. Stop locations run from the outer edge (0.0, opaque white) to the inner edge
+        // (1.0, fully transparent).
         let stops = DockShading.rampGradientStops
-        // outer edge -> inner edge
+        // outer (opaque white) edge -> inner (transparent) edge
         let (start, end): (UnitPoint, UnitPoint) = edge == .top
             ? (.top, .bottom)   // top dock: outer = top (screen), inner = bottom (photo)
             : (.bottom, .top)   // bottom dock: outer = bottom (screen), inner = top (photo)
@@ -114,9 +108,8 @@ struct EdgeDock: View {
     private var shadowRadius: CGFloat { armed ? DockShading.armedBlur : DockShading.restBlur }
     private var shadowAlpha: Double { armed ? DockShading.armedAlpha : DockShading.restAlpha }
 
-    /// The icon + label sit on the DARK inner half of the gradient, so they stay white with a subtle
-    /// dark drop-shadow for legibility where the gradient lightens toward white near them is minimal
-    /// (they are anchored to the inner, dark side via the edge alignment below).
+    /// The icon + label are anchored to the INNER edge, which is now FULLY TRANSPARENT (over the photo or
+    /// the black band), so they stay white with a dark drop-shadow for legibility against either backdrop.
     private var contentAlignment: Alignment { edge == .top ? .bottom : .top }
 
     var body: some View {
@@ -127,8 +120,10 @@ struct EdgeDock: View {
             }
             .font(.system(size: 14, weight: .semibold))
             .foregroundStyle(.white)
-            // Subtle dark shadow so the white label/icon stay legible across the dark->white sweep.
+            // Two stacked dark shadows so the white label/icon stay legible over the now-transparent inner
+            // edge — whether that is a bright photo or the black band. No opaque background, no hard edge.
             .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
+            .shadow(color: .black.opacity(0.35), radius: 5, y: 1)
             // Anchor the label to the INNER (dark) edge of the bar, where white text reads cleanly.
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: contentAlignment)
             .padding(edge == .top ? .bottom : .top, 6)
