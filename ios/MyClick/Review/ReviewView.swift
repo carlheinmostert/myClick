@@ -103,7 +103,6 @@ struct ReviewView: View {
     // overlay. Reset to nil when the beat lands. Carried alongside its drag-end offset/scale so the
     // beat continues seamlessly from where the down-drag released (mirror of the discard pour).
     @State private var saveSettleImage: CGImage?
-    @State private var saveInitialOffset: CGSize = .zero  // the card's drag at the save commit, handed to the beat so the slide starts where the finger let go
     @State private var saveGeneration = 0                  // commitGeneration stamped when the save beat staged; the beat completion bails if superseded (FIX 5)
     // Non-nil while a SAVE / SKIP / UNDO exit (or undo entry) animation plays (build 42). The triage
     // exits transform a SwiftUI card; since they only ever fire at FIT — where the obscured render is
@@ -119,7 +118,6 @@ struct ReviewView: View {
     // (toggle / manual add / manual move-resize / remove, all of which alter `blurRects`).
     @State private var obscuredCache: CGImage?
     @State private var obscuredCacheKey: ObscuredCacheKey?
-    @State private var discardInitialOffset: CGSize = .zero  // the card's drag at the discard commit, handed to the shred so the rise starts where the finger let go (#38)
     @State private var exitOffset: CGSize = .zero // the outgoing card flies here, then the queue mutates
     @State private var exitScale: CGFloat = 1
     @State private var exitOpacity: CGFloat = 1    // outgoing card fades slightly as it recedes (skip-to-back, CHANGE 4)
@@ -150,6 +148,18 @@ struct ReviewView: View {
     // starts (discardArmed) / the fold starts (saveArmed) — then relax back on reset (issue #38).
     @State private var discardArmed = false
     @State private var saveArmed = false
+    // Progressive drag-driven shred/fold (build-65 feedback, #38). The triage effect is now bound to the
+    // LIVE drag rather than fired on commit. While the finger is dragging up/down the matching overlay is
+    // mounted and its `*Engage` (0...1) tracks the drag (`clamp(|dy| / threshold)`), so the shred tears /
+    // the fold begins continuously under the finger. On release past threshold the `*Commit` driver
+    // animates 0 -> 1 to complete the effect straight along the axis; below threshold `*Engage` animates
+    // back to 0 (the effect reverses out) and the overlay unmounts. `*LiveDrag` is the vertical-only
+    // finger translation handed to the overlay so it rides the finger 1:1.
+    @State private var discardEngage: CGFloat = 0
+    @State private var discardCommit: CGFloat = 0
+    @State private var saveEngage: CGFloat = 0
+    @State private var saveCommit: CGFloat = 0
+    @State private var triageLiveDrag: CGSize = .zero   // vertical-only live drag handed to the mounted effect overlay
     private let threshold: CGFloat = 90   // tune on device
     private let fluentAfter = 6           // controls quieten once this many cards reviewed
 
@@ -171,13 +181,15 @@ struct ReviewView: View {
     static let carouselHeight: CGFloat = 64
     static let carouselBottomPad: CGFloat = 24
 
-    /// Sorting-table exit durations (issue #38). These are RICHER than the shared
+    /// Sorting-table COMMIT-completion durations (issue #38, build-65 feedback). The shred/fold is now
+    /// DRAG-PROGRESSIVE: the effect engages live with the finger, and these durations are how long the
+    /// COMMIT phase takes to animate the effect the rest of the way to 1 on release past threshold (or
+    /// on a dock button tap, where the whole effect animates from rest). They are RICHER than the shared
     /// `ReviewActionTiming.total` (0.2s) used by Skip/Undo because the shred and the fold are the
     /// signature beats of the model and carry the metaphor — Carl tuned their feel in the prototype.
-    /// Discard = rigid rise (~220ms) + shred (~500ms); Save = frame-on + rigid slide (~42%) + fold
-    /// (~58%), ~600ms total. Device-tunable.
-    static let discardDuration: Double = 0.72   // 220ms rise + 500ms shred (prototype variant A)
-    static let saveDuration: Double = 0.60      // frame-on + slide + fold (prototype variant A)
+    /// Device-tunable.
+    static let discardDuration: Double = 0.45   // strips finish rising up through the dock + fade
+    static let saveDuration: Double = 0.40      // frame completes + fold over the lip + slide in
 
     /// The action the current drag would commit to right now (drives the armed pulse).
     private var activeCue: SwipeAction { swipeAction(translation: drag, threshold: threshold) }
@@ -278,49 +290,32 @@ struct ReviewView: View {
             }
             header
             if let img = shatterImage {
-                // The DISCARD exit in the sorting-table model (issue #38): the bare photo rises rigidly
-                // to the top dock then SHREDS into vertical strips up through it. The strip-shred IS the
-                // discard exit, so the queue mutates only when it lands. As the strips go over the edge
-                // the top lip's cast shadow deepens (`discardArmed`), then relaxes on reset.
+                // The DISCARD effect in the sorting-table model (issue #38), now DRAG-PROGRESSIVE
+                // (build-65 feedback): the overlay is mounted the moment a vertical UP drag begins and
+                // its strips TEAR + lift live with `discardEngage` (the drag), riding the finger via
+                // `triageLiveDrag`. On release past threshold `discardCommit` animates 0 -> 1 to carry the
+                // strips up through the dock; below threshold `discardEngage` reverses to 0 and the
+                // overlay unmounts. The top lip's cast shadow deepens (`discardArmed`) while engaged.
                 DiscardShatter(image: img, displaySize: cardSize,
-                               initialOffset: discardInitialOffset,
-                               dockBottomY: discardDockBottomY,
-                               duration: ReviewView.discardDuration,
-                               onArmed: { discardArmed = true }) {
-                    queue.discard()
-                    shatterImage = nil
-                    discardArmed = false                  // lip relaxes back
-                    drag = .zero
-                    entryOffset = .zero; entryScale = 1   // ensure the next card is un-offset/un-scaled after a discard (FIX 3)
-                    discardInitialOffset = .zero
-                    reviewedCount += 1
-                    // Trash dock bumps as the strips land in it.
-                    trashBump = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { trashBump = false }
-                    showToast("Trashed — Undo")
-                }
+                               dragOffset: triageLiveDrag,
+                               engage: discardEngage,
+                               commit: discardCommit,
+                               dockBottomY: discardDockBottomY)
                 .ignoresSafeArea()
             }
             if let img = saveSettleImage {
-                // The SAVE exit in the sorting-table model (issue #38): a keep-frame draws ON around the
-                // photo, then the framed photo slides DOWN rigidly to the bottom dock and FOLDS over the
-                // lip into the cabinet. Its completion writes the save + bumps the folder. As the photo
-                // folds over the edge the bottom lip's cast shadow deepens (`saveArmed`), then relaxes.
+                // The SAVE effect in the sorting-table model (issue #38), now DRAG-PROGRESSIVE (build-65
+                // feedback): the overlay is mounted the moment a vertical DOWN drag begins; the keep-frame
+                // draws on and the bottom edge tips live with `saveEngage` (the drag), riding the finger
+                // via `triageLiveDrag`. On release past threshold `saveCommit` animates 0 -> 1 to complete
+                // the fold + slide the framed photo down to the lip; below threshold `saveEngage` reverses
+                // to 0 and the overlay unmounts. The bottom lip's cast shadow deepens (`saveArmed`) while
+                // engaged.
                 SaveSettle(image: img, displaySize: cardSize,
-                           initialOffset: saveInitialOffset,
-                           dockTopY: saveDockTopY,
-                           duration: ReviewView.saveDuration,
-                           onArmed: { saveArmed = true }) {
-                    let generation = saveGeneration
-                    saveSettleImage = nil
-                    saveArmed = false                     // lip relaxes back
-                    var reset = Transaction(); reset.disablesAnimations = true
-                    withTransaction(reset) {
-                        exitOffset = .zero; drag = .zero
-                        saveInitialOffset = .zero
-                    }
-                    finishSave(generation: generation)
-                }
+                           dragOffset: triageLiveDrag,
+                           engage: saveEngage,
+                           commit: saveCommit,
+                           dockTopY: saveDockTopY)
                 .ignoresSafeArea()
             }
             // Post-action toast ("Saved — Undo" / "Trashed — Undo").
@@ -438,7 +433,7 @@ struct ReviewView: View {
         // The top Discard dock sits flush to the top safe-area edge (35pt). The header (close X,
         // counter, trust chip) is offset BELOW it so they never collide — the prototype order is
         // discard dock -> header -> photo (issue #38). 8pt gap below the dock band.
-        .padding(.top, EdgeDock.height + 8)
+        .padding(.top, EdgeDock.topHeight + 8)
         .animation(.easeInOut(duration: 0.2), value: zoomed)
     }
 
@@ -562,19 +557,17 @@ struct ReviewView: View {
                                               withTransaction(t) { selectedManualFaceId = nil }
                                           },
                                           onTriageChanged: { translation in
-                                              // Sorting-table model (issue #38): the live drag is a PURE
-                                              // RIGID TRANSLATION in both directions — the photo slides like
-                                              // paper on a table, NO scale, NO pixelation, NO fold. Just
-                                              // track the finger; the verb (shred up / fold down) plays only
-                                              // on commit. Setting `drag` is all that's needed.
-                                              drag = translation
+                                              // Progressive drag-driven shred/fold (build-65 feedback,
+                                              // #38): mount the matching effect overlay and bind its
+                                              // engagement to the LIVE drag so the strips tear / the fold
+                                              // begins continuously under the finger — not on commit.
+                                              triageChanged(translation)
                                           },
                                           onTriageEnded: { translation in
-                                              let action = swipeAction(translation: translation, threshold: threshold)
-                                              commit(action, seedOffset: translation)
+                                              triageEnded(translation)
                                           },
                                           onTriageCancelled: {
-                                              withAnimation(.spring()) { drag = .zero; browseDrag = 0 }
+                                              triageCancelled()
                                           },
                                           onBrowseChanged: { dx in
                                               browsePan(dx, cardWidth: display.width)
@@ -691,7 +684,7 @@ struct ReviewView: View {
             // shown — a card can always be discarded, ready or not.
             VStack(spacing: 0) {
                 EdgeDock(edge: .top, symbol: "trash", label: "Discard",
-                         armed: discardArmed) { commit(.discard) }
+                         armed: discardArmed, height: EdgeDock.topHeight) { commit(.discard) }
                     .scaleEffect(trashBump ? 1.04 : 1, anchor: .top)
                     .animation(.spring(response: 0.25, dampingFraction: 0.5), value: trashBump)
                     .anchorPreference(key: TrashCenterKey.self, value: .bounds) { $0 }
@@ -704,7 +697,7 @@ struct ReviewView: View {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     EdgeDock(edge: .bottom, symbol: "folder", label: "Save",
-                             armed: saveArmed) { commit(.save) }
+                             armed: saveArmed, height: EdgeDock.bottomHeight) { commit(.save) }
                         .scaleEffect(folderBump ? 1.04 : 1, anchor: .bottom)
                         .animation(.spring(response: 0.25, dampingFraction: 0.5), value: folderBump)
                         .anchorPreference(key: FolderCenterKey.self, value: .bounds) { $0 }
@@ -846,6 +839,145 @@ struct ReviewView: View {
         }
     }
 
+    // MARK: progressive drag-driven shred/fold (build-65 feedback, #38)
+    // The triage effect is bound to the LIVE drag, not fired on commit. A vertical UP drag mounts the
+    // DiscardShatter overlay and tears its strips with `discardEngage`; a vertical DOWN drag mounts the
+    // SaveSettle overlay and draws the frame on + tips the fold with `saveEngage`. The overlay rides the
+    // finger via `triageLiveDrag`. On release past threshold the matching `*Commit` driver animates to 1
+    // and the queue mutates; below threshold the engage reverses to 0 and the overlay unmounts. The live
+    // card is hidden whenever an effect overlay is mounted (the body switch gates on
+    // `shatterImage`/`saveSettleImage`), so the overlay IS the photo during the gesture.
+
+    /// Live drag: mount the matching effect overlay (if not already) and bind its engagement to the
+    /// drag. The drag is locked VERTICAL ONLY here — the horizontal component is dropped so a discard
+    /// flies straight up and a save straight down (fix #1). Engagement is `clamp(|dy| / threshold)`.
+    private func triageChanged(_ translation: CGSize) {
+        let dy = translation.height
+        // Vertical-only: ignore any horizontal component on a triage drag.
+        let vertical = CGSize(width: 0, height: dy)
+        let progress = min(1, abs(dy) / threshold)
+        // The shred/fold engagement tracks the finger with NO implicit animation (it IS the finger),
+        // so set it inside a disabled transaction. The lip-deepen (`*Armed`) is set OUTSIDE so the
+        // EdgeDock's own `.animation(value: armed)` can ease it.
+        var snap = Transaction(); snap.disablesAnimations = true
+        withTransaction(snap) {
+            triageLiveDrag = vertical
+            drag = vertical   // keep `drag` (the armed-cue source) in step, vertical-only
+            if dy < 0 {
+                // Dragging UP -> discard. Mount the shred overlay; tear the strips with the drag.
+                if shatterImage == nil, let item = queue.current, let img = obscuredCache ?? queue.obscured(item) {
+                    shatterImage = img
+                    saveSettleImage = nil; saveEngage = 0; saveCommit = 0
+                }
+                discardEngage = progress
+                discardCommit = 0
+            } else if dy > 0 {
+                // Dragging DOWN -> save. Mount the fold overlay; draw the frame on + tip the fold.
+                if saveSettleImage == nil, let item = queue.current, let img = obscuredCache ?? queue.obscured(item) {
+                    saveSettleImage = img
+                    shatterImage = nil; discardEngage = 0; discardCommit = 0
+                }
+                saveEngage = progress
+                saveCommit = 0
+            }
+        }
+        // Lip deepens as the tear/fold gets serious (animated by EdgeDock's own value-scoped animation).
+        discardArmed = (dy < 0 && progress > 0.5)
+        saveArmed = (dy > 0 && progress > 0.5)
+    }
+
+    /// Finger up on a vertical triage drag. Past threshold -> commit (animate the matching `*Commit`
+    /// 0 -> 1 straight along the axis and mutate the queue when it lands); below threshold -> snap the
+    /// effect back out (`*Engage` -> 0) and unmount the overlay, restoring the live card.
+    private func triageEnded(_ translation: CGSize) {
+        let action = swipeAction(translation: translation, threshold: threshold)
+        switch action {
+        case .discard:
+            commitGeneration += 1
+            let generation = commitGeneration
+            fireCommit(.warning)
+            runDiscardCommit(generation: generation)
+        case .save:
+            commitGeneration += 1
+            let generation = commitGeneration
+            fireCommit(.impact(flexibility: .rigid))
+            saveGeneration = generation
+            runSaveCommit(generation: generation)
+        default:
+            // Below threshold (or no clear vertical action): reverse the effect out and snap back.
+            triageCancelled()
+        }
+    }
+
+    /// A triage drag was cancelled or released below threshold: reverse whichever effect is engaged back
+    /// to 0, then unmount the overlay so the live card returns. Pure spring-out — no queue mutation.
+    private func triageCancelled() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            discardEngage = 0; saveEngage = 0
+            triageLiveDrag = .zero; drag = .zero; browseDrag = 0
+            discardArmed = false; saveArmed = false
+        } completion: {
+            // Only unmount if nothing has re-committed in the meantime.
+            if discardCommit == 0 { shatterImage = nil }
+            if saveCommit == 0 { saveSettleImage = nil }
+        }
+    }
+
+    /// Drive the DISCARD commit: animate engage + commit to 1 (the strips finish rising straight up
+    /// through the dock and fade), arm the lip, then mutate the queue when the shred lands. Used by both
+    /// the swipe release past threshold and the dock button tap.
+    private func runDiscardCommit(generation: Int) {
+        discardArmed = true
+        withAnimation(.easeIn(duration: ReviewView.discardDuration)) {
+            discardEngage = 1
+            discardCommit = 1
+        } completion: {
+            finishDiscard(generation: generation)
+        }
+    }
+
+    /// Drive the SAVE commit: animate engage + commit to 1 (the keep-frame completes, the framed photo
+    /// folds over the lip and slides into the cabinet), arm the lip, then write the save when the fold
+    /// lands. Used by both the swipe release past threshold and the dock button tap.
+    private func runSaveCommit(generation: Int) {
+        saveArmed = true
+        withAnimation(.easeIn(duration: ReviewView.saveDuration)) {
+            saveEngage = 1
+            saveCommit = 1
+        } completion: {
+            // Tear down the save overlay, then write the save (mutates the queue / advances the card).
+            guard generation == commitGeneration else { return }   // a newer action superseded this (FIX 5)
+            saveArmed = false
+            var reset = Transaction(); reset.disablesAnimations = true
+            withTransaction(reset) {
+                saveSettleImage = nil
+                saveEngage = 0; saveCommit = 0
+                triageLiveDrag = .zero; exitOffset = .zero; drag = .zero
+            }
+            finishSave(generation: generation)
+        }
+    }
+
+    /// Land the discard: mutate the queue, tear down the shred overlay, bump the trash dock, toast.
+    /// Mirror of `finishSave`. Guarded by the generation stamp so a superseded shred can't double-discard.
+    private func finishDiscard(generation: Int) {
+        guard generation == commitGeneration else { return }   // a newer action superseded this (FIX 5)
+        queue.discard()
+        var reset = Transaction(); reset.disablesAnimations = true
+        withTransaction(reset) {
+            shatterImage = nil
+            discardEngage = 0; discardCommit = 0
+            discardArmed = false                  // lip relaxes back
+            triageLiveDrag = .zero; drag = .zero
+            entryOffset = .zero; entryScale = 1   // ensure the next card is un-offset/un-scaled (FIX 3)
+        }
+        reviewedCount += 1
+        // Trash dock bumps as the strips land in it.
+        trashBump = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { trashBump = false }
+        showToast("Trashed — Undo")
+    }
+
     /// Commit a triage action. THE SINGLE COMMIT PATH (build 58): both the on-screen control taps
     /// (`directionControl { commit(action) }`) and the finger swipes (`onTriageEnded -> commit(action,
     /// seedOffset:)`) route through here, so the down-drag save and up-drag trash commit through the
@@ -890,40 +1022,44 @@ struct ReviewView: View {
         switch action {
         case .save:
             fireCommit(.impact(flexibility: .rigid))   // crisp single tap
-            // The SAVE exit in the sorting-table model (issue #38): the photo is sitting at the live
-            // rigid-drag offset `drag`. Hand that exact offset to SaveSettle so the slide starts where
-            // the finger let go (no jump back to centre); SaveSettle then draws the keep-frame on, slides
-            // the framed photo DOWN rigidly to the bottom lip, and FOLDS it over the edge into the
-            // cabinet. Its completion (in the body) writes the save + bumps the folder. The live card is
-            // hidden while it plays. On a button TAP `drag` is .zero, so the beat plays its full span
-            // from centre.
+            // BUTTON-tap save (build-65 feedback, #38). The swipe path commits through `triageEnded`; the
+            // dock button routes here. Mount the SaveSettle overlay from rest (zero live drag), then
+            // animate BOTH the engage (frame draw-on + fold onset) and the commit (full fold + slide to
+            // the lip) 0 -> 1 straight DOWN, and write the save when the fold lands. The live card is
+            // hidden while it plays.
             if let item = queue.current, let img = obscuredCache ?? queue.obscured(item) {
-                saveInitialOffset = drag
                 saveGeneration = generation
-                saveSettleImage = img
                 var snap = Transaction(); snap.disablesAnimations = true
-                withTransaction(snap) { drag = .zero }   // beat owns the offset now; zero drag so the hidden card carries nothing
+                withTransaction(snap) {
+                    triageLiveDrag = .zero; drag = .zero
+                    saveEngage = 0; saveCommit = 0
+                    saveSettleImage = img
+                }
+                runSaveCommit(generation: generation)
             } else {
                 // Fail-safe if rendering failed: save straight away with no beat.
                 finishSave(generation: generation)
             }
         case .discard:
             fireCommit(.warning)
-            // The DISCARD exit in the sorting-table model (issue #38): the photo is sitting at the live
-            // rigid-drag offset `drag`. Hand that exact offset to DiscardShatter so the rigid rise starts
-            // where the finger let go (no jump back to centre); the bare photo then rises to the top dock
-            // and SHREDS into vertical strips up through it. Its completion (in the body) mutates the
-            // queue. The live card is hidden while it plays. On a button TAP `drag` is .zero, so the beat
-            // plays its full rise from centre.
+            // BUTTON-tap discard (build-65 feedback, #38). The swipe path commits through `triageEnded`;
+            // the dock button routes here. Mount the DiscardShatter overlay from rest (zero live drag),
+            // then animate BOTH the engage (strip tear) and the commit (rise up through the dock) 0 -> 1
+            // straight UP, and mutate the queue when the shred lands. The live card is hidden while it
+            // plays.
             if let item = queue.current, let img = queue.obscured(item) {
-                discardInitialOffset = drag
-                shatterImage = img
+                var snap = Transaction(); snap.disablesAnimations = true
+                withTransaction(snap) {
+                    triageLiveDrag = .zero; drag = .zero
+                    discardEngage = 0; discardCommit = 0
+                    shatterImage = img
+                }
+                runDiscardCommit(generation: generation)
             } else {
-                // Fail-safe if rendering failed. Reset drag/discardInitialOffset so the next card
-                // doesn't inherit an offset.
+                // Fail-safe if rendering failed. Reset drag so the next card doesn't inherit an offset.
                 queue.discard(); reviewedCount += 1
                 var reset = Transaction(); reset.disablesAnimations = true
-                withTransaction(reset) { drag = .zero; discardInitialOffset = .zero }
+                withTransaction(reset) { drag = .zero }
             }
         case .skip:
             fireCommit(.impact(weight: .light))

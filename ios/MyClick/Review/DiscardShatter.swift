@@ -1,124 +1,90 @@
 // MyClick/Review/DiscardShatter.swift
 import SwiftUI
 
-/// The DISCARD exit in the sorting-table model (issue #38): the bare photo slides UP rigidly at full
-/// size until its top reaches the top dock (the shredder), then SHREDS into `Self.strips` vertical
-/// strips that continue up into / through the dock and are clipped + fade out (prototype variant A).
+/// The DISCARD effect in the sorting-table model (issue #38), reworked for build-65 feedback to be
+/// DRAG-PROGRESSIVE rather than fire-on-commit. The bare photo's strips progressively TEAR apart and
+/// begin to RISE toward the top dock (the shredder) as the finger drags up; on release past the commit
+/// threshold they finish rising straight up through the dock and fade; below threshold they reverse back
+/// to a whole photo.
 ///
-/// Two phases, ported from the prototype:
-///   1. **Rigid rise** (~`riseFraction` of the duration): the WHOLE photo translates straight up at
-///      exact size — NO scale, NO pixelation, NO fade — like sliding paper across a table, until its
-///      top edge reaches the bottom of the top dock.
-///   2. **Shred** (the remainder): the photo is replaced by N vertical strips (each a masked copy of
-///      the same image, so they line up pixel-for-pixel) that continue up through the dock line. The
-///      whole strip stack is clipped to the screen so the strips disappear into the shredder, and they
-///      fade as they cross.
+/// Two continuous drivers, BOTH supplied by ReviewView (no internal `.onAppear` timer any more):
+///   - `engage` (0...1): the live DRAG ENGAGEMENT (`clamp(|dy| / commitThreshold, 0...1)`). Drives the
+///     TEAR — how far the strips separate and lift under the finger. Reverses to 0 if the finger lets go
+///     below threshold.
+///   - `commit` (0...1): the COMMIT completion. Stays 0 during the drag; on release PAST threshold
+///     ReviewView animates it 0 -> 1, carrying the strips the rest of the way up through the dock slot
+///     where they fade out. (On a button tap, ReviewView animates BOTH 0 -> 1.)
+///   - `dragOffset` (points, vertical): the live finger translation, so the whole strip stack tracks
+///     the finger 1:1 like sliding paper. VERTICAL ONLY — there is no horizontal drift on a discard.
 ///
-/// There is NO frame anywhere in discard — the frame is the keep tell (it appears only on SAVE). The
-/// photo is full screen WIDTH and the rise is pure translation.
-///
-/// The strips are masked copies of the already-rendered obscured `image`; there is NO Core Image / heavy
-/// render here, so the whole beat is pure SwiftUI transform animation off the hot path.
+/// The whole stack is clipped to the screen so strips that pass the top dock line vanish into the
+/// shredder. There is NO frame anywhere in discard — the frame is the keep tell (it appears only on
+/// SAVE). The strips are masked copies of the already-rendered obscured `image`; pure SwiftUI transform
+/// animation off the hot path.
 struct DiscardShatter: View {
     let image: CGImage
-    /// The size the photo occupied in the review card. The animation renders the photo at this size so
-    /// it rises from exactly where the photo was.
+    /// The size the photo occupied in the review card.
     let displaySize: CGSize
-    /// The card's drag translation at the moment of the discard commit. The photo starts here so the
-    /// hand-off from the live (dragged) card to the shred is seamless. `.zero` on a button tap.
-    let initialOffset: CGSize
+    /// The live finger translation (vertical only). The strip stack rides this 1:1.
+    let dragOffset: CGSize
+    /// Live drag engagement, 0...1 — drives the strip tear + initial lift.
+    let engage: CGFloat
+    /// Commit completion, 0...1 — carries the strips the rest of the way up through the dock. 0 until
+    /// release past threshold (or a button tap), then animated to 1 by ReviewView.
+    let commit: CGFloat
     /// The y, in full-screen (ignoresSafeArea) coordinates, of the top dock's INNER (bottom) edge — the
-    /// shredder slot the photo's top edge rises to meet, and the line the strips are clipped at. Resolved
-    /// from the discard dock's anchor in ReviewView.
+    /// shredder slot the strips rise to meet and are clipped at.
     let dockBottomY: CGFloat
-    /// How long the whole beat runs. The completion fires after exactly this duration so the queue
-    /// mutates in step with the other actions.
-    var duration: Double = ReviewActionTiming.total
-    /// Fired the instant the rigid rise lands at the dock and the shred begins, so the dock can deepen
-    /// its cast shadow (armed) as the photo goes over the edge.
-    var onArmed: () -> Void = {}
-    let onComplete: () -> Void
 
     /// Number of vertical strips the photo shreds into (prototype: 16).
     static let strips = 16
-    /// Fraction of the total duration the rigid rise owns; the rest is the shred. Prototype variant A:
-    /// rise 220ms then shred 500ms -> rise is ~30.5% of the 720ms total. Kept as a fraction so the beat
-    /// scales with `duration`.
-    static let riseFraction: Double = 0.305
-
-    @State private var rise: CGFloat = 0       // 0 -> 1: the rigid rise to the dock
-    @State private var shred: CGFloat = 0       // 0 -> 1: the strips travelling up through the dock
+    /// How far each strip lifts during the DRAG, as a fraction of its full travel (at engage == 1,
+    /// finger at threshold): a partial tear/lift under the finger; the remainder lands on the commit
+    /// ease-to-1 so the strips clear the dock.
+    static let liftOnset: CGFloat = 0.28
 
     var body: some View {
         GeometryReader { geo in
             let restCenter = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
-            // The fitted photo rect inside the card-sized box (scaledToFit, full width): the box is
-            // displaySize and the image fits to width, so the photo height is width / aspect.
             let aspect = CGFloat(image.width) / CGFloat(max(1, image.height))
             let photoW = displaySize.width
             let photoH = min(displaySize.height, photoW / aspect)
-            // The photo's resting top-edge y on screen: it sits centred in the card box, which is
-            // centred on screen, plus the release offset.
-            let photoTopAtRest = restCenter.y + initialOffset.height - photoH / 2
-            // Rigid rise distance: carry the photo's TOP edge up to the dock's inner edge.
-            let riseDistance = max(0, photoTopAtRest - (dockBottomY > 0 ? dockBottomY : 80))
-            // The strips travel the rest of the way up: from the dock line off the top of the screen.
-            let shredTravel = (dockBottomY > 0 ? dockBottomY : 80) + photoH + 60
+            let slot = dockBottomY > 0 ? dockBottomY : 80
+            let photoTopAtRest = restCenter.y + dragOffset.height - photoH / 2
+            // How far each strip must travel up to clear the dock slot once fully committed: from where
+            // the photo currently sits up through the slot and off the top, plus the photo height so the
+            // bottom of the longest strip also clears.
+            let fullTravel = max(0, photoTopAtRest - slot) + photoH + 60
 
             ZStack {
-                if shred == 0 {
-                    // PHASE 1 — the whole bare photo, rigid. Pure translation; no scale, no fade.
-                    Image(decorative: image, scale: 1, orientation: .up)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: displaySize.width, height: displaySize.height)
-                } else {
-                    // PHASE 2 — the photo as N vertical strips, each a masked copy of the same image so
-                    // they line up exactly. Each strip continues up through the dock and fades.
-                    ForEach(0..<Self.strips, id: \.self) { i in
-                        strip(i: i, photoW: photoW, travel: shredTravel)
-                    }
-                    .frame(width: displaySize.width, height: displaySize.height)
+                ForEach(0..<Self.strips, id: \.self) { i in
+                    strip(i: i, photoW: photoW, fullTravel: fullTravel)
                 }
             }
             .frame(width: displaySize.width, height: displaySize.height)
-            // The rigid rise applies to BOTH phases' resting position: phase 1 animates `rise` 0 -> 1
-            // (the photo climbs to the dock), then phase 2's strips start from that risen position and
-            // add their own `shred` travel on top (handled per-strip below).
-            .offset(x: initialOffset.width,
-                    y: initialOffset.height - riseDistance * rise)
-            // Clip the whole thing to the screen so strips that pass the top dock line vanish into the
-            // shredder rather than floating above it.
+            // The whole stack rides the live finger translation (vertical only).
+            .offset(x: 0, y: dragOffset.height)
+            // Clip to the screen so risen strips vanish into the shredder rather than floating above it.
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .onAppear {
-            let riseTime = duration * Self.riseFraction
-            let shredTime = duration - riseTime
-            // PHASE 1 — rigid rise to the dock. Linear-ish ease so it reads as a controlled slide.
-            withAnimation(.easeInOut(duration: riseTime)) { rise = 1 }
-            // PHASE 2 — at the dock, arm the lip (deepen its shadow) and shred the strips up through it.
-            DispatchQueue.main.asyncAfter(deadline: .now() + riseTime) {
-                onArmed()
-                withAnimation(.easeIn(duration: shredTime)) { shred = 1 }
-            }
-            // Notify the caller once the whole beat lands (same total `duration`).
-            DispatchQueue.main.asyncAfter(deadline: .now() + duration) { onComplete() }
         }
         .allowsHitTesting(false)
     }
 
-    /// One vertical strip: a full-width copy of the photo masked to column `i`, offset to its column x,
-    /// then translated up by its share of the shred travel (with a small per-strip stagger) and faded as
-    /// it crosses into the dock.
-    private func strip(i: Int, photoW: CGFloat, travel: CGFloat) -> some View {
+    /// One vertical strip: a full-width copy of the photo masked to column `i`, then translated up by its
+    /// share of the rise (a tear onset from `engage`, completed by `commit`, with a small per-strip
+    /// stagger so it ripples) and faded as it climbs into the dock.
+    private func strip(i: Int, photoW: CGFloat, fullTravel: CGFloat) -> some View {
         let stripW = photoW / CGFloat(Self.strips)
-        // The strip's x within the card box (origin centred): column centre minus box centre.
         let columnCentre = (CGFloat(i) + 0.5) * stripW
         let dx = columnCentre - displaySize.width / 2
-        // Small stagger so the shred doesn't read as one rigid block (prototype variant A: i*8ms-ish,
-        // here folded into the eased travel via a per-strip phase offset).
-        let phase = CGFloat(i) / CGFloat(Self.strips) * 0.15
-        let p = min(1, max(0, (shred - phase) / (1 - phase)))
+        // Per-strip stagger so the tear ripples across the photo rather than lifting as a slab. Applied
+        // to the COMMIT phase so the finger-drag tear stays uniform and only the final shred staggers.
+        let phase = CGFloat(i) / CGFloat(Self.strips) * 0.18
+        let c = min(1, max(0, (commit - phase) / max(0.0001, 1 - phase)))
+        // Rise = a tear onset under the finger (engage * liftOnset of full travel) + the remaining travel
+        // on commit. At engage 0 / commit 0 the strip sits whole; at commit 1 it has fully cleared.
+        let p = min(1, engage * Self.liftOnset + c * (1 - Self.liftOnset))
+        let rise = fullTravel * p
         return Image(decorative: image, scale: 1, orientation: .up)
             .resizable()
             .scaledToFit()
@@ -129,8 +95,9 @@ struct DiscardShatter: View {
                     .frame(width: stripW, height: displaySize.height)
                     .offset(x: dx)
             )
-            // Continue up through the dock by this strip's share of the travel.
-            .offset(y: -travel * p)
-            .opacity(1 - p)
+            // Tear + rise up toward / through the dock.
+            .offset(y: -rise)
+            // Fade as it climbs (fully gone at full rise).
+            .opacity(Double(1 - p))
     }
 }
