@@ -15,52 +15,61 @@ public struct FaceDetector: FaceDetecting {
     /// Throws if Vision fails. Callers treat a throw as "cannot decide" and fail closed;
     /// a genuine no-face image returns an empty array (not a throw).
     ///
-    /// Uses `VNDetectFaceLandmarksRequest` rather than the bare rectangles request: the
-    /// landmarks request is a superset — it returns the same bounding box AND pose AND the
-    /// 2D landmark regions (eyes/nose/mouth). The eye-centre landmarks are what
-    /// `FaceAlignment` uses to rotate/scale the face to a canonical pose before embedding
-    /// (the pose normalisation MobileFaceNet's threshold assumes). When landmarks are absent
-    /// (Simulator Revision2 fallback below) the eye points come back nil and alignment
-    /// degrades to a standardised square-margin crop.
+    /// Runs TWO Vision passes on the same frame: `VNDetectFaceRectanglesRequest` for pose
+    /// (yaw/pitch/roll — the head angle enrolment's pose gate needs) and
+    /// `VNDetectFaceLandmarksRequest` over those same faces for the eye-centre landmarks
+    /// `FaceAlignment` uses to rotate/scale the face to a canonical pose before embedding.
+    /// The landmarks request is NOT a pose superset — it returns eye/nose/mouth regions but
+    /// leaves yaw/pitch nil on device, which silently broke enrolment when #44 collapsed both
+    /// passes into the landmarks request alone. Splitting them restores pose AND keeps the
+    /// alignment landmarks. When landmarks are absent for a face the eye points come back nil
+    /// and alignment degrades to a standardised square-margin crop.
     public func detectFaces(in image: CGImage) throws -> [FaceBox] {
-        // Revision3 provides yaw/pitch/roll + landmarks via the Neural Engine. Fall back to
-        // Revision2 when the engine is absent at runtime — e.g. in the iOS Simulator (Code=9
-        // "Could not create inference context") — so unit tests can run without device
-        // hardware. Revision2 returns nil yaw/pitch/roll and coarser landmarks; callers handle
-        // a nil eye pair by falling back to the square-margin crop.
-        do {
-            let probe = VNDetectFaceLandmarksRequest()
-            probe.revision = VNDetectFaceLandmarksRequestRevision3
-            try VNImageRequestHandler(cgImage: image, orientation: .up, options: [:]).perform([probe])
-            return Self.boxes(from: probe, image: image)
-        } catch let e as NSError where e.domain == "com.apple.Vision" && e.code == 9 {
-            // Revision3 unavailable (no Neural Engine); retry with Revision2.
-            let request = VNDetectFaceLandmarksRequest()
-            request.revision = VNDetectFaceLandmarksRequestRevision2
+        // Two Vision passes on the same frame:
+        //  Stage 1 — VNDetectFaceRectanglesRequest: populates yaw/pitch/roll (the head angle enrolment's
+        //            pose check needs). The landmarks request does NOT populate pose — #44 wrongly assumed
+        //            it was a superset, which silently broke enrolment (yaw/pitch came back nil on device).
+        //  Stage 2 — VNDetectFaceLandmarksRequest over the SAME faces (inputFaceObservations), for the
+        //            eye-centre landmarks FaceAlignment uses. Order matches stage 1.
+        // Rev3 on device (Neural Engine); fall back to Rev2 only when the engine is absent (Simulator,
+        // Vision error code 9) so unit tests still run. Rev2 yields no pitch — acceptable; enrolment is
+        // device-only and never runs on the Simulator.
+        func detect(rev3: Bool) throws -> [FaceBox] {
             let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
-            try handler.perform([request])
-            return Self.boxes(from: request, image: image)
+            let rects = VNDetectFaceRectanglesRequest()
+            rects.revision = rev3 ? VNDetectFaceRectanglesRequestRevision3 : VNDetectFaceRectanglesRequestRevision2
+            try handler.perform([rects])
+            let poseFaces = rects.results ?? []
+            guard !poseFaces.isEmpty else { return [] }
+            let lm = VNDetectFaceLandmarksRequest()
+            lm.revision = rev3 ? VNDetectFaceLandmarksRequestRevision3 : VNDetectFaceLandmarksRequestRevision2
+            lm.inputFaceObservations = poseFaces
+            try handler.perform([lm])
+            return Self.boxes(pose: poseFaces, landmarks: lm.results ?? [], image: image)
+        }
+        do { return try detect(rev3: true) }
+        catch let e as NSError where e.domain == "com.apple.Vision" && e.code == 9 {
+            return try detect(rev3: false)
         }
     }
 
-    private static func boxes(from request: VNDetectFaceLandmarksRequest, image: CGImage) -> [FaceBox] {
+    // Pose (yaw/pitch/roll) + rect from the rectangles observation (reliably populated); eye centres from
+    // the matched landmarks observation (same order via inputFaceObservations). Eyes nil if unmatched ->
+    // FaceAlignment falls back to the square-margin crop.
+    private static func boxes(pose: [VNFaceObservation], landmarks: [VNFaceObservation], image: CGImage) -> [FaceBox] {
         let w = CGFloat(image.width), h = CGFloat(image.height)
         let bounds = CGRect(x: 0, y: 0, width: w, height: h)
-        return (request.results ?? []).map { obs in
-            // Vision boundingBox is normalised [0,1] with a bottom-left origin;
-            // FaceBox uses image-pixel coordinates with a top-left origin.
+        return pose.enumerated().map { (i, obs) in
             let bb = obs.boundingBox
-            let rect = CGRect(x: bb.minX * w,
-                              y: (1 - bb.maxY) * h,
-                              width: bb.width * w,
-                              height: bb.height * h)
-            let (leftEye, rightEye) = eyeCentres(obs, boundingBox: bb, imageW: w, imageH: h)
+            let rect = CGRect(x: bb.minX * w, y: (1 - bb.maxY) * h, width: bb.width * w, height: bb.height * h)
+            let lmObs: VNFaceObservation? = i < landmarks.count ? landmarks[i] : nil
+            let eyes = lmObs.map { eyeCentres($0, boundingBox: $0.boundingBox, imageW: w, imageH: h) } ?? (nil, nil)
             return FaceBox(rect: rect.integral.intersection(bounds),
                            yaw: obs.yaw?.doubleValue,
                            pitch: obs.pitch?.doubleValue,
                            roll: obs.roll?.doubleValue,
-                           leftEye: leftEye,
-                           rightEye: rightEye)
+                           leftEye: eyes.0,
+                           rightEye: eyes.1)
         }
     }
 

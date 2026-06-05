@@ -9,6 +9,14 @@ import UIKit
 protocol CameraSessionDelegate: AnyObject {
     /// Throttled live frames for the viewfinder loop (delivered on a background queue).
     func cameraSession(_ s: CameraSession, didOutput frame: CGImage)
+    /// The session failed to attach a video input (no usable camera for the requested position). The
+    /// owner should surface a loud error state rather than waiting on frames that will never arrive.
+    /// Delivered on a background queue. Default no-op so non-enrolment callers can ignore it.
+    func cameraSessionDidFailInput(_ s: CameraSession)
+}
+
+extension CameraSessionDelegate {
+    func cameraSessionDidFailInput(_ s: CameraSession) {}
 }
 
 final class CameraSession: NSObject {
@@ -23,6 +31,9 @@ final class CameraSession: NSObject {
 
     private(set) var position: AVCaptureDevice.Position
     private var videoInput: AVCaptureDeviceInput?
+    /// True once a video input has successfully attached. Read by the owner so a session that came up
+    /// with no input is observable (fail loud) rather than sitting on an eternal spinner.
+    private(set) var hasInput: Bool = false
 
     /// Cached window-scene interface orientation, used to choose the upright
     /// `CGImagePropertyOrientation`. Updated on the MAIN thread (configure + device-orientation
@@ -116,12 +127,36 @@ final class CameraSession: NSObject {
         }
     }
 
+    /// Point the running session at a specific camera position. A no-op if it is already there, so
+    /// re-selecting the current camera doesn't churn the session. Reuses the same swap plumbing as
+    /// `switchCamera()`.
+    func select(position target: AVCaptureDevice.Position) {
+        queue.async {
+            guard self.position != target else { return }
+            self.session.beginConfiguration()
+            if let current = self.videoInput { self.session.removeInput(current) }
+            self.position = target
+            self.addInput(for: self.position)
+            self.session.commitConfiguration()
+        }
+    }
+
     private func addInput(for position: AVCaptureDevice.Position) {
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
               let input = try? AVCaptureDeviceInput(device: device),
-              session.canAddInput(input) else { return }
+              session.canAddInput(input) else {
+            // No usable input attached. Surface it loudly (project rule: no silent fallbacks) so the
+            // owner can show an error state instead of waiting forever on frames that never come.
+            hasInput = false
+            videoInput = nil
+            log.error("camera input failed to attach for position \(position.rawValue, privacy: .public)")
+            assertionFailure("CameraSession could not attach a video input for the requested position")
+            delegate?.cameraSessionDidFailInput(self)
+            return
+        }
         session.addInput(input)
         videoInput = input
+        hasInput = true
     }
 
     func start() { queue.async { if !self.session.isRunning { self.session.startRunning() } } }

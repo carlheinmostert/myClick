@@ -150,8 +150,7 @@ struct PersonDetailView: View {
             }
 
             Section("Face") {
-                Text("^[\(person.templates.count) face pose](inflect: true) stored. No photo is kept — "
-                     + "myClick keeps only the math signature of a face, never the picture.")
+                Text("\(person.templates.count) faces stored. No photo is kept — myClick keeps only the math signature of a face, never the picture.")
                     .font(.footnote).foregroundStyle(.secondary)
 
                 // Recapture = re-run guided enrolment for this same person and overwrite their templates.
