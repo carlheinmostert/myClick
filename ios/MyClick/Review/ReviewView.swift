@@ -241,11 +241,24 @@ struct ReviewView: View {
                 )
             }
             if let item = queue.current {
-                // Hide the live card while the DISCARD shatter OR the FANCY SAVE beat plays, so we don't
-                // see it sitting under the flying overlay. Skip/undo exits (and the Simple save/discard
-                // slides) keep the card mounted but swap the scroll view for a SwiftUI exit image
-                // (handled inside `card`).
-                if shatterImage == nil && saveSettleImage == nil { card(for: item) }
+                switch item.status {
+                case .ready:
+                    // Hide the live card while the DISCARD shatter OR the FANCY SAVE beat plays, so we
+                    // don't see it sitting under the flying overlay. Skip/undo exits (and the Simple
+                    // save/discard slides) keep the card mounted but swap the scroll view for a SwiftUI
+                    // exit image (handled inside `card`).
+                    if shatterImage == nil && saveSettleImage == nil { card(for: item) }
+                case .processing:
+                    // Async pipeline (issue #40): a placeholder card while the obscure pass runs. NO
+                    // photo is shown (we have not decided which faces to hide — showing the raw frame
+                    // would leak strangers), just a calm spinner so the photographer sees the shot is
+                    // "in the oven". It resolves into the real obscured card a beat later.
+                    processingCard
+                case .failed:
+                    // The obscure pass could not make this photo safe. A LOUD, in-your-face card
+                    // (Carl's call): never auto-saved, never leaked — Discard it (or it can be retaken).
+                    failedCard
+                }
                 // Exposé carousel (CHANGE 2): the bottom SCRUBBER. Pinned at the very bottom, it shows
                 // every item still in the tray with the current one ringed; dragging along it jumps the
                 // big review card to whichever photo you land on (no reorder). Deck mode adds nothing
@@ -274,7 +287,14 @@ struct ReviewView: View {
                 // Zoom is an inspect/fix mode (build 39): the four triage controls fade out and stop
                 // taking taps while zoomed, so the only things live are pan / pinch / tap-to-add-face /
                 // the ellipse handles / the scrubber / the reset-zoom + close buttons.
-                directionalControls
+                //
+                // Async pipeline (issue #40): only a `.ready` card offers the full triage. A
+                // `.processing`/`.failed` card has nothing to keep — Save and Skip make no sense (you
+                // cannot file or defer a photo that isn't safe yet / couldn't be made safe), so only
+                // Discard is shown so the user can always clear it. Save is also hard-refused by
+                // `ReviewQueue.save()` for a non-ready card, so this is belt-and-braces UX, not the
+                // fail-closed guarantee itself.
+                directionalControls(readyForFullTriage: item.status == .ready)
                     .opacity(zoomed ? 0 : 1)
                     .allowsHitTesting(!zoomed)
                     .animation(.easeInOut(duration: 0.2), value: zoomed)
@@ -441,7 +461,9 @@ struct ReviewView: View {
     private func card(for item: ReviewItem) -> some View {
         GeometryReader { geo in
             let display = geo.size
-            let imageSize = CGSize(width: item.original.width, height: item.original.height)
+            // `card(for:)` is only ever called for a `.ready` card (see the body switch), so `original`
+            // is non-nil here; the `?? .zero` is a defensive fallback that never fires in practice.
+            let imageSize = item.original.map { CGSize(width: $0.width, height: $0.height) } ?? .zero
             // FIX 4: read the CACHED obscured render, NOT queue.obscured(item). The cache is rebuilt
             // by refreshObscuredCache() only on item.id / blurRects change. The cached image looks
             // identical to the live render and to what the scroll view shows at fit.
@@ -751,12 +773,17 @@ struct ReviewView: View {
 
     private let controlAccent: Color = .brandAccent
 
-    private var directionalControls: some View {
+    /// The triage controls. `readyForFullTriage` is false for a `.processing`/`.failed` card (issue
+    /// #40): Save and Skip are withheld (you cannot file or defer a photo that isn't safe yet), leaving
+    /// only Discard so the card can always be cleared. The Skip/Undo anchors stay mounted (hidden) so
+    /// any in-flight absorb/grow-in animation still resolves to a real target.
+    private func directionalControls(readyForFullTriage: Bool) -> some View {
         ZStack {
             // up: Discard (trash) — swipe up = trash. Pinned TOP-TRAILING (issue #38): the VStack's
             // .trailing alignment + trailing inset pull it off the central face-tap column to the edge,
             // while it stays HIGH so the swipe-up mapping still reads. The TrashCenterKey anchor rides
             // the control, so the discard pour terminates at the relocated edge position automatically.
+            // ALWAYS shown — a card can always be discarded, ready or not.
             VStack(alignment: .trailing) {
                 trashControl
                     .scaleEffect(trashBump ? 1.18 : 1)
@@ -771,19 +798,23 @@ struct ReviewView: View {
             // central column, stays LOW so the swipe-down mapping still reads. Keeps the Exposé
             // bottom-inset (discardBottomInset) so Save still floats above the carousel scrubber and
             // never embeds in it. The FolderCenterKey anchor rides the control, so the save settle flies
-            // into the relocated edge position automatically.
-            VStack(alignment: .trailing) {
-                Spacer()
-                directionControl("folder.fill", "Save", controlAccent, .save)
-                    .scaleEffect(folderBump ? 1.18 : 1)
-                    .animation(.spring(response: 0.25, dampingFraction: 0.5), value: folderBump)
-                    .anchorPreference(key: FolderCenterKey.self, value: .bounds) { $0 }
-                    .padding(.bottom, discardBottomInset)
-                    .padding(.trailing, ReviewView.controlEdgeInset)
+            // into the relocated edge position automatically. WITHHELD for a non-ready card (#40).
+            if readyForFullTriage {
+                VStack(alignment: .trailing) {
+                    Spacer()
+                    directionControl("folder.fill", "Save", controlAccent, .save)
+                        .scaleEffect(folderBump ? 1.18 : 1)
+                        .animation(.spring(response: 0.25, dampingFraction: 0.5), value: folderBump)
+                        .anchorPreference(key: FolderCenterKey.self, value: .bounds) { $0 }
+                        .padding(.bottom, discardBottomInset)
+                        .padding(.trailing, ReviewView.controlEdgeInset)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
             // Horizontal browse: left=skip, right=undo (gesture-only, no permanent buttons).
             // Hidden anchor controls so the skip absorb and undo grow-in animations still have targets.
+            // The Skip glyph is hidden (opacity 0) regardless; for a non-ready card it is additionally
+            // non-committable, but the anchor must stay mounted so a queued skip animation still lands.
             HStack {
                 directionControl("clock.arrow.circlepath", "Skip", controlAccent, .skip)
                     .scaleEffect(skipBump ? 1.18 : 1)
@@ -801,6 +832,44 @@ struct ReviewView: View {
         .opacity(controlsOpacity)
         .animation(.easeInOut(duration: 0.4), value: controlsOpacity)
         .allowsHitTesting(true)
+    }
+
+    // MARK: placeholder + failed cards (async pipeline, issue #40)
+
+    /// The `.processing` placeholder: a calm centred spinner over a neutral tile. NO photo is shown —
+    /// we have not yet decided which faces to hide, so rendering the raw frame would leak strangers.
+    /// The card resolves into the real obscured photo the moment the background obscure pass lands.
+    private var processingCard: some View {
+        VStack(spacing: 16) {
+            ProgressView().tint(.white).scaleEffect(1.4)
+            Text("Making this photo safe…")
+                .font(.subheadline).foregroundStyle(.white.opacity(0.9))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.white.opacity(0.04))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Processing photo")
+    }
+
+    /// The `.failed` card: LOUD and in-your-face (Carl's call) so a photo that could not be made safe
+    /// is unmissable. It is never auto-saved and never leaked — the only action is Discard (and the
+    /// shot can be retaken). No photo is shown (the unobscurable frame was released).
+    private var failedCard: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 44, weight: .bold))
+                .foregroundStyle(.white)
+            Text("Couldn't make this photo safe")
+                .font(.headline).foregroundStyle(.white)
+            Text("Nothing was saved. Discard this card and take the shot again.")
+                .font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.brandAccent.opacity(0.18))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Couldn't make this photo safe. Nothing was saved. Discard and retake.")
     }
 
     private func directionControl(_ symbol: String, _ label: String, _ color: Color, _ action: SwipeAction) -> some View {

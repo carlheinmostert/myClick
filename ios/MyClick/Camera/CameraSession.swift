@@ -56,7 +56,35 @@ final class CameraSession: NSObject {
         videoOutput.setSampleBufferDelegate(self, queue: queue)
         if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
         if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
+        configureResponsiveCapture()
         session.commitConfiguration()
+    }
+
+    /// Zero-shutter-lag + responsive capture (issue #40). These make the GRAB instant: the frame that
+    /// lands is the one from the press instant (pulled from the rolling buffer), not whatever the
+    /// sensor produces after the tap round-trip, and the next shot can fire while a previous one is
+    /// still finishing. Each is capability-gated (`isXxxSupported`) — older devices simply don't get
+    /// the optimisation, never a crash. Must be set INSIDE the session configuration block AND after
+    /// the output is added (these are properties of the configured `AVCapturePhotoOutput`).
+    ///
+    /// FAIL-CLOSED is unaffected: this only changes WHICH frame the output hands back and how quickly,
+    /// never the obscure pass. The frame is still processed in-memory and the obscured result written;
+    /// the raw frame never touches disk.
+    private func configureResponsiveCapture() {
+        // Zero-shutter-lag: return the buffered frame from the moment of the press.
+        if photoOutput.isZeroShutterLagSupported {
+            photoOutput.isZeroShutterLagEnabled = true
+        }
+        // Responsive capture: let the next capture begin before the previous one's processing finishes
+        // (so rapid-fire presses don't serialise on the output).
+        if photoOutput.isResponsiveCaptureSupported {
+            photoOutput.isResponsiveCaptureEnabled = true
+            // Fast-capture prioritisation can only be enabled while responsive capture is on; it trades
+            // a touch of quality under rapid fire for not dropping shots.
+            if photoOutput.isFastCapturePrioritizationSupported {
+                photoOutput.isFastCapturePrioritizationEnabled = true
+            }
+        }
     }
 
     /// Notification handler for device-orientation changes. Posted on the main thread.
@@ -113,6 +141,14 @@ final class CameraSession: NSObject {
     func capturePhoto(_ completion: @escaping (CGImage?) -> Void) {
         queue.async {
             let settings = AVCapturePhotoSettings()
+            // Prioritise SPEED over maximum quality on the still (issue #40): the captured frame feeds
+            // the on-device obscure pass and goes to review, not a print, so a fast grab matters more
+            // than peak resolution. Clamped to whatever the output supports (it may cap the max).
+            if self.photoOutput.maxPhotoQualityPrioritization.rawValue >= AVCapturePhotoOutput.QualityPrioritization.balanced.rawValue {
+                settings.photoQualityPrioritization = .balanced
+            } else {
+                settings.photoQualityPrioritization = .speed
+            }
             self.photoCompletions[settings.uniqueID] = completion
             self.photoOutput.capturePhoto(with: settings, delegate: self)
         }

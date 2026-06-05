@@ -34,12 +34,46 @@ struct ReviewFace: Identifiable {
     }
 }
 
+/// Where a captured photo sits in the asynchronous capture pipeline (issue #40).
+///
+/// The shutter is decoupled from processing: a press grabs the frame, gives immediate feedback, and
+/// drops a `.processing` PLACEHOLDER into the tray straight away (the count bumps, the photographer
+/// sees their shot is "in the oven"), then the heavy obscure pass runs OFF the critical path and
+/// RESOLVES the placeholder to `.ready` (faces decided, safe to render/save) a beat later — or to
+/// `.failed` if the pass could not make the photo safe.
+///
+/// FAIL-CLOSED is enforced on this state:
+///  - `.processing` / `.failed` items have NO usable obscured render (`obscuredImage` returns nil),
+///    so nothing unobscured can ever be shown or written before the pass has decided the faces. A
+///    placeholder NEVER displays the raw original — we have not yet decided which faces to hide.
+///  - Only `.ready` items can be saved (see `ReviewQueue.save`). A failed pass holds the photo as a
+///    loud "couldn't make this safe — retry / discard" card; it is never auto-saved and never leaked.
+enum ReviewStatus: Equatable {
+    /// The obscure pass is still running. Placeholder card: spinner, no photo shown, not saveable.
+    case processing
+    /// The obscure pass finished; `faces` are decided and the obscured render is safe to show/save.
+    case ready
+    /// The obscure pass failed (detection threw, render/encode failed). Held in the tray as a loud
+    /// retry/discard card; never saveable, never leaked.
+    case failed
+}
+
 /// A pending photo awaiting human review. Holds the in-memory original (never written to disk)
-/// plus per-face decisions; the obscured image is rendered on demand from these.
+/// plus per-face decisions; the obscured image is rendered on demand from these. `status` tracks the
+/// async pipeline (issue #40): a placeholder is born `.processing` and resolves to `.ready`/`.failed`.
 struct ReviewItem: Identifiable {
     let id: UUID
-    let original: CGImage
+    /// The in-memory captured frame. nil ONLY for a placeholder whose original has already been zeroed
+    /// (a failed pass that released the frame). Never written to disk; held only while the photo is in
+    /// the tray. A `.processing`/`.failed` placeholder still keeps it (for the eventual resolve / a
+    /// retry), but the tray NEVER renders the raw original — only the obscured render of a `.ready`
+    /// item ever reaches the screen.
+    let original: CGImage?
     var faces: [ReviewFace]
+    /// Where this capture sits in the async pipeline. Defaults to `.ready` so every existing call site
+    /// (tests, any direct construction) is a fully-processed item exactly as before; the async shutter
+    /// path is the only producer of `.processing`/`.failed`.
+    var status: ReviewStatus = .ready
 
     /// Faces currently obscured.
     var hiddenCount: Int { faces.filter { $0.isHidden }.count }
@@ -47,10 +81,22 @@ struct ReviewItem: Identifiable {
     var keptYoursCount: Int { faces.filter { $0.isMatch && !$0.isHidden }.count }
     /// Rects to blur when rendering the obscured image.
     var blurRects: [CGRect] { faces.filter { $0.isHidden }.map { $0.rect } }
+
+    /// A `.processing` placeholder for a just-pressed shutter: holds the in-memory original so the
+    /// resolve can run on it, but carries no face decisions yet and renders as a neutral tile.
+    static func placeholder(id: UUID, original: CGImage) -> ReviewItem {
+        ReviewItem(id: id, original: original, faces: [], status: .processing)
+    }
 }
 
-/// Render the obscured image for display and for saving. Fail-closed is the obscurer's contract
-/// (it blurs exactly the rects passed); an empty set returns the original unchanged.
+/// Render the obscured image for display and for saving. Fail-closed on TWO levels:
+///  1. STATUS — a `.processing` or `.failed` item has no safe render yet, so this returns nil. The raw
+///     original is NEVER returned (we have not decided which faces to hide), so nothing unobscured can
+///     reach the screen or a save before the pass has finished.
+///  2. RENDER — for a `.ready` item the obscurer's own contract holds (it blurs exactly the rects
+///     passed; an empty set returns the original unchanged, which is correct only because `.ready`
+///     means the pass confirmed there is nothing to hide).
 func obscuredImage(for item: ReviewItem, using obscurer: ImageObscuring) -> CGImage? {
-    obscurer.obscure(item.original, blurring: item.blurRects)
+    guard item.status == .ready, let original = item.original else { return nil }
+    return obscurer.obscure(original, blurring: item.blurRects)
 }

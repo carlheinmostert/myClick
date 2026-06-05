@@ -151,6 +151,10 @@ struct ViewfinderView: View {
     @ObservedObject var settings: AppSettings
     @State private var showError = false
     @State private var showReview = false
+    // Async pipeline (issue #40): opacity of the white shutter-blink overlay. Driven by `model.shutterFlash`
+    // (bumped at the press instant): we snap it to ~0.85 and animate back to 0, so every press gives an
+    // immediate, loud blink the moment the button is tapped — decoupled from the deferred obscure pass.
+    @State private var flashOpacity: Double = 0
     // On iPhone the vertical size class is `.compact` in BOTH landscapes and `.regular` in portrait,
     // so it is the reliable landscape signal here. In landscape we reflow the camera controls to a
     // trailing vertical bar (Apple-Camera style); portrait keeps the original bottom bar untouched.
@@ -336,6 +340,36 @@ struct ViewfinderView: View {
                     .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
                 }
                 .padding(.top, 8)
+            }
+        }
+        // Async pipeline (issue #40): the immediate shutter BLINK. A full-bleed white flash that snaps
+        // in and eases out the instant the shutter is pressed (`model.shutterFlash` bumps), so the press
+        // is acknowledged loudly the moment it happens — before any processing. Non-hit-testing so it
+        // never blocks a follow-up press (rapid fire).
+        .overlay {
+            Color.white
+                .opacity(flashOpacity)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
+        .onChange(of: model.shutterFlash) { _, _ in
+            flashOpacity = 0.85
+            withAnimation(.easeOut(duration: 0.22)) { flashOpacity = 0 }
+        }
+        // A quiet "processing N" hint while deferred obscure passes are in flight (issue #40), so the
+        // photographer can see work is happening in the background without it blocking the next shot.
+        // Sits below the review-count pill's row. Hidden when nothing is processing.
+        .overlay(alignment: .top) {
+            if model.processingCount > 0 {
+                HStack(spacing: 6) {
+                    ProgressView().tint(.white).scaleEffect(0.7)
+                    Text("Processing \(model.processingCount)").monospacedDigit()
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(.black.opacity(0.55), in: Capsule())
+                .padding(.top, queue.count > 0 ? 52 : 8)
             }
         }
         .fullScreenCover(isPresented: $showReview) {

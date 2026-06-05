@@ -39,7 +39,10 @@ final class CaptureProcessorTests: XCTestCase {
         let img = solid()
         let item = proc.process(img, roster: [])
         XCTAssertNotNil(item)
-        XCTAssertEqual(item?.original.width, 50)   // original retained, not pre-obscured
+        // `original` is optional since issue #40 (a placeholder/failed card may hold none); a freshly
+        // processed item always holds it. `process` produces a `.ready` item.
+        XCTAssertEqual(item?.status, .ready)
+        XCTAssertEqual(item?.original?.width, 50)   // original retained, not pre-obscured
         XCTAssertEqual(item?.faces.count, 0)        // no faces in a solid image
     }
 
