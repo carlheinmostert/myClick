@@ -68,15 +68,6 @@ struct EnrolmentView: View {
                     .padding(8)
                 }
             }
-            // TEMP (build 72): on-screen capture diagnostic. A thin bar pinned to the very top edge so the
-            // pose guidance (a bottom overlay) stays fully visible. Non-interactive. Remove once the
-            // no-first-pose bug is localised (Refs #42).
-            .overlay(alignment: .top) {
-                if model.isCapturing {
-                    captureDebugPanel
-                        .allowsHitTesting(false)
-                }
-            }
 
             Spacer()
         }
@@ -268,27 +259,6 @@ struct EnrolmentView: View {
 
     private var finishButtonTitle: String {
         model.isRecapture ? "Save new photos" : "Save and add next"
-    }
-
-    /// TEMP (build 72): compact monospaced readout of the capture loop's internal gates, so the
-    /// device-only no-first-pose bug can be localised by reading values off the screen. Observability
-    /// only — it reflects state, never changes it. No colour-coding. Remove with the model-side diag.
-    private var captureDebugPanel: some View {
-        let yawStr   = model.dbgYaw.map { String(format: "%.2f", $0) } ?? "nil"
-        let pitchStr = model.dbgPitch.map { String(format: "%.2f", $0) } ?? "nil"
-        return VStack(alignment: .leading, spacing: 1) {
-            Text("DEBUG b\(BuildInfo.number)  frames:\(model.dbgFrames)  front:\(model.dbgFront ? "Y" : "N")")
-            Text("detect:\(model.dbgDetect)  yaw:\(yawStr)  pitch:\(pitchStr)")
-            Text("target:\(model.dbgTarget)  \(model.dbgTarget)?:\(model.dbgMatched ? "YES" : "NO")")
-            Text("hold:\(model.dbgHold)/\(model.dbgHoldReq)  crop:\(model.dbgCrop)  embed:\(model.dbgEmbed)")
-            Text("last:\(model.dbgLastCapture)")
-        }
-        .font(.system(size: 11, weight: .regular, design: .monospaced))
-        .foregroundStyle(.white)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.black.opacity(0.6))
     }
 }
 
