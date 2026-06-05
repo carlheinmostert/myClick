@@ -19,11 +19,13 @@ import SwiftUI
 ///   - `dragOffset` (points, vertical): the live finger translation, so the photo tracks the finger 1:1
 ///     like sliding paper. VERTICAL ONLY — there is no horizontal drift on a save.
 ///
-/// The glaze (driven by `glaze = max(engage, commit)`, then EASED as `glaze ^ glazeRampExponent` per
-/// Carl's build-68 device feedback so the frost builds gently and only fills in near the bottom of the
-/// drag) matches the web prototype's SAVE: a `blur(13px) brightness(1.06) saturate(.92)` filter on the
-/// photo plus a ~135deg frosted sheen (cool blue-white, screen blend) fading in over the image. The
-/// SLIDE timing is driven by the raw drivers and is unaffected by the ease.
+/// The glaze is keyed to the ACTUAL drag DISTANCE (`dragOffset.height / frostDistance`, where
+/// `frostDistance` is 3x ReviewView's 90pt commit threshold) rather than to `engage` (which saturates at
+/// that 90pt threshold, so the frost used to hit full within a short pull). It builds gradually over a
+/// long pull and is SEALED to full by `commit` on release. This matches the web prototype's SAVE: a
+/// `blur(13px) brightness(1.06) saturate(.92)` filter on the photo plus a ~135deg frosted sheen (cool
+/// blue-white, screen blend) fading in over the image. The SLIDE timing is driven by the raw drivers and
+/// is unaffected by the frost keying.
 struct SaveSettle: View {
     let image: CGImage
     /// The size the photo occupied in the review card.
@@ -46,22 +48,25 @@ struct SaveSettle: View {
     static let glazeBrightness: Double = 0.06
     /// The desaturation amount at full glaze (1 -> 0.92, matching `saturate(.92)`).
     static let glazeDesaturate: Double = 0.08
-    /// Ease-in exponent for the frost RAMP. The frost (blur + sheen) builds as `glaze ^ exponent`, so a
-    /// small drag yields only a whisper of frost and it fills in toward the end of the pull (~3x gentler
-    /// than the raw drag). Carl device feedback (build 68): the linear ramp looked fully blurred almost
-    /// immediately. The SLIDE timing is unaffected — only the frost visual eases.
-    static let glazeRampExponent: Double = 3
+    /// The drag distance (points) over which the frost builds to full by pulling alone — 3x ReviewView's
+    /// 90pt commit threshold, so the frost is spread over a much longer pull than the save trigger. A
+    /// normal quick save only reaches a partial frost here and the `commit` driver seals it the rest of
+    /// the way as the photo slides off the bottom; a deliberate long pull builds it fully by hand. Bump
+    /// this to slow the frost further. Carl device feedback (build 68/69).
+    static let frostDistance: CGFloat = 270
 
     var body: some View {
         GeometryReader { geo in
             let aspect = CGFloat(image.width) / CGFloat(max(1, image.height))
             let photoW = displaySize.width
             let photoH = min(displaySize.height, photoW / aspect)
-            // The glaze driver: ramps in under the finger (engage) and holds full through commit.
-            let glaze = max(engage, commit)
-            // Ease the frost ramp (Carl build-68 feedback): build gently, reaching full only near the
-            // bottom of the drag, instead of snapping to full almost immediately. Slide timing unchanged.
-            let frost = CGFloat(pow(Double(glaze), Self.glazeRampExponent))
+            // Frost keyed to ACTUAL drag distance, not `engage` (which saturates at ReviewView's 90pt
+            // commit threshold ~1.6cm, so the frost was hitting full within a short pull). It builds over
+            // `frostDistance` (3x that threshold); a normal quick save reaches only a partial frost by the
+            // commit point and the `commit` driver SEALS it to full as the photo files off the bottom. A
+            // save drag is downward, so dragOffset.height is positive. Carl device feedback (build 68/69).
+            let dragFrost = max(0, min(1, dragOffset.height / Self.frostDistance))
+            let frost = max(dragFrost, commit)
             // The committed slide carries the photo FULLY off the bottom of the screen — from its rest
             // centre, past the bottom edge by its own half-height plus a margin (the prototype adds ~320pt
             // beyond the lip). Travel from rest centre to fully-exited = (screen height / 2 + photoH / 2)
