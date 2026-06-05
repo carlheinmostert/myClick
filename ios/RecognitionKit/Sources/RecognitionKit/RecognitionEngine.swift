@@ -203,12 +203,16 @@ public struct RecognitionEngine {
     // MARK: - Shared crop -> embed -> match kernel
 
     /// The ONE place a face is cropped, embedded, and matched. Used by both paths so the crop is
-    /// defined exactly once. Fail-closed: a face that can't be cropped or embedded is a stranger
-    /// (isMatch=false, no name) with similarity 0.
+    /// defined exactly once. The crop is STANDARDISED and (when eye landmarks are present) ALIGNED
+    /// via `FaceAlignment` — a fixed square margin around the box, plus a similarity transform that
+    /// rotates/scales the eyes to canonical positions before embedding (issue #44). Enrolment runs
+    /// the SAME `FaceAlignment.alignedCrop`, so templates and probes share one canonical space.
+    /// Fail-closed: a face that can't be cropped or embedded is a stranger (isMatch=false, no name)
+    /// with similarity 0.
     private func recognise(_ box: FaceBox,
                            in upright: CGImage,
                            against roster: [EnrolledPerson]) -> RecognizedFace {
-        guard let crop = upright.cropping(to: box.rect),
+        guard let crop = FaceAlignment.alignedCrop(upright, box),
               let embedding = try? pipeline.embed(face: crop) else {
             // Couldn't decide -> hide (stranger). No embedding -> no similarity.
             return RecognizedFace(rect: box.rect, isMatch: false, personName: nil, similarity: 0)
