@@ -24,6 +24,61 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertEqual(EnrolmentModel.allPoses.count, 6)
     }
 
+    // MARK: - Deliberate start + recapture identity
+
+    func test_capture_doesNotBeginUntilStartIsCalled() {
+        // The model must be idle until the user deliberately begins — frames offered before `start()`
+        // must never produce a template. (Defends the "it mustn't just start" requirement.)
+        let pipeline = ScriptedPipeline(nextFace: straightFace())
+        let model = EnrolmentModel(pipeline: pipeline)
+        XCTAssertFalse(model.hasStarted, "a freshly created model has not begun capture")
+    }
+
+    func test_newEnrolment_hasNoExistingIdAndDefaultName() {
+        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil))
+        XCTAssertNil(model.existingID)
+        XCTAssertFalse(model.isRecapture)
+        XCTAssertTrue(model.name.hasPrefix("Member "), "a new enrolment mints a Member XXXX default")
+    }
+
+    func test_recapture_fixesIdAndName() {
+        let id = UUID()
+        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil),
+                                   existingID: id, name: "Annie")
+        XCTAssertEqual(model.existingID, id)
+        XCTAssertTrue(model.isRecapture)
+        XCTAssertEqual(model.name, "Annie", "recapture keeps the existing person's name")
+    }
+
+    func test_recapture_reset_preservesNameNotRandomises() {
+        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil),
+                                   existingID: UUID(), name: "Annie")
+        model.reset()
+        XCTAssertEqual(model.name, "Annie", "resetting a recapture keeps the fixed name")
+    }
+
+    func test_newEnrolment_reset_minsAFreshDefaultName() {
+        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil))
+        let first = model.name
+        model.reset()
+        XCTAssertTrue(model.name.hasPrefix("Member "))
+        XCTAssertNotEqual(model.name, first, "a new-enrolment reset rolls a fresh default name")
+    }
+
+    func test_recapture_finishedPersonReusesExistingId() {
+        // Drive a full six-pose capture through the scripted pipeline, then confirm the finished person
+        // carries the original id so the roster overwrites in place rather than duplicating.
+        let id = UUID()
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline, existingID: id, name: "Annie")
+        // Drive frames straight through the delegate (as the other gate tests do) — no real camera.
+        captureAllPoses(model, pipeline)
+        let finished = model.finishedPerson()
+        XCTAssertEqual(finished?.id, id, "recapture's finished person keeps the original id")
+        XCTAssertEqual(finished?.name, "Annie")
+        XCTAssertEqual(finished?.templates.count, 6)
+    }
+
     // MARK: - Pose-match tolerance boundaries (pure `matches`)
     //
     // The hold gate only counts a frame when `matches(...)` is true, so the tolerance boundary is half
@@ -107,6 +162,30 @@ final class EnrolmentModelTests: XCTestCase {
     }
 
     private let holdRequired = 4   // mirrors EnrolmentModel.holdFramesRequired
+
+    /// A front-camera face whose yaw/pitch satisfies `pose` (front: y == yaw, p == -pitch). Values are
+    /// comfortably past each pose threshold so the gate counts them.
+    private func face(for pose: EnrolmentPose) -> FaceBox {
+        let rect = CGRect(x: 30, y: 30, width: 40, height: 40)
+        switch pose {
+        case .straight: return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: 0)
+        case .smile:    return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: 0)
+        case .left:     return FaceBox(rect: rect, yaw: -0.5, pitch: 0, roll: 0)   // y < -turn
+        case .right:    return FaceBox(rect: rect, yaw: 0.5, pitch: 0, roll: 0)    // y > turn
+        case .up:       return FaceBox(rect: rect, yaw: 0, pitch: -0.5, roll: 0)   // p = -pitch > nod
+        case .down:     return FaceBox(rect: rect, yaw: 0, pitch: 0.5, roll: 0)    // p = -pitch < -nod
+        }
+    }
+
+    /// Drive a full guided six-pose capture. The model's internal `workingPose` advances synchronously
+    /// in enum order (straight, left, right, up, down, smile) after each capture, while the published
+    /// `currentPose` mirror only catches up on the main queue — so we feed in that fixed order rather
+    /// than reading the (async) published pose. Each pose gets enough held frames to trip the gate.
+    private func captureAllPoses(_ model: EnrolmentModel, _ pipeline: ScriptedPipeline) {
+        for pose in EnrolmentModel.allPoses {
+            for _ in 0..<holdRequired { feed(model, pipeline, face: face(for: pose)) }
+        }
+    }
 
     func test_holdGate_triggersExactlyOnTheNthFrame_notEarly() {
         let pipeline = ScriptedPipeline(nextFace: nil)

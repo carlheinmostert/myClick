@@ -27,6 +27,16 @@ final class RosterStore {
         try save()
     }
 
+    /// Replace an existing person's face templates in place, keeping their `id` and `name`.
+    /// This is the persistence half of "recapture": re-running guided enrolment for someone who
+    /// already exists overwrites their embeddings (there is no stored image to re-process). A no-op
+    /// if the id is unknown, so callers don't need exception-driven control flow.
+    func replaceTemplates(_ id: UUID, with templates: [Embedding]) throws {
+        guard let i = people.firstIndex(where: { $0.id == id }) else { return }
+        people[i].templates = templates
+        try save()
+    }
+
     func delete(_ id: UUID) throws {
         people.removeAll { $0.id == id }
         try save()
