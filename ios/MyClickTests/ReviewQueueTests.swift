@@ -302,4 +302,125 @@ final class ReviewQueueTests: XCTestCase {
         XCTAssertEqual(q.currentIndex, 1)
         XCTAssertEqual(q.current?.id, b.id)
     }
+
+    // MARK: - asynchronous capture pipeline (issue #40)
+
+    func test_enqueuePlaceholder_addsProcessingCard_countBumps() {
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        q.enqueuePlaceholder(id: id, original: solid())
+        XCTAssertEqual(q.count, 1, "the placeholder lands in the tray immediately")
+        XCTAssertEqual(q.current?.id, id)
+        XCTAssertEqual(q.current?.status, .processing)
+        XCTAssertTrue(q.current?.faces.isEmpty ?? false, "a placeholder carries no decided faces yet")
+    }
+
+    func test_resolve_turnsPlaceholderIntoReadyItem_byId() {
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        q.enqueuePlaceholder(id: id, original: solid())
+        // The finished item the deferred obscure pass produced (note: same id).
+        let finished = ReviewItem(id: id, original: solid(),
+                                  faces: [ReviewFace(rect: CGRect(x: 0, y: 0, width: 2, height: 2),
+                                                     isMatch: false, isHidden: true)])
+        q.resolve(id: id, with: finished)
+        XCTAssertEqual(q.count, 1, "resolve replaces in place — no extra card")
+        XCTAssertEqual(q.current?.status, .ready, "the resolved card is ready to render/save")
+        XCTAssertEqual(q.current?.faces.count, 1, "the decided faces are now present")
+    }
+
+    func test_resolve_isNoop_ifPlaceholderWasDiscardedMeanwhile() {
+        // The photographer discards the placeholder while it processes; the late resolve must not
+        // resurrect it. Fail-closed + idempotent: a resolve for a missing id does nothing.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        q.enqueuePlaceholder(id: id, original: solid())
+        q.discard()
+        XCTAssertEqual(q.count, 0)
+        q.resolve(id: id, with: ReviewItem(id: id, original: solid(), faces: []))
+        XCTAssertEqual(q.count, 0, "a resolve for a discarded placeholder is a no-op")
+    }
+
+    func test_markFailed_setsFailedStatus_andReleasesOriginal() {
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        q.enqueuePlaceholder(id: id, original: solid())
+        q.markFailed(id: id)
+        XCTAssertEqual(q.current?.status, .failed)
+        XCTAssertNil(q.current?.original, "an unobscurable frame is released, never held")
+        XCTAssertEqual(q.count, 1, "the failed card is HELD in the tray (fail-loud, never a silent drop)")
+    }
+
+    func test_obscured_returnsNil_forProcessingPlaceholder_failClosed() {
+        // FAIL-CLOSED: a placeholder has no safe render — the raw original must NEVER reach the screen
+        // before the obscure pass has decided the faces. A pass-through obscurer would return the raw
+        // image if it were ever called; the status guard means it is not.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        q.enqueuePlaceholder(id: UUID(), original: solid())
+        XCTAssertNil(q.obscured(q.current!), "a processing placeholder produces no obscured render")
+    }
+
+    func test_obscured_returnsNil_forFailedCard_failClosed() {
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        q.enqueuePlaceholder(id: id, original: solid())
+        q.markFailed(id: id)
+        XCTAssertNil(q.obscured(q.current!), "a failed card produces no obscured render")
+    }
+
+    func test_save_refusesProcessingPlaceholder_failClosed() async {
+        // FAIL-CLOSED: you cannot save a photo whose faces have not been decided. The save must refuse,
+        // write nothing, keep the placeholder in the tray, and surface a message.
+        let saver = FakeSaver()
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: saver)
+        q.enqueuePlaceholder(id: UUID(), original: solid())
+        let ok = await q.save()
+        XCTAssertFalse(ok, "a processing placeholder is not saveable")
+        XCTAssertEqual(saver.saved.count, 0, "nothing unobscured is ever written")
+        XCTAssertEqual(q.count, 1, "the placeholder stays in the tray")
+        XCTAssertNotNil(q.lastError)
+    }
+
+    func test_save_refusesFailedCard_failClosed() async {
+        let saver = FakeSaver()
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: saver)
+        let id = UUID()
+        q.enqueuePlaceholder(id: id, original: solid())
+        q.markFailed(id: id)
+        let ok = await q.save()
+        XCTAssertFalse(ok, "a failed card is not saveable")
+        XCTAssertEqual(saver.saved.count, 0, "a failed pass never leaks")
+        XCTAssertEqual(q.count, 1, "the failed card is held for the user to discard / retake")
+    }
+
+    func test_toggleFace_isNoop_onProcessingPlaceholder() {
+        // A placeholder has no decided faces to toggle; the guard makes this a safe no-op.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        q.enqueuePlaceholder(id: UUID(), original: solid())
+        q.toggleFace(0)   // must not crash / must not change anything
+        XCTAssertTrue(q.current?.faces.isEmpty ?? false)
+    }
+
+    func test_addManualFace_isNoop_onProcessingPlaceholder() {
+        // No held, decided card to reverse-detect against: addManualFace returns nil and adds nothing.
+        let mc = ManualFaceCapture(faceDetector: NoFaceDetector(), bodyDetector: NoBodyDetector())
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(), manualCapture: mc)
+        q.enqueuePlaceholder(id: UUID(), original: solid())
+        XCTAssertNil(q.addManualFace(atImagePoint: CGPoint(x: 2, y: 2)))
+        XCTAssertTrue(q.current?.faces.isEmpty ?? false)
+    }
+
+    func test_placeholder_resolvesWhileOnAnotherCard_currentIndexUnchanged() {
+        // The photographer is reviewing card 0 when a background pass resolves a placeholder at index 1.
+        // The resolve must not yank the current index off the card they are reviewing.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let a = item()                       // a ready card, index 0
+        q.enqueue(a)
+        let pid = UUID()
+        q.enqueuePlaceholder(id: pid, original: solid())   // index 1
+        XCTAssertEqual(q.currentIndex, 0)
+        q.resolve(id: pid, with: ReviewItem(id: pid, original: solid(), faces: []))
+        XCTAssertEqual(q.currentIndex, 0, "resolving a back-of-tray placeholder leaves the focus put")
+        XCTAssertEqual(q.items[1].status, .ready)
+    }
 }

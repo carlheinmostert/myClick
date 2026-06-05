@@ -40,12 +40,54 @@ final class ReviewQueue: ObservableObject {
 
     func enqueue(_ item: ReviewItem) { items.append(item) }
 
+    // MARK: - Asynchronous capture pipeline (issue #40)
+    //
+    // The shutter is decoupled from processing. A press drops a `.processing` PLACEHOLDER into the tray
+    // immediately (so the count bumps and the photographer sees their shot is "in the oven"), the
+    // viewfinder is freed, and the heavy obscure pass runs OFF the critical path. When it finishes it
+    // RESOLVES the placeholder in place — by id, so a scrub/another capture in the meantime can never
+    // resolve the wrong card — to `.ready` (the finished, safe, saveable card) or `.failed` (a loud
+    // retry/discard card). FAIL-CLOSED: a placeholder is never saveable and never renders the raw
+    // original; only a `.ready` item ever produces a usable obscured image (see `obscuredImage`).
+
+    /// Drop a `.processing` placeholder for a just-pressed shutter. `currentIndex` is left untouched so
+    /// the photographer keeps reviewing whatever card they were on; the placeholder appends at the back.
+    func enqueuePlaceholder(id: UUID, original: CGImage) {
+        items.append(.placeholder(id: id, original: original))
+    }
+
+    /// Resolve a placeholder (by id) into the finished, safe item the obscure pass produced. The
+    /// resolved item carries `.ready` so it becomes renderable + saveable. If the placeholder is gone
+    /// (the user discarded it while it processed), this is a no-op — fail-closed and idempotent, no
+    /// exception-driven control flow. The `currentIndex` is re-clamped in case the array changed.
+    func resolve(id: UUID, with resolved: ReviewItem) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        var ready = resolved
+        ready.status = .ready
+        items[i] = ready
+        clampIndex()
+    }
+
+    /// Mark a placeholder (by id) as `.failed` — the obscure pass could not make the photo safe. The
+    /// card stays in the tray as a loud "couldn't make this safe — retry / discard" card; it is NEVER
+    /// auto-saved and NEVER leaked (a failed item has no usable obscured render). The held original is
+    /// released so an unobscurable frame is not retained. No-op if the placeholder is already gone.
+    func markFailed(id: UUID) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        // Drop the in-memory original: we could not decide its faces, so we must not keep showing or
+        // holding it. Rebuild the item with a nil original and `.failed` status.
+        items[i] = ReviewItem(id: items[i].id, original: nil, faces: [], status: .failed)
+        clampIndex()
+    }
+
     /// Obscured render of an item (for display and save). Nil if rendering fails.
     func obscured(_ item: ReviewItem) -> CGImage? { obscuredImage(for: item, using: obscurer) }
 
-    /// Flip a face's hide/show state on the current card (tap-to-fix).
+    /// Flip a face's hide/show state on the current card (tap-to-fix). Only a `.ready` card has decided
+    /// faces to toggle; a placeholder/failed card has none, so this is a guarded no-op there.
     func toggleFace(_ index: Int) {
-        guard items.indices.contains(currentIndex), items[currentIndex].faces.indices.contains(index) else { return }
+        guard items.indices.contains(currentIndex), items[currentIndex].status == .ready,
+              items[currentIndex].faces.indices.contains(index) else { return }
         items[currentIndex].faces[index].isHidden.toggle()
     }
 
@@ -59,8 +101,11 @@ final class ReviewQueue: ObservableObject {
     /// no second tap. Returns nil only if there is no current item (nothing was added).
     @discardableResult
     func addManualFace(atImagePoint imagePoint: CGPoint) -> UUID? {
-        guard items.indices.contains(currentIndex) else { return nil }
-        let face = manualCapture.face(atImagePoint: imagePoint, in: items[currentIndex].original)
+        // Only a `.ready` card has a held original to reverse-detect against; a placeholder/failed card
+        // is not editable (it has no decided faces and may have released its frame). Guarded no-op there.
+        guard items.indices.contains(currentIndex), items[currentIndex].status == .ready,
+              let original = items[currentIndex].original else { return nil }
+        let face = manualCapture.face(atImagePoint: imagePoint, in: original)
         items[currentIndex].faces.append(face)
         return face.id
     }
@@ -100,7 +145,15 @@ final class ReviewQueue: ObservableObject {
     /// during the await can never drop the wrong card (FIX 7).
     @discardableResult
     func save() async -> Bool {
-        guard let item = current, let out = obscured(item) else {
+        // FAIL-CLOSED (issue #40): only a `.ready` card can be saved. A `.processing` placeholder has
+        // not had its faces decided and a `.failed` card could not be made safe — neither produces a
+        // usable obscured render (`obscured` returns nil for both), so the guard below already refuses
+        // them. The explicit status check makes the intent unmistakable and gives a clear message.
+        guard let item = current, item.status == .ready else {
+            lastError = "This photo isn't ready to save yet. Nothing was written."
+            return false
+        }
+        guard let out = obscured(item) else {
             lastError = "Couldn't prepare this photo to save. Nothing was written."
             return false
         }
