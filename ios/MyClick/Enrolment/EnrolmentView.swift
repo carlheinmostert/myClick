@@ -7,6 +7,9 @@ struct EnrolmentView: View {
     private let onSave: (EnrolledPerson) -> Void
     private let isNameTaken: (String) -> Bool
     @Environment(\.dismiss) private var dismiss
+    /// App settings, injected at the app root. Read only by the gated developer readout (which is itself
+    /// compiled out of release via MYCLICK_DEVELOPER), so the dependency is inert in a public build.
+    @EnvironmentObject private var settings: AppSettings
 
     /// New-enrolment initialiser. The name starts as a "Member XXXX" default the user can rename inline,
     /// and finishing a person chains into enrolling the next one (a batch flow) without leaving the screen.
@@ -66,6 +69,27 @@ struct EnrolmentView: View {
                             .background(.black.opacity(0.35), in: Circle())
                     }
                     .padding(8)
+                }
+            }
+            // Live headline quality score while holding a pose (hidden during the review gate).
+            .overlay(alignment: .top) {
+                if model.isCapturing && model.pendingSnapshot == nil {
+                    liveScoreBadge.padding(.top, 12)
+                }
+            }
+            // Gated developer readout: per-frame sub-signals + set summary. Double-gated — compiled out of
+            // release (MYCLICK_DEVELOPER) AND runtime-toggled (Settings > Developer).
+            #if MYCLICK_DEVELOPER
+            .overlay(alignment: .topLeading) {
+                if model.isCapturing && settings.showCaptureDebug {
+                    debugReadout.padding(8)
+                }
+            }
+            #endif
+            // Snapshot Accept/Retake gate: the frozen captured frame held in memory, over the live feed.
+            .overlay {
+                if let snapshot = model.pendingSnapshot {
+                    reviewOverlay(snapshot: snapshot)
                 }
             }
 
@@ -259,6 +283,107 @@ struct EnrolmentView: View {
 
     private var finishButtonTitle: String {
         model.isRecapture ? "Save new photos" : "Save and add next"
+    }
+
+    // MARK: Capture-quality instrumentation UI (Refs #42)
+
+    /// The live headline quality, 0..100, shown plainly near the pose guidance while the operator holds a
+    /// pose. No colour-coding — higher is better, the number simply climbs. "--" when there is no signal yet
+    /// (e.g. the Simulator, or before the first throttled score).
+    private var liveScoreBadge: some View {
+        VStack(spacing: 1) {
+            Text(Self.score100(model.liveScore))
+                .font(.system(size: 34, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+            Text("quality")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.8))
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .background(.black.opacity(0.40), in: Capsule())
+    }
+
+    /// The Accept/Retake review gate: the frozen captured frame full-bleed, its score prominently, and two
+    /// clear actions. Meaning is carried by label and position (Retake left, Accept right), not colour. The
+    /// snapshot lives only in memory and is zeroed by the model the instant either button is tapped (ADR-0004).
+    private func reviewOverlay(snapshot: CGImage) -> some View {
+        ZStack {
+            Image(decorative: snapshot, scale: 1, orientation: .up)
+                .resizable().scaledToFill()
+            LinearGradient(colors: [.black.opacity(0.5), .clear, .black.opacity(0.55)],
+                           startPoint: .top, endPoint: .bottom)
+
+            VStack {
+                VStack(spacing: 2) {
+                    Text(Self.score100(model.pendingScore))
+                        .font(.system(size: 48, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                    Text("quality of this shot")
+                        .font(.footnote).foregroundStyle(.white.opacity(0.85))
+                }
+                .padding(.top, 16)
+
+                Spacer()
+
+                HStack(spacing: 14) {
+                    Button { model.retakePending() } label: {
+                        Label("Retake", systemImage: "arrow.counterclockwise")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+
+                    Button { model.acceptPending() } label: {
+                        Label("Accept", systemImage: "checkmark")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.white)
+                    .foregroundStyle(.black)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+            }
+        }
+        .clipped()
+    }
+
+    #if MYCLICK_DEVELOPER
+    /// Compact, non-interactive engineer readout: per-frame sub-signals and the set-level summary. Behind
+    /// both the MYCLICK_DEVELOPER compile flag and the runtime toggle, so it never ships to end users.
+    private var debugReadout: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("live  \(Self.dbg(model.liveScore))")
+            Text("yaw   \(Self.dbg(model.debugYaw))")
+            Text("pitch \(Self.dbg(model.debugPitch))")
+            Text("sharp \(Self.dbg(model.debugSharpness))")
+            Text("facePx \(model.debugFacePx.map(String.init) ?? "--")")
+            Divider().background(.white.opacity(0.4))
+            Text("consist \(Self.dbg(model.setConsistency))")
+            Text("spread  \(Self.dbg(model.setSpread))")
+            Text("covYaw  \(Self.dbg(model.setCoverageYaw))")
+            Text("covPit  \(Self.dbg(model.setCoveragePitch))")
+        }
+        .font(.system(size: 11, weight: .regular, design: .monospaced))
+        .foregroundStyle(.white)
+        .padding(8)
+        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+        .allowsHitTesting(false)
+    }
+    #endif
+
+    /// A 0..1 score rendered as a 0..100 headline integer; "--" for nil or the -1 unknown sentinel.
+    private static func score100(_ s: Double?) -> String {
+        guard let s, s >= 0 else { return "--" }
+        return String(Int((s * 100).rounded()))
+    }
+
+    /// A compact debug formatter: three decimals, or "--" for nil.
+    private static func dbg(_ v: Double?) -> String {
+        guard let v else { return "--" }
+        return String(format: "%.3f", v)
     }
 }
 

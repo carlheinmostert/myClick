@@ -81,6 +81,34 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// state instead of a forever-spinner when access is denied or no input attaches.
     @Published private(set) var cameraState: CameraAccessState = .starting
 
+    // MARK: Capture-quality instrumentation (Refs #42)
+
+    /// Live headline `faceCaptureQuality` (0..1) for the current frame, recomputed on a throttle while the
+    /// operator holds a pose. The number that climbs as the shot improves. nil before the first throttled
+    /// score (and in the Simulator, which has no real signal). Display-only — never feeds a capture decision.
+    @Published private(set) var liveScore: Double?
+
+    /// The frozen frame awaiting an Accept/Retake decision. This is the ONLY place a captured frame is held,
+    /// in memory only, and it MUST be set to nil on accept, retake, reset, and any teardown — the frame is
+    /// never written to disk or Photos (the load-bearing privacy invariant, ADR-0004).
+    @Published private(set) var pendingSnapshot: CGImage?
+    /// The authoritative headline score of the frozen `pendingSnapshot`, shown next to it on the review gate.
+    @Published private(set) var pendingScore: Double?
+
+    /// Set-level representativeness over the COMMITTED captures, recomputed on every accept (and cleared on
+    /// reset). Instruments only — Phase 1 acts on none of them (capture-quality design §7).
+    @Published private(set) var setConsistency: Double?
+    @Published private(set) var setSpread: Double?
+    @Published private(set) var setCoverageYaw: Double?
+    @Published private(set) var setCoveragePitch: Double?
+
+    /// Per-frame debug sub-signals, populated on the same throttle as `liveScore` from the current frame /
+    /// detection. Shown ONLY behind the gated developer readout; they must never feed a capture decision.
+    @Published private(set) var debugYaw: Double?
+    @Published private(set) var debugPitch: Double?
+    @Published private(set) var debugSharpness: Double?
+    @Published private(set) var debugFacePx: Int?
+
     /// When recapturing an existing person, the id and name are fixed up front and the finished person
     /// reuses this id so the roster overwrites in place rather than creating a duplicate. nil for a
     /// brand-new enrolment.
@@ -100,6 +128,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
     private var workingPose: EnrolmentPose = .straight
     private var holdCount = 0
     private let holdFramesRequired = 4   // debounce: ignore blurry mid-movement frames
+    /// The capture frozen for review, held until the operator taps Accept (commit) or Retake (discard).
+    /// While non-nil the offer() pipeline returns early so no new capture frames are processed.
+    private var pendingCapture: (pose: EnrolmentPose, capture: QualityCapture)?
+    /// Free-running frame counter so the extra Vision quality pass (faceCaptureQuality + sub-signals)
+    /// runs on a subset of frames — every 6th — keeping the live preview smooth.
+    private var frameTick = 0
+    private let scoreThrottle = 6
 
     /// - Parameters:
     ///   - existingID: pass an existing person's id to run enrolment in *recapture* mode — the finished
@@ -127,9 +162,18 @@ final class EnrolmentModel: NSObject, ObservableObject {
         captures.removeAll()
         workingPose = .straight
         holdCount = 0
+        pendingCapture = nil
+        frameTick = 0
         lock.unlock()
         captured = []
         currentPose = .straight
+        // Privacy invariant (ADR-0004): zero the in-memory review frame and all instrumentation. The
+        // captured frame must not survive a reset / teardown.
+        pendingSnapshot = nil
+        pendingScore = nil
+        liveScore = nil
+        setConsistency = nil; setSpread = nil; setCoverageYaw = nil; setCoveragePitch = nil
+        debugYaw = nil; debugPitch = nil; debugSharpness = nil; debugFacePx = nil
         // Disarm: chaining into the next person returns to the pre-Start gate (camera choice + Start),
         // so beginning biometric capture for the new person is again a deliberate, consented action.
         // The camera keeps running for the live preview; the chosen camera is preserved.
@@ -202,7 +246,15 @@ final class EnrolmentModel: NSObject, ObservableObject {
         guard !isCapturing, selectedCamera != nil else { return }
         isCapturing = true
     }
-    func stop() { camera.stop() }
+    func stop() {
+        camera.stop()
+        // Privacy invariant (ADR-0004): leaving the screen must not leave a captured frame in memory.
+        lock.lock(); pendingCapture = nil; lock.unlock()
+        DispatchQueue.main.async {
+            self.pendingSnapshot = nil
+            self.pendingScore = nil
+        }
+    }
 
     /// Point the live preview at a specific camera (the selector taps), and record the choice so Start
     /// can enable. Switches only if the requested side differs from the current one.
@@ -222,16 +274,29 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
     }
 
-    /// Re-capture a single pose: clear it and make it the current target.
+    /// Re-capture a single pose: clear it and make it the current target. The re-armed pose flows back
+    /// through the SAME Accept/Retake confirm when it is re-captured (capture-quality design §12). Any
+    /// in-flight pending capture is dropped so the redo target is unambiguous.
     func redo(_ pose: EnrolmentPose) {
         lock.lock()
         captures[pose] = nil
         workingPose = pose
         holdCount = 0
+        pendingCapture = nil
         let capturedNow = Set(captures.keys)
+        let committed = Array(captures.values)
         lock.unlock()
         captured = capturedNow
         currentPose = pose
+        // Recompute the (debug-only) set summary off the now-smaller committed set, and zero any frozen
+        // review frame the redo invalidated (ADR-0004).
+        let cov = SetQuality.coverage(committed)
+        setConsistency = SetQuality.consistency(committed)
+        setSpread = SetQuality.spread(committed)
+        setCoverageYaw = cov.yawRange
+        setCoveragePitch = cov.pitchRange
+        pendingSnapshot = nil
+        pendingScore = nil
     }
 
     func finishedPerson() -> EnrolledPerson? {
@@ -258,7 +323,14 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // user has armed capture. Before Start, frames are display-only — nothing is detected or stored.
         guard isCapturing else { return }
 
-        lock.lock(); let target = workingPose; let done = captures.count >= Self.allPoses.count; lock.unlock()
+        // A decision is pending: a captured snapshot is frozen on the review gate awaiting Accept/Retake.
+        // Process NO capture frames while it stands (the preview above keeps updating underneath). This is
+        // the "Confirm" state of the per-pose machine — capture resumes only after accept/retake clears it.
+        lock.lock(); let awaiting = pendingCapture != nil; lock.unlock()
+        guard !awaiting else { return }
+
+        lock.lock(); let target = workingPose; let done = captures.count >= Self.allPoses.count
+        frameTick &+= 1; let scoreThisFrame = frameTick % scoreThrottle == 0; lock.unlock()
         guard !done else { return }
 
         // The detect/count/pose-nil guard is broken into three explicit steps; this is behavior-identical
@@ -278,6 +350,22 @@ final class EnrolmentModel: NSObject, ObservableObject {
         guard let yaw = detected[0].yaw, let pitch = detected[0].pitch else {
             lock.lock(); holdCount = 0; lock.unlock()   // single face but no pose -> reset hold
             return
+        }
+
+        // Throttled live instrumentation (NOT a capture decision): the headline that climbs as the shot
+        // improves, plus the gated debug sub-signals. faceCaptureQuality + sharpness are extra Vision /
+        // image passes, so they run only every `scoreThrottle` frames to keep the preview smooth.
+        if scoreThisFrame {
+            let live = scorer.faceCaptureQuality(frame)
+            let sharp = scorer.sharpness(frame)
+            let facePx = Int(detected[0].rect.width.rounded())
+            DispatchQueue.main.async {
+                self.liveScore = live
+                self.debugYaw = yaw
+                self.debugPitch = pitch
+                self.debugSharpness = sharp
+                self.debugFacePx = facePx
+            }
         }
 
         let matched = Self.matches(target, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
@@ -304,18 +392,60 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let capture = QualityCapture(pose: target.name, embedding: embedding,
                                      score: score, yaw: yaw, pitch: pitch)
 
+        // Enter the Confirm state instead of committing + advancing. Hold the capture and the exact frame
+        // that earned the score IN MEMORY ONLY; the operator now taps Accept (commit) or Retake (discard).
+        // Do NOT add to `captures`, do NOT advance workingPose, do NOT fire the success haptic yet.
+        lock.lock(); pendingCapture = (pose: target, capture: capture); lock.unlock()
+        DispatchQueue.main.async {
+            self.pendingSnapshot = frame
+            self.pendingScore = score
+            self.haptic.notificationOccurred(.warning)   // light "captured, review me" cue (not the keep buzz)
+        }
+    }
+
+    /// Accept the frozen capture: commit it to the set, advance to the first unfilled pose, recompute the
+    /// derived state + set summary, fire the keep haptic, and ZERO the in-memory snapshot (ADR-0004).
+    func acceptPending() {
         lock.lock()
-        captures[target] = capture
+        guard let pending = pendingCapture else { lock.unlock(); return }
+        captures[pending.pose] = pending.capture
         holdCount = 0
-        workingPose = Self.allPoses.first { captures[$0] == nil } ?? target
+        pendingCapture = nil
+        workingPose = Self.allPoses.first { captures[$0] == nil } ?? pending.pose
         let capturedNow = Set(captures.keys)
         let nextPose = workingPose
+        let committed = Array(captures.values)
         lock.unlock()
+
+        let consistency = SetQuality.consistency(committed)
+        let spread = SetQuality.spread(committed)
+        let cov = SetQuality.coverage(committed)
 
         DispatchQueue.main.async {
             self.captured = capturedNow
             self.currentPose = nextPose
-            self.haptic.notificationOccurred(.success)   // buzz: this pose was captured
+            self.setConsistency = consistency
+            self.setSpread = spread
+            self.setCoverageYaw = cov.yawRange
+            self.setCoveragePitch = cov.pitchRange
+            self.haptic.notificationOccurred(.success)   // buzz: this pose was kept
+            // Privacy invariant (ADR-0004): the review frame is zeroed the instant the operator decides.
+            self.pendingSnapshot = nil
+            self.pendingScore = nil
+        }
+    }
+
+    /// Discard the frozen capture: drop it, keep the SAME working pose (it re-arms), reset the hold so the
+    /// pose re-acquires, and ZERO the in-memory snapshot (ADR-0004). Capturing resumes for the same pose.
+    func retakePending() {
+        lock.lock()
+        pendingCapture = nil
+        holdCount = 0
+        lock.unlock()
+        DispatchQueue.main.async {
+            // Privacy invariant (ADR-0004): the review frame is zeroed the instant the operator decides.
+            self.pendingSnapshot = nil
+            self.pendingScore = nil
         }
     }
 }
