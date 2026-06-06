@@ -26,7 +26,7 @@ struct SettingsView: View {
             } header: {
                 Text("Developer")
             } footer: {
-                Text("Shows the per-capture quality breakdown and set summary during enrolment. Internal builds only.")
+                Text("Shows the per-capture quality breakdown and set summary during enrolment, plus a live camera-state line in the viewfinder. Internal builds only.")
             }
             #endif
         }

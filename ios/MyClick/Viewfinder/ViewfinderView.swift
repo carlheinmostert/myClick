@@ -304,20 +304,24 @@ struct ViewfinderView: View {
                 // only icon glyphs (e.g. the flip-camera button) spin to stay upright.
                 .padding(.trailing, 14).padding(.bottom, 52)
         }
-        // DIAGNOSTIC camera-state readout (camera-flip jam fix, issue #4). Always visible in dev builds
-        // (MYCLICK_DEVELOPER), top-leading so it never overlaps the shutter/flip (bottom) or the
+        // DIAGNOSTIC camera-state readout (camera-flip jam fix, issue #4). Gated behind BOTH the
+        // MYCLICK_DEVELOPER compile flag AND the runtime Settings > Developer toggle (`showCaptureDebug`,
+        // the same one the enrolment debug readout uses), so it is OFF by default and only appears when
+        // Carl turns the readout on. Top-leading so it never overlaps the shutter/flip (bottom) or the
         // review/processing pills (top-centre). Reads e.g. "cam back/back right"; after the recover-on-
         // failure + debounce fixes, flipping should toggle front<->back cleanly and never stick on front.
         // Compiled out of a shipped App Store release (the public config omits MYCLICK_DEVELOPER).
         #if MYCLICK_DEVELOPER
         .overlay(alignment: .topLeading) {
-            Text("cam \(model.debugCamera.isEmpty ? "--" : model.debugCamera)")
-                .font(.system(size: 11, weight: .regular, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.85))
-                .padding(.horizontal, 6).padding(.vertical, 3)
-                .background(.black.opacity(0.4), in: Capsule())
-                .padding(.leading, 14).padding(.top, 8)
-                .allowsHitTesting(false)
+            if settings.showCaptureDebug {
+                Text("cam \(model.debugCamera.isEmpty ? "--" : model.debugCamera)")
+                    .font(.system(size: 11, weight: .regular, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(.black.opacity(0.4), in: Capsule())
+                    .padding(.leading, 14).padding(.top, 8)
+                    .allowsHitTesting(false)
+            }
         }
         #endif
         // Persistent indicator while the live-detection preview is OFF (issue #5, Option A). The live
