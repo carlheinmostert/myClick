@@ -2,6 +2,6 @@ import Foundation
 
 enum BuildInfo {
     /// Bumped on every device deploy so the running build is confirmable on-screen.
-    static let number = 82
+    static let number = 83
     static var label: String { "build \(number)" }
 }

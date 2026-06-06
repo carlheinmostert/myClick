@@ -37,6 +37,19 @@ final class CameraSession: NSObject {
     /// pipeline already computes; it changes nothing about what is computed or applied.
     private(set) var lastOrientation: CGImagePropertyOrientation = .up
 
+    /// DIAGNOSTIC (front/selfie attach failure, issue #67 readout): the EXACT outcome of the last
+    /// flip/select swap, recorded at the precise step that decided it. Observability only — it records
+    /// what the existing swap path already does; it changes NO switching behaviour. Surfaced via
+    /// `debugCameraState` so the viewfinder `cam` line shows why a flip-to-front stayed on back.
+    /// Candidate values (set by `makeInput` and `swap`):
+    ///   - `"<pos>: device-nil"`            — `AVCaptureDevice.default(...)` returned nil for that position.
+    ///   - `"<pos>: input-throw: <desc>"`   — `AVCaptureDeviceInput(device:)` threw.
+    ///   - `"flip-><pos>: ABORT (<reason>)"`— acquire failed; the prior makeInput reason is folded in.
+    ///   - `"flip-><pos>: canAddInput=FALSE (session rejected; reAdd previous) | preset=<p> zsl=<b> rc=<b>"`
+    ///   - `"flip-><pos>: OK"`              — new input added successfully.
+    ///   - `"flip-><pos>: re-added previous"`/`"flip-><pos>: input-less"` — recovery outcomes.
+    private(set) var lastSwapReason: String = ""
+
     /// DIAGNOSTIC readout string for the gated developer panel: the CACHED `position`, the ACTUAL
     /// attached input device's position (to catch a desync between the two), and the orientation enum
     /// last applied. Example: `back/back right` or `back/front leftMirrored`. Read-only — no side effects.
@@ -50,7 +63,11 @@ final class CameraSession: NSObject {
         case .some: device = "other"
         case .none: device = "none"
         }
-        return "\(cached)/\(device) \(String(describing: lastOrientation))"
+        let base = "\(cached)/\(device) \(String(describing: lastOrientation))"
+        // DIAGNOSTIC (issue #67): append the last swap outcome so a failed flip-to-front is visible on
+        // the live `cam` line, e.g. `cam back/back right | flip->front: canAddInput=FALSE ...`. One short
+        // line (it can wrap). Observability only — appending a recorded string changes no behaviour.
+        return lastSwapReason.isEmpty ? base : "\(base) | \(lastSwapReason)"
     }
     /// True once a video input has successfully attached. Read by the owner so a session that came up
     /// with no input is observable (fail loud) rather than sitting on an eternal spinner.
@@ -200,10 +217,24 @@ final class CameraSession: NSObject {
     /// acquisition — no side effects — so `swap`/recovery can acquire the new camera BEFORE removing the
     /// old one and abort cleanly if it can't be had.
     private func makeInput(for position: AVCaptureDevice.Position) -> AVCaptureDeviceInput? {
+        // DIAGNOSTIC (issue #67): a precise position tag for the reason string. Behaviour is unchanged —
+        // this still returns the input on success or nil on either failure; we only RECORD which failure.
+        let posTag = (position == .front) ? "front" : (position == .back ? "back" : "other")
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position) else {
+            // The system has no wide-angle camera for this position (or it is unavailable to us right now).
+            lastSwapReason = "\(posTag): device-nil"
+            log.error("camera: makeInput device-nil for position \(position.rawValue, privacy: .public)")
             return nil
         }
-        return try? AVCaptureDeviceInput(device: device)
+        // try? -> do/catch so the throw reason is no longer swallowed. Return value is identical
+        // (the constructed input, or nil on throw) — only the recorded reason + log are added.
+        do {
+            return try AVCaptureDeviceInput(device: device)
+        } catch {
+            lastSwapReason = "\(posTag): input-throw: \(error.localizedDescription)"
+            log.error("camera: makeInput input-throw for position \(position.rawValue, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 
     /// The single, robust camera-swap path shared by `switchCamera()` and `select(position:)`
@@ -223,10 +254,17 @@ final class CameraSession: NSObject {
             self.setSwitching(true)
             defer { self.setSwitching(false) }
 
+            // DIAGNOSTIC (issue #67): a short target tag for the swap-outcome reason string.
+            let targetTag = (target == .front) ? "front" : (target == .back ? "back" : "other")
+
             // ACQUIRE-FIRST: get the new camera before disturbing the live one. If we can't, abort —
             // the current input is untouched and the camera stays live (no jam, no input-less state).
             guard let newInput = self.makeInput(for: target) else {
-                self.log.error("camera: could not acquire input for target \(target.rawValue, privacy: .public) — keeping current camera")
+                // DIAGNOSTIC (issue #67): makeInput already recorded WHY (device-nil / input-throw);
+                // fold that into the swap-level ABORT note so the `cam` line names both the step and reason.
+                let acquireReason = self.lastSwapReason
+                self.lastSwapReason = "flip->\(targetTag): ABORT (\(acquireReason))"
+                self.log.error("camera: could not acquire input for target \(target.rawValue, privacy: .public) — keeping current camera (\(acquireReason, privacy: .public))")
                 return
             }
 
@@ -240,6 +278,8 @@ final class CameraSession: NSObject {
                 self.position = target
                 self.hasInput = true
                 self.inputRecoveryAttempts = 0
+                // DIAGNOSTIC (issue #67): the new input attached — the flip succeeded.
+                self.lastSwapReason = "flip->\(targetTag): OK"
             } else if let previous, self.session.canAddInput(previous) {
                 // The new input can't be added (e.g. transient resource contention). Re-attach the
                 // previous input so the session is never input-less; leave `position` unchanged. The
@@ -248,12 +288,23 @@ final class CameraSession: NSObject {
                 self.videoInput = previous
                 self.hasInput = true
                 self.inputRecoveryAttempts = 0
+                // DIAGNOSTIC (issue #67): this is the CONFIRMED symptom — the session REFUSED the front
+                // input (`canAddInput=FALSE`) and we re-added the previous (back) camera, so the flip
+                // silently stayed on back. Capture the photoOutput/ZSL state at this exact moment, since
+                // an active zero-shutter-lag / responsive-capture config on the still output is the prime
+                // suspect for the session rejecting the second video input.
+                self.lastSwapReason = "flip->\(targetTag): canAddInput=FALSE (session rejected; reAdd previous)"
+                self.log.error("camera: flip->\(targetTag, privacy: .public) canAddInput=FALSE; reAdd previous | preset=\(self.session.sessionPreset.rawValue, privacy: .public) zsl=\(self.photoOutput.isZeroShutterLagEnabled, privacy: .public) rc=\(self.photoOutput.isResponsiveCaptureEnabled, privacy: .public)")
             } else {
                 // Neither the new nor the previous input could be attached. Mark input-less so the
                 // self-heal below re-acquires SOME camera (it never gives up silently, and fails loud
                 // via the existing path only after the retry cap).
                 self.videoInput = nil
                 self.hasInput = false
+                // DIAGNOSTIC (issue #67): neither input attached — left input-less for the self-heal.
+                // Same preset/ZSL snapshot as above, since it is the same suspected rejection cause.
+                self.lastSwapReason = "flip->\(targetTag): input-less (neither added)"
+                self.log.error("camera: flip->\(targetTag, privacy: .public) input-less; neither added | preset=\(self.session.sessionPreset.rawValue, privacy: .public) zsl=\(self.photoOutput.isZeroShutterLagEnabled, privacy: .public) rc=\(self.photoOutput.isResponsiveCaptureEnabled, privacy: .public)")
             }
 
             self.pinConnectionMirroringOff()
