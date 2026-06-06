@@ -33,31 +33,70 @@ private func makeEngine() -> RecognitionEngine {
 
 /// Loads the recognition roster for a run.
 ///
-/// Preferred source is `fixtures/roster.json` — the app's REAL device roster,
-/// a JSON array of `EnrolledPerson` (each with `id`, `name`, and multi-pose
-/// `templates`). RecognitionKit's `EnrolledPerson`/`Embedding` decode it
-/// directly; `Embedding.init(from:)` re-normalises, which is fine.
+/// Preferred source is `fixtures/roster.json` — the app's REAL device roster, a
+/// JSON array of people. The loader is tolerant of BOTH on-device schemas (see
+/// `RosterDecoding.swift`): the OLD `templates: [Embedding]` form and the NEW
+/// pose-aware `captures: [{ embedding, pose, score, yaw, pitch }]` form. Either
+/// way the embeddings land in `EnrolledPerson.templates`, which is what the
+/// engine's matcher reads — the matching math is identical regardless of source.
 ///
-/// If `roster.json` is absent, fall back to the single-person dev roster built
-/// from `fixtures/embedding.json` (so the bench still runs without a sync).
+/// Fail-loud, no silent fallbacks (a broken sync must STOP the run, not quietly
+/// degrade to a one-face dev roster):
+///   - File ABSENT  → fall back to the single-person dev roster built from
+///                    `fixtures/embedding.json` (the documented "bench runs
+///                    without a sync" path).
+///   - File PRESENT but decodes as NEITHER schema → ERROR + exit(1).
+///   - File PRESENT, decodes, but is empty OR any person has zero embeddings
+///                    → ERROR + exit(1).
+///
+/// On success it prints one plain-text enrolment-quality line per person so a
+/// reader can see what was loaded (count, schema, poses, quality) before the
+/// pose/quality metadata is discarded by the map to `EnrolledPerson`.
 func loadRoster(testbenchRoot: URL, devEmbedding: DevEmbedding) -> [EnrolledPerson] {
     let rosterURL = testbenchRoot
         .appendingPathComponent("fixtures")
         .appendingPathComponent("roster.json")
-    if FileManager.default.fileExists(atPath: rosterURL.path) {
-        do {
-            let data = try Data(contentsOf: rosterURL)
-            let roster = try JSONDecoder().decode([EnrolledPerson].self, from: data)
-            if !roster.isEmpty {
-                return roster
-            }
-            fputs("[TestBench] WARN: fixtures/roster.json decoded to an empty roster — falling back to dev roster.\n", stderr)
-        } catch {
-            // Fail loud about the malformed sync, but still fall back so the bench runs.
-            fputs("[TestBench] WARN: could not decode fixtures/roster.json (\(error)) — falling back to dev roster.\n", stderr)
-        }
+
+    // File ABSENT: this is the supported no-sync path — keep the dev fallback.
+    guard FileManager.default.fileExists(atPath: rosterURL.path) else {
+        return [EnrolledPerson(name: "dev", templates: devEmbedding.embeddings)]
     }
-    return [EnrolledPerson(name: "dev", templates: devEmbedding.embeddings)]
+
+    // File PRESENT: from here on a problem is a broken sync, so we fail loud.
+    let people: [PersonDTO]
+    do {
+        let data = try Data(contentsOf: rosterURL)
+        people = try JSONDecoder().decode([PersonDTO].self, from: data)
+    } catch {
+        fputs("""
+        [TestBench] ERROR: fixtures/roster.json is present but matches NEITHER the \
+        old `templates` schema NOR the new pose-aware `captures` schema. This is a \
+        broken sync — refusing to fall back to the one-face dev roster. \
+        Decode error: \(error)
+
+        """, stderr)
+        exit(1)
+    }
+
+    // Decoded, but empty: a synced-but-empty roster is also a broken sync.
+    if people.isEmpty {
+        fputs("[TestBench] ERROR: fixtures/roster.json decoded to an EMPTY roster — broken sync, refusing the dev fallback.\n", stderr)
+        exit(1)
+    }
+
+    // Decoded, but someone carried no usable embedding in either schema.
+    if let empty = people.first(where: { $0.hasNoEmbeddings }) {
+        fputs("[TestBench] ERROR: roster person \"\(empty.name)\" (\(empty.id)) has zero embeddings (no `templates` and no `captures`) — broken sync, refusing the dev fallback.\n", stderr)
+        exit(1)
+    }
+
+    // Print the enrolment-quality summary BEFORE mapping, while the DTO still
+    // carries the pose/quality metadata that EnrolledPerson does not retain.
+    for dto in people {
+        print(rosterSummaryLine(for: dto))
+    }
+
+    return people.map { EnrolledPerson(id: $0.id, name: $0.name, templates: $0.embeddings) }
 }
 
 /// FAST path: `RecognitionEngine.recognizeLive`. Mirrors the live viewfinder.
