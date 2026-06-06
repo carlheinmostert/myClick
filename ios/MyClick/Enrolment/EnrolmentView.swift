@@ -39,61 +39,25 @@ struct EnrolmentView: View {
     }
 
     var body: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                // The live preview is ALWAYS the backdrop, full-bleed. It runs from screen appear (preview
-                // only) so the viewport is live before — and regardless of — arming capture.
-                viewport
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 420)
-            .clipped()
-            .overlay {
-                // Pre-Start: camera choice + gated Start, overlaid on the live feed.
-                // Armed: the existing six-pose guidance, overlaid on the live feed.
-                if model.isCapturing {
-                    captureControls
-                        .padding(.vertical, 12)
-                        .frame(maxWidth: .infinity)
-                        .background(.black.opacity(0.35))
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                } else if model.cameraState != .denied && model.cameraState != .noInput {
-                    chooseCameraOverlay
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if model.isCapturing {
-                    Button { model.flipCamera() } label: {
-                        Image(systemName: "arrow.triangle.2.circlepath.camera")
-                            .font(.title3).foregroundStyle(.white).padding(10)
-                            .background(.black.opacity(0.35), in: Circle())
-                    }
-                    .padding(8)
-                }
-            }
-            // Live headline quality score while holding a pose (hidden during the review gate).
-            .overlay(alignment: .top) {
-                if model.isCapturing && model.pendingSnapshot == nil {
-                    liveScoreBadge.padding(.top, 12)
-                }
-            }
-            // Gated developer readout: per-frame sub-signals + set summary. Double-gated — compiled out of
-            // release (MYCLICK_DEVELOPER) AND runtime-toggled (Settings > Developer).
-            #if MYCLICK_DEVELOPER
-            .overlay(alignment: .topLeading) {
-                if model.isCapturing && settings.showCaptureDebug {
-                    debugReadout.padding(8)
-                }
-            }
-            #endif
-            // Snapshot Accept/Retake gate: the frozen captured frame held in memory, over the live feed.
-            .overlay {
-                if let snapshot = model.pendingSnapshot {
-                    reviewOverlay(snapshot: snapshot)
-                }
-            }
+        VStack(spacing: 0) {
+            // TOP: the clean viewport — JUST the camera feed (or, during review, the frozen captured
+            // snapshot). Nothing is drawn over the face here; every prompt, score, and control lives in
+            // the panel below. A fixed 3:4 area keeps the framing stable across states.
+            viewportArea
+                .frame(maxWidth: .infinity)
+                .aspectRatio(3.0 / 4.0, contentMode: .fit)
+                .frame(maxWidth: .infinity)
+                .background(Color.black)
+                .clipped()
 
-            Spacer()
+            // BELOW: the white panel. Everything the operator reads or taps is here, off the face.
+            ScrollView {
+                controlPanel
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity)
+            }
+            .background(Color(.systemBackground))
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -119,11 +83,27 @@ struct EnrolmentView: View {
         .onDisappear { model.stop() }
     }
 
-    /// The always-on viewport: the live preview when frames are flowing, a minimal "starting camera"
+    /// The top viewport area, kept deliberately CLEAN — no prompts, scores, or buttons over the face.
+    /// During the Accept/Retake review it shows the frozen `pendingSnapshot` (the captured photo, held in
+    /// memory only); otherwise it shows the live feed / loud error states via `viewport`.
+    @ViewBuilder
+    private var viewportArea: some View {
+        ZStack {
+            Color.black
+            if let snapshot = model.pendingSnapshot {
+                // Review: the frozen captured frame, clean. The Keep/Retake actions + its score live below.
+                Image(decorative: snapshot, scale: 1, orientation: .up)
+                    .resizable().scaledToFill()
+            } else {
+                viewport
+            }
+        }
+    }
+
+    /// The always-on live viewport: the live preview when frames are flowing, a minimal "starting camera"
     /// placeholder before the first frame, and a LOUD denied / no-input state — never a forever-spinner.
     @ViewBuilder
     private var viewport: some View {
-        Color.black
         switch model.cameraState {
         case .denied:
             cameraDeniedState
@@ -135,6 +115,23 @@ struct EnrolmentView: View {
             } else {
                 startingPlaceholder
             }
+        }
+    }
+
+    /// The white panel below the viewport. Routes between the three states, all rendered as plain
+    /// system-background content (no overlays on the face): the Accept/Retake review, the armed six-pose
+    /// capture controls, and the pre-Start camera-choice gate.
+    @ViewBuilder
+    private var controlPanel: some View {
+        if model.pendingSnapshot != nil {
+            reviewPanel
+        } else if model.isCapturing {
+            captureControls
+        } else if model.cameraState != .denied && model.cameraState != .noInput {
+            chooseCameraPanel
+        } else {
+            // Denied / no-input: the loud message already fills the viewport above; nothing to act on here.
+            EmptyView()
         }
     }
 
@@ -182,16 +179,15 @@ struct EnrolmentView: View {
         }
     }
 
-    /// Pre-Start gate, overlaid on the live feed: pick which camera, then Start. Start is disabled until
-    /// a camera is chosen. No colour-coding for selected/unselected — selection reads via fill/weight.
-    private var chooseCameraOverlay: some View {
+    /// Pre-Start gate, now in the white panel below the clean live viewport: pick which camera, then Start.
+    /// Start is disabled until a camera is chosen. No colour-coding for selected/unselected — selection
+    /// reads via fill/weight.
+    private var chooseCameraPanel: some View {
         VStack(spacing: 14) {
-            Spacer()
             HStack(spacing: 12) {
                 cameraSelector(.myself, title: "Myself", subtitle: "selfie")
                 cameraSelector(.inFront, title: "In front of me", subtitle: "rear")
             }
-            .padding(.horizontal, 16)
 
             Button(model.isRecapture ? "Start recapture" : "Start capture") {
                 model.start()
@@ -205,16 +201,10 @@ struct EnrolmentView: View {
                  : "We'll take six quick poses to learn this face.")
                 .font(.footnote)
                 .multilineTextAlignment(.center)
-                .foregroundStyle(.white.opacity(0.85))
-                .padding(.horizontal, 28)
-                .padding(.bottom, 14)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            // A soft bottom scrim so the controls stay legible over a bright live feed (no colour cue).
-            LinearGradient(colors: [.clear, .black.opacity(0.45)],
-                           startPoint: .center, endPoint: .bottom)
-        )
+        .frame(maxWidth: .infinity)
     }
 
     /// One camera-choice chip. Selection is shown by a heavier fill + weight, not by colour, per the
@@ -228,36 +218,51 @@ struct EnrolmentView: View {
                 Text(title).font(.subheadline.weight(selected ? .bold : .regular))
                 Text("(\(subtitle))").font(.caption2)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(.primary)
             .padding(.vertical, 10).padding(.horizontal, 14)
             .frame(maxWidth: .infinity)
-            .background(.white.opacity(selected ? 0.30 : 0.12), in: RoundedRectangle(cornerRadius: 12))
+            .background(Color(.secondarySystemBackground)
+                .opacity(selected ? 1.0 : 0.5), in: RoundedRectangle(cornerRadius: 12))
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
-                    .stroke(.white.opacity(selected ? 0.9 : 0.3), lineWidth: selected ? 2 : 1)
+                    .stroke(Color.primary.opacity(selected ? 0.7 : 0.2), lineWidth: selected ? 2 : 1)
             )
         }
         .buttonStyle(.plain)
     }
 
-    /// The live guided-capture controls, shown once capture has begun.
+    /// The live guided-capture controls, now in the white panel below the clean viewport. Pose prompt +
+    /// guidance hint, the headline score, the shutter, the captured-progress ticks, the camera flip, the
+    /// finish action, and the gated debug readout — none of it drawn over the face.
     private var captureControls: some View {
         VStack(spacing: 14) {
-            Text(model.currentPose.instruction).font(.title3.weight(.semibold))
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.orange)
+            // Pose prompt + the real-time guidance hint, read off the face.
+            VStack(spacing: 4) {
+                Text(model.currentPose.instruction).font(.title3.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                if let hint = model.liveHint {
+                    Text(hint)
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            // The headline score, plainly. No colour cue — higher just climbs.
+            liveScoreBadge
 
             HStack(spacing: 14) {
                 ForEach(EnrolmentModel.allPoses) { pose in
                     let done = model.captured.contains(pose)
                     Image(systemName: done ? "checkmark.circle.fill" : pose.iconName)
                         .font(.title2)
-                        .foregroundStyle(done ? .green : (pose == model.currentPose ? .orange : .secondary))
+                        .symbolRenderingMode(done ? .hierarchical : .monochrome)
+                        .foregroundStyle(pose == model.currentPose ? .primary : .secondary)
                         .symbolEffect(.pulse, options: .repeating, isActive: pose == model.currentPose && !done)
                         .onTapGesture { if done { model.redo(pose) } }   // tap a done pose to redo it
                 }
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 2)
 
             Text("\(model.captured.count)/\(EnrolmentModel.allPoses.count) captured  -  tap a tick to redo it")
                 .font(.footnote).foregroundStyle(.secondary)
@@ -270,14 +275,21 @@ struct EnrolmentView: View {
                     Image(systemName: "camera.circle.fill")
                         .font(.system(size: 56))
                         .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Capture")
             }
 
+            // Flip the camera — lives in the panel now, not over the feed.
+            Button { model.flipCamera() } label: {
+                Label("Flip camera", systemImage: "arrow.triangle.2.circlepath.camera")
+                    .font(.subheadline)
+            }
+            .buttonStyle(.bordered)
+
             if nameTaken {
-                Text("Name already in use").font(.caption).foregroundStyle(.red)
+                Text("Name already in use").font(.caption).foregroundStyle(.secondary)
             }
 
             // Finishing is a deliberate confirm, never a silent side effect of leaving the screen.
@@ -292,7 +304,16 @@ struct EnrolmentView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(!EnrolmentModel.isComplete(capturedCount: model.captured.count) || nameTaken)
+
+            // Gated developer readout: per-frame sub-signals + set summary. Double-gated — compiled out of
+            // release (MYCLICK_DEVELOPER) AND runtime-toggled (Settings > Developer).
+            #if MYCLICK_DEVELOPER
+            if settings.showCaptureDebug {
+                debugReadout
+            }
+            #endif
         }
+        .frame(maxWidth: .infinity)
     }
 
     private var finishButtonTitle: String {
@@ -301,71 +322,46 @@ struct EnrolmentView: View {
 
     // MARK: Capture-quality instrumentation UI (Refs #42)
 
-    /// The live headline quality as "N / 100", shown plainly near the pose guidance while the operator lines
-    /// up a shot, with the real-time guidance line beneath it. No colour-coding — higher is better, the
-    /// number simply climbs. Shows "-- / 100" when there is no signal yet (e.g. the Simulator, or before the
-    /// first throttled score).
+    /// The live headline quality as "N / 100", shown plainly in the white panel while the operator lines up a
+    /// shot. No colour-coding — higher is better, the number simply climbs. Shows "-- / 100" when there is no
+    /// signal yet (e.g. before the first throttled score, or no single clear face).
     private var liveScoreBadge: some View {
-        VStack(spacing: 3) {
-            Text(Self.score100Slash(model.liveScore))
-                .font(.system(size: 30, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-            if let hint = model.liveHint {
-                Text(hint)
-                    .font(.subheadline.weight(.semibold))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.white)
-            }
-        }
-        .padding(.horizontal, 16).padding(.vertical, 8)
-        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
+        Text(Self.score100Slash(model.liveScore))
+            .font(.system(size: 34, weight: .bold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(.primary)
     }
 
-    /// The Accept/Retake review gate: the frozen captured frame full-bleed, its score prominently, and two
-    /// clear actions. Meaning is carried by label and position (Retake left, Accept right), not colour. The
-    /// snapshot lives only in memory and is zeroed by the model the instant either button is tapped (ADR-0004).
-    private func reviewOverlay(snapshot: CGImage) -> some View {
-        ZStack {
-            Image(decorative: snapshot, scale: 1, orientation: .up)
-                .resizable().scaledToFill()
-            LinearGradient(colors: [.black.opacity(0.5), .clear, .black.opacity(0.55)],
-                           startPoint: .top, endPoint: .bottom)
+    /// The Accept/Retake review gate, now in the white panel below the frozen snapshot (which the viewport
+    /// above shows). Its score prominently, then two clear actions. Meaning is carried by label and position
+    /// (Retake left, Keep right), not colour. The snapshot lives only in memory and is zeroed by the model the
+    /// instant either button is tapped (ADR-0004).
+    private var reviewPanel: some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 2) {
+                Text(Self.score100Slash(model.pendingScore))
+                    .font(.system(size: 40, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                Text("quality of this shot")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
 
-            VStack {
-                VStack(spacing: 2) {
-                    Text(Self.score100Slash(model.pendingScore))
-                        .font(.system(size: 40, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                    Text("quality of this shot")
-                        .font(.footnote).foregroundStyle(.white.opacity(0.85))
+            HStack(spacing: 14) {
+                Button { model.retakePending() } label: {
+                    Label("Retake", systemImage: "arrow.counterclockwise")
+                        .frame(maxWidth: .infinity)
                 }
-                .padding(.top, 16)
+                .buttonStyle(.bordered)
 
-                Spacer()
-
-                HStack(spacing: 14) {
-                    Button { model.retakePending() } label: {
-                        Label("Retake", systemImage: "arrow.counterclockwise")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.white)
-
-                    Button { model.acceptPending() } label: {
-                        Label("Accept", systemImage: "checkmark")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.white)
-                    .foregroundStyle(.black)
+                Button { model.acceptPending() } label: {
+                    Label("Keep", systemImage: "checkmark")
+                        .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 16)
+                .buttonStyle(.borderedProminent)
             }
         }
-        .clipped()
+        .frame(maxWidth: .infinity)
     }
 
     #if MYCLICK_DEVELOPER
@@ -373,21 +369,26 @@ struct EnrolmentView: View {
     /// both the MYCLICK_DEVELOPER compile flag and the runtime toggle, so it never ships to end users.
     private var debugReadout: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("live  \(Self.dbg(model.liveScore))")
+            Text("live   \(Self.dbg(model.liveScore))   (pose x image)")
+            Text("pose   \(Self.dbg(model.debugPoseQuality))")
+            Text("image  \(Self.dbg(model.debugImageQuality))")
+            Text("apple  \(Self.dbg(model.debugFaceQuality))")
+            Divider().background(.secondary)
             Text("yaw   \(Self.dbg(model.debugYaw))")
             Text("pitch \(Self.dbg(model.debugPitch))")
             Text("sharp \(Self.dbg(model.debugSharpness))")
             Text("facePx \(model.debugFacePx.map(String.init) ?? "--")")
-            Divider().background(.white.opacity(0.4))
+            Divider().background(.secondary)
             Text("consist \(Self.dbg(model.setConsistency))")
             Text("spread  \(Self.dbg(model.setSpread))")
             Text("covYaw  \(Self.dbg(model.setCoverageYaw))")
             Text("covPit  \(Self.dbg(model.setCoveragePitch))")
         }
         .font(.system(size: 11, weight: .regular, design: .monospaced))
-        .foregroundStyle(.white)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
-        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
         .allowsHitTesting(false)
     }
     #endif

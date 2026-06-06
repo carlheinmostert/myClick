@@ -5,16 +5,55 @@ import Accelerate
 /// Image-derived capture-quality scoring. Lives in RecognitionKit so the live app and the test
 /// bench compute the IDENTICAL number for the same input (capture-quality design §9, Refs #42).
 ///
-/// The headline `faceCaptureQuality` is Apple's purpose-built `0...1` "is this face crop usable"
-/// value, derived from blur, exposure, occlusion, expression and pose together. `sharpness` is a
-/// cheap debug sub-signal only.
+/// The HEADLINE score is now a pose-aware composite, `poseQuality * imageQuality` (both `0...1`),
+/// computed by the pure functions below so the bench reuses the exact same math; the app supplies
+/// the per-pose target angles. Apple's `faceCaptureQuality` (derived from blur, exposure, occlusion,
+/// expression and pose together) is kept as a DEBUG reference only. `sharpness` and `meanLuminance`
+/// are cheap image sub-signals that feed `imageQuality` and the guidance hints.
 public struct CaptureQualityScorer {
     public init() {}
+
+    // MARK: Pose-aware composite (the headline math, reused by the app + bench)
+
+    /// How well the live head pose matches the target for this pose, in `0...1`. Inputs are angles in
+    /// the SAME transformed space `EnrolmentModel.matches()` uses (front-camera yaw already negated,
+    /// pitch already negated), so the caller transforms once and passes the result here. Falls off
+    /// linearly with the Euclidean distance from the target, reaching 0 at `tolerance` radians away.
+    ///
+    /// `clamp(1 - hypot(yaw-targetYaw, pitch-targetPitch)/tolerance, 0, 1)`.
+    public func poseQuality(yaw: Double, pitch: Double,
+                            targetYaw: Double, targetPitch: Double,
+                            tolerance: Double = 0.5) -> Double {
+        guard tolerance > 0 else { return 0 }
+        let distance = hypot(yaw - targetYaw, pitch - targetPitch)
+        let raw = 1 - distance / tolerance
+        return min(max(raw, 0), 1)
+    }
+
+    /// Tunable reference points that normalise each image sub-signal to `0...1` before blending. These
+    /// are FIRST-GUESS values — calibrate them on device against the gated debug readout (which shows
+    /// the raw `sharp` / `live` / face-fraction numbers these compare against), don't trust them blindly.
+    public static let sharpRef: Double = 3000     // variance-of-Laplacian at which sharpness saturates
+    public static let lumRef: Double = 0.40       // mean luminance (0..1) at which brightness saturates
+    public static let faceFracRef: Double = 0.40  // face-width / frame-width at which framing saturates
+
+    /// Image-only quality in `0...1`: each raw sub-signal is normalised against its reference and the
+    /// three are blended `0.5*sharpness + 0.3*luminance + 0.2*faceFraction`. `faceFraction` is the
+    /// detected face-box width as a fraction of the frame width. Pure math so the bench reuses it.
+    public func imageQuality(sharpness: Double, luminance: Double, faceFraction: Double) -> Double {
+        let s = min(sharpness / Self.sharpRef, 1)
+        let l = min(luminance / Self.lumRef, 1)
+        let z = min(faceFraction / Self.faceFracRef, 1)
+        return 0.5 * s + 0.3 * l + 0.2 * z
+    }
 
     /// Apple's `VNDetectFaceCaptureQualityRequest`. Runs the request on `image` and returns the
     /// `faceCaptureQuality` (`0...1`) of the LARGEST detected face. Returns `nil` when Vision finds
     /// no face or does not populate a quality value (e.g. the Simulator, which has no real signal),
     /// so the caller can store the `-1` "unknown" sentinel rather than a fabricated score.
+    ///
+    /// DEBUG REFERENCE ONLY now: the headline score is the pose-aware composite above. This value is
+    /// kept so the gated developer readout can compare Apple's number against our composite on device.
     public func faceCaptureQuality(_ image: CGImage) -> Double? {
         let request = VNDetectFaceCaptureQualityRequest()
         let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])

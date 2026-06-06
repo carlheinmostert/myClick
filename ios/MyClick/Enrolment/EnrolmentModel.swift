@@ -84,9 +84,9 @@ final class EnrolmentModel: NSObject, ObservableObject {
 
     // MARK: Capture-quality instrumentation (Refs #42)
 
-    /// Live headline `faceCaptureQuality` (0..1) for the current frame, recomputed on a throttle while the
-    /// operator holds a pose. The number that climbs as the shot improves. nil before the first throttled
-    /// score (and in the Simulator, which has no real signal). Display-only — never feeds a capture decision.
+    /// Live headline composite quality (`poseQuality * imageQuality`, 0..1) for the current frame, recomputed
+    /// on a throttle while the operator holds a pose. The number that climbs as the shot improves AND the head
+    /// pose nears the target. nil before the first throttled score. Display-only — never feeds a capture decision.
     @Published private(set) var liveScore: Double?
 
     /// Real-time, plain-English guidance for the operator, recomputed on the same throttle as `liveScore`
@@ -116,6 +116,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
     @Published private(set) var debugPitch: Double?
     @Published private(set) var debugSharpness: Double?
     @Published private(set) var debugFacePx: Int?
+    /// Composite breakdown for the readout: the pose and image factors whose product is the headline score,
+    /// plus the old Apple `faceCaptureQuality` number (now a reference signal only). Updated on the throttle.
+    @Published private(set) var debugPoseQuality: Double?
+    @Published private(set) var debugImageQuality: Double?
+    @Published private(set) var debugFaceQuality: Double?
 
     /// When recapturing an existing person, the id and name are fixed up front and the finished person
     /// reuses this id so the roster overwrites in place rather than creating a duplicate. nil for a
@@ -194,6 +199,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         liveHint = nil
         setConsistency = nil; setSpread = nil; setCoverageYaw = nil; setCoveragePitch = nil
         debugYaw = nil; debugPitch = nil; debugSharpness = nil; debugFacePx = nil
+        debugPoseQuality = nil; debugImageQuality = nil; debugFaceQuality = nil
         // Disarm: chaining into the next person returns to the pre-Start gate (camera choice + Start),
         // so beginning biometric capture for the new person is again a deliberate, consented action.
         // The camera keeps running for the live preview; the chosen camera is preserved.
@@ -204,6 +210,21 @@ final class EnrolmentModel: NSObject, ObservableObject {
     static let allPoses = EnrolmentPose.allCases
 
     static func isComplete(capturedCount: Int) -> Bool { capturedCount >= allPoses.count }
+
+    /// The target yaw/pitch for each pose, in the SAME transformed space `matches()` compares against
+    /// (front-camera yaw negated, pitch negated — `let y = cameraIsFront ? yaw : -yaw; let p = -pitch`).
+    /// These drive the headline composite's `poseQuality`, so the climbing score and the guidance hint
+    /// agree. straight/smile centre at (0,0); left/right turn the yaw; up/down nod the pitch.
+    static func target(for pose: EnrolmentPose) -> (y: Double, p: Double) {
+        switch pose {
+        case .straight: return (0, 0)
+        case .smile:    return (0, 0)
+        case .left:     return (-0.40, 0)
+        case .right:    return (0.40, 0)
+        case .up:       return (0, 0.30)
+        case .down:     return (0, -0.30)
+        }
+    }
 
     /// Whether the live head pose satisfies a target pose. The front camera is mirrored, which
     /// flips apparent left/right, so we negate yaw for the front camera. Signs/thresholds are
@@ -359,10 +380,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
         frameTick &+= 1; let scoreThisFrame = frameTick % scoreThrottle == 0; lock.unlock()
         guard !done, scoreThisFrame else { return }
 
-        // Throttled live instrumentation + guidance (NEVER a capture decision). faceCaptureQuality,
-        // sharpness, and luminance are extra Vision / image passes, so they run only every `scoreThrottle`
+        // Throttled live instrumentation + guidance (NEVER a capture decision). sharpness, luminance and
+        // faceCaptureQuality are extra Vision / image passes, so they run only every `scoreThrottle`
         // frames to keep the preview smooth. detectFaces here feeds the score + guidance only.
-        let live = scorer.faceCaptureQuality(frame)
+        let faceQuality = scorer.faceCaptureQuality(frame)   // Apple's number — debug reference only now
         let sharp = scorer.sharpness(frame)
         let lum = scorer.meanLuminance(frame)
 
@@ -373,8 +394,26 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let yaw = face?.yaw
         let pitch = face?.pitch
         let facePxWidth = face.map { Int($0.rect.width.rounded()) }
-        // Face width as a fraction of frame width (drives the "Move closer" rule).
+        // Face width as a fraction of frame width (drives the "Move closer" rule + the composite's framing term).
         let faceFraction: Double? = face.map { Double($0.rect.width) / Double(max(frame.width, 1)) }
+
+        // The headline composite = poseQuality * imageQuality (both 0..1). poseQuality compares the live head
+        // pose against this pose's target in the SAME transformed space matches() uses (front yaw negated,
+        // pitch negated); imageQuality blends sharpness + luminance + face framing. nil (no signal) when there
+        // is no single clear face, mirroring the "Center your face" guidance branch.
+        var composite: Double? = nil
+        var poseQ: Double? = nil
+        var imageQ: Double? = nil
+        if let yaw, let pitch, let faceFraction {
+            let tY = cameraIsFront ? yaw : -yaw
+            let tP = -pitch
+            let goal = Self.target(for: target)
+            let pq = scorer.poseQuality(yaw: tY, pitch: tP, targetYaw: goal.y, targetPitch: goal.p)
+            let iq = scorer.imageQuality(sharpness: sharp, luminance: lum, faceFraction: faceFraction)
+            poseQ = pq
+            imageQ = iq
+            composite = pq * iq
+        }
 
         // Guidance: one hint at a time, first failing condition wins; settles to "Looks good - tap to
         // capture" when the frame is ready. Display-only — guidance never fires the shutter.
@@ -396,12 +435,15 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
 
         DispatchQueue.main.async {
-            self.liveScore = live
+            self.liveScore = composite
             self.liveHint = hint
             self.debugYaw = yaw
             self.debugPitch = pitch
             self.debugSharpness = sharp
             self.debugFacePx = facePxWidth
+            self.debugPoseQuality = poseQ
+            self.debugImageQuality = imageQ
+            self.debugFaceQuality = faceQuality
         }
     }
 
@@ -440,10 +482,20 @@ final class EnrolmentModel: NSObject, ObservableObject {
             return
         }
 
-        // Score the FULL captured frame (not the 112x112 alignment crop) with Apple's faceCaptureQuality;
-        // -1 is the "unknown" sentinel (e.g. Simulator). Instrumentation only — recognition reads the
-        // embedding, never the score.
-        let score = scorer.faceCaptureQuality(frame) ?? -1
+        // Score the FULL captured frame (not the 112x112 alignment crop) with the headline composite:
+        // poseQuality (live head pose vs this pose's target, in the transformed space matches() uses) times
+        // imageQuality (sharpness + luminance + face framing). Instrumentation only — recognition reads the
+        // embedding, never the score. yaw/pitch are stored RAW (the values Vision reported), not transformed.
+        let cameraIsFront = camera.position == .front
+        let tY = cameraIsFront ? yaw : -yaw
+        let tP = -pitch
+        let goal = Self.target(for: target)
+        let poseQ = scorer.poseQuality(yaw: tY, pitch: tP, targetYaw: goal.y, targetPitch: goal.p)
+        let faceFraction = Double(detected[0].rect.width) / Double(max(frame.width, 1))
+        let imageQ = scorer.imageQuality(sharpness: scorer.sharpness(frame),
+                                         luminance: scorer.meanLuminance(frame),
+                                         faceFraction: faceFraction)
+        let score = poseQ * imageQ
         let capture = QualityCapture(pose: target.name, embedding: embedding,
                                      score: score, yaw: yaw, pitch: pitch)
 
