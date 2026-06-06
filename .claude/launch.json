@@ -18,12 +18,6 @@
       "runtimeExecutable": "python3",
       "runtimeArgs": ["-m", "http.server", "8080", "--directory", "ios/testbench"],
       "port": 8080
-    },
-    {
-      "name": "clicks-icons",
-      "runtimeExecutable": "python3",
-      "runtimeArgs": ["-m", "http.server", "4174", "--directory", "/tmp/myclick-clicks-icons"],
-      "port": 4174
     }
   ]
 }
