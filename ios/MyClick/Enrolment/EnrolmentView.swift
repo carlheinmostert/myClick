@@ -259,6 +259,20 @@ struct EnrolmentView: View {
     /// finish action, and the gated debug readout — none of it drawn over the face.
     private var captureControls: some View {
         VStack(spacing: 14) {
+            // DIAGNOSTIC (camera-flip/mirror, issue #4): always-visible camera line in developer builds,
+            // independent of the Settings > Developer runtime toggle (Carl could not find the gated
+            // readout). A thin mono line pinned to the top of the controls panel that updates live as the
+            // camera flips. Reads "cachedPosition/devicePosition orientation", e.g. "cam   back/back right".
+            // After the fix, flipping to the back camera shows a non-mirrored orientation (never "...Mirrored").
+            // The FULL debug readout stays behind the runtime toggle below.
+            #if MYCLICK_DEVELOPER
+            Text("cam   \(model.debugCamera.isEmpty ? "--" : model.debugCamera)")
+                .font(.system(size: 11, weight: .regular, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .allowsHitTesting(false)
+            #endif
+
             // Pose prompt + the real-time guidance hint, read off the face.
             VStack(spacing: 4) {
                 Text(model.currentPose.instruction).font(.title3.weight(.semibold))

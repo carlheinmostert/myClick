@@ -89,7 +89,22 @@ final class CameraSession: NSObject {
         if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
         if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
         configureResponsiveCapture()
+        pinConnectionMirroringOff()
         session.commitConfiguration()
+    }
+
+    /// Belt-and-suspenders for the camera-flip/mirror bug (issue #4): pin AVFoundation's own mirroring
+    /// OFF on the video-data-output connection so it never adds a mirror on top of the deterministic
+    /// `.oriented(...)` transform we already apply in `cgImage(from:)`. Without this, AVFoundation can
+    /// auto-mirror the front camera at the connection level (in addition to our `...Mirrored` orientation),
+    /// and after a flip the auto-mirror state can lag the cached position. Capability-gated
+    /// (`isVideoMirroringSupported`) — older paths simply skip it, never a crash. Must be called inside a
+    /// session configuration block.
+    private func pinConnectionMirroringOff() {
+        guard let connection = videoOutput.connection(with: .video),
+              connection.isVideoMirroringSupported else { return }
+        connection.automaticallyAdjustsVideoMirroring = false
+        connection.isVideoMirrored = false
     }
 
     /// Zero-shutter-lag + responsive capture (issue #40). These make the GRAB instant: the frame that
@@ -144,6 +159,7 @@ final class CameraSession: NSObject {
             if let current = self.videoInput { self.session.removeInput(current) }
             self.position = (self.position == .back) ? .front : .back
             self.addInput(for: self.position)
+            self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
         }
     }
@@ -158,6 +174,7 @@ final class CameraSession: NSObject {
             if let current = self.videoInput { self.session.removeInput(current) }
             self.position = target
             self.addInput(for: self.position)
+            self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
         }
     }
@@ -219,7 +236,14 @@ final class CameraSession: NSObject {
         orientationLock.lock()
         let io = cachedInterfaceOrientation
         orientationLock.unlock()
-        return Self.orientation(for: io, position: position)
+        // Derive the front/back determination from the ACTUAL attached input device, not the cached
+        // `self.position`. `videoInput?.device.position` is the camera actually producing the pixels, so
+        // the mirror can never disagree with the live image even if the cached `self.position` drifts out
+        // of sync during a session (the camera-flip/mirror regression, issue #4). When the two are in
+        // sync this is identical behaviour — no regression risk. Fall back to the cached position only if
+        // no input is attached. Record the value actually applied for the diagnostic readout.
+        let actualPosition = videoInput?.device.position ?? position
+        return Self.orientation(for: io, position: actualPosition)
     }
 
     /// Maps the window-scene interface orientation + camera position to the
