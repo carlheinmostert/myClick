@@ -70,7 +70,7 @@ final class FrameProcessorTests: XCTestCase {
         // Stranger crop (width 40) + enrolled person crop (width 60).
         let faces = [FaceBox(rect: CGRect(x: 0, y: 0, width: 40, height: 40)),
                      FaceBox(rect: CGRect(x: 100, y: 100, width: 60, height: 60))]
-        let person = EnrolledPerson(name: "Ada", templates: [])
+        let person = EnrolledPerson(name: "Ada", captures: [])
         let pipeline = WidthKeyedPipeline(faces: faces, knownWidth: 60, matchedPerson: person)
         let proc = FrameProcessor(pipeline: pipeline, obscurer: SpyObscurer { _ in })
         let result = proc.process(img, roster: [])
