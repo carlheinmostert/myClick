@@ -80,7 +80,22 @@ struct EnrolmentView: View {
         // Camera powers on for PREVIEW ONLY when the screen appears, with an explicit permission check.
         // Biometric processing stays gated behind the Start button (model.start -> isCapturing).
         .task { await model.powerOnCamera() }
-        .onDisappear { model.stop() }
+        .onDisappear { autoSaveThenStop() }
+    }
+
+    /// Item 4: leaving enrolment without tapping the explicit save must NOT lose the captured person. If at
+    /// least one pose is captured and the explicit-save path hasn't already persisted them (`wasSaved`), build
+    /// a PARTIAL person (>= 1 pose; completeness not required) and persist via the same `onSave` callback the
+    /// button uses — for a new enrolment it routes to `RosterStore.add`, for a recapture to `replaceTemplates`.
+    /// The double-save guard is `model.wasSaved` + `markSaved()`. Teardown (`model.stop`) then zeros every
+    /// in-memory snapshot, so the save MUST happen before stop. A name clash is tolerated on this safety path
+    /// (we never silently drop the work); the roster keys on UUID, not name.
+    private func autoSaveThenStop() {
+        if !model.wasSaved, model.hasAnyCapture, let person = model.partialPerson() {
+            onSave(person)
+            model.markSaved()
+        }
+        model.stop()
     }
 
     /// The top viewport area, kept deliberately CLEAN — no prompts, scores, or buttons over the face.
@@ -91,8 +106,14 @@ struct EnrolmentView: View {
         ZStack {
             Color.black
             if let snapshot = model.pendingSnapshot {
-                // Review: the frozen captured frame, clean. The Keep/Retake actions + its score live below.
+                // Accept/Retake review: the just-captured frame, clean. Keep/Retake + its score live below.
                 Image(decorative: snapshot, scale: 1, orientation: .up)
+                    .resizable().scaledToFill()
+            } else if let pose = model.reviewingPose, let kept = model.snapshot(for: pose) {
+                // Per-pose review (icon tap): the kept snapshot for that pose, clean. Score + Retake/Done below.
+                // Reading snapshotsRevision keeps this in sync if the kept frame is zeroed underneath.
+                let _ = model.snapshotsRevision
+                Image(decorative: kept, scale: 1, orientation: .up)
                     .resizable().scaledToFill()
             } else {
                 viewport
@@ -125,6 +146,8 @@ struct EnrolmentView: View {
     private var controlPanel: some View {
         if model.pendingSnapshot != nil {
             reviewPanel
+        } else if model.reviewingPose != nil {
+            poseReviewPanel
         } else if model.isCapturing {
             captureControls
         } else if model.cameraState != .denied && model.cameraState != .noInput {
@@ -259,50 +282,82 @@ struct EnrolmentView: View {
                         .symbolRenderingMode(done ? .hierarchical : .monochrome)
                         .foregroundStyle(pose == model.currentPose ? .primary : .secondary)
                         .symbolEffect(.pulse, options: .repeating, isActive: pose == model.currentPose && !done)
-                        .onTapGesture { if done { model.redo(pose) } }   // tap a done pose to redo it
+                        // Tap a captured pose to REVIEW it (kept snapshot + score + Retake); tap an un-captured
+                        // pose to make it the working pose to shoot next.
+                        .onTapGesture { model.reviewOrSelect(pose) }
                 }
             }
             .padding(.vertical, 2)
 
-            Text("\(model.captured.count)/\(EnrolmentModel.allPoses.count) captured  -  tap a tick to redo it")
+            Text("\(model.captured.count)/\(EnrolmentModel.allPoses.count) captured  -  tap a pose to review or redo it")
                 .font(.footnote).foregroundStyle(.secondary)
 
-            // The manual shutter — the ONLY way a template is captured now (auto-capture removed, Refs #42).
-            // A tap runs the capture pipeline on the latest live frame and opens the Accept/Retake gate.
-            // Hidden once every pose is captured (nothing left to shoot).
+            // SHUTTER ROW (Item 3): a large shutter (~2x) that is easy to hit one-handed with the head turned,
+            // with camera-flip as a plain icon to its RIGHT (no label, not over the feed). Everything stays in
+            // the white panel. No colour-coding. Hidden once every pose is captured (nothing left to shoot).
             if !EnrolmentModel.isComplete(capturedCount: model.captured.count) {
-                Button { model.captureNow() } label: {
-                    Image(systemName: "camera.circle.fill")
-                        .font(.system(size: 56))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(.primary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Capture")
-            }
+                ZStack {
+                    // The shutter is centred in the row; the flip sits to its right without shifting the shutter.
+                    Button { model.captureNow() } label: {
+                        Image(systemName: "camera.circle.fill")
+                            .font(.system(size: 104))   // ~2x the previous 56pt
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Capture")
 
-            // Flip the camera — lives in the panel now, not over the feed.
-            Button { model.flipCamera() } label: {
-                Label("Flip camera", systemImage: "arrow.triangle.2.circlepath.camera")
-                    .font(.subheadline)
+                    HStack {
+                        Spacer()
+                        Button { model.flipCamera() } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath.camera")
+                                .font(.title2)
+                                .foregroundStyle(.primary)
+                                .padding(10)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Flip camera")
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+            } else {
+                // All poses captured: no shutter, but keep flip reachable on its own.
+                HStack {
+                    Spacer()
+                    Button { model.flipCamera() } label: {
+                        Image(systemName: "arrow.triangle.2.circlepath.camera")
+                            .font(.title2).foregroundStyle(.primary).padding(10)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Flip camera")
+                }
             }
-            .buttonStyle(.bordered)
 
             if nameTaken {
                 Text("Name already in use").font(.caption).foregroundStyle(.secondary)
             }
 
-            // Finishing is a deliberate confirm, never a silent side effect of leaving the screen.
-            Button(finishButtonTitle) {
+            // Promoted primary action (Item 3): a full-width prominent button with room above the debug
+            // readout. Finishing is a deliberate confirm; the auto-save-on-leave path (Item 4) is the safety
+            // net when the operator backs out without tapping this.
+            Button {
                 guard let person = model.finishedPerson(), !nameTaken else { return }
                 onSave(person)
+                model.markSaved()   // so .onDisappear's auto-save does not double-save this person
                 if model.isRecapture {
                     dismiss()
                 } else {
-                    model.reset()   // chain into the next person
+                    model.reset()   // chain into the next person (clears wasSaved + zeros snapshots)
                 }
+            } label: {
+                Text(finishButtonTitle)
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.large)
             .disabled(!EnrolmentModel.isComplete(capturedCount: model.captured.count) || nameTaken)
 
             // Gated developer readout: per-frame sub-signals + set summary. Double-gated — compiled out of
@@ -359,6 +414,41 @@ struct EnrolmentView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// Per-pose review (Item 1): opened by tapping a captured pose's icon. The viewport above shows that
+    /// pose's kept snapshot; here we show its stored score and offer Retake (re-shoot this pose) or Done
+    /// (back to capture, snapshot kept). Meaning is carried by label + position (Retake left, Done right),
+    /// not colour. The kept snapshot lives only in memory and is zeroed on Retake / save / reset / leave.
+    private var poseReviewPanel: some View {
+        VStack(spacing: 16) {
+            if let pose = model.reviewingPose {
+                VStack(spacing: 2) {
+                    Text(pose.instruction).font(.headline)
+                    Text(Self.score100Slash(model.captureScore(for: pose)))
+                        .font(.system(size: 40, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                    Text("quality of this shot")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 14) {
+                    Button { model.redo(pose) } label: {     // re-shoot: drops the capture + zeros this snapshot
+                        Label("Retake", systemImage: "arrow.counterclockwise")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button { model.endReview() } label: {    // back to capture; snapshot kept
+                        Label("Done", systemImage: "checkmark")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
             }
         }
         .frame(maxWidth: .infinity)

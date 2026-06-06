@@ -96,12 +96,28 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// first throttled pass and whenever capture is disarmed.
     @Published private(set) var liveHint: String?
 
-    /// The frozen frame awaiting an Accept/Retake decision. This is the ONLY place a captured frame is held,
-    /// in memory only, and it MUST be set to nil on accept, retake, reset, and any teardown — the frame is
-    /// never written to disk or Photos (the load-bearing privacy invariant, ADR-0004).
+    /// The frozen frame awaiting an Accept/Retake decision. This is held in memory only, and it MUST be set
+    /// to nil on accept, retake, reset, and any teardown — the frame is never written to disk or Photos
+    /// (the load-bearing privacy invariant, ADR-0004). On accept the frame is MOVED (not discarded) into
+    /// `capturedSnapshots[pose]` so the operator can review/redo a kept pose by its icon.
     @Published private(set) var pendingSnapshot: CGImage?
     /// The authoritative headline score of the frozen `pendingSnapshot`, shown next to it on the review gate.
     @Published private(set) var pendingScore: Double?
+
+    /// Every ACCEPTED pose's snapshot, kept for the whole enrolment session so tapping a captured pose icon
+    /// can show that exact frame again (review) with a Retake action. IN-MEMORY ONLY, never written to disk
+    /// or Photos, and zeroed in full when the session ends — on save (explicit OR auto), on `reset()` (next
+    /// person), on `stop()` (leaving), and per-pose on retake (ADR-0004, updated for the keep-snapshots flow).
+    /// Mirrored to a @Published revision so SwiftUI re-renders when the dict changes (a plain dict mutation
+    /// would not publish). The view reads frames via `snapshot(for:)`, never this dict directly.
+    private var capturedSnapshots: [EnrolmentPose: CGImage] = [:]
+    /// Bumped on every mutation of `capturedSnapshots` so views observing the model re-render. The dict itself
+    /// stays private (CGImage is not Equatable-friendly to publish); this is the change signal.
+    @Published private(set) var snapshotsRevision: Int = 0
+
+    /// The pose the operator is currently REVIEWING (tapped its captured icon). Non-nil drives the per-pose
+    /// review panel — the kept snapshot + its stored score + Retake/Done. nil when not reviewing.
+    @Published private(set) var reviewingPose: EnrolmentPose?
 
     /// Set-level representativeness over the COMMITTED captures, recomputed on every accept (and cleared on
     /// reset). Instruments only — Phase 1 acts on none of them (capture-quality design §7).
@@ -127,6 +143,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// brand-new enrolment.
     let existingID: UUID?
     var isRecapture: Bool { existingID != nil }
+
+    /// True once this session's captured person has been persisted (by the explicit "Save and add next" /
+    /// "Save new photos" path, or by the auto-save-on-leave path). Guards against double-saving the same
+    /// person when both the explicit save and the `.onDisappear` auto-save would fire (Item 4). Reset to
+    /// false when a fresh person begins (`reset()`).
+    private(set) var wasSaved = false
 
     let camera: CameraSession
     private let pipeline: RecognitionPipeline
@@ -179,6 +201,29 @@ final class EnrolmentModel: NSObject, ObservableObject {
         "Member " + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(4).uppercased()
     }
 
+    /// The kept in-memory snapshot for a pose, for the icon-tap review. nil for a pose not yet captured
+    /// (the view then makes it the working pose instead of opening review). The frame is read-only — it is
+    /// never copied to disk or Photos. Main-actor reads observe `snapshotsRevision` for re-render.
+    func snapshot(for pose: EnrolmentPose) -> CGImage? { capturedSnapshots[pose] }
+
+    /// The stored headline score (0..1) of a pose's committed capture, for the per-pose review readout.
+    /// nil if the pose isn't captured. The view renders it as "N / 100".
+    func captureScore(for pose: EnrolmentPose) -> Double? {
+        lock.lock(); let s = captures[pose]?.score; lock.unlock()
+        return s
+    }
+
+    /// Zero EVERY in-memory captured frame — the per-pose kept snapshots AND the transient review frame —
+    /// and bump the revision so observers re-render. The single chokepoint the privacy invariant relies on:
+    /// call it on save, reset, stop, and (per-pose variants aside) any teardown (ADR-0004). Touches
+    /// @Published state, so callers invoke it on the main thread (as the rest of this model does for its
+    /// derived state); `stop()` hops to main before calling it.
+    private func zeroAllSnapshots() {
+        capturedSnapshots.removeAll()
+        pendingSnapshot = nil
+        snapshotsRevision &+= 1
+    }
+
     /// Clear all captured poses and start a fresh person with a new default name. Camera keeps running.
     /// In recapture mode the name is fixed to the existing person, so it is preserved, not regenerated.
     func reset() {
@@ -191,9 +236,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.unlock()
         captured = []
         currentPose = .straight
-        // Privacy invariant (ADR-0004): zero the in-memory review frame and all instrumentation. The
-        // captured frame must not survive a reset / teardown.
-        pendingSnapshot = nil
+        // Privacy invariant (ADR-0004): zero the in-memory review frame, every kept per-pose snapshot, and
+        // all instrumentation. No captured frame may survive into the next person.
+        zeroAllSnapshots()
+        reviewingPose = nil
+        wasSaved = false
         pendingScore = nil
         liveScore = nil
         liveHint = nil
@@ -290,10 +337,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
     func stop() {
         camera.stop()
         // Privacy invariant (ADR-0004): leaving the screen must not leave a captured frame in memory —
-        // neither the frozen review snapshot nor the latest live frame the shutter would have used.
+        // neither the frozen review snapshot, NOR any kept per-pose snapshot, nor the latest live frame
+        // the shutter would have used.
         lock.lock(); pendingCapture = nil; latestFrame = nil; lock.unlock()
         DispatchQueue.main.async {
-            self.pendingSnapshot = nil
+            self.zeroAllSnapshots()   // clears capturedSnapshots + pendingSnapshot
+            self.reviewingPose = nil
             self.pendingScore = nil
             self.liveHint = nil
         }
@@ -317,9 +366,27 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
     }
 
-    /// Re-capture a single pose: clear it and make it the current target. The re-armed pose flows back
-    /// through the SAME Accept/Retake confirm when it is re-captured (capture-quality design §12). Any
-    /// in-flight pending capture is dropped so the redo target is unambiguous.
+    /// Open REVIEW of a captured pose by its icon: surface its kept snapshot + stored score with Retake/Done.
+    /// For a pose NOT yet captured, there is nothing to review — make it the working pose to capture instead.
+    /// Called from the icon tap on the main thread.
+    func reviewOrSelect(_ pose: EnrolmentPose) {
+        lock.lock(); let isCaptured = captures[pose] != nil; lock.unlock()
+        if isCaptured {
+            reviewingPose = pose            // drives the per-pose review panel (kept snapshot + score + Retake)
+        } else {
+            lock.lock(); workingPose = pose; lock.unlock()
+            currentPose = pose              // just retarget the working pose; no review for an empty pose
+        }
+    }
+
+    /// Dismiss the per-pose review without changing anything (the Done/back action). The kept snapshot stays.
+    func endReview() { reviewingPose = nil }
+
+    /// Re-capture a single pose: clear its committed capture, ZERO its kept snapshot, make it the current
+    /// target, and resume live capture for it. The re-armed pose flows back through the SAME Accept/Retake
+    /// confirm when it is re-captured (capture-quality design §12). Any in-flight pending capture is dropped
+    /// so the redo target is unambiguous. Reached either from the per-pose review's Retake or (legacy) a
+    /// direct icon tap.
     func redo(_ pose: EnrolmentPose) {
         lock.lock()
         captures[pose] = nil
@@ -330,8 +397,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.unlock()
         captured = capturedNow
         currentPose = pose
-        // Recompute the (debug-only) set summary off the now-smaller committed set, and zero any frozen
-        // review frame the redo invalidated (ADR-0004).
+        reviewingPose = nil
+        // Privacy invariant (ADR-0004): zero THIS pose's kept snapshot — a redo invalidates the frame that
+        // earned the old capture — and the transient review frame. Other poses' snapshots are untouched.
+        capturedSnapshots[pose] = nil
+        snapshotsRevision &+= 1
+        // Recompute the (debug-only) set summary off the now-smaller committed set.
         let cov = SetQuality.coverage(committed)
         setConsistency = SetQuality.consistency(committed)
         setSpread = SetQuality.spread(committed)
@@ -341,15 +412,42 @@ final class EnrolmentModel: NSObject, ObservableObject {
         pendingScore = nil
     }
 
+    /// The COMPLETE person (all six poses), for the explicit "Save and add next" / "Save new photos" button,
+    /// which stays gated on completeness. nil until every pose is captured.
     func finishedPerson() -> EnrolledPerson? {
         lock.lock(); let c = captures; lock.unlock()
         guard Self.isComplete(capturedCount: c.count), !name.isEmpty else { return nil }
+        return buildPerson(from: c)
+    }
+
+    /// A person from WHATEVER is captured so far (>= 1 accepted pose), for the auto-save-on-leave path
+    /// (Item 4). Unlike `finishedPerson()` this does NOT require all six poses — a partial enrolment is
+    /// better than losing the work. nil only when nothing was captured (or the name is blank).
+    func partialPerson() -> EnrolledPerson? {
+        lock.lock(); let c = captures; lock.unlock()
+        guard c.count >= 1, !name.isEmpty else { return nil }
+        return buildPerson(from: c)
+    }
+
+    /// Build the `EnrolledPerson` from a captured-pose map, in canonical pose order. Recapture keeps the
+    /// existing id so the roster overwrites in place; a new enrolment mints one.
+    private func buildPerson(from c: [EnrolmentPose: QualityCapture]) -> EnrolledPerson {
         let ordered = Self.allPoses.compactMap { c[$0] }
-        // Recapture keeps the existing id so the roster overwrites in place; a new enrolment mints one.
         if let id = existingID {
             return EnrolledPerson(id: id, name: name, captures: ordered)
         }
         return EnrolledPerson(name: name, captures: ordered)
+    }
+
+    /// Mark this session's person as persisted so the auto-save-on-leave path does not save them a second
+    /// time. Called by the view's explicit-save action right after it hands the person to `onSave`.
+    func markSaved() { wasSaved = true }
+
+    /// True when there is at least one accepted pose to persist. Drives the view's auto-save-on-disappear
+    /// guard (don't save an empty enrolment).
+    var hasAnyCapture: Bool {
+        lock.lock(); let n = captures.count; lock.unlock()
+        return n >= 1
     }
 
     /// Called per live frame on the camera background queue. INSTRUMENTS ONLY — it never captures. It keeps
@@ -404,34 +502,62 @@ final class EnrolmentModel: NSObject, ObservableObject {
         var composite: Double? = nil
         var poseQ: Double? = nil
         var imageQ: Double? = nil
+        // The transformed live pose (tY, tP) and the pose's target (goal), in the space matches() compares in.
+        // Held outside the if so the directional guidance below reuses the exact same numbers as the score.
+        var tY: Double? = nil
+        var tP: Double? = nil
+        let goal = Self.target(for: target)
         if let yaw, let pitch, let faceFraction {
-            let tY = cameraIsFront ? yaw : -yaw
-            let tP = -pitch
-            let goal = Self.target(for: target)
-            let pq = scorer.poseQuality(yaw: tY, pitch: tP, targetYaw: goal.y, targetPitch: goal.p)
+            let transformedY = cameraIsFront ? yaw : -yaw
+            let transformedP = -pitch
+            tY = transformedY
+            tP = transformedP
+            let pq = scorer.poseQuality(yaw: transformedY, pitch: transformedP, targetYaw: goal.y, targetPitch: goal.p)
             let iq = scorer.imageQuality(sharpness: sharp, luminance: lum, faceFraction: faceFraction)
             poseQ = pq
             imageQ = iq
             composite = pq * iq
         }
 
-        // Guidance: one hint at a time, first failing condition wins; settles to "Looks good - tap to
-        // capture" when the frame is ready. Display-only — guidance never fires the shutter.
+        // Directional, corrective guidance (Item 2): one hint at a time, first failing condition wins.
+        // Distance to target picks the dominant axis and tells the user which way to MOVE to reduce it,
+        // rather than just naming the pose. Settles to a "hold it" confirmation when at target + image ok.
+        // Display-only — guidance never fires the shutter.
+        // SIGN NOTE: the pitch transform is `p = -pitch` and front-camera yaw is mirrored, so the up/down and
+        // left/right wording below is a FIRST GUESS confirmable only on device. Each comparison is kept
+        // separate and individually flippable — flip the one comparison if a nudge points the wrong way.
         let hint: String
-        if let yaw, let pitch, let faceFraction {
-            if !Self.matches(target, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront) {
-                hint = target.instruction                                  // 2: head angle wrong for this pose
+        if let tY, let tP, let faceFraction {
+            let dY = tY - goal.y        // yaw delta to target (transformed space)
+            let dP = tP - goal.p        // pitch delta to target (transformed space)
+            let holdTolerance = 0.12    // tunable: within this distance the pose is "at target"
+            let distance = (dY * dY + dP * dP).squareRoot()
+            if distance > holdTolerance {
+                // Not at target yet — nudge the axis with the larger absolute delta toward the target.
+                if abs(dP) >= abs(dY) {
+                    // PITCH axis. tP > target means looking too HIGH (head tipped up past the goal) -> lower;
+                    // tP < target means looking too LOW -> lift. Flip this if it nudges the wrong way on device.
+                    hint = dP > 0 ? "Lower your head a little" : "Lift your chin a little"
+                } else {
+                    // YAW axis. tY > target means turned too far one way; nudge back toward target.
+                    // Flip this if "left"/"right" point the wrong way on device (front camera is mirrored).
+                    hint = dY > 0 ? "Turn your head left a touch" : "Turn your head right a touch"
+                }
             } else if sharp < Self.sharpnessHintBelow {
-                hint = "Hold still"                                        // 3: soft / motion-blurred
+                hint = "Hold still"                                        // soft / motion-blurred
             } else if faceFraction < Self.faceWidthFractionBelow {
-                hint = "Move closer"                                       // 4: face too small / distant
+                hint = "Move closer"                                       // face too small / distant
             } else if lum < Self.luminanceHintBelow {
-                hint = "Find more light"                                   // 5: dim scene
+                hint = "Find more light"                                   // dim scene
             } else {
-                hint = "Looks good - tap to capture"                      // 6: ready
+                // At target + image ok. The straight/smile poses get a "looking straight" confirmation; the
+                // turned/nodded poses confirm the held pose.
+                hint = (target == .straight || target == .smile)
+                    ? "Hold it - looking straight"
+                    : "Hold it - \(target.name) pose"
             }
         } else {
-            hint = "Center your face in the frame"                        // 1: no single clear face
+            hint = "Center your face in the frame"                        // no single clear face
         }
 
         DispatchQueue.main.async {
@@ -511,7 +637,9 @@ final class EnrolmentModel: NSObject, ObservableObject {
     }
 
     /// Accept the frozen capture: commit it to the set, advance to the first unfilled pose, recompute the
-    /// derived state + set summary, fire the keep haptic, and ZERO the in-memory snapshot (ADR-0004).
+    /// derived state + set summary, fire the keep haptic, and — instead of discarding the reviewed frame —
+    /// MOVE it into `capturedSnapshots[pose]` so the operator can review/redo this pose by its icon. The
+    /// transient `pendingSnapshot` is cleared; the kept frame still lives ONLY in memory (ADR-0004).
     func acceptPending() {
         lock.lock()
         guard let pending = pendingCapture else { lock.unlock(); return }
@@ -520,6 +648,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         workingPose = Self.allPoses.first { captures[$0] == nil } ?? pending.pose
         let capturedNow = Set(captures.keys)
         let nextPose = workingPose
+        let acceptedPose = pending.pose
         let committed = Array(captures.values)
         lock.unlock()
 
@@ -535,7 +664,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.setCoverageYaw = cov.yawRange
             self.setCoveragePitch = cov.pitchRange
             self.haptic.notificationOccurred(.success)   // buzz: this pose was kept
-            // Privacy invariant (ADR-0004): the review frame is zeroed the instant the operator decides.
+            // Keep-snapshots flow (ADR-0004 updated): MOVE the reviewed frame into the kept-snapshots dict
+            // (still in-memory only, never disk/Photos) rather than zeroing it, then clear only the transient
+            // review frame. The kept frame is zeroed later by save/reset/stop/retake.
+            if let frame = self.pendingSnapshot {
+                self.capturedSnapshots[acceptedPose] = frame
+                self.snapshotsRevision &+= 1
+            }
             self.pendingSnapshot = nil
             self.pendingScore = nil
         }
