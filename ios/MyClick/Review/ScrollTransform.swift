@@ -88,6 +88,21 @@ func imagePoint(fromContainerPoint p: CGPoint, imageSize: CGSize, containerSize:
                    y: p.y / containerSize.height * imageSize.height)
 }
 
+/// True when `point` lies inside the OVAL inscribed in `rect` — the dashed manual-blur ellipse the user
+/// actually sees, not its bounding box. The manual-blur hit test (select-tap claim, and the scroll
+/// view's single-tap bail) must agree on the SAME shape, or a tap near the ellipse's curved corner can
+/// be "on the ellipse" for one recogniser and "empty space" for the other — which is the select-then-
+/// deselect flicker (issue #70, symptom 4). Standard normalised ellipse test:
+/// `((x-cx)/rx)^2 + ((y-cy)/ry)^2 <= 1`. A degenerate (zero-extent) rect is never hit. Space-agnostic —
+/// works in container OR image coordinates as long as `point` and `rect` share a space. Pure + testable.
+func ellipseContains(_ point: CGPoint, in rect: CGRect) -> Bool {
+    let rx = rect.width / 2, ry = rect.height / 2
+    guard rx > 0, ry > 0 else { return false }
+    let dx = (point.x - rect.midX) / rx
+    let dy = (point.y - rect.midY) / ry
+    return dx * dx + dy * dy <= 1
+}
+
 /// Map a rect in CONTAINER coordinates back to IMAGE pixel coordinates — the inverse of
 /// `containerRect`. Used when a manual ellipse is dragged/resized in container space and its new
 /// image-space rect is written back through `queue.updateManualFace`. Not clamped. Pure + unit-tested.
