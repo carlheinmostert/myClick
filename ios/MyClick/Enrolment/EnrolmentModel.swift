@@ -142,6 +142,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// mouth landmarks (Rev2 fallback).
     @Published private(set) var debugSmile: Double?
 
+    /// DIAGNOSTIC (camera-flip/mirror, issue #4): the live camera-session readout — cached position /
+    /// actual attached-device position / orientation enum being applied (e.g. `back/back right`).
+    /// Refreshed on the same throttle as the other debug sub-signals. Gated developer readout only;
+    /// observability only — never feeds a capture decision.
+    @Published private(set) var debugCamera: String = ""
+
     /// When recapturing an existing person, the id and name are fixed up front and the finished person
     /// reuses this id so the roster overwrites in place rather than creating a duplicate. nil for a
     /// brand-new enrolment.
@@ -590,6 +596,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.debugImageQuality = imageQ
             self.debugFaceQuality = faceQuality
             self.debugSmile = smileMetric
+            // DIAGNOSTIC (camera-flip/mirror): surface the live camera state for the developer readout.
+            self.debugCamera = self.camera.debugCameraState
         }
     }
 
