@@ -47,7 +47,6 @@ final class MobileFaceNetEmbedder {
     private var model: MLModel?
     private var inputFeatureName: String?
     private var outputFeatureName: String?
-    private var loadError: Error?
 
     private init() {}
 
@@ -75,7 +74,10 @@ final class MobileFaceNetEmbedder {
             )
         }
 
-        var outputs: MLFeatureProvider!
+        // Run inference under the lock. A nil/timed-out result must throw
+        // (not trap) so the caller's fail-closed path obscures the face
+        // instead of crashing. (Refs #74)
+        var outputs: MLFeatureProvider?
         var inferenceError: Error?
         lock.sync {
             do {
@@ -86,6 +88,9 @@ final class MobileFaceNetEmbedder {
         }
         if let e = inferenceError {
             throw MobileFaceNetEmbedderError.inferenceFailed(e.localizedDescription)
+        }
+        guard let outputs = outputs else {
+            throw MobileFaceNetEmbedderError.inferenceFailed("model.prediction returned no output")
         }
 
         guard let outputFeature = outputs.featureValue(for: outputName),
@@ -118,20 +123,22 @@ final class MobileFaceNetEmbedder {
     // MARK: - Loading
 
     private func loadIfNeeded() throws {
-        var loadResult: Error?
+        // A load failure is treated as transient: we leave `model == nil`
+        // and throw, so the NEXT call retries `loadLocked()`. Persisting a
+        // terminal load error here used to leave recognition dead until the
+        // app restarted (a transient hiccup poisoned every later call). The
+        // caller's fail-closed path obscures the face on a throw, so a retry
+        // on the next frame is safe. (Refs #58, #77)
+        var loadError: Error?
         lock.sync {
-            guard model == nil, loadError == nil else { return }
+            guard model == nil else { return }
             do {
                 try loadLocked()
             } catch {
                 loadError = error
-                loadResult = error
             }
         }
         if let e = loadError {
-            throw e
-        }
-        if let e = loadResult {
             throw e
         }
     }
