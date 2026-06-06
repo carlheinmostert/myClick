@@ -335,4 +335,16 @@ extension ViewfinderModel: CameraSessionDelegate {
             self.recognisedFaces = self.stabilized.map(\.recognised)
         }
     }
+
+    func cameraSessionDidFailInput(_ s: CameraSession) {
+        // The session came up with no usable video input (no camera for the requested position,
+        // access revoked mid-session, or the input couldn't be added). Without this, the viewfinder
+        // would sit on its "waiting for a safe frame" spinner forever with no explanation — a frozen
+        // black screen. Project rule: no silent fallbacks — surface it loudly so the user knows the
+        // camera isn't running. Reuses the existing `lastError` alert plumbing in ViewfinderView.
+        // Delivered on the camera background queue; hop to main where @Published lives.
+        DispatchQueue.main.async {
+            self.lastError = "The camera isn't available right now. Check that myClick has camera access in Settings."
+        }
+    }
 }
