@@ -32,7 +32,8 @@ final class PipelineIntegrationTests: XCTestCase {
         let probe = DefaultRecognitionPipeline(threshold: 0.5)
 
         let aTemplate = try embedLargestFace("personA_1", probe)
-        let roster = [EnrolledPerson(name: "A", templates: [aTemplate])]
+        let aCapture = QualityCapture(pose: "straight", embedding: aTemplate, score: -1, yaw: 0, pitch: 0)
+        let roster = [EnrolledPerson(name: "A", captures: [aCapture])]
 
         let aProbe = try embedLargestFace("personA_2", probe) // same person A
         let bProbe = try embedLargestFace("personB_1", probe) // different person B

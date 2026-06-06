@@ -76,7 +76,7 @@ final class EnrolmentModelTests: XCTestCase {
         let finished = model.finishedPerson()
         XCTAssertEqual(finished?.id, id, "recapture's finished person keeps the original id")
         XCTAssertEqual(finished?.name, "Annie")
-        XCTAssertEqual(finished?.templates.count, 6)
+        XCTAssertEqual(finished?.captures.count, 6)
     }
 
     // MARK: - Pose-match tolerance boundaries (pure `matches`)

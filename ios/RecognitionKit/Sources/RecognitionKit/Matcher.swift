@@ -7,7 +7,7 @@ public struct Matcher {
     public func match(_ embedding: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
         var best: (person: EnrolledPerson, score: Double)?
         for person in roster {
-            let score = person.templates
+            let score = person.embeddings
                 .map { embedding.cosineSimilarity(to: $0) }
                 .max() ?? -1
             if best == nil || score > best!.score { best = (person, score) }

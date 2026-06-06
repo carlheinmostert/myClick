@@ -8,8 +8,13 @@ final class RosterStoreTests: XCTestCase {
             .appendingPathComponent(UUID().uuidString + ".json")
         return RosterStore(fileURL: url)
     }
+    private func capture(_ value: Float, pose: String = "straight") -> QualityCapture {
+        QualityCapture(pose: pose, embedding: Embedding(values: (0..<512).map { _ in value }),
+                       score: -1, yaw: 0, pitch: 0)
+    }
+
     private func person(_ name: String) -> EnrolledPerson {
-        EnrolledPerson(name: name, templates: [Embedding(values: (0..<512).map { _ in 0.1 })])
+        EnrolledPerson(name: name, captures: [capture(0.1)])
     }
 
     func test_persistsAndReloads() throws {
@@ -35,20 +40,20 @@ final class RosterStoreTests: XCTestCase {
         let s = tempStore()
         let p = person("A")
         try s.add(p)
-        let fresh = (0..<6).map { i in Embedding(values: (0..<512).map { _ in Float(i) }) }
+        let fresh = (0..<6).map { i in capture(Float(i)) }
         try s.replaceTemplates(p.id, with: fresh)
         let stored = s.all().first
         XCTAssertEqual(stored?.id, p.id, "recapture keeps the same person id")
         XCTAssertEqual(stored?.name, "A", "recapture leaves the name untouched")
-        XCTAssertEqual(stored?.templates.count, 6, "the templates were replaced wholesale")
+        XCTAssertEqual(stored?.captures.count, 6, "the captures were replaced wholesale")
     }
 
     func test_replaceTemplates_unknownIdIsNoOp() throws {
         let s = tempStore()
         try s.add(person("A"))
         // No exception-driven control flow: replacing an unknown id silently does nothing.
-        try s.replaceTemplates(UUID(), with: [Embedding(values: (0..<512).map { _ in 0.2 })])
+        try s.replaceTemplates(UUID(), with: [capture(0.2)])
         XCTAssertEqual(s.all().count, 1)
-        XCTAssertEqual(s.all().first?.templates.count, 1, "the existing person is untouched")
+        XCTAssertEqual(s.all().first?.captures.count, 1, "the existing person is untouched")
     }
 }
