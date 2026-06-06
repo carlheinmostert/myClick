@@ -29,4 +29,43 @@ final class EmbeddingTests: XCTestCase {
         let e = Embedding(values: (0..<512).map { _ in 1 })
         XCTAssertEqual(e.blob.count, 2048)
     }
+
+    // MARK: - Privacy-core maths (Refs #76)
+
+    /// A constructed embedding is exactly unit-norm: the sum of squares equals 1 to 1e-6.
+    /// This is the invariant the cosine-similarity short-cut (dot == cosine) depends on, so a
+    /// regression in `l2normalised` must fail here before it silently skews every match score.
+    func test_l2normalised_yieldsUnitVector_sumOfSquaresIsOne() {
+        // Non-trivial, non-uniform raw values so the normalisation actually has work to do.
+        let raw = (0..<512).map { Float($0 % 13) - 6 }
+        let e = Embedding(values: raw)
+        // Accumulate in Double: summing 512 Float squares in Float loses ~1e-6 of precision to
+        // rounding, which would mask (or falsely flag) a real normalisation regression. The vector
+        // itself is unit-norm; the Double accumulator measures that faithfully to 1e-6.
+        let sumOfSquares = e.values.reduce(0.0) { $0 + Double($1) * Double($1) }
+        XCTAssertEqual(sumOfSquares, 1.0, accuracy: 1e-6)
+    }
+
+    /// Two orthogonal vectors have zero cosine similarity. Built from disjoint basis slots so the
+    /// dot product is exactly zero regardless of normalisation.
+    func test_cosineSimilarity_ofOrthogonalVectors_isZero() {
+        var aRaw = [Float](repeating: 0, count: 512); aRaw[0] = 1
+        var bRaw = [Float](repeating: 0, count: 512); bRaw[1] = 1
+        let a = Embedding(values: aRaw)
+        let b = Embedding(values: bRaw)
+        XCTAssertEqual(a.cosineSimilarity(to: b), 0.0, accuracy: 1e-6)
+    }
+
+    /// Hand-computed known value: a = [3, 4, 0, ...], b = [1, 0, 0, ...].
+    /// After L2-normalisation a -> [0.6, 0.8, 0, ...] (3-4-5 triangle) and b -> [1, 0, ...],
+    /// so cosine == dot == 0.6 exactly. Pins the absolute scale of the score, not just ordering.
+    func test_cosineSimilarity_handComputedKnownValue() {
+        var aRaw = [Float](repeating: 0, count: 512); aRaw[0] = 3; aRaw[1] = 4
+        var bRaw = [Float](repeating: 0, count: 512); bRaw[0] = 1
+        let a = Embedding(values: aRaw)
+        let b = Embedding(values: bRaw)
+        XCTAssertEqual(a.cosineSimilarity(to: b), 0.6, accuracy: 1e-6)
+        // Symmetric: order must not change the score.
+        XCTAssertEqual(b.cosineSimilarity(to: a), 0.6, accuracy: 1e-6)
+    }
 }
