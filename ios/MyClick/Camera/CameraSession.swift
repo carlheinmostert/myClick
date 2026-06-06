@@ -56,6 +56,29 @@ final class CameraSession: NSObject {
     /// with no input is observable (fail loud) rather than sitting on an eternal spinner.
     private(set) var hasInput: Bool = false
 
+    /// True WHILE a camera switch/select is reconfiguring the session (camera-flip jam fix, issue #4).
+    /// `switchCamera`/`select` early-out if a switch is already in flight, so a rapid double-tap can't
+    /// reconfigure the session mid-reconfiguration (the timing-dependent path that left the session
+    /// input-less and "stuck on selfie"). `CameraSession` is a plain `NSObject` (not an
+    /// `ObservableObject`), so this is a lock-guarded flag rather than `@Published`; the owning
+    /// `ObservableObject` (viewfinder / enrolment) mirrors it into its own `@Published` via
+    /// `onSwitchingChanged` so SwiftUI can disable the flip button while it is set.
+    private let switchingLock = NSLock()
+    private var _isSwitching: Bool = false
+    var isSwitching: Bool {
+        switchingLock.lock(); defer { switchingLock.unlock() }; return _isSwitching
+    }
+    /// Notified (on the MAIN thread) whenever `isSwitching` flips, so the owning model can mirror it
+    /// into a `@Published` for the flip button's `.disabled(...)`. Set by the owner.
+    var onSwitchingChanged: ((Bool) -> Void)?
+
+    /// Set the switching flag under the lock and notify the owner on the main thread. Called on the
+    /// camera `queue` at the start (true) and end (false) of a switch/select reconfiguration.
+    private func setSwitching(_ value: Bool) {
+        switchingLock.lock(); _isSwitching = value; switchingLock.unlock()
+        DispatchQueue.main.async { [weak self] in self?.onSwitchingChanged?(value) }
+    }
+
     /// Cached window-scene interface orientation, used to choose the upright
     /// `CGImagePropertyOrientation`. Updated on the MAIN thread (configure + device-orientation
     /// notifications) and read on the camera background `queue`, so all access goes through the lock.
@@ -153,12 +176,33 @@ final class CameraSession: NSObject {
     }
 
     /// Flip between the rear (photograph others) and front (selfie) cameras.
+    ///
+    /// RECOVER-ON-FAILURE (camera-flip jam fix, issue #4): if attaching the target camera fails mid
+    /// reconfiguration (timing-dependent, so the jam looked random), the session is NOT left input-less
+    /// and frozen on the last frame. We capture the previous input first, and if the target add fails we
+    /// re-attach the previous one and leave `position` unchanged — a failed flip is a no-op that keeps the
+    /// current camera live, never a freeze. DEBOUNCE: a second tap while a switch is in flight is dropped
+    /// (`isSwitching` guard), so a rapid double-tap can't reconfigure the session mid-reconfiguration.
     func switchCamera() {
         queue.async {
+            guard !self._isSwitching else { return }
+            self.setSwitching(true)
+            defer { self.setSwitching(false) }
+
+            let previous = self.videoInput
+            let target: AVCaptureDevice.Position = (self.position == .back) ? .front : .back
+
             self.session.beginConfiguration()
-            if let current = self.videoInput { self.session.removeInput(current) }
-            self.position = (self.position == .back) ? .front : .back
-            self.addInput(for: self.position)
+            if let previous { self.session.removeInput(previous) }
+            if self.addInput(for: target) {
+                self.position = target
+            } else if let previous, self.session.canAddInput(previous) {
+                // Target add failed: re-attach the previous input so the session is never input-less.
+                // Leave `position` unchanged — the flip is a no-op, the current camera stays live.
+                self.session.addInput(previous)
+                self.videoInput = previous
+                self.hasInput = true
+            }
             self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
         }
@@ -166,20 +210,39 @@ final class CameraSession: NSObject {
 
     /// Point the running session at a specific camera position. A no-op if it is already there, so
     /// re-selecting the current camera doesn't churn the session. Reuses the same swap plumbing as
-    /// `switchCamera()`.
+    /// `switchCamera()`, including the recover-on-failure + debounce behaviour (issue #4): a failed add
+    /// re-attaches the previous input (never input-less), and a tap while a switch is in flight is dropped.
     func select(position target: AVCaptureDevice.Position) {
         queue.async {
             guard self.position != target else { return }
+            guard !self._isSwitching else { return }
+            self.setSwitching(true)
+            defer { self.setSwitching(false) }
+
+            let previous = self.videoInput
+
             self.session.beginConfiguration()
-            if let current = self.videoInput { self.session.removeInput(current) }
-            self.position = target
-            self.addInput(for: self.position)
+            if let previous { self.session.removeInput(previous) }
+            if self.addInput(for: target) {
+                self.position = target
+            } else if let previous, self.session.canAddInput(previous) {
+                // Target add failed: re-attach the previous input, leave `position` unchanged.
+                self.session.addInput(previous)
+                self.videoInput = previous
+                self.hasInput = true
+            }
             self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
         }
     }
 
-    private func addInput(for position: AVCaptureDevice.Position) {
+    /// Attach the wide-angle camera for `position`. Returns `true` on success. On failure it keeps the
+    /// existing fail-loud behaviour (clears `hasInput`/`videoInput`, logs, fires the delegate) AND
+    /// returns `false`, so the caller (`switchCamera`/`select`) can RECOVER by re-attaching the previous
+    /// input rather than leaving the session input-less and frozen on the last frame (the "stuck on
+    /// selfie" jam, issue #4). Must be called inside a session configuration block.
+    @discardableResult
+    private func addInput(for position: AVCaptureDevice.Position) -> Bool {
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else {
@@ -190,11 +253,12 @@ final class CameraSession: NSObject {
             log.error("camera input failed to attach for position \(position.rawValue, privacy: .public)")
             assertionFailure("CameraSession could not attach a video input for the requested position")
             delegate?.cameraSessionDidFailInput(self)
-            return
+            return false
         }
         session.addInput(input)
         videoInput = input
         hasInput = true
+        return true
     }
 
     func start() { queue.async { if !self.session.isRunning { self.session.startRunning() } } }
