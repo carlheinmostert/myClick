@@ -64,8 +64,9 @@ struct EllipseObscurer: ImageObscuring {
     }
 
     /// Build a single soft-edged white-on-black mask: a filled ellipse per box (expanded outward),
-    /// unioned by max-compositing, then Gaussian-blurred to feather the edges. Returns nil only if
-    /// the black base image can't be created.
+    /// unioned by max-compositing, then Gaussian-blurred to feather the edges. Returns nil if the
+    /// black base image can't be created or any ellipse filter is unavailable (fail-closed: a nil
+    /// mask propagates to obscure() returning nil rather than leaking the clear original).
     func featheredEllipseMask(for boxes: [CGRect], imageHeight h: CGFloat, extent: CGRect) -> CIImage? {
         guard var mask = MaskCanvas.black(extent: extent) else { return nil }
         for box in boxes {
@@ -75,7 +76,7 @@ struct EllipseObscurer: ImageObscuring {
             let grown = box.insetBy(dx: -dw, dy: -dh)
             // Flip Y: top-left rect -> bottom-left CoreImage rect.
             let ciRect = CGRect(x: grown.minX, y: h - grown.maxY, width: grown.width, height: grown.height)
-            let ellipse = filledEllipse(in: ciRect, extent: extent)
+            guard let ellipse = filledEllipse(in: ciRect, extent: extent) else { return nil }
             mask = ellipse.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: mask])
         }
         // Feather the union so the blur blends rather than showing a hard ellipse edge.
@@ -87,19 +88,21 @@ struct EllipseObscurer: ImageObscuring {
     }
 
     /// A white filled ellipse inscribed in `rect`, on a transparent canvas cropped to `extent`.
-    private func filledEllipse(in rect: CGRect, extent: CGRect) -> CIImage {
+    /// Returns nil if the CIRadialGradient filter is unavailable or yields no output (fail-closed:
+    /// the caller propagates nil so we never blend with an unbuilt mask).
+    private func filledEllipse(in rect: CGRect, extent: CGRect) -> CIImage? {
         // CIRadialGradient gives a soft disc; squash via a transform to fit the rect's aspect,
         // and threshold-free feathering happens later. Use a simple radial: white inside, black out.
         let cx = rect.midX, cy = rect.midY
         let rx = max(rect.width / 2, 1), ry = max(rect.height / 2, 1)
         // Build a unit circle radial, then scale to (rx, ry) and translate to (cx, cy).
-        let gradient = CIFilter(name: "CIRadialGradient", parameters: [
+        guard let filter = CIFilter(name: "CIRadialGradient", parameters: [
             "inputCenter": CIVector(x: 0, y: 0),
             "inputRadius0": 0.92,
             "inputRadius1": 1.0,
             "inputColor0": CIColor.white,
             "inputColor1": CIColor.black,
-        ])!.outputImage!
+        ]), let gradient = filter.outputImage else { return nil }
         let transform = CGAffineTransform(translationX: cx, y: cy)
             .scaledBy(x: rx, y: ry)
         return gradient.transformed(by: transform).cropped(to: extent)
