@@ -54,6 +54,14 @@ final class MarkerAnnotationView: UIView {
 
     weak var delegate: MarkerAnnotationDelegate?
 
+    /// The scroll view's own pan recogniser, handed in by the representable. Now that handles stay live
+    /// while zoomed (issue #70, symptom 1), a handle MOVE/RESIZE drag would otherwise race the scroll
+    /// view's pan (which is enabled past fit). We make the scroll pan `require(toFail:)` each handle pan,
+    /// so a drag that starts on a handle reliably edits the ellipse instead of panning the photo; a drag
+    /// that starts anywhere else still pans normally. (At fit the scroll pan is disabled, so this only
+    /// matters while zoomed.)
+    weak var scrollPanToYield: UIPanGestureRecognizer?
+
     /// The image's intrinsic pixel size (top-left origin). Set once per card; drives all image<->container
     /// mapping. The view's own `bounds.size` is the container size (the drawn image at zoom 1).
     var imageSize: CGSize = .zero { didSet { setNeedsLayout() } }
@@ -122,17 +130,21 @@ final class MarkerAnnotationView: UIView {
     }
 
     /// Mirror the scroll view's live zoom so the stroke width + handles counter-scale to a constant
-    /// screen size. Called from `scrollViewDidZoom`. Positions are NOT touched here — they scale with
-    /// the container for free.
+    /// screen size. Called from `scrollViewDidZoom`. Marker POSITIONS scale with the container for free;
+    /// only the constant-screen-size overlay bits (stroke, handle glyphs, caption pills) and the
+    /// zoom-dependent SPACING of the handle row are recomputed here.
     func applyZoom(_ scale: CGFloat) {
         guard scale != zoomScale else { return }
         zoomScale = max(0.0001, scale)
         applyCounterScale()
         // The caption pill's gap below its face is held in constant SCREEN points (a `* 1/zoom` term in
-        // positionMarkers), so its container-space centre depends on the live zoom. Re-position the
-        // captions when the zoom changes so that gap stays constant as you pinch (the stroke/handles
-        // ride the counter-scale alone and don't need this).
+        // positionCaptions), so its container-space centre depends on the live zoom. Re-position the
+        // captions when the zoom changes so that gap stays constant as you pinch.
         if !captionViews.isEmpty { positionCaptions() }
+        // The handle-row SPACING is zoom-dependent now (issue #70, symptom 3): its centres are placed
+        // with `1/zoom`-divided gaps so the on-screen spacing holds constant as you pinch. Re-run on every
+        // zoom change so the toolbar doesn't spread apart at high zoom.
+        positionHandles()
     }
 
     // MARK: rendering
@@ -210,6 +222,11 @@ final class MarkerAnnotationView: UIView {
         // Delete handle: tap to remove.
         let deleteTap = UITapGestureRecognizer(target: self, action: #selector(handleDeleteTap(_:)))
         handleViews[.delete]?.addGestureRecognizer(deleteTap)
+        // The scroll view's pan must YIELD to a handle drag while zoomed (issue #70, symptom 1) so a
+        // move/resize that starts on a handle edits the ellipse rather than panning the photo. Re-applied
+        // on every selection rebuild because the handle recognisers are recreated here each time.
+        scrollPanToYield?.require(toFail: movePan)
+        scrollPanToYield?.require(toFail: resizePan)
     }
 
     private func makeHandle(_ symbol: String) -> UIView {
@@ -263,21 +280,34 @@ final class MarkerAnnotationView: UIView {
         CATransaction.commit()
 
         positionCaptions()
+        positionHandles()
+    }
 
-        // Handle toolbar below the selected ellipse, constant screen size (counter-scaled in
-        // applyCounterScale). Positions come from the shared, tested `manualHandleRow` in the marker's
-        // CONTAINER space (viewport == bounds).
-        if let sel = selectedId, let selMarker = markers.first(where: { $0.id == sel && $0.isManual }) {
-            let r = projectedRect(for: selMarker)
-            let centres = manualHandleRow(rect: r,
-                                          handleSize: Self.handleSize,
-                                          gap: Self.handleRowGap,
-                                          bottomGap: Self.handleBottomGap,
-                                          viewport: bounds.size)
-            handleViews[.move]?.center = centres.move
-            handleViews[.resize]?.center = centres.resize
-            handleViews[.delete]?.center = centres.delete
-        }
+    /// Lay the three-handle toolbar below the selected ellipse so it holds a CONSTANT ON-SCREEN size AND
+    /// spacing at any zoom (issue #70, symptom 3). The glyphs counter-scale (`applyCounterScale`), but
+    /// their CENTRES are placed in CONTAINER space and the container is then scaled by the live zoom — so
+    /// a centre-to-centre gap laid out as `handleSize + gap` container points appears `(handleSize + gap)
+    /// * zoom` on screen and the row SPREADS as you pinch in. To hold the on-screen gap constant we feed
+    /// `manualHandleRow` the sizing/spacing/bottom-gap terms DIVIDED by the live zoom, so their
+    /// container-space footprint shrinks exactly as much as the container will scale it back up. Run from
+    /// `positionMarkers` (layout) AND `applyZoom` (pinch), since the spacing now depends on the zoom.
+    ///
+    /// NOTE: `viewport` (the on-screen clamp that keeps the row from running off the edge) stays in
+    /// container space (`bounds.size`); its near-edge behaviour while zoomed-and-panned is a refinement
+    /// that wants device validation, but the dominant defect — the row spreading apart with zoom — is
+    /// resolved by the zoom-divided spacing here.
+    private func positionHandles() {
+        guard let sel = selectedId, let selMarker = markers.first(where: { $0.id == sel && $0.isManual }) else { return }
+        let inv = 1 / zoomScale
+        let r = projectedRect(for: selMarker)
+        let centres = manualHandleRow(rect: r,
+                                      handleSize: Self.handleSize * inv,
+                                      gap: Self.handleRowGap * inv,
+                                      bottomGap: Self.handleBottomGap * inv,
+                                      viewport: bounds.size)
+        handleViews[.move]?.center = centres.move
+        handleViews[.resize]?.center = centres.resize
+        handleViews[.delete]?.center = centres.delete
     }
 
     /// Place each caption pill centred just below its face (issue #3), mirroring the viewfinder's
@@ -322,9 +352,19 @@ final class MarkerAnnotationView: UIView {
 
     // MARK: hit testing
 
+    /// True when `point` (in THIS view's coordinate space) lands inside one of the selected ellipse's
+    /// handle buttons. The scroll view's single-tap uses this as a belt-and-braces guard (issue #70,
+    /// symptom 2): even if the interaction flags ever change again, a tap on the delete handle must never
+    /// fall through and be read as "add a new blur". A handle's on-screen frame already folds in the
+    /// counter-scale `transform`, so `frame.contains` is the correct screen-space test.
+    func pointHitsHandle(_ point: CGPoint) -> Bool {
+        for (_, v) in handleViews where v.frame.contains(point) { return true }
+        return false
+    }
+
     /// Only the marker SHAPES and the selected handles are interactive — everything else falls THROUGH
     /// to the scroll view so an empty-area touch reaches the native pinch/pan. A handle button always
-    /// wins; a manual ellipse's bounding rect is a target for select; a detected marker is a target for
+    /// wins; a manual ellipse's drawn OVAL is a target for select; a detected marker is a target for
     /// toggle. The scroll view's own single-tap recogniser handles empty-area + letterbox taps (add /
     /// deselect), so this view returns nil there.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -333,11 +373,14 @@ final class MarkerAnnotationView: UIView {
             let p = convert(point, to: v)
             if v.bounds.contains(p) { return v }
         }
-        // A manual ellipse's bounding rect is interactive (tap-to-select). Detected markers are NOT
-        // hit-tested here so their taps fall through to the scroll view's tap recogniser -> toggle via
-        // image-pixel hit-test (keeps the routing identical to before and avoids double handling).
+        // A manual ellipse's drawn OVAL is interactive (tap-to-select). We test the inscribed ellipse,
+        // NOT the bounding rect (issue #70, symptom 4): the scroll view's single-tap bail tests the same
+        // oval, so the two recognisers agree on exactly which taps count as "on the ellipse" — a tap near
+        // the dashed curve's corner can no longer be a select for one recogniser and empty space for the
+        // other, which was the select-then-deselect flicker. Detected markers are NOT hit-tested here so
+        // their taps fall through to the scroll view's tap recogniser -> toggle via image-pixel hit-test.
         for m in markers where m.isManual {
-            if projectedRect(for: m).contains(point) {
+            if ellipseContains(point, in: projectedRect(for: m)) {
                 // Claim the touch: return self so the dedicated select recogniser on this view
                 // (`handleSelectTap`) fires and selects this ellipse. The scroll view's own single-tap
                 // also receives the touch (recognisers on a superview get subview touches), but its
@@ -354,8 +397,10 @@ final class MarkerAnnotationView: UIView {
     /// dedicated recogniser is added by the representable; this is its action.
     @objc func handleSelectTap(_ gr: UITapGestureRecognizer) {
         let p = gr.location(in: self)
-        // Topmost manual ellipse under the tap wins.
-        if let m = markers.reversed().first(where: { $0.isManual && projectedRect(for: $0).contains(p) }) {
+        // Topmost manual ellipse whose drawn OVAL is under the tap wins (issue #70, symptom 4): the oval,
+        // not the bounding rect, matches what `hitTest` claimed and what the scroll view's single-tap
+        // bail tests, so select / bail / deselect can never disagree on a corner tap.
+        if let m = markers.reversed().first(where: { $0.isManual && ellipseContains(p, in: projectedRect(for: $0)) }) {
             delegate?.annotationDidTapManual(id: m.id)
         }
     }
