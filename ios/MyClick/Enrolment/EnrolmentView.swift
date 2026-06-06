@@ -481,6 +481,9 @@ struct EnrolmentView: View {
             Text("spread  \(Self.dbg(model.setSpread))")
             Text("covYaw  \(Self.dbg(model.setCoverageYaw))")
             Text("covPit  \(Self.dbg(model.setCoveragePitch))")
+            Divider().background(.secondary)
+            // DIAGNOSTIC (camera-flip/mirror, issue #4): cachedPos/devicePos orientation, e.g. "back/back right".
+            Text("cam   \(model.debugCamera.isEmpty ? "--" : model.debugCamera)")
         }
         .font(.system(size: 11, weight: .regular, design: .monospaced))
         .foregroundStyle(.secondary)

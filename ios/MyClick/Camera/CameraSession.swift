@@ -31,6 +31,27 @@ final class CameraSession: NSObject {
 
     private(set) var position: AVCaptureDevice.Position
     private var videoInput: AVCaptureDeviceInput?
+
+    /// DIAGNOSTIC (camera-flip/mirror, issue #4 readout): the orientation value last passed to
+    /// `.oriented(...)` in `cgImage(from buffer:)`. Observability only — it records what the existing
+    /// pipeline already computes; it changes nothing about what is computed or applied.
+    private(set) var lastOrientation: CGImagePropertyOrientation = .up
+
+    /// DIAGNOSTIC readout string for the gated developer panel: the CACHED `position`, the ACTUAL
+    /// attached input device's position (to catch a desync between the two), and the orientation enum
+    /// last applied. Example: `back/back right` or `back/front leftMirrored`. Read-only — no side effects.
+    var debugCameraState: String {
+        let cached = (position == .front) ? "front" : "back"
+        let device: String
+        switch videoInput?.device.position {
+        case .some(.front): device = "front"
+        case .some(.back):  device = "back"
+        case .some(.unspecified): device = "unspecified"
+        case .some: device = "other"
+        case .none: device = "none"
+        }
+        return "\(cached)/\(device) \(String(describing: lastOrientation))"
+    }
     /// True once a video input has successfully attached. Read by the owner so a session that came up
     /// with no input is observable (fail loud) rather than sitting on an eternal spinner.
     private(set) var hasInput: Bool = false
@@ -230,7 +251,11 @@ final class CameraSession: NSObject {
 
     private func cgImage(from buffer: CMSampleBuffer) -> CGImage? {
         guard let pb = CMSampleBufferGetImageBuffer(buffer) else { return nil }
-        let ci = CIImage(cvPixelBuffer: pb).oriented(uprightOrientation())
+        let orientation = uprightOrientation()
+        // DIAGNOSTIC: record the orientation actually applied (observability only — same value still
+        // passed straight to `.oriented(...)`; nothing about the computation or application changes).
+        lastOrientation = orientation
+        let ci = CIImage(cvPixelBuffer: pb).oriented(orientation)
         return ciContext.createCGImage(ci, from: ci.extent)
     }
 }
