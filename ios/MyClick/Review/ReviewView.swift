@@ -554,10 +554,17 @@ struct ReviewView: View {
                                           resetToken: resetToken,
                                           markers: markerSpecs(for: item),
                                           selectedFaceId: selectedManualFaceId,
-                                          // Selection + handles are a FIT-mode action: while zoomed the
-                                          // marker layer stops hit-testing so a manual ellipse can't
-                                          // swallow a pan (a touch falls through to the scroll view).
-                                          markersInteractive: !zoomed,
+                                          // Markers + handles stay live at ANY zoom (issue #70). Editing a
+                                          // blur zone WHILE zoomed in is the whole point of inspect mode,
+                                          // so the annotation layer must keep hit-testing past fit — turning
+                                          // it off (the old `!zoomed`) made every zone/handle/delete tap
+                                          // fall through to the scroll view's single-tap -> "add new blur".
+                                          // A manual ellipse can't swallow a pan because the pan/pinch
+                                          // ownership is handled the right way in the coordinator's
+                                          // `shouldReceive`: the triage pan is rejected ONLY on a handle
+                                          // (not the ellipse body), and the native pinch is always
+                                          // simultaneous — so keeping the layer live costs no pan/zoom feel.
+                                          markersInteractive: true,
                                           zoomScale: $liveZoomScale,
                                           onAddFace: { imagePoint in
                                               // Reverse-detect + add; born SELECTED (issue D) so the

@@ -213,4 +213,47 @@ final class ScrollTransformTests: XCTestCase {
         XCTAssertEqual(imageRect(fromContainerRect: CGRect(x: 1, y: 2, width: 3, height: 4),
                                  imageSize: CGSize(width: 10, height: 10), containerSize: .zero), .zero)
     }
+
+    // MARK: ellipseContains — the manual-blur OVAL hit test (issue #70, symptom 4)
+    //
+    // A tap on a manual blur zone must count as "on the ellipse" identically for the annotation view's
+    // select recogniser AND for the scroll view's single-tap bail, or a corner tap selects-then-
+    // deselects (toolbar flicker). Both now test the inscribed OVAL via this helper, so the two agree.
+    // This is a privacy-surface interaction (manual blur is the human backstop for a missed face), so
+    // the hit shape is worth pinning in a test.
+
+    func test_ellipseContains_centreIsInside() {
+        XCTAssertTrue(ellipseContains(CGPoint(x: 50, y: 50), in: CGRect(x: 0, y: 0, width: 100, height: 100)))
+    }
+
+    func test_ellipseContains_corner_isOutside_butBoundingRectWouldContain() {
+        // The bounding-rect corner (1,1) is INSIDE the rect but OUTSIDE the inscribed circle — this is the
+        // exact case the old `imageRect.contains` got wrong: it claimed the corner as a select while the
+        // drawn oval did not, so select and bail disagreed.
+        let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
+        XCTAssertTrue(rect.contains(CGPoint(x: 1, y: 1)))          // bounding rect: yes
+        XCTAssertFalse(ellipseContains(CGPoint(x: 1, y: 1), in: rect))   // oval: no
+    }
+
+    func test_ellipseContains_edgeMidpoints_areInside() {
+        // The four points where the oval touches its bounding rect's edge midpoints are on the boundary
+        // (<= 1), so they count as inside.
+        let rect = CGRect(x: 0, y: 0, width: 100, height: 60)
+        XCTAssertTrue(ellipseContains(CGPoint(x: 0, y: 30), in: rect))    // left mid
+        XCTAssertTrue(ellipseContains(CGPoint(x: 100, y: 30), in: rect))  // right mid
+        XCTAssertTrue(ellipseContains(CGPoint(x: 50, y: 0), in: rect))    // top mid
+        XCTAssertTrue(ellipseContains(CGPoint(x: 50, y: 60), in: rect))   // bottom mid
+    }
+
+    func test_ellipseContains_respectsOffsetOrigin() {
+        // The maths uses rect.midX/midY, so a non-zero origin works without the caller normalising.
+        let rect = CGRect(x: 200, y: 300, width: 80, height: 40)
+        XCTAssertTrue(ellipseContains(CGPoint(x: 240, y: 320), in: rect))   // centre
+        XCTAssertFalse(ellipseContains(CGPoint(x: 201, y: 301), in: rect))  // near a corner
+    }
+
+    func test_ellipseContains_degenerateRect_isNeverHit() {
+        XCTAssertFalse(ellipseContains(CGPoint(x: 0, y: 0), in: .zero))
+        XCTAssertFalse(ellipseContains(CGPoint(x: 5, y: 0), in: CGRect(x: 0, y: 0, width: 10, height: 0)))
+    }
 }
