@@ -277,11 +277,18 @@ struct EnrolmentView: View {
             HStack(spacing: 14) {
                 ForEach(EnrolmentModel.allPoses) { pose in
                     let done = model.captured.contains(pose)
-                    Image(systemName: done ? "checkmark.circle.fill" : pose.iconName)
-                        .font(.title2)
-                        .symbolRenderingMode(done ? .hierarchical : .monochrome)
-                        .foregroundStyle(pose == model.currentPose ? .primary : .secondary)
-                        .symbolEffect(.pulse, options: .repeating, isActive: pose == model.currentPose && !done)
+                    let isCurrent = (pose == model.currentPose)
+                    // Each pose always shows its OWN icon (Item 1). Captured status is carried by a single
+                    // status colour — green when captured — never by swapping the glyph for a checkmark, so a
+                    // reviewer can still tell the poses apart. The current working pose is emphasised by weight
+                    // and a slight enlargement; it keeps its own icon too. (Deliberate single capture-STATUS
+                    // colour — one green, not action colour-coding — per Carl.)
+                    Image(systemName: pose.iconName)
+                        .font(isCurrent ? .title.weight(.bold) : .title2)
+                        .symbolRenderingMode(.monochrome)
+                        .foregroundStyle(done ? Color.green : Color.secondary)
+                        .scaleEffect(isCurrent ? 1.18 : 1.0)
+                        .symbolEffect(.pulse, options: .repeating, isActive: isCurrent && !done)
                         // Tap a captured pose to REVIEW it (kept snapshot + score + Retake); tap an un-captured
                         // pose to make it the working pose to shoot next.
                         .onTapGesture { model.reviewOrSelect(pose) }
@@ -468,6 +475,7 @@ struct EnrolmentView: View {
             Text("pitch \(Self.dbg(model.debugPitch))")
             Text("sharp \(Self.dbg(model.debugSharpness))")
             Text("facePx \(model.debugFacePx.map(String.init) ?? "--")")
+            Text("smile \(Self.dbg(model.debugSmile))")
             Divider().background(.secondary)
             Text("consist \(Self.dbg(model.setConsistency))")
             Text("spread  \(Self.dbg(model.setSpread))")

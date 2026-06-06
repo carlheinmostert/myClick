@@ -137,6 +137,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
     @Published private(set) var debugPoseQuality: Double?
     @Published private(set) var debugImageQuality: Double?
     @Published private(set) var debugFaceQuality: Double?
+    /// Raw smile metric (0..1) from the detected face's `outerLips`, on the same throttle. Gated debug only —
+    /// folded into the SMILE pose's composite, never the matcher. nil when there is no single clear face or no
+    /// mouth landmarks (Rev2 fallback).
+    @Published private(set) var debugSmile: Double?
 
     /// When recapturing an existing person, the id and name are fixed up front and the finished person
     /// reuses this id so the roster overwrites in place rather than creating a duplicate. nil for a
@@ -181,6 +185,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
     static let faceWidthFractionBelow: Double = 0.30
     /// Mean luminance (0..1) below this reads as a dim scene -> "Find more light".
     static let luminanceHintBelow: Double = 0.28
+    /// Smile metric (0..1) below this, on the smile pose, reads as "not smiling enough" -> "Smile bigger".
+    static let smileHintBelow: Double = 0.55
+    /// Well below this, the nudge gets stronger -> "Give a big smile". Calibrate against the debug readout.
+    static let smileHintBigger: Double = 0.30
 
     /// - Parameters:
     ///   - existingID: pass an existing person's id to run enrolment in *recapture* mode — the finished
@@ -246,7 +254,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         liveHint = nil
         setConsistency = nil; setSpread = nil; setCoverageYaw = nil; setCoveragePitch = nil
         debugYaw = nil; debugPitch = nil; debugSharpness = nil; debugFacePx = nil
-        debugPoseQuality = nil; debugImageQuality = nil; debugFaceQuality = nil
+        debugPoseQuality = nil; debugImageQuality = nil; debugFaceQuality = nil; debugSmile = nil
         // Disarm: chaining into the next person returns to the pre-Start gate (camera choice + Start),
         // so beginning biometric capture for the new person is again a deliberate, consented action.
         // The camera keeps running for the live preview; the chosen camera is preserved.
@@ -492,6 +500,9 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let yaw = face?.yaw
         let pitch = face?.pitch
         let facePxWidth = face.map { Int($0.rect.width.rounded()) }
+        // Raw smile metric for THIS frame (0..1; nil when no mouth landmarks). Display-only here; it is folded
+        // into the composite below for the smile pose only, and surfaced in the gated debug readout.
+        let smileMetric = face?.smile
         // Face width as a fraction of frame width (drives the "Move closer" rule + the composite's framing term).
         let faceFraction: Double? = face.map { Double($0.rect.width) / Double(max(frame.width, 1)) }
 
@@ -516,7 +527,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
             let iq = scorer.imageQuality(sharpness: sharp, luminance: lum, faceFraction: faceFraction)
             poseQ = pq
             imageQ = iq
-            composite = pq * iq
+            // The SMILE pose folds in the smile metric so a centred-but-neutral face does NOT score high; every
+            // other pose uses 1.0 (unchanged). A missing smile metric (no mouth landmarks) counts as 0 for the
+            // smile pose so it can't pass on a blank signal.
+            let smileFactor = (target == .smile) ? (smileMetric ?? 0) : 1.0
+            composite = pq * iq * smileFactor
         }
 
         // Directional, corrective guidance (Item 2): one hint at a time, first failing condition wins.
@@ -549,6 +564,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
                 hint = "Move closer"                                       // face too small / distant
             } else if lum < Self.luminanceHintBelow {
                 hint = "Find more light"                                   // dim scene
+            } else if target == .smile && (smileMetric ?? 0) < Self.smileHintBelow {
+                // Centred + clean but not smiling enough: ask for a smile (the smile pose only). Two tiers so a
+                // near-neutral face gets a stronger nudge than a faint smile.
+                hint = (smileMetric ?? 0) < Self.smileHintBigger ? "Give a big smile" : "Smile bigger"
             } else {
                 // At target + image ok. The straight/smile poses get a "looking straight" confirmation; the
                 // turned/nodded poses confirm the held pose.
@@ -570,6 +589,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.debugPoseQuality = poseQ
             self.debugImageQuality = imageQ
             self.debugFaceQuality = faceQuality
+            self.debugSmile = smileMetric
         }
     }
 
@@ -621,7 +641,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let imageQ = scorer.imageQuality(sharpness: scorer.sharpness(frame),
                                          luminance: scorer.meanLuminance(frame),
                                          faceFraction: faceFraction)
-        let score = poseQ * imageQ
+        // Smile pose only: fold in the smile metric so a kept smile shot reflects an actual smile. Mirrors the
+        // live composite in offer(); every other pose uses 1.0. Missing metric (no mouth landmarks) -> 0.
+        let smileFactor = (target == .smile) ? (detected[0].smile ?? 0) : 1.0
+        let score = poseQ * imageQ * smileFactor
         let capture = QualityCapture(pose: target.name, embedding: embedding,
                                      score: score, yaw: yaw, pitch: pitch)
 
