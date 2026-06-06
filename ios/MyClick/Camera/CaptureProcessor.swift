@@ -123,6 +123,15 @@ struct CaptureProcessor {
                                                       temporalUnionEnabled: temporalUnionEnabled)
         else { return nil }
 
+        // Whole-capture "recognition unavailable" detection (issue #59): when there WAS at least one
+        // detected face but EVERY one failed to embed, the embedding pipeline is wholly down (e.g. the
+        // CoreML model failed to load) — no face could be matched, so all fell to fail-closed/hidden.
+        // That is correct behaviour but it inverts the promise (the user's own people come back blurred),
+        // so we flag the ReviewItem and the review screen shows a banner. A capture where only SOME faces
+        // failed to embed does NOT trip this — those stay individually fail-closed with no banner. An
+        // empty `recognized` (no faces at all) is not an outage, so it stays false.
+        let recognitionUnavailable = !recognized.isEmpty && recognized.allSatisfy(\.embedFailed)
+
         // Map each recognised/stranger face to a ReviewFace. A stranger (no match) starts hidden;
         // a recognised face starts shown and carries the matched person's name for the review caption.
         var reviewFaces: [ReviewFace] = recognized.map {
@@ -144,6 +153,7 @@ struct CaptureProcessor {
             reviewFaces.append(ReviewFace(rect: clamped, isMatch: false, isHidden: true))
         }
 
-        return ReviewItem(id: UUID(), original: image, faces: reviewFaces)
+        return ReviewItem(id: UUID(), original: image, faces: reviewFaces,
+                          recognitionUnavailable: recognitionUnavailable)
     }
 }
