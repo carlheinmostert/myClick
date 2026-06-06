@@ -31,7 +31,13 @@ import RecognitionKit
 /// tray). A face that can't be embedded is marked hidden by the engine. Extra candidate boxes only
 /// ever cause MORE blur (safe), never less.
 struct CaptureProcessor {
-    let detector: TiledFaceDetector
+    /// The recall-maximising tiled first pass. Typed as the `TiledFaceDetecting` protocol (not the
+    /// concrete `TiledFaceDetector`) purely as a test-injection seam: it lets a test substitute a
+    /// throwing double to assert the fail-closed contract (a tiled-pass throw -> the engine returns
+    /// nil -> `process` returns nil, nothing enters the review tray). Production is unchanged — the
+    /// default below is the real `TiledFaceDetector()`, so every existing call site composes the
+    /// identical engine.
+    let detector: any TiledFaceDetecting
     /// Base (single-pass, full-frame) detector used for the rotation passes. Distinct from the tiled
     /// detector: rotations run on the full frame only, NOT cross-multiplied with tiling (spec 7).
     let baseDetector: FaceDetector
@@ -72,7 +78,7 @@ struct CaptureProcessor {
     /// viewfinder shares. The processor keeps only its app-only bits (head fallback, ReviewItem).
     private let engine: RecognitionEngine
 
-    init(detector: TiledFaceDetector,
+    init(detector: any TiledFaceDetecting = TiledFaceDetector(),
          pipeline: RecognitionPipeline,
          baseDetector: FaceDetector = FaceDetector(),
          bodyDetector: HumanBodyDetecting = HumanBodyDetector(),
