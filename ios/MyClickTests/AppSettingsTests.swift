@@ -8,15 +8,21 @@ final class AppSettingsTests: XCTestCase {
         return d
     }
 
-    func test_defaultsToDeck() {
-        XCTAssertEqual(AppSettings(defaults: suite()).cardAdvanceStyle, .deck)
+    // Review standardises on Exposé (issue #71): the next-card-style setting was removed, so the
+    // value is fixed rather than stored/selectable.
+    func test_cardAdvanceStyleIsAlwaysExpose() {
+        XCTAssertEqual(AppSettings(defaults: suite()).cardAdvanceStyle, .expose)
     }
 
-    func test_persistsAcrossInstances() {
+    func test_shutterLatencyDefaultsOff() {
+        XCTAssertFalse(AppSettings(defaults: suite()).showShutterLatency)
+    }
+
+    func test_shutterLatencyPersistsAcrossInstances() {
         let d = suite()
         let a = AppSettings(defaults: d)
-        a.cardAdvanceStyle = .expose
+        a.showShutterLatency = true
         let b = AppSettings(defaults: d)
-        XCTAssertEqual(b.cardAdvanceStyle, .expose)
+        XCTAssertTrue(b.showShutterLatency)
     }
 }
