@@ -16,12 +16,21 @@ public struct RecognizedFace: Sendable {
     /// nil for a stranger; the matched person's name for a recognised face.
     public let personName: String?
     public let similarity: Double
+    /// True when this face was hidden because the crop/embed step could NOT run (no aligned crop, or
+    /// `pipeline.embed` threw) — i.e. the embedder never produced a vector to match against, as opposed
+    /// to a stranger the embedder DID evaluate and reject. Either way the face stays fail-closed
+    /// (hidden); this only distinguishes WHY. The caller aggregates it: when EVERY detected face in a
+    /// capture carries this flag, the embedding pipeline is wholly unavailable (e.g. the CoreML model
+    /// failed to load) and the user should be told recognition is down rather than left to guess why
+    /// their own people came back blurred (issue #59).
+    public let embedFailed: Bool
 
-    public init(rect: CGRect, isMatch: Bool, personName: String?, similarity: Double) {
+    public init(rect: CGRect, isMatch: Bool, personName: String?, similarity: Double, embedFailed: Bool = false) {
         self.rect = rect
         self.isMatch = isMatch
         self.personName = personName
         self.similarity = similarity
+        self.embedFailed = embedFailed
     }
 }
 
@@ -243,8 +252,9 @@ public struct RecognitionEngine {
                            against roster: [EnrolledPerson]) -> RecognizedFace {
         guard let crop = FaceAlignment.alignedCrop(upright, box),
               let embedding = try? pipeline.embed(face: crop) else {
-            // Couldn't decide -> hide (stranger). No embedding -> no similarity.
-            return RecognizedFace(rect: box.rect, isMatch: false, personName: nil, similarity: 0)
+            // Couldn't decide -> hide (stranger). No embedding -> no similarity. Flag embedFailed so a
+            // whole-capture embedder outage is distinguishable from a real stranger (issue #59).
+            return RecognizedFace(rect: box.rect, isMatch: false, personName: nil, similarity: 0, embedFailed: true)
         }
         let result = pipeline.match(embedding, against: roster)
         return RecognizedFace(rect: box.rect,

@@ -74,6 +74,14 @@ struct ReviewItem: Identifiable {
     /// (tests, any direct construction) is a fully-processed item exactly as before; the async shutter
     /// path is the only producer of `.processing`/`.failed`.
     var status: ReviewStatus = .ready
+    /// True when the embedding pipeline was wholly unavailable for this capture — EVERY detected face
+    /// failed to embed (e.g. the CoreML model failed to load), so none could be matched and all were
+    /// fail-closed to hidden. The behaviour is correct (better to obscure than leak), but it inverts the
+    /// product promise — the user's own people come back blurred — so the review screen surfaces a banner
+    /// rather than letting the user assume the app is misbehaving. False for the normal case AND for a
+    /// capture where only SOME faces failed to embed (those still fail closed individually, no banner).
+    /// Defaults false so every existing call site is unchanged (issue #59).
+    var recognitionUnavailable: Bool = false
 
     /// Faces currently obscured.
     var hiddenCount: Int { faces.filter { $0.isHidden }.count }
