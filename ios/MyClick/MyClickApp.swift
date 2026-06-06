@@ -41,6 +41,9 @@ struct MyClickApp: App {
                         }
                     }
             }
+            // Inject app settings into the whole navigation stack so destinations pushed from the toolbar
+            // (People -> Enroll) can read the gated developer readout flag via @EnvironmentObject.
+            .environmentObject(settings)
         }
     }
 }

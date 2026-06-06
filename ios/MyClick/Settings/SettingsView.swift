@@ -17,6 +17,18 @@ struct SettingsView: View {
             } footer: {
                 Text("How upcoming photos appear while you review. Deck stacks them behind the current photo; Exposé shows a filmstrip of what's next.")
             }
+
+            // Developer tooling. The whole section is compiled out of the public App Store build via the
+            // MYCLICK_DEVELOPER flag, so end users never see capture internals (ADR-0004).
+            #if MYCLICK_DEVELOPER
+            Section {
+                Toggle("Capture quality readout", isOn: $settings.showCaptureDebug)
+            } header: {
+                Text("Developer")
+            } footer: {
+                Text("Shows the per-capture quality breakdown and set summary during enrolment, plus a live camera-state line in the viewfinder. Internal builds only.")
+            }
+            #endif
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)

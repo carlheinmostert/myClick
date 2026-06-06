@@ -12,6 +12,19 @@ public protocol FaceDetecting {
 public struct FaceDetector: FaceDetecting {
     public init() {}
 
+    // Smile-metric tuning (Refs #42). FIRST-GUESS values — calibrate against the gated debug readout, which
+    // shows the raw `smile` number during real enrolments. The smile signal is corner LIFT (how far the mouth
+    // corners sit above the lip centre) normalised by mouth width, optionally widened by the mouth aspect
+    // ratio. Tune, don't trust blindly.
+    /// Corner-lift / mouth-width ratio that maps to a full smile (1.0). A relaxed mouth sits near 0; a broad
+    /// smile lifts the corners well above centre. Calibrate against the debug readout.
+    static let smileLiftRef: Double = 0.10
+    /// Mouth aspect ratio (width / height) that reads as a full smile for the secondary term. A neutral mouth
+    /// is narrower/taller; a smile stretches wide. Calibrate against the debug readout.
+    static let smileAspectRef: Double = 3.4
+    /// Weight of the aspect-ratio term in the blended smile score (0 = lift only). Secondary by design.
+    static let smileAspectWeight: Double = 0.35
+
     /// Throws if Vision fails. Callers treat a throw as "cannot decide" and fail closed;
     /// a genuine no-face image returns an empty array (not a throw).
     ///
@@ -64,12 +77,14 @@ public struct FaceDetector: FaceDetecting {
             let rect = CGRect(x: bb.minX * w, y: (1 - bb.maxY) * h, width: bb.width * w, height: bb.height * h)
             let lmObs: VNFaceObservation? = i < landmarks.count ? landmarks[i] : nil
             let eyes = lmObs.map { eyeCentres($0, boundingBox: $0.boundingBox, imageW: w, imageH: h) } ?? (nil, nil)
+            let smile = lmObs.flatMap { smileMetric($0) }
             return FaceBox(rect: rect.integral.intersection(bounds),
                            yaw: obs.yaw?.doubleValue,
                            pitch: obs.pitch?.doubleValue,
                            roll: obs.roll?.doubleValue,
                            leftEye: eyes.0,
-                           rightEye: eyes.1)
+                           rightEye: eyes.1,
+                           smile: smile)
         }
     }
 
@@ -98,5 +113,53 @@ public struct FaceDetector: FaceDetecting {
             return CGPoint(x: imgX, y: imgY)
         }
         return (centre(of: landmarks.leftEye), centre(of: landmarks.rightEye))
+    }
+
+    /// A 0..1 smile signal from the mouth's `outerLips` region. Returns nil when `outerLips` is empty (the
+    /// Revision2 fallback may not populate it), which makes enrolment treat the smile factor as absent.
+    ///
+    /// `outerLips.normalizedPoints` are in the FACE BOUNDING-BOX space (bottom-left origin, higher y = higher
+    /// on the face), so a real smile lifts the corner points ABOVE the lip centre. We work directly in that
+    /// normalised space: lift and width are both box-relative ratios, so no pixel mapping is needed.
+    ///   - corners: leftmost and rightmost points by x (the mouth corners).
+    ///   - centre:  the mean of all points (the lip centre).
+    ///   - lift:    `(meanCornerY - centreY) / mouthWidth` — positive when the corners sit above centre.
+    /// A secondary mouth-aspect term (width / height) nudges wide grins up. Both are normalised to 0..1 by
+    /// the tunable `smileLiftRef` / `smileAspectRef` and blended by `smileAspectWeight`, then clamped.
+    private static func smileMetric(_ obs: VNFaceObservation) -> Double? {
+        guard let region = obs.landmarks?.outerLips, region.pointCount > 0 else { return nil }
+        let pts = region.normalizedPoints
+        guard pts.count >= 3 else { return nil }
+
+        var minX = pts[0].x, maxX = pts[0].x
+        var minY = pts[0].y, maxY = pts[0].y
+        var leftCorner = pts[0], rightCorner = pts[0]
+        var sx: CGFloat = 0, sy: CGFloat = 0
+        for p in pts {
+            if p.x < minX { minX = p.x; leftCorner = p }
+            if p.x > maxX { maxX = p.x; rightCorner = p }
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+            sx += p.x; sy += p.y
+        }
+        let n = CGFloat(pts.count)
+        let centreY = sy / n
+        let mouthWidth = maxX - minX
+        let mouthHeight = maxY - minY
+        let eps: CGFloat = 1e-4
+        guard mouthWidth > eps else { return nil }
+
+        let cornerYAvg = (leftCorner.y + rightCorner.y) / 2
+        // SIGN NOTE: normalizedPoints use a bottom-left origin (higher y = higher on the face), so a smile
+        // should make `lift` POSITIVE (corners above centre). This is a FIRST GUESS confirmable only on
+        // device — if smile reads LOW for an obvious grin, flip the sign on THIS one line (like matches()).
+        let lift = Double((cornerYAvg - centreY) / max(mouthWidth, eps))
+
+        let liftTerm = max(0, min(1, lift / smileLiftRef))
+        // Secondary: a wide grin stretches the mouth (high width/height). Normalised against a neutral-ish ref.
+        let aspect = Double(mouthWidth / max(mouthHeight, eps))
+        let aspectTerm = max(0, min(1, aspect / smileAspectRef))
+
+        let blended = (1 - smileAspectWeight) * liftTerm + smileAspectWeight * aspectTerm
+        return max(0, min(1, blended))
     }
 }

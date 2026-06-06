@@ -31,9 +31,86 @@ final class CameraSession: NSObject {
 
     private(set) var position: AVCaptureDevice.Position
     private var videoInput: AVCaptureDeviceInput?
+
+    /// One-time session-graph setup guard (camera-flip jam fix, issue #99). `configure()` is called from
+    /// EVERY `ViewfinderView.onAppear`, and `stop()` only `stopRunning()`s — it never removes inputs or
+    /// outputs. So returning from Settings (a second onAppear) would call `configure()` again and re-add
+    /// the already-attached input: `canAddInput` returns false, `addInput`'s failure path nils
+    /// `videoInput`/`hasInput` while the real input stays attached (orphaned), and the next flip can
+    /// neither add the new camera (orphan still attached) nor remove the orphan (`previous == nil`) — it
+    /// ends input-less. The session graph (preset/inputs/outputs) survives a `stop()`, so it must be built
+    /// exactly ONCE; the orientation observers are re-registered on every `configure()` because `stop()`
+    /// removes them.
+    private var isConfigured = false
+
+    /// DIAGNOSTIC (camera-flip/mirror, issue #4 readout): the orientation value last passed to
+    /// `.oriented(...)` in `cgImage(from buffer:)`. Observability only — it records what the existing
+    /// pipeline already computes; it changes nothing about what is computed or applied.
+    private(set) var lastOrientation: CGImagePropertyOrientation = .up
+
+    /// DIAGNOSTIC (front/selfie attach failure, issue #67 readout): the EXACT outcome of the last
+    /// flip/select swap, recorded at the precise step that decided it. Observability only — it records
+    /// what the existing swap path already does; it changes NO switching behaviour. Surfaced via
+    /// `debugCameraState` so the viewfinder `cam` line shows why a flip-to-front stayed on back.
+    /// Candidate values (set by `makeInput` and `swap`):
+    ///   - `"<pos>: device-nil"`            — `AVCaptureDevice.default(...)` returned nil for that position.
+    ///   - `"<pos>: input-throw: <desc>"`   — `AVCaptureDeviceInput(device:)` threw.
+    ///   - `"flip-><pos>: ABORT (<reason>)"`— acquire failed; the prior makeInput reason is folded in.
+    ///   - `"flip-><pos>: canAddInput=FALSE (session rejected; reAdd previous) | preset=<p> zsl=<b> rc=<b>"`
+    ///   - `"flip-><pos>: OK"`              — new input added successfully.
+    ///   - `"flip-><pos>: re-added previous"`/`"flip-><pos>: input-less"` — recovery outcomes.
+    private(set) var lastSwapReason: String = ""
+
+    /// DIAGNOSTIC readout string for the gated developer panel: the CACHED `position`, the ACTUAL
+    /// attached input device's position (to catch a desync between the two), and the orientation enum
+    /// last applied. Example: `back/back right` or `back/front leftMirrored`. Read-only — no side effects.
+    var debugCameraState: String {
+        let cached = (position == .front) ? "front" : "back"
+        let device: String
+        switch videoInput?.device.position {
+        case .some(.front): device = "front"
+        case .some(.back):  device = "back"
+        case .some(.unspecified): device = "unspecified"
+        case .some: device = "other"
+        case .none: device = "none"
+        }
+        let base = "\(cached)/\(device) \(String(describing: lastOrientation))"
+        // DIAGNOSTIC (issue #67): append the last swap outcome so a failed flip-to-front is visible on
+        // the live `cam` line, e.g. `cam back/back right | flip->front: canAddInput=FALSE ...`. One short
+        // line (it can wrap). Observability only — appending a recorded string changes no behaviour.
+        return lastSwapReason.isEmpty ? base : "\(base) | \(lastSwapReason)"
+    }
     /// True once a video input has successfully attached. Read by the owner so a session that came up
     /// with no input is observable (fail loud) rather than sitting on an eternal spinner.
     private(set) var hasInput: Bool = false
+
+    /// Self-heal attempt counter (camera-flip robustness, issue #4). `recoverInputIfNeeded()` re-acquires
+    /// SOME camera whenever the session is left input-less, retrying up to a small cap so it can never
+    /// spin forever if the hardware is genuinely unavailable. Reset to 0 the moment an input is attached.
+    private var inputRecoveryAttempts = 0
+
+    /// True WHILE a camera switch/select is reconfiguring the session (camera-flip jam fix, issue #4).
+    /// `switchCamera`/`select` early-out if a switch is already in flight, so a rapid double-tap can't
+    /// reconfigure the session mid-reconfiguration (the timing-dependent path that left the session
+    /// input-less and "stuck on selfie"). `CameraSession` is a plain `NSObject` (not an
+    /// `ObservableObject`), so this is a lock-guarded flag rather than `@Published`; the owning
+    /// `ObservableObject` (viewfinder / enrolment) mirrors it into its own `@Published` via
+    /// `onSwitchingChanged` so SwiftUI can disable the flip button while it is set.
+    private let switchingLock = NSLock()
+    private var _isSwitching: Bool = false
+    var isSwitching: Bool {
+        switchingLock.lock(); defer { switchingLock.unlock() }; return _isSwitching
+    }
+    /// Notified (on the MAIN thread) whenever `isSwitching` flips, so the owning model can mirror it
+    /// into a `@Published` for the flip button's `.disabled(...)`. Set by the owner.
+    var onSwitchingChanged: ((Bool) -> Void)?
+
+    /// Set the switching flag under the lock and notify the owner on the main thread. Called on the
+    /// camera `queue` at the start (true) and end (false) of a switch/select reconfiguration.
+    private func setSwitching(_ value: Bool) {
+        switchingLock.lock(); _isSwitching = value; switchingLock.unlock()
+        DispatchQueue.main.async { [weak self] in self?.onSwitchingChanged?(value) }
+    }
 
     /// Cached window-scene interface orientation, used to choose the upright
     /// `CGImagePropertyOrientation`. Updated on the MAIN thread (configure + device-orientation
@@ -51,8 +128,9 @@ final class CameraSession: NSObject {
     }
 
     func configure() {
-        // configure() is called from SwiftUI .onAppear on the main thread. Start watching the
-        // device orientation and seed the cache with the current interface orientation.
+        // configure() is called from SwiftUI .onAppear on the main thread. The orientation observers are
+        // removed in stop() (onDisappear), so (re)register them on EVERY appear and seed the cache with
+        // the current interface orientation. This part must run each time.
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         NotificationCenter.default.addObserver(
             self,
@@ -61,6 +139,13 @@ final class CameraSession: NSObject {
             object: nil)
         refreshInterfaceOrientation()
 
+        // Inputs/outputs survive a stop() (only stopRunning() is called), so configuring them again on a
+        // re-appear (e.g. returning from Settings) double-adds the input: canAddInput becomes false, the
+        // failure path nils videoInput, and the live input is orphaned -> the flip then jams. Set up the
+        // session graph ONCE. (#99)
+        guard !isConfigured else { return }
+        isConfigured = true
+
         session.beginConfiguration()
         session.sessionPreset = .photo
         addInput(for: position)
@@ -68,7 +153,22 @@ final class CameraSession: NSObject {
         if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
         if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
         configureResponsiveCapture()
+        pinConnectionMirroringOff()
         session.commitConfiguration()
+    }
+
+    /// Belt-and-suspenders for the camera-flip/mirror bug (issue #4): pin AVFoundation's own mirroring
+    /// OFF on the video-data-output connection so it never adds a mirror on top of the deterministic
+    /// `.oriented(...)` transform we already apply in `cgImage(from:)`. Without this, AVFoundation can
+    /// auto-mirror the front camera at the connection level (in addition to our `...Mirrored` orientation),
+    /// and after a flip the auto-mirror state can lag the cached position. Capability-gated
+    /// (`isVideoMirroringSupported`) — older paths simply skip it, never a crash. Must be called inside a
+    /// session configuration block.
+    private func pinConnectionMirroringOff() {
+        guard let connection = videoOutput.connection(with: .video),
+              connection.isVideoMirroringSupported else { return }
+        connection.automaticallyAdjustsVideoMirroring = false
+        connection.isVideoMirrored = false
     }
 
     /// Zero-shutter-lag + responsive capture (issue #40). These make the GRAB instant: the frame that
@@ -116,47 +216,195 @@ final class CameraSession: NSObject {
         }
     }
 
-    /// Flip between the rear (photograph others) and front (selfie) cameras.
+    /// Flip between the rear (photograph others) and front (selfie) cameras. Routes through the shared
+    /// `swap(to:)` so the flip can never end with NO camera attached (camera-flip robustness, issue #4).
     func switchCamera() {
-        queue.async {
-            self.session.beginConfiguration()
-            if let current = self.videoInput { self.session.removeInput(current) }
-            self.position = (self.position == .back) ? .front : .back
-            self.addInput(for: self.position)
-            self.session.commitConfiguration()
-        }
+        let target: AVCaptureDevice.Position = (position == .back) ? .front : .back
+        swap(to: target)
     }
 
     /// Point the running session at a specific camera position. A no-op if it is already there, so
-    /// re-selecting the current camera doesn't churn the session. Reuses the same swap plumbing as
-    /// `switchCamera()`.
+    /// re-selecting the current camera doesn't churn the session. Routes through the same `swap(to:)`
+    /// plumbing as `switchCamera()` (issue #4) so a failed select can never leave the session input-less.
     func select(position target: AVCaptureDevice.Position) {
-        queue.async {
-            guard self.position != target else { return }
-            self.session.beginConfiguration()
-            if let current = self.videoInput { self.session.removeInput(current) }
-            self.position = target
-            self.addInput(for: self.position)
-            self.session.commitConfiguration()
+        guard position != target else { return }
+        swap(to: target)
+    }
+
+    /// Build a fresh wide-angle `AVCaptureDeviceInput` for `position` WITHOUT touching the session.
+    /// Returns `nil` on any failure (no such camera, or the input can't be constructed). Pure
+    /// acquisition — no side effects — so `swap`/recovery can acquire the new camera BEFORE removing the
+    /// old one and abort cleanly if it can't be had.
+    private func makeInput(for position: AVCaptureDevice.Position) -> AVCaptureDeviceInput? {
+        // DIAGNOSTIC (issue #67): a precise position tag for the reason string. Behaviour is unchanged —
+        // this still returns the input on success or nil on either failure; we only RECORD which failure.
+        let posTag = (position == .front) ? "front" : (position == .back ? "back" : "other")
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position) else {
+            // The system has no wide-angle camera for this position (or it is unavailable to us right now).
+            lastSwapReason = "\(posTag): device-nil"
+            log.error("camera: makeInput device-nil for position \(position.rawValue, privacy: .public)")
+            return nil
+        }
+        // try? -> do/catch so the throw reason is no longer swallowed. Return value is identical
+        // (the constructed input, or nil on throw) — only the recorded reason + log are added.
+        do {
+            return try AVCaptureDeviceInput(device: device)
+        } catch {
+            lastSwapReason = "\(posTag): input-throw: \(error.localizedDescription)"
+            log.error("camera: makeInput input-throw for position \(position.rawValue, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return nil
         }
     }
 
-    private func addInput(for position: AVCaptureDevice.Position) {
+    /// The single, robust camera-swap path shared by `switchCamera()` and `select(position:)`
+    /// (camera-flip robustness, issue #4). The invariant it guarantees: a swap NEVER ends with the
+    /// session input-less.
+    ///
+    /// 1. DEBOUNCE: a tap while a switch is in flight is dropped (`_isSwitching` guard), so a rapid
+    ///    double-tap can't reconfigure the session mid-reconfiguration (the original jam).
+    /// 2. ACQUIRE-FIRST: build the NEW input before removing the old one. If the new camera can't be
+    ///    acquired, ABORT before any reconfiguration — the current camera stays live, never a jam.
+    /// 3. Only then remove the previous input and add the new one. If the add fails, re-attach the
+    ///    previous input; if even that fails, leave it input-less and let `recoverInputIfNeeded()`
+    ///    self-heal. We never finish a swap stuck on no camera.
+    private func swap(to target: AVCaptureDevice.Position) {
+        queue.async {
+            guard !self._isSwitching else { return }
+            self.setSwitching(true)
+            defer { self.setSwitching(false) }
+
+            // DIAGNOSTIC (issue #67): a short target tag for the swap-outcome reason string.
+            let targetTag = (target == .front) ? "front" : (target == .back ? "back" : "other")
+
+            // ACQUIRE-FIRST: get the new camera before disturbing the live one. If we can't, abort —
+            // the current input is untouched and the camera stays live (no jam, no input-less state).
+            guard let newInput = self.makeInput(for: target) else {
+                // DIAGNOSTIC (issue #67): makeInput already recorded WHY (device-nil / input-throw);
+                // fold that into the swap-level ABORT note so the `cam` line names both the step and reason.
+                let acquireReason = self.lastSwapReason
+                self.lastSwapReason = "flip->\(targetTag): ABORT (\(acquireReason))"
+                self.log.error("camera: could not acquire input for target \(target.rawValue, privacy: .public) — keeping current camera (\(acquireReason, privacy: .public))")
+                return
+            }
+
+            let previous = self.videoInput
+            self.session.beginConfiguration()
+            if let previous { self.session.removeInput(previous) }
+
+            if self.session.canAddInput(newInput) {
+                self.session.addInput(newInput)
+                self.videoInput = newInput
+                self.position = target
+                self.hasInput = true
+                self.inputRecoveryAttempts = 0
+                // DIAGNOSTIC (issue #67): the new input attached — the flip succeeded.
+                self.lastSwapReason = "flip->\(targetTag): OK"
+            } else if let previous, self.session.canAddInput(previous) {
+                // The new input can't be added (e.g. transient resource contention). Re-attach the
+                // previous input so the session is never input-less; leave `position` unchanged. The
+                // flip is a no-op with the current camera still live, so we stay quiet (no false error).
+                self.session.addInput(previous)
+                self.videoInput = previous
+                self.hasInput = true
+                self.inputRecoveryAttempts = 0
+                // DIAGNOSTIC (issue #67): this is the CONFIRMED symptom — the session REFUSED the front
+                // input (`canAddInput=FALSE`) and we re-added the previous (back) camera, so the flip
+                // silently stayed on back. Capture the photoOutput/ZSL state at this exact moment, since
+                // an active zero-shutter-lag / responsive-capture config on the still output is the prime
+                // suspect for the session rejecting the second video input.
+                self.lastSwapReason = "flip->\(targetTag): canAddInput=FALSE (session rejected; reAdd previous)"
+                self.log.error("camera: flip->\(targetTag, privacy: .public) canAddInput=FALSE; reAdd previous | preset=\(self.session.sessionPreset.rawValue, privacy: .public) zsl=\(self.photoOutput.isZeroShutterLagEnabled, privacy: .public) rc=\(self.photoOutput.isResponsiveCaptureEnabled, privacy: .public)")
+            } else {
+                // Neither the new nor the previous input could be attached. Mark input-less so the
+                // self-heal below re-acquires SOME camera (it never gives up silently, and fails loud
+                // via the existing path only after the retry cap).
+                self.videoInput = nil
+                self.hasInput = false
+                // DIAGNOSTIC (issue #67): neither input attached — left input-less for the self-heal.
+                // Same preset/ZSL snapshot as above, since it is the same suspected rejection cause.
+                self.lastSwapReason = "flip->\(targetTag): input-less (neither added)"
+                self.log.error("camera: flip->\(targetTag, privacy: .public) input-less; neither added | preset=\(self.session.sessionPreset.rawValue, privacy: .public) zsl=\(self.photoOutput.isZeroShutterLagEnabled, privacy: .public) rc=\(self.photoOutput.isResponsiveCaptureEnabled, privacy: .public)")
+            }
+
+            self.pinConnectionMirroringOff()
+            self.session.commitConfiguration()
+
+            // GUARANTEE: if we ended up without an input, schedule the self-heal so the session
+            // re-acquires a camera within a fraction of a second — the flip can never stay stuck.
+            self.recoverInputIfNeeded()
+        }
+    }
+
+    /// Self-heal: never stay input-less (camera-flip robustness, issue #4). If the session has a video
+    /// input, this is a no-op (and resets the attempt counter). Otherwise it re-attaches SOME camera —
+    /// the current position first, then the other — retrying up to a small cap so it can never spin
+    /// forever if the hardware is genuinely unavailable. After the cap it fails LOUD once via the
+    /// existing `cameraSessionDidFailInput` path (project rule: no silent fallbacks). Runs on `queue`.
+    private func recoverInputIfNeeded() {
+        guard videoInput == nil else { inputRecoveryAttempts = 0; return }
+        guard inputRecoveryAttempts < 5 else {
+            log.error("camera: input recovery gave up after \(self.inputRecoveryAttempts, privacy: .public) attempts")
+            announceInputFailure(for: position)
+            return
+        }
+        inputRecoveryAttempts += 1
+        queue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.videoInput == nil else { self?.inputRecoveryAttempts = 0; return }
+            self.session.beginConfiguration()
+            for pos in [self.position, self.position == .back ? .front : .back] {
+                if let input = self.makeInput(for: pos), self.session.canAddInput(input) {
+                    self.session.addInput(input)
+                    self.videoInput = input
+                    self.position = pos
+                    self.hasInput = true
+                    break
+                }
+            }
+            self.pinConnectionMirroringOff()
+            self.session.commitConfiguration()
+            // Keep trying up to the cap (or reset/return now that an input is attached).
+            self.recoverInputIfNeeded()
+        }
+    }
+
+    /// COLD-START input attach used only by `configure()`. Attaches the wide-angle camera for `position`;
+    /// returns `true` on success. On failure it clears `hasInput`/`videoInput`, logs, and (when
+    /// `announceFailure`) surfaces a loud error so a session that comes up with no camera shows an error
+    /// state, never an eternal spinner. Must be called inside a session configuration block.
+    ///
+    /// The flip/select path NO LONGER routes through here — it uses `makeInput` + `swap(to:)`, which
+    /// acquire the new camera BEFORE removing the old one and self-heal via `recoverInputIfNeeded()` so a
+    /// swap can never end input-less (camera-flip robustness, issue #4). `announceFailure` is retained so
+    /// the cold-start call keeps its fail-loud default.
+    @discardableResult
+    private func addInput(for position: AVCaptureDevice.Position, announceFailure: Bool = true) -> Bool {
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else {
-            // No usable input attached. Surface it loudly (project rule: no silent fallbacks) so the
-            // owner can show an error state instead of waiting forever on frames that never come.
             hasInput = false
             videoInput = nil
             log.error("camera input failed to attach for position \(position.rawValue, privacy: .public)")
-            assertionFailure("CameraSession could not attach a video input for the requested position")
-            delegate?.cameraSessionDidFailInput(self)
-            return
+            if announceFailure {
+                // Surface it loudly (project rule: no silent fallbacks) so the owner can show an error
+                // state instead of waiting forever on frames that never come.
+                assertionFailure("CameraSession could not attach a video input for the requested position")
+                delegate?.cameraSessionDidFailInput(self)
+            }
+            return false
         }
         session.addInput(input)
         videoInput = input
         hasInput = true
+        return true
+    }
+
+    /// Announce a genuine input failure loudly (assertion + delegate). Called by `recoverInputIfNeeded()`
+    /// only after the self-heal retry cap is exhausted, so the session really is left without a camera and
+    /// the hardware is genuinely unavailable. Kept separate so the swap/recovery path stays quiet while it
+    /// still has a working camera or is mid-retry (no false `.noInput`).
+    private func announceInputFailure(for _: AVCaptureDevice.Position) {
+        assertionFailure("CameraSession could not attach a video input for the requested position")
+        delegate?.cameraSessionDidFailInput(self)
     }
 
     func start() { queue.async { if !self.session.isRunning { self.session.startRunning() } } }
@@ -198,7 +446,14 @@ final class CameraSession: NSObject {
         orientationLock.lock()
         let io = cachedInterfaceOrientation
         orientationLock.unlock()
-        return Self.orientation(for: io, position: position)
+        // Derive the front/back determination from the ACTUAL attached input device, not the cached
+        // `self.position`. `videoInput?.device.position` is the camera actually producing the pixels, so
+        // the mirror can never disagree with the live image even if the cached `self.position` drifts out
+        // of sync during a session (the camera-flip/mirror regression, issue #4). When the two are in
+        // sync this is identical behaviour — no regression risk. Fall back to the cached position only if
+        // no input is attached. Record the value actually applied for the diagnostic readout.
+        let actualPosition = videoInput?.device.position ?? position
+        return Self.orientation(for: io, position: actualPosition)
     }
 
     /// Maps the window-scene interface orientation + camera position to the
@@ -230,7 +485,11 @@ final class CameraSession: NSObject {
 
     private func cgImage(from buffer: CMSampleBuffer) -> CGImage? {
         guard let pb = CMSampleBufferGetImageBuffer(buffer) else { return nil }
-        let ci = CIImage(cvPixelBuffer: pb).oriented(uprightOrientation())
+        let orientation = uprightOrientation()
+        // DIAGNOSTIC: record the orientation actually applied (observability only — same value still
+        // passed straight to `.oriented(...)`; nothing about the computation or application changes).
+        lastOrientation = orientation
+        let ci = CIImage(cvPixelBuffer: pb).oriented(orientation)
         return ciContext.createCGImage(ci, from: ci.extent)
     }
 }
