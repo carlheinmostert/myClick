@@ -1,6 +1,8 @@
 import CoreGraphics
 
-/// Adapts the lifted MobileFaceNetEmbedder (Data out) to RecognitionKit's Embedding type.
+/// Adapts the canonical MobileFaceNetEmbedder (Data out) to RecognitionKit's Embedding type.
+/// myClick consumes the embedder through this adapter; homefit consumes the
+/// public MobileFaceNetEmbedder type directly (see README.md).
 public struct FaceEmbedder {
     private let core: MobileFaceNetEmbedder
 
