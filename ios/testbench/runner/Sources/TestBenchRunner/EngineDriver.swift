@@ -57,7 +57,12 @@ func loadRoster(testbenchRoot: URL, devEmbedding: DevEmbedding) -> [EnrolledPers
             fputs("[TestBench] WARN: could not decode fixtures/roster.json (\(error)) — falling back to dev roster.\n", stderr)
         }
     }
-    return [EnrolledPerson(name: "dev", templates: devEmbedding.embeddings)]
+    // Wrap the dev embeddings as "legacy" QualityCaptures: the bench fixture carries only the math
+    // vectors (no pose label/score/angle), and recognition reads the embeddings, never the score.
+    let captures = devEmbedding.embeddings.map {
+        QualityCapture(pose: "legacy", embedding: $0, score: -1, yaw: 0, pitch: 0)
+    }
+    return [EnrolledPerson(name: "dev", captures: captures)]
 }
 
 /// FAST path: `RecognitionEngine.recognizeLive`. Mirrors the live viewfinder.

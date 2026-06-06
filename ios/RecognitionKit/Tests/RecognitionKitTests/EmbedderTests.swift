@@ -42,6 +42,14 @@ final class EmbedderTests: XCTestCase {
         let same = a1.cosineSimilarity(to: a2)
         let diff = a1.cosineSimilarity(to: b1)
         XCTAssertGreaterThan(same, diff)
+        // Absolute sanity bounds, not just relative ordering: a near-random or broken
+        // model can still satisfy same > diff (e.g. 0.51 > 0.50) while being useless. The
+        // Matcher's match threshold sits in roughly the 0.3-0.7 band depending on config,
+        // so a real embedder should clear ~0.6 comfortably for the same person and fall
+        // below ~0.5 for different people. These bounds bracket that band so a degenerate
+        // model fails loud rather than sliding through on ordering alone.
+        XCTAssertGreaterThan(same, 0.6, "same-person similarity should sit well above the match threshold")
+        XCTAssertLessThan(diff, 0.5, "different-person similarity should sit below the match threshold's safety margin")
     }
 
     func test_embed_isDeterministic() throws {
