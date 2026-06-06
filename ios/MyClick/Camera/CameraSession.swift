@@ -56,6 +56,11 @@ final class CameraSession: NSObject {
     /// with no input is observable (fail loud) rather than sitting on an eternal spinner.
     private(set) var hasInput: Bool = false
 
+    /// Self-heal attempt counter (camera-flip robustness, issue #4). `recoverInputIfNeeded()` re-acquires
+    /// SOME camera whenever the session is left input-less, retrying up to a small cap so it can never
+    /// spin forever if the hardware is genuinely unavailable. Reset to 0 the moment an input is attached.
+    private var inputRecoveryAttempts = 0
+
     /// True WHILE a camera switch/select is reconfiguring the session (camera-flip jam fix, issue #4).
     /// `switchCamera`/`select` early-out if a switch is already in flight, so a rapid double-tap can't
     /// reconfigure the session mid-reconfiguration (the timing-dependent path that left the session
@@ -175,87 +180,132 @@ final class CameraSession: NSObject {
         }
     }
 
-    /// Flip between the rear (photograph others) and front (selfie) cameras.
-    ///
-    /// RECOVER-ON-FAILURE (camera-flip jam fix, issue #4): if attaching the target camera fails mid
-    /// reconfiguration (timing-dependent, so the jam looked random), the session is NOT left input-less
-    /// and frozen on the last frame. We capture the previous input first, and if the target add fails we
-    /// re-attach the previous one and leave `position` unchanged — a failed flip is a no-op that keeps the
-    /// current camera live, never a freeze. DEBOUNCE: a second tap while a switch is in flight is dropped
-    /// (`isSwitching` guard), so a rapid double-tap can't reconfigure the session mid-reconfiguration.
+    /// Flip between the rear (photograph others) and front (selfie) cameras. Routes through the shared
+    /// `swap(to:)` so the flip can never end with NO camera attached (camera-flip robustness, issue #4).
     func switchCamera() {
-        queue.async {
-            guard !self._isSwitching else { return }
-            self.setSwitching(true)
-            defer { self.setSwitching(false) }
-
-            let previous = self.videoInput
-            let target: AVCaptureDevice.Position = (self.position == .back) ? .front : .back
-
-            self.session.beginConfiguration()
-            if let previous { self.session.removeInput(previous) }
-            if self.addInput(for: target, announceFailure: false) {
-                self.position = target
-            } else if let previous, self.session.canAddInput(previous) {
-                // Target add failed: re-attach the previous input so the session is never input-less.
-                // Leave `position` unchanged — the flip is a no-op, the current camera stays live, and we
-                // stay quiet (no false `.noInput`).
-                self.session.addInput(previous)
-                self.videoInput = previous
-                self.hasInput = true
-            } else {
-                // Target add failed AND the previous input can't be re-attached: the session really has no
-                // camera now. Announce loudly (project rule: no silent fallbacks).
-                self.announceInputFailure(for: target)
-            }
-            self.pinConnectionMirroringOff()
-            self.session.commitConfiguration()
-        }
+        let target: AVCaptureDevice.Position = (position == .back) ? .front : .back
+        swap(to: target)
     }
 
     /// Point the running session at a specific camera position. A no-op if it is already there, so
-    /// re-selecting the current camera doesn't churn the session. Reuses the same swap plumbing as
-    /// `switchCamera()`, including the recover-on-failure + debounce behaviour (issue #4): a failed add
-    /// re-attaches the previous input (never input-less), and a tap while a switch is in flight is dropped.
+    /// re-selecting the current camera doesn't churn the session. Routes through the same `swap(to:)`
+    /// plumbing as `switchCamera()` (issue #4) so a failed select can never leave the session input-less.
     func select(position target: AVCaptureDevice.Position) {
+        guard position != target else { return }
+        swap(to: target)
+    }
+
+    /// Build a fresh wide-angle `AVCaptureDeviceInput` for `position` WITHOUT touching the session.
+    /// Returns `nil` on any failure (no such camera, or the input can't be constructed). Pure
+    /// acquisition — no side effects — so `swap`/recovery can acquire the new camera BEFORE removing the
+    /// old one and abort cleanly if it can't be had.
+    private func makeInput(for position: AVCaptureDevice.Position) -> AVCaptureDeviceInput? {
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position) else {
+            return nil
+        }
+        return try? AVCaptureDeviceInput(device: device)
+    }
+
+    /// The single, robust camera-swap path shared by `switchCamera()` and `select(position:)`
+    /// (camera-flip robustness, issue #4). The invariant it guarantees: a swap NEVER ends with the
+    /// session input-less.
+    ///
+    /// 1. DEBOUNCE: a tap while a switch is in flight is dropped (`_isSwitching` guard), so a rapid
+    ///    double-tap can't reconfigure the session mid-reconfiguration (the original jam).
+    /// 2. ACQUIRE-FIRST: build the NEW input before removing the old one. If the new camera can't be
+    ///    acquired, ABORT before any reconfiguration — the current camera stays live, never a jam.
+    /// 3. Only then remove the previous input and add the new one. If the add fails, re-attach the
+    ///    previous input; if even that fails, leave it input-less and let `recoverInputIfNeeded()`
+    ///    self-heal. We never finish a swap stuck on no camera.
+    private func swap(to target: AVCaptureDevice.Position) {
         queue.async {
-            guard self.position != target else { return }
             guard !self._isSwitching else { return }
             self.setSwitching(true)
             defer { self.setSwitching(false) }
 
-            let previous = self.videoInput
+            // ACQUIRE-FIRST: get the new camera before disturbing the live one. If we can't, abort —
+            // the current input is untouched and the camera stays live (no jam, no input-less state).
+            guard let newInput = self.makeInput(for: target) else {
+                self.log.error("camera: could not acquire input for target \(target.rawValue, privacy: .public) — keeping current camera")
+                return
+            }
 
+            let previous = self.videoInput
             self.session.beginConfiguration()
             if let previous { self.session.removeInput(previous) }
-            if self.addInput(for: target, announceFailure: false) {
+
+            if self.session.canAddInput(newInput) {
+                self.session.addInput(newInput)
+                self.videoInput = newInput
                 self.position = target
+                self.hasInput = true
+                self.inputRecoveryAttempts = 0
             } else if let previous, self.session.canAddInput(previous) {
-                // Target add failed: re-attach the previous input, leave `position` unchanged, stay quiet.
+                // The new input can't be added (e.g. transient resource contention). Re-attach the
+                // previous input so the session is never input-less; leave `position` unchanged. The
+                // flip is a no-op with the current camera still live, so we stay quiet (no false error).
                 self.session.addInput(previous)
                 self.videoInput = previous
                 self.hasInput = true
+                self.inputRecoveryAttempts = 0
             } else {
-                // Target add failed AND recovery failed: no camera left — announce loudly.
-                self.announceInputFailure(for: target)
+                // Neither the new nor the previous input could be attached. Mark input-less so the
+                // self-heal below re-acquires SOME camera (it never gives up silently, and fails loud
+                // via the existing path only after the retry cap).
+                self.videoInput = nil
+                self.hasInput = false
             }
+
             self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
+
+            // GUARANTEE: if we ended up without an input, schedule the self-heal so the session
+            // re-acquires a camera within a fraction of a second — the flip can never stay stuck.
+            self.recoverInputIfNeeded()
         }
     }
 
-    /// Attach the wide-angle camera for `position`. Returns `true` on success. On failure it clears
-    /// `hasInput`/`videoInput` and logs, and returns `false` so the caller (`switchCamera`/`select`) can
-    /// RECOVER by re-attaching the previous input rather than leaving the session input-less and frozen on
-    /// the last frame (the "stuck on selfie" jam, issue #4). Must be called inside a session configuration
-    /// block.
+    /// Self-heal: never stay input-less (camera-flip robustness, issue #4). If the session has a video
+    /// input, this is a no-op (and resets the attempt counter). Otherwise it re-attaches SOME camera —
+    /// the current position first, then the other — retrying up to a small cap so it can never spin
+    /// forever if the hardware is genuinely unavailable. After the cap it fails LOUD once via the
+    /// existing `cameraSessionDidFailInput` path (project rule: no silent fallbacks). Runs on `queue`.
+    private func recoverInputIfNeeded() {
+        guard videoInput == nil else { inputRecoveryAttempts = 0; return }
+        guard inputRecoveryAttempts < 5 else {
+            log.error("camera: input recovery gave up after \(self.inputRecoveryAttempts, privacy: .public) attempts")
+            announceInputFailure(for: position)
+            return
+        }
+        inputRecoveryAttempts += 1
+        queue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.videoInput == nil else { self?.inputRecoveryAttempts = 0; return }
+            self.session.beginConfiguration()
+            for pos in [self.position, self.position == .back ? .front : .back] {
+                if let input = self.makeInput(for: pos), self.session.canAddInput(input) {
+                    self.session.addInput(input)
+                    self.videoInput = input
+                    self.position = pos
+                    self.hasInput = true
+                    break
+                }
+            }
+            self.pinConnectionMirroringOff()
+            self.session.commitConfiguration()
+            // Keep trying up to the cap (or reset/return now that an input is attached).
+            self.recoverInputIfNeeded()
+        }
+    }
+
+    /// COLD-START input attach used only by `configure()`. Attaches the wide-angle camera for `position`;
+    /// returns `true` on success. On failure it clears `hasInput`/`videoInput`, logs, and (when
+    /// `announceFailure`) surfaces a loud error so a session that comes up with no camera shows an error
+    /// state, never an eternal spinner. Must be called inside a session configuration block.
     ///
-    /// `announceFailure` gates the LOUD signal (assertion + `cameraSessionDidFailInput`). It defaults to
-    /// `true` so cold start (`configure()`) keeps its fail-loud behaviour — a session that comes up with no
-    /// camera surfaces an error state, never an eternal spinner. The flip/select callers pass `false`: a
-    /// failed flip that RECOVERS the previous input is a no-op with the camera still live, so it must NOT
-    /// fire a false `.noInput` error (which would otherwise drop enrolment into a "no camera" screen even
-    /// though the camera is working). Those callers only announce if recovery ALSO fails.
+    /// The flip/select path NO LONGER routes through here — it uses `makeInput` + `swap(to:)`, which
+    /// acquire the new camera BEFORE removing the old one and self-heal via `recoverInputIfNeeded()` so a
+    /// swap can never end input-less (camera-flip robustness, issue #4). `announceFailure` is retained so
+    /// the cold-start call keeps its fail-loud default.
     @discardableResult
     private func addInput(for position: AVCaptureDevice.Position, announceFailure: Bool = true) -> Bool {
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
@@ -278,10 +328,10 @@ final class CameraSession: NSObject {
         return true
     }
 
-    /// Announce a genuine input failure loudly (assertion + delegate). Called by `switchCamera`/`select`
-    /// only when the target add failed AND recovery (re-attaching the previous input) also failed, so the
-    /// session really is left without a camera. Kept separate so the recover-on-failure callers can stay
-    /// quiet on a successful recovery (no false `.noInput`).
+    /// Announce a genuine input failure loudly (assertion + delegate). Called by `recoverInputIfNeeded()`
+    /// only after the self-heal retry cap is exhausted, so the session really is left without a camera and
+    /// the hardware is genuinely unavailable. Kept separate so the swap/recovery path stays quiet while it
+    /// still has a working camera or is mid-retry (no false `.noInput`).
     private func announceInputFailure(for _: AVCaptureDevice.Position) {
         assertionFailure("CameraSession could not attach a video input for the requested position")
         delegate?.cameraSessionDidFailInput(self)
