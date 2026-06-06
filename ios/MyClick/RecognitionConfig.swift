@@ -1,9 +1,30 @@
 import Foundation
 
-/// Spike-wide recognition tuning. The match threshold was calibrated on real faces:
-/// same-person cosine ~0.38 (one template), stranger ~0.10. 0.30 sits comfortably between,
-/// above strangers and below same-person (multi-template enrolment lifts same-person further).
-/// Tune on device.
-enum RecognitionConfig {
-    static let matchThreshold: Double = 0.30
+/// Spike-wide recognition + obscure tuning, gathered in one place so the values are auditable
+/// together rather than scattered across the obscurer files.
+///
+/// The match threshold was calibrated on real faces: same-person cosine ~0.38 (one template),
+/// stranger ~0.10. 0.30 sits comfortably between, above strangers and below same-person
+/// (multi-template enrolment lifts same-person further). Tune on device.
+///
+/// The obscure tuning is shared by all three obscurers (`FaceObscurer`, `EllipseObscurer`,
+/// `SegmentationObscurer`) — they read these from the injected config rather than each declaring
+/// its own copy. Per-strategy geometry that genuinely differs (ellipse vs head-region expansion)
+/// stays on the individual obscurers; only the values that are identical across strategies live here.
+struct RecognitionConfig {
+    /// Cosine-similarity cut-off for "this is a recognised face". Above strangers, below same-person.
+    var matchThreshold: Double = 0.30
+
+    /// Gaussian blur radius as a fraction of face-box width. Full-resolution faces can be 400+ px
+    /// wide; a fixed radius would be visibly insufficient, so the blur scales with face width.
+    var blurScale: Double = 0.6
+    /// Floor for the scaled blur radius so small faces are still genuinely obscured.
+    var minBlurRadius: Double = 8
+    /// Feather radius as a fraction of box width (soft mask edge) for the feathered obscurers.
+    var ellipseFeatherScale: Double = 0.12
+    /// Floor for the feather radius so small faces keep a soft edge.
+    var minEllipseFeather: Double = 3
+
+    /// The single shared tuning used everywhere unless a call site overrides it.
+    static let `default` = RecognitionConfig()
 }

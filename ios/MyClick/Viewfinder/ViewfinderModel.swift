@@ -89,7 +89,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
     private let fallbackDt: CGFloat = 1.0 / 15.0
 
     @MainActor
-    init(threshold: Double = RecognitionConfig.matchThreshold, store: RosterStore = RosterStore()) {
+    init(threshold: Double = RecognitionConfig.default.matchThreshold, store: RosterStore = RosterStore()) {
         self.store = store
         let pipeline = DefaultRecognitionPipeline(threshold: threshold)
         // Live viewfinder: fast feathered-ellipse mask (no per-frame ML).

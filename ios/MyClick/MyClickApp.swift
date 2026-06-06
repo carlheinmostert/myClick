@@ -15,7 +15,7 @@ struct MyClickApp: App {
                             NavigationLink {
                                 RosterListView(
                                     store: viewfinder.store,
-                                    pipeline: DefaultRecognitionPipeline(threshold: RecognitionConfig.matchThreshold),
+                                    pipeline: DefaultRecognitionPipeline(threshold: RecognitionConfig.default.matchThreshold),
                                     onChange: { viewfinder.refreshRoster() }
                                 )
                             } label: {
