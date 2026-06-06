@@ -1,15 +1,24 @@
 //
-//  MobileFaceNetEmbedder.swift  (bench)
+//  MobileFaceNetEmbedder.swift
 //
-//  macOS-compatible mirror of
-//  app/ios/Runner/MobileFaceNetEmbedder.swift. The iOS file imports
-//  UIKit purely for namespace consistency with the rest of the channel;
-//  the embedder itself only uses CoreML + CoreImage + Accelerate which
-//  are identical on macOS. The model file (MobileFaceNet.mlmodel) is
-//  copied byte-for-byte from the iOS target and ships as a SwiftPM
-//  resource that's compiled to .mlmodelc at `swift build` time.
+//  CANONICAL source of the MobileFaceNet face embedder.
 //
-//  Contract is unchanged from iOS:
+//  This file (in the RecognitionKit SwiftPM package) is the single owner
+//  of the embedder. Consumers — myClick's iOS app and homefit's
+//  app/ios/Runner — depend on RecognitionKit as a tag-pinned git
+//  dependency and DO NOT keep a local copy. Any normalisation, dtype, or
+//  preprocessing change lands here once and flows to every consumer; see
+//  README.md for the consumption note. (Historically two manually-synced
+//  copies existed — this package now replaces them.)
+//
+//  The embedder uses only CoreML + CoreImage + Accelerate, all of which
+//  behave identically on iOS and macOS, so the package builds and runs the
+//  same on a Mac bench as on device. The model file (MobileFaceNet.mlmodel)
+//  ships as a SwiftPM resource (see Package.swift `resources:`) and is
+//  compiled to .mlmodelc at `swift build` time, so an external consumer
+//  gets the model with the package.
+//
+//  Contract (stable across consumers and unchanged here):
 //   - Input:  Float32 (1,3,112,112) NCHW, RGB, normalized (px-127.5)/128.0.
 //   - Output: Float32 (1,512), L2-normalized (we re-normalize defensively).
 //   - embed(face:) returns a 2048-byte little-endian Data blob.
@@ -27,7 +36,7 @@ import CoreImage
 import Vision
 import Accelerate
 
-enum MobileFaceNetEmbedderError: Error {
+public enum MobileFaceNetEmbedderError: Error {
     case modelNotBundled
     case modelLoadFailed(String)
     case preprocessingFailed(String)
@@ -35,13 +44,13 @@ enum MobileFaceNetEmbedderError: Error {
     case outputShapeMismatch(String)
 }
 
-final class MobileFaceNetEmbedder {
+public final class MobileFaceNetEmbedder {
 
-    static let shared = MobileFaceNetEmbedder()
+    public static let shared = MobileFaceNetEmbedder()
 
-    static let embeddingDimension: Int = 512
-    static let embeddingByteLength: Int = embeddingDimension * 4
-    static let modelVersion: Int = 1
+    public static let embeddingDimension: Int = 512
+    public static let embeddingByteLength: Int = embeddingDimension * 4
+    public static let modelVersion: Int = 1
 
     private let lock = DispatchQueue(label: "camera.myclick.recognitionkit.embedder")
     private var model: MLModel?
@@ -53,7 +62,7 @@ final class MobileFaceNetEmbedder {
 
     /// Generate the 2048-byte (512 FP32) embedding for a face CGImage.
     /// Caller passes a roughly-tight face crop; we resize to 112x112 here.
-    func embed(face: CGImage) throws -> Data {
+    public func embed(face: CGImage) throws -> Data {
         try loadIfNeeded()
 
         guard let model = model,
@@ -99,7 +108,7 @@ final class MobileFaceNetEmbedder {
 
     /// Cosine similarity between two L2-normalized embedding blobs.
     /// Returns dot product (== cosine because both are unit-norm).
-    static func cosineSimilarity(_ a: Data, _ b: Data) -> Double {
+    public static func cosineSimilarity(_ a: Data, _ b: Data) -> Double {
         guard a.count == embeddingByteLength,
               b.count == embeddingByteLength else {
             return Double.nan
