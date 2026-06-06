@@ -451,6 +451,15 @@ struct ReviewView: View {
             }
             // Trust chip — hidden while zoomed (clutter in inspect mode, build 39).
             if let item = queue.current, !zoomed { trustChip(item) }
+            // Recognition-unavailable banner (issue #59): when the embedding pipeline was wholly down for
+            // this capture, EVERY face fell to fail-closed/hidden — including the user's own enrolled
+            // people. That is correct (better to obscure than leak) but it inverts the promise, so we say
+            // so plainly here rather than let the user think the app misbehaved. Non-blocking: triage
+            // still works, and tap-to-show on any face is still available. Hidden while zoomed, like the
+            // trust chip. Shown only for a `.ready` card (a placeholder/failed card has no decided faces).
+            if let item = queue.current, item.status == .ready, item.recognitionUnavailable, !zoomed {
+                recognitionUnavailableBanner
+            }
             Spacer()
         }
         .padding(.horizontal, 16)
@@ -684,6 +693,22 @@ struct ReviewView: View {
             .font(.caption.bold()).foregroundStyle(.white)
             .padding(.horizontal, 10).padding(.vertical, 6)
             .background(.black.opacity(0.5), in: Capsule())
+    }
+
+    /// Recognition-unavailable banner (issue #59). Same chip idiom as `trustChip` (capsule, dark
+    /// backing, white text) so it reads as part of the header rather than an alert, but with an icon and
+    /// a plain-English line because it is a state the user MUST be able to tell apart from a stray blur.
+    /// Mono white-on-dark — meaning is carried by the icon + words, not colour (no colour-coding rule).
+    private var recognitionUnavailableBanner: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+            Text("Recognition unavailable — everyone obscured")
+        }
+        .font(.caption.bold()).foregroundStyle(.white)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(.black.opacity(0.5), in: Capsule())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Recognition unavailable. Everyone has been obscured.")
     }
 
     // MARK: edge docks (the sorting-table boundaries, issue #38)
