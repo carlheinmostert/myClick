@@ -32,6 +32,17 @@ final class CameraSession: NSObject {
     private(set) var position: AVCaptureDevice.Position
     private var videoInput: AVCaptureDeviceInput?
 
+    /// One-time session-graph setup guard (camera-flip jam fix, issue #99). `configure()` is called from
+    /// EVERY `ViewfinderView.onAppear`, and `stop()` only `stopRunning()`s — it never removes inputs or
+    /// outputs. So returning from Settings (a second onAppear) would call `configure()` again and re-add
+    /// the already-attached input: `canAddInput` returns false, `addInput`'s failure path nils
+    /// `videoInput`/`hasInput` while the real input stays attached (orphaned), and the next flip can
+    /// neither add the new camera (orphan still attached) nor remove the orphan (`previous == nil`) — it
+    /// ends input-less. The session graph (preset/inputs/outputs) survives a `stop()`, so it must be built
+    /// exactly ONCE; the orientation observers are re-registered on every `configure()` because `stop()`
+    /// removes them.
+    private var isConfigured = false
+
     /// DIAGNOSTIC (camera-flip/mirror, issue #4 readout): the orientation value last passed to
     /// `.oriented(...)` in `cgImage(from buffer:)`. Observability only — it records what the existing
     /// pipeline already computes; it changes nothing about what is computed or applied.
@@ -117,8 +128,9 @@ final class CameraSession: NSObject {
     }
 
     func configure() {
-        // configure() is called from SwiftUI .onAppear on the main thread. Start watching the
-        // device orientation and seed the cache with the current interface orientation.
+        // configure() is called from SwiftUI .onAppear on the main thread. The orientation observers are
+        // removed in stop() (onDisappear), so (re)register them on EVERY appear and seed the cache with
+        // the current interface orientation. This part must run each time.
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         NotificationCenter.default.addObserver(
             self,
@@ -126,6 +138,13 @@ final class CameraSession: NSObject {
             name: UIDevice.orientationDidChangeNotification,
             object: nil)
         refreshInterfaceOrientation()
+
+        // Inputs/outputs survive a stop() (only stopRunning() is called), so configuring them again on a
+        // re-appear (e.g. returning from Settings) double-adds the input: canAddInput becomes false, the
+        // failure path nils videoInput, and the live input is orphaned -> the flip then jams. Set up the
+        // session graph ONCE. (#99)
+        guard !isConfigured else { return }
+        isConfigured = true
 
         session.beginConfiguration()
         session.sessionPreset = .photo
