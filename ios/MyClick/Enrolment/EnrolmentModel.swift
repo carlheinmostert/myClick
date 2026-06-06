@@ -59,9 +59,10 @@ enum CameraAccessState: Equatable {
     case noInput           // session came up with no usable video input (fail loud)
 }
 
-/// Guided enrolment: prompts one pose at a time, auto-captures a template when the head pose
-/// matches and is held briefly, buzzes, and advances. Captures one embedding per pose so a
-/// single pose can be redone. Not @MainActor; @Published mutations are dispatched to main.
+/// Guided enrolment: prompts one pose at a time, instruments the live frame with a quality score and
+/// real-time guidance, and captures a template only when the operator taps the shutter (`captureNow`).
+/// Captures one embedding per pose so a single pose can be redone. Not @MainActor; @Published mutations
+/// are dispatched to main.
 final class EnrolmentModel: NSObject, ObservableObject {
     @Published var name: String = ""
     @Published var previewImage: CGImage?
@@ -87,6 +88,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// operator holds a pose. The number that climbs as the shot improves. nil before the first throttled
     /// score (and in the Simulator, which has no real signal). Display-only — never feeds a capture decision.
     @Published private(set) var liveScore: Double?
+
+    /// Real-time, plain-English guidance for the operator, recomputed on the same throttle as `liveScore`
+    /// from the detected face + sub-signals (rules in the throttled block of `offer()`). One hint at a
+    /// time, first failing condition wins; settles to "Looks good - tap to capture" when the frame is ready.
+    /// Display-only — guidance never auto-fires the shutter (the operator taps `captureNow`). nil before the
+    /// first throttled pass and whenever capture is disarmed.
+    @Published private(set) var liveHint: String?
 
     /// The frozen frame awaiting an Accept/Retake decision. This is the ONLY place a captured frame is held,
     /// in memory only, and it MUST be set to nil on accept, retake, reset, and any teardown — the frame is
@@ -126,15 +134,26 @@ final class EnrolmentModel: NSObject, ObservableObject {
     private let lock = NSLock()
     private var captures: [EnrolmentPose: QualityCapture] = [:]
     private var workingPose: EnrolmentPose = .straight
-    private var holdCount = 0
-    private let holdFramesRequired = 4   // debounce: ignore blurry mid-movement frames
+    /// The most recent live frame, kept so the manual shutter (`captureNow`) can run the capture pipeline
+    /// on exactly what the operator is looking at. Guarded by `lock`; zeroed on reset/stop (ADR-0004).
+    private var latestFrame: CGImage?
     /// The capture frozen for review, held until the operator taps Accept (commit) or Retake (discard).
-    /// While non-nil the offer() pipeline returns early so no new capture frames are processed.
+    /// While non-nil the offer() pipeline skips instrumentation so the review gate stays stable.
     private var pendingCapture: (pose: EnrolmentPose, capture: QualityCapture)?
     /// Free-running frame counter so the extra Vision quality pass (faceCaptureQuality + sub-signals)
     /// runs on a subset of frames — every 6th — keeping the live preview smooth.
     private var frameTick = 0
     private let scoreThrottle = 6
+
+    // Guidance thresholds (Refs #42). FIRST-GUESS starting values — calibrate on device against the gated
+    // debug readout, which shows the raw sub-signals (sharp / facePx / live) these compare against. Tune,
+    // don't trust blindly: the right numbers come from watching the readout during real enrolments.
+    /// Below this `sharpness` (variance-of-Laplacian) the frame reads soft -> "Hold still".
+    static let sharpnessHintBelow: Double = 80
+    /// Face-box width below this fraction of the frame width reads as a small/distant face -> "Move closer".
+    static let faceWidthFractionBelow: Double = 0.30
+    /// Mean luminance (0..1) below this reads as a dim scene -> "Find more light".
+    static let luminanceHintBelow: Double = 0.28
 
     /// - Parameters:
     ///   - existingID: pass an existing person's id to run enrolment in *recapture* mode — the finished
@@ -161,8 +180,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.lock()
         captures.removeAll()
         workingPose = .straight
-        holdCount = 0
         pendingCapture = nil
+        latestFrame = nil
         frameTick = 0
         lock.unlock()
         captured = []
@@ -172,6 +191,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         pendingSnapshot = nil
         pendingScore = nil
         liveScore = nil
+        liveHint = nil
         setConsistency = nil; setSpread = nil; setCoverageYaw = nil; setCoveragePitch = nil
         debugYaw = nil; debugPitch = nil; debugSharpness = nil; debugFacePx = nil
         // Disarm: chaining into the next person returns to the pre-Start gate (camera choice + Start),
@@ -248,11 +268,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
     }
     func stop() {
         camera.stop()
-        // Privacy invariant (ADR-0004): leaving the screen must not leave a captured frame in memory.
-        lock.lock(); pendingCapture = nil; lock.unlock()
+        // Privacy invariant (ADR-0004): leaving the screen must not leave a captured frame in memory —
+        // neither the frozen review snapshot nor the latest live frame the shutter would have used.
+        lock.lock(); pendingCapture = nil; latestFrame = nil; lock.unlock()
         DispatchQueue.main.async {
             self.pendingSnapshot = nil
             self.pendingScore = nil
+            self.liveHint = nil
         }
     }
 
@@ -281,7 +303,6 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.lock()
         captures[pose] = nil
         workingPose = pose
-        holdCount = 0
         pendingCapture = nil
         let capturedNow = Set(captures.keys)
         let committed = Array(captures.values)
@@ -310,10 +331,15 @@ final class EnrolmentModel: NSObject, ObservableObject {
         return EnrolledPerson(name: name, captures: ordered)
     }
 
-    /// Called per live frame on the camera background queue.
+    /// Called per live frame on the camera background queue. INSTRUMENTS ONLY — it never captures. It keeps
+    /// the preview live, stashes the latest frame for the manual shutter, and (throttled) publishes the live
+    /// score + sub-signals + plain-English guidance. The actual capture happens in `captureNow()` when the
+    /// operator taps the shutter (Refs #42 — auto-capture removed; capture is now an explicit manual action).
     private func offer(frame: CGImage, cameraIsFront: Bool) {
-        // ALWAYS update the preview so the live viewport shows in both states (pre-Start and armed),
-        // and mark the camera running on the first frame so the view leaves the "starting" placeholder.
+        // ALWAYS update the preview so the live viewport shows in both states (pre-Start and armed), keep the
+        // latest frame for the shutter, and mark the camera running on the first frame so the view leaves the
+        // "starting" placeholder.
+        lock.lock(); latestFrame = frame; lock.unlock()
         DispatchQueue.main.async {
             self.previewImage = frame
             if self.cameraState != .running { self.cameraState = .running }
@@ -324,77 +350,106 @@ final class EnrolmentModel: NSObject, ObservableObject {
         guard isCapturing else { return }
 
         // A decision is pending: a captured snapshot is frozen on the review gate awaiting Accept/Retake.
-        // Process NO capture frames while it stands (the preview above keeps updating underneath). This is
-        // the "Confirm" state of the per-pose machine — capture resumes only after accept/retake clears it.
+        // Run NO instrumentation while it stands so the readout stays frozen on the reviewed shot (the
+        // preview above keeps updating underneath). Instrumentation resumes after accept/retake clears it.
         lock.lock(); let awaiting = pendingCapture != nil; lock.unlock()
         guard !awaiting else { return }
 
         lock.lock(); let target = workingPose; let done = captures.count >= Self.allPoses.count
         frameTick &+= 1; let scoreThisFrame = frameTick % scoreThrottle == 0; lock.unlock()
-        guard !done else { return }
+        guard !done, scoreThisFrame else { return }
 
-        // The detect/count/pose-nil guard is broken into three explicit steps; this is behavior-identical
-        // to the original combined guard. Every reset (holdCount = 0), every early return, and the
-        // capture/advance path are preserved exactly. detected[0] replaces the old faces[0] 1:1.
-        let detected: [FaceBox]
-        do {
-            detected = try pipeline.detectFaces(in: frame)
-        } catch {
-            lock.lock(); holdCount = 0; lock.unlock()   // (matches the old `try?` failure -> reset hold path)
-            return
-        }
-        guard detected.count == 1 else {
-            lock.lock(); holdCount = 0; lock.unlock()   // no single face -> reset hold
-            return
-        }
-        guard let yaw = detected[0].yaw, let pitch = detected[0].pitch else {
-            lock.lock(); holdCount = 0; lock.unlock()   // single face but no pose -> reset hold
-            return
-        }
+        // Throttled live instrumentation + guidance (NEVER a capture decision). faceCaptureQuality,
+        // sharpness, and luminance are extra Vision / image passes, so they run only every `scoreThrottle`
+        // frames to keep the preview smooth. detectFaces here feeds the score + guidance only.
+        let live = scorer.faceCaptureQuality(frame)
+        let sharp = scorer.sharpness(frame)
+        let lum = scorer.meanLuminance(frame)
 
-        // Throttled live instrumentation (NOT a capture decision): the headline that climbs as the shot
-        // improves, plus the gated debug sub-signals. faceCaptureQuality + sharpness are extra Vision /
-        // image passes, so they run only every `scoreThrottle` frames to keep the preview smooth.
-        if scoreThisFrame {
-            let live = scorer.faceCaptureQuality(frame)
-            let sharp = scorer.sharpness(frame)
-            let facePx = Int(detected[0].rect.width.rounded())
-            DispatchQueue.main.async {
-                self.liveScore = live
-                self.debugYaw = yaw
-                self.debugPitch = pitch
-                self.debugSharpness = sharp
-                self.debugFacePx = facePx
+        // Resolve a single clear face (exactly one, with a yaw/pitch). Used both for the sub-signals and to
+        // drive the guidance rules. A nil here means rule 1 ("Center your face in the frame") fires.
+        let detected = (try? pipeline.detectFaces(in: frame)) ?? []
+        let face: FaceBox? = (detected.count == 1) ? detected[0] : nil
+        let yaw = face?.yaw
+        let pitch = face?.pitch
+        let facePxWidth = face.map { Int($0.rect.width.rounded()) }
+        // Face width as a fraction of frame width (drives the "Move closer" rule).
+        let faceFraction: Double? = face.map { Double($0.rect.width) / Double(max(frame.width, 1)) }
+
+        // Guidance: one hint at a time, first failing condition wins; settles to "Looks good - tap to
+        // capture" when the frame is ready. Display-only — guidance never fires the shutter.
+        let hint: String
+        if let yaw, let pitch, let faceFraction {
+            if !Self.matches(target, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront) {
+                hint = target.instruction                                  // 2: head angle wrong for this pose
+            } else if sharp < Self.sharpnessHintBelow {
+                hint = "Hold still"                                        // 3: soft / motion-blurred
+            } else if faceFraction < Self.faceWidthFractionBelow {
+                hint = "Move closer"                                       // 4: face too small / distant
+            } else if lum < Self.luminanceHintBelow {
+                hint = "Find more light"                                   // 5: dim scene
+            } else {
+                hint = "Looks good - tap to capture"                      // 6: ready
             }
+        } else {
+            hint = "Center your face in the frame"                        // 1: no single clear face
         }
 
-        let matched = Self.matches(target, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
+        DispatchQueue.main.async {
+            self.liveScore = live
+            self.liveHint = hint
+            self.debugYaw = yaw
+            self.debugPitch = pitch
+            self.debugSharpness = sharp
+            self.debugFacePx = facePxWidth
+        }
+    }
 
-        guard matched else {
-            lock.lock(); holdCount = 0; lock.unlock()
+    /// The manual shutter action: capture a template from the most recent live frame. Runs the SAME pipeline
+    /// the live preview never does (detect -> align -> embed -> score) and enters the existing Accept/Retake
+    /// review gate. The only path that produces a capture (auto-capture was removed — Refs #42).
+    func captureNow() {
+        // Arm + single-decision guards: must be capturing, no review pending, and a frame in hand.
+        guard isCapturing else { return }
+        lock.lock()
+        let awaiting = pendingCapture != nil
+        let frame = latestFrame
+        let target = workingPose
+        lock.unlock()
+        guard !awaiting, let frame else { return }
+
+        // Require exactly one clear face with a pose. No clear face -> guide + a light failure cue, and do
+        // NOT capture (fail loud, not a fabricated template).
+        let detected = (try? pipeline.detectFaces(in: frame)) ?? []
+        guard detected.count == 1, let yaw = detected[0].yaw, let pitch = detected[0].pitch else {
+            DispatchQueue.main.async {
+                self.liveHint = "No clear face - try again"
+                self.haptic.notificationOccurred(.error)
+            }
             return
         }
 
-        lock.lock(); holdCount += 1; let ready = holdCount >= holdFramesRequired; lock.unlock()
-        // Enrol via the SAME standardise + landmark-align crop the recognition kernel uses
-        // (FaceAlignment), so the stored template and the probe at capture time live in one
-        // canonical space and are directly comparable (issue #44). Was a bare rect crop.
-        let crop = ready ? FaceAlignment.alignedCrop(frame, detected[0]) : nil
-        guard ready, let crop, let embedding = try? pipeline.embed(face: crop) else {
+        // Enrol via the SAME standardise + landmark-align crop the recognition kernel uses (FaceAlignment),
+        // so the stored template and the probe at capture time live in one canonical space (issue #44).
+        guard let crop = FaceAlignment.alignedCrop(frame, detected[0]),
+              let embedding = try? pipeline.embed(face: crop) else {
+            DispatchQueue.main.async {
+                self.liveHint = "No clear face - try again"
+                self.haptic.notificationOccurred(.error)
+            }
             return
         }
 
-        // Score the FULL captured frame (not the 112x112 alignment crop) with Apple's
-        // faceCaptureQuality; -1 is the "unknown" sentinel (e.g. Simulator, no real signal).
-        // This is purely instrumentation recorded alongside the embedding — recognition is
-        // unaffected (the matcher reads the embedding, never the score).
+        // Score the FULL captured frame (not the 112x112 alignment crop) with Apple's faceCaptureQuality;
+        // -1 is the "unknown" sentinel (e.g. Simulator). Instrumentation only — recognition reads the
+        // embedding, never the score.
         let score = scorer.faceCaptureQuality(frame) ?? -1
         let capture = QualityCapture(pose: target.name, embedding: embedding,
                                      score: score, yaw: yaw, pitch: pitch)
 
-        // Enter the Confirm state instead of committing + advancing. Hold the capture and the exact frame
-        // that earned the score IN MEMORY ONLY; the operator now taps Accept (commit) or Retake (discard).
-        // Do NOT add to `captures`, do NOT advance workingPose, do NOT fire the success haptic yet.
+        // Enter the Confirm state: hold the capture and the exact frame that earned the score IN MEMORY ONLY;
+        // the operator now taps Accept (commit) or Retake (discard). Do NOT add to `captures`, do NOT advance
+        // workingPose, do NOT fire the success haptic yet.
         lock.lock(); pendingCapture = (pose: target, capture: capture); lock.unlock()
         DispatchQueue.main.async {
             self.pendingSnapshot = frame
@@ -409,7 +464,6 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.lock()
         guard let pending = pendingCapture else { lock.unlock(); return }
         captures[pending.pose] = pending.capture
-        holdCount = 0
         pendingCapture = nil
         workingPose = Self.allPoses.first { captures[$0] == nil } ?? pending.pose
         let capturedNow = Set(captures.keys)
@@ -435,12 +489,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
     }
 
-    /// Discard the frozen capture: drop it, keep the SAME working pose (it re-arms), reset the hold so the
-    /// pose re-acquires, and ZERO the in-memory snapshot (ADR-0004). Capturing resumes for the same pose.
+    /// Discard the frozen capture: drop it, keep the SAME working pose (it re-arms for another shutter tap),
+    /// and ZERO the in-memory snapshot (ADR-0004). Instrumentation + the shutter resume for the same pose.
     func retakePending() {
         lock.lock()
         pendingCapture = nil
-        holdCount = 0
         lock.unlock()
         DispatchQueue.main.async {
             // Privacy invariant (ADR-0004): the review frame is zeroed the instant the operator decides.

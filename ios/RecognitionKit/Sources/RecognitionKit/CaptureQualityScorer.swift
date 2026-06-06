@@ -80,4 +80,37 @@ public struct CaptureQualityScorer {
         let variance = Double(meanSq) - Double(mean) * Double(mean)
         return max(0, variance)
     }
+
+    /// The average brightness of `image`, normalised to `0...1`, computed over a downscaled grayscale
+    /// copy. A cheap "is the scene bright enough" proxy that backs the "Find more light" guidance hint.
+    /// Image-derived (it belongs alongside the other scorer signals, so the app and bench agree). Returns
+    /// `0` if the image cannot be read into a buffer.
+    public func meanLuminance(_ image: CGImage) -> Double {
+        // Downscale to a small fixed width: average brightness is resolution-independent, so a tiny
+        // grayscale copy is plenty and keeps this cheap enough to run on the live throttle.
+        let targetW = 64
+        let scale = Double(targetW) / Double(max(image.width, 1))
+        let w = max(1, Int((Double(image.width) * scale).rounded()))
+        let h = max(1, Int((Double(image.height) * scale).rounded()))
+
+        let bytesPerRow = w
+        var gray = [UInt8](repeating: 0, count: bytesPerRow * h)
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        guard let ctx = gray.withUnsafeMutableBytes({ ptr -> CGContext? in
+            CGContext(data: ptr.baseAddress,
+                      width: w, height: h,
+                      bitsPerComponent: 8, bytesPerRow: bytesPerRow,
+                      space: colorSpace,
+                      bitmapInfo: CGImageAlphaInfo.none.rawValue)
+        }) else { return 0 }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        guard w * h > 0 else { return 0 }
+        var fpix = [Float](repeating: 0, count: w * h)
+        vDSP_vfltu8(gray, 1, &fpix, 1, vDSP_Length(w * h))
+        var mean: Float = 0
+        vDSP_meanv(fpix, 1, &mean, vDSP_Length(w * h))
+        // 8-bit grayscale 0...255 -> 0...1.
+        return min(1, max(0, Double(mean) / 255.0))
+    }
 }

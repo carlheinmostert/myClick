@@ -262,6 +262,20 @@ struct EnrolmentView: View {
             Text("\(model.captured.count)/\(EnrolmentModel.allPoses.count) captured  -  tap a tick to redo it")
                 .font(.footnote).foregroundStyle(.secondary)
 
+            // The manual shutter — the ONLY way a template is captured now (auto-capture removed, Refs #42).
+            // A tap runs the capture pipeline on the latest live frame and opens the Accept/Retake gate.
+            // Hidden once every pose is captured (nothing left to shoot).
+            if !EnrolmentModel.isComplete(capturedCount: model.captured.count) {
+                Button { model.captureNow() } label: {
+                    Image(systemName: "camera.circle.fill")
+                        .font(.system(size: 56))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Capture")
+            }
+
             if nameTaken {
                 Text("Name already in use").font(.caption).foregroundStyle(.red)
             }
@@ -287,21 +301,25 @@ struct EnrolmentView: View {
 
     // MARK: Capture-quality instrumentation UI (Refs #42)
 
-    /// The live headline quality, 0..100, shown plainly near the pose guidance while the operator holds a
-    /// pose. No colour-coding — higher is better, the number simply climbs. "--" when there is no signal yet
-    /// (e.g. the Simulator, or before the first throttled score).
+    /// The live headline quality as "N / 100", shown plainly near the pose guidance while the operator lines
+    /// up a shot, with the real-time guidance line beneath it. No colour-coding — higher is better, the
+    /// number simply climbs. Shows "-- / 100" when there is no signal yet (e.g. the Simulator, or before the
+    /// first throttled score).
     private var liveScoreBadge: some View {
-        VStack(spacing: 1) {
-            Text(Self.score100(model.liveScore))
-                .font(.system(size: 34, weight: .bold, design: .rounded))
+        VStack(spacing: 3) {
+            Text(Self.score100Slash(model.liveScore))
+                .font(.system(size: 30, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.white)
-            Text("quality")
-                .font(.caption2)
-                .foregroundStyle(.white.opacity(0.8))
+            if let hint = model.liveHint {
+                Text(hint)
+                    .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.white)
+            }
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
-        .background(.black.opacity(0.40), in: Capsule())
+        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
     }
 
     /// The Accept/Retake review gate: the frozen captured frame full-bleed, its score prominently, and two
@@ -316,8 +334,8 @@ struct EnrolmentView: View {
 
             VStack {
                 VStack(spacing: 2) {
-                    Text(Self.score100(model.pendingScore))
-                        .font(.system(size: 48, weight: .bold, design: .rounded))
+                    Text(Self.score100Slash(model.pendingScore))
+                        .font(.system(size: 40, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.white)
                     Text("quality of this shot")
@@ -378,6 +396,12 @@ struct EnrolmentView: View {
     private static func score100(_ s: Double?) -> String {
         guard let s, s >= 0 else { return "--" }
         return String(Int((s * 100).rounded()))
+    }
+
+    /// The same 0..100 score rendered as "N / 100" (or "-- / 100" with no signal), the explicit out-of-100
+    /// form shown on the live badge and the review gate.
+    private static func score100Slash(_ s: Double?) -> String {
+        "\(score100(s)) / 100"
     }
 
     /// A compact debug formatter: three decimals, or "--" for nil.
