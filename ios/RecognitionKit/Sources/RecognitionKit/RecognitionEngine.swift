@@ -56,7 +56,7 @@ public struct RecognizedFace: Sendable {
 /// (skipped) match would give, i.e. a stranger.
 public struct RecognitionEngine {
     private let pipeline: RecognitionPipeline
-    private let tiledDetector: TiledFaceDetector
+    private let tiledDetector: any TiledFaceDetecting
     private let baseDetector: FaceDetector
     private let rotationAngles: [Double]
     private let mergeIoUThreshold: Double
@@ -65,7 +65,7 @@ public struct RecognitionEngine {
     /// Mirrors `CaptureProcessor`'s init defaults so the bench and the app compose the engine
     /// identically.
     public init(pipeline: RecognitionPipeline,
-                tiledDetector: TiledFaceDetector = TiledFaceDetector(),
+                tiledDetector: any TiledFaceDetecting = TiledFaceDetector(),
                 baseDetector: FaceDetector = FaceDetector(),
                 rotationAngles: [Double] = [30, -30, 90, -90],
                 mergeIoUThreshold: Double = 0.4,
