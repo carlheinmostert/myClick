@@ -1,9 +1,20 @@
 import CoreGraphics
 
+/// Injection seam for the recall-maximising tiled detector that drives the still (capture) path's
+/// first pass. `TiledFaceDetector` (Vision, full + overlapping tiles) is the only conformer today;
+/// the seam exists so the still pipeline's fail-closed contract can be exercised with a test double
+/// (e.g. a detector that throws) WITHOUT a real Vision/hardware run. Mirrors `FaceDetecting`'s shape
+/// but is a distinct role: this is the load-bearing first pass whose throw fails the whole still
+/// (fail-closed), whereas `FaceDetecting` covers the fail-soft secondary/dual-engine union.
+/// Conformers return [] for a genuine no-face image and throw only on a real failure.
+public protocol TiledFaceDetecting {
+    func detectFaces(in image: CGImage) throws -> [FaceBox]
+}
+
 /// Recall-maximising detector for the (non-real-time) capture path: runs the base detector on
 /// the full image AND on overlapping tiles, so small faces are large enough in some tile to be
 /// found, then merges all detections. NOT for the live viewfinder (too slow).
-public struct TiledFaceDetector {
+public struct TiledFaceDetector: TiledFaceDetecting {
     private let detector: FaceDetector
     private let grid: Int
     private let overlap: Double
