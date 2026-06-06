@@ -194,14 +194,19 @@ final class CameraSession: NSObject {
 
             self.session.beginConfiguration()
             if let previous { self.session.removeInput(previous) }
-            if self.addInput(for: target) {
+            if self.addInput(for: target, announceFailure: false) {
                 self.position = target
             } else if let previous, self.session.canAddInput(previous) {
                 // Target add failed: re-attach the previous input so the session is never input-less.
-                // Leave `position` unchanged — the flip is a no-op, the current camera stays live.
+                // Leave `position` unchanged — the flip is a no-op, the current camera stays live, and we
+                // stay quiet (no false `.noInput`).
                 self.session.addInput(previous)
                 self.videoInput = previous
                 self.hasInput = true
+            } else {
+                // Target add failed AND the previous input can't be re-attached: the session really has no
+                // camera now. Announce loudly (project rule: no silent fallbacks).
+                self.announceInputFailure(for: target)
             }
             self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
@@ -223,42 +228,63 @@ final class CameraSession: NSObject {
 
             self.session.beginConfiguration()
             if let previous { self.session.removeInput(previous) }
-            if self.addInput(for: target) {
+            if self.addInput(for: target, announceFailure: false) {
                 self.position = target
             } else if let previous, self.session.canAddInput(previous) {
-                // Target add failed: re-attach the previous input, leave `position` unchanged.
+                // Target add failed: re-attach the previous input, leave `position` unchanged, stay quiet.
                 self.session.addInput(previous)
                 self.videoInput = previous
                 self.hasInput = true
+            } else {
+                // Target add failed AND recovery failed: no camera left — announce loudly.
+                self.announceInputFailure(for: target)
             }
             self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
         }
     }
 
-    /// Attach the wide-angle camera for `position`. Returns `true` on success. On failure it keeps the
-    /// existing fail-loud behaviour (clears `hasInput`/`videoInput`, logs, fires the delegate) AND
-    /// returns `false`, so the caller (`switchCamera`/`select`) can RECOVER by re-attaching the previous
-    /// input rather than leaving the session input-less and frozen on the last frame (the "stuck on
-    /// selfie" jam, issue #4). Must be called inside a session configuration block.
+    /// Attach the wide-angle camera for `position`. Returns `true` on success. On failure it clears
+    /// `hasInput`/`videoInput` and logs, and returns `false` so the caller (`switchCamera`/`select`) can
+    /// RECOVER by re-attaching the previous input rather than leaving the session input-less and frozen on
+    /// the last frame (the "stuck on selfie" jam, issue #4). Must be called inside a session configuration
+    /// block.
+    ///
+    /// `announceFailure` gates the LOUD signal (assertion + `cameraSessionDidFailInput`). It defaults to
+    /// `true` so cold start (`configure()`) keeps its fail-loud behaviour — a session that comes up with no
+    /// camera surfaces an error state, never an eternal spinner. The flip/select callers pass `false`: a
+    /// failed flip that RECOVERS the previous input is a no-op with the camera still live, so it must NOT
+    /// fire a false `.noInput` error (which would otherwise drop enrolment into a "no camera" screen even
+    /// though the camera is working). Those callers only announce if recovery ALSO fails.
     @discardableResult
-    private func addInput(for position: AVCaptureDevice.Position) -> Bool {
+    private func addInput(for position: AVCaptureDevice.Position, announceFailure: Bool = true) -> Bool {
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else {
-            // No usable input attached. Surface it loudly (project rule: no silent fallbacks) so the
-            // owner can show an error state instead of waiting forever on frames that never come.
             hasInput = false
             videoInput = nil
             log.error("camera input failed to attach for position \(position.rawValue, privacy: .public)")
-            assertionFailure("CameraSession could not attach a video input for the requested position")
-            delegate?.cameraSessionDidFailInput(self)
+            if announceFailure {
+                // Surface it loudly (project rule: no silent fallbacks) so the owner can show an error
+                // state instead of waiting forever on frames that never come.
+                assertionFailure("CameraSession could not attach a video input for the requested position")
+                delegate?.cameraSessionDidFailInput(self)
+            }
             return false
         }
         session.addInput(input)
         videoInput = input
         hasInput = true
         return true
+    }
+
+    /// Announce a genuine input failure loudly (assertion + delegate). Called by `switchCamera`/`select`
+    /// only when the target add failed AND recovery (re-attaching the previous input) also failed, so the
+    /// session really is left without a camera. Kept separate so the recover-on-failure callers can stay
+    /// quiet on a successful recovery (no false `.noInput`).
+    private func announceInputFailure(for _: AVCaptureDevice.Position) {
+        assertionFailure("CameraSession could not attach a video input for the requested position")
+        delegate?.cameraSessionDidFailInput(self)
     }
 
     func start() { queue.async { if !self.session.isRunning { self.session.startRunning() } } }
