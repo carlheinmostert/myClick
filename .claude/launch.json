@@ -10,7 +10,7 @@
     {
       "name": "explainer",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["scripts/preview-server.mjs", "docs/explainer-diagrams.html", "4174"],
+      "runtimeArgs": ["scripts/preview-server.mjs", "docs/disk-lifecycle-dataflow.html", "4174"],
       "port": 4174
     },
     {

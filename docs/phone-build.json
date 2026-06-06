@@ -1,6 +1,6 @@
 {
-  "sha": "9b662407bf821372c33daa5771267e237b6b71d1",
-  "build": 78,
-  "branch": "feat/capture-quality-instrumentation",
-  "installedAt": "2026-06-06T12:50:44Z"
+  "sha": "fa471b3",
+  "build": 84,
+  "branch": "fix/hotfix-camera-flip-mirror",
+  "installedAt": "2026-06-06T14:03:33Z"
 }

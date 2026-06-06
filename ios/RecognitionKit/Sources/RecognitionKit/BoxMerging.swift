@@ -31,10 +31,27 @@ public enum BoxMerging {
         let sorted = boxes.sorted { ($0.rect.width * $0.rect.height) > ($1.rect.width * $1.rect.height) }
         var kept: [FaceBox] = []
         for box in sorted {
-            let overlapsKept = kept.contains { kb in
+            if let idx = kept.firstIndex(where: { kb in
                 iou(kb.rect, box.rect) > iouThreshold || ioMin(kb.rect, box.rect) > containmentThreshold
+            }) {
+                // `box` is the same face as the larger kept[idx], suppressed by it. The recall passes
+                // (tiled/rotation) rebuild boxes WITHOUT eye landmarks, so the kept (largest) box can lack
+                // the eyes that an overlapping full-image detection carries. FaceAlignment aligns by the eye
+                // points only (independent of the rect), so salvage them onto the kept box — otherwise the
+                // still path falls back to an unaligned crop and the match score craters (Refs #98).
+                let k = kept[idx]
+                if k.leftEye == nil, k.rightEye == nil, (box.leftEye != nil || box.rightEye != nil) {
+                    kept[idx] = FaceBox(rect: k.rect,
+                                        yaw: k.yaw ?? box.yaw,
+                                        pitch: k.pitch ?? box.pitch,
+                                        roll: k.roll ?? box.roll,
+                                        leftEye: box.leftEye,
+                                        rightEye: box.rightEye,
+                                        smile: k.smile ?? box.smile)
+                }
+            } else {
+                kept.append(box)
             }
-            if !overlapsKept { kept.append(box) }
         }
         return kept
     }

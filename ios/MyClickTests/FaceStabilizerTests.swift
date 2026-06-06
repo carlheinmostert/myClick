@@ -6,8 +6,21 @@ import CoreGraphics
 /// test drives `step` frame by frame with an explicit fixed `dt` and asserts on the returned state, so
 /// every run is deterministic.
 final class FaceStabilizerTests: XCTestCase {
-    private let s = FaceStabilizer()
+    // A fresh stabilizer per test case — the One-Euro filter carries mutable state across frames, so a
+    // shared instance would let one test's filter state leak into the next (order-dependent, flaky).
+    private var s: FaceStabilizer!
     private let params = OneEuroParams.default
+
+    override func setUp() {
+        super.setUp()
+        s = FaceStabilizer()
+    }
+
+    override func tearDown() {
+        s = nil
+        super.tearDown()
+    }
+
     private let dt: CGFloat = 1.0 / 15.0   // a representative fixed frame delta
     private let maxMisses = 2
 
