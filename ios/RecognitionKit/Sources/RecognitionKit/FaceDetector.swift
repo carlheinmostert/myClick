@@ -44,27 +44,62 @@ public struct FaceDetector: FaceDetecting {
         //            it was a superset, which silently broke enrolment (yaw/pitch came back nil on device).
         //  Stage 2 — VNDetectFaceLandmarksRequest over the SAME faces (inputFaceObservations), for the
         //            eye-centre landmarks FaceAlignment uses. Order matches stage 1.
-        // Rev3 on device (Neural Engine); fall back to Rev2 only when the engine is absent (Simulator,
-        // Vision error code 9) so unit tests still run. Rev2 yields no pitch — acceptable; enrolment is
-        // device-only and never runs on the Simulator.
-        func detect(rev3: Bool) throws -> [FaceBox] {
-            let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
-            let rects = VNDetectFaceRectanglesRequest()
-            rects.revision = rev3 ? VNDetectFaceRectanglesRequestRevision3 : VNDetectFaceRectanglesRequestRevision2
-            try handler.perform([rects])
-            let poseFaces = rects.results ?? []
-            guard !poseFaces.isEmpty else { return [] }
-            let lm = VNDetectFaceLandmarksRequest()
-            lm.revision = rev3 ? VNDetectFaceLandmarksRequestRevision3 : VNDetectFaceLandmarksRequestRevision2
-            lm.inputFaceObservations = poseFaces
-            try handler.perform([lm])
-            return Self.boxes(pose: poseFaces, landmarks: lm.results ?? [], image: image)
-        }
-        do { return try detect(rev3: true) }
-        catch let e as NSError where e.domain == "com.apple.Vision" && e.code == 9 {
-            return try detect(rev3: false)
-        }
+        // Rev3 on device (Neural Engine); Rev2 only when the engine is absent (Simulator, Vision error
+        // code 9) so unit tests still run. Rev2 yields no pitch — acceptable; enrolment is device-only
+        // and never runs on the Simulator.
+        //
+        // Neural-Engine availability is fixed for the life of the process, so the Rev3-vs-Rev2 decision is
+        // probed exactly ONCE per launch (Self.supportsRevision3, a lazy static) and reused. A single
+        // VNImageRequestHandler is built per call — no more constructing a Rev3 handler, running it to
+        // failure, then constructing a SECOND handler for the Rev2 fallback every call (Refs #82). The
+        // chosen revision is identical to the old code's outcome (Rev3 on device, Rev2 on Simulator), so
+        // detection output is byte-for-byte unchanged on both.
+        let rev3 = Self.supportsRevision3
+        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+        let rects = VNDetectFaceRectanglesRequest()
+        rects.revision = rev3 ? VNDetectFaceRectanglesRequestRevision3 : VNDetectFaceRectanglesRequestRevision2
+        try handler.perform([rects])
+        let poseFaces = rects.results ?? []
+        guard !poseFaces.isEmpty else { return [] }
+        let lm = VNDetectFaceLandmarksRequest()
+        lm.revision = rev3 ? VNDetectFaceLandmarksRequestRevision3 : VNDetectFaceLandmarksRequestRevision2
+        lm.inputFaceObservations = poseFaces
+        try handler.perform([lm])
+        return Self.boxes(pose: poseFaces, landmarks: lm.results ?? [], image: image)
     }
+
+    /// Process-wide cached answer to "can this device run Vision's Revision3 face requests?".
+    /// Neural-Engine availability never changes at runtime, so we probe ONCE per launch — the first
+    /// time any `FaceDetector` calls `detectFaces(in:)` — and reuse the result for every later call.
+    /// The probe runs a Rev3 `VNDetectFaceRectanglesRequest` over a 1x1 throwaway image: on device it
+    /// succeeds (true); on the Simulator it throws Vision error code 9 (false). Lazy `static let` gives us
+    /// the once-per-process, thread-safe initialisation for free. This preserves the exact revision the
+    /// old per-call try/catch would have selected, so detection output is byte-for-byte identical.
+    static let supportsRevision3: Bool = {
+        var pixel: [UInt8] = [0]
+        guard let ctx = CGContext(data: &pixel,
+                                  width: 1, height: 1,
+                                  bitsPerComponent: 8, bytesPerRow: 1,
+                                  space: CGColorSpaceCreateDeviceGray(),
+                                  bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let probeImage = ctx.makeImage() else {
+            // Cannot build the probe image — assume the engine is absent and use the Rev2 path.
+            return false
+        }
+        let probe = VNDetectFaceRectanglesRequest()
+        probe.revision = VNDetectFaceRectanglesRequestRevision3
+        let handler = VNImageRequestHandler(cgImage: probeImage, orientation: .up, options: [:])
+        do {
+            try handler.perform([probe])
+            return true
+        } catch let e as NSError where e.domain == "com.apple.Vision" && e.code == 9 {
+            return false
+        } catch {
+            // Any other probe failure: the Rev3 engine is not usable here. Fail to the Rev2 path
+            // rather than letting a probe-only error block real detection.
+            return false
+        }
+    }()
 
     // Pose (yaw/pitch/roll) + rect from the rectangles observation (reliably populated); eye centres from
     // the matched landmarks observation (same order via inputFaceObservations). Eyes nil if unmatched ->
