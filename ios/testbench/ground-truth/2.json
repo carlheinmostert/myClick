@@ -1,0 +1,18 @@
+{
+  "faces" : [
+    {
+      "expected_decision" : "stranger",
+      "expected_score_min" : 0,
+      "index" : 0
+    },
+    {
+      "expected_decision" : "recognised",
+      "expected_person" : "Adams",
+      "expected_score_min" : 0.7,
+      "index" : 1
+    }
+  ],
+  "hash" : "a916d9a71a8f531e7ff3e3336e0537610dd05ab588200bbc49df862aeb3de62e",
+  "photo" : "IMG_1764.JPG",
+  "test_case" : 2
+}

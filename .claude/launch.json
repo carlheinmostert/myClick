@@ -10,7 +10,7 @@
     {
       "name": "explainer",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["scripts/preview-server.mjs", "docs/explainer-diagrams.html", "4174"],
+      "runtimeArgs": ["scripts/preview-server.mjs", "docs/disk-lifecycle-dataflow.html", "4174"],
       "port": 4174
     },
     {
@@ -18,6 +18,12 @@
       "runtimeExecutable": "python3",
       "runtimeArgs": ["-m", "http.server", "8080", "--directory", "ios/testbench"],
       "port": 8080
+    },
+    {
+      "name": "clicks-icons",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "4174", "--directory", "/tmp/myclick-clicks-icons"],
+      "port": 4174
     }
   ]
 }

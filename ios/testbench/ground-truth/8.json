@@ -1,0 +1,17 @@
+{
+  "faces" : [
+    {
+      "expected_decision" : "stranger",
+      "expected_score_min" : 0,
+      "index" : 0
+    },
+    {
+      "expected_decision" : "stranger",
+      "expected_score_min" : 0,
+      "index" : 1
+    }
+  ],
+  "hash" : "932fbb3b82b8f2474e2363ebab15c6635a65f6afc874b525eb0903743b47444f",
+  "photo" : "IMG_2008.JPG",
+  "test_case" : 8
+}

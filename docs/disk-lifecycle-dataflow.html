@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myClick — Where does the unobscured frame live?</title>
+<style>
+  :root { color-scheme: light; }
+  body { font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+         margin: 0; padding: 2rem 2.5rem 5rem; color: #1c1c1e; background: #fafafa; max-width: 1040px; }
+  h1 { font-size: 1.6rem; margin: 0 0 0.25rem; }
+  .sub { color: #6b6b70; margin: 0 0 2rem; }
+  section { background: #fff; border: 1px solid #e6e6ea; border-radius: 12px; padding: 1.25rem 1.5rem; margin: 0 0 1.4rem; }
+  h2 { font-size: 1.15rem; margin: 0 0 0.4rem; }
+  h2 .lead { font-weight: 400; color: #6b6b70; font-size: 0.9rem; }
+  h3 { font-size: 0.95rem; margin: 1.1rem 0 0.4rem; color: #333; }
+  p { margin: 0 0 0.8rem; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.86em;
+         background: #f0f0f3; padding: 1px 5px; border-radius: 4px; }
+  .mermaid { overflow-x: auto; margin: 0.5rem 0; background: transparent; }
+  .callout { border-left: 4px solid #b8860b; background: #fdf6e3; border-radius: 6px;
+             padding: 0.85rem 1.1rem; margin: 0.6rem 0; }
+  .callout strong { color: #8a6d0b; }
+  .good { border-left: 4px solid #2f7d4f; background: #f0f8f2; border-radius: 6px;
+          padding: 0.85rem 1.1rem; margin: 0.6rem 0; }
+  .good strong { color: #246b3e; }
+  table { border-collapse: collapse; width: 100%; margin: 0.5rem 0 0.4rem; font-size: 0.9rem; }
+  th, td { border: 1px solid #e6e6ea; padding: 0.5rem 0.7rem; text-align: left; vertical-align: top; }
+  th { background: #f6f6f8; font-weight: 600; }
+  td.mem { background: #f0f8f2; }
+  td.disk { background: #fdeeee; }
+  .pill { display: inline-block; font-size: 0.72rem; border-radius: 999px; padding: 1px 9px;
+          vertical-align: middle; margin-left: 0.4rem; }
+  .pill.ram { background: #e3f1e8; color: #246b3e; border: 1px solid #bcdcc7; }
+  .pill.disk { background: #fbe3e3; color: #a23b3b; border: 1px solid #e6bcbc; }
+  ul { margin: 0 0 0.8rem; padding-left: 1.25rem; }
+  li { margin: 0 0 0.4rem; }
+</style>
+</head>
+<body>
+<h1>Where does the unobscured frame actually live?</h1>
+<p class="sub">Two capture pipelines, side by side. The whole question is: in which one does a cleartext picture of a child ever land on disk &mdash; and for how long.</p>
+
+<section>
+<h2>The one thing to watch <span class="lead">&mdash; follow the <span class="pill disk">on disk</span> tag</span></h2>
+<p>Every box below is tagged <span class="pill ram">in RAM</span> (memory only, gone when power cuts) or <span class="pill disk">on disk</span> (survives a crash, a reboot, a battery-pull). The guarantee we sell &mdash; "the unobscured original never persists" &mdash; is only ever threatened by a <span class="pill disk">on disk</span> box that holds the <em>raw</em> frame. Find those, and you've found the whole argument.</p>
+</section>
+
+<section>
+<h2>Flow A &mdash; we get the frames <span class="lead">&mdash; normal photo &amp; normal video</span></h2>
+<p>The standard AVFoundation path (<code>AVCaptureVideoDataOutput</code> / <code>AVCapturePhotoOutput</code>) hands us each frame as a <code>CMSampleBuffer</code> <em>in memory</em>, before anything is written. We obscure first, then write only the obscured result. The raw frame never reaches a file.</p>
+<pre class="mermaid">
+flowchart LR
+    S["Camera sensor"] --> B["CMSampleBuffer<br/>raw frame in RAM"]
+    B --> V["Vision detect +<br/>MobileFaceNet match<br/>(RAM)"]
+    V --> O["Composite blur/icon<br/>over stranger faces<br/>(RAM)"]
+    O --> W["Encode OBSCURED frame"]
+    W --> P["Apple Photos<br/>obscured only"]
+    B -.->|zeroed after use| Z["wiped from RAM"]
+
+    classDef ram fill:#eef8f1,stroke:#2f7d4f,color:#1c1c1e;
+    classDef disk fill:#fdeeee,stroke:#a23b3b,color:#1c1c1e;
+    class S,B,V,O,W,Z ram;
+    class P disk;
+</pre>
+<div class="good"><strong>Clean.</strong> The only thing that ever hits disk is the obscured output (and for video, <code>AVAssetWriter</code> streams that obscured movie to disk as it records &mdash; still obscured). The raw frame lives and dies in RAM. "Originals never persist" is a literal architectural fact here, not a promise. <strong>No change needed.</strong></p></div>
+</section>
+
+<section>
+<h2>Flow B &mdash; Apple owns the pipeline <span class="lead">&mdash; Cinematic, ProRes, some slow-mo</span></h2>
+<p>The "fancy" modes run end-to-end in Apple's hardware pipeline for speed and quality. We don't get clean per-frame access mid-flight &mdash; the OS hands us a <strong>finished movie file, already written to disk, with unobscured faces in it.</strong> To obscure, we must read it back, decode, blur, re-encode the obscured copy, then delete the original.</p>
+<pre class="mermaid">
+flowchart LR
+    S["Camera sensor"] --> AP["Apple capture pipeline<br/>(we never see the frames)"]
+    AP --> RAW["FINISHED raw movie<br/>written to disk by iOS"]
+    RAW --> R["We read it back<br/>+ decode (RAM)"]
+    R --> O["Detect + obscure<br/>each frame (RAM)"]
+    O --> OUT["Write OBSCURED movie"]
+    OUT --> P["Apple Photos"]
+    OUT --> DEL["Delete raw original"]
+    DEL -.->|happy path| RAW
+
+    classDef ram fill:#eef8f1,stroke:#2f7d4f,color:#1c1c1e;
+    classDef disk fill:#fdeeee,stroke:#a23b3b,color:#1c1c1e;
+    class S,R,O ram;
+    class AP,RAW,OUT,P,DEL disk;
+</pre>
+<div class="callout"><strong>The conflict lives in one red box: <code>RAW movie on disk</code>.</strong> It exists in cleartext from the moment iOS finishes recording until our delete runs. Your argument ("we control the lifecycle, we delete it") is exactly the <em>happy-path</em> arrow. The problem is everything that interrupts the happy path:
+<ul style="margin-top:0.5rem">
+  <li><strong>Crash window</strong> &mdash; app crash, OOM kill, or battery death <em>between</em> write and delete leaves the raw movie sitting there. Not a virus. An ordinary Tuesday.</li>
+  <li><strong>Wrong folder = backup leak</strong> &mdash; if that file lands anywhere iCloud/device-backup/Spotlight reaches, it syncs off-device by default. No compromise required.</li>
+  <li><strong>"Delete" isn't "gone"</strong> &mdash; on flash, unlinking leaves the bytes recoverable until overwritten, unless we crypto-shred.</li>
+</ul></div>
+</section>
+
+<section>
+<h2>So: where does the raw original live, per flow?</h2>
+<table>
+  <tr><th>Stage</th><th>Flow A (we get frames)</th><th>Flow B (Apple-owned)</th></tr>
+  <tr><td>Raw frame at capture</td><td class="mem">RAM only</td><td class="mem">inside Apple's pipeline</td></tr>
+  <tr><td>After capture completes</td><td class="mem">RAM, then zeroed</td><td class="disk">cleartext file on disk</td></tr>
+  <tr><td>During obscuring</td><td class="mem">RAM</td><td class="disk">raw still on disk while we work</td></tr>
+  <tr><td>If the app crashes mid-flow</td><td class="mem">gone (RAM cleared)</td><td class="disk">raw original orphaned on disk</td></tr>
+  <tr><td>After "delete"</td><td class="mem">never existed on disk</td><td class="disk">unlinked, recoverable unless crypto-shredded</td></tr>
+</table>
+<p style="margin-top:0.6rem">The entire disagreement is the right-hand column. Flow A is already safe and unblocked. <strong>The camera-parity features that are "on hold" are almost all Flow B.</strong></p>
+</section>
+
+<section>
+<h2>Three honest exits for the red box</h2>
+<pre class="mermaid">
+flowchart TB
+    RB["Flow B raw movie<br/>must briefly exist on disk"]
+    RB --> A["(a) Encrypted scratch<br/>NSFileProtectionComplete +<br/>per-file key, backup-excluded,<br/>crypto-shred on delete"]
+    RB --> B["(b) Normal-Mode only<br/>offer the fancy mode ONLY when<br/>nothing needs obscuring (solo shot)"]
+    RB --> C["(c) Don't support it<br/>drop the mode from parity"]
+
+    A --> A1["Invariant holds:<br/>no RECOVERABLE CLEARTEXT<br/>original ever persists.<br/>Crash window = encrypted blob,<br/>not a child's face."]
+    B --> B1["Invariant N/A:<br/>nothing to hide,<br/>so nothing to leak."]
+    C --> C1["Invariant trivially holds:<br/>feature never runs."]
+
+    classDef opt fill:#eef3fb,stroke:#3b6ea2,color:#1c1c1e;
+    classDef res fill:#eef8f1,stroke:#2f7d4f,color:#1c1c1e;
+    class A,B,C opt;
+    class A1,B1,C1 res;
+</pre>
+<div class="good"><strong>The reframe.</strong> Stop defending "no bytes touch disk" (Flow A already gives that for free, Flow B can't). Defend the thing that actually protects a child and survives a DPIA: <strong>no recoverable cleartext original ever persists.</strong> Option (a) lets us write to disk and still honour that &mdash; the crash-window file is an encrypted blob with a key we throw away. That unblocks the parity features without downgrading the brand claim from "cannot exist" to "we promise to delete it."</div>
+</section>
+
+<section>
+<h2>The decision in front of you</h2>
+<p>For each on-hold parity feature, it's a one-question triage: <em>is this Flow A or Flow B?</em> If A, it was never blocked &mdash; ship it. If B, pick (a), (b), or (c). My hunch is most of your wish-list is Flow B and splits cleanly between (a) and (b), and we only build the encrypted-scratch machinery once.</p>
+<p class="sub" style="margin-bottom:0">Caveat worth verifying before we commit: exactly which named modes are truly "Apple-owned, no frame access" vs. quietly Flow-A-capable. That's a per-mode AVFoundation check, not a guess.</p>
+</section>
+
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+  mermaid.initialize({ startOnLoad: true, theme: 'neutral', flowchart: { htmlLabels: true, curve: 'basis' } });
+</script>
+</body>
+</html>
