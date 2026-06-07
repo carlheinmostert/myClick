@@ -263,6 +263,108 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertNil(model.liveScore, "the live score clears to nil when no usable face is present")
     }
 
+    // MARK: - Stable id + currentPerson (auto-save commit path)
+
+    func test_personID_newEnrolmentIsStableAcrossCommits() {
+        // A new enrolment mints one stable id and reuses it for every commit, so repeated saves upsert a
+        // single roster record. The id is independent of the captured set and the name.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        let id = model.personID
+        arm(model)
+        pushFrame(model, pipeline, face: face(for: .straight))
+        pushFrame(model, pipeline, face: face(for: .straight))
+        drainMain()
+        XCTAssertEqual(model.personID, id, "the new-person id is stable as slots fill")
+        XCTAssertEqual(model.currentPerson()?.id, id, "the committed person carries the stable id")
+    }
+
+    func test_personID_recaptureUsesExistingId() {
+        let existing = UUID()
+        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil), existingID: existing, name: "Annie")
+        XCTAssertEqual(model.personID, existing, "recapture's personID is the existing person's id")
+    }
+
+    func test_currentPerson_partialIsSavable() {
+        // PARTIALS are saved for a new enrolment: a single captured slot yields a savable person (the
+        // bug fix — leaving must save whatever was captured, not discard it).
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        arm(model)
+        pushFrame(model, pipeline, face: face(for: .straight))
+        pushFrame(model, pipeline, face: face(for: .straight))
+        drainMain()
+        XCTAssertEqual(model.thumbnails.count, 1, "exactly one slot filled (a partial)")
+        let person = model.currentPerson()
+        XCTAssertNotNil(person, "a partial (>= 1 capture) is savable via currentPerson")
+        XCTAssertEqual(person?.captures.count, 1, "currentPerson carries the captured-so-far set")
+    }
+
+    func test_currentPerson_zeroCapturesIsNotSavable() {
+        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil))
+        XCTAssertNil(model.currentPerson(), "a zero-capture person is never saved")
+    }
+
+    func test_currentPerson_blankNameIsNotSavable() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        arm(model)
+        pushFrame(model, pipeline, face: face(for: .straight))
+        pushFrame(model, pipeline, face: face(for: .straight))
+        drainMain()
+        model.name = "   "
+        XCTAssertNil(model.currentPerson(), "a blank name yields no savable person even with captures")
+    }
+
+    func test_currentPerson_completeSetCarriesAllSixOrdered() {
+        // The completeness path via currentPerson: all six filled -> six captures in canonical pose order.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        fillAllSlots(model, pipeline)
+        let person = model.currentPerson()
+        XCTAssertEqual(person?.captures.count, 6, "a complete set is savable via currentPerson")
+        XCTAssertEqual(person?.captures.map(\.pose),
+                       EnrolmentModel.allPoses.map(\.name),
+                       "captures are in canonical pose order")
+    }
+
+    // MARK: - beginNextPerson (Next: keep armed, fresh id, cleared slots)
+
+    func test_beginNextPerson_keepsArmedClearsSlotsAndMintsNewId() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        fillAllSlots(model, pipeline)
+        XCTAssertEqual(model.thumbnails.count, 6)
+        let firstID = model.personID
+        let firstName = model.name
+
+        model.beginNextPerson()
+        drainMain()
+
+        XCTAssertTrue(model.isCapturing, "Next keeps capture ARMED (no re-Start needed)")
+        XCTAssertTrue(model.thumbnails.isEmpty, "Next clears all slots for the fresh person")
+        XCTAssertNil(model.review(for: .straight), "Next zeroes the in-memory review snapshots")
+        XCTAssertEqual(model.phase, .harvesting, "Next returns to harvesting")
+        XCTAssertNotEqual(model.personID, firstID, "Next mints a NEW stable id (its own record)")
+        XCTAssertTrue(model.name.hasPrefix("Member "), "Next sets a fresh default name")
+        XCTAssertNotEqual(model.name, firstName, "the fresh default name differs from the saved person's")
+    }
+
+    func test_beginNextPerson_thenHarvestFillsTheNewPersonsSlots() {
+        // After Next, the still-armed harvest loop fills the fresh person's slots without any re-arm.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        fillAllSlots(model, pipeline)
+        model.beginNextPerson()
+        drainMain()
+        // No arm() call here — capture must already be live.
+        pushFrame(model, pipeline, face: face(for: .straight))
+        pushFrame(model, pipeline, face: face(for: .straight))
+        drainMain()
+        XCTAssertNotNil(model.thumbnails[.straight],
+                        "the next person's slots fill from the still-armed loop, no re-Start")
+    }
+
     // MARK: - Confirm / finished person
 
     func test_finishedPerson_recaptureReusesExistingId() {

@@ -6,18 +6,25 @@ import RecognitionKit
 /// whole time; six slots fill themselves with real cropped-face thumbnails as the subject moves naturally
 /// (the model gates each on RecognitionKit's `CaptureQualityScorer`). When all six are filled the view
 /// switches to a review screen: each slot shows a WIDER context snapshot with a dashed marker for the
-/// matcher crop and the capture's score, tap a slot to redo just that one, then Confirm or Confirm & Next.
+/// matcher crop and the capture's score, tap a slot to redo just that one.
+///
+/// Enrolment is IMMEDIATELY PERSISTENT — there is no Confirm button. A single `commit()` (model ->
+/// `currentPerson()` -> `onSave` -> `RosterStore.upsert`) fires on every save trigger: leaving the screen
+/// (back button or left-edge back-swipe, via `.onDisappear`, BEFORE the model zeroes its snapshots),
+/// reaching/returning-to review (`.onChange(of: phase)`), and tapping "Next" in the app bar. All three are
+/// idempotent — they upsert the same stable id — so committing a session repeatedly yields ONE roster
+/// record. Partials are saved; a zero-capture person is never saved (`currentPerson()` returns nil).
 struct EnrolmentView: View {
     @StateObject private var model: EnrolmentModel
     private let onSave: (EnrolledPerson) -> Void
     private let isNameTaken: (String) -> Bool
-    @Environment(\.dismiss) private var dismiss
     /// App settings, injected at the app root. Read only by the gated developer readout (compiled out of
     /// release via MYCLICK_DEVELOPER), so the dependency is inert in a public build.
     @EnvironmentObject private var settings: AppSettings
 
     /// New-enrolment initialiser. The name starts as a "Member XXXX" default the user can rename inline.
-    /// Confirm returns to the People list; Confirm & Next starts a fresh round without leaving the screen.
+    /// There is no Confirm step — the person is auto-saved on every trigger (see `commit()`); "Next" in the
+    /// app bar saves the current person and begins a fresh one without leaving the screen.
     init(pipeline: RecognitionPipeline,
          isNameTaken: @escaping (String) -> Bool = { _ in false },
          onSave: @escaping (EnrolledPerson) -> Void) {
@@ -27,7 +34,8 @@ struct EnrolmentView: View {
     }
 
     /// Recapture initialiser: re-run guided enrolment for an existing person and overwrite their captures.
-    /// The id and name are fixed (no rename here — rename lives on the person screen); confirming saves once.
+    /// The id and name are fixed (no rename here — rename lives on the person screen). No "Next" here;
+    /// leaving auto-saves the updated captures in place via the existing id (upsert).
     init(pipeline: RecognitionPipeline,
          recapturing person: EnrolledPerson,
          onSave: @escaping (EnrolledPerson) -> Void) {
@@ -65,6 +73,14 @@ struct EnrolmentView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) { nameField }
+            // "Next": save the current person and begin a fresh one, keeping capture armed. Shown only for
+            // a NEW enrolment (never recapture) and only once at least one slot is filled — there must be
+            // something to save before we move on. Compact app-bar action; no bottom buttons.
+            if !model.isRecapture && model.thumbnails.count >= 1 {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Next") { startNextPerson() }
+                }
+            }
         }
         // Camera powers on for PREVIEW ONLY when the screen appears, with an explicit permission check.
         // Biometric processing stays gated behind the Start button (model.start -> isCapturing).
@@ -76,7 +92,53 @@ struct EnrolmentView: View {
         .onChange(of: settings.captureThreshold) { _, newValue in
             model.setCaptureThreshold(newValue)
         }
-        .onDisappear { model.stop() }   // leaving drops any un-confirmed work + zeroes all snapshots
+        // Auto-save trigger #1 (completion / retake-return): when the flow reaches review — all six slots
+        // filled, or a re-taken slot refilled — commit the person immediately. Idempotent upsert.
+        .onChange(of: model.phase) { _, newPhase in
+            if newPhase == .review { commit() }
+        }
+        // Auto-save trigger #2 (leave): the core fix. The back button AND the left-edge back-swipe both end
+        // in .onDisappear; commit BEFORE model.stop() zeroes the snapshots, so leaving SAVES the captured
+        // person (partials included) instead of discarding it. stop() then zeroes all in-memory snapshots.
+        .onDisappear {
+            commit()
+            model.stop()
+        }
+    }
+
+    // MARK: - Auto-save (no Confirm button)
+
+    /// The single commit chokepoint every save trigger funnels through. Builds the person from whatever is
+    /// currently captured and, if savable, persists it via `onSave` -> `RosterStore.upsert`. Idempotent:
+    /// every commit carries the session's stable id, so committing the same person on completion, on Next,
+    /// and on leave produces a single roster record (no duplicates).
+    ///
+    /// New enrolment: PARTIALS are saved (Carl confirmed) — one or more captures is enough; a zero-capture
+    /// person yields nil and is never saved. Recapture: the existing person ALREADY has a full template set
+    /// on disk and the recapture session starts empty, so a partial commit would overwrite a complete set
+    /// with fewer looks — data loss. So recapture commits ONLY when complete (six filled), matching today's
+    /// behaviour where overwriting was gated on a full set. A part-way recapture that is left simply keeps
+    /// the person's existing captures untouched.
+    private func commit() {
+        guard !nameTaken else { return }
+        let person: EnrolledPerson?
+        if model.isRecapture {
+            person = model.finishedPerson()   // complete-only: never clobber a full set with a partial
+        } else {
+            person = model.currentPerson()    // partials allowed for a new enrolment
+        }
+        guard let person else { return }
+        onSave(person)
+        model.markSaved()
+    }
+
+    /// The "Next" action: save the current person, then begin a fresh one with capture STILL armed (the
+    /// camera keeps running, a new stable id + default name are minted, slots clear, phase -> harvesting,
+    /// `isCapturing` stays true — no re-Start, no camera re-pick). A light haptic marks the hand-off.
+    private func startNextPerson() {
+        commit()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        model.beginNextPerson()
     }
 
     // MARK: - Viewport
@@ -267,7 +329,9 @@ struct EnrolmentView: View {
     // MARK: - Review
 
     /// The review grid: each filled slot's WIDER context snapshot, with a dashed marker for the matcher
-    /// crop and the capture score. Tap a slot to redo just that one. Two confirm actions at the bottom.
+    /// crop and the capture score. Tap a slot to redo just that one. No bottom buttons — the person is
+    /// already saved (auto-save on reaching review), and leaving or "Next" (app bar) re-commit idempotently.
+    /// Just the grid, so the review screen fits without scrolling.
     private var reviewPanel: some View {
         VStack(spacing: 18) {
             Text("Tap a look to re-take it")
@@ -283,49 +347,8 @@ struct EnrolmentView: View {
             if nameTaken {
                 Text("Name already in use").font(.caption).foregroundStyle(.secondary)
             }
-
-            // Two-button confirm. Both save; one returns to the People list, the other starts a fresh round.
-            // Recapture has a single applicable action (overwrite + leave); "& Next" is hidden there.
-            VStack(spacing: 10) {
-                Button {
-                    saveCurrent()
-                    dismiss()   // back to the People list
-                } label: {
-                    Text(model.isRecapture ? "Save new looks" : "Confirm")
-                        .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(!canConfirm)
-
-                if !model.isRecapture {
-                    Button {
-                        saveCurrent()
-                        model.reset()   // fresh round, fresh default name, re-armed by a new Start
-                    } label: {
-                        Text("Confirm & Next")
-                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
-                    .disabled(!canConfirm)
-                }
-            }
         }
         .frame(maxWidth: .infinity)
-    }
-
-    private var canConfirm: Bool {
-        !nameTaken && EnrolmentModel.isComplete(filledCount: model.thumbnails.count)
-    }
-
-    /// Persist the finished person via `onSave` (RosterStore.add for new, replaceTemplates for recapture),
-    /// mark saved, and zero the in-memory snapshots. Guarded by `canConfirm` at the call sites.
-    private func saveCurrent() {
-        guard let person = model.finishedPerson(), !nameTaken else { return }
-        onSave(person)
-        model.markSaved()
-        model.zeroAllSnapshots()   // both confirm paths zero the in-memory snapshots after saving
     }
 
     // MARK: - Shared pieces

@@ -75,6 +75,23 @@ final class RosterStore {
         try save()
     }
 
+    /// Idempotent persistence for the continuous-harvest enrolment flow. If a person with the same `id`
+    /// already exists, replace their `captures` AND `name` in place; otherwise append. Then `save()`.
+    /// Committing the same person repeatedly (the auto-save triggers all funnel here) therefore yields a
+    /// single roster record — no duplicates — because the enrolment session holds one stable id.
+    ///
+    /// Respects the same fail-loud guard as every other writer: `save()` refuses to clobber a
+    /// present-but-unreadable roster (`loadFailure` set), so this throws rather than silently overwrite.
+    func upsert(_ person: EnrolledPerson) throws {
+        if let i = people.firstIndex(where: { $0.id == person.id }) {
+            people[i].captures = person.captures
+            people[i].name = person.name
+        } else {
+            people.append(person)
+        }
+        try save()
+    }
+
     func rename(_ id: UUID, to name: String) throws {
         guard let i = people.firstIndex(where: { $0.id == id }) else { return }
         people[i].name = name

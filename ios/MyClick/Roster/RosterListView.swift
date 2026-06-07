@@ -64,7 +64,9 @@ struct RosterListView: View {
                                   isNameTaken: { name in
                                       store.all().contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
                                   }) { person in
-                        try? store.add(person)
+                        // Idempotent upsert: enrolment auto-saves on every trigger (leave / completion /
+                        // Next), all carrying the same stable id, so repeated commits update one record.
+                        try? store.upsert(person)
                         reload()
                     }
                 } label: {
@@ -169,10 +171,12 @@ struct PersonDetailView: View {
                 Text("\(person.captures.count) faces stored. No photo is kept — myClick keeps only the math signature of a face, never the picture.")
                     .font(.footnote).foregroundStyle(.secondary)
 
-                // Recapture = re-run guided enrolment for this same person and overwrite their templates.
+                // Recapture = re-run guided enrolment for this same person and overwrite their captures.
+                // The auto-save commit upserts by the person's existing id, so leaving (back / swipe)
+                // replaces their captures in place — same outcome as the old replaceTemplates path.
                 NavigationLink {
                     EnrolmentView(pipeline: pipeline, recapturing: person) { updated in
-                        try? store.replaceTemplates(updated.id, with: updated.captures)
+                        try? store.upsert(updated)
                         person.captures = updated.captures   // reflect the new count immediately
                         onChange()
                     }

@@ -79,6 +79,77 @@ final class RosterStoreTests: XCTestCase {
         XCTAssertEqual(s.all().first?.captures.count, 1, "the existing person is untouched")
     }
 
+    // MARK: - Upsert (idempotent enrolment auto-save)
+
+    func test_upsert_newIdAppends() throws {
+        let s = tempStore()
+        let p = person("A")
+        try s.upsert(p)
+        XCTAssertEqual(s.all().map(\.name), ["A"], "upsert with a new id appends the person")
+        XCTAssertEqual(s.all().count, 1)
+    }
+
+    func test_upsert_existingIdReplacesCapturesAndNameInPlace_noDuplicate() throws {
+        let s = tempStore()
+        let original = EnrolledPerson(name: "A", captures: [capture(0.1)])
+        try s.upsert(original)
+
+        // Same id, different name + a fuller capture set: replace in place, no second record.
+        let fresh = (0..<6).map { i in capture(Float(i)) }
+        let updated = EnrolledPerson(id: original.id, name: "Annie", captures: fresh)
+        try s.upsert(updated)
+
+        XCTAssertEqual(s.all().count, 1, "upsert by an existing id never creates a duplicate")
+        let stored = s.all().first
+        XCTAssertEqual(stored?.id, original.id, "the id is preserved")
+        XCTAssertEqual(stored?.name, "Annie", "the name is replaced in place")
+        XCTAssertEqual(stored?.captures.count, 6, "the captures are replaced wholesale")
+    }
+
+    func test_upsert_repeatedSameIdYieldsSingleRecord() throws {
+        // Mirrors the auto-save triggers: completion, Next, leave all commit the same stable id.
+        let s = tempStore()
+        let p = EnrolledPerson(name: "A", captures: [capture(0.1)])
+        try s.upsert(p)
+        try s.upsert(EnrolledPerson(id: p.id, name: "A", captures: [capture(0.2), capture(0.3)]))
+        try s.upsert(EnrolledPerson(id: p.id, name: "A", captures: [capture(0.4)]))
+        XCTAssertEqual(s.all().count, 1, "committing the same person three times leaves one record")
+        XCTAssertEqual(s.all().first?.captures.count, 1, "the latest commit wins")
+    }
+
+    func test_upsert_persistsAcrossInstances() throws {
+        let url = tempURL()
+        let crypto = isolatedCryptoKey()
+        let s1 = RosterStore(fileURL: url, cryptoKey: crypto)
+        let p = person("A")
+        try s1.upsert(p)
+        // A fresh instance over the same file + key reads the upserted person back.
+        let s2 = RosterStore(fileURL: url, cryptoKey: crypto)
+        XCTAssertEqual(s2.all().map(\.name), ["A"])
+    }
+
+    func test_upsert_refusesWhenLoadFailureIsSet_failLoud() throws {
+        // The fail-loud guard is preserved: an unreadable-but-present roster must never be clobbered by an
+        // upsert. Seal under one key, reopen under a stranger key (loadFailure set), then upsert must throw.
+        let url = tempURL()
+        let writer = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
+        try writer.add(person("Original"))
+        let originalBytes = try Data(contentsOf: url)
+
+        let store = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
+        XCTAssertTrue(store.hasUnreadableRoster, "the present-but-undecodable roster is flagged")
+        XCTAssertThrowsError(try store.upsert(person("WouldClobber")),
+                             "upsert over an unreadable roster must fail loud, not silently overwrite it")
+        XCTAssertEqual(try Data(contentsOf: url), originalBytes,
+                       "after the refused upsert the original bytes are still intact")
+
+        // Clean up the preserved-aside copy this test created.
+        let asideFiles = try FileManager.default
+            .contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains(".unreadable-") }
+        for f in asideFiles { try? FileManager.default.removeItem(at: f) }
+    }
+
     // MARK: - Encryption at rest (issue #48)
 
     func test_onDiskBlobIsEncryptedNotPlaintextJSON() throws {

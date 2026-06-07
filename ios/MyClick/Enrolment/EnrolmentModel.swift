@@ -159,6 +159,17 @@ final class EnrolmentModel: NSObject, ObservableObject {
     let existingID: UUID?
     var isRecapture: Bool { existingID != nil }
 
+    /// The stable id used when persisting a NEW enrolment. Minted once per fresh person and reused by every
+    /// auto-save (leave / completion / Next) so repeated upserts update ONE roster record instead of
+    /// creating duplicates. Regenerated only when `beginNextPerson()` starts a fresh person. Recapture
+    /// ignores this and uses `existingID` instead.
+    private var newPersonID = UUID()
+
+    /// The id the persisted person must carry: the existing person's id in recapture mode, otherwise this
+    /// session's stable new-person id. Both the completion path and the leave path read this, so a person
+    /// committed three times lands as a single record.
+    var personID: UUID { existingID ?? newPersonID }
+
     /// True once this session's person has been persisted (Confirm / Confirm & Next). Guards a second
     /// save and is reset when a fresh person begins.
     private(set) var wasSaved = false
@@ -395,6 +406,33 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
     }
 
+    /// Begin a FRESH person while KEEPING capture armed and the camera running. The "Next" action: the
+    /// current person has already been committed (auto-saved), so this only clears the slots + snapshots,
+    /// mints a NEW stable id (so the next person upserts to its own record, not the previous one), resets a
+    /// fresh "Member XXXX" default name, and returns to harvesting — WITHOUT disarming. `isCapturing` stays
+    /// true, so the harvest loop keeps running with no re-Start and no camera re-pick. Distinct from
+    /// `reset()`, which disarms (a fresh person there must re-arm via Start). Zeroes all snapshots first
+    /// (ADR-0004 / Flow A: no captured crop or snapshot may survive into the next person).
+    func beginNextPerson() {
+        lock.lock()
+        captures.removeAll()
+        reviews.removeAll()
+        workingPhase = .harvesting
+        qualityStreak = 0
+        framesSinceProgress = 0
+        lock.unlock()
+        DispatchQueue.main.async {
+            self.thumbnails = [:]
+            self.nudge = nil
+            self.liveScore = nil
+            self.phase = .harvesting
+            self.wasSaved = false
+            self.newPersonID = UUID()          // a fresh record for the next person
+            self.name = Self.defaultName()
+            // isCapturing deliberately stays true: capture remains armed for the next person.
+        }
+    }
+
     /// Mark this session's person as persisted (Confirm / Confirm & Next), so a stray teardown does not
     /// re-handle the same person.
     func markSaved() { wasSaved = true }
@@ -428,19 +466,30 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
     }
 
-    /// The COMPLETE person (all six slots), for the Confirm / Confirm & Next actions. Built from the
-    /// already-committed captures (embeddings extracted at capture time), in canonical pose order. Recapture
-    /// keeps the existing id so the roster overwrites in place. nil until every slot is filled or the name
-    /// is blank — no partial enrolment.
+    /// The person to persist from WHATEVER is currently captured, for the auto-save commit path (leave,
+    /// completion, Next). Built from the already-committed captures (embeddings extracted at capture time),
+    /// in canonical pose order, carrying the stable `personID` and the current trimmed name. PARTIALS are
+    /// allowed — one or more captures is enough (Carl confirmed). Returns nil only when there is nothing to
+    /// save: zero captures, or a blank name. Because it always uses `personID`, committing the same session
+    /// repeatedly upserts a single roster record (no duplicates).
+    func currentPerson() -> EnrolledPerson? {
+        lock.lock(); let c = captures; lock.unlock()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !c.isEmpty, !trimmed.isEmpty else { return nil }
+        let ordered = Self.allPoses.compactMap { c[$0] }
+        return EnrolledPerson(id: personID, name: trimmed, captures: ordered)
+    }
+
+    /// The COMPLETE person (all six slots). Built from the already-committed captures (embeddings extracted
+    /// at capture time), in canonical pose order, carrying the stable `personID`. nil until every slot is
+    /// filled or the name is blank — the stricter completeness gate over `currentPerson()`, used by tests
+    /// that assert on a fully-filled set.
     func finishedPerson() -> EnrolledPerson? {
         lock.lock(); let c = captures; lock.unlock()
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isComplete(filledCount: c.count), !trimmed.isEmpty else { return nil }
         let ordered = Self.allPoses.compactMap { c[$0] }
-        if let id = existingID {
-            return EnrolledPerson(id: id, name: trimmed, captures: ordered)
-        }
-        return EnrolledPerson(name: trimmed, captures: ordered)
+        return EnrolledPerson(id: personID, name: trimmed, captures: ordered)
     }
 
     // MARK: - Harvest loop
