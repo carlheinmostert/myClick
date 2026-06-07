@@ -73,32 +73,11 @@ struct ViewfinderView: View {
         .disabled(model.isSwitching)
     }
 
-    /// Live-detection PREVIEW toggle (issue #5, Option A). A small persistent icon button in the
-    /// chrome, one-handed reachable, sat opposite the flip button so the shutter stays centred. ON
-    /// (default) draws the realtime "trust display" overlay; OFF drops only that preview pass to remove
-    /// the slight shutter lag. It is NOT a Normal Mode and never disables obscuring — the post-shutter
-    /// pipeline always obscures strangers (see the persistent "Live off — strangers still hidden"
-    /// indicator below). The glyph counter-rotates like the flip button so it stays upright.
-    @ViewBuilder private var livePreviewButton: some View {
-        Button { model.toggleLivePreview() } label: {
-            Image(systemName: model.livePreviewEnabled
-                  ? "viewfinder.circle.fill"
-                  : "viewfinder.circle")
-                .font(.title2)
-                .foregroundStyle(model.livePreviewEnabled ? Color.brandAccent : .white)
-                .frame(width: 56, height: 56)
-                .rotationEffect(model.glyphRotation)
-                .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
-        }
-        .accessibilityLabel("Live preview")
-        .accessibilityValue(model.livePreviewEnabled ? "On" : "Off")
-        .accessibilityHint("Turns the live face-detection preview on or off. Photos are always obscured at capture either way.")
-    }
-
-    /// The "to review" pill — a glyph plus the bare queue count (issue #9). It now lives at the
-    /// shutter's bottom-right corner rather than at the top of the screen (issue #71), so it reads as
-    /// part of the shutter cluster. Icon + count only, so it counter-rotates with the rest of the
-    /// chrome to stay upright in both orientations (build-56 rule: glyphs rotate, text labels don't).
+    /// The "to review" pill — a glyph plus the bare queue count (issue #9). It sits in the bottom-right
+    /// CORNER of the viewfinder, clearly thumb-reachable and distinct from the shutter (Carl's hotfix:
+    /// "close at hand"). Previously it was tucked at the shutter's bottom-right (issue #71); the corner
+    /// placement reads as its own affordance. Icon + count only, so it counter-rotates with the rest of
+    /// the chrome to stay upright in both orientations (build-56 rule: glyphs rotate, text labels don't).
     @ViewBuilder private var reviewPill: some View {
         Button {
             showReview = true
@@ -130,15 +109,12 @@ struct ViewfinderView: View {
                     // these markers are NEVER written into the saved photo (the shutter saves the
                     // obscured CGImage with no overlays). Non-hit-testing so it never blocks the shutter.
                     .overlay {
-                        // Live "trust display" overlay — drawn only while the live-detection preview is
-                        // ON (issue #5, Option A). When OFF, `recognisedFaces` is already cleared by the
-                        // model; gating here too keeps the intent explicit. Either way these markers are
-                        // never baked into the saved photo.
-                        if model.livePreviewEnabled {
-                            RecognisedFaceOverlay(
-                                faces: model.recognisedFaces,
-                                imageSize: CGSize(width: img.width, height: img.height))
-                        }
+                        // Live "trust display" overlay — the realtime preview pass always runs (the
+                        // on/off toggle was removed), so these recognised-face markers are always drawn.
+                        // They are never baked into the saved photo.
+                        RecognisedFaceOverlay(
+                            faces: model.recognisedFaces,
+                            imageSize: CGSize(width: img.width, height: img.height))
                     }
                     // Full-bleed the live preview so scaledToFit fits the WHOLE screen, matching the
                     // black background's .ignoresSafeArea(). Without this the preview is confined to the
@@ -162,18 +138,24 @@ struct ViewfinderView: View {
                 HStack {
                     flipButton
                     Spacer()
-                    // The shutter, with the "to review" pill tucked at its bottom-right (issue #71).
-                    // The pill overlays the shutter's trailing/bottom corner so it reads as belonging
-                    // to the shutter rather than floating at the top of the screen.
                     shutterButton
-                        .overlay(alignment: .bottomTrailing) {
-                            if queue.count > 0 { reviewPill.offset(x: 8, y: 8) }
-                        }
                     Spacer()
-                    livePreviewButton   // sits opposite the flip button, keeping the shutter centred
+                    // A spacer the size of the flip button keeps the shutter centred now that the
+                    // live-preview toggle (which used to sit opposite the flip) has been removed.
+                    Color.clear.frame(width: 56, height: 56)
                 }
                 .padding(.horizontal, 28)
                 .padding(.bottom, 40)
+            }
+            // The "to review" pill, parked in the bottom-right CORNER of the viewfinder (Carl's hotfix:
+            // clearly thumb-reachable and distinct from the shutter). Tapping it opens the review screen.
+            // Only shown when something is waiting to be reviewed.
+            .overlay(alignment: .bottomTrailing) {
+                if queue.count > 0 {
+                    reviewPill
+                        .padding(.trailing, 20)
+                        .padding(.bottom, 40)
+                }
             }
         }
         .overlay(alignment: .bottomTrailing) {
@@ -213,25 +195,6 @@ struct ViewfinderView: View {
             }
         }
         #endif
-        // Persistent indicator while the live-detection preview is OFF (issue #5, Option A). The live
-        // overlay is gone, so this makes the protection state unambiguous: obscuring STILL runs after
-        // the shutter. Deliberately worded so it never reads as "no protection" — this is faster
-        // shutter, still protected, NOT a Normal Mode. A text label, so it is not counter-rotated
-        // (build 56 rule). The "to review" pill now sits by the shutter (issue #71), so this can sit at
-        // the top edge without colliding with it.
-        .overlay(alignment: .top) {
-            if !model.livePreviewEnabled {
-                HStack(spacing: 6) {
-                    Image(systemName: "eye.slash")
-                    Text("Live off - strangers still hidden")
-                }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(.black.opacity(0.55), in: Capsule())
-                .padding(.top, 8)
-            }
-        }
         // Async pipeline (issue #40): the immediate shutter BLINK. A full-bleed white flash that snaps
         // in and eases out the instant the shutter is pressed (`model.shutterFlash` bumps), so the press
         // is acknowledged loudly the moment it happens — before any processing. Non-hit-testing so it
