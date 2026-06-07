@@ -68,5 +68,28 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(AppSettings.storedEffectiveMatchThreshold(defaults: suite()),
                        Matcher.defaultThreshold, accuracy: 1e-9)
     }
+
+    // The dev-only tiled-detector floor override (#130 / closing #51) seeds from the calibrated 0.06
+    // constant on first run (an absent key must NOT read back as 0.0, which would accept every in-tile
+    // detection). Symmetric to the match-threshold override.
+    func test_minFaceRatioOverrideDefaultsToConstant() {
+        let s = AppSettings(defaults: suite())
+        XCTAssertEqual(s.minFaceRatioOverride, TiledFaceDetector.defaultMinFaceRatioInTile, accuracy: 1e-9)
+        XCTAssertEqual(TiledFaceDetector.defaultMinFaceRatioInTile, 0.06, accuracy: 1e-9)
+    }
+
+    func test_minFaceRatioOverridePersistsAndStaticReaderMatches() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.minFaceRatioOverride = 0.09
+        let b = AppSettings(defaults: d)
+        XCTAssertEqual(b.minFaceRatioOverride, 0.09, accuracy: 1e-9)
+        XCTAssertEqual(AppSettings.storedEffectiveMinFaceRatio(defaults: d), 0.09, accuracy: 1e-9)
+    }
+
+    func test_storedEffectiveMinFaceRatioDefaultsToConstantWhenUnset() {
+        XCTAssertEqual(AppSettings.storedEffectiveMinFaceRatio(defaults: suite()),
+                       TiledFaceDetector.defaultMinFaceRatioInTile, accuracy: 1e-9)
+    }
     #endif
 }

@@ -31,4 +31,12 @@ final class TiledFaceDetectorTests: XCTestCase {
     func test_noFaceImageReturnsEmpty() throws {
         XCTAssertTrue(try TiledFaceDetector().detectFaces(in: loadFixture("noface")).isEmpty)
     }
+
+    // Part A / closing #51: the floor-fix defaults must be grid 5 + minFaceRatioInTile 0.06 (the values
+    // that recovered the small frontal faces on the bench). A regression here silently drops small-face
+    // recall, so pin the public defaults. No fixture / hardware needed.
+    func test_floorFixDefaults_areGrid5AndMinRatio006() {
+        XCTAssertEqual(TiledFaceDetector.defaultGrid, 5)
+        XCTAssertEqual(TiledFaceDetector.defaultMinFaceRatioInTile, 0.06, accuracy: 1e-9)
+    }
 }

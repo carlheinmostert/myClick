@@ -20,6 +20,7 @@ final class AppSettings: ObservableObject {
     private static let captureThresholdKey = "captureThreshold"
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
+    private static let minFaceRatioOverrideKey = "minFaceRatioOverride"
     #endif
 
     /// The default composite capture threshold (0...1) on the enrolment harvest score. Mirrors the
@@ -72,6 +73,17 @@ final class AppSettings: ObservableObject {
     /// `Matcher.defaultThreshold` constant directly. Centralising the choice here keeps the production
     /// guarantee legible: there is exactly one dev-only place the value can diverge from the constant.
     var effectiveMatchThreshold: Double { matchThresholdOverride }
+
+    /// Developer-only: a live override for the still path's tiled-detector `minFaceRatioInTile` floor
+    /// (issue #130 / closing #51), surfaced as a slider in Settings > Developer. Lets Carl tune the
+    /// small-face recall floor on-device without a rebuild. UserDefaults-backed so it survives relaunch;
+    /// defaults to `TiledFaceDetector.defaultMinFaceRatioInTile` (0.06). PRODUCTION NEVER READS THIS — the
+    /// whole property is compiled out of release via MYCLICK_DEVELOPER, so the public build always uses
+    /// the constant. Sourced into the capture pipeline via the camera's `start()` re-source, so it applies
+    /// on the next camera open (same as the match-threshold slider).
+    @Published var minFaceRatioOverride: Double {
+        didSet { defaults.set(minFaceRatioOverride, forKey: Self.minFaceRatioOverrideKey) }
+    }
     #endif
 
     init(defaults: UserDefaults = .standard) {
@@ -93,6 +105,13 @@ final class AppSettings: ObservableObject {
         } else {
             self.matchThresholdOverride = defaults.double(forKey: Self.matchThresholdOverrideKey)
         }
+        // Absent key -> the calibrated 0.06 default (UserDefaults.double returns 0.0 for a missing key,
+        // which would mean "accept every in-tile detection"), so seed explicitly from the constant.
+        if defaults.object(forKey: Self.minFaceRatioOverrideKey) == nil {
+            self.minFaceRatioOverride = TiledFaceDetector.defaultMinFaceRatioInTile
+        } else {
+            self.minFaceRatioOverride = defaults.double(forKey: Self.minFaceRatioOverrideKey)
+        }
         #endif
     }
 
@@ -104,6 +123,15 @@ final class AppSettings: ObservableObject {
     static func storedEffectiveMatchThreshold(defaults: UserDefaults = .standard) -> Double {
         if defaults.object(forKey: matchThresholdOverrideKey) == nil { return Matcher.defaultThreshold }
         return defaults.double(forKey: matchThresholdOverrideKey)
+    }
+
+    /// Construction-time reader for the tiled-detector floor override, symmetric to
+    /// `storedEffectiveMatchThreshold`. Reads the persisted override from `UserDefaults.standard`,
+    /// falling back to `TiledFaceDetector.defaultMinFaceRatioInTile` when unset. Dev-only — release
+    /// builds never compile this and use the constant unchanged.
+    static func storedEffectiveMinFaceRatio(defaults: UserDefaults = .standard) -> Double {
+        if defaults.object(forKey: minFaceRatioOverrideKey) == nil { return TiledFaceDetector.defaultMinFaceRatioInTile }
+        return defaults.double(forKey: minFaceRatioOverrideKey)
     }
     #endif
 }

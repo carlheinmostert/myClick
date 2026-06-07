@@ -23,9 +23,21 @@ public struct TiledFaceDetector: TiledFaceDetecting {
     /// Filters spurious detections that are implausibly small even within their own tile.
     private let minFaceRatioInTile: Double
 
-    public init(detector: FaceDetector = FaceDetector(), grid: Int = 3,
+    /// Default tile grid. Raised 3 -> 5 (issue #130 / closing #51): a denser grid makes each tile
+    /// smaller, so small frontal faces are proportionally larger inside a tile and Vision locks them
+    /// (case 8 / `IMG_2008` went 2 -> 5 detections on the bench). Each extra tile is one more crop pass.
+    public static let defaultGrid: Int = 5
+    /// Default minimum face-box width as a fraction of the tile's shorter side. Lowered 0.15 -> 0.06
+    /// (issue #130 / closing #51): the old floor rejected the small frontal faces the denser grid now
+    /// surfaces. Lower = keeps smaller in-tile detections (more recall); too low admits edge-crop
+    /// false positives. Exposed through `RecognitionConfig` + a dev-only Settings slider for on-device
+    /// tuning. Profile / yaw-turned faces are a SEPARATE root cause Vision can't detect at any floor —
+    /// those are recovered by the YuNet secondary detector, not this knob.
+    public static let defaultMinFaceRatioInTile: Double = 0.06
+
+    public init(detector: FaceDetector = FaceDetector(), grid: Int = TiledFaceDetector.defaultGrid,
                 overlap: Double = 0.2, iouThreshold: Double = 0.4,
-                minFaceRatioInTile: Double = 0.15) {
+                minFaceRatioInTile: Double = TiledFaceDetector.defaultMinFaceRatioInTile) {
         self.detector = detector
         self.grid = max(1, grid)
         self.overlap = overlap
