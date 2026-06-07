@@ -26,6 +26,17 @@ struct RecognitionConfig {
     /// on-device tuning, mirroring the match-threshold slider (#104).
     var minFaceRatioInTile: Double = TiledFaceDetector.defaultMinFaceRatioInTile
 
+    /// Whether the still path unions in the YuNet secondary detector (profile / yaw-turned faces Vision
+    /// misses — issue #130). DEFAULT OFF: YuNet is now functionally correct (the conversion + decode bugs
+    /// are fixed) but it earns no measured recall on the current bench and can over-blur non-face subjects
+    /// (e.g. a pet), so it ships behind a switch until validated on profile-heavy footage. Production reads
+    /// this `false`; developer builds expose a live Settings > Developer toggle
+    /// (`AppSettings.yuNetSecondaryEnabled`) so the lift can be debugged interactively, mirroring the
+    /// match-threshold (#104) and min-face-in-tile (#130) sliders. Flip this default (and drop the gate)
+    /// once the profile-face benefit is demonstrated. Live/viewfinder is unaffected either way — the engine
+    /// only consults secondary detectors in `recognizeStill`.
+    var secondaryDetectorEnabled: Bool = false
+
     /// Gaussian blur radius as a fraction of face-box width. Full-resolution faces can be 400+ px
     /// wide; a fixed radius would be visibly insufficient, so the blur scales with face width.
     var blurScale: Double = 0.6

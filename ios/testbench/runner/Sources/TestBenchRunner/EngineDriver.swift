@@ -32,16 +32,18 @@ enum PipelineError: Error {
 /// Builds the recognition engine for a run. One per photo is fine — the heavy
 /// state (the CoreML models) are shared singletons inside FaceEmbedder / YuNetModel.
 ///
-/// YuNet is registered as the secondary detector so the bench measures EXACTLY what the
-/// phone's still path runs (#130). The engine only consults secondaries in `recognizeStill`,
-/// so the live/viewfinder path (`recognizeLive`) is unaffected — it stays Vision single-pass.
-/// Fail-soft: if the converted `YuNetFace` model is not bundled with RecognitionKit, the union
-/// contributes nothing and the bench's still path is byte-for-byte Vision-only (so a run without
-/// the model still works; only the profile-face recall lift is absent). The tiled first pass picks
-/// up the new grid:5 / minFaceRatioInTile:0.06 defaults automatically (Part A / closing #51).
+/// YuNet can be registered as the still-path secondary detector so the bench measures EXACTLY what the
+/// phone runs (#130). It is OFF BY DEFAULT — matching the app's default (`RecognitionConfig
+/// .secondaryDetectorEnabled` / the dev Settings toggle), so default bench runs stay Vision + floor-fix
+/// only (YuNet shows no measured recall lift on this bench yet and can over-blur non-face subjects). Set
+/// `MYCLICK_YUNET=1` to union it in and debug/validate the profile-face lift interactively. The engine
+/// only consults secondaries in `recognizeStill`, so the live/viewfinder path is unaffected either way;
+/// and it is fail-soft (a missing/failed model contributes nothing). The tiled first pass always picks up
+/// the grid:5 / minFaceRatioInTile:0.06 floor (Part A / closing #51), independent of this switch.
 private func makeEngine() -> RecognitionEngine {
-    RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: RECOGNITION_THRESHOLD),
-                      secondaryDetectors: [YuNetFaceDetector()])
+    let yuNetOn = ProcessInfo.processInfo.environment["MYCLICK_YUNET"] == "1"
+    return RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: RECOGNITION_THRESHOLD),
+                             secondaryDetectors: yuNetOn ? [YuNetFaceDetector()] : [])
 }
 
 /// Loads the recognition roster for a run.

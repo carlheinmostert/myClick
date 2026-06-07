@@ -66,6 +66,18 @@ struct SettingsView: View {
                     .font(.footnote)
                 }
 
+                // YuNet secondary detector (dev-only, experimental — issue #130). Unions YuNet into the
+                // still path to recover profile / yaw-turned faces Vision never fires on. DEFAULT OFF: it
+                // is functionally correct now, but shows no measured recall lift on the current bench and
+                // can over-blur non-face subjects (e.g. a pet), so it is opt-in until validated. Re-sourced
+                // by the camera on its next open (see ViewfinderModel.start), like the recall sliders.
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("YuNet profile-face detector", isOn: $settings.yuNetSecondaryEnabled)
+                    Text("Experimental. Still (post-shutter) path only. Applies on next camera open.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 // Capture threshold (dev-only). The composite quality bar the enrolment harvest loop uses
                 // to decide whether a frame fills a slot. Unlike the match threshold, this is read LIVE on
                 // the camera queue every frame, so dragging it takes effect immediately without re-arming.

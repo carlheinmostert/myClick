@@ -140,7 +140,7 @@ final class YuNetDecoderTests: XCTestCase {
 
     private func assertPoint(_ a: CGPoint?, _ b: CGPoint, _ msg: String = "",
                              file: StaticString = #filePath, line: UInt = #line) {
-        let p = a ?? CGPoint(x: .nan, y: .nan)
+        let p = a ?? CGPoint(x: CGFloat.nan, y: CGFloat.nan)
         XCTAssertEqual(p.x, b.x, accuracy: 1e-6, msg, file: file, line: line)
         XCTAssertEqual(p.y, b.y, accuracy: 1e-6, msg, file: file, line: line)
     }

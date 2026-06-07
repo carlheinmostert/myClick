@@ -3,13 +3,14 @@
 ## Table of contents
 
 1. [What this is](#what-this-is)
-2. [Provenance](#provenance)
-3. [License](#license)
-4. [ONNX -> CoreML conversion (exactly what was done)](#onnx---coreml-conversion-exactly-what-was-done)
-5. [The CoreML model contract](#the-coreml-model-contract)
-6. [The decode contract](#the-decode-contract)
-7. [Unverified assumptions — validate on a Mac](#unverified-assumptions--validate-on-a-mac)
-8. [Regenerating the model / wiring into the build](#regenerating-the-model--wiring-into-the-build)
+2. [Validation status (2026-06-07, on Mac — issue #131)](#validation-status-2026-06-07-on-mac--issue-131)
+3. [Provenance](#provenance)
+4. [License](#license)
+5. [ONNX -> CoreML conversion (exactly what was done)](#onnx---coreml-conversion-exactly-what-was-done)
+6. [The CoreML model contract](#the-coreml-model-contract)
+7. [The decode contract](#the-decode-contract)
+8. [Assumptions — status after the 2026-06-07 Mac validation (issue #131)](#assumptions--status-after-the-2026-06-07-mac-validation-issue-131)
+9. [Regenerating the model / wiring into the build](#regenerating-the-model--wiring-into-the-build)
 
 ---
 
@@ -32,6 +33,33 @@ it is `YuNetFaceDetector.swift`; the pure anchor-decode is `YuNetDecoder.swift`.
 > measured. Everything below is either verified-as-math (the decode, unit-tested in
 > `YuNetDecoderTests`) or an **unverified assumption** (section 7) that Carl must confirm on a Mac /
 > device via the bench. Do not treat "it builds" or "recall improved" as established — they are not.
+
+## Validation status (2026-06-07, on Mac — issue #131)
+
+Built and bench-validated on a Mac (Xcode 26.5, coremltools 9, torch 2.7.0). YuNet was **completely
+non-functional as committed** — three independent defects, all now fixed — and now detects correctly.
+It nonetheless ships **OFF behind a feature switch** (a dev-only Settings > Developer toggle; production
+reads `RecognitionConfig.secondaryDetectorEnabled == false`; the bench gates it on `MYCLICK_YUNET=1`),
+because on the current bench it earns **no measured recall** over the Part-A floor-fix + rotation passes
+and can over-blur a non-face subject. Re-enable to validate on profile-heavy footage, then flip the
+default once the lift is demonstrated.
+
+Three bugs fixed (the first two were NOT in the assumption list below — they masked everything else):
+
+1. **Packaging (`Package.swift`).** `.process("…YuNetFace.mlpackage")` made SwiftPM *flatten* the
+   package's internals (`Manifest.json` + `Data/.../model.mlmodel` + `weights/`) into the resource-bundle
+   root, so no `YuNetFace.*` resource survived for the loader to find and YuNet silently fail-soft'd to
+   nothing. Fixed: `.copy(...)` ships the `.mlpackage` verbatim; the loader compiles it on the fly
+   (`MLModel.compileModel`), same as MobileFaceNet.
+2. **Non-contiguous output read (`YuNetFaceDetector.floats`).** CoreML returns the head tensors with a
+   PADDED inner stride — e.g. an `[1, 6400, 1]` head reports strides `[204800, 32, 1]` (32-wide ANE
+   alignment), so the real anchors sit at physical offsets 0, 32, 64, … The old reader walked the backing
+   buffer linearly, gathering mostly padding from the image's first ~200 anchors, so the objectness head
+   read as all-zeros → `sqrt(cls·obj)` ≈ 0 → zero detections at any threshold. Fixed: `floats` now walks
+   the DECLARED strides (a contiguous array is just the special case).
+3. **Model toolchain (A7).** Regenerated `YuNetFace.mlpackage` with the pinned, tested toolchain (torch
+   2.7.0, coremltools 9) per section 8, replacing the untested torch-2.12 build. The output-name rename
+   was verified correct by value-matching the CoreML outputs against the torch reference.
 
 ## Provenance
 
@@ -113,39 +141,42 @@ For grid cell `(row r, col c)` at stride `s`:
 * coordinates are mapped back to original image pixel space by the inverse of the detector's resize
   (`orig = (model - pad)/scale` per axis), so `FaceBox.rect`/eyes match `FaceDetector.boxes(...)`.
 
-## Unverified assumptions — validate on a Mac
+## Assumptions — status after the 2026-06-07 Mac validation (issue #131)
 
-Each of these is a guess from the OpenCV/libfacedetection reference that could not be run here. They are
-ordered by how badly a wrong guess hurts. **All knobs live in Swift — none need re-converting the model.**
+Each was a guess from the OpenCV/libfacedetection reference that could not be run in the cloud session.
+They are ordered by how badly a wrong guess hurts. **All knobs live in Swift — none need re-converting
+the model.** Status below reflects what the Mac/bench validation actually showed.
 
-* **A1 — input channel order + value range** *(highest risk).* `YuNetFaceDetector.preprocess` feeds
-  **BGR, raw 0...255, no mean/normalisation** (the OpenCV `blobFromImage` default the model was served
-  with). If recall is poor, try **RGB**, and/or a `(px-mean)/std` normalisation. One-line change in
-  `preprocess`.
-* **A2 — eye left/right mapping.** YuNet landmark order is assumed `[0]=right eye, [1]=left eye, [2]=nose,
-  [3]=right mouth, [4]=left mouth`. `FaceBox.leftEye` (the image-left eye, per `FaceAlignment`'s
-  canonical targets) is set from YuNet point 0. A **swap** would 180-degree-rotate the aligned crop and
-  crater the match score (the #98 failure mode) — recognised people detected only by YuNet would come
-  back blurred. Check on a near-frontal face YuNet catches that Vision missed.
-* **A3 — anchor order.** Assumed **row-major** over the feature grid (`i -> (i/cols, i%cols)`), matching
-  an `NCHW -> [N, H*W, C]` reshape and OpenCV's prior generation. If boxes land transposed/shuffled,
-  this is why.
-* **A4 — preprocessing orientation.** `preprocess` reuses MobileFaceNet's PROVEN full-canvas draw with
-  **no vertical flip** (memory row `y` == image row `y`, top-left origin), which is what the top-left
-  decode assumes. Reused deliberately to avoid new flip risk, but confirm boxes aren't vertically
-  mirrored.
-* **A5 — resize mode.** **Stretch** (independent x/y scale, no padding) — matches OpenCV's reference and
-  reuses the proven preprocessing path. A letterbox (aspect-preserving) alternative would pass a uniform
-  scale + pad to the decoder; switch only if stretch hurts recall.
-* **A6 — score threshold.** Default `0.6` (OpenCV's default is `0.9`); lowered to favour recall (#130),
-  since an extra box only adds blur (safe/fail-closed) while a missed face is a fail-open. Tune via
-  `YuNetFaceDetector(confidenceThreshold:)`.
-* **A7 — the converted model is numerically correct.** See the toolchain note above; regenerate with
-  pinned torch 2.7.0 if the bench disagrees.
+* **A1 — input channel order + value range** *(highest risk).* **CONFIRMED CORRECT.**
+  `YuNetFaceDetector.preprocess` feeds **BGR, raw 0...255, no mean/normalisation**. On a real face the
+  torch reference scored 0.93 (cls 0.87, obj 0.998) with BGR 0...255; RGB also worked frontally but
+  FAILED on profile faces (0.16), and any `/255` or `(x-127.5)/128` normalisation collapsed objectness to
+  ~0.003 (no detections). So BGR-raw-0...255 is the right and only good choice — leave it.
+* **A2 — eye left/right mapping.** **Appears correct (not adversarially tested).** With YuNet on, the
+  faces it won in NMS that were enrolled stayed *recognised* (no 180-degree-rotation match collapse, the
+  #98 failure mode), so `leftEye <- point 0` is not obviously swapped. Re-confirm on a near-frontal face
+  only YuNet catches when validating interactively.
+* **A3 — anchor order.** **CONFIRMED** row-major (`i -> (i/cols, i%cols)`): decoded boxes land on the
+  actual faces in the bench renders (not transposed/shuffled).
+* **A4 — preprocessing orientation.** **CONFIRMED:** boxes are not vertically mirrored (faces land
+  upright in the renders).
+* **A5 — resize mode.** **CONFIRMED** stretch (independent x/y scale, no pad) detects correctly; no need
+  to switch to letterbox.
+* **A6 — score threshold.** Default `0.6` (OpenCV's is `0.9`), lowered to favour recall (#130). On the
+  bench, real faces scored **0.79–0.94** and a non-face false positive (a pet) scored **0.643** — so
+  raising to **~0.70** cleanly separates them. Left at 0.6 for now (YuNet is gated OFF); revisit when
+  validating the lift. Tune via `YuNetFaceDetector(confidenceThreshold:)`.
+* **A7 — the converted model is numerically correct.** **RESOLVED:** regenerated with the pinned torch
+  2.7.0 / coremltools 9 toolchain (section 8) and validated end-to-end via `coremltools.predict`
+  (obj 0.998 on a real face). The output-name rename was verified by value-matching CoreML outputs to the
+  torch reference, so the positional rename in the convert script is correct for this model.
 
-The acceptance gate is the bench (issue #130): case 8 (`IMG_2008`) should recover the **two profile
-faces** the floor-fix alone can't, `IMG_2015` should stay detected, and the 8 clean portraits should
-show **no false-positive regression**. Also record the per-photo still-path latency delta.
+Bench outcome against the original acceptance gate (issue #130): case 8 (`IMG_2008`) **already** recovers
+its profile faces from the Part-A floor-fix + rotation passes (5 faces with OR without YuNet), so YuNet
+added no unique face on this bench; `IMG_2015` stays detected; the clean portraits showed one
+false-positive *regression* — YuNet blurred a pet (`IMG_2103`, the cat). Measured per-photo still-path
+cost on a Mac debug build was ~0.12s. Net: the floor-fix is the validated win here; YuNet ships gated OFF
+until a profile-heavy bench case demonstrates its benefit.
 
 ## Regenerating the model / wiring into the build
 
