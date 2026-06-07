@@ -51,7 +51,16 @@ struct MyClickApp: App {
                         }
                         ToolbarItem(placement: .topBarTrailing) {
                             NavigationLink {
+                                // SettingsView's developer section (MYCLICK_DEVELOPER only) needs the live
+                                // RosterStore so "Export roster" dumps exactly what's enrolled now — hand it
+                                // the SAME shared store the recognition pipeline reads (viewfinder.store).
+                                // The init parameter only exists under the flag, so the call site is gated
+                                // to match: public release builds get the parameterless SettingsView.
+                                #if MYCLICK_DEVELOPER
+                                SettingsView(settings: settings, rosterStore: viewfinder.store)
+                                #else
                                 SettingsView(settings: settings)
+                                #endif
                             } label: {
                                 Image(systemName: "gearshape")
                                     .rotationEffect(viewfinder.glyphRotation)
