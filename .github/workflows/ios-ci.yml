@@ -22,7 +22,7 @@ jobs:
       - name: Select Xcode and show version
         run: |
           ls /Applications | grep -i xcode || true
-          sudo xcode-select -s /Applications/Xcode_15.4.app
+          sudo xcode-select -s /Applications/Xcode_16.2.app
           xcodebuild -version
 
       - name: Install XcodeGen
