@@ -98,6 +98,11 @@ struct ZoomableImageView: UIViewRepresentable {
         let annotation = MarkerAnnotationView()
         annotation.imageSize = imageSize
         annotation.delegate = context.coordinator
+        // The scroll view's own pan must yield to a handle MOVE/RESIZE drag while zoomed (issue #70):
+        // handles stay live past fit now, and the scroll pan is enabled past fit, so without this a
+        // handle drag would also pan the photo. The annotation view re-applies the require(toFail:) on
+        // every handle rebuild.
+        annotation.scrollPanToYield = scroll.panGestureRecognizer
         container.addSubview(annotation)
 
         scroll.addSubview(container)
@@ -327,14 +332,21 @@ struct ZoomableImageView: UIViewRepresentable {
             let p = gr.location(in: container)
             let containerSize = container.bounds.size
             let imgPt = imagePoint(fromContainerPoint: p, imageSize: parent.imageSize, containerSize: containerSize)
+            // Belt-and-braces (issue #70, symptom 2): if the tap lands inside a selected ellipse's handle
+            // (move / resize / DELETE), bail unconditionally — at ANY zoom — so a delete tap can never be
+            // read as "add a new blur". The handle's own recognisers own the interaction; this just stops
+            // the superview's single-tap from also firing. The annotation view's frame equals the
+            // container's, so the container-space tap point is already in the annotation view's space.
+            if let annotation = annotation, annotation.pointHitsHandle(p) { return }
             // A MANUAL ellipse under the finger is owned by the annotation view's OWN select recogniser
             // (it claimed the touch in `hitTest`). Both recognisers can fire for the same tap (the
             // scroll-view singleTap also gets touches that land on subviews), so bail here when a manual
-            // ellipse is hit — otherwise a select would also be read as a deselect/add. Only fires when
-            // the markers are interactive (at fit); while zoomed the annotation layer is off and every
-            // tap reaches here, but selection isn't a zoomed action so this guard is moot there.
-            if parent.markersInteractive,
-               parent.markers.reversed().first(where: { $0.isManual && $0.imageRect.contains(imgPt) }) != nil {
+            // ellipse is hit — otherwise a select would also be read as a deselect/add. Tests the drawn
+            // OVAL (not the bounding rect) in image space so it agrees with the annotation view's hit-test
+            // (issue #70, symptom 4): a corner tap can't select-then-deselect. Runs at ANY zoom now that
+            // the marker layer stays interactive past fit (issue #70, symptom 1) — editing zones while
+            // zoomed is the point of inspect mode, so the bail must hold there too.
+            if parent.markers.reversed().first(where: { $0.isManual && ellipseContains(imgPt, in: $0.imageRect) }) != nil {
                 return
             }
             // Detected marker under the finger? Hit-test in image px (the markers are in image space).

@@ -15,23 +15,22 @@ struct SegmentationObscurer: ImageObscuring {
     let fallback: ImageObscuring
     var ellipse: EllipseObscurer
 
-    var blurScale: Double = 0.6
-    var minRadius: Double = 8
-    /// Head region grows the box upward for hair and slightly wider.
+    // Shared tuning (blur scale/floor, feather scale/floor) lives in RecognitionConfig.
+    let config: RecognitionConfig
+    /// Head region grows the box upward for hair and slightly wider. These expansions are
+    /// strategy-specific geometry, not shared tuning, so they stay here.
     var headTopExpand: Double = 0.40
     var headWidthExpand: Double = 0.10
-    var featherScale: Double = 0.12
-    var minFeather: Double = 3
 
     init(segmenter: PersonSegmenting = PersonSegmenter(),
          fallback: ImageObscuring = EllipseObscurer(),
-         ellipse: EllipseObscurer = EllipseObscurer()) {
+         ellipse: EllipseObscurer = EllipseObscurer(),
+         config: RecognitionConfig = .default) {
         self.segmenter = segmenter
         self.fallback = fallback
         self.ellipse = ellipse
+        self.config = config
     }
-
-    private let ciContext = CIContext(options: [.workingColorSpace: NSNull()])
 
     func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? {
         guard !boxes.isEmpty else { return image }
@@ -73,21 +72,22 @@ struct SegmentationObscurer: ImageObscuring {
         }
         let union = segMask.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: ellipseMask])
 
+        // Blur radius + feather both scale with the largest face; computed in one shared pass.
+        let radii = obscureRadii(for: boxes, config: config)
+
         // Feather the combined mask for a soft blend.
-        let maxFeather = max(minFeather, (boxes.map { Double($0.width) }.max() ?? 0) * featherScale)
         let mask = union.clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: maxFeather])
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radii.feather])
             .cropped(to: extent)
 
-        let radius = max(minRadius, (boxes.map { Double($0.width) }.max() ?? minRadius) * blurScale)
         let blurred = base.clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radii.blur])
             .cropped(to: extent)
 
         let composited = blurred.applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: base,
             kCIInputMaskImageKey: mask,
         ])
-        return ciContext.createCGImage(composited, from: extent)
+        return sharedObscurerContext.createCGImage(composited, from: extent)
     }
 }

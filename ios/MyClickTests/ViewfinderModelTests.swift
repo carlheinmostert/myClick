@@ -24,7 +24,11 @@ final class ViewfinderModelTests: XCTestCase {
     }
 
     private func person(_ name: String) -> EnrolledPerson {
-        EnrolledPerson(name: name, templates: [Embedding(values: (0..<512).map { _ in 0.1 })])
+        EnrolledPerson(name: name, captures: [
+            QualityCapture(pose: "legacy",
+                           embedding: Embedding(values: (0..<512).map { _ in 0.1 }),
+                           score: -1, yaw: 0, pitch: 0)
+        ])
     }
 
     // MARK: - Device orientation -> glyph counter-rotation (pure static contract)

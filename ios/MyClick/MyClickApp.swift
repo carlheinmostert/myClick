@@ -5,6 +5,10 @@ import RecognitionKit
 struct MyClickApp: App {
     @StateObject private var viewfinder = ViewfinderModel()
     @StateObject private var settings = AppSettings()
+    // Placeholder affordance for the future "Clicks" feature (issue #71). The icon ships now to signal
+    // the shared-face-data direction; tapping it just shows a "coming soon" note. No Clicks feature is
+    // built yet — that is a separate, larger track.
+    @State private var showClicksComingSoon = false
 
     var body: some Scene {
         WindowGroup {
@@ -15,7 +19,7 @@ struct MyClickApp: App {
                             NavigationLink {
                                 RosterListView(
                                     store: viewfinder.store,
-                                    pipeline: DefaultRecognitionPipeline(threshold: RecognitionConfig.matchThreshold),
+                                    pipeline: DefaultRecognitionPipeline(threshold: RecognitionConfig.default.matchThreshold),
                                     onChange: { viewfinder.refreshRoster() }
                                 )
                             } label: {
@@ -31,6 +35,21 @@ struct MyClickApp: App {
                             }
                         }
                         ToolbarItem(placement: .topBarTrailing) {
+                            // "Clicks" entry point (issue #71). Sits next to People and signals the future
+                            // shared-face-data "Clicks" feature. Placeholder only — tapping it shows a
+                            // "coming soon" note rather than opening anything, since no Clicks feature is
+                            // built yet. Glyph counter-rotates like the rest of the chrome (build-56 rule).
+                            Button {
+                                showClicksComingSoon = true
+                            } label: {
+                                Image(systemName: "person.line.dotted.person")
+                                    .rotationEffect(viewfinder.glyphRotation)
+                                    .animation(.easeInOut(duration: 0.25), value: viewfinder.glyphRotation)
+                            }
+                            .accessibilityLabel("Clicks")
+                            .accessibilityHint("Shared face-data circles. Coming soon.")
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
                             NavigationLink {
                                 SettingsView(settings: settings)
                             } label: {
@@ -40,7 +59,17 @@ struct MyClickApp: App {
                             }
                         }
                     }
+                    // Placeholder "coming soon" note for the Clicks icon (issue #71). Plain, honest copy
+                    // in the founder voice; no feature behind it yet.
+                    .alert("Clicks", isPresented: $showClicksComingSoon) {
+                        Button("OK", role: .cancel) {}
+                    } message: {
+                        Text("Clicks — shared circles of people who recognise each other's children — are coming soon.")
+                    }
             }
+            // Inject app settings into the whole navigation stack so destinations pushed from the toolbar
+            // (People -> Enroll) can read the gated developer readout flag via @EnvironmentObject.
+            .environmentObject(settings)
         }
     }
 }

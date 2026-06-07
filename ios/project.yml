@@ -33,6 +33,16 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait"
         INFOPLIST_KEY_NSCameraUsageDescription: "MyClick uses the camera to recognise your enrolled people and blur everyone else before a photo is saved."
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "MyClick saves the obscured photo to your library. The original is never written to disk."
+      configs:
+        # MYCLICK_DEVELOPER gates the in-app capture-quality readout (Settings > Developer + the enrolment
+        # debug breakdown). It is set for BOTH current configs so Carl's local Debug AND Release device
+        # builds include it. Debug also keeps Xcode's default DEBUG condition.
+        # FUTURE: the public App Store configuration MUST OMIT MYCLICK_DEVELOPER so the readout and the
+        # Developer section are compiled out of a shipped release (privacy posture, ADR-0004).
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER"
     dependencies:
       - package: RecognitionKit
         product: RecognitionKit

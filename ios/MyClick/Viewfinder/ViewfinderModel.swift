@@ -46,6 +46,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// photographer never silently inherits a "preview off" state from a previous session.
     @Published var livePreviewEnabled: Bool = true
 
+    /// Mirrors `camera.isSwitching` (camera-flip jam fix, issue #4) so the flip button can disable itself
+    /// while a switch is reconfiguring the session — a second tap mid-switch is dropped at the source, and
+    /// the button reflects that it's busy. Updated on the main thread from `camera.onSwitchingChanged`.
+    @Published private(set) var isSwitching: Bool = false
+
+    /// DIAGNOSTIC readout for the gated developer overlay (issue #4): the live `camera.debugCameraState`
+    /// (cached/actual camera position + last orientation), refreshed from the frame callback so flipping
+    /// can be watched toggle front<->back cleanly. Dev builds only; empty until the first frame.
+    @Published private(set) var debugCamera: String = ""
+
     let store: RosterStore
     let camera = CameraSession()
     let reviewQueue: ReviewQueue
@@ -79,7 +89,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
     private let fallbackDt: CGFloat = 1.0 / 15.0
 
     @MainActor
-    init(threshold: Double = RecognitionConfig.matchThreshold, store: RosterStore = RosterStore()) {
+    init(threshold: Double = RecognitionConfig.default.matchThreshold, store: RosterStore = RosterStore()) {
         self.store = store
         let pipeline = DefaultRecognitionPipeline(threshold: threshold)
         // Live viewfinder: fast feathered-ellipse mask (no per-frame ML).
@@ -91,6 +101,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
         self.reviewQueue = ReviewQueue(obscurer: SegmentationObscurer(), saver: PhotoLibrarySaver())
         super.init()
         camera.delegate = self
+        // Mirror the camera's switching flag into our @Published so the flip button can disable while a
+        // switch is in flight (issue #4). The callback is delivered on the main thread by CameraSession.
+        camera.onSwitchingChanged = { [weak self] value in self?.isSwitching = value }
         refreshRoster()
         startObservingOrientation()
     }
@@ -276,9 +289,14 @@ extension ViewfinderModel: CameraSessionDelegate {
         // the live feed only. This changes the PREVIEW only; it does NOT touch the post-shutter pipeline
         // in `shutter()`, which always runs the full capture pipeline and still obscures unrecognised
         // faces before anything is written to Photos. The live feed is never saved.
+        // Refresh the developer camera-state readout live (issue #4). Read off the camera here (on its
+        // background queue) and publish on main; #if-gated in the view, but cheap enough to always keep
+        // current so the gated overlay never shows a stale string.
+        let camState = s.debugCameraState
         guard livePreviewEnabled else {
             DispatchQueue.main.async {
                 self.displayImage = frame
+                self.debugCamera = camState
                 // No recognition ran this frame; drop any carried-over markers so nothing stale lingers.
                 self.stabilized = []
                 self.recognisedFaces = []
@@ -290,6 +308,7 @@ extension ViewfinderModel: CameraSessionDelegate {
         let result = processor.process(frame, roster: currentRoster())
         DispatchQueue.main.async {
             self.displayImage = result?.image
+            self.debugCamera = camState
             // Real frame delta for the One-Euro cutoffs (deterministic step still owns the math; we
             // only supply `dt`). Measured from wall-clock arrival on the main thread; first frame and
             // any nonsensical delta (<= 0, or a long stall e.g. after backgrounding) fall back to
@@ -314,6 +333,18 @@ extension ViewfinderModel: CameraSessionDelegate {
                                                    params: self.stabilizeParams,
                                                    maxMisses: self.stabilizeMaxMisses)
             self.recognisedFaces = self.stabilized.map(\.recognised)
+        }
+    }
+
+    func cameraSessionDidFailInput(_ s: CameraSession) {
+        // The session came up with no usable video input (no camera for the requested position,
+        // access revoked mid-session, or the input couldn't be added). Without this, the viewfinder
+        // would sit on its "waiting for a safe frame" spinner forever with no explanation — a frozen
+        // black screen. Project rule: no silent fallbacks — surface it loudly so the user knows the
+        // camera isn't running. Reuses the existing `lastError` alert plumbing in ViewfinderView.
+        // Delivered on the camera background queue; hop to main where @Published lives.
+        DispatchQueue.main.async {
+            self.lastError = "The camera isn't available right now. Check that myClick has camera access in Settings."
         }
     }
 }

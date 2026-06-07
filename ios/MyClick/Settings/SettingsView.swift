@@ -1,22 +1,26 @@
 // MyClick/Settings/SettingsView.swift
 import SwiftUI
 
-/// App settings. One row today (the review next-card style); laid out as a Form so more settings
-/// drop in as their own rows/sections later.
+/// App settings. Laid out as a Form so more settings drop in as their own rows/sections later. The
+/// review next-card style is no longer a setting (issue #71): review standardises on Exposé, so the
+/// only section shipping today is the developer tooling (internal builds only).
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
 
     var body: some View {
         Form {
+            // Developer tooling. The whole section is compiled out of the public App Store build via the
+            // MYCLICK_DEVELOPER flag, so end users never see capture internals (ADR-0004).
+            #if MYCLICK_DEVELOPER
             Section {
-                Picker("Next-card style", selection: $settings.cardAdvanceStyle) {
-                    ForEach(CardAdvanceStyle.allCases) { Text($0.label).tag($0) }
-                }
+                Toggle("Capture quality readout", isOn: $settings.showCaptureDebug)
+                Toggle("Shutter latency", isOn: $settings.showShutterLatency)
             } header: {
-                Text("Review")
+                Text("Developer")
             } footer: {
-                Text("How upcoming photos appear while you review. Deck stacks them behind the current photo; Exposé shows a filmstrip of what's next.")
+                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment, plus a live camera-state line in the viewfinder. Shutter latency appends the capture time to the build readout. Internal builds only.")
             }
+            #endif
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)

@@ -19,18 +19,24 @@ public struct FaceBox: Equatable, Sendable {
     public let roll: Double?   // tilt
     public let leftEye: CGPoint?   // subject's left eye centre, pixel coords, top-left origin
     public let rightEye: CGPoint?  // subject's right eye centre, pixel coords, top-left origin
+    /// A 0..1 smile signal derived from the mouth (`outerLips`) landmarks: corner-lift normalised by mouth
+    /// width, clamped. nil when no mouth landmarks are available (e.g. the Simulator's Revision2 fallback).
+    /// Enrolment folds it into the SMILE pose's quality only; the matcher/embedder ignore it.
+    public let smile: Double?
 
     public init(rect: CGRect,
                 yaw: Double? = nil,
                 pitch: Double? = nil,
                 roll: Double? = nil,
                 leftEye: CGPoint? = nil,
-                rightEye: CGPoint? = nil) {
+                rightEye: CGPoint? = nil,
+                smile: Double? = nil) {
         self.rect = rect
         self.yaw = yaw
         self.pitch = pitch
         self.roll = roll
         self.leftEye = leftEye
         self.rightEye = rightEye
+        self.smile = smile
     }
 }

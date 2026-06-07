@@ -26,7 +26,7 @@ struct RosterListView: View {
                         // A pose count gives a little "is this person fully enrolled" reassurance.
                         VStack(alignment: .leading, spacing: 2) {
                             Text(person.name)
-                            Text("^[\(person.templates.count) pose](inflect: true) on file")
+                            Text("^[\(person.captures.count) pose](inflect: true) on file")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -34,7 +34,7 @@ struct RosterListView: View {
                         // Debug-only: exports ALL of the person's pose templates as a JSON
                         // array-of-arrays to the clipboard, in the exact shape the test bench's
                         // embedding.json loader reads. Lets Carl populate the bench with a real embedding.
-                        if person.templates.first != nil {
+                        if person.captures.first != nil {
                             Button {
                                 copyEmbeddingToClipboard(person)
                             } label: {
@@ -78,8 +78,8 @@ struct RosterListView: View {
     /// bench. The bench matches a face against the MAX similarity over these, like the real `Matcher`.
     /// Not part of the product surface — it exists to populate the bench fixture.
     private func copyEmbeddingToClipboard(_ person: EnrolledPerson) {
-        guard !person.templates.isEmpty else { return }
-        let allTemplates = person.templates.map { $0.values }   // [[Float]], one per pose
+        guard !person.captures.isEmpty else { return }
+        let allTemplates = person.captures.map { $0.embedding.values }   // [[Float]], one per pose
         let encoder = JSONEncoder()
         guard let data = try? encoder.encode(allTemplates),
               let json = String(data: data, encoding: .utf8) else { return }
@@ -150,15 +150,14 @@ struct PersonDetailView: View {
             }
 
             Section("Face") {
-                Text("^[\(person.templates.count) face pose](inflect: true) stored. No photo is kept — "
-                     + "myClick keeps only the math signature of a face, never the picture.")
+                Text("\(person.captures.count) faces stored. No photo is kept — myClick keeps only the math signature of a face, never the picture.")
                     .font(.footnote).foregroundStyle(.secondary)
 
                 // Recapture = re-run guided enrolment for this same person and overwrite their templates.
                 NavigationLink {
                     EnrolmentView(pipeline: pipeline, recapturing: person) { updated in
-                        try? store.replaceTemplates(updated.id, with: updated.templates)
-                        person.templates = updated.templates   // reflect the new count immediately
+                        try? store.replaceTemplates(updated.id, with: updated.captures)
+                        person.captures = updated.captures   // reflect the new count immediately
                         onChange()
                     }
                 } label: {

@@ -29,8 +29,13 @@ final class RosterStoreTests: XCTestCase {
         RosterStore(fileURL: url ?? tempURL(), cryptoKey: isolatedCryptoKey())
     }
 
+    private func capture(_ value: Float, pose: String = "straight") -> QualityCapture {
+        QualityCapture(pose: pose, embedding: Embedding(values: (0..<512).map { _ in value }),
+                       score: -1, yaw: 0, pitch: 0)
+    }
+
     private func person(_ name: String) -> EnrolledPerson {
-        EnrolledPerson(name: name, templates: [Embedding(values: (0..<512).map { _ in 0.1 })])
+        EnrolledPerson(name: name, captures: [capture(0.1)])
     }
 
     func test_persistsAndReloads() throws {
@@ -57,21 +62,21 @@ final class RosterStoreTests: XCTestCase {
         let s = tempStore()
         let p = person("A")
         try s.add(p)
-        let fresh = (0..<6).map { i in Embedding(values: (0..<512).map { _ in Float(i) }) }
+        let fresh = (0..<6).map { i in capture(Float(i)) }
         try s.replaceTemplates(p.id, with: fresh)
         let stored = s.all().first
         XCTAssertEqual(stored?.id, p.id, "recapture keeps the same person id")
         XCTAssertEqual(stored?.name, "A", "recapture leaves the name untouched")
-        XCTAssertEqual(stored?.templates.count, 6, "the templates were replaced wholesale")
+        XCTAssertEqual(stored?.captures.count, 6, "the captures were replaced wholesale")
     }
 
     func test_replaceTemplates_unknownIdIsNoOp() throws {
         let s = tempStore()
         try s.add(person("A"))
         // No exception-driven control flow: replacing an unknown id silently does nothing.
-        try s.replaceTemplates(UUID(), with: [Embedding(values: (0..<512).map { _ in 0.2 })])
+        try s.replaceTemplates(UUID(), with: [capture(0.2)])
         XCTAssertEqual(s.all().count, 1)
-        XCTAssertEqual(s.all().first?.templates.count, 1, "the existing person is untouched")
+        XCTAssertEqual(s.all().first?.captures.count, 1, "the existing person is untouched")
     }
 
     // MARK: - Encryption at rest (issue #48)
@@ -104,8 +109,8 @@ final class RosterStoreTests: XCTestCase {
         XCTAssertEqual(restored.count, 1)
         XCTAssertEqual(restored.first?.id, original.id)
         XCTAssertEqual(restored.first?.name, original.name)
-        XCTAssertEqual(restored.first?.templates, original.templates,
-                       "the face embedding templates survive the encrypt/decrypt round trip intact")
+        XCTAssertEqual(restored.first?.captures, original.captures,
+                       "the labelled face captures (and their embeddings) survive the encrypt/decrypt round trip intact")
     }
 
     func test_wrongKeyCannotDecrypt() throws {
@@ -141,5 +146,52 @@ final class RosterStoreTests: XCTestCase {
         // And a fresh instance reads the now-encrypted file back.
         let reopened = RosterStore(fileURL: url, cryptoKey: crypto)
         XCTAssertEqual(reopened.all().map(\.name), ["Dee", "Eli"])
+    }
+
+    func test_migratesDoubleLegacyPlaintextTemplatesBagToEncrypted() throws {
+        let url = tempURL()
+        // The double-legacy case: an install old enough that the on-disk roster is BOTH plaintext
+        // AND the pre-instrumentation unlabelled `templates: [Embedding]` shape (no `captures`).
+        // Encode that exact legacy shape by hand so the file genuinely predates both migrations.
+        struct LegacyOnDiskPerson: Encodable {
+            let id = UUID()
+            let name: String
+            let templates: [Embedding]
+        }
+        let emb = Embedding(values: (0..<512).map { _ in Float(0.3) })
+        let legacy = [LegacyOnDiskPerson(name: "Fia", templates: [emb, emb]),
+                      LegacyOnDiskPerson(name: "Gus", templates: [emb])]
+        try JSONEncoder().encode(legacy).write(to: url, options: .atomic)
+        // Sanity: it does NOT decode as the current model (it's the old templates bag)...
+        XCTAssertNil(try? JSONDecoder().decode([EnrolledPerson].self, from: Data(contentsOf: url)),
+                     "the fixture must be the legacy templates shape, not the current model")
+
+        let crypto = isolatedCryptoKey()
+        // First launch with the encrypting build: the legacy-templates plaintext path should
+        // recover each embedding as a "legacy" QualityCapture and re-encrypt in place.
+        let migrated = RosterStore(fileURL: url, cryptoKey: crypto)
+        XCTAssertEqual(migrated.all().map(\.name), ["Fia", "Gus"],
+                       "double-legacy enrolments survive the templates -> captures + encrypt migration")
+        let fia = migrated.all().first
+        XCTAssertEqual(fia?.captures.count, 2, "each legacy embedding becomes a capture")
+        XCTAssertEqual(fia?.captures.first?.pose, "legacy")
+        XCTAssertEqual(fia?.captures.first?.score, -1, "legacy captures carry the unknown-score sentinel")
+        // The embedding survives the migration. Compare via cosine similarity rather than exact
+        // Float equality: `Embedding.init` L2-normalises, so a JSON encode/decode round trip can
+        // differ in the last bit — the vector is preserved, the bits aren't bit-identical.
+        let recovered = try XCTUnwrap(fia?.captures.first?.embedding)
+        XCTAssertEqual(recovered.cosineSimilarity(to: emb), 1.0, accuracy: 1e-6,
+                       "the embedding itself is preserved through the templates -> captures migration")
+
+        // The file is now sealed, not plaintext.
+        let rawAfter = try Data(contentsOf: url)
+        XCTAssertNil(try? JSONDecoder().decode([EnrolledPerson].self, from: rawAfter),
+                     "after migration the file must be encrypted, not plaintext JSON")
+        XCTAssertFalse(String(decoding: rawAfter, as: UTF8.self).contains("Fia"),
+                       "the enrolled name must not appear in cleartext after migration")
+
+        // And a fresh instance reads the now-encrypted, upgraded roster back.
+        let reopened = RosterStore(fileURL: url, cryptoKey: crypto)
+        XCTAssertEqual(reopened.all().map(\.name), ["Fia", "Gus"])
     }
 }

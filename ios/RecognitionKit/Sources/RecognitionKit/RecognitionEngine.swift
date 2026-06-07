@@ -1,6 +1,9 @@
 import CoreImage
 import CoreGraphics
 import Dispatch
+#if DEBUG
+import Foundation   // NSLock for the DEBUG-only disjoint-slot-write assertion below; not linked in release.
+#endif
 
 /// One recognised (or unrecognised) face, in the UPRIGHT image's pixel space.
 ///
@@ -13,12 +16,21 @@ public struct RecognizedFace: Sendable {
     /// nil for a stranger; the matched person's name for a recognised face.
     public let personName: String?
     public let similarity: Double
+    /// True when this face was hidden because the crop/embed step could NOT run (no aligned crop, or
+    /// `pipeline.embed` threw) — i.e. the embedder never produced a vector to match against, as opposed
+    /// to a stranger the embedder DID evaluate and reject. Either way the face stays fail-closed
+    /// (hidden); this only distinguishes WHY. The caller aggregates it: when EVERY detected face in a
+    /// capture carries this flag, the embedding pipeline is wholly unavailable (e.g. the CoreML model
+    /// failed to load) and the user should be told recognition is down rather than left to guess why
+    /// their own people came back blurred (issue #59).
+    public let embedFailed: Bool
 
-    public init(rect: CGRect, isMatch: Bool, personName: String?, similarity: Double) {
+    public init(rect: CGRect, isMatch: Bool, personName: String?, similarity: Double, embedFailed: Bool = false) {
         self.rect = rect
         self.isMatch = isMatch
         self.personName = personName
         self.similarity = similarity
+        self.embedFailed = embedFailed
     }
 }
 
@@ -44,7 +56,7 @@ public struct RecognizedFace: Sendable {
 /// (skipped) match would give, i.e. a stranger.
 public struct RecognitionEngine {
     private let pipeline: RecognitionPipeline
-    private let tiledDetector: TiledFaceDetector
+    private let tiledDetector: any TiledFaceDetecting
     private let baseDetector: FaceDetector
     private let rotationAngles: [Double]
     private let mergeIoUThreshold: Double
@@ -53,7 +65,7 @@ public struct RecognitionEngine {
     /// Mirrors `CaptureProcessor`'s init defaults so the bench and the app compose the engine
     /// identically.
     public init(pipeline: RecognitionPipeline,
-                tiledDetector: TiledFaceDetector = TiledFaceDetector(),
+                tiledDetector: any TiledFaceDetecting = TiledFaceDetector(),
                 baseDetector: FaceDetector = FaceDetector(),
                 rotationAngles: [Double] = [30, -30, 90, -90],
                 mergeIoUThreshold: Double = 0.4,
@@ -128,45 +140,71 @@ public struct RecognitionEngine {
         let slotCount = secondaryBase + nSecondary
 
         var slots = Array<[FaceBox]>(repeating: [], count: slotCount)
+        // `tiledFailed` has exactly one writer (the tiled case, iteration i == tiledIndex == 0) and
+        // is read only AFTER the concurrentPerform barrier returns, which establishes happens-before
+        // for the write. A plain captured `var` is therefore correct here; no unsafe pointer wrapper
+        // is needed (and the previous `withUnsafeMutablePointer` wrapper added nothing).
         var tiledFailed = false
 
+        #if DEBUG
+        // DEBUG-ONLY instrumentation. Guards the SAFETY invariant below at runtime: it records every
+        // slot index written and asserts none is written twice. Lock-guarded because the recording
+        // itself runs concurrently; compiled out entirely in release (no lock, no Set, no overhead),
+        // and it never touches `slotBuf`/`tiledFailed`, so it cannot change detection results.
+        let writtenSlotsLock = NSLock()
+        var writtenSlots = Set<Int>()
+        func recordSlotWrite(_ index: Int) {
+            writtenSlotsLock.lock()
+            let inserted = writtenSlots.insert(index).inserted
+            writtenSlotsLock.unlock()
+            assert(inserted, "concurrentPerform slot \(index) written more than once — slot-write invariant violated")
+        }
+        #endif
+
+        // SAFETY: each iteration i writes ONLY to slots[i] (slotBuf[i]); the index ranges below are
+        // disjoint and together partition 0..<slotCount, so no two iterations ever touch the same slot
+        // and completion order is irrelevant. `tiledFailed` is written only by the i == tiledIndex
+        // iteration and read only after the barrier. Do NOT add a write to a shared slot (or to any
+        // captured state other than slotBuf[i] / the single-writer tiledFailed) without updating this
+        // invariant — the DEBUG assert above will catch a duplicate slot write, but only in DEBUG.
         slots.withUnsafeMutableBufferPointer { slotBuf in
-            withUnsafeMutablePointer(to: &tiledFailed) { tiledFailedPtr in
-                DispatchQueue.concurrentPerform(iterations: slotCount) { i in
-                    switch i {
-                    case tiledIndex:
-                        // Tiled pass on the upright full-res frame.
-                        do { slotBuf[tiledIndex] = try tiledDetector.detectFaces(in: upright) }
-                        catch { tiledFailedPtr.pointee = true }
-                    case secondaryBase..<slotCount:
-                        // Second detector / dual engine. Runs on the upright full-res frame; fail-soft
-                        // (try?) so a bad model contributes nothing.
-                        let s = i - secondaryBase
-                        guard let boxes = try? secondaryDetectors[s].detectFaces(in: upright) else { return }
-                        var out: [FaceBox] = []
-                        for b in boxes {
-                            let r = b.rect.integral.intersection(CGRect(origin: .zero, size: originalSize))
-                            guard !r.isEmpty else { continue }
-                            out.append(FaceBox(rect: r, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
-                        }
-                        slotBuf[i] = out
-                    default:
-                        // Rotation pass: detect on one in-plane rotation of the FULL frame, map back.
-                        let a = i - rotationBase
-                        let angle = rotationAngles[a]
-                        guard let rotated = ImageRotation.rotate(upright, degrees: angle),
-                              let boxes = try? baseDetector.detectFaces(in: rotated.image) else { return }
-                        var out: [FaceBox] = []
-                        for b in boxes {
-                            let mapped = RotatedBoxMapping.unmap(b.rect, degrees: angle,
-                                                                originalSize: originalSize,
-                                                                rotatedSize: rotated.size)
-                                .integral.intersection(CGRect(origin: .zero, size: originalSize))
-                            guard !mapped.isEmpty else { continue }
-                            out.append(FaceBox(rect: mapped, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
-                        }
-                        slotBuf[i] = out
+            DispatchQueue.concurrentPerform(iterations: slotCount) { i in
+                #if DEBUG
+                recordSlotWrite(i)
+                #endif
+                switch i {
+                case tiledIndex:
+                    // Tiled pass on the upright full-res frame.
+                    do { slotBuf[tiledIndex] = try tiledDetector.detectFaces(in: upright) }
+                    catch { tiledFailed = true }
+                case secondaryBase..<slotCount:
+                    // Second detector / dual engine. Runs on the upright full-res frame; fail-soft
+                    // (try?) so a bad model contributes nothing.
+                    let s = i - secondaryBase
+                    guard let boxes = try? secondaryDetectors[s].detectFaces(in: upright) else { return }
+                    var out: [FaceBox] = []
+                    for b in boxes {
+                        let r = b.rect.integral.intersection(CGRect(origin: .zero, size: originalSize))
+                        guard !r.isEmpty else { continue }
+                        out.append(FaceBox(rect: r, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
                     }
+                    slotBuf[i] = out
+                default:
+                    // Rotation pass: detect on one in-plane rotation of the FULL frame, map back.
+                    let a = i - rotationBase
+                    let angle = rotationAngles[a]
+                    guard let rotated = ImageRotation.rotate(upright, degrees: angle),
+                          let boxes = try? baseDetector.detectFaces(in: rotated.image) else { return }
+                    var out: [FaceBox] = []
+                    for b in boxes {
+                        let mapped = RotatedBoxMapping.unmap(b.rect, degrees: angle,
+                                                            originalSize: originalSize,
+                                                            rotatedSize: rotated.size)
+                            .integral.intersection(CGRect(origin: .zero, size: originalSize))
+                        guard !mapped.isEmpty else { continue }
+                        out.append(FaceBox(rect: mapped, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
+                    }
+                    slotBuf[i] = out
                 }
             }
         }
@@ -214,8 +252,9 @@ public struct RecognitionEngine {
                            against roster: [EnrolledPerson]) -> RecognizedFace {
         guard let crop = FaceAlignment.alignedCrop(upright, box),
               let embedding = try? pipeline.embed(face: crop) else {
-            // Couldn't decide -> hide (stranger). No embedding -> no similarity.
-            return RecognizedFace(rect: box.rect, isMatch: false, personName: nil, similarity: 0)
+            // Couldn't decide -> hide (stranger). No embedding -> no similarity. Flag embedFailed so a
+            // whole-capture embedder outage is distinguishable from a real stranger (issue #59).
+            return RecognizedFace(rect: box.rect, isMatch: false, personName: nil, similarity: 0, embedFailed: true)
         }
         let result = pipeline.match(embedding, against: roster)
         return RecognizedFace(rect: box.rect,
