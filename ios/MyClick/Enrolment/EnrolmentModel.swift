@@ -4,6 +4,9 @@ import CoreGraphics
 import QuartzCore
 import UIKit
 import RecognitionKit
+#if MYCLICK_DEVELOPER
+import os
+#endif
 
 /// The six enrolment looks, in canonical slot order. The harvester fills these as the subject moves
 /// naturally; it does NOT march through them one at a time.
@@ -99,6 +102,25 @@ struct SlotReview {
     let matcherRect: CGRect
     /// The headline composite score (0...1) stored on the slot's `QualityCapture`. Display-only.
     let score: Double
+}
+
+/// DEV-ONLY transient instrumentation for one committed best-of-window: the SEED score (the first
+/// qualifying frame that opened the window) versus the BEST score (the winner that was actually committed).
+/// Lets us measure how often the half-second window actually picks a better frame than the first one, and
+/// by how much. This is in-memory display state ONLY — it is never persisted, never enters `QualityCapture`
+/// or the encrypted roster, and is zeroed on the exact same exit paths as the review snapshots.
+struct WindowStat {
+    /// The composite score (0...1) of the FIRST qualifying frame, captured once when the window opened.
+    let seed: Double
+    /// The composite score (0...1) of the winner that was committed (== the window's running best).
+    let best: Double
+    /// How many times the running best was strictly improved over the seed during the window. Zero means the
+    /// seed frame stayed the winner. Display-only.
+    let improvementCount: Int
+    /// Did the window pick a strictly better frame than the one that opened it?
+    var improved: Bool { best > seed }
+    /// How much better the committed winner is than the seed, on the 0...1 composite scale. >= 0.
+    var uplift: Double { best - seed }
 }
 
 /// Continuous-harvest enrolment.
@@ -199,6 +221,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
     private let scorer = CaptureQualityScorer()
     private let haptic = UINotificationFeedbackGenerator()
 
+    #if MYCLICK_DEVELOPER
+    /// DEV-ONLY structured logger for best-of-window instrumentation. One line per committed window records
+    /// the seed-vs-best uplift, so the half-second window's value can be measured from device logs. Composite
+    /// scores are not PII, but the whole channel is still compiled out of release for a clean public build.
+    private let windowLog = Logger(subsystem: "camera.myclick.ios", category: "enrolment")
+    #endif
+
     // MARK: - Tunables (calibrate on device against the dev score readout)
 
     /// The DEFAULT composite capture threshold on the 0...1 `poseQuality * imageQuality * smileFactor`
@@ -247,6 +276,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// The wider in-memory review snapshots, one per filled slot (context crop + matcher-rect + score).
     /// Held ONLY here until confirm/cancel/dismiss/recapture, then zeroed. NEVER written to disk.
     private var reviews: [EnrolmentPose: SlotReview] = [:]
+    /// DEV-ONLY transient instrumentation, one per filled slot: the seed-vs-best comparison of that slot's
+    /// committed best-of-window (see `WindowStat`). Populated in `commitWindow`, read by the dev review UI to
+    /// show how often the window beat the first frame. Carries NO pixels and NO embedding; it is pure display
+    /// state and is zeroed on the EXACT same exit paths as `reviews` (zeroAllSnapshots/reset/beginNextPerson/
+    /// recapture). Never persisted, never written to disk, never part of `QualityCapture` or the roster.
+    private var windowStats: [EnrolmentPose: WindowStat] = [:]
     /// Canonical phase read by the camera background queue (the @Published `phase` mirrors it for the UI).
     private var workingPhase: EnrolmentPhase = .harvesting
     private var qualityStreak = 0
@@ -265,6 +300,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
     private struct CaptureWindow {
         let slot: EnrolmentPose
         let startedAt: Double
+        /// DEV instrumentation: the composite score of the FIRST qualifying frame that opened this window,
+        /// fixed once at open. Compared against `bestScore` at commit to measure window uplift. Transient
+        /// display state only — never persisted, never enters `QualityCapture`.
+        let seedScore: Double
+        /// DEV instrumentation: how many times `bestScore` was strictly improved over the seed during this
+        /// window (0 = the seed frame stayed the winner). Transient display state only.
+        var improvementCount: Int
         /// The best qualifying frame seen so far in this window, held in memory only.
         var bestFrame: CGImage
         var bestFace: FaceBox
@@ -346,6 +388,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
         return s
     }
 
+    /// DEV-ONLY: the transient seed-vs-best stat (`WindowStat`) for a slot's committed best-of-window, for the
+    /// developer review readout. nil for an unfilled slot. Display-only — never persisted; carries no pixels.
+    func windowStat(for pose: EnrolmentPose) -> WindowStat? {
+        lock.lock(); let s = windowStats[pose]; lock.unlock()
+        return s
+    }
+
     /// Push the live capture threshold the harvest loop should use from now on. Called from the enrolment
     /// view on appear and on every change of the Settings > Developer slider, so the camera-queue loop —
     /// which reads `liveCaptureThreshold` under the lock each frame — picks up a drag immediately, with no
@@ -360,6 +409,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
     func zeroAllSnapshots() {
         lock.lock()
         reviews.removeAll()
+        windowStats.removeAll()   // dev display state: cleared alongside the review snapshots
         captureWindow = nil   // release the in-flight best frame held by an open window
         lock.unlock()
         DispatchQueue.main.async {
@@ -441,6 +491,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.lock()
         captures.removeAll()
         reviews.removeAll()
+        windowStats.removeAll()   // dev display state: cleared alongside the review snapshots
         captureWindow = nil   // drop any in-flight best frame
         workingPhase = .harvesting
         qualityStreak = 0
@@ -469,6 +520,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.lock()
         captures.removeAll()
         reviews.removeAll()
+        windowStats.removeAll()   // dev display state: cleared for the fresh person
         captureWindow = nil   // drop any in-flight best frame from the previous person
         workingPhase = .harvesting
         qualityStreak = 0
@@ -509,6 +561,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.lock()
         captures[pose] = nil
         reviews[pose] = nil
+        windowStats[pose] = nil   // dev display state: drop just this slot's stat (the others stand)
         captureWindow = nil   // abandon any open window before hunting the redone look
         workingPhase = .recapturing(pose)
         qualityStreak = 0
@@ -625,6 +678,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
                 cur.bestScore = score
                 cur.bestYaw = yaw
                 cur.bestPitch = pitch
+                cur.improvementCount += 1   // dev instrumentation: count this strict improvement over the seed
                 captureWindow = cur
             }
             lock.unlock()
@@ -667,8 +721,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
 
         // OPEN the best-of-window for this slot, seeded with this first qualifying frame as the initial best.
         // No embedding yet — the expensive crop + embed runs ONCE for the winner when the window elapses.
+        // `seedScore` records THIS first frame's composite once (dev instrumentation, never persisted) so the
+        // commit can report how much better the winner is; `improvementCount` starts at 0.
         lock.lock()
-        captureWindow = CaptureWindow(slot: slot, startedAt: nowTime, bestFrame: frame, bestFace: face,
+        captureWindow = CaptureWindow(slot: slot, startedAt: nowTime, seedScore: score, improvementCount: 0,
+                                      bestFrame: frame, bestFace: face,
                                       bestScore: score, bestYaw: yaw, bestPitch: pitch)
         qualityStreak = 0
         lock.unlock()
@@ -728,6 +785,17 @@ final class EnrolmentModel: NSObject, ObservableObject {
                                      score: w.bestScore, yaw: w.bestYaw, pitch: w.bestPitch)
         // The WIDER review snapshot: context crop + matcher-rect (for the dashed marker) + score. Memory only.
         let snapshot = makeReviewSnapshot(frame: w.bestFrame, face: w.bestFace, score: w.bestScore)
+        // DEV instrumentation: the seed-vs-best stat for this committed window. Transient display state only —
+        // carries no pixels or embedding, never persisted, never part of `QualityCapture` / the roster.
+        let stat = WindowStat(seed: w.seedScore, best: w.bestScore, improvementCount: w.improvementCount)
+
+        #if MYCLICK_DEVELOPER
+        // One structured line per commit: how much (if any) the half-second window improved on the first
+        // qualifying frame. Composite scores are not PII; the channel is still compiled out of release.
+        windowLog.info(
+            "enrol-window slot=\(w.slot.name, privacy: .public) seed=\(stat.seed, format: .fixed(precision: 2), privacy: .public) best=\(stat.best, format: .fixed(precision: 2), privacy: .public) uplift=\(stat.uplift >= 0 ? "+" : "", privacy: .public)\(stat.uplift, format: .fixed(precision: 2), privacy: .public) improved=\(stat.improved, privacy: .public) improvementCount=\(stat.improvementCount, privacy: .public)"
+        )
+        #endif
 
         // Clear the window (releasing the in-flight best frame) BEFORE filling the slot, so no path can read
         // a stale window after the slot is committed.
@@ -736,15 +804,18 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.unlock()
         DispatchQueue.main.async { if self.windowingPose == w.slot { self.windowingPose = nil } }
 
-        captureSlot(capture: capture, snapshot: snapshot, into: w.slot)
+        captureSlot(capture: capture, snapshot: snapshot, stat: stat, into: w.slot)
     }
 
     /// Commit a capture + its review snapshot into a slot, surface its thumbnail with a haptic, and
-    /// advance the phase if the set is now complete or the single recapture is done.
-    private func captureSlot(capture: QualityCapture, snapshot: SlotReview?, into slot: EnrolmentPose) {
+    /// advance the phase if the set is now complete or the single recapture is done. `stat` is the DEV-ONLY
+    /// seed-vs-best window instrumentation, stored alongside the review (display state only; never persisted).
+    private func captureSlot(capture: QualityCapture, snapshot: SlotReview?, stat: WindowStat,
+                             into slot: EnrolmentPose) {
         lock.lock()
         captures[slot] = capture
         if let snapshot { reviews[slot] = snapshot }
+        windowStats[slot] = stat   // dev display state, mirrors the review snapshot's lifecycle
         qualityStreak = 0
         framesSinceProgress = 0
         let filledNow = Set(captures.keys)

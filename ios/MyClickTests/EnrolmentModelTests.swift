@@ -299,6 +299,110 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertNil(model.thumbnails[.straight], "no slot fills from a sub-threshold frame")
     }
 
+    // MARK: - Best-of-window seed-vs-best instrumentation (dev display state)
+
+    func test_windowStat_recordsSeedOnOpenAndImprovesWhenBetterFrameArrives() {
+        // A higher-scoring frame within the window must lift the committed WindowStat above its seed:
+        // best > seed and improved == true. Open with a smaller (lower-scoring) straight face, then feed a
+        // bigger (higher-scoring) one before the window elapses.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        for _ in 0..<3 { pushFrame(model, pipeline, face: straightFace(side: 40)) }   // open: seed = small
+        drainMain()
+        pushFrame(model, pipeline, face: straightFace(side: 80))                       // better: new best
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: straightFace(side: 80))                       // commit
+        drainMain()
+
+        let stat = model.windowStat(for: .straight)
+        XCTAssertNotNil(stat, "a committed window records its seed-vs-best stat")
+        XCTAssertGreaterThan(stat?.best ?? -1, stat?.seed ?? 1,
+                             "a better frame within the window lifts best above the seed")
+        XCTAssertTrue(stat?.improved ?? false, "best > seed reads as improved")
+        XCTAssertGreaterThan(stat?.uplift ?? -1, 0, "uplift is the positive best - seed delta")
+        XCTAssertGreaterThanOrEqual(stat?.improvementCount ?? 0, 1,
+                                    "at least one strict improvement is counted")
+    }
+
+    func test_windowStat_noBetterFrameLeavesBestEqualToSeed() {
+        // When no frame beats the opener, the committed WindowStat has best == seed, improved == false,
+        // zero uplift, and zero improvements. Open with a big (saturated) face, then only feed equal/lower
+        // frames; nothing replaces the best.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        for _ in 0..<3 { pushFrame(model, pipeline, face: straightFace(side: 80)) }   // seed = high best
+        pushFrame(model, pipeline, face: straightFace(side: 40))                       // lower: ignored
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: straightFace(side: 80))                       // commit
+        drainMain()
+
+        let stat = model.windowStat(for: .straight)
+        XCTAssertNotNil(stat, "a committed window records its seed-vs-best stat even with no improvement")
+        XCTAssertEqual(stat?.best ?? -1, stat?.seed ?? -2, accuracy: 1e-9,
+                       "with no better frame, best equals the seed")
+        XCTAssertFalse(stat?.improved ?? true, "best == seed reads as not improved")
+        XCTAssertEqual(stat?.uplift ?? -1, 0, accuracy: 1e-9, "no uplift when best equals seed")
+        XCTAssertEqual(stat?.improvementCount ?? -1, 0, "no strict improvements counted")
+    }
+
+    func test_windowStats_clearedOnStop() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        captureSlot(model, clock, pipeline, pose: .straight)
+        XCTAssertNotNil(model.windowStat(for: .straight), "a committed window leaves a stat")
+        model.stop()
+        drainMain()
+        XCTAssertNil(model.windowStat(for: .straight), "stop zeroes the dev window stats")
+    }
+
+    func test_windowStats_clearedOnReset() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        captureSlot(model, clock, pipeline, pose: .straight)
+        XCTAssertNotNil(model.windowStat(for: .straight))
+        model.reset()
+        drainMain()
+        XCTAssertNil(model.windowStat(for: .straight), "reset zeroes the dev window stats")
+    }
+
+    func test_windowStats_clearedForOneSlotOnRecapture() {
+        // Recapture drops just the redone slot's stat (the other five stand) until that look refills.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+        XCTAssertNotNil(model.windowStat(for: .left), "every filled slot has a window stat")
+        XCTAssertNotNil(model.windowStat(for: .straight))
+
+        model.recapture(.left)
+        drainMain()
+        XCTAssertNil(model.windowStat(for: .left), "recapture clears the redone slot's stat")
+        XCTAssertNotNil(model.windowStat(for: .straight), "the other slots' stats are untouched")
+    }
+
+    func test_windowStats_clearedOnZeroAllSnapshots() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+        XCTAssertNotNil(model.windowStat(for: .straight))
+        model.zeroAllSnapshots()
+        drainMain()
+        XCTAssertNil(model.windowStat(for: .straight), "zeroAllSnapshots clears the dev window stats")
+    }
+
+    func test_windowStats_clearedOnBeginNextPerson() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+        XCTAssertNotNil(model.windowStat(for: .straight))
+        model.beginNextPerson()
+        drainMain()
+        XCTAssertNil(model.windowStat(for: .straight), "Next zeroes the dev window stats for the fresh person")
+    }
+
     // MARK: - Targeted recapture
 
     func test_recapture_dropsOneSlotAndRefillsOnlyThatOne() {

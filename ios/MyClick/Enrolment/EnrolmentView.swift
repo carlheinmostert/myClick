@@ -342,9 +342,23 @@ struct EnrolmentView: View {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
                       spacing: 14) {
                 ForEach(EnrolmentModel.allPoses) { pose in
-                    ReviewThumb(pose: pose, review: model.review(for: pose)) { model.recapture(pose) }
+                    ReviewThumb(pose: pose,
+                                review: model.review(for: pose),
+                                devStat: devWindowStat(for: pose)) { model.recapture(pose) }
                 }
             }
+
+            // DEV-ONLY per-person window summary, behind the SAME gate as the live score readout
+            // (MYCLICK_DEVELOPER + the "Capture quality readout" toggle). Off by default and absent from
+            // release builds; when off the review screen is unchanged. Neutral caption, no colour.
+            #if MYCLICK_DEVELOPER
+            if settings.showCaptureDebug, let summary = windowSummary {
+                Text(summary)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            #endif
 
             if nameTaken {
                 Text("Name already in use").font(.caption).foregroundStyle(.secondary)
@@ -352,6 +366,32 @@ struct EnrolmentView: View {
         }
         .frame(maxWidth: .infinity)
     }
+
+    /// The DEV per-slot window stat to hand a `ReviewThumb`, or nil when the readout is off / not a dev build.
+    /// Returning nil keeps the thumbnail's existing committed-score badge unchanged for end users.
+    private func devWindowStat(for pose: EnrolmentPose) -> WindowStat? {
+        #if MYCLICK_DEVELOPER
+        return settings.showCaptureDebug ? model.windowStat(for: pose) : nil
+        #else
+        return nil
+        #endif
+    }
+
+    #if MYCLICK_DEVELOPER
+    /// A one-line per-person summary across the filled slots' window stats, e.g.
+    /// "4 of 6 better than first frame - avg +12, best +23" (avg/best of the uplifts as 0-100 points; count
+    /// of slots whose window beat its seed). nil when no slot has a stat yet. Dev display only — neutral
+    /// caption, no colour. Uplifts are the in-memory seed-vs-best deltas; nothing here is persisted.
+    private var windowSummary: String? {
+        let stats = EnrolmentModel.allPoses.compactMap { model.windowStat(for: $0) }
+        guard !stats.isEmpty else { return nil }
+        let improvedCount = stats.filter(\.improved).count
+        let uplifts = stats.map { Int(($0.uplift * 100).rounded()) }
+        let avgUplift = uplifts.reduce(0, +) / uplifts.count   // integer-point average
+        let bestUplift = uplifts.max() ?? 0
+        return "\(improvedCount) of \(stats.count) better than first frame - avg +\(avgUplift), best +\(bestUplift)"
+    }
+    #endif
 
     // MARK: - Shared pieces
 
@@ -462,9 +502,16 @@ private struct CaptureSlot: View {
 /// One look on the review grid. Shows the WIDER context snapshot with a DASHED rectangle marking where
 /// the matcher crop sits, and a small neutral score badge (the stored capture score, 0-100). Tappable to
 /// re-take that look. Score is a live tuning readout — small, no colour scale.
+///
+/// `devStat` is the DEV-ONLY best-of-window instrumentation. It is non-nil ONLY when the MYCLICK_DEVELOPER
+/// build flag AND the "Capture quality readout" toggle are both on (set at the call site); otherwise the
+/// thumbnail shows exactly the existing committed-score badge. When present it REPLACES that badge with a
+/// compact "seed -> best" readout so we can see how often the window beat the first frame. Display-only.
 private struct ReviewThumb: View {
     let pose: EnrolmentPose
     let review: SlotReview?
+    /// DEV display state only (see type doc). nil in release / when the readout toggle is off.
+    let devStat: WindowStat?
     let onRetake: () -> Void
 
     var body: some View {
@@ -497,7 +544,18 @@ private struct ReviewThumb: View {
                 }
                 .aspectRatio(1, contentMode: .fit)
                 .overlay(alignment: .bottomTrailing) {
-                    if let review {
+                    if let devStat {
+                        // DEV readout: the half-second window's seed -> best, e.g. "62 -> 78" (or "62 -> 62"
+                        // when the first frame stayed the winner). Replaces the committed-score badge while
+                        // the readout toggle is on. Small, neutral, no colour.
+                        Text("\(Self.score100(devStat.seed)) -> \(Self.score100(devStat.best))")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(.black.opacity(0.55), in: Capsule())
+                            .padding(5)
+                    } else if let review {
                         Text("\(Self.score100(review.score))")
                             .font(.system(size: 11, weight: .semibold, design: .rounded))
                             .monospacedDigit()
