@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tiled face detection: the grid &amp; the minFaceRatioInTile floor</title>
+<style>
+  :root{
+    --ink:#1c1d21; --muted:#6b6f76; --line:#d9dce1; --paper:#fbfbfc; --panel:#ffffff;
+    --accent:#3d5a80;        /* single functional accent (not coral, not teal, not a brand colour) */
+    --accent-soft:#e7edf4;
+    --frame:#2a2d33; --tv:#cfd6de; --grid:#3d5a80;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--ink);background:var(--paper)}
+  header{padding:22px 28px 8px}
+  h1{font-size:21px;margin:0 0 4px}
+  h2{font-size:15px;margin:22px 0 6px;letter-spacing:.01em}
+  .sub{color:var(--muted);max-width:70ch}
+  .wrap{display:flex;gap:24px;align-items:flex-start;padding:8px 28px 40px;flex-wrap:wrap}
+  .stage{flex:0 0 auto}
+  .side{flex:1 1 360px;min-width:340px;max-width:560px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:16px}
+  svg{display:block;border-radius:10px;border:1px solid var(--line);background:#fff}
+  .controls label{display:block;font-weight:600;margin:14px 0 4px}
+  .controls .val{font-weight:400;color:var(--accent)}
+  input[type=range]{width:100%;accent-color:var(--accent)}
+  .presets{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}
+  button{font:inherit;border:1px solid var(--line);background:#fff;border-radius:8px;padding:8px 12px;cursor:pointer}
+  button:hover{border-color:var(--accent)}
+  button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+  .readout{font-size:28px;font-weight:700;margin:2px 0}
+  .readout small{font-size:14px;font-weight:500;color:var(--muted)}
+  table{border-collapse:collapse;width:100%;font-size:13px;margin-top:8px}
+  th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}
+  th{color:var(--muted);font-weight:600}
+  td.r{text-align:right;font-variant-numeric:tabular-nums}
+  .legend{display:flex;gap:18px;flex-wrap:wrap;margin-top:8px;font-size:13px;color:var(--muted)}
+  .legend i{display:inline-block;width:22px;height:14px;vertical-align:-2px;margin-right:6px;border-radius:3px}
+  .swatch-kept{background:var(--accent)}
+  .swatch-rej{background:#fff;border:2px dashed #9aa0a8}
+  .swatch-und{background:repeating-linear-gradient(45deg,#fff,#fff 3px,#c7ccd3 3px,#c7ccd3 6px);border:2px dotted #9aa0a8}
+  code{background:#f1f2f4;border-radius:4px;padding:1px 5px;font-size:13px}
+  .metaphor{background:var(--accent-soft);border:1px solid #cdd8e6;border-radius:10px;padding:12px 14px}
+  .note{font-size:12.5px;color:var(--muted);margin-top:6px}
+  .kpi{display:flex;gap:8px;align-items:baseline}
+  .pill{display:inline-block;font-size:12px;border:1px solid var(--line);border-radius:999px;padding:2px 9px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Tiled face detection — the grid and the <code>minFaceRatioInTile</code> floor</h1>
+  <p class="sub">A schematic of test case 8 (a TV showing a group photo). Drag the two sliders and watch which faces the detector keeps.
+  The numbers are calibrated to the real bench result. <b>No real faces here</b> — abstract stand-ins only.</p>
+</header>
+
+<div class="wrap">
+  <div class="stage">
+    <svg id="scene" width="430" height="573" viewBox="0 0 430 573" aria-label="schematic photo frame"></svg>
+    <div class="legend">
+      <span><i class="swatch-kept"></i>kept (obscured)</span>
+      <span><i class="swatch-rej"></i>thrown away by the floor</span>
+      <span><i class="swatch-und"></i>detector can't find it at all (profile)</span>
+    </div>
+  </div>
+
+  <div class="side">
+    <div class="panel controls">
+      <div class="kpi"><div class="readout"><span id="found">2</span><small> / 7 faces detected</small></div></div>
+      <div class="note" id="story"></div>
+
+      <label>Grid <span class="val" id="gridVal">3 × 3</span></label>
+      <input type="range" id="grid" min="1" max="5" step="2" value="3">
+      <div class="note">1 = full frame only, no tiles. 3 and 5 split the frame into overlapping patches.</div>
+
+      <label>Floor — <code>minFaceRatioInTile</code> <span class="val" id="thrVal">0.15</span></label>
+      <input type="range" id="thr" min="0.02" max="0.30" step="0.01" value="0.15">
+      <div class="note">A face found inside a patch is kept only if it is at least this fraction of the patch's short side.</div>
+
+      <div class="presets">
+        <button id="pCur">Current (grid 3, floor 0.15)</button>
+        <button id="pTuned">Tuned (grid 5, floor 0.06)</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>What the ratio means</h2>
+      <div class="metaphor">
+        Think of each tile as looking through a <b>cardboard tube</b>. The ratio is simply <b>how much of the tube's view a face fills</b>.
+        A face that's a tiny speck in the tube is probably noise, so we ignore it. The floor is the line for <i>"too tiny to trust."</i>
+        <br><br>
+        <b>0.15</b> = a face must fill at least 15&nbsp;% of the patch's short side. <b>0.06</b> = only 6&nbsp;% needed.
+        The TV faces fill ~7–11&nbsp;%, so the old 15&nbsp;% line tossed them out and 6&nbsp;% keeps them.
+      </div>
+      <p class="note" id="formula"></p>
+    </div>
+
+    <div class="panel">
+      <h2>Per-face detail</h2>
+      <table id="tbl"><thead><tr>
+        <th>face</th><th class="r">width</th><th class="r">ratio in tile</th><th>verdict</th>
+      </tr></thead><tbody></tbody></table>
+      <p class="note">Big foreground faces are found by the <b>full-frame pass</b> (never floor-filtered), so they're always kept.
+      The small TV faces are only found <b>inside a tile</b>, so the floor decides their fate. The two profile faces aren't found by
+      Vision at all — a separate problem for a second detector.</p>
+    </div>
+
+    <div class="panel">
+      <h2>Why "grid 3 → 5" alone wasn't the fix</h2>
+      <p class="sub">A finer grid makes each tile smaller, so the <i>same</i> face fills a bigger share of it — its ratio goes up.
+      But these faces are so small that even at grid 5 they only reach ~7–11&nbsp;%, still under the 15&nbsp;% line. <b>Lowering the floor is the real lever;</b>
+      the finer grid just helps it along. Try grid 5 with the floor left at 0.15 — still only 2 found.</p>
+    </div>
+  </div>
+</div>
+
+<script>
+// ---- Model (frame 3024 x 4032, calibrated so the four real bench data points reproduce) ----
+const W = 3024, H = 4032, OVERLAP = 0.2;
+// type: big = found by full-frame pass (always kept); small = only via tiles (floor-gated);
+//       profile = Vision can't detect at all.
+const FACES = [
+  {id:'foreground A',  cx:0.78, cy:0.30, w:450, type:'big'},
+  {id:'foreground B',  cx:0.86, cy:0.45, w:380, type:'big'},
+  {id:'man w/ glasses',cx:0.50, cy:0.27, w:90,  type:'small'},
+  {id:'woman (centre)',cx:0.585,cy:0.28, w:75,  type:'small'},
+  {id:'smiling woman', cx:0.66, cy:0.255,w:62,  type:'small'},
+  {id:'girl (profile)',cx:0.49, cy:0.36, w:55,  type:'profile'},
+  {id:'boy (profile)', cx:0.72, cy:0.40, w:50,  type:'profile'},
+];
+
+function tileShortSide(G){
+  if(G<=1) return Math.min(W,H);
+  const tw=W/G, th=H/G, pw=tw*OVERLAP, ph=th*OVERLAP;
+  return Math.min(tw+2*pw, th+2*ph);
+}
+
+function classify(face, G, thr){
+  if(face.type==='profile') return {state:'undetected', ratio:null, px:null};
+  if(face.type==='big')     return {state:'kept', ratio:null, px:null, via:'full pass'};
+  // small: needs at least one tile (G>1). Ratio = width / tile short side.
+  if(G<=1) return {state:'rejected', ratio:null, px:null, why:'no tiles — too small for the full-frame pass'};
+  const ss = tileShortSide(G), ratio = face.w/ss, minPx = thr*ss;
+  return {state: face.w>=minPx ? 'kept':'rejected', ratio, px:minPx, ss};
+}
+
+// ---- Render ----
+const scene = document.getElementById('scene');
+const SVGW=430, SVGH=573, sx=SVGW/W, sy=SVGH/H;
+function px(x){return x*sx} function py(y){return y*sy}
+
+function draw(){
+  const G = +grid.value, thr = +thr_.value;
+  gridVal.textContent = G===1 ? 'full frame (no tiles)' : `${G} × ${G}`;
+  thrVal.textContent = thr.toFixed(2);
+
+  let s = '';
+  // frame + TV
+  s += `<rect x="2" y="2" width="${SVGW-4}" height="${SVGH-4}" rx="8" fill="#f4f5f7" stroke="var(--frame)" stroke-width="2"/>`;
+  const tv={x:0.42*W,y:0.17*H,w:0.54*W,h:0.26*H};
+  s += `<rect x="${px(tv.x)}" y="${py(tv.y)}" width="${px(tv.w)}" height="${py(tv.h)}" rx="4" fill="var(--tv)" stroke="#9aa0a8"/>`;
+  s += `<text x="${px(tv.x)+6}" y="${py(tv.y)-5}" font-size="10" fill="var(--muted)">TV — group photo</text>`;
+  s += `<text x="14" y="${SVGH-12}" font-size="10" fill="var(--muted)">foreground (close to camera)</text>`;
+
+  // grid tiles (overlap shown as faint bands)
+  if(G>1){
+    const tw=W/G, th=H/G;
+    for(let i=1;i<G;i++){
+      s+=`<line x1="${px(i*tw)}" y1="2" x2="${px(i*tw)}" y2="${SVGH-2}" stroke="var(--grid)" stroke-opacity="0.35" stroke-width="1"/>`;
+      s+=`<line x1="2" y1="${py(i*th)}" x2="${SVGW-2}" y2="${py(i*th)}" stroke="var(--grid)" stroke-opacity="0.35" stroke-width="1"/>`;
+    }
+  }
+
+  // faces
+  let found=0; const rows=[];
+  for(const f of FACES){
+    const c = classify(f,G,thr);
+    if(c.state==='kept') found++;
+    const x=px(f.cx*W), y=py(f.cy*H), r=Math.max(3, px(f.w)/2);
+    if(c.state==='kept'){
+      s+=`<rect x="${x-r}" y="${y-r}" width="${2*r}" height="${2*r}" rx="2" fill="var(--accent)" fill-opacity="0.85" stroke="var(--accent)" stroke-width="1.5"/>`;
+    }else if(c.state==='rejected'){
+      s+=`<rect x="${x-r}" y="${y-r}" width="${2*r}" height="${2*r}" rx="2" fill="none" stroke="#9aa0a8" stroke-width="1.5" stroke-dasharray="3 2"/>`;
+    }else{ // undetected / profile
+      s+=`<rect x="${x-r}" y="${y-r}" width="${2*r}" height="${2*r}" rx="2" fill="none" stroke="#9aa0a8" stroke-width="1.3" stroke-dasharray="1 3"/>`;
+      s+=`<text x="${x}" y="${y+3}" font-size="9" fill="#9aa0a8" text-anchor="middle">?</text>`;
+    }
+    rows.push({f,c});
+  }
+  scene.innerHTML = s;
+
+  // readout + story
+  found_.textContent = found;
+  const totalDetectable = FACES.filter(f=>f.type!=='profile').length; // 5
+  let story;
+  if(G===3 && Math.abs(thr-0.15)<0.005) story = `This is the shipped setting. Only the 2 big foreground faces survive — the 3 small TV faces are below the 15% line, and the 2 profile faces are never found. (This is the bug you flagged on case 8.)`;
+  else if(G===5 && Math.abs(thr-0.06)<0.005) story = `The tuned setting. The 3 small TV faces now clear the 6% line, so detections go 2 → 5 — exactly the three faces you flagged. The 2 profile faces still need a second detector.`;
+  else if(found===2) story = `Still only the 2 big faces. The small TV faces haven't cleared the floor yet.`;
+  else story = `${found} of ${totalDetectable} findable faces detected. (The other ${7-totalDetectable} are profile faces no amount of tiling/floor will catch.)`;
+  story_.textContent = story;
+
+  // formula line
+  const ss = tileShortSide(G);
+  formula.innerHTML = G<=1
+    ? `Full frame only — no tiles, so the small faces are never even found.`
+    : `At grid ${G}: each patch's short side ≈ <b>${Math.round(ss)} px</b>, so the floor rejects anything narrower than <b>${Math.round(thr*ss)} px</b> (${(thr*100).toFixed(0)} % of ${Math.round(ss)}).`;
+
+  // table
+  const tb = document.querySelector('#tbl tbody'); tb.innerHTML='';
+  for(const {f,c} of rows){
+    let verdict, ratioTxt='—';
+    if(c.state==='kept') verdict = c.via ? 'kept (full pass)' : 'kept';
+    else if(c.state==='undetected') verdict = 'not found (profile)';
+    else verdict = c.why || 'thrown away (below floor)';
+    if(c.ratio!=null) ratioTxt = c.ratio.toFixed(3) + (c.state==='kept'?' ✓':'');
+    tb.innerHTML += `<tr><td>${f.id}</td><td class="r">${f.w} px</td><td class="r">${ratioTxt}</td><td>${verdict}</td></tr>`;
+  }
+
+  pCur.classList.toggle('active', G===3 && Math.abs(thr-0.15)<0.005);
+  pTuned.classList.toggle('active', G===5 && Math.abs(thr-0.06)<0.005);
+}
+
+const grid=document.getElementById('grid'), thr_=document.getElementById('thr');
+const gridVal=document.getElementById('gridVal'), thrVal=document.getElementById('thrVal');
+const found_=document.getElementById('found'), story_=document.getElementById('story'), formula=document.getElementById('formula');
+const pCur=document.getElementById('pCur'), pTuned=document.getElementById('pTuned');
+grid.oninput=thr_.oninput=draw;
+pCur.onclick=()=>{grid.value=3;thr_.value=0.15;draw()};
+pTuned.onclick=()=>{grid.value=5;thr_.value=0.06;draw()};
+draw();
+</script>
+</body>
+</html>
