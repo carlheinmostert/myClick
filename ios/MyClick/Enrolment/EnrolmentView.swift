@@ -312,14 +312,16 @@ struct EnrolmentView: View {
 
     /// The row of six slots. An empty slot is a faint DASHED placeholder labelling the look it wants; a
     /// filled slot is the actual cropped-face thumbnail, appearing with a subtle scale/fade (NOT a colour
-    /// change). The slot being re-taken gets a quiet pulsing outline so the user knows which look the
-    /// camera is hunting for. Filled/empty + active are carried by thumbnail presence, dash, and motion.
+    /// change). The slot being re-taken — OR the slot whose best-of-window is currently open ("locking in")
+    /// — gets a quiet pulsing outline so the user knows which look the camera is settling on. The thumbnail
+    /// still pops in only at window-commit, so the picture does not flicker mid-window. Filled/empty +
+    /// active are carried by thumbnail presence, dash, and motion (never colour).
     private var slotStrip: some View {
         HStack(spacing: 10) {
             ForEach(EnrolmentModel.allPoses) { pose in
                 CaptureSlot(pose: pose,
                             image: model.thumbnails[pose],
-                            isActiveRecapture: activeRecaptureSlot == pose)
+                            isPulsing: activeRecaptureSlot == pose || model.windowingPose == pose)
             }
         }
         .padding(.horizontal)
@@ -412,12 +414,15 @@ struct EnrolmentView: View {
 // MARK: - Capture-screen slot
 
 /// One slot in the capture strip. Empty = a faint dashed outline labelling the look it wants; filled =
-/// the actual cropped-face thumbnail (appears with a subtle scale/fade, not a colour change). The slot
-/// being re-taken pulses quietly. Filled/empty/active are carried by thumbnail presence, dash, and motion.
+/// the actual cropped-face thumbnail (appears with a subtle scale/fade, not a colour change). A slot
+/// pulses quietly while it is the look being re-taken OR while its best-of-window is "locking in".
+/// Filled/empty/active are carried by thumbnail presence, dash, and motion.
 private struct CaptureSlot: View {
     let pose: EnrolmentPose
     let image: CGImage?
-    let isActiveRecapture: Bool
+    /// Quiet pulse driver: true while this slot is the active recapture target OR has an open best-of-window
+    /// settling on a look. Same motion-only cue for both — no colour.
+    let isPulsing: Bool
 
     private let side: CGFloat = 48
 
@@ -443,12 +448,12 @@ private struct CaptureSlot: View {
             }
         }
         .frame(width: side, height: side)
-        // A quiet pulsing outline marks the one look being re-taken. Motion (not colour) carries it.
-        .scaleEffect(isActiveRecapture ? 1.08 : 1.0)
-        .animation(isActiveRecapture
+        // A quiet pulsing outline marks the one look being re-taken or locking in. Motion (not colour).
+        .scaleEffect(isPulsing ? 1.08 : 1.0)
+        .animation(isPulsing
                    ? .easeInOut(duration: 0.8).repeatForever(autoreverses: true)
                    : .default,
-                   value: isActiveRecapture)
+                   value: isPulsing)
     }
 }
 

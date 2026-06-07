@@ -106,13 +106,11 @@ final class EnrolmentModelTests: XCTestCase {
 
     func test_harvest_qualifyingFramesFillTheMatchingSlot() {
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
         arm(model)
-        // Two qualifying straight frames (the light stability streak requires >= 2) fill the straight slot.
-        pushFrame(model, pipeline, face: face(for: .straight))
-        pushFrame(model, pipeline, face: face(for: .straight))
-        drainMain()
-        XCTAssertNotNil(model.thumbnails[.straight], "two qualifying straight frames fill the straight slot")
+        // A best-of-window opens on the first qualifying frame and commits when the clock passes the window.
+        captureSlot(model, clock, pipeline, pose: .straight)
+        XCTAssertNotNil(model.thumbnails[.straight], "the committed best-of-window fills the straight slot")
         XCTAssertNotNil(model.review(for: .straight), "the filled slot keeps a wider review snapshot")
         XCTAssertNotNil(model.captureScore(for: .straight), "the filled slot stores its composite score")
         XCTAssertGreaterThanOrEqual(model.captureScore(for: .straight) ?? -1,
@@ -120,20 +118,143 @@ final class EnrolmentModelTests: XCTestCase {
                                     "a captured slot's score is at or above the capture threshold")
     }
 
-    func test_harvest_singleFlukeFrameDoesNotFillASlot() {
-        // The light stability streak (>= 2) means one lone qualifying frame must not fill a slot.
+    // MARK: - Best-of-window: open, track best, commit once
+
+    func test_window_firstQualifyingFrameOpensWindowButDoesNotFillSlot() {
+        // The first qualifying frame (after the >=2 streak) OPENS a window and surfaces the "locking in" cue,
+        // but the slot must stay empty and no embedding may run until the window elapses.
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
+        let (model, _) = makeModel(pipeline: pipeline)
         arm(model)
-        pushFrame(model, pipeline, face: face(for: .straight))   // exactly one
+        for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: .straight)) }   // opens the window
         drainMain()
-        XCTAssertNil(model.thumbnails[.straight], "one fluke qualifying frame does not fill a slot")
+        XCTAssertNil(model.thumbnails[.straight], "an open window does not yet fill the slot")
+        XCTAssertEqual(pipeline.embedCount, 0, "no embedding runs while the window is open")
+        XCTAssertEqual(model.windowingPose, .straight, "the windowing slot surfaces the locking-in cue")
+    }
+
+    func test_window_higherScoreFrameBecomesTheKeptBest() {
+        // Within a window, a strictly higher-scoring qualifying frame replaces the best; the committed slot
+        // carries that higher score. Bigger face fraction -> higher imageQuality -> higher composite. The
+        // live readout mirrors the per-frame composite, so it gives us the opening score to compare against.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        // Open the window with a smaller (lower-scoring) straight face. 40px on a 200px frame is well below
+        // the scorer's face-fraction saturation point (80px), so its composite is strictly lower.
+        for _ in 0..<3 { pushFrame(model, pipeline, face: straightFace(side: 40)) }
+        drainMain()
+        let openingScore = model.liveScore ?? -1
+        // A bigger straight face during the window scores higher and becomes the kept best.
+        pushFrame(model, pipeline, face: straightFace(side: 80))
+        // Commit and read the stored score.
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: straightFace(side: 80))
+        drainMain()
+        let committed = model.captureScore(for: .straight) ?? -1
+        XCTAssertGreaterThan(committed, openingScore,
+                             "a higher-scoring frame within the window becomes the committed best")
+    }
+
+    func test_window_lowerScoreFrameDoesNotReplaceBest() {
+        // A lower-scoring qualifying frame during the window must NOT replace the best. Open with a big
+        // (high-scoring) face, then offer a smaller (lower-scoring) one; the committed score stays the high one.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        for _ in 0..<3 { pushFrame(model, pipeline, face: straightFace(side: 80)) }    // high best (saturated)
+        drainMain()
+        let high = model.liveScore ?? -1
+        pushFrame(model, pipeline, face: straightFace(side: 40))                       // lower: ignored
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: straightFace(side: 80))
+        drainMain()
+        let committed = model.captureScore(for: .straight) ?? -1
+        XCTAssertEqual(committed, high, accuracy: 1e-9,
+                       "a lower-scoring frame within the window does not replace the kept best")
+    }
+
+    func test_window_commitsBestAfterWindowElapsesAndEmbedsOnce() {
+        // Across an entire window of several qualifying frames, the EXPENSIVE embed runs exactly ONCE — only
+        // for the winner at commit — and the commit fires the success haptic + fills the slot.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        for _ in 0..<3 { pushFrame(model, pipeline, face: straightFace(side: 100)) }   // open
+        pushFrame(model, pipeline, face: straightFace(side: 120))                       // a few candidates
+        pushFrame(model, pipeline, face: straightFace(side: 140))
+        drainMain()
+        XCTAssertEqual(pipeline.embedCount, 0, "no embedding during the open window — only the cheap score")
+        XCTAssertNil(model.thumbnails[.straight], "slot still empty mid-window")
+
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: straightFace(side: 140))   // trips the elapsed check -> commit
+        drainMain()
+        XCTAssertEqual(pipeline.embedCount, 1, "embedding runs exactly once — for the winning frame at commit")
+        XCTAssertNotNil(model.thumbnails[.straight], "the committed best fills the slot")
+        XCTAssertNil(model.windowingPose, "the locking-in cue clears once the window commits")
+    }
+
+    func test_window_clearedOnStop() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, _) = makeModel(pipeline: pipeline)
+        arm(model)
+        for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: .straight)) }   // open a window
+        drainMain()
+        XCTAssertEqual(model.windowingPose, .straight)
+        model.stop()
+        drainMain()
+        XCTAssertNil(model.windowingPose, "stop clears the open best-of-window (and its in-flight best frame)")
+    }
+
+    func test_window_clearedOnReset() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, _) = makeModel(pipeline: pipeline)
+        arm(model)
+        for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: .straight)) }
+        drainMain()
+        XCTAssertEqual(model.windowingPose, .straight)
+        model.reset()
+        drainMain()
+        XCTAssertNil(model.windowingPose, "reset clears the open best-of-window")
+    }
+
+    func test_window_clearedOnRecapture() {
+        // A recapture must abandon any open window for the prior look and pulse the redone slot instead.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+        // Re-enter harvest-like windowing is not possible from review, so recapture directly: it must clear
+        // any window state and set up the redone slot cleanly.
+        model.recapture(.left)
+        drainMain()
+        XCTAssertNil(model.windowingPose, "recapture leaves no stale window pose")
+        // Open a window for the redone look, then recapture again to prove the open window is dropped.
+        for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: .left)) }
+        drainMain()
+        XCTAssertEqual(model.windowingPose, .left, "a window opens for the redone look")
+        model.recapture(.right)
+        drainMain()
+        XCTAssertNil(model.windowingPose, "recapturing a different look clears the prior open window")
+    }
+
+    func test_harvest_singleFlukeFrameDoesNotFillASlot() {
+        // The light stability streak (>= 2) means one lone qualifying frame must not even OPEN a window, so
+        // advancing the clock has nothing to commit.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        pushFrame(model, pipeline, face: face(for: .straight))   // exactly one: no window opens
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: face(for: .straight))   // elapsed check finds no window
+        drainMain()
+        XCTAssertNil(model.thumbnails[.straight], "one fluke qualifying frame does not open/commit a window")
     }
 
     func test_harvest_sixLooksReachReviewAndMakeAFinishedPerson() {
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        fillAllSlots(model, pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
         XCTAssertEqual(model.thumbnails.count, 6, "all six slots fill")
         XCTAssertEqual(model.phase, .review, "filling all six slots enters review")
         let finished = model.finishedPerson()
@@ -182,8 +303,8 @@ final class EnrolmentModelTests: XCTestCase {
 
     func test_recapture_dropsOneSlotAndRefillsOnlyThatOne() {
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        fillAllSlots(model, pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
         XCTAssertEqual(model.phase, .review)
 
         model.recapture(.left)
@@ -192,17 +313,17 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertNotNil(model.thumbnails[.straight], "the other five slots are untouched")
         XCTAssertEqual(model.phase, .recapturing(.left), "recapture hunts for only the redone look")
 
-        // A non-matching look during recapture must NOT fill anything (only the redone look is wanted).
+        // A non-matching look during recapture must NOT open/commit a window (only the redone look is wanted).
         pushFrame(model, pipeline, face: face(for: .right))
+        pushFrame(model, pipeline, face: face(for: .right))
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
         pushFrame(model, pipeline, face: face(for: .right))
         drainMain()
         XCTAssertNil(model.thumbnails[.left], "a non-matching look does not refill the redone slot")
         XCTAssertEqual(model.phase, .recapturing(.left), "still hunting the redone look")
 
-        // The redone look refills the slot and returns to review.
-        pushFrame(model, pipeline, face: face(for: .left))
-        pushFrame(model, pipeline, face: face(for: .left))
-        drainMain()
+        // The redone look refills the slot (best-of-window commit) and returns to review.
+        captureSlot(model, clock, pipeline, pose: .left)
         XCTAssertNotNil(model.thumbnails[.left], "the redone look refills its slot")
         XCTAssertEqual(model.phase, .review, "a completed recapture returns to review")
     }
@@ -223,20 +344,21 @@ final class EnrolmentModelTests: XCTestCase {
     }
 
     func test_liveCaptureThreshold_loweringMidStream_takesEffectWithoutReArming() {
-        // Start with a blocking threshold, push qualifying frames (no fill), then lower the threshold live
-        // WITHOUT re-arming and push again: the slot now fills, proving the camera-queue loop reads the
-        // live value each frame rather than a value snapshotted at arm time.
+        // Start with a blocking threshold, push qualifying frames (no window opens), then lower the threshold
+        // live WITHOUT re-arming and run a best-of-window: the slot now fills, proving the camera-queue loop
+        // reads the live value each frame rather than a value snapshotted at arm time.
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
         model.setCaptureThreshold(1.01)
         arm(model)
         for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: .straight)) }
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: face(for: .straight))
         drainMain()
-        XCTAssertNil(model.thumbnails[.straight], "high threshold blocks the fill")
+        XCTAssertNil(model.thumbnails[.straight], "high threshold opens no window, so nothing commits")
 
         model.setCaptureThreshold(0.0)   // live lower; no re-arm
-        for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: .straight)) }
-        drainMain()
+        captureSlot(model, clock, pipeline, pose: .straight)
         XCTAssertNotNil(model.thumbnails[.straight],
                         "lowering the live threshold mid-stream fills the slot without re-arming")
     }
@@ -269,12 +391,10 @@ final class EnrolmentModelTests: XCTestCase {
         // A new enrolment mints one stable id and reuses it for every commit, so repeated saves upsert a
         // single roster record. The id is independent of the captured set and the name.
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
         let id = model.personID
         arm(model)
-        pushFrame(model, pipeline, face: face(for: .straight))
-        pushFrame(model, pipeline, face: face(for: .straight))
-        drainMain()
+        captureSlot(model, clock, pipeline, pose: .straight)
         XCTAssertEqual(model.personID, id, "the new-person id is stable as slots fill")
         XCTAssertEqual(model.currentPerson()?.id, id, "the committed person carries the stable id")
     }
@@ -289,11 +409,9 @@ final class EnrolmentModelTests: XCTestCase {
         // PARTIALS are saved for a new enrolment: a single captured slot yields a savable person (the
         // bug fix — leaving must save whatever was captured, not discard it).
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
         arm(model)
-        pushFrame(model, pipeline, face: face(for: .straight))
-        pushFrame(model, pipeline, face: face(for: .straight))
-        drainMain()
+        captureSlot(model, clock, pipeline, pose: .straight)
         XCTAssertEqual(model.thumbnails.count, 1, "exactly one slot filled (a partial)")
         let person = model.currentPerson()
         XCTAssertNotNil(person, "a partial (>= 1 capture) is savable via currentPerson")
@@ -307,11 +425,9 @@ final class EnrolmentModelTests: XCTestCase {
 
     func test_currentPerson_blankNameIsNotSavable() {
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
         arm(model)
-        pushFrame(model, pipeline, face: face(for: .straight))
-        pushFrame(model, pipeline, face: face(for: .straight))
-        drainMain()
+        captureSlot(model, clock, pipeline, pose: .straight)
         model.name = "   "
         XCTAssertNil(model.currentPerson(), "a blank name yields no savable person even with captures")
     }
@@ -319,8 +435,8 @@ final class EnrolmentModelTests: XCTestCase {
     func test_currentPerson_completeSetCarriesAllSixOrdered() {
         // The completeness path via currentPerson: all six filled -> six captures in canonical pose order.
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        fillAllSlots(model, pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
         let person = model.currentPerson()
         XCTAssertEqual(person?.captures.count, 6, "a complete set is savable via currentPerson")
         XCTAssertEqual(person?.captures.map(\.pose),
@@ -332,8 +448,8 @@ final class EnrolmentModelTests: XCTestCase {
 
     func test_beginNextPerson_keepsArmedClearsSlotsAndMintsNewId() {
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        fillAllSlots(model, pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
         XCTAssertEqual(model.thumbnails.count, 6)
         let firstID = model.personID
         let firstName = model.name
@@ -353,14 +469,12 @@ final class EnrolmentModelTests: XCTestCase {
     func test_beginNextPerson_thenHarvestFillsTheNewPersonsSlots() {
         // After Next, the still-armed harvest loop fills the fresh person's slots without any re-arm.
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        fillAllSlots(model, pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
         model.beginNextPerson()
         drainMain()
         // No arm() call here — capture must already be live.
-        pushFrame(model, pipeline, face: face(for: .straight))
-        pushFrame(model, pipeline, face: face(for: .straight))
-        drainMain()
+        captureSlot(model, clock, pipeline, pose: .straight)
         XCTAssertNotNil(model.thumbnails[.straight],
                         "the next person's slots fill from the still-armed loop, no re-Start")
     }
@@ -371,7 +485,9 @@ final class EnrolmentModelTests: XCTestCase {
         let id = UUID()
         let pipeline = ScriptedPipeline(nextFace: nil)
         let model = EnrolmentModel(pipeline: pipeline, existingID: id, name: "Annie")
-        fillAllSlots(model, pipeline)
+        let clock = TestClock()
+        model.now = clock.read
+        fillAllSlots(model, clock, pipeline)
         let finished = model.finishedPerson()
         XCTAssertEqual(finished?.id, id, "recapture's finished person keeps the original id")
         XCTAssertEqual(finished?.name, "Annie")
@@ -380,19 +496,17 @@ final class EnrolmentModelTests: XCTestCase {
 
     func test_finishedPerson_nilWhenIncomplete() {
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
         arm(model)
-        pushFrame(model, pipeline, face: face(for: .straight))
-        pushFrame(model, pipeline, face: face(for: .straight))
-        drainMain()
+        captureSlot(model, clock, pipeline, pose: .straight)
         XCTAssertEqual(model.thumbnails.count, 1)
         XCTAssertNil(model.finishedPerson(), "one filled slot is not a finished person")
     }
 
     func test_finishedPerson_nilWhenNameBlank() {
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        fillAllSlots(model, pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
         model.name = "   "
         XCTAssertNil(model.finishedPerson(), "a blank name yields no finished person")
     }
@@ -401,8 +515,8 @@ final class EnrolmentModelTests: XCTestCase {
 
     func test_zeroAllSnapshots_clearsThumbnailsAndReviews() {
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        fillAllSlots(model, pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
         XCTAssertFalse(model.thumbnails.isEmpty)
         model.zeroAllSnapshots()
         drainMain()
@@ -412,8 +526,8 @@ final class EnrolmentModelTests: XCTestCase {
 
     func test_reset_zeroesSnapshotsAndDisarms() {
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        fillAllSlots(model, pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
         model.reset()
         drainMain()
         XCTAssertTrue(model.thumbnails.isEmpty, "reset zeroes the slots")
@@ -423,8 +537,8 @@ final class EnrolmentModelTests: XCTestCase {
 
     func test_stop_zeroesSnapshots() {
         let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        fillAllSlots(model, pipeline)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
         model.stop()
         drainMain()
         XCTAssertTrue(model.thumbnails.isEmpty, "ADR-0004: leaving (stop) zeroes any un-confirmed slots")
@@ -506,6 +620,24 @@ final class EnrolmentModelTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.02))
     }
 
+    /// A controllable monotonic clock injected into the model's `now`, so best-of-window timing is
+    /// deterministic in tests (no wall-clock sleeps). Tests advance it past `captureWindow` to close a
+    /// window. Shared by reference so a single instance drives one model.
+    private final class TestClock {
+        var t: Double = 1000
+        func read() -> Double { t }
+        func advance(by dt: Double) { t += dt }
+    }
+
+    /// A model wired to a controllable clock. Returns both so the test can advance time. The clock starts at
+    /// a fixed base so windows open at a known instant.
+    private func makeModel(pipeline: RecognitionPipeline) -> (EnrolmentModel, TestClock) {
+        let model = EnrolmentModel(pipeline: pipeline)
+        let clock = TestClock()
+        model.now = clock.read
+        return (model, clock)
+    }
+
     /// Arm the model the way the UI does: pick the front camera and tap Start.
     private func arm(_ model: EnrolmentModel) {
         model.selectCamera(.myself)
@@ -513,9 +645,24 @@ final class EnrolmentModelTests: XCTestCase {
     }
 
     /// Push one live frame through the delegate with the given detected face. The default camera is front.
+    /// This does NOT advance the clock — frames pushed at the same instant land inside one open window.
     private func pushFrame(_ model: EnrolmentModel, _ pipeline: ScriptedPipeline, face: FaceBox?) {
         pipeline.nextFace = face
         model.cameraSession(model.camera, didOutput: qualityFrame())
+    }
+
+    /// Open and COMMIT a best-of-window for `pose` in one go: push enough qualifying frames to clear the
+    /// stability streak and open the window, then advance the clock past `captureWindow` and push one more
+    /// frame so the elapsed-window check at the top of `offer` commits the winner. Mirrors how a real
+    /// device fills a slot, but deterministically via the injected clock.
+    private func captureSlot(_ model: EnrolmentModel, _ clock: TestClock,
+                             _ pipeline: ScriptedPipeline, pose: EnrolmentPose) {
+        // Open the window (the >=2 stability streak), all at the same instant so they share one window.
+        for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: pose)) }
+        // Close it: jump past the window duration, then push any frame to trip the elapsed check + commit.
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: face(for: pose))
+        drainMain()
     }
 
     /// A front-camera face whose yaw/pitch satisfies `pose` (front: y == yaw, p == -pitch), with a box
@@ -533,14 +680,20 @@ final class EnrolmentModelTests: XCTestCase {
         }
     }
 
-    /// Fill all six slots by pushing the stability-streak count of qualifying frames per look, in
-    /// canonical order. Straight fills before smile (both are frontal; first-fit in canonical order).
-    private func fillAllSlots(_ model: EnrolmentModel, _ pipeline: ScriptedPipeline) {
+    /// A straight (frontal) face of a given pixel side on the 200px test frame. Its face fraction (side/200)
+    /// drives `imageQuality` below the scorer's `faceFracRef` (0.40, i.e. 80px), so a SMALLER side yields a
+    /// strictly LOWER composite — the lever the within-window "best" tests use to make some frames win.
+    private func straightFace(side: CGFloat) -> FaceBox {
+        FaceBox(rect: CGRect(x: 10, y: 10, width: side, height: side), yaw: 0, pitch: 0, roll: 0)
+    }
+
+    /// Fill all six slots via best-of-window: for each look in canonical order, open a window then advance the
+    /// clock past `captureWindow` to commit it. Straight fills before smile (both are frontal; first matching
+    /// slot in canonical order opens its window first).
+    private func fillAllSlots(_ model: EnrolmentModel, _ clock: TestClock, _ pipeline: ScriptedPipeline) {
         arm(model)
         for pose in EnrolmentModel.allPoses {
-            // Push a few qualifying frames so the >=2 stability streak is met for each slot.
-            for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: pose)) }
-            drainMain()
+            captureSlot(model, clock, pipeline, pose: pose)
         }
     }
 }

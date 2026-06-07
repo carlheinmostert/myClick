@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import CoreGraphics
+import QuartzCore
 import UIKit
 import RecognitionKit
 
@@ -105,17 +106,28 @@ struct SlotReview {
 /// The camera runs the whole time. Every live frame is checked (on the camera queue) for a single
 /// face; the composite capture-quality score (RecognitionKit's `CaptureQualityScorer`:
 /// `poseQuality * imageQuality * smileFactor`) is computed against the candidate slot's target angles.
-/// When a still-empty slot's pose is satisfied AND the score clears the capture threshold (with a light
-/// stability streak so one fluke frame can't fill a slot), that slot is captured: a `QualityCapture` is
-/// built (embedding via `FaceAlignment.alignedCrop` — THE matcher crop, unchanged — plus the computed
-/// score and raw yaw/pitch), a wider in-memory review snapshot is kept, the slot thumbnail animates in,
-/// and a light haptic fires. The user is never asked to hold a pose. When all six slots are filled we go
-/// to review. From review the user can redo any one slot (targeted recapture) or confirm.
 ///
-/// In-memory only: every frame, crop, and snapshot lives only in this object's lock-guarded state and is
-/// zeroed on confirm, reset, stop (leave), recapture (per slot), and via `zeroAllSnapshots()` on teardown.
-/// No frame/crop/snapshot is ever written to disk (the load-bearing privacy invariant; enrolment is
-/// protocol Flow A — memory-only).
+/// Capture is BEST-OF-WINDOW, not first-fit. When a still-empty slot's pose is satisfied AND the score
+/// clears the capture threshold (with a light stability streak so one fluke frame can't START a window),
+/// the qualifying frame does NOT lock the slot — it opens a short, bounded capture WINDOW
+/// (`captureWindow` seconds) for that slot. While the window is open every further qualifying frame is
+/// scored with the same cheap composite and the BEST-scoring frame's pixels are kept in memory (replacing
+/// the previous best only when strictly better). When the window elapses the winner is committed ONCE: the
+/// expensive `FaceAlignment.alignedCrop` + `pipeline.embed` runs for the winner only, a `QualityCapture` is
+/// built (the matcher crop, unchanged, plus the winner's score and raw yaw/pitch), a wider in-memory review
+/// snapshot is kept, the slot thumbnail animates in, and a light haptic fires. The user is never asked to
+/// hold a pose. When all six slots are filled we go to review. From review the user can redo any one slot
+/// (targeted recapture) or confirm.
+///
+/// Embeddings are computed for the WINNING frame only, never per live frame — during a window only the cheap
+/// composite score (already computed for the dev readout) decides "better". The in-flight best frame is the
+/// only pixel buffer the window holds; it is replaced as better frames arrive and zeroed the instant the
+/// window commits or is cleared.
+///
+/// In-memory only: every frame, crop, snapshot, and the in-flight best window frame lives only in this
+/// object's lock-guarded state and is zeroed on confirm, reset, stop (leave), recapture (per slot), and via
+/// `zeroAllSnapshots()` on teardown. No frame/crop/snapshot is ever written to disk (the load-bearing
+/// privacy invariant; enrolment is protocol Flow A — memory-only).
 ///
 /// Not @MainActor; @Published mutations are dispatched to main. Canonical capture state is guarded by
 /// `lock` because it is touched from both the camera background queue and the UI.
@@ -152,6 +164,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// `offer(...)` and mirrored to main here. Display-only — it never feeds the capture decision, and the
     /// UI that reads it is gated behind the existing "Capture quality readout" toggle.
     @Published private(set) var liveScore: Double?
+
+    /// The slot whose best-of-window capture is currently open, or nil when no window is active. Drives a
+    /// quiet "locking in" pulse on that slot in the capture strip (motion, not colour) so the user sees the
+    /// camera settling on a look before the thumbnail pops in at window-end. Set on the camera queue when a
+    /// window opens/commits/clears and mirrored to main here; display-only.
+    @Published private(set) var windowingPose: EnrolmentPose?
 
     /// When recapturing an existing person, the id and name are fixed up front and the finished person
     /// reuses this id so the roster overwrites in place rather than creating a duplicate. nil for a
@@ -201,9 +219,20 @@ final class EnrolmentModel: NSObject, ObservableObject {
     // TODO(tune-on-device): review-context margin; purely a review-readability knob.
     static let reviewContextMargin: CGFloat = 0.9
 
-    /// A frame must clear the pose + score gate this many times in a row before it is harvested. A light
-    /// stability check so a single fluke qualifying frame mid-motion does not fill a slot.
+    /// A frame must clear the pose + score gate this many times in a row before it OPENS a best-of-window. A
+    /// light stability check so a single fluke qualifying frame mid-motion does not start a window.
     private let qualityStreakRequired = 2
+
+    /// How long a per-slot best-of-window stays open once the first qualifying frame starts it. The window
+    /// keeps the best-scoring qualifying frame seen during this span, then commits it. Short enough to feel
+    /// instant, long enough to skim a few frames and pick the sharpest.
+    // TODO(tune-on-device): best-of-window duration
+    static let captureWindow: Double = 0.5
+
+    /// The monotonic clock the harvest loop reads for the best-of-window timing. Injectable so tests can
+    /// substitute a controllable clock and advance time deterministically; production uses CACurrentMediaTime
+    /// (a monotonic, unaffected-by-wall-clock-changes timebase).
+    var now: () -> Double = { CACurrentMediaTime() }
 
     /// After this many consecutive frames with a usable face that matches NO still-needed slot, surface a
     /// single calm nudge toward the next empty slot. Keeps the live screen quiet most of the time.
@@ -227,6 +256,23 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// background queue. Seeds to the 0.5 default; the enrolment view pushes the persisted AppSettings value
     /// on appear and on every live drag, so dragging the slider takes effect immediately without re-arming.
     private var liveCaptureThreshold: Double = EnrolmentModel.defaultCaptureThreshold
+
+    /// The active best-of-window, or nil when no window is open. While set, the harvest loop is in
+    /// "windowing" mode for `slot`: it ignores other slots, keeps the best-scoring qualifying frame, and
+    /// commits the winner when `now() - startedAt >= captureWindow`. The `bestFrame` CGImage is the only
+    /// pixel buffer the window holds; it is in memory ONLY and is released the moment the window commits or
+    /// is cleared (ADR-0004 / Flow A — no frame ever hits disk).
+    private struct CaptureWindow {
+        let slot: EnrolmentPose
+        let startedAt: Double
+        /// The best qualifying frame seen so far in this window, held in memory only.
+        var bestFrame: CGImage
+        var bestFace: FaceBox
+        var bestScore: Double
+        var bestYaw: Double
+        var bestPitch: Double
+    }
+    private var captureWindow: CaptureWindow?
 
     /// - Parameters:
     ///   - existingID: pass an existing person's id to run enrolment in *recapture* mode — the finished
@@ -314,8 +360,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
     func zeroAllSnapshots() {
         lock.lock()
         reviews.removeAll()
+        captureWindow = nil   // release the in-flight best frame held by an open window
         lock.unlock()
-        DispatchQueue.main.async { self.thumbnails = [:] }
+        DispatchQueue.main.async {
+            self.thumbnails = [:]
+            self.windowingPose = nil
+        }
     }
 
     // MARK: - Lifecycle
@@ -361,7 +411,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // Privacy invariant (ADR-0004 / Flow A): leaving the screen must not leave any captured crop or
         // snapshot in memory. Confirmation is an explicit action on the review screen; an un-confirmed
         // session is dropped here.
-        zeroAllSnapshots()
+        zeroAllSnapshots()   // also clears any open best-of-window (the in-flight best frame)
         DispatchQueue.main.async {
             self.nudge = nil
             self.liveScore = nil
@@ -391,6 +441,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.lock()
         captures.removeAll()
         reviews.removeAll()
+        captureWindow = nil   // drop any in-flight best frame
         workingPhase = .harvesting
         qualityStreak = 0
         framesSinceProgress = 0
@@ -399,6 +450,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.thumbnails = [:]
             self.nudge = nil
             self.liveScore = nil
+            self.windowingPose = nil
             self.phase = .harvesting
             self.wasSaved = false
             self.isCapturing = false
@@ -417,6 +469,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.lock()
         captures.removeAll()
         reviews.removeAll()
+        captureWindow = nil   // drop any in-flight best frame from the previous person
         workingPhase = .harvesting
         qualityStreak = 0
         framesSinceProgress = 0
@@ -425,6 +478,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.thumbnails = [:]
             self.nudge = nil
             self.liveScore = nil
+            self.windowingPose = nil
             self.phase = .harvesting
             self.wasSaved = false
             self.newPersonID = UUID()          // a fresh record for the next person
@@ -455,6 +509,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.lock()
         captures[pose] = nil
         reviews[pose] = nil
+        captureWindow = nil   // abandon any open window before hunting the redone look
         workingPhase = .recapturing(pose)
         qualityStreak = 0
         framesSinceProgress = 0
@@ -462,6 +517,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         DispatchQueue.main.async {
             self.thumbnails[pose] = nil
             self.nudge = pose.nudge
+            self.windowingPose = nil
             self.phase = .recapturing(pose)
         }
     }
@@ -494,9 +550,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
 
     // MARK: - Harvest loop
 
-    /// Called per live frame on the camera background queue. Keeps the preview live and (once armed)
-    /// hunts for qualifying frames to fill still-needed slots. Pure instrumentation otherwise — it never
-    /// captures garbage to "make progress".
+    /// Called per live frame on the camera background queue. Keeps the preview live and (once armed) runs the
+    /// best-of-window harvest: a qualifying frame opens a short per-slot window, the best-scoring qualifying
+    /// frame during the window is kept, and the winner is committed (embedded once) when the window elapses.
+    /// Pure instrumentation otherwise — it never captures garbage to "make progress".
     private func offer(frame: CGImage, cameraIsFront: Bool) {
         // ALWAYS update the preview (both pre-arm and armed) and mark the camera running on the first frame.
         DispatchQueue.main.async {
@@ -507,11 +564,27 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // Privacy invariant: NO detection / crop / embed until the user has armed capture.
         guard isCapturing else { return }
 
+        let nowTime = now()
+
+        // STEP 1 — window-elapsed check, EVERY frame (even no-face frames), so an open window always closes
+        // on time. If the active window has run its course, commit the stored best and return.
+        lock.lock()
+        let elapsedWindow: CaptureWindow? = {
+            if let w = captureWindow, nowTime - w.startedAt >= Self.captureWindow { return w }
+            return nil
+        }()
+        lock.unlock()
+        if let w = elapsedWindow {
+            commitWindow(w)
+            return
+        }
+
         // Read phase + still-needed slots + the live capture threshold under the lock (no hop to main).
         lock.lock()
         let phaseNow = workingPhase
         let filled = Set(captures.keys)
         let threshold = liveCaptureThreshold
+        let activeWindow = captureWindow
         lock.unlock()
         guard let targets = neededTargets(for: phaseNow, filled: filled), !targets.isEmpty else {
             publishLiveScore(nil)   // review (or nothing needed): the loop does no capturing
@@ -519,19 +592,48 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
 
         // Require exactly one clear face with a pose. No face / multiple / no pose -> skip silently and
-        // reset the streak (fail loud, never fabricate a template).
+        // reset the streak (fail loud, never fabricate a template). An OPEN window is NOT cancelled here:
+        // a dropped frame mid-window simply contributes no candidate; the window still commits its best
+        // when it elapses (the elapsed check above runs first, regardless of this frame having a face).
         guard let faces = try? pipeline.detectFaces(in: frame),
               faces.count == 1,
               let yaw = faces[0].yaw, let pitch = faces[0].pitch else {
             publishLiveScore(nil)
-            resetStreak()
+            if activeWindow == nil { resetStreak() }
             return
         }
         let face = faces[0]
 
-        // Which needed slot does this pose fall into? In harvest, the first matching slot in canonical
-        // order wins (a frontal face fills `.straight` before `.smile`). In recapture, `targets` is the
-        // single slot, so only that look matches.
+        // STEP 2 — a window is open and not yet elapsed. Score the current frame against the windowing slot;
+        // if it qualifies and beats the stored best, keep it as the new best. Lower / non-qualifying frames
+        // are ignored and do NOT reset the window. No embedding here — only the cheap composite decides.
+        if let w = activeWindow {
+            guard Self.matches(w.slot, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront),
+                  faceIsLargeEnough(face, in: frame) else {
+                publishLiveScore(nil)
+                return
+            }
+            let score = compositeScore(frame: frame, face: face, slot: w.slot,
+                                       yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
+            publishLiveScore(score)
+            guard score >= threshold, score > w.bestScore else { return }
+            lock.lock()
+            // Re-check the window is still the same one (it may have committed/cleared between unlocks).
+            if var cur = captureWindow, cur.slot == w.slot {
+                cur.bestFrame = frame
+                cur.bestFace = face
+                cur.bestScore = score
+                cur.bestYaw = yaw
+                cur.bestPitch = pitch
+                captureWindow = cur
+            }
+            lock.unlock()
+            return
+        }
+
+        // STEP 3 — no window open (normal harvest / recapture). Find the first needed slot this pose matches.
+        // In harvest, the first matching slot in canonical order wins (a frontal face fills `.straight`
+        // before `.smile`). In recapture, `targets` is the single slot, so only that look matches.
         guard let slot = targets.first(where: {
             Self.matches($0, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
         }) else {
@@ -542,9 +644,47 @@ final class EnrolmentModel: NSObject, ObservableObject {
             return
         }
 
-        // Composite capture-quality score (RecognitionKit's CaptureQualityScorer), computed against THIS
-        // slot's target angles in the transformed space matches() uses. poseQuality * imageQuality, with
-        // the smile factor folded in for the smile slot only (mirrors the recognition-side capture path).
+        let score = compositeScore(frame: frame, face: face, slot: slot,
+                                   yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
+
+        // Developer readout: surface the score for the slot the current pose matches (display-only; the
+        // window decision below is unchanged). Mirrored to main; gated in the UI by the readout toggle.
+        publishLiveScore(score)
+
+        guard score >= threshold else {
+            // Pose matched but the shot isn't good enough yet. Don't open a window on a soft frame; reset the
+            // streak so quality has to be sustained, and keep the screen quiet (pose is on-target).
+            resetStreak()
+            return
+        }
+
+        // Light stability: require a short qualifying streak so one fluke frame doesn't OPEN a window.
+        lock.lock()
+        qualityStreak += 1
+        let ready = qualityStreak >= qualityStreakRequired
+        lock.unlock()
+        guard ready else { return }
+
+        // OPEN the best-of-window for this slot, seeded with this first qualifying frame as the initial best.
+        // No embedding yet — the expensive crop + embed runs ONCE for the winner when the window elapses.
+        lock.lock()
+        captureWindow = CaptureWindow(slot: slot, startedAt: nowTime, bestFrame: frame, bestFace: face,
+                                      bestScore: score, bestYaw: yaw, bestPitch: pitch)
+        qualityStreak = 0
+        lock.unlock()
+        DispatchQueue.main.async {
+            self.windowingPose = slot     // "locking in" pulse on this slot
+            self.nudge = nil
+        }
+    }
+
+    /// The composite capture-quality score (RecognitionKit's `CaptureQualityScorer`) for a frame/face against
+    /// a slot's target angles, in the transformed space `matches()` uses: `poseQuality * imageQuality`, with
+    /// the smile factor folded in for the smile slot only (mirrors the recognition-side capture path). This is
+    /// the CHEAP per-frame number — it computes no embedding — and is the only signal that ranks frames inside
+    /// a window.
+    private func compositeScore(frame: CGImage, face: FaceBox, slot: EnrolmentPose,
+                                yaw: Double, pitch: Double, cameraIsFront: Bool) -> Double {
         let goal = Self.target(for: slot)
         let transformedY = cameraIsFront ? yaw : -yaw
         let transformedP = -pitch
@@ -555,39 +695,48 @@ final class EnrolmentModel: NSObject, ObservableObject {
                                          luminance: scorer.meanLuminance(frame),
                                          faceFraction: faceFraction)
         let smileFactor = (slot == .smile) ? (face.smile ?? 0) : 1.0
-        let score = poseQ * imageQ * smileFactor
+        return poseQ * imageQ * smileFactor
+    }
 
-        // Developer readout: surface the score for the slot the current pose matches (display-only; the
-        // capture decision below is unchanged). Mirrored to main; gated in the UI by the readout toggle.
-        publishLiveScore(score)
+    /// Whether the detected face is a usable fraction of the frame. The composite score already folds the
+    /// face fraction into `imageQuality`, so the explicit threshold gate (`score >= captureThreshold`) is the
+    /// real size floor; this guard is a cheap sanity check that the box has positive extent before scoring a
+    /// candidate inside an open window.
+    private func faceIsLargeEnough(_ face: FaceBox, in frame: CGImage) -> Bool {
+        face.rect.width > 0 && face.rect.height > 0
+    }
 
-        guard score >= threshold else {
-            // Pose matched but the shot isn't good enough yet. Don't capture a soft frame; reset the
-            // streak so quality has to be sustained, and keep the screen quiet (pose is on-target).
-            resetStreak()
-            return
-        }
-
-        // Light stability: require a short qualifying streak so one fluke frame doesn't fill a slot.
-        lock.lock()
-        qualityStreak += 1
-        let ready = qualityStreak >= qualityStreakRequired
-        lock.unlock()
-        guard ready else { return }
-
+    /// Commit a best-of-window winner: run the EXPENSIVE step ONCE (matcher crop + embed) for the stored best
+    /// frame only, build the `QualityCapture` + wider review snapshot, fill the slot, clear the window, and
+    /// buzz. Fail-closed: if the winner's crop/embed fails (rare), the window is discarded and the slot stays
+    /// empty so the loop resumes hunting it — we never fabricate a template.
+    private func commitWindow(_ w: CaptureWindow) {
         // THE matcher crop (eye-aligned 112x112, or square-margin fallback) — unchanged, so enrolment and
-        // recognition share one embedding space. Fail loud if it can't be produced (skip, don't fabricate).
-        guard let crop = FaceAlignment.alignedCrop(frame, face),
+        // recognition share one embedding space. Embedding runs for the WINNER only, here.
+        guard let crop = FaceAlignment.alignedCrop(w.bestFrame, w.bestFace),
               let embedding = try? pipeline.embed(face: crop) else {
-            resetStreak()
+            // Fail-closed: discard the window, resume hunting this slot (slot stays empty). Don't fabricate.
+            lock.lock()
+            if captureWindow?.slot == w.slot { captureWindow = nil }
+            qualityStreak = 0
+            lock.unlock()
+            DispatchQueue.main.async { if self.windowingPose == w.slot { self.windowingPose = nil } }
             return
         }
 
-        let capture = QualityCapture(pose: slot.name, embedding: embedding,
-                                     score: score, yaw: yaw, pitch: pitch)
+        let capture = QualityCapture(pose: w.slot.name, embedding: embedding,
+                                     score: w.bestScore, yaw: w.bestYaw, pitch: w.bestPitch)
         // The WIDER review snapshot: context crop + matcher-rect (for the dashed marker) + score. Memory only.
-        let snapshot = makeReviewSnapshot(frame: frame, face: face, score: score)
-        captureSlot(capture: capture, snapshot: snapshot, into: slot)
+        let snapshot = makeReviewSnapshot(frame: w.bestFrame, face: w.bestFace, score: w.bestScore)
+
+        // Clear the window (releasing the in-flight best frame) BEFORE filling the slot, so no path can read
+        // a stale window after the slot is committed.
+        lock.lock()
+        if captureWindow?.slot == w.slot { captureWindow = nil }
+        lock.unlock()
+        DispatchQueue.main.async { if self.windowingPose == w.slot { self.windowingPose = nil } }
+
+        captureSlot(capture: capture, snapshot: snapshot, into: w.slot)
     }
 
     /// Commit a capture + its review snapshot into a slot, surface its thumbnail with a haptic, and
