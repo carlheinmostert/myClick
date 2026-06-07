@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 360" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <pattern id="ov-hatch" width="8" height="8" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+      <rect width="8" height="8" fill="#ffffff"/>
+      <line x1="0" y1="0" x2="0" y2="8" stroke="#6b6f76" stroke-width="1.4"/>
+    </pattern>
+    <marker id="ov-arrow" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L7,3 L0,6 z" fill="#6b6f76"/>
+    </marker>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="819" height="359" rx="14" fill="#ffffff" stroke="#d9dce1"/>
+  <text x="24" y="32" font-size="13" font-weight="600" fill="#6b6f76">Pipeline overview</text>
+
+  <!-- frame in -->
+  <rect x="24" y="118" width="120" height="86" rx="10" fill="#fbfbfc" stroke="#d9dce1"/>
+  <rect x="44" y="140" width="80" height="42" rx="4" fill="#e7edf4" stroke="#3d5a80"/>
+  <text x="84" y="196" font-size="13" fill="#1c1d21" text-anchor="middle">Frame in</text>
+
+  <line x1="144" y1="161" x2="186" y2="161" stroke="#6b6f76" stroke-width="1.4" marker-end="url(#ov-arrow)"/>
+
+  <!-- find every face -->
+  <rect x="194" y="108" width="150" height="106" rx="10" fill="#fbfbfc" stroke="#d9dce1"/>
+  <circle cx="226" cy="142" r="11" fill="none" stroke="#1c1d21" stroke-width="1.4"/>
+  <circle cx="256" cy="150" r="11" fill="none" stroke="#1c1d21" stroke-width="1.4"/>
+  <circle cx="296" cy="138" r="11" fill="none" stroke="#1c1d21" stroke-width="1.4"/>
+  <circle cx="312" cy="160" r="11" fill="none" stroke="#1c1d21" stroke-width="1.4"/>
+  <text x="269" y="200" font-size="13" fill="#1c1d21" text-anchor="middle">Find every face</text>
+
+  <line x1="344" y1="161" x2="388" y2="161" stroke="#6b6f76" stroke-width="1.4" marker-end="url(#ov-arrow)"/>
+
+  <!-- decision diamond -->
+  <polygon points="468,108 540,161 468,214 396,161" fill="#fbfbfc" stroke="#3d5a80" stroke-width="1.4"/>
+  <text x="468" y="156" font-size="12" fill="#1c1d21" text-anchor="middle">one of your</text>
+  <text x="468" y="172" font-size="12" fill="#1c1d21" text-anchor="middle">people?</text>
+
+  <!-- yes -> keep -->
+  <line x1="540" y1="161" x2="612" y2="118" stroke="#6b6f76" stroke-width="1.4" marker-end="url(#ov-arrow)"/>
+  <text x="566" y="120" font-size="11" fill="#6b6f76">yes</text>
+  <rect x="620" y="92" width="170" height="58" rx="10" fill="#e7edf4" stroke="#3d5a80" stroke-width="1.6"/>
+  <text x="705" y="118" font-size="13" font-weight="600" fill="#1c1d21" text-anchor="middle">Keep + label</text>
+  <text x="705" y="136" font-size="11" fill="#6b6f76" text-anchor="middle">stays sharp, shows the name</text>
+
+  <!-- no -> obscure -->
+  <line x1="540" y1="161" x2="612" y2="204" stroke="#6b6f76" stroke-width="1.4" marker-end="url(#ov-arrow)"/>
+  <text x="566" y="214" font-size="11" fill="#6b6f76">no</text>
+  <rect x="620" y="174" width="170" height="58" rx="10" fill="url(#ov-hatch)" stroke="#6b6f76" stroke-width="1.6" stroke-dasharray="5 4"/>
+  <rect x="620" y="174" width="170" height="58" rx="10" fill="none" stroke="#6b6f76" stroke-width="1.6" stroke-dasharray="5 4"/>
+  <text x="705" y="200" font-size="13" font-weight="600" fill="#1c1d21" text-anchor="middle">Obscure</text>
+  <text x="705" y="218" font-size="11" fill="#1c1d21" text-anchor="middle">face hidden, nothing remembered</text>
+
+  <!-- caption strip -->
+  <rect x="24" y="288" width="766" height="48" rx="10" fill="#fbfbfc" stroke="#d9dce1"/>
+  <text x="407" y="317" font-size="13" fill="#1c1d21" text-anchor="middle">Two capture modes, one recognition brain.</text>
+</svg>

@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 420" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="al-arrow" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L7,3 L0,6 z" fill="#6b6f76"/>
+    </marker>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="819" height="419" rx="14" fill="#ffffff" stroke="#d9dce1"/>
+  <text x="24" y="32" font-size="13" font-weight="600" fill="#6b6f76">Face alignment (shipped)</text>
+
+  <!-- ===== primary path: eye-based 2-point similarity transform ===== -->
+  <!-- detected, tilted face with two eye dots -->
+  <rect x="44" y="70" width="180" height="180" rx="10" fill="#fbfbfc" stroke="#d9dce1"/>
+  <text x="134" y="92" font-size="11.5" fill="#6b6f76" text-anchor="middle">detected face box</text>
+  <!-- a tilted box -->
+  <g transform="rotate(-14 134 168)">
+    <rect x="84" y="118" width="100" height="100" rx="8" fill="#ffffff" stroke="#3d5a80" stroke-width="1.6"/>
+    <circle cx="134" cy="168" r="40" fill="none" stroke="#1c1d21" stroke-width="1.4"/>
+    <circle cx="118" cy="156" r="5" fill="#3d5a80"/>
+    <circle cx="150" cy="156" r="5" fill="#3d5a80"/>
+  </g>
+  <text x="134" y="240" font-size="11" fill="#6b6f76" text-anchor="middle">two eye landmarks</text>
+
+  <!-- arrow + label -->
+  <line x1="232" y1="160" x2="318" y2="160" stroke="#6b6f76" stroke-width="1.4" marker-end="url(#al-arrow)"/>
+  <text x="275" y="146" font-size="11.5" font-weight="600" fill="#1c1d21" text-anchor="middle">2-point similarity</text>
+  <text x="275" y="161" font-size="11.5" fill="#6b6f76" text-anchor="middle">transform</text>
+  <text x="275" y="176" font-size="10.5" fill="#6b6f76" text-anchor="middle">rotate + scale + move</text>
+
+  <!-- canonical 112x112 square with eye targets -->
+  <rect x="328" y="70" width="180" height="180" rx="10" fill="#fbfbfc" stroke="#d9dce1"/>
+  <text x="418" y="92" font-size="11.5" fill="#6b6f76" text-anchor="middle">canonical 112&#215;112</text>
+  <rect x="358" y="108" width="120" height="120" rx="6" fill="#e7edf4" stroke="#3d5a80" stroke-width="1.8"/>
+  <circle cx="418" cy="170" r="38" fill="none" stroke="#1c1d21" stroke-width="1.4"/>
+  <!-- eye targets at canonical positions, both eyes level -->
+  <circle cx="399" cy="160" r="5" fill="#3d5a80"/>
+  <circle cx="437" cy="160" r="5" fill="#3d5a80"/>
+  <line x1="399" y1="160" x2="437" y2="160" stroke="#3d5a80" stroke-width="1" stroke-dasharray="2 2"/>
+  <text x="418" y="244" font-size="10.5" fill="#6b6f76" text-anchor="middle">eyes on fixed targets</text>
+  <text x="418" y="258" font-size="9.5" fill="#6b6f76" text-anchor="middle">(38.3, 51.7) &#8226; (73.5, 51.7)</text>
+
+  <!-- arrow to output -->
+  <line x1="516" y1="160" x2="586" y2="160" stroke="#6b6f76" stroke-width="1.4" marker-end="url(#al-arrow)"/>
+
+  <!-- shared output -->
+  <rect x="596" y="116" width="190" height="88" rx="10" fill="#e7edf4" stroke="#3d5a80" stroke-width="1.8"/>
+  <text x="691" y="152" font-size="13" font-weight="600" fill="#1c1d21" text-anchor="middle">112&#215;112 model crop</text>
+  <text x="691" y="172" font-size="11" fill="#6b6f76" text-anchor="middle">one canonical space</text>
+  <text x="691" y="188" font-size="11" fill="#6b6f76" text-anchor="middle">for templates AND probes</text>
+
+  <!-- ===== fallback branch (shipped, lighter): no eyes -> square-margin crop ===== -->
+  <rect x="44" y="288" width="464" height="88" rx="10" fill="#fbfbfc" stroke="#d9dce1"/>
+  <text x="64" y="314" font-size="12.5" font-weight="600" fill="#1c1d21">No eyes available?</text>
+  <text x="64" y="334" font-size="11.5" fill="#6b6f76">Square-margin crop instead: grow the box by 25% on each side,</text>
+  <text x="64" y="352" font-size="11.5" fill="#6b6f76">square it about the centre, clamp, render to 112&#215;112.</text>
+
+  <!-- arrow from fallback into same output -->
+  <path d="M508 332 L560 332 L560 205" fill="none" stroke="#6b6f76" stroke-width="1.4" marker-end="url(#al-arrow)"/>
+  <text x="560" y="248" font-size="10.5" fill="#6b6f76" text-anchor="middle">same</text>
+  <text x="560" y="262" font-size="10.5" fill="#6b6f76" text-anchor="middle">output</text>
+
+  <!-- caption -->
+  <rect x="544" y="288" width="242" height="88" rx="10" fill="#fbfbfc" stroke="#d9dce1"/>
+  <text x="665" y="320" font-size="11" fill="#6b6f76" text-anchor="middle">Both routes hand the embedder</text>
+  <text x="665" y="336" font-size="11" fill="#6b6f76" text-anchor="middle">the same standardised crop, so a</text>
+  <text x="665" y="352" font-size="11" fill="#6b6f76" text-anchor="middle">loose or tight box scores the same.</text>
+</svg>
