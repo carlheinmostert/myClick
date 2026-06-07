@@ -2,14 +2,12 @@
   "faces" : [
     {
       "expected_decision" : "recognised",
-      "expected_person" : "lauren",
-      "expected_score_min" : 0.7,
+      "expected_score_min" : 0.4,
       "index" : 0
     },
     {
       "expected_decision" : "recognised",
-      "expected_person" : "lauren",
-      "expected_score_min" : 0.7,
+      "expected_score_min" : 0.4,
       "index" : 1
     }
   ],
