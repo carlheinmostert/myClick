@@ -3,10 +3,22 @@ import CoreGraphics
 import RecognitionKit
 @testable import MyClick
 
+/// Tests for the continuous-harvest enrolment model. The capture interaction is no longer a manual
+/// shutter + Accept/Retake gate — the camera runs and slots fill themselves as qualifying frames arrive,
+/// gated by RecognitionKit's `CaptureQualityScorer` composite. These tests drive frames through the
+/// camera delegate (the same entry point real frames use) and assert on the resulting slot fills, phase
+/// transitions, targeted recapture, confirm, and the ADR-0004 in-memory zeroing invariant.
 final class EnrolmentModelTests: XCTestCase {
+
+    // MARK: - Pure pose math (unchanged predicates the harvest loop reads)
+
     func test_isCompleteAtAllPoses() {
-        XCTAssertFalse(EnrolmentModel.isComplete(capturedCount: 5))
-        XCTAssertTrue(EnrolmentModel.isComplete(capturedCount: 6))
+        XCTAssertFalse(EnrolmentModel.isComplete(filledCount: 5))
+        XCTAssertTrue(EnrolmentModel.isComplete(filledCount: 6))
+    }
+
+    func test_allSixPosesExist() {
+        XCTAssertEqual(EnrolmentModel.allPoses.count, 6)
     }
 
     func test_straightMatchesFrontalNotTurned() {
@@ -20,71 +32,6 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertNotEqual(l, r)
     }
 
-    func test_allSixPosesExist() {
-        XCTAssertEqual(EnrolmentModel.allPoses.count, 6)
-    }
-
-    // MARK: - Deliberate start + recapture identity
-
-    func test_capture_doesNotBeginUntilStartIsCalled() {
-        // The model must be idle until the user deliberately begins — frames offered before `start()`
-        // must never produce a template. (Defends the "it mustn't just start" requirement.)
-        let pipeline = ScriptedPipeline(nextFace: straightFace())
-        let model = EnrolmentModel(pipeline: pipeline)
-        XCTAssertFalse(model.hasStarted, "a freshly created model has not begun capture")
-    }
-
-    func test_newEnrolment_hasNoExistingIdAndDefaultName() {
-        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil))
-        XCTAssertNil(model.existingID)
-        XCTAssertFalse(model.isRecapture)
-        XCTAssertTrue(model.name.hasPrefix("Member "), "a new enrolment mints a Member XXXX default")
-    }
-
-    func test_recapture_fixesIdAndName() {
-        let id = UUID()
-        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil),
-                                   existingID: id, name: "Annie")
-        XCTAssertEqual(model.existingID, id)
-        XCTAssertTrue(model.isRecapture)
-        XCTAssertEqual(model.name, "Annie", "recapture keeps the existing person's name")
-    }
-
-    func test_recapture_reset_preservesNameNotRandomises() {
-        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil),
-                                   existingID: UUID(), name: "Annie")
-        model.reset()
-        XCTAssertEqual(model.name, "Annie", "resetting a recapture keeps the fixed name")
-    }
-
-    func test_newEnrolment_reset_minsAFreshDefaultName() {
-        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil))
-        let first = model.name
-        model.reset()
-        XCTAssertTrue(model.name.hasPrefix("Member "))
-        XCTAssertNotEqual(model.name, first, "a new-enrolment reset rolls a fresh default name")
-    }
-
-    func test_recapture_finishedPersonReusesExistingId() {
-        // Drive a full six-pose capture through the Accept/Retake gate, then confirm the finished person
-        // carries the original id so the roster overwrites in place rather than duplicating.
-        let id = UUID()
-        let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline, existingID: id, name: "Annie")
-        captureAllPoses(model, pipeline)
-        let finished = model.finishedPerson()
-        XCTAssertEqual(finished?.id, id, "recapture's finished person keeps the original id")
-        XCTAssertEqual(finished?.name, "Annie")
-        XCTAssertEqual(finished?.captures.count, 6)
-    }
-
-    // MARK: - Pose-match tolerance boundaries (pure `matches`)
-    //
-    // `matches(...)` is the pure pose-classification predicate the live guidance + composite score read.
-    // It is no longer a capture gate (capture is the manual shutter), but the tolerance boundaries it
-    // encodes still drive whether a pose reads as on-target, so they stay under test. `center` defaults
-    // to 0.12 for `.straight`. (Front camera: y == yaw, p == -pitch.)
-
     func test_straight_justInsideCenterTolerance_matches() {
         XCTAssertTrue(EnrolmentModel.matches(.straight, yaw: 0.11, pitch: 0.0, cameraIsFront: true),
                       "yaw just inside the 0.12 centre tolerance reads as on-target straight")
@@ -95,287 +42,248 @@ final class EnrolmentModelTests: XCTestCase {
                        "yaw just outside the 0.12 centre tolerance breaks the straight match")
     }
 
-    func test_turn_justInsideAndOutsideTurnTolerance() {
-        // `.left` triggers when y < -turn (0.22). Front camera mirrors yaw, so a negative reported yaw
-        // turns into a negative y; use the rear camera here so y == -yaw maps a positive turn cleanly.
-        // Rear: y = -yaw. To get y = -0.23 (just past -0.22) we need yaw = 0.23.
-        XCTAssertTrue(EnrolmentModel.matches(.left, yaw: 0.23, pitch: 0.0, cameraIsFront: false),
-                      "a turn just past the 0.22 threshold matches LEFT")
-        XCTAssertFalse(EnrolmentModel.matches(.left, yaw: 0.21, pitch: 0.0, cameraIsFront: false),
-                       "a turn just short of the 0.22 threshold does NOT match LEFT")
+    func test_turn_usesThreeQuarterTurnThreshold() {
+        // `.left` triggers when y < -turn (the three-quarter turnThreshold, 0.32). Rear camera: y = -yaw,
+        // so yaw = 0.33 -> y = -0.33 (just past -0.32) matches; yaw = 0.31 -> y = -0.31 does not.
+        XCTAssertTrue(EnrolmentModel.matches(.left, yaw: 0.33, pitch: 0.0, cameraIsFront: false),
+                      "a turn just past the 0.32 three-quarter threshold matches LEFT")
+        XCTAssertFalse(EnrolmentModel.matches(.left, yaw: 0.31, pitch: 0.0, cameraIsFront: false),
+                       "a turn just short of the 0.32 three-quarter threshold does NOT match LEFT")
     }
 
-    // MARK: - Manual shutter + Accept/Retake gate (drives the real capture path through a fake pipeline)
-    //
-    // The capture model is a deliberate manual shutter followed by a per-pose Accept/Retake review gate
-    // (auto-capture-on-hold was removed — Refs #42). The flow under test is:
-    //
-    //   1. `captureNow()` runs the capture pipeline (detect -> align -> embed -> score) on the latest live
-    //      frame and FREEZES the result into PENDING (`pendingCapture` / `pendingSnapshot`). It does NOT
-    //      commit to `captures` and does NOT advance the pose.
-    //   2. `acceptPending()` COMMITS the frozen capture to `captures`, advances to the next unfilled pose,
-    //      and clears the transient `pendingSnapshot`.
-    //   3. `retakePending()` DISCARDS the frozen capture without committing, keeping the same working pose.
-    //
-    // `captures` reaches the six-pose completion only by six accepted poses. Each `captureNow()` is exactly
-    // one `embed` call, so the embed counter is a precise capture probe. `captures` + `pendingCapture` are
-    // mutated synchronously under the model's lock; the @Published mirrors (`pendingSnapshot`, `captured`,
-    // ...) hop to main, so the helpers drain the main queue before asserting on a published value.
+    // MARK: - Identity / naming
 
-    /// A pipeline whose detection result is controlled per frame. `detectFaces` returns the configured
-    /// face(s); `embed` counts calls (one per accepted-or-retaken shutter tap) and returns a valid unit
-    /// embedding so the capture pipeline's crop+embed step succeeds. `match` is unused by enrolment.
-    private final class ScriptedPipeline: RecognitionPipeline {
-        /// The face the next frame will report. nil => "no single clear face".
-        var nextFace: FaceBox?
-        private(set) var embedCount = 0
-
-        init(nextFace: FaceBox?) { self.nextFace = nextFace }
-
-        func detectFaces(in image: CGImage) throws -> [FaceBox] {
-            if let f = nextFace { return [f] }
-            return []
-        }
-        func embed(face: CGImage) throws -> Embedding {
-            embedCount += 1
-            var v = [Float](repeating: 0, count: 512); v[0] = 1   // valid unit vector
-            return Embedding(values: v)
-        }
-        func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
-            MatchResult(person: nil, similarity: 0, isMatch: false)
-        }
+    func test_newEnrolment_hasNoExistingIdAndDefaultName() {
+        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil))
+        XCTAssertNil(model.existingID)
+        XCTAssertFalse(model.isRecapture)
+        XCTAssertTrue(model.name.hasPrefix("Member "), "a new enrolment mints a Member XXXX default")
     }
 
-    /// A frame big enough that the face rect crops cleanly (the alignment step squares + crops the box).
-    private func frame(_ w: Int = 100, _ h: Int = 100) -> CGImage {
-        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                            space: CGColorSpaceCreateDeviceRGB(),
-                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        return ctx.makeImage()!
+    func test_recapture_fixesIdAndName() {
+        let id = UUID()
+        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil), existingID: id, name: "Annie")
+        XCTAssertEqual(model.existingID, id)
+        XCTAssertTrue(model.isRecapture)
+        XCTAssertEqual(model.name, "Annie", "recapture keeps the existing person's name")
     }
 
-    /// A frontal (straight-pose) face well inside the frame. Front camera: y == yaw, p == -pitch, so
-    /// yaw 0 / pitch 0 satisfies `.straight`.
-    private func straightFace() -> FaceBox {
-        FaceBox(rect: CGRect(x: 30, y: 30, width: 40, height: 40), yaw: 0, pitch: 0, roll: 0)
-    }
-
-    /// Drain pending `DispatchQueue.main.async` work so an assertion sees the published mirrors
-    /// (`pendingSnapshot`, `captured`, `currentPose`, ...) the model hops to main. XCTest runs on the
-    /// main thread, so spinning the run loop briefly lets those blocks execute.
-    private func drainMain() {
-        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
-    }
-
-    /// Arm the model the way the UI does: pick a camera (front, the default) and tap Start. Without this
-    /// `captureNow()` is a no-op (capture is gated on a deliberate, consented arm — `isCapturing`).
-    private func arm(_ model: EnrolmentModel) {
-        model.selectCamera(.myself)
-        model.start()
-    }
-
-    /// Push one live frame through the delegate so the model has a `latestFrame` for the manual shutter.
-    /// The model's default camera is front-facing and never reconfigured here, so `position` is `.front`.
-    private func pushFrame(_ model: EnrolmentModel, _ pipeline: ScriptedPipeline, face: FaceBox?) {
-        pipeline.nextFace = face
-        model.cameraSession(model.camera, didOutput: frame())
-    }
-
-    /// Drive ONE manual capture for the given pose and COMMIT it via the Accept gate. Pushes a frame so
-    /// `latestFrame` is set, taps the shutter (`captureNow` -> PENDING, one embed), then accepts (commit
-    /// to `captures`, advance pose). Drains main so the published mirrors settle. Returns the embed count.
-    @discardableResult
-    private func captureAndAccept(_ model: EnrolmentModel, _ pipeline: ScriptedPipeline, face: FaceBox) -> Int {
-        pushFrame(model, pipeline, face: face)
-        model.captureNow()
-        drainMain()
-        model.acceptPending()
-        drainMain()
-        return pipeline.embedCount
-    }
-
-    /// A front-camera face whose yaw/pitch satisfies `pose` (front: y == yaw, p == -pitch). The capture
-    /// path scores against the pose target but never rejects on pose, so any clear face captures; the
-    /// per-pose values keep the stored capture's pose realistic. Values are comfortably past each
-    /// threshold.
-    private func face(for pose: EnrolmentPose) -> FaceBox {
-        let rect = CGRect(x: 30, y: 30, width: 40, height: 40)
-        switch pose {
-        case .straight: return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: 0)
-        case .smile:    return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: 0)
-        case .left:     return FaceBox(rect: rect, yaw: -0.5, pitch: 0, roll: 0)   // y < -turn
-        case .right:    return FaceBox(rect: rect, yaw: 0.5, pitch: 0, roll: 0)    // y > turn
-        case .up:       return FaceBox(rect: rect, yaw: 0, pitch: -0.5, roll: 0)   // p = -pitch > nod
-        case .down:     return FaceBox(rect: rect, yaw: 0, pitch: 0.5, roll: 0)    // p = -pitch < -nod
-        }
-    }
-
-    /// Drive a full guided six-pose capture under the Accept/Retake gate. The working pose advances to the
-    /// first unfilled pose on each accept, so feeding all six poses (in enum order) accepts one capture per
-    /// pose and reaches completion. Each pose is a single shutter tap + Accept.
-    private func captureAllPoses(_ model: EnrolmentModel, _ pipeline: ScriptedPipeline) {
-        arm(model)
-        for pose in EnrolmentModel.allPoses {
-            captureAndAccept(model, pipeline, face: face(for: pose))
-        }
-    }
-
-    func test_captureNow_freezesPendingButDoesNotCommit() {
-        // The shutter tap runs the capture pipeline (one embed) and freezes the result into PENDING. It
-        // must NOT commit to `captures` until the operator accepts — the review gate is between them.
-        let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        arm(model)
-        pushFrame(model, pipeline, face: straightFace())
-        model.captureNow()
-        drainMain()
-        XCTAssertEqual(pipeline.embedCount, 1, "the shutter runs the capture pipeline exactly once")
-        XCTAssertNotNil(model.pendingSnapshot, "the captured frame is frozen for review (PENDING)")
-        XCTAssertNotNil(model.pendingScore, "the frozen capture surfaces its score on the review gate")
-        XCTAssertTrue(model.captured.isEmpty, "a pending capture is NOT yet committed to the set")
-        XCTAssertNil(model.finishedPerson(), "one pending, uncommitted pose is not a finished person")
-    }
-
-    func test_captureNow_isNoOpUntilArmed() {
-        // Before Start, the shutter must do nothing — no detection, no embed, no pending frame.
-        let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        pushFrame(model, pipeline, face: straightFace())   // frame arrives, but capture is not armed
-        model.captureNow()
-        drainMain()
-        XCTAssertEqual(pipeline.embedCount, 0, "no capture pipeline runs before the model is armed")
-        XCTAssertNil(model.pendingSnapshot, "nothing is frozen for review before Start")
-    }
-
-    func test_acceptPending_commitsTheFrozenFrameToCaptures() {
-        // Accept moves the frozen pending capture into the committed set and advances the working pose.
-        let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        arm(model)
-        pushFrame(model, pipeline, face: face(for: .straight))
-        model.captureNow()
-        drainMain()
-        XCTAssertTrue(model.captured.isEmpty, "still uncommitted while pending")
-        model.acceptPending()
-        drainMain()
-        XCTAssertEqual(model.captured.count, 1, "accept commits exactly one pose to the set")
-        XCTAssertTrue(model.captured.contains(.straight), "the committed pose is the one that was captured")
-        XCTAssertNotNil(model.captureScore(for: .straight), "the committed pose carries its stored score")
-        XCTAssertEqual(model.currentPose, .left, "accept advances to the first unfilled pose (LEFT)")
-    }
-
-    func test_acceptPending_clearsPendingSnapshot_adr0004() {
-        // ADR-0004 invariant: the transient review frame is held in memory only and MUST be nil after the
-        // decision. On accept the frame is moved into the kept per-pose snapshots, and `pendingSnapshot`
-        // (the review frame) is cleared.
-        let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        arm(model)
-        pushFrame(model, pipeline, face: face(for: .straight))
-        model.captureNow()
-        drainMain()
-        XCTAssertNotNil(model.pendingSnapshot, "the frame is frozen while the decision is pending")
-        model.acceptPending()
-        drainMain()
-        XCTAssertNil(model.pendingSnapshot, "ADR-0004: pendingSnapshot is nil after accept")
-        XCTAssertNil(model.pendingScore, "the review score clears with the frame on accept")
-    }
-
-    func test_retakePending_discardsWithoutCommitting() {
-        // Retake drops the frozen capture without committing it, and leaves the working pose unchanged so
-        // the operator re-shoots the SAME pose. No pose is added to the set.
-        let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        arm(model)
-        pushFrame(model, pipeline, face: face(for: .straight))
-        model.captureNow()
-        drainMain()
-        XCTAssertNotNil(model.pendingSnapshot, "a capture is pending before the retake")
-        model.retakePending()
-        drainMain()
-        XCTAssertTrue(model.captured.isEmpty, "retake commits nothing to the set")
-        XCTAssertNil(model.captureScore(for: .straight), "no stored capture survives a retake")
-        XCTAssertEqual(model.currentPose, .straight, "retake keeps the same working pose to re-shoot")
-        XCTAssertNil(model.finishedPerson(), "a retaken pose leaves the enrolment incomplete")
-    }
-
-    func test_retakePending_clearsPendingSnapshot_adr0004() {
-        // ADR-0004 invariant: on retake the in-memory review frame is zeroed the instant the operator decides.
-        let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        arm(model)
-        pushFrame(model, pipeline, face: face(for: .straight))
-        model.captureNow()
-        drainMain()
-        XCTAssertNotNil(model.pendingSnapshot, "the frame is frozen while the decision is pending")
-        model.retakePending()
-        drainMain()
-        XCTAssertNil(model.pendingSnapshot, "ADR-0004: pendingSnapshot is nil after retake")
-        XCTAssertNil(model.pendingScore, "the review score clears with the frame on retake")
-    }
-
-    func test_reset_clearsPendingSnapshot_adr0004() {
-        // ADR-0004 invariant: starting a fresh person zeroes every in-memory captured frame, including the
-        // transient review frame. After reset `pendingSnapshot` must be nil even if a capture was pending.
-        let pipeline = ScriptedPipeline(nextFace: nil)
-        let model = EnrolmentModel(pipeline: pipeline)
-        arm(model)
-        pushFrame(model, pipeline, face: face(for: .straight))
-        model.captureNow()
-        drainMain()
-        XCTAssertNotNil(model.pendingSnapshot, "a capture is pending before the reset")
+    func test_recapture_reset_preservesNameNotRandomises() {
+        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil), existingID: UUID(), name: "Annie")
         model.reset()
         drainMain()
-        XCTAssertNil(model.pendingSnapshot, "ADR-0004: pendingSnapshot is nil after reset")
-        XCTAssertNil(model.pendingScore, "the review score clears on reset")
-        XCTAssertTrue(model.captured.isEmpty, "reset clears the captured set")
+        XCTAssertEqual(model.name, "Annie", "resetting a recapture keeps the fixed name")
     }
 
-    func test_sixAcceptedPoses_reachCompletion() {
-        // The set reaches the six-pose completion only by six accepted poses; one embed per shutter tap.
+    func test_newEnrolment_reset_mintsAFreshDefaultName() {
+        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil))
+        let first = model.name
+        model.reset()
+        drainMain()
+        XCTAssertTrue(model.name.hasPrefix("Member "))
+        XCTAssertNotEqual(model.name, first, "a new-enrolment reset rolls a fresh default name")
+    }
+
+    // MARK: - Harvest gating (arm guard)
+
+    func test_capture_doesNotBeginUntilStartIsCalled() {
+        let model = EnrolmentModel(pipeline: ScriptedPipeline(nextFace: nil))
+        XCTAssertFalse(model.hasStarted, "a freshly created model has not begun capture")
+    }
+
+    func test_framesBeforeArm_doNotCapture() {
+        // Before Start, frames are display-only: no detection, no embed, no slot fill.
+        let pipeline = ScriptedPipeline(nextFace: face(for: .straight))
+        let model = EnrolmentModel(pipeline: pipeline)
+        // Not armed: push several qualifying frames.
+        for _ in 0..<5 { pushFrame(model, pipeline, face: face(for: .straight)) }
+        drainMain()
+        XCTAssertEqual(pipeline.embedCount, 0, "no capture pipeline runs before the model is armed")
+        XCTAssertTrue(model.thumbnails.isEmpty, "no slot fills before Start")
+    }
+
+    // MARK: - Harvest fills slots + reaches review
+
+    func test_harvest_qualifyingFramesFillTheMatchingSlot() {
         let pipeline = ScriptedPipeline(nextFace: nil)
         let model = EnrolmentModel(pipeline: pipeline)
-        captureAllPoses(model, pipeline)
-        XCTAssertEqual(pipeline.embedCount, 6, "one embed per accepted pose, six poses")
-        XCTAssertEqual(model.captured.count, 6, "all six poses are committed")
+        arm(model)
+        // Two qualifying straight frames (the light stability streak requires >= 2) fill the straight slot.
+        pushFrame(model, pipeline, face: face(for: .straight))
+        pushFrame(model, pipeline, face: face(for: .straight))
+        drainMain()
+        XCTAssertNotNil(model.thumbnails[.straight], "two qualifying straight frames fill the straight slot")
+        XCTAssertNotNil(model.review(for: .straight), "the filled slot keeps a wider review snapshot")
+        XCTAssertNotNil(model.captureScore(for: .straight), "the filled slot stores its composite score")
+        XCTAssertGreaterThanOrEqual(model.captureScore(for: .straight) ?? -1,
+                                    EnrolmentModel.captureThreshold,
+                                    "a captured slot's score is at or above the capture threshold")
+    }
+
+    func test_harvest_singleFlukeFrameDoesNotFillASlot() {
+        // The light stability streak (>= 2) means one lone qualifying frame must not fill a slot.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        arm(model)
+        pushFrame(model, pipeline, face: face(for: .straight))   // exactly one
+        drainMain()
+        XCTAssertNil(model.thumbnails[.straight], "one fluke qualifying frame does not fill a slot")
+    }
+
+    func test_harvest_sixLooksReachReviewAndMakeAFinishedPerson() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        fillAllSlots(model, pipeline)
+        XCTAssertEqual(model.thumbnails.count, 6, "all six slots fill")
+        XCTAssertEqual(model.phase, .review, "filling all six slots enters review")
         let finished = model.finishedPerson()
-        XCTAssertNotNil(finished, "six accepted poses make a finished person")
+        XCTAssertNotNil(finished, "six filled slots make a finished person")
         XCTAssertEqual(finished?.captures.count, 6)
     }
 
-    func test_captureNow_withNoClearFace_doesNotCapture() {
-        // The shutter requires exactly one clear face with a pose; with no face it must NOT fabricate a
-        // template (fail loud, capture nothing, nothing pending).
+    func test_harvest_noClearFace_doesNotCapture() {
+        let pipeline = ScriptedPipeline(nextFace: nil)   // no face this frame
+        let model = EnrolmentModel(pipeline: pipeline)
+        arm(model)
+        for _ in 0..<5 { pushFrame(model, pipeline, face: nil) }
+        drainMain()
+        XCTAssertEqual(pipeline.embedCount, 0, "no clear face -> no embed, no capture")
+        XCTAssertTrue(model.thumbnails.isEmpty, "no clear face -> no slot fills")
+    }
+
+    func test_harvest_twoFaces_doNotCapture() {
+        let two = ScriptedTwoFacePipeline()
+        let model = EnrolmentModel(pipeline: two)
+        arm(model)
+        for _ in 0..<5 { model.cameraSession(model.camera, didOutput: qualityFrame()) }
+        drainMain()
+        XCTAssertEqual(two.embedCount, 0, "two detected faces is ambiguous — the harvest never captures")
+        XCTAssertTrue(model.thumbnails.isEmpty, "two faces -> no slot fills")
+    }
+
+    func test_harvest_softFrameBelowThreshold_doesNotCapture() {
+        // A blank (zero high-frequency, dark) frame with a tiny face scores below the composite threshold,
+        // so even with the correct pose the slot must NOT fill (no garbage capture to force progress).
         let pipeline = ScriptedPipeline(nextFace: nil)
         let model = EnrolmentModel(pipeline: pipeline)
         arm(model)
-        pushFrame(model, pipeline, face: nil)   // no single clear face this frame
-        model.captureNow()
+        // A small, dark, featureless frame: low luminance + tiny face fraction -> imageQuality near 0.
+        let tinyFace = FaceBox(rect: CGRect(x: 2, y: 2, width: 6, height: 6), yaw: 0, pitch: 0, roll: 0)
+        for _ in 0..<5 {
+            pipeline.nextFace = tinyFace
+            model.cameraSession(model.camera, didOutput: darkFrame())
+        }
         drainMain()
-        XCTAssertEqual(pipeline.embedCount, 0, "no clear face -> no embed, no capture")
-        XCTAssertNil(model.pendingSnapshot, "no clear face -> nothing frozen for review")
+        XCTAssertEqual(pipeline.embedCount, 0, "a sub-threshold (soft/tiny) frame is skipped, never captured")
+        XCTAssertNil(model.thumbnails[.straight], "no slot fills from a sub-threshold frame")
     }
 
-    func test_captureNow_withTwoFaces_doesNotCapture() {
-        // The shutter requires EXACTLY one clear face; a second face in frame is ambiguous and must not
-        // capture. (`captureNow` reads the latest frame, so the frame is pushed via a two-face pipeline.)
-        let two = ScriptedTwoFacePipeline()
-        let model = EnrolmentModel(pipeline: two)
-        model.selectCamera(.myself)
-        model.start()
-        model.cameraSession(model.camera, didOutput: frame())   // stash a latest frame (two faces)
-        model.captureNow()
+    // MARK: - Targeted recapture
+
+    func test_recapture_dropsOneSlotAndRefillsOnlyThatOne() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        fillAllSlots(model, pipeline)
+        XCTAssertEqual(model.phase, .review)
+
+        model.recapture(.left)
         drainMain()
-        XCTAssertEqual(two.embedCount, 0, "two detected faces is ambiguous — the shutter never captures")
-        XCTAssertNil(model.pendingSnapshot, "two faces -> nothing frozen for review")
+        XCTAssertNil(model.thumbnails[.left], "recapture clears the redone slot")
+        XCTAssertNotNil(model.thumbnails[.straight], "the other five slots are untouched")
+        XCTAssertEqual(model.phase, .recapturing(.left), "recapture hunts for only the redone look")
+
+        // A non-matching look during recapture must NOT fill anything (only the redone look is wanted).
+        pushFrame(model, pipeline, face: face(for: .right))
+        pushFrame(model, pipeline, face: face(for: .right))
+        drainMain()
+        XCTAssertNil(model.thumbnails[.left], "a non-matching look does not refill the redone slot")
+        XCTAssertEqual(model.phase, .recapturing(.left), "still hunting the redone look")
+
+        // The redone look refills the slot and returns to review.
+        pushFrame(model, pipeline, face: face(for: .left))
+        pushFrame(model, pipeline, face: face(for: .left))
+        drainMain()
+        XCTAssertNotNil(model.thumbnails[.left], "the redone look refills its slot")
+        XCTAssertEqual(model.phase, .review, "a completed recapture returns to review")
     }
 
-    /// A pipeline that always reports two faces, to exercise the "exactly one clear face" guard.
-    private final class ScriptedTwoFacePipeline: RecognitionPipeline {
+    // MARK: - Confirm / finished person
+
+    func test_finishedPerson_recaptureReusesExistingId() {
+        let id = UUID()
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline, existingID: id, name: "Annie")
+        fillAllSlots(model, pipeline)
+        let finished = model.finishedPerson()
+        XCTAssertEqual(finished?.id, id, "recapture's finished person keeps the original id")
+        XCTAssertEqual(finished?.name, "Annie")
+        XCTAssertEqual(finished?.captures.count, 6)
+    }
+
+    func test_finishedPerson_nilWhenIncomplete() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        arm(model)
+        pushFrame(model, pipeline, face: face(for: .straight))
+        pushFrame(model, pipeline, face: face(for: .straight))
+        drainMain()
+        XCTAssertEqual(model.thumbnails.count, 1)
+        XCTAssertNil(model.finishedPerson(), "one filled slot is not a finished person")
+    }
+
+    func test_finishedPerson_nilWhenNameBlank() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        fillAllSlots(model, pipeline)
+        model.name = "   "
+        XCTAssertNil(model.finishedPerson(), "a blank name yields no finished person")
+    }
+
+    // MARK: - ADR-0004 in-memory zeroing
+
+    func test_zeroAllSnapshots_clearsThumbnailsAndReviews() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        fillAllSlots(model, pipeline)
+        XCTAssertFalse(model.thumbnails.isEmpty)
+        model.zeroAllSnapshots()
+        drainMain()
+        XCTAssertTrue(model.thumbnails.isEmpty, "ADR-0004: zeroAllSnapshots clears the thumbnails")
+        XCTAssertNil(model.review(for: .straight), "ADR-0004: the wider review snapshots are zeroed too")
+    }
+
+    func test_reset_zeroesSnapshotsAndDisarms() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        fillAllSlots(model, pipeline)
+        model.reset()
+        drainMain()
+        XCTAssertTrue(model.thumbnails.isEmpty, "reset zeroes the slots")
+        XCTAssertEqual(model.phase, .harvesting, "reset returns to harvesting")
+        XCTAssertFalse(model.isCapturing, "reset disarms capture (a fresh person re-arms via Start)")
+    }
+
+    func test_stop_zeroesSnapshots() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        fillAllSlots(model, pipeline)
+        model.stop()
+        drainMain()
+        XCTAssertTrue(model.thumbnails.isEmpty, "ADR-0004: leaving (stop) zeroes any un-confirmed slots")
+        XCTAssertNil(model.review(for: .down), "ADR-0004: the wider review snapshots are zeroed on stop")
+    }
+
+    // MARK: - Helpers
+
+    /// A pipeline whose detection result is controlled per frame. `detectFaces` returns the configured
+    /// face (or none); `embed` counts calls and returns a valid unit embedding; `match` is unused here.
+    private final class ScriptedPipeline: RecognitionPipeline {
+        var nextFace: FaceBox?
         private(set) var embedCount = 0
+        init(nextFace: FaceBox?) { self.nextFace = nextFace }
         func detectFaces(in image: CGImage) throws -> [FaceBox] {
-            [FaceBox(rect: CGRect(x: 10, y: 10, width: 20, height: 20), yaw: 0, pitch: 0, roll: 0),
-             FaceBox(rect: CGRect(x: 60, y: 60, width: 20, height: 20), yaw: 0, pitch: 0, roll: 0)]
+            if let f = nextFace { return [f] }
+            return []
         }
         func embed(face: CGImage) throws -> Embedding {
             embedCount += 1
@@ -384,6 +292,97 @@ final class EnrolmentModelTests: XCTestCase {
         }
         func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
             MatchResult(person: nil, similarity: 0, isMatch: false)
+        }
+    }
+
+    /// Always reports two faces, to exercise the "exactly one clear face" guard.
+    private final class ScriptedTwoFacePipeline: RecognitionPipeline {
+        private(set) var embedCount = 0
+        func detectFaces(in image: CGImage) throws -> [FaceBox] {
+            [FaceBox(rect: CGRect(x: 10, y: 10, width: 60, height: 60), yaw: 0, pitch: 0, roll: 0),
+             FaceBox(rect: CGRect(x: 120, y: 120, width: 60, height: 60), yaw: 0, pitch: 0, roll: 0)]
+        }
+        func embed(face: CGImage) throws -> Embedding {
+            embedCount += 1
+            var v = [Float](repeating: 0, count: 512); v[0] = 1
+            return Embedding(values: v)
+        }
+        func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
+            MatchResult(person: nil, similarity: 0, isMatch: false)
+        }
+    }
+
+    /// A 200x200 frame with a high-contrast checkerboard so `CaptureQualityScorer.sharpness` reads high and
+    /// `meanLuminance` is mid-bright — the image sub-signals needed for the composite to clear the capture
+    /// threshold for an on-target pose. (The Simulator has no real face feed; this drives the scorer math
+    /// directly through the model.)
+    private func qualityFrame(_ side: Int = 200) -> CGImage {
+        let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let cell = 8
+        for y in stride(from: 0, to: side, by: cell) {
+            for x in stride(from: 0, to: side, by: cell) {
+                let on = ((x / cell) + (y / cell)) % 2 == 0
+                ctx.setFillColor(red: on ? 0.95 : 0.15, green: on ? 0.95 : 0.15,
+                                 blue: on ? 0.95 : 0.15, alpha: 1)
+                ctx.fill(CGRect(x: x, y: y, width: cell, height: cell))
+            }
+        }
+        return ctx.makeImage()!
+    }
+
+    /// A small, dark, featureless frame: low luminance + (with a tiny face) low face fraction, so the
+    /// composite stays below the capture threshold. Used to prove sub-threshold frames are skipped.
+    private func darkFrame(_ side: Int = 40) -> CGImage {
+        let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(red: 0.02, green: 0.02, blue: 0.02, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        return ctx.makeImage()!
+    }
+
+    /// Drain pending `DispatchQueue.main.async` work so assertions see the published mirrors.
+    private func drainMain() {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+    }
+
+    /// Arm the model the way the UI does: pick the front camera and tap Start.
+    private func arm(_ model: EnrolmentModel) {
+        model.selectCamera(.myself)
+        model.start()
+    }
+
+    /// Push one live frame through the delegate with the given detected face. The default camera is front.
+    private func pushFrame(_ model: EnrolmentModel, _ pipeline: ScriptedPipeline, face: FaceBox?) {
+        pipeline.nextFace = face
+        model.cameraSession(model.camera, didOutput: qualityFrame())
+    }
+
+    /// A front-camera face whose yaw/pitch satisfies `pose` (front: y == yaw, p == -pitch), with a box
+    /// large enough (relative to the 200px frame) that the face-fraction term keeps imageQuality up. The
+    /// values are comfortably past each pose threshold so `matches` classifies the look cleanly.
+    private func face(for pose: EnrolmentPose) -> FaceBox {
+        let rect = CGRect(x: 40, y: 40, width: 100, height: 100)   // 0.5 of the 200px frame width
+        switch pose {
+        case .straight: return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: 0)
+        case .smile:    return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: 0, smile: 0.9)
+        case .left:     return FaceBox(rect: rect, yaw: -0.6, pitch: 0, roll: 0)
+        case .right:    return FaceBox(rect: rect, yaw: 0.6, pitch: 0, roll: 0)
+        case .up:       return FaceBox(rect: rect, yaw: 0, pitch: -0.5, roll: 0)
+        case .down:     return FaceBox(rect: rect, yaw: 0, pitch: 0.5, roll: 0)
+        }
+    }
+
+    /// Fill all six slots by pushing the stability-streak count of qualifying frames per look, in
+    /// canonical order. Straight fills before smile (both are frontal; first-fit in canonical order).
+    private func fillAllSlots(_ model: EnrolmentModel, _ pipeline: ScriptedPipeline) {
+        arm(model)
+        for pose in EnrolmentModel.allPoses {
+            // Push a few qualifying frames so the >=2 stability streak is met for each slot.
+            for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: pose)) }
+            drainMain()
         }
     }
 }

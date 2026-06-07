@@ -148,6 +148,59 @@ final class RosterStoreTests: XCTestCase {
         XCTAssertEqual(reopened.all().map(\.name), ["Dee", "Eli"])
     }
 
+    // MARK: - Fail-loud load (data-loss footgun fix)
+
+    func test_missingFile_loadsEmpty_andSaveWorks() throws {
+        // A path with no file is legitimately empty (normal first launch) — no load failure, and a
+        // subsequent add() must succeed and persist.
+        let url = tempURL()
+        let crypto = isolatedCryptoKey()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+
+        let s = RosterStore(fileURL: url, cryptoKey: crypto)
+        XCTAssertTrue(s.all().isEmpty, "a missing file loads as empty")
+        XCTAssertFalse(s.hasUnreadableRoster, "a missing file is not an unreadable-roster failure")
+        try s.add(person("New"))
+        XCTAssertEqual(s.all().map(\.name), ["New"])
+
+        // And a fresh instance reads it back.
+        let reopened = RosterStore(fileURL: url, cryptoKey: crypto)
+        XCTAssertEqual(reopened.all().map(\.name), ["New"])
+    }
+
+    func test_presentButUndecodableFile_doesNotSilentlyEmptyAndOverwrite() throws {
+        // Write a sealed roster under one key, then open it under a DIFFERENT key so it cannot be decrypted
+        // and is not any known legacy plaintext shape. The store must NOT start empty-and-overwritable: it
+        // flags the failure, preserves the original bytes aside, and a save() must refuse to clobber.
+        let url = tempURL()
+        let writer = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
+        try writer.add(person("Original"))
+        let originalBytes = try Data(contentsOf: url)
+
+        // Open with a stranger key: the bytes exist but decrypt fails, and they are not legacy plaintext.
+        let store = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
+        XCTAssertTrue(store.all().isEmpty, "an unreadable roster yields no readable people")
+        XCTAssertTrue(store.hasUnreadableRoster,
+                      "a present-but-undecodable roster is flagged as a load failure, not legitimately empty")
+
+        // The original file must still be intact on disk (NOT silently emptied), AND a save() must throw
+        // rather than overwrite it — so an enrolment can never clobber an unreadable-but-present roster.
+        XCTAssertEqual(try Data(contentsOf: url), originalBytes,
+                       "the present roster file is left intact, not silently emptied")
+        XCTAssertThrowsError(try store.add(person("WouldClobber")),
+                             "saving over an unreadable roster must fail loud, not silently overwrite it")
+        XCTAssertEqual(try Data(contentsOf: url), originalBytes,
+                       "after the refused save the original bytes are still intact")
+
+        // The original bytes were also preserved aside under roster.unreadable-<n>.bin.
+        let asideFiles = try FileManager.default
+            .contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains(".unreadable-") }
+        XCTAssertFalse(asideFiles.isEmpty, "the unreadable roster is preserved aside for recovery")
+        // Clean up the aside copies this test created.
+        for f in asideFiles { try? FileManager.default.removeItem(at: f) }
+    }
+
     func test_migratesDoubleLegacyPlaintextTemplatesBagToEncrypted() throws {
         let url = tempURL()
         // The double-legacy case: an install old enough that the on-disk roster is BOTH plaintext

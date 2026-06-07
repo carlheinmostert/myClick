@@ -2,6 +2,7 @@
 import SwiftUI
 #if MYCLICK_DEVELOPER
 import RecognitionKit
+import UniformTypeIdentifiers
 #endif
 
 /// App settings. Laid out as a Form so more settings drop in as their own rows/sections later. The
@@ -21,6 +22,14 @@ struct SettingsView: View {
     @State private var exportURL: URL?
     /// Surfaced if encoding/writing the export fails — no silent fallback; the dev sees why.
     @State private var exportError: String?
+
+    /// Drives the `.fileImporter` for "Import roster (JSON)". Symmetric to Export: pick a plaintext
+    /// `[EnrolledPerson]` JSON file (the same shape Export writes) and add each person via the encrypting
+    /// `RosterStore.add` so they land encrypted at rest. Dev-only; compiled out of release.
+    @State private var showImporter = false
+    /// Outcome of the most recent import — a plain sentence (added N, skipped M duplicates) or a loud
+    /// failure reason. No silent fallback; the dev always sees what happened.
+    @State private var importResult: String?
     #endif
 
     var body: some View {
@@ -61,6 +70,17 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+
+                // Import the symmetric counterpart: a plaintext [EnrolledPerson] JSON file (the exact shape
+                // Export writes) is decoded and each person is added via RosterStore.add, so they are
+                // encrypted at rest. Generic importer only — no roster/biometric data is bundled or committed.
+                Button("Import roster (JSON)") { showImporter = true }
+
+                if let importResult {
+                    Text(importResult)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             } header: {
                 Text("Developer")
             } footer: {
@@ -70,6 +90,16 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+        #if MYCLICK_DEVELOPER
+        // Document picker for "Import roster (JSON)". Reads a plaintext [EnrolledPerson] JSON file and adds
+        // each person via the encrypting RosterStore.add. Restricted to JSON; security-scoped access is
+        // opened around the read so a file outside the sandbox can be decoded.
+        .fileImporter(isPresented: $showImporter,
+                      allowedContentTypes: [.json],
+                      allowsMultipleSelection: false) { result in
+            importRoster(result)
+        }
+        #endif
     }
 
     #if MYCLICK_DEVELOPER
@@ -88,6 +118,43 @@ struct SettingsView: View {
         } catch {
             exportURL = nil
             exportError = "Export failed: \(error.localizedDescription)"
+        }
+    }
+
+    /// Decode a picked plaintext `[EnrolledPerson]` JSON file (the exact shape `exportRoster` writes) and
+    /// add each person to the live `RosterStore` (which encrypts at rest). Duplicates are merged by id:
+    /// a person whose id already exists is skipped, never duplicated. Fails loud into `importResult`; no
+    /// silent fallback. Generic importer — it carries no bundled data and writes nothing to git.
+    private func importRoster(_ result: Result<[URL], Error>) {
+        importResult = nil
+        do {
+            let urls = try result.get()
+            guard let url = urls.first else { return }   // user cancelled
+
+            // The picked file is outside the sandbox; open security-scoped access around the read.
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+            let data = try Data(contentsOf: url)
+            let people = try JSONDecoder().decode([EnrolledPerson].self, from: data)
+
+            let existingIDs = Set(rosterStore.all().map(\.id))
+            var added = 0
+            var skipped = 0
+            for person in people {
+                if existingIDs.contains(person.id) {
+                    skipped += 1   // merge by id: an already-present person is skipped, not duplicated
+                    continue
+                }
+                try rosterStore.add(person)   // encrypts at rest
+                added += 1
+            }
+            let peopleWord = added == 1 ? "person" : "people"
+            importResult = skipped > 0
+                ? "Imported \(added) \(peopleWord), skipped \(skipped) already present."
+                : "Imported \(added) \(peopleWord)."
+        } catch {
+            importResult = "Import failed: \(error.localizedDescription)"
         }
     }
     #endif
