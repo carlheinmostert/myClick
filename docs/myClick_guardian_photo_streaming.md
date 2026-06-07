@@ -2,7 +2,13 @@
 
 *A roadmap proposal · Prepared for Cat · By Carl-Hein Mostert · 2026-06-07*
 
-> Status: DRAFT, conceptual. Post-v1.0. This captures a feature concept worked through in a design session on 2026-06-07. It depends on the v1.0 social-Click foundations — per-Click group keys, recognition rosters, the obscuring pipeline — already working. The conceptual model below is agreed between Carl and the design session; the normative cryptographic and data-flow detail will follow in the protocol spec (protocol-spec-first rule), and several product decisions remain open and are flagged for your input. Sections marked "open" invite your shaping rather than presenting a finished decision.
+> Status: DRAFT, conceptual. Post-v1.0. This captures a feature concept worked through in a design session on 2026-06-07. It depends on the v1.0 social-Click foundations — per-Click group keys, recognition rosters, the obscuring pipeline — already working. The conceptual model below is agreed between Carl and the design session; the normative cryptographic and data-flow detail will follow in the protocol spec (protocol-spec-first rule). Several product decisions that were open at first pass were resolved on 2026-06-07 (see §13) while Carl was travelling; the few that remain genuinely open are in §14.
+
+**Companion documents** (the engineering and decision detail behind this proposal):
+
+- [docs/adr/0006-guardian-photo-streaming-relay-posture.md](adr/0006-guardian-photo-streaming-relay-posture.md) — the decision record for the server-side encrypted relay, and the honest change to "nothing is retained on our servers."
+- [docs/guardian-photo-streaming-technical-design.md](guardian-photo-streaming-technical-design.md) — the protocol and data-model design, for folding into `PROTOCOL.md` and `data-model.md` before any code.
+- [docs/guardian-photo-streaming-ux.md](guardian-photo-streaming-ux.md) — the screens, states, and high-stakes copy drafts.
 
 ## Table of Contents
 
@@ -45,7 +51,7 @@ This feature keeps the privacy posture intact in every way that matters, and cha
 **Stays true:**
 
 - Only the obscured photo ever leaves a device. The unobscured frame still dies in memory (Mode A). Strangers are always blurred.
-- Raw images of children never reach the server. What we relay is the obscured output, end-to-end encrypted under the Click's group key. We cannot read it.
+- Raw images of children never reach the server. What we relay is the obscured output, end-to-end encrypted so that only the receiving families can read it. We cannot.
 - No persistent biometric is ever created for unconsented faces. Unchanged.
 
 **Changes, honestly:**
@@ -82,15 +88,15 @@ Two properties hold, and they are what keep this both simple and safe:
 
 We considered the simpler-sounding alternative — suppress the whole photo if any sharing-off child appears in it — and rejected it: it punishes the whole group for one family's choice, and it is hard to explain without sounding like a penalty. Blur-and-deliver is kinder, delivers more, and is easier to say out loud.
 
-## 7. Delivery without ever reading a photo
+## 7. Delivery without ever reading a photo, and only to the right families
 
-The mechanics reuse what the Click model already does for face data:
+A relayed photo goes only to the families of the children in it — not to the whole Click. This is the most consequential refinement from the technical design: it keeps the spread small and matches the promise of a curated stream of *your* child rather than a firehose of everyone's.
 
-- The photographer's device encrypts the shared copy under the Click's group key and uploads the ciphertext.
-- A guardian's device downloads it and decrypts it with the same group key, which only members hold.
-- The server stores ciphertext and decides *who may download it* using two things it is allowed to see: are you a guardian with distribution consent in this Click, and do you have an active subscription or trial. On yes, it hands over the encrypted blob. On no, it returns only a count of waiting photos. The server never holds a key and never sees a photo.
+- The photographer's device encrypts the shared copy so that only those specific families can open it. Other members of the Click cannot open it even if they somehow obtained the file, and neither can we.
+- Those families' devices download and open it. The server stores the encrypted file and decides only *who may download it*, using two things it is allowed to see: are you one of the intended families, and do you have an active subscription or trial. On yes, it hands over the encrypted file. On no, it returns only a count of waiting photos.
+- The server never holds a key and never sees a photo.
 
-That last point is what makes a paywall possible without a privacy compromise: **we gate which encrypted files we hand out, not whether we can read them.** We can't read them either way.
+That is what makes a paywall possible without a privacy compromise: **we gate which encrypted files we hand out, not whether we can read them.** We can't read them either way.
 
 ## 8. Holding and forgetting
 
@@ -106,7 +112,7 @@ Being plain about this is part of the brand.
 
 - **While a photo is still in the in-app gallery, unsaved, it can genuinely be pulled back.** If consent is withdrawn before a parent saves a photo, it disappears. This gives us something we have never been able to offer before: real, retroactive removal for the window before a photo is saved.
 - **Once a photo is saved into Apple Photos, the long-standing limit returns:** revocation is forward-only. We cannot reach into someone's camera roll. Stated plainly, as always — *"revocation applies to future photos, and to anything not yet saved."*
-- The per-Click distribution dial keeps the blast radius small by design: parents stream only inside the Clicks they trust, so a withdrawal touches a handful of phones, not hundreds.
+- Two things keep the blast radius small by design: parents stream only inside the Clicks they trust, and a photo only ever reaches the families of the children actually in it. A photo of three children reaches three families, even inside an 800-parent school Click — so a withdrawal touches a handful of phones, not hundreds.
 
 ## 10. Money
 
@@ -143,24 +149,30 @@ For the brand sprint — these are copy and positioning decisions, owned with Ca
 |---|---|
 | Brand | Free for consent and protection; paid for streaming. "Free for parents" repositioned to "free to enrol and protect." |
 | Pricing shape | Monthly subscription, unlimited within the retention window. No credits, no metering, no low-res. |
+| Pricing level | *Hypothesis, not locked:* one low consumer tier around R49/month, final number Cat's to set on a market read. |
 | Household | One subscription covers both co-parents via Apple Family Sharing. |
 | Two consents | Recognition and distribution are separate; distribution is per child, per Click, parent-controlled. |
 | Photo rule | Blur sharing-off children in the shared copy and deliver; never withhold the whole photo; never a per-recipient version. |
-| Delivery | End-to-end encrypted relay; the server gates download by entitlement and never decrypts. |
+| Delivery model | **Targeted** — a relayed photo reaches only the guardians of the children visible in it, not the whole Click. Enforced cryptographically (per-recipient wraps). |
+| Delivery security | End-to-end encrypted relay; the server gates download by entitlement and never decrypts. |
+| Free trial | The first Click a parent engages streams in full, free; further Clicks need the subscription. |
+| Distribution defaults | Family Click on; class/group Click off with one-tap enable; school Click off with explicit per-child enable. |
 | Retention | Default 1 month, maximum 3 months, per-Click configurable; crypto-shred; opt-out reminders. |
+| Feature name | Working name only ("your child's photo stream" / the gallery); brand sprint owns the real one. |
+| School-sponsored streaming | Documented as a future lever; not built first. |
 | Positioning | Responsible Convenience. |
 
 ## 14. Open decisions
 
+These are the items that were *not* resolved on 2026-06-07 and genuinely need Carl and Cat.
+
 | Open question | Notes |
 |---|---|
-| Free-trial shape | (i) first 30 days free, or (ii) the first Click or event streams fully free, then it locks. The session leans (ii) — it converts at peak demonstrated value and does not start a clock before any event happens. |
-| Price point | "Small", positioned against the WhatsApp scroll, not against iCloud storage. To be set. |
-| TTL default | One month proposed; open to revisit before build. |
-| Default distribution per Click type | On for the family Click; off by default for large school Clicks? Needs a sensible default that respects the blast-radius logic. |
-| Apple policy | Auto-renewable consumer subscription via StoreKit 2; confirm fit with App Store review guidelines. |
-| School-sponsored streaming | Build later, or never? Door left open, not a v-next commitment. |
-| In-product feature name | "Live Gallery", "photo stream", something else — the brand sprint owns it. |
+| Final price and annual option | The R49/month figure in §13 is a placeholder. The real number, and whether an annual plan ships at launch, is a business and Cat call pending a market read. |
+| Trial spend control | Should a parent be able to choose *which* Click spends their one free trial, rather than it defaulting to the first they engage? Friendlier, slightly more to build. |
+| Per-child pull-back precision | When a guardian withdraws one of several children in a Click, the first version conservatively pulls unsaved photos of all their children in that Click. Accept that, or build per-child precision from the start? |
+| Apple review fit | Confirm the auto-renewable consumer subscription and Family Sharing posture against current App Store guidelines, and the "restore purchases" UX. |
+| School Click wholesale disable | Is per-child explicit enable enough for school Clicks, or should a school admin also be able to switch streaming off for a Click entirely? |
 
 ## 15. Sequence
 
