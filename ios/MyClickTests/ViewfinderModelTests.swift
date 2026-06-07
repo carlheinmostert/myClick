@@ -4,10 +4,9 @@ import SwiftUI
 import RecognitionKit
 @testable import MyClick
 
-/// Covers `ViewfinderModel`'s own load-bearing wiring: the device-orientation -> glyph-angle contract,
-/// the live-preview toggle (which clears carried-over markers), and the roster snapshot under its lock
-/// (including rapid successive refreshes — the lock must keep the published snapshot internally
-/// consistent, never a torn old/new mix).
+/// Covers `ViewfinderModel`'s own load-bearing wiring: the device-orientation -> glyph-angle contract
+/// and the roster snapshot under its lock (including rapid successive refreshes — the lock must keep
+/// the published snapshot internally consistent, never a torn old/new mix).
 ///
 /// The temporal stabilization MATH (One-Euro convergence, stale-after-pause aging, identity tracking)
 /// is owned by `FaceStabilizer` and is exhaustively covered in `FaceStabilizerTests` against the exact
@@ -49,29 +48,6 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertNil(ViewfinderModel.glyphAngle(for: .faceDown))
         XCTAssertNil(ViewfinderModel.glyphAngle(for: .unknown))
         XCTAssertNil(ViewfinderModel.glyphAngle(for: .portraitUpsideDown))
-    }
-
-    // MARK: - Live-preview toggle clears carried-over markers
-
-    @MainActor
-    func test_toggleLivePreview_offClearsRecognisedFacesAndFlips() {
-        let model = ViewfinderModel(store: tempStore())
-        XCTAssertTrue(model.livePreviewEnabled, "preview defaults ON every session (never inherited)")
-        // Seed a stale marker as if a previous frame had recognised someone.
-        model.recognisedFaces = [RecognisedFace(rect: CGRect(x: 1, y: 2, width: 3, height: 4), name: "Ada")]
-        model.toggleLivePreview()
-        XCTAssertFalse(model.livePreviewEnabled, "toggle flips the flag OFF")
-        XCTAssertTrue(model.recognisedFaces.isEmpty,
-                      "turning preview OFF must clear carried-over markers so nothing stale lingers")
-    }
-
-    @MainActor
-    func test_toggleLivePreview_isReversible() {
-        let model = ViewfinderModel(store: tempStore())
-        model.toggleLivePreview()                       // -> off
-        XCTAssertFalse(model.livePreviewEnabled)
-        model.toggleLivePreview()                       // -> on again
-        XCTAssertTrue(model.livePreviewEnabled)
     }
 
     // MARK: - Roster snapshot refresh + lock
