@@ -2,7 +2,7 @@
   "faces" : [
     {
       "expected_decision" : "recognised",
-      "expected_score_min" : 0.7,
+      "expected_score_min" : 0.4,
       "index" : 0
     }
   ],

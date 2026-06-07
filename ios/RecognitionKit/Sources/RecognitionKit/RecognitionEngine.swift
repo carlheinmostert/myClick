@@ -25,12 +25,26 @@ public struct RecognizedFace: Sendable {
     /// their own people came back blurred (issue #59).
     public let embedFailed: Bool
 
-    public init(rect: CGRect, isMatch: Bool, personName: String?, similarity: Double, embedFailed: Bool = false) {
+    /// The best-matching roster person's name regardless of threshold — populated even when this face
+    /// is a stranger (`isMatch == false`). Pure telemetry: the app reads `personName` (threshold-gated)
+    /// and ignores this. The test-bench threshold sweep needs the best candidate for every face to
+    /// compute precision/recall at thresholds the face would otherwise be classified a stranger under.
+    /// Defaults to `nil` (safe default for existing construction sites; `nil` also when the roster is
+    /// empty or the embed step failed).
+    public let bestPersonName: String?
+    /// The best cosine similarity over the whole roster, regardless of threshold. Defaults to `-1`
+    /// (safe default; `-1` is also the empty-roster / embed-failed value).
+    public let bestScore: Double
+
+    public init(rect: CGRect, isMatch: Bool, personName: String?, similarity: Double,
+                embedFailed: Bool = false, bestPersonName: String? = nil, bestScore: Double = -1) {
         self.rect = rect
         self.isMatch = isMatch
         self.personName = personName
         self.similarity = similarity
         self.embedFailed = embedFailed
+        self.bestPersonName = bestPersonName
+        self.bestScore = bestScore
     }
 }
 
@@ -257,10 +271,15 @@ public struct RecognitionEngine {
             return RecognizedFace(rect: box.rect, isMatch: false, personName: nil, similarity: 0, embedFailed: true)
         }
         let result = pipeline.match(embedding, against: roster)
+        // `personName`/`isMatch`/`similarity` stay exactly threshold-gated (production behaviour
+        // unchanged). `bestPersonName`/`bestScore` carry the Matcher's UNCONDITIONAL best candidate
+        // for calibration telemetry — populated even sub-threshold, ignored by the app.
         return RecognizedFace(rect: box.rect,
                               isMatch: result.isMatch,
                               personName: result.isMatch ? result.person?.name : nil,
-                              similarity: result.similarity)
+                              similarity: result.similarity,
+                              bestPersonName: result.bestPerson?.name,
+                              bestScore: result.bestScore)
     }
 
     // MARK: - Orientation

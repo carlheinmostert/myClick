@@ -23,11 +23,19 @@ struct RosterListView: View {
                     } label: {
                         // Option A (privacy-strict default): names only, no reference image. Enrolment
                         // frames are zeroed after the embedding is extracted, so there is no photo to show.
-                        // A pose count gives a little "is this person fully enrolled" reassurance.
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(person.name)
-                            Text("^[\(person.captures.count) pose](inflect: true) on file")
-                                .font(.caption).foregroundStyle(.secondary)
+                        // A pose count gives a little "is this person fully enrolled" reassurance. The
+                        // trailing caption is the aggregate capture score (0-100, or "--" when nothing is
+                        // scored) — a small neutral quality readout, no colour scale.
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(person.name)
+                                Text("^[\(person.captures.count) pose](inflect: true) on file")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("score \(Self.aggregateScoreLabel(person))")
+                                .font(.caption).monospacedDigit()
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .contextMenu {
@@ -56,7 +64,9 @@ struct RosterListView: View {
                                   isNameTaken: { name in
                                       store.all().contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
                                   }) { person in
-                        try? store.add(person)
+                        // Idempotent upsert: enrolment auto-saves on every trigger (leave / completion /
+                        // Next), all carrying the same stable id, so repeated commits update one record.
+                        try? store.upsert(person)
                         reload()
                     }
                 } label: {
@@ -71,6 +81,14 @@ struct RosterListView: View {
     private func reload() {
         people = store.all()
         onChange()
+    }
+
+    /// The row's aggregate-score label: the person's mean scored-capture quality rendered as a 0-100
+    /// integer, or "--" when no capture carries a real score (all `-1` unknown/legacy sentinels, or none).
+    /// Formatting only — the pure mean (with the sentinel excluded) lives on `EnrolledPerson`.
+    private static func aggregateScoreLabel(_ person: EnrolledPerson) -> String {
+        guard let mean = person.averageCaptureScore else { return "--" }
+        return String(Int((mean * 100).rounded()))
     }
 
     /// Debug affordance: serialises ALL of the person's pose templates (each a 512-Float array) to a
@@ -153,10 +171,12 @@ struct PersonDetailView: View {
                 Text("\(person.captures.count) faces stored. No photo is kept — myClick keeps only the math signature of a face, never the picture.")
                     .font(.footnote).foregroundStyle(.secondary)
 
-                // Recapture = re-run guided enrolment for this same person and overwrite their templates.
+                // Recapture = re-run guided enrolment for this same person and overwrite their captures.
+                // The auto-save commit upserts by the person's existing id, so leaving (back / swipe)
+                // replaces their captures in place — same outcome as the old replaceTemplates path.
                 NavigationLink {
                     EnrolmentView(pipeline: pipeline, recapturing: person) { updated in
-                        try? store.replaceTemplates(updated.id, with: updated.captures)
+                        try? store.upsert(updated)
                         person.captures = updated.captures   // reflect the new count immediately
                         onChange()
                     }
