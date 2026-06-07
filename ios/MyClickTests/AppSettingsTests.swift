@@ -29,6 +29,19 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(b.showShutterLatency)
     }
 
+    // The camera diagnostic gets its own toggle (issue #102), independent of the capture-quality readout.
+    func test_cameraDiagnosticDefaultsOff() {
+        XCTAssertFalse(AppSettings(defaults: suite()).showCameraDiagnostic)
+    }
+
+    func test_cameraDiagnosticPersistsAcrossInstances() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.showCameraDiagnostic = true
+        let b = AppSettings(defaults: d)
+        XCTAssertTrue(b.showCameraDiagnostic)
+    }
+
     // The capture threshold seeds from its 0.5 default on first run (an absent key must NOT read back as
     // 0.0, which would mean "capture every frame"). Not dev-gated: EnrolmentModel reads it in all builds.
     func test_captureThresholdDefaultsToConstant() {

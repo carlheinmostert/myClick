@@ -17,6 +17,7 @@ final class AppSettings: ObservableObject {
     private let defaults: UserDefaults
     private static let captureDebugKey = "showCaptureDebug"
     private static let shutterLatencyKey = "showShutterLatency"
+    private static let cameraDiagnosticKey = "showCameraDiagnostic"
     private static let captureThresholdKey = "captureThreshold"
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
@@ -43,6 +44,15 @@ final class AppSettings: ObservableObject {
     /// build number alone unless this is turned on (issue #71). A fuller developer panel is parked in #102.
     @Published var showShutterLatency: Bool {
         didSet { defaults.set(showShutterLatency, forKey: Self.shutterLatencyKey) }
+    }
+
+    /// Developer-only: show the live `cam` diagnostic line in the viewfinder (cached vs actual camera
+    /// position, applied orientation, last camera-switch result). Its own toggle so the camera diagnostic
+    /// can be turned on by name when a camera-flip issue recurs (issue #102), independent of the
+    /// capture-quality readout. The UI that reads this is itself compiled out of release builds
+    /// (`#if MYCLICK_DEVELOPER`), so this only gates the line inside an internal build. Default OFF.
+    @Published var showCameraDiagnostic: Bool {
+        didSet { defaults.set(showCameraDiagnostic, forKey: Self.cameraDiagnosticKey) }
     }
 
     /// The live composite capture threshold (0...1) the enrolment harvest loop uses to decide whether a
@@ -78,6 +88,7 @@ final class AppSettings: ObservableObject {
         self.defaults = defaults
         self.showCaptureDebug = defaults.bool(forKey: Self.captureDebugKey)   // absent key -> false
         self.showShutterLatency = defaults.bool(forKey: Self.shutterLatencyKey) // absent key -> false
+        self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
         // Absent key -> use the 0.5 default (UserDefaults.double returns 0.0 for a missing key, which would
         // mean "capture every frame"), so seed explicitly from the constant on first run.
         if defaults.object(forKey: Self.captureThresholdKey) == nil {
