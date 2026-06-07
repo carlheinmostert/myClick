@@ -14,11 +14,12 @@ struct SettingsView: View {
             #if MYCLICK_DEVELOPER
             Section {
                 Toggle("Capture quality readout", isOn: $settings.showCaptureDebug)
+                Toggle("Camera diagnostic", isOn: $settings.showCameraDiagnostic)
                 Toggle("Shutter latency", isOn: $settings.showShutterLatency)
             } header: {
                 Text("Developer")
             } footer: {
-                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment, plus a live camera-state line in the viewfinder. Shutter latency appends the capture time to the build readout. Internal builds only.")
+                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment. Camera diagnostic shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result. Shutter latency appends the capture time to the build readout. Internal builds only.")
             }
             #endif
         }

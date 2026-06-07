@@ -176,15 +176,17 @@ struct ViewfinderView: View {
                 .padding(.trailing, 14).padding(.bottom, 52)
         }
         // DIAGNOSTIC camera-state readout (camera-flip jam fix, issue #4). Gated behind BOTH the
-        // MYCLICK_DEVELOPER compile flag AND the runtime Settings > Developer toggle (`showCaptureDebug`,
-        // the same one the enrolment debug readout uses), so it is OFF by default and only appears when
-        // Carl turns the readout on. Top-leading so it never overlaps the shutter/flip (bottom) or the
-        // review/processing pills (top-centre). Reads e.g. "cam back/back right"; after the recover-on-
-        // failure + debounce fixes, flipping should toggle front<->back cleanly and never stick on front.
-        // Compiled out of a shipped App Store release (the public config omits MYCLICK_DEVELOPER).
+        // MYCLICK_DEVELOPER compile flag AND its OWN runtime Settings > Developer toggle
+        // (`showCameraDiagnostic`, issue #102), separate from the capture-quality readout toggle, so the
+        // camera diagnostic can be switched on by name when a camera-flip issue recurs. OFF by default;
+        // only appears when Carl turns it on. Top-leading so it never overlaps the shutter/flip (bottom)
+        // or the review/processing pills (top-centre). Reads e.g. "cam back/back right"; after the
+        // recover-on-failure + debounce fixes, flipping should toggle front<->back cleanly and never
+        // stick on front. Compiled out of a shipped App Store release (the public config omits
+        // MYCLICK_DEVELOPER).
         #if MYCLICK_DEVELOPER
         .overlay(alignment: .topLeading) {
-            if settings.showCaptureDebug {
+            if settings.showCameraDiagnostic {
                 Text("cam \(model.debugCamera.isEmpty ? "--" : model.debugCamera)")
                     .font(.system(size: 11, weight: .regular, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.85))

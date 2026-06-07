@@ -25,4 +25,17 @@ final class AppSettingsTests: XCTestCase {
         let b = AppSettings(defaults: d)
         XCTAssertTrue(b.showShutterLatency)
     }
+
+    // The camera diagnostic gets its own toggle (issue #102), independent of the capture-quality readout.
+    func test_cameraDiagnosticDefaultsOff() {
+        XCTAssertFalse(AppSettings(defaults: suite()).showCameraDiagnostic)
+    }
+
+    func test_cameraDiagnosticPersistsAcrossInstances() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.showCameraDiagnostic = true
+        let b = AppSettings(defaults: d)
+        XCTAssertTrue(b.showCameraDiagnostic)
+    }
 }

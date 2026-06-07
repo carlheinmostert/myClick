@@ -14,6 +14,7 @@ final class AppSettings: ObservableObject {
     private let defaults: UserDefaults
     private static let captureDebugKey = "showCaptureDebug"
     private static let shutterLatencyKey = "showShutterLatency"
+    private static let cameraDiagnosticKey = "showCameraDiagnostic"
 
     /// The review next-card style. Standardised on Exposé (issue #71): the "Next-card style" setting was
     /// removed, so this is now a fixed value rather than a stored/user-selectable preference.
@@ -33,9 +34,19 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(showShutterLatency, forKey: Self.shutterLatencyKey) }
     }
 
+    /// Developer-only: show the live `cam` diagnostic line in the viewfinder (cached vs actual camera
+    /// position, applied orientation, last camera-switch result). Its own toggle so the camera diagnostic
+    /// can be turned on by name when a camera-flip issue recurs (issue #102), independent of the
+    /// capture-quality readout. The UI that reads this is itself compiled out of release builds
+    /// (`#if MYCLICK_DEVELOPER`), so this only gates the line inside an internal build. Default OFF.
+    @Published var showCameraDiagnostic: Bool {
+        didSet { defaults.set(showCameraDiagnostic, forKey: Self.cameraDiagnosticKey) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.showCaptureDebug = defaults.bool(forKey: Self.captureDebugKey)   // absent key -> false
         self.showShutterLatency = defaults.bool(forKey: Self.shutterLatencyKey) // absent key -> false
+        self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
     }
 }
