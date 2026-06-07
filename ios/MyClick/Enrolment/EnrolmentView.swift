@@ -319,7 +319,10 @@ struct EnrolmentView: View {
             if !EnrolmentModel.isComplete(capturedCount: model.captured.count) {
                 ZStack {
                     // The shutter is centred in the row; the flip sits to its right without shifting the shutter.
-                    Button { model.captureNow() } label: {
+                    Button {
+                        Haptics.shutter()   // firmer "captured" tap, matching the viewfinder shutter (issue #100)
+                        model.captureNow()
+                    } label: {
                         Image(systemName: "camera.circle.fill")
                             .font(.system(size: 104))   // ~2x the previous 56pt
                             .symbolRenderingMode(.hierarchical)
@@ -330,7 +333,10 @@ struct EnrolmentView: View {
 
                     HStack {
                         Spacer()
-                        Button { model.flipCamera() } label: {
+                        Button {
+                            Haptics.tap()   // light tap on the camera flip (issue #100)
+                            model.flipCamera()
+                        } label: {
                             Image(systemName: "arrow.triangle.2.circlepath.camera")
                                 .font(.title2)
                                 .foregroundStyle(.primary)
@@ -346,7 +352,10 @@ struct EnrolmentView: View {
                 // All poses captured: no shutter, but keep flip reachable on its own.
                 HStack {
                     Spacer()
-                    Button { model.flipCamera() } label: {
+                    Button {
+                        Haptics.tap()   // light tap on the camera flip (issue #100)
+                        model.flipCamera()
+                    } label: {
                         Image(systemName: "arrow.triangle.2.circlepath.camera")
                             .font(.title2).foregroundStyle(.primary).padding(10)
                     }
