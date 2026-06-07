@@ -22,6 +22,7 @@ final class AppSettings: ObservableObject {
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
     private static let minFaceRatioOverrideKey = "minFaceRatioOverride"
+    private static let yuNetSecondaryEnabledKey = "yuNetSecondaryEnabled"
     #endif
 
     /// The default composite capture threshold (0...1) on the enrolment harvest score. Mirrors the
@@ -94,6 +95,18 @@ final class AppSettings: ObservableObject {
     @Published var minFaceRatioOverride: Double {
         didSet { defaults.set(minFaceRatioOverride, forKey: Self.minFaceRatioOverrideKey) }
     }
+
+    /// Developer-only: enable the YuNet secondary detector on the still path (profile / yaw-turned faces
+    /// Vision misses — issue #130), surfaced as a toggle in Settings > Developer. DEFAULT OFF: YuNet is
+    /// now functionally correct but shows no measured recall lift on the current bench and can over-blur
+    /// non-face subjects (e.g. a pet), so it stays opt-in until validated on profile-heavy footage. A
+    /// plain `UserDefaults.bool` (absent key -> false) gives the OFF default for free. PRODUCTION NEVER
+    /// READS THIS — compiled out of release via MYCLICK_DEVELOPER, where the build uses
+    /// `RecognitionConfig.default.secondaryDetectorEnabled` (also false). Re-sourced by the camera on its
+    /// next open (see `ViewfinderModel.start`), like the two recall sliders.
+    @Published var yuNetSecondaryEnabled: Bool {
+        didSet { defaults.set(yuNetSecondaryEnabled, forKey: Self.yuNetSecondaryEnabledKey) }
+    }
     #endif
 
     init(defaults: UserDefaults = .standard) {
@@ -123,6 +136,8 @@ final class AppSettings: ObservableObject {
         } else {
             self.minFaceRatioOverride = defaults.double(forKey: Self.minFaceRatioOverrideKey)
         }
+        // Absent key -> false (OFF), the intended default for this opt-in experimental detector.
+        self.yuNetSecondaryEnabled = defaults.bool(forKey: Self.yuNetSecondaryEnabledKey)
         #endif
     }
 
@@ -143,6 +158,13 @@ final class AppSettings: ObservableObject {
     static func storedEffectiveMinFaceRatio(defaults: UserDefaults = .standard) -> Double {
         if defaults.object(forKey: minFaceRatioOverrideKey) == nil { return TiledFaceDetector.defaultMinFaceRatioInTile }
         return defaults.double(forKey: minFaceRatioOverrideKey)
+    }
+
+    /// Construction-time reader for the YuNet secondary-detector switch, symmetric to the two readers
+    /// above. Absent key -> false (OFF). Dev-only — release builds never compile this and fall back to
+    /// `RecognitionConfig.default.secondaryDetectorEnabled` (also false).
+    static func storedYuNetSecondaryEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: yuNetSecondaryEnabledKey)
     }
     #endif
 }

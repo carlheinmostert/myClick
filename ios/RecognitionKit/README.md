@@ -67,14 +67,18 @@ external consumer that depends on RecognitionKit gets the model automatically �
 nothing extra to vendor.
 
 A second model, `Sources/RecognitionKit/Resources/YuNetFace.mlpackage`, ships
-the same way. It backs `YuNetFaceDetector` — the secondary face detector that
+the same way (note: it MUST be a `.copy` resource, not `.process` — see
+`Package.swift`). It backs `YuNetFaceDetector` — the secondary face detector that
 fills Apple Vision's profile / yaw-turned face recall gap (issue #130), unioned
-into `RecognitionEngine.recognizeStill` only (never the live viewfinder). It is
-converted from a vendored MIT-licensed ONNX model; provenance, the exact
-ONNX -> CoreML conversion path, the decode contract, and the list of unverified
-assumptions to validate on a Mac all live in `Vendor/YuNet/README.md`. The pure
-anchor-decode (`YuNetDecoder`) is unit-tested without a CoreML runtime; the
-model-backed detector is fail-soft (a missing/broken model contributes nothing).
+into `RecognitionEngine.recognizeStill` only (never the live viewfinder), and ONLY
+when the caller registers it: the app and bench gate it behind a feature switch
+that is OFF by default (issue #131 — it is functionally correct but unvalidated as
+a net benefit). It is converted from a vendored MIT-licensed ONNX model;
+provenance, the exact ONNX -> CoreML conversion path, the decode contract, and the
+assumption list (with the 2026-06-07 Mac validation status) all live in
+`Vendor/YuNet/README.md`. The pure anchor-decode (`YuNetDecoder`) is unit-tested
+without a CoreML runtime; the model-backed detector is fail-soft (a missing/broken
+model contributes nothing).
 
 ## How homefit consumes RecognitionKit
 

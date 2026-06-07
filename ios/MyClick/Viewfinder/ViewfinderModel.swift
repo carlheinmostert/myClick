@@ -91,7 +91,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     init(threshold: Double = RecognitionConfig.default.matchThreshold, store: RosterStore = RosterStore()) {
         self.store = store
         (self.processor, self.capturePipeline) = Self.buildPipelines(threshold: threshold,
-                                                                     minFaceRatio: Self.currentMinFaceRatio())
+                                                                     minFaceRatio: Self.currentMinFaceRatio(),
+                                                                     yuNetEnabled: Self.currentYuNetEnabled())
         // Saved/review (the only artefact that leaves the device): person-segmentation head cutout,
         // with ellipse then rectangle fallbacks built in.
         self.reviewQueue = ReviewQueue(obscurer: SegmentationObscurer(), saver: PhotoLibrarySaver())
@@ -109,10 +110,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // `Matcher.defaultThreshold` constant (unchanged from build time); in developer builds it picks up
         // the live Settings > Developer slider override, so changing the slider and re-opening the camera
         // takes effect — exactly what the slider footer promises ("Applies on next camera open"). The
-        // tiled detector's small-face floor (#130 / #51) is re-sourced on the same open via its matching
-        // dev override.
+        // tiled detector's small-face floor (#130 / #51) and the YuNet secondary-detector switch (#130)
+        // are re-sourced on the same open via their matching dev overrides.
         rebuildPipelines(threshold: Self.currentThreshold(),
-                         minFaceRatio: Self.currentMinFaceRatio())
+                         minFaceRatio: Self.currentMinFaceRatio(),
+                         yuNetEnabled: Self.currentYuNetEnabled())
         camera.configure(); camera.start()
     }
     func stop() { camera.stop() }
@@ -124,20 +126,23 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// feathered-ellipse, capture = the still path) are unchanged regardless of threshold. Nonisolated:
     /// nothing here touches actor-isolated state (the `CapturePipeline` actor's init is nonisolated), so
     /// it can run from `start()` on whatever thread `.onAppear` delivers.
-    private static func buildPipelines(threshold: Double, minFaceRatio: Double) -> (FrameProcessor, CapturePipeline) {
+    private static func buildPipelines(threshold: Double, minFaceRatio: Double,
+                                       yuNetEnabled: Bool) -> (FrameProcessor, CapturePipeline) {
         let pipeline = DefaultRecognitionPipeline(threshold: threshold)
         let processor = FrameProcessor(pipeline: pipeline, obscurer: EllipseObscurer())
         // STILL (capture) path only. Two recall levers land here and NOT on the live viewfinder's
         // `FrameProcessor` (which stays the fast single-pass path):
         //  - the tiled first pass uses the (dev-tunable) small-face floor `minFaceRatio` (#130 / #51), and
         //  - YuNet is unioned in as the secondary detector to recover profile / yaw-turned faces Vision
-        //    never fires on (#130). The engine only consults `secondaryDetectors` in `recognizeStill`, so
-        //    registering it here is automatically still-path-only. Fail-soft: if the YuNet CoreML model is
-        //    absent or fails, the union contributes nothing and capture is byte-for-byte Vision-only.
+        //    never fires on (#130) — but ONLY when `yuNetEnabled` (the dev Settings toggle; OFF by default,
+        //    see RecognitionConfig.secondaryDetectorEnabled). The engine only consults `secondaryDetectors`
+        //    in `recognizeStill`, so registering it here is automatically still-path-only. Fail-soft: if the
+        //    YuNet CoreML model is absent or fails, the union contributes nothing and capture stays Vision-only.
+        let secondaries: [FaceDetecting] = yuNetEnabled ? [YuNetFaceDetector()] : []
         let capture = CapturePipeline(
             processor: CaptureProcessor(detector: TiledFaceDetector(minFaceRatioInTile: minFaceRatio),
                                         pipeline: pipeline,
-                                        secondaryDetectors: [YuNetFaceDetector()]))
+                                        secondaryDetectors: secondaries))
         return (processor, capture)
     }
 
@@ -146,8 +151,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// the recognition decision logic in `Matcher`/`RecognitionEngine` is untouched. Written under
     /// `pipelineLock` because the frame callback reads these on the camera queue. Nonisolated: the write
     /// is serialised by the lock, not by the main actor, so it is safe to call from `start()`.
-    private func rebuildPipelines(threshold: Double, minFaceRatio: Double) {
-        let built = Self.buildPipelines(threshold: threshold, minFaceRatio: minFaceRatio)
+    private func rebuildPipelines(threshold: Double, minFaceRatio: Double, yuNetEnabled: Bool) {
+        let built = Self.buildPipelines(threshold: threshold, minFaceRatio: minFaceRatio, yuNetEnabled: yuNetEnabled)
         pipelineLock.lock(); (self.processor, self.capturePipeline) = built; pipelineLock.unlock()
     }
 
@@ -183,6 +188,19 @@ final class ViewfinderModel: NSObject, ObservableObject {
         return AppSettings.storedEffectiveMinFaceRatio()
         #else
         return RecognitionConfig.default.minFaceRatioInTile
+        #endif
+    }
+
+    /// Whether the YuNet secondary detector is unioned into the still path right now (#130). Production:
+    /// `RecognitionConfig.default.secondaryDetectorEnabled` (false — YuNet is opt-in until validated).
+    /// Developer builds: the live Settings > Developer toggle, read at camera-open time. The override
+    /// branch is compiled out of release, so the public build can only ever use the constant (off).
+    /// Symmetric to `currentThreshold()` / `currentMinFaceRatio()`.
+    private static func currentYuNetEnabled() -> Bool {
+        #if MYCLICK_DEVELOPER
+        return AppSettings.storedYuNetSecondaryEnabled()
+        #else
+        return RecognitionConfig.default.secondaryDetectorEnabled
         #endif
     }
 

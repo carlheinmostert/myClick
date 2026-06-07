@@ -141,27 +141,57 @@ final class YuNetModel {
         return boxes
     }
 
-    /// Read a named output `MLMultiArray` into a flat `[Float]` (C-contiguous; CoreML outputs are). The
-    /// converted model uses FP16 IO, so the FP16 branch is the live one; FP32/Double are handled too.
+    /// Read a named output `MLMultiArray` into a flat `[Float]` in ROW-MAJOR (C) logical order — i.e.
+    /// the (anchor, channel) order `YuNetDecoder` indexes (`cls[i]`, `bbox[i*4+j]`, `kps[i*10+j]`).
+    ///
+    /// CRITICAL: CoreML does NOT guarantee C-contiguous output buffers. On this model the heads come
+    /// back with a PADDED inner stride — e.g. an `[1, 6400, 1]` head reports strides `[204800, 32, 1]`,
+    /// so the 6400 real anchors live at physical offsets 0, 32, 64, ... (32-wide ANE alignment), NOT
+    /// 0, 1, 2, ... Reading the backing buffer linearly (the old bug) gathered mostly padding from the
+    /// image's first ~200 anchors, which is why the objectness head read as all-zeros and YuNet detected
+    /// nothing. We therefore walk the DECLARED strides; a genuinely-contiguous array (strides == the
+    /// row-major logical strides) is just the special case where this reduces to a linear read.
     private func floats(_ outputs: MLFeatureProvider, _ name: String) throws -> [Float] {
         guard let value = outputs.featureValue(for: name), let arr = value.multiArrayValue else {
             throw YuNetFaceDetectorError.outputMissing(name)
         }
-        let n = arr.count
-        var result = [Float](repeating: 0, count: n)
+        let shape = arr.shape.map { $0.intValue }
+        let strides = arr.strides.map { $0.intValue }
+        let rank = shape.count
+        let count = shape.reduce(1, *)
+        var result = [Float](repeating: 0, count: count)
+        guard count > 0, rank == strides.count else { return result }
+
+        // Typed physical reader honouring dtype. The converted model uses FP16 IO, so the FP16 branch is
+        // the live one; FP32/Double are handled too.
+        let readAt: (Int) -> Float
         switch arr.dataType {
-        case .float32:
-            let p = arr.dataPointer.assumingMemoryBound(to: Float.self)
-            for i in 0..<n { result[i] = p[i] }
         case .float16:
-            let p = arr.dataPointer.assumingMemoryBound(to: Float16.self)
-            for i in 0..<n { result[i] = Float(p[i]) }
+            let p = arr.dataPointer.assumingMemoryBound(to: Float16.self); readAt = { Float(p[$0]) }
+        case .float32:
+            let p = arr.dataPointer.assumingMemoryBound(to: Float.self); readAt = { p[$0] }
         case .double:
-            let p = arr.dataPointer.assumingMemoryBound(to: Double.self)
-            for i in 0..<n { result[i] = Float(p[i]) }
-        @unknown default:
-            // Unknown dtype: read via NSNumber (slow but correct) rather than misinterpret raw bytes.
-            for i in 0..<n { result[i] = arr[i].floatValue }
+            let p = arr.dataPointer.assumingMemoryBound(to: Double.self); readAt = { Float(p[$0]) }
+        default:
+            // Integer or future dtype: NSNumber subscript honours strides + dtype (slow safety net;
+            // YuNet's heads are all float, so this is never the live path).
+            var idx = [Int](repeating: 0, count: rank)
+            for li in 0..<count {
+                result[li] = arr[idx.map { NSNumber(value: $0) }].floatValue
+                var d = rank - 1
+                while d >= 0 { idx[d] += 1; if idx[d] < shape[d] { break }; idx[d] = 0; d -= 1 }
+            }
+            return result
+        }
+
+        // Walk logical row-major indices, gathering each via the physical strides.
+        var idx = [Int](repeating: 0, count: rank)
+        for li in 0..<count {
+            var off = 0
+            for d in 0..<rank { off += idx[d] * strides[d] }
+            result[li] = readAt(off)
+            var d = rank - 1
+            while d >= 0 { idx[d] += 1; if idx[d] < shape[d] { break }; idx[d] = 0; d -= 1 }
         }
         return result
     }
