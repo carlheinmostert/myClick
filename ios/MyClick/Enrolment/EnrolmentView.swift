@@ -69,6 +69,13 @@ struct EnrolmentView: View {
         // Camera powers on for PREVIEW ONLY when the screen appears, with an explicit permission check.
         // Biometric processing stays gated behind the Start button (model.start -> isCapturing).
         .task { await model.powerOnCamera() }
+        // Seed the harvest loop's live capture threshold from the persisted setting on appear, then mirror
+        // every change so dragging the Settings > Developer slider takes effect immediately — the camera
+        // queue reads the model's lock-guarded value each frame, so there is no re-arm.
+        .onAppear { model.setCaptureThreshold(settings.captureThreshold) }
+        .onChange(of: settings.captureThreshold) { _, newValue in
+            model.setCaptureThreshold(newValue)
+        }
         .onDisappear { model.stop() }   // leaving drops any un-confirmed work + zeroes all snapshots
     }
 
@@ -199,9 +206,35 @@ struct EnrolmentView: View {
 
             Text(progressText)
                 .font(.footnote).foregroundStyle(.secondary)
+
+            // Developer-only live score readout. Gated behind the EXISTING "Capture quality readout" toggle
+            // (settings.showCaptureDebug) AND the MYCLICK_DEVELOPER compile flag, so it is off by default
+            // and absent from release builds. Shows the per-frame composite score the harvest loop just
+            // computed against the matching slot, beside the live threshold, so Carl can see frames
+            // approaching the bar while aiming. Small, neutral, no colour scale; lives in the control panel
+            // (off the face). "score --" when no needed slot matches the current pose this frame.
+            #if MYCLICK_DEVELOPER
+            if settings.showCaptureDebug {
+                Text(liveScoreReadout)
+                    .font(.system(size: 12, weight: .regular, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            #endif
         }
         .frame(maxWidth: .infinity)
     }
+
+    #if MYCLICK_DEVELOPER
+    /// The dev live-score line, e.g. "score 62 / cutoff 50". The score is the harvest loop's per-frame
+    /// composite for the slot the current pose matches (nil -> "--"); the cutoff is the live capture
+    /// threshold the slider sets. 0...1 values rendered as 0-100 integers. Neutral, no colour.
+    private var liveScoreReadout: String {
+        let scoreText = model.liveScore.map { String(Int(($0 * 100).rounded())) } ?? "--"
+        let cutoffText = String(Int((settings.captureThreshold * 100).rounded()))
+        return "score \(scoreText) / cutoff \(cutoffText)"
+    }
+    #endif
 
     private var activeRecaptureSlot: EnrolmentPose? {
         if case .recapturing(let pose) = model.phase { return pose }

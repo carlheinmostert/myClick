@@ -23,11 +23,19 @@ struct RosterListView: View {
                     } label: {
                         // Option A (privacy-strict default): names only, no reference image. Enrolment
                         // frames are zeroed after the embedding is extracted, so there is no photo to show.
-                        // A pose count gives a little "is this person fully enrolled" reassurance.
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(person.name)
-                            Text("^[\(person.captures.count) pose](inflect: true) on file")
-                                .font(.caption).foregroundStyle(.secondary)
+                        // A pose count gives a little "is this person fully enrolled" reassurance. The
+                        // trailing caption is the aggregate capture score (0-100, or "--" when nothing is
+                        // scored) — a small neutral quality readout, no colour scale.
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(person.name)
+                                Text("^[\(person.captures.count) pose](inflect: true) on file")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("score \(Self.aggregateScoreLabel(person))")
+                                .font(.caption).monospacedDigit()
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .contextMenu {
@@ -71,6 +79,14 @@ struct RosterListView: View {
     private func reload() {
         people = store.all()
         onChange()
+    }
+
+    /// The row's aggregate-score label: the person's mean scored-capture quality rendered as a 0-100
+    /// integer, or "--" when no capture carries a real score (all `-1` unknown/legacy sentinels, or none).
+    /// Formatting only — the pure mean (with the sentinel excluded) lives on `EnrolledPerson`.
+    private static func aggregateScoreLabel(_ person: EnrolledPerson) -> String {
+        guard let mean = person.averageCaptureScore else { return "--" }
+        return String(Int((mean * 100).rounded()))
     }
 
     /// Debug affordance: serialises ALL of the person's pose templates (each a 512-Float array) to a

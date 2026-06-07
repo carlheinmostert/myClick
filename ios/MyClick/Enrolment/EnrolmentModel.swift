@@ -146,6 +146,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// only when a real face is present but matches no still-needed slot — never into an empty room.
     @Published private(set) var nudge: String?
 
+    /// Developer-only live readout: the composite capture score (0...1) the harvest loop just computed for
+    /// the still-needed slot the current head pose matches. nil when no face is present, or the face matches
+    /// no still-needed slot (review, or pointed at an already-filled angle). Set on the camera queue in
+    /// `offer(...)` and mirrored to main here. Display-only — it never feeds the capture decision, and the
+    /// UI that reads it is gated behind the existing "Capture quality readout" toggle.
+    @Published private(set) var liveScore: Double?
+
     /// When recapturing an existing person, the id and name are fixed up front and the finished person
     /// reuses this id so the roster overwrites in place rather than creating a duplicate. nil for a
     /// brand-new enrolment.
@@ -165,11 +172,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
 
     // MARK: - Tunables (calibrate on device against the dev score readout)
 
-    /// The composite capture threshold on the 0...1 `poseQuality * imageQuality * smileFactor` score. A
-    /// frame whose composite clears this (with its pose satisfied) is eligible to fill a slot. Start
-    /// around 0.5 and tune live — too high never captures off-axis looks, too low captures soft frames.
-    // TODO(tune-on-device): composite capture threshold; tuned with Carl on a real device.
-    static let captureThreshold: Double = 0.5
+    /// The DEFAULT composite capture threshold on the 0...1 `poseQuality * imageQuality * smileFactor`
+    /// score. A frame whose composite clears the live threshold (with its pose satisfied) is eligible to
+    /// fill a slot. 0.5 is the working starting point — too high never captures off-axis looks, too low
+    /// captures soft frames. The LIVE value (see `captureThreshold` below) is what the loop actually reads
+    /// each frame; this constant only seeds it and is the fallback when no settings value is supplied.
+    static let defaultCaptureThreshold: Double = 0.5
 
     /// Three-quarter turn threshold for the left/right slots. The harvest wants a clearly off-axis view
     /// so left/right templates are genuinely turned. Start at 0.32 and tune on device.
@@ -203,6 +211,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
     private var workingPhase: EnrolmentPhase = .harvesting
     private var qualityStreak = 0
     private var framesSinceProgress = 0
+    /// The live composite capture threshold the harvest loop reads each frame. Lock-guarded because it is
+    /// written from the UI (the Settings slider, mirrored via `setCaptureThreshold`) and read on the camera
+    /// background queue. Seeds to the 0.5 default; the enrolment view pushes the persisted AppSettings value
+    /// on appear and on every live drag, so dragging the slider takes effect immediately without re-arming.
+    private var liveCaptureThreshold: Double = EnrolmentModel.defaultCaptureThreshold
 
     /// - Parameters:
     ///   - existingID: pass an existing person's id to run enrolment in *recapture* mode — the finished
@@ -276,6 +289,14 @@ final class EnrolmentModel: NSObject, ObservableObject {
         return s
     }
 
+    /// Push the live capture threshold the harvest loop should use from now on. Called from the enrolment
+    /// view on appear and on every change of the Settings > Developer slider, so the camera-queue loop —
+    /// which reads `liveCaptureThreshold` under the lock each frame — picks up a drag immediately, with no
+    /// re-arm. Lock-guarded to cross the UI -> camera-queue boundary safely.
+    func setCaptureThreshold(_ value: Double) {
+        lock.lock(); liveCaptureThreshold = value; lock.unlock()
+    }
+
     /// Zero EVERY in-memory captured frame, crop, and snapshot. The single chokepoint the privacy
     /// invariant relies on: call it on confirm, reset, stop, and any teardown (ADR-0004 / Flow A). The
     /// only references to the CoreGraphics backing buffers are here, so clearing releases them.
@@ -330,7 +351,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // snapshot in memory. Confirmation is an explicit action on the review screen; an un-confirmed
         // session is dropped here.
         zeroAllSnapshots()
-        DispatchQueue.main.async { self.nudge = nil }
+        DispatchQueue.main.async {
+            self.nudge = nil
+            self.liveScore = nil
+        }
     }
 
     /// Point the live preview at a specific camera (the selector taps), and record the choice so Start
@@ -363,6 +387,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         DispatchQueue.main.async {
             self.thumbnails = [:]
             self.nudge = nil
+            self.liveScore = nil
             self.phase = .harvesting
             self.wasSaved = false
             self.isCapturing = false
@@ -433,13 +458,15 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // Privacy invariant: NO detection / crop / embed until the user has armed capture.
         guard isCapturing else { return }
 
-        // Read phase + still-needed slots under the lock (no hop to main).
+        // Read phase + still-needed slots + the live capture threshold under the lock (no hop to main).
         lock.lock()
         let phaseNow = workingPhase
         let filled = Set(captures.keys)
+        let threshold = liveCaptureThreshold
         lock.unlock()
         guard let targets = neededTargets(for: phaseNow, filled: filled), !targets.isEmpty else {
-            return   // review (or nothing needed): the loop does no capturing
+            publishLiveScore(nil)   // review (or nothing needed): the loop does no capturing
+            return
         }
 
         // Require exactly one clear face with a pose. No face / multiple / no pose -> skip silently and
@@ -447,6 +474,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         guard let faces = try? pipeline.detectFaces(in: frame),
               faces.count == 1,
               let yaw = faces[0].yaw, let pitch = faces[0].pitch else {
+            publishLiveScore(nil)
             resetStreak()
             return
         }
@@ -459,6 +487,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
             Self.matches($0, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
         }) else {
             // A usable face, but not in any needed bucket. After a while, nudge toward a slot.
+            publishLiveScore(nil)
             advanceNoMatchAndMaybeNudge(targets: targets)
             resetStreakKeepingNudgeCounter()
             return
@@ -479,7 +508,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let smileFactor = (slot == .smile) ? (face.smile ?? 0) : 1.0
         let score = poseQ * imageQ * smileFactor
 
-        guard score >= Self.captureThreshold else {
+        // Developer readout: surface the score for the slot the current pose matches (display-only; the
+        // capture decision below is unchanged). Mirrored to main; gated in the UI by the readout toggle.
+        publishLiveScore(score)
+
+        guard score >= threshold else {
             // Pose matched but the shot isn't good enough yet. Don't capture a soft frame; reset the
             // streak so quality has to be sustained, and keep the screen quiet (pose is on-target).
             resetStreak()
@@ -601,6 +634,15 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// a nudge (handled by `advanceNoMatchAndMaybeNudge`). "No progress", not "no face".
     private func resetStreakKeepingNudgeCounter() {
         lock.lock(); qualityStreak = 0; lock.unlock()
+    }
+
+    /// Mirror the developer live-score readout to main, skipping a hop when the value is unchanged so the
+    /// camera queue isn't dispatching to main on every quiet frame. Called from the camera-queue harvest
+    /// loop only; display-only, never part of the capture decision.
+    private func publishLiveScore(_ value: Double?) {
+        DispatchQueue.main.async {
+            if self.liveScore != value { self.liveScore = value }
+        }
     }
 }
 

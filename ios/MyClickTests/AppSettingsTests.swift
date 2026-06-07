@@ -29,6 +29,22 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(b.showShutterLatency)
     }
 
+    // The capture threshold seeds from its 0.5 default on first run (an absent key must NOT read back as
+    // 0.0, which would mean "capture every frame"). Not dev-gated: EnrolmentModel reads it in all builds.
+    func test_captureThresholdDefaultsToConstant() {
+        let s = AppSettings(defaults: suite())
+        XCTAssertEqual(s.captureThreshold, AppSettings.captureThresholdDefault, accuracy: 1e-9)
+        XCTAssertEqual(AppSettings.captureThresholdDefault, 0.5, accuracy: 1e-9)
+    }
+
+    func test_captureThresholdPersistsAcrossInstances() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.captureThreshold = 0.62
+        let b = AppSettings(defaults: d)
+        XCTAssertEqual(b.captureThreshold, 0.62, accuracy: 1e-9)
+    }
+
     #if MYCLICK_DEVELOPER
     // The dev-only threshold override seeds from the calibrated constant on first run (an absent key must
     // NOT read back as 0.0, which would be a nonsense threshold), and `effectiveMatchThreshold` mirrors it.

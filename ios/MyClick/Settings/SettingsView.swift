@@ -53,6 +53,18 @@ struct SettingsView: View {
                     .font(.footnote)
                 }
 
+                // Capture threshold (dev-only). The composite quality bar the enrolment harvest loop uses
+                // to decide whether a frame fills a slot. Unlike the match threshold, this is read LIVE on
+                // the camera queue every frame, so dragging it takes effect immediately without re-arming.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Capture threshold: \(settings.captureThreshold, format: .number.precision(.fractionLength(2)))")
+                    Slider(value: $settings.captureThreshold, in: 0.0...1.0, step: 0.01)
+                    Button("Reset to default (0.50)") {
+                        settings.captureThreshold = AppSettings.captureThresholdDefault
+                    }
+                    .font(.footnote)
+                }
+
                 // Export the current decrypted roster as plaintext `[EnrolledPerson]` JSON so it can be
                 // dropped into the test bench at `ios/testbench/fixtures/roster.json`. The file is written
                 // to the temporary directory ONLY (never the persistent app container) — no plaintext
@@ -84,7 +96,7 @@ struct SettingsView: View {
             } header: {
                 Text("Developer")
             } footer: {
-                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment, plus a live camera-state line in the viewfinder. Shutter latency appends the capture time to the build readout. Recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open. Export roster writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json. Internal builds only.")
+                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment, plus a live camera-state line in the viewfinder. Shutter latency appends the capture time to the build readout. Recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open. Capture threshold is the quality bar a frame must clear to fill an enrolment slot. Lower = fills faster (and accepts softer shots); higher = stricter. Applies live while enrolling. Export roster writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json. Internal builds only.")
             }
             #endif
         }

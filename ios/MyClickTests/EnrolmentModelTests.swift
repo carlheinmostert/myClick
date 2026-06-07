@@ -116,7 +116,7 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertNotNil(model.review(for: .straight), "the filled slot keeps a wider review snapshot")
         XCTAssertNotNil(model.captureScore(for: .straight), "the filled slot stores its composite score")
         XCTAssertGreaterThanOrEqual(model.captureScore(for: .straight) ?? -1,
-                                    EnrolmentModel.captureThreshold,
+                                    EnrolmentModel.defaultCaptureThreshold,
                                     "a captured slot's score is at or above the capture threshold")
     }
 
@@ -205,6 +205,62 @@ final class EnrolmentModelTests: XCTestCase {
         drainMain()
         XCTAssertNotNil(model.thumbnails[.left], "the redone look refills its slot")
         XCTAssertEqual(model.phase, .review, "a completed recapture returns to review")
+    }
+
+    // MARK: - Live capture threshold + score readout (dev tooling)
+
+    func test_liveCaptureThreshold_aboveOne_blocksAllCaptures() {
+        // The harvest loop reads the live threshold each frame. A threshold above the max possible score
+        // (the composite is 0...1) must block every slot fill, even for otherwise-qualifying frames.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        model.setCaptureThreshold(1.01)
+        arm(model)
+        for _ in 0..<5 { pushFrame(model, pipeline, face: face(for: .straight)) }
+        drainMain()
+        XCTAssertNil(model.thumbnails[.straight],
+                     "a live threshold above 1.0 blocks capture of an otherwise-qualifying frame")
+    }
+
+    func test_liveCaptureThreshold_loweringMidStream_takesEffectWithoutReArming() {
+        // Start with a blocking threshold, push qualifying frames (no fill), then lower the threshold live
+        // WITHOUT re-arming and push again: the slot now fills, proving the camera-queue loop reads the
+        // live value each frame rather than a value snapshotted at arm time.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        model.setCaptureThreshold(1.01)
+        arm(model)
+        for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: .straight)) }
+        drainMain()
+        XCTAssertNil(model.thumbnails[.straight], "high threshold blocks the fill")
+
+        model.setCaptureThreshold(0.0)   // live lower; no re-arm
+        for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: .straight)) }
+        drainMain()
+        XCTAssertNotNil(model.thumbnails[.straight],
+                        "lowering the live threshold mid-stream fills the slot without re-arming")
+    }
+
+    func test_liveScore_publishesForAMatchingPoseFrame() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        arm(model)
+        pushFrame(model, pipeline, face: face(for: .straight))
+        drainMain()
+        XCTAssertNotNil(model.liveScore, "a frame matching a needed slot publishes a live score")
+        XCTAssertGreaterThan(model.liveScore ?? -1, 0, "the published live score is the 0...1 composite")
+    }
+
+    func test_liveScore_clearedWhenNoFacePresent() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        arm(model)
+        pushFrame(model, pipeline, face: face(for: .straight))   // publishes a score
+        drainMain()
+        XCTAssertNotNil(model.liveScore)
+        pushFrame(model, pipeline, face: nil)   // no face -> readout clears
+        drainMain()
+        XCTAssertNil(model.liveScore, "the live score clears to nil when no usable face is present")
     }
 
     // MARK: - Confirm / finished person
