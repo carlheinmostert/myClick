@@ -1,4 +1,5 @@
 import Foundation
+import RecognitionKit
 
 /// Spike-wide recognition + obscure tuning, gathered in one place so the values are auditable
 /// together rather than scattered across the obscurer files.
@@ -13,7 +14,9 @@ import Foundation
 /// stays on the individual obscurers; only the values that are identical across strategies live here.
 struct RecognitionConfig {
     /// Cosine-similarity cut-off for "this is a recognised face". Above strangers, below same-person.
-    var matchThreshold: Double = 0.30
+    /// Derived from `Matcher.defaultThreshold` so RecognitionKit is the single source of truth for the
+    /// threshold — the app, the on-device matcher, and the test-bench sweep all read one number.
+    var matchThreshold: Double = Matcher.defaultThreshold
 
     /// Gaussian blur radius as a fraction of face-box width. Full-resolution faces can be 400+ px
     /// wide; a fixed radius would be visibly insufficient, so the blur scales with face width.

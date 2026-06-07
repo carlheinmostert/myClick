@@ -13,10 +13,14 @@ import RecognitionKit
 //   3. runs the two paths (live = viewfinder, still = post-shutter),
 //   4. maps each RecognizedFace to the bench's FaceResult.
 //
-// The threshold stays 0.7 to match RecognitionKit's Matcher default and the
-// ground-truth verdicts already recorded against it.
+// The threshold reads RecognitionKit's single source of truth — `Matcher.defaultThreshold`,
+// the same value the app's `RecognitionConfig.matchThreshold` derives from — so the per-photo
+// sidecar decision matches exactly what the phone app produces. (It was previously hardcoded to
+// 0.7; the app now ships 0.30, and the bench must track the app, not a stale constant.) The
+// threshold SWEEP is independent of this single value: it re-classifies each ground-truth face at a
+// range of thresholds using the per-face best score/person, which are threshold-independent.
 
-let RECOGNITION_THRESHOLD: Double = 0.7
+let RECOGNITION_THRESHOLD: Double = Matcher.defaultThreshold
 
 /// One shared CIContext for rasterising images (reused by the renderer).
 let sharedCIContext = CIContext(options: nil)
@@ -118,7 +122,9 @@ private func faceResult(_ face: RecognizedFace,
     return FaceResult(box: box,
                       decision: face.isMatch ? "recognised" : "stranger",
                       score: face.similarity,
-                      name: face.personName)
+                      name: face.personName,
+                      bestPerson: face.bestPersonName,
+                      bestScore: face.bestScore)
 }
 
 /// Orders detected faces by position so a face's array index is a STABLE identity
