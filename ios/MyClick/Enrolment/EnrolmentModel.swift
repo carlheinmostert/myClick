@@ -127,6 +127,9 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.lock(); let t = templates; lock.unlock()
         guard Self.isComplete(capturedCount: t.count), !name.isEmpty else { return nil }
         let ordered = Self.allPoses.compactMap { t[$0] }
+        // isComplete guarantees t.count == allPoses.count. If compactMap drops
+        // an entry, the pose→embedding invariant was violated upstream.
+        assert(ordered.count == Self.allPoses.count, "EnrolmentModel invariant: all poses must map to an embedding")
         return EnrolledPerson(name: name, templates: ordered)
     }
 

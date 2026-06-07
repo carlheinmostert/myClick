@@ -1,5 +1,8 @@
 import Foundation
+import OSLog
 import RecognitionKit
+
+private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "myClick", category: "RosterStore")
 
 /// Plaintext local roster. Crypto is deferred to a later slice; this type is intentionally
 /// small and swappable so the Secure-Enclave-backed store can replace it wholesale.
@@ -39,9 +42,17 @@ final class RosterStore {
     }
 
     private static func load(from url: URL) -> [EnrolledPerson] {
-        guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode([EnrolledPerson].self, from: data)
-        else { return [] }
-        return decoded
+        guard let data = try? Data(contentsOf: url) else {
+            // File doesn't exist yet — expected on first launch.
+            return []
+        }
+        do {
+            return try JSONDecoder().decode([EnrolledPerson].self, from: data)
+        } catch {
+            // File exists but could not be decoded — surface in Console/crash reports.
+            // Return empty so the app stays functional; corrupt file is overwritten on next save.
+            logger.error("[RosterStore] roster decode failed: \(error.localizedDescription, privacy: .public)")
+            return []
+        }
     }
 }
