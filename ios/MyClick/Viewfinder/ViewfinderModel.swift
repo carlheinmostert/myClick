@@ -126,12 +126,17 @@ final class ViewfinderModel: NSObject, ObservableObject {
     private static func buildPipelines(threshold: Double, minFaceRatio: Double) -> (FrameProcessor, CapturePipeline) {
         let pipeline = DefaultRecognitionPipeline(threshold: threshold)
         let processor = FrameProcessor(pipeline: pipeline, obscurer: EllipseObscurer())
-        // STILL (capture) path only: the tiled first pass uses the (dev-tunable) small-face floor
-        // `minFaceRatio` (#130 / closing #51), which the live viewfinder's `FrameProcessor` does NOT —
-        // it stays the fast single-pass path. (Part B registers YuNet as a secondary detector here too.)
+        // STILL (capture) path only. Two recall levers land here and NOT on the live viewfinder's
+        // `FrameProcessor` (which stays the fast single-pass path):
+        //  - the tiled first pass uses the (dev-tunable) small-face floor `minFaceRatio` (#130 / #51), and
+        //  - YuNet is unioned in as the secondary detector to recover profile / yaw-turned faces Vision
+        //    never fires on (#130). The engine only consults `secondaryDetectors` in `recognizeStill`, so
+        //    registering it here is automatically still-path-only. Fail-soft: if the YuNet CoreML model is
+        //    absent or fails, the union contributes nothing and capture is byte-for-byte Vision-only.
         let capture = CapturePipeline(
             processor: CaptureProcessor(detector: TiledFaceDetector(minFaceRatioInTile: minFaceRatio),
-                                        pipeline: pipeline))
+                                        pipeline: pipeline,
+                                        secondaryDetectors: [YuNetFaceDetector()]))
         return (processor, capture)
     }
 

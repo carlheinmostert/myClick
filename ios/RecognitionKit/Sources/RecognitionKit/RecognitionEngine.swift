@@ -200,7 +200,16 @@ public struct RecognitionEngine {
                     for b in boxes {
                         let r = b.rect.integral.intersection(CGRect(origin: .zero, size: originalSize))
                         guard !r.isEmpty else { continue }
-                        out.append(FaceBox(rect: r, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
+                        // PRESERVE the detector's eye landmarks (and pose/smile). A secondary detector
+                        // runs on this SAME upright frame, so its landmark coords are already valid in
+                        // this space (unlike the rotation passes, whose eye coords would be in the
+                        // rotated canvas and so are deliberately dropped). Keeping them lets FaceAlignment
+                        // align a face that ONLY the secondary detector found (e.g. a small/profile face
+                        // YuNet caught but Vision missed) instead of falling back to an unaligned crop,
+                        // which is the #98 alignment lever — and lets NMS salvage them onto an overlapping
+                        // eyeless recall-pass box.
+                        out.append(FaceBox(rect: r, yaw: b.yaw, pitch: b.pitch, roll: b.roll,
+                                           leftEye: b.leftEye, rightEye: b.rightEye, smile: b.smile))
                     }
                     slotBuf[i] = out
                 default:

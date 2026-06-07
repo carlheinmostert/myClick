@@ -66,6 +66,16 @@ types (`FaceEmbedder`, `RecognitionPipeline`, `RecognitionEngine`, `Matcher`,
 external consumer that depends on RecognitionKit gets the model automatically —
 nothing extra to vendor.
 
+A second model, `Sources/RecognitionKit/Resources/YuNetFace.mlpackage`, ships
+the same way. It backs `YuNetFaceDetector` — the secondary face detector that
+fills Apple Vision's profile / yaw-turned face recall gap (issue #130), unioned
+into `RecognitionEngine.recognizeStill` only (never the live viewfinder). It is
+converted from a vendored MIT-licensed ONNX model; provenance, the exact
+ONNX -> CoreML conversion path, the decode contract, and the list of unverified
+assumptions to validate on a Mac all live in `Vendor/YuNet/README.md`. The pure
+anchor-decode (`YuNetDecoder`) is unit-tested without a CoreML runtime; the
+model-backed detector is fail-soft (a missing/broken model contributes nothing).
+
 ## How homefit consumes RecognitionKit
 
 This is the cross-repo follow-up to complete the shared-embedder migration
