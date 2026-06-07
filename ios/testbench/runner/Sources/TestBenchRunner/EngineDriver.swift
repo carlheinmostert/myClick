@@ -30,9 +30,18 @@ enum PipelineError: Error {
 }
 
 /// Builds the recognition engine for a run. One per photo is fine — the heavy
-/// state (the CoreML embedder) is a shared singleton inside FaceEmbedder.
+/// state (the CoreML models) are shared singletons inside FaceEmbedder / YuNetModel.
+///
+/// YuNet is registered as the secondary detector so the bench measures EXACTLY what the
+/// phone's still path runs (#130). The engine only consults secondaries in `recognizeStill`,
+/// so the live/viewfinder path (`recognizeLive`) is unaffected — it stays Vision single-pass.
+/// Fail-soft: if the converted `YuNetFace` model is not bundled with RecognitionKit, the union
+/// contributes nothing and the bench's still path is byte-for-byte Vision-only (so a run without
+/// the model still works; only the profile-face recall lift is absent). The tiled first pass picks
+/// up the new grid:5 / minFaceRatioInTile:0.06 defaults automatically (Part A / closing #51).
 private func makeEngine() -> RecognitionEngine {
-    RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: RECOGNITION_THRESHOLD))
+    RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: RECOGNITION_THRESHOLD),
+                      secondaryDetectors: [YuNetFaceDetector()])
 }
 
 /// Loads the recognition roster for a run.
