@@ -1,10 +1,15 @@
 import SwiftUI
 import AVFoundation
 import CoreGraphics
+import QuartzCore
 import UIKit
 import RecognitionKit
+#if MYCLICK_DEVELOPER
+import os
+#endif
 
-/// The six guided enrolment poses, in capture order.
+/// The six enrolment looks, in canonical slot order. The harvester fills these as the subject moves
+/// naturally; it does NOT march through them one at a time.
 enum EnrolmentPose: Int, CaseIterable, Identifiable {
     case straight, left, right, up, down, smile
     var id: Int { rawValue }
@@ -13,13 +18,26 @@ enum EnrolmentPose: Int, CaseIterable, Identifiable {
     /// name so it stays in lockstep with the enum.
     var name: String { String(describing: self) }
 
-    var instruction: String {
+    /// Short label shown inside a slot / on a review thumbnail (what look that slot is waiting for).
+    var label: String {
         switch self {
-        case .straight: return "Look straight at the camera"
-        case .left:     return "Slowly turn your head LEFT"
-        case .right:    return "Slowly turn your head RIGHT"
-        case .up:       return "Tip your head UP"
-        case .down:     return "Tip your head DOWN"
+        case .straight: return "Front"
+        case .left:     return "Left"
+        case .right:    return "Right"
+        case .up:       return "Up"
+        case .down:     return "Down"
+        case .smile:    return "Smile"
+        }
+    }
+
+    /// A single, calm directional nudge used when the harvester wants this look and is not getting it.
+    var nudge: String {
+        switch self {
+        case .straight: return "Look straight at me"
+        case .left:     return "Turn your head left"
+        case .right:    return "Turn your head right"
+        case .up:       return "Tip your head up"
+        case .down:     return "Tip your head down"
         case .smile:    return "Look straight and smile"
         }
     }
@@ -59,94 +77,127 @@ enum CameraAccessState: Equatable {
     case noInput           // session came up with no usable video input (fail loud)
 }
 
-/// Guided enrolment: prompts one pose at a time, instruments the live frame with a quality score and
-/// real-time guidance, and captures a template only when the operator taps the shutter (`captureNow`).
-/// Captures one embedding per pose so a single pose can be redone. Not @MainActor; @Published mutations
-/// are dispatched to main.
+/// Where the enrolment flow is right now. Capture (harvest or single-slot recapture) vs review.
+enum EnrolmentPhase: Equatable {
+    /// Filling whichever of the six slots are still empty, in any order, as the subject moves.
+    case harvesting
+    /// Hunting for exactly one look (a redo): every other angle is ignored until this slot fills.
+    case recapturing(EnrolmentPose)
+    /// All six slots filled (or returned from a recapture); the user names + confirms here.
+    case review
+}
+
+/// A wider, in-memory-only review snapshot for one filled slot: the captured frame cropped to a
+/// GENEROUS context box around the face (so Carl can actually judge the shot), plus the rectangle —
+/// in this snapshot's own pixel space — where the matcher crop sits. The view overlays that rect as a
+/// dashed marker. Carries the stored capture score so the review badge reuses the exact value computed
+/// at capture. No frame ever leaves memory or hits disk (ADR-0004 / protocol Flow A).
+struct SlotReview {
+    /// The wider context crop (face box expanded ~0.9 on each side, clamped to frame). In-memory only.
+    let image: CGImage
+    /// The matcher-crop extent, in `image`'s pixel coordinates (top-left origin). A faithful
+    /// approximation of the aligned-crop region: the square-margin box `FaceAlignment` uses as its
+    /// fallback (`rect` expanded by `FaceAlignment.marginFraction`, squared, clamped). Landmark
+    /// alignment may rotate/scale the actual crop slightly, so this is an approximation, not exact.
+    let matcherRect: CGRect
+    /// The headline composite score (0...1) stored on the slot's `QualityCapture`. Display-only.
+    let score: Double
+}
+
+/// DEV-ONLY transient instrumentation for one committed best-of-window: the SEED score (the first
+/// qualifying frame that opened the window) versus the BEST score (the winner that was actually committed).
+/// Lets us measure how often the half-second window actually picks a better frame than the first one, and
+/// by how much. This is in-memory display state ONLY — it is never persisted, never enters `QualityCapture`
+/// or the encrypted roster, and is zeroed on the exact same exit paths as the review snapshots.
+struct WindowStat {
+    /// The composite score (0...1) of the FIRST qualifying frame, captured once when the window opened.
+    let seed: Double
+    /// The composite score (0...1) of the winner that was committed (== the window's running best).
+    let best: Double
+    /// How many times the running best was strictly improved over the seed during the window. Zero means the
+    /// seed frame stayed the winner. Display-only.
+    let improvementCount: Int
+    /// Did the window pick a strictly better frame than the one that opened it?
+    var improved: Bool { best > seed }
+    /// How much better the committed winner is than the seed, on the 0...1 composite scale. >= 0.
+    var uplift: Double { best - seed }
+}
+
+/// Continuous-harvest enrolment.
+///
+/// The camera runs the whole time. Every live frame is checked (on the camera queue) for a single
+/// face; the composite capture-quality score (RecognitionKit's `CaptureQualityScorer`:
+/// `poseQuality * imageQuality * smileFactor`) is computed against the candidate slot's target angles.
+///
+/// Capture is BEST-OF-WINDOW, not first-fit. When a still-empty slot's pose is satisfied AND the score
+/// clears the capture threshold (with a light stability streak so one fluke frame can't START a window),
+/// the qualifying frame does NOT lock the slot — it opens a short, bounded capture WINDOW
+/// (`captureWindow` seconds) for that slot. While the window is open every further qualifying frame is
+/// scored with the same cheap composite and the BEST-scoring frame's pixels are kept in memory (replacing
+/// the previous best only when strictly better). When the window elapses the winner is committed ONCE: the
+/// expensive `FaceAlignment.alignedCrop` + `pipeline.embed` runs for the winner only, a `QualityCapture` is
+/// built (the matcher crop, unchanged, plus the winner's score and raw yaw/pitch), a wider in-memory review
+/// snapshot is kept, the slot thumbnail animates in, and a light haptic fires. The user is never asked to
+/// hold a pose. When all six slots are filled we go to review. From review the user can redo any one slot
+/// (targeted recapture) or confirm.
+///
+/// Embeddings are computed for the WINNING frame only, never per live frame — during a window only the cheap
+/// composite score (already computed for the dev readout) decides "better". The in-flight best frame is the
+/// only pixel buffer the window holds; it is replaced as better frames arrive and zeroed the instant the
+/// window commits or is cleared.
+///
+/// In-memory only: every frame, crop, snapshot, and the in-flight best window frame lives only in this
+/// object's lock-guarded state and is zeroed on confirm, reset, stop (leave), recapture (per slot), and via
+/// `zeroAllSnapshots()` on teardown. No frame/crop/snapshot is ever written to disk (the load-bearing
+/// privacy invariant; enrolment is protocol Flow A — memory-only).
+///
+/// Not @MainActor; @Published mutations are dispatched to main. Canonical capture state is guarded by
+/// `lock` because it is touched from both the camera background queue and the UI.
 final class EnrolmentModel: NSObject, ObservableObject {
     @Published var name: String = ""
     @Published var previewImage: CGImage?
-    @Published private(set) var currentPose: EnrolmentPose = .straight
-    @Published private(set) var captured: Set<EnrolmentPose> = []
+    @Published private(set) var phase: EnrolmentPhase = .harvesting
     @Published private(set) var cameraIsFront: Bool = true
     /// Has the user armed capture? Until this flips true via `start()`, the camera runs and feeds the
     /// live preview but NO biometric processing happens — frames are display-only. Arming is the
     /// deliberate, consented step that begins face detection / cropping / embedding.
     @Published private(set) var isCapturing: Bool = false
-    /// Backwards-compatible alias the view switches on for the armed (six-pose) UI. Mirrors `isCapturing`.
+    /// The live "get ready" countdown shown ONCE before harvesting begins: 3, then 2, then 1, then nil.
+    /// nil whenever no countdown is running. While non-nil the camera preview runs but `isCapturing`
+    /// stays false, so the harvest loop's `guard isCapturing` blocks ALL detection / cropping / embedding —
+    /// the countdown is a pure get-ready beat with no biometric processing. Only `start()` (entering
+    /// capture) triggers it; "Next" (`beginNextPerson()`) re-arms instantly with NO countdown.
+    @Published private(set) var countdown: Int?
+    /// Backwards-compatible alias the view (and tests) switch on for the armed UI. Mirrors `isCapturing`.
     var hasStarted: Bool { isCapturing }
-    /// The camera the user picked. nil until they choose, which is what keeps Start disabled. The live
-    /// preview defaults to the front camera regardless, so the backdrop is live before a choice is made.
+    /// The camera the user picked. nil until they choose, which keeps Start disabled. The live preview
+    /// defaults to the front camera regardless, so the backdrop is live before a choice is made.
     @Published private(set) var selectedCamera: Facing?
     /// Camera lifecycle for the viewport (preview / starting / denied / no-input). Drives a loud error
     /// state instead of a forever-spinner when access is denied or no input attaches.
     @Published private(set) var cameraState: CameraAccessState = .starting
 
-    // MARK: Capture-quality instrumentation (Refs #42)
+    /// The captured face thumbnails, by slot. Presence drives the filled/empty slot UI (no colour);
+    /// these are the WIDER context crops (the review snapshots), shown both on the capture strip and the
+    /// review grid. IN-MEMORY ONLY, zeroed on confirm/reset/stop/recapture. The view reads via this dict
+    /// (mirrored to a revision counter for SwiftUI re-render).
+    @Published private(set) var thumbnails: [EnrolmentPose: CGImage] = [:]
+    /// A single, calm hint ("Turn your head left"), or nil for a quiet screen. One at a time. Surfaced
+    /// only when a real face is present but matches no still-needed slot — never into an empty room.
+    @Published private(set) var nudge: String?
 
-    /// Live headline composite quality (`poseQuality * imageQuality`, 0..1) for the current frame, recomputed
-    /// on a throttle while the operator holds a pose. The number that climbs as the shot improves AND the head
-    /// pose nears the target. nil before the first throttled score. Display-only — never feeds a capture decision.
+    /// Developer-only live readout: the composite capture score (0...1) the harvest loop just computed for
+    /// the still-needed slot the current head pose matches. nil when no face is present, or the face matches
+    /// no still-needed slot (review, or pointed at an already-filled angle). Set on the camera queue in
+    /// `offer(...)` and mirrored to main here. Display-only — it never feeds the capture decision, and the
+    /// UI that reads it is gated behind the existing "Capture quality readout" toggle.
     @Published private(set) var liveScore: Double?
 
-    /// Real-time, plain-English guidance for the operator, recomputed on the same throttle as `liveScore`
-    /// from the detected face + sub-signals (rules in the throttled block of `offer()`). One hint at a
-    /// time, first failing condition wins; settles to "Looks good - tap to capture" when the frame is ready.
-    /// Display-only — guidance never auto-fires the shutter (the operator taps `captureNow`). nil before the
-    /// first throttled pass and whenever capture is disarmed.
-    @Published private(set) var liveHint: String?
-
-    /// The frozen frame awaiting an Accept/Retake decision. This is held in memory only, and it MUST be set
-    /// to nil on accept, retake, reset, and any teardown — the frame is never written to disk or Photos
-    /// (the load-bearing privacy invariant, ADR-0004). On accept the frame is MOVED (not discarded) into
-    /// `capturedSnapshots[pose]` so the operator can review/redo a kept pose by its icon.
-    @Published private(set) var pendingSnapshot: CGImage?
-    /// The authoritative headline score of the frozen `pendingSnapshot`, shown next to it on the review gate.
-    @Published private(set) var pendingScore: Double?
-
-    /// Every ACCEPTED pose's snapshot, kept for the whole enrolment session so tapping a captured pose icon
-    /// can show that exact frame again (review) with a Retake action. IN-MEMORY ONLY, never written to disk
-    /// or Photos, and zeroed in full when the session ends — on save (explicit OR auto), on `reset()` (next
-    /// person), on `stop()` (leaving), and per-pose on retake (ADR-0004, updated for the keep-snapshots flow).
-    /// Mirrored to a @Published revision so SwiftUI re-renders when the dict changes (a plain dict mutation
-    /// would not publish). The view reads frames via `snapshot(for:)`, never this dict directly.
-    private var capturedSnapshots: [EnrolmentPose: CGImage] = [:]
-    /// Bumped on every mutation of `capturedSnapshots` so views observing the model re-render. The dict itself
-    /// stays private (CGImage is not Equatable-friendly to publish); this is the change signal.
-    @Published private(set) var snapshotsRevision: Int = 0
-
-    /// The pose the operator is currently REVIEWING (tapped its captured icon). Non-nil drives the per-pose
-    /// review panel — the kept snapshot + its stored score + Retake/Done. nil when not reviewing.
-    @Published private(set) var reviewingPose: EnrolmentPose?
-
-    /// Set-level representativeness over the COMMITTED captures, recomputed on every accept (and cleared on
-    /// reset). Instruments only — Phase 1 acts on none of them (capture-quality design §7).
-    @Published private(set) var setConsistency: Double?
-    @Published private(set) var setSpread: Double?
-    @Published private(set) var setCoverageYaw: Double?
-    @Published private(set) var setCoveragePitch: Double?
-
-    /// Per-frame debug sub-signals, populated on the same throttle as `liveScore` from the current frame /
-    /// detection. Shown ONLY behind the gated developer readout; they must never feed a capture decision.
-    @Published private(set) var debugYaw: Double?
-    @Published private(set) var debugPitch: Double?
-    @Published private(set) var debugSharpness: Double?
-    @Published private(set) var debugFacePx: Int?
-    /// Composite breakdown for the readout: the pose and image factors whose product is the headline score,
-    /// plus the old Apple `faceCaptureQuality` number (now a reference signal only). Updated on the throttle.
-    @Published private(set) var debugPoseQuality: Double?
-    @Published private(set) var debugImageQuality: Double?
-    @Published private(set) var debugFaceQuality: Double?
-    /// Raw smile metric (0..1) from the detected face's `outerLips`, on the same throttle. Gated debug only —
-    /// folded into the SMILE pose's composite, never the matcher. nil when there is no single clear face or no
-    /// mouth landmarks (Rev2 fallback).
-    @Published private(set) var debugSmile: Double?
-
-    /// DIAGNOSTIC (camera-flip/mirror, issue #4): the live camera-session readout — cached position /
-    /// actual attached-device position / orientation enum being applied (e.g. `back/back right`).
-    /// Refreshed on the same throttle as the other debug sub-signals. Gated developer readout only;
-    /// observability only — never feeds a capture decision.
-    @Published private(set) var debugCamera: String = ""
+    /// The slot whose best-of-window capture is currently open, or nil when no window is active. Drives a
+    /// quiet "locking in" pulse on that slot in the capture strip (motion, not colour) so the user sees the
+    /// camera settling on a look before the thumbnail pops in at window-end. Set on the camera queue when a
+    /// window opens/commits/clears and mirrored to main here; display-only.
+    @Published private(set) var windowingPose: EnrolmentPose?
 
     /// When recapturing an existing person, the id and name are fixed up front and the finished person
     /// reuses this id so the roster overwrites in place rather than creating a duplicate. nil for a
@@ -154,51 +205,141 @@ final class EnrolmentModel: NSObject, ObservableObject {
     let existingID: UUID?
     var isRecapture: Bool { existingID != nil }
 
-    /// True once this session's captured person has been persisted (by the explicit "Save and add next" /
-    /// "Save new photos" path, or by the auto-save-on-leave path). Guards against double-saving the same
-    /// person when both the explicit save and the `.onDisappear` auto-save would fire (Item 4). Reset to
-    /// false when a fresh person begins (`reset()`).
+    /// The stable id used when persisting a NEW enrolment. Minted once per fresh person and reused by every
+    /// auto-save (leave / completion / Next) so repeated upserts update ONE roster record instead of
+    /// creating duplicates. Regenerated only when `beginNextPerson()` starts a fresh person. Recapture
+    /// ignores this and uses `existingID` instead.
+    private var newPersonID = UUID()
+
+    /// The id the persisted person must carry: the existing person's id in recapture mode, otherwise this
+    /// session's stable new-person id. Both the completion path and the leave path read this, so a person
+    /// committed three times lands as a single record.
+    var personID: UUID { existingID ?? newPersonID }
+
+    /// True once this session's person has been persisted (Confirm / Confirm & Next). Guards a second
+    /// save and is reset when a fresh person begins.
     private(set) var wasSaved = false
 
     let camera: CameraSession
     private let pipeline: RecognitionPipeline
-    /// Image-derived capture-quality scorer (shared RecognitionKit type, so the app and the bench
-    /// compute the identical number). Scores the full captured frame; recognition is unaffected.
+    /// Image-derived capture-quality scorer (shared RecognitionKit type, so the app and the bench compute
+    /// the identical number). Scores the full captured frame; recognition is unaffected.
     private let scorer = CaptureQualityScorer()
     private let haptic = UINotificationFeedbackGenerator()
 
-    // Canonical state guarded by `lock` (touched from the camera background queue + UI).
-    private let lock = NSLock()
-    private var captures: [EnrolmentPose: QualityCapture] = [:]
-    private var workingPose: EnrolmentPose = .straight
-    /// The most recent live frame, kept so the manual shutter (`captureNow`) can run the capture pipeline
-    /// on exactly what the operator is looking at. Guarded by `lock`; zeroed on reset/stop (ADR-0004).
-    private var latestFrame: CGImage?
-    /// The capture frozen for review, held until the operator taps Accept (commit) or Retake (discard).
-    /// While non-nil the offer() pipeline skips instrumentation so the review gate stays stable.
-    private var pendingCapture: (pose: EnrolmentPose, capture: QualityCapture)?
-    /// Free-running frame counter so the extra Vision quality pass (faceCaptureQuality + sub-signals)
-    /// runs on a subset of frames — every 6th — keeping the live preview smooth.
-    private var frameTick = 0
-    private let scoreThrottle = 6
+    #if MYCLICK_DEVELOPER
+    /// DEV-ONLY structured logger for best-of-window instrumentation. One line per committed window records
+    /// the seed-vs-best uplift, so the half-second window's value can be measured from device logs. Composite
+    /// scores are not PII, but the whole channel is still compiled out of release for a clean public build.
+    private let windowLog = Logger(subsystem: "camera.myclick.ios", category: "enrolment")
+    #endif
 
-    // Guidance thresholds (Refs #42). FIRST-GUESS starting values — calibrate on device against the gated
-    // debug readout, which shows the raw sub-signals (sharp / facePx / live) these compare against. Tune,
-    // don't trust blindly: the right numbers come from watching the readout during real enrolments.
-    /// Below this `sharpness` (variance-of-Laplacian) the frame reads soft -> "Hold still".
-    static let sharpnessHintBelow: Double = 80
-    /// Face-box width below this fraction of the frame width reads as a small/distant face -> "Move closer".
-    static let faceWidthFractionBelow: Double = 0.30
-    /// Mean luminance (0..1) below this reads as a dim scene -> "Find more light".
-    static let luminanceHintBelow: Double = 0.28
-    /// Smile metric (0..1) below this, on the smile pose, reads as "not smiling enough" -> "Smile bigger".
-    static let smileHintBelow: Double = 0.55
-    /// Well below this, the nudge gets stronger -> "Give a big smile". Calibrate against the debug readout.
-    static let smileHintBigger: Double = 0.30
+    // MARK: - Tunables (calibrate on device against the dev score readout)
+
+    /// The DEFAULT composite capture threshold on the 0...1 `poseQuality * imageQuality * smileFactor`
+    /// score. A frame whose composite clears the live threshold (with its pose satisfied) is eligible to
+    /// fill a slot. 0.5 is the working starting point — too high never captures off-axis looks, too low
+    /// captures soft frames. The LIVE value (see `captureThreshold` below) is what the loop actually reads
+    /// each frame; this constant only seeds it and is the fallback when no settings value is supplied.
+    static let defaultCaptureThreshold: Double = 0.5
+
+    /// Three-quarter turn threshold for the left/right slots. The harvest wants a clearly off-axis view
+    /// so left/right templates are genuinely turned. Start at 0.32 and tune on device.
+    // TODO(tune-on-device): three-quarter turn threshold; tuned with Carl on a real device.
+    static let turnThreshold: Double = 0.32
+
+    /// How far (each side) the face box is expanded to make the WIDER review snapshot, as a fraction of
+    /// the box size, before clamping to the frame. ~0.9 gives real context around the face so the shot is
+    /// judgeable. Does NOT affect the embedding (that is the unchanged `FaceAlignment.alignedCrop`).
+    // TODO(tune-on-device): review-context margin; purely a review-readability knob.
+    static let reviewContextMargin: CGFloat = 0.9
+
+    /// A frame must clear the pose + score gate this many times in a row before it OPENS a best-of-window. A
+    /// light stability check so a single fluke qualifying frame mid-motion does not start a window.
+    private let qualityStreakRequired = 2
+
+    /// How long a per-slot best-of-window stays open once the first qualifying frame starts it. The window
+    /// keeps the best-scoring qualifying frame seen during this span, then commits it. Short enough to feel
+    /// instant, long enough to skim a few frames and pick the sharpest.
+    // TODO(tune-on-device): best-of-window duration
+    static let captureWindow: Double = 0.5
+
+    /// The monotonic clock the harvest loop reads for the best-of-window timing. Injectable so tests can
+    /// substitute a controllable clock and advance time deterministically; production uses CACurrentMediaTime
+    /// (a monotonic, unaffected-by-wall-clock-changes timebase).
+    var now: () -> Double = { CACurrentMediaTime() }
+
+    /// The starting count for the one-time "get ready" countdown that plays when the user taps Start (3 ->
+    /// 2 -> 1 -> harvest). A pre-harvest beat so the operator can frame the person before any capture; no
+    /// biometric processing happens during it.
+    static let countdownStart = 3
+
+    /// Seconds between countdown ticks. An instance var (not a constant) so tests can shrink it to keep the
+    /// suite fast and non-flaky; production uses one second per number.
+    // TODO(tune-on-device): countdown tick duration / overall get-ready feel — tune with Carl on device.
+    var countdownTickSeconds: Double = 1.0
+
+    /// After this many consecutive frames with a usable face that matches NO still-needed slot, surface a
+    /// single calm nudge toward the next empty slot. Keeps the live screen quiet most of the time.
+    private let nudgeAfterFrames = 12
+
+    // MARK: - Canonical state (guarded by `lock`)
+
+    private let lock = NSLock()
+    /// The committed captures, one per filled slot (pose, embedding, score, raw yaw, raw pitch). The
+    /// embedding is already extracted at capture time via the matcher crop, so confirm needs no camera.
+    private var captures: [EnrolmentPose: QualityCapture] = [:]
+    /// The wider in-memory review snapshots, one per filled slot (context crop + matcher-rect + score).
+    /// Held ONLY here until confirm/cancel/dismiss/recapture, then zeroed. NEVER written to disk.
+    private var reviews: [EnrolmentPose: SlotReview] = [:]
+    /// DEV-ONLY transient instrumentation, one per filled slot: the seed-vs-best comparison of that slot's
+    /// committed best-of-window (see `WindowStat`). Populated in `commitWindow`, read by the dev review UI to
+    /// show how often the window beat the first frame. Carries NO pixels and NO embedding; it is pure display
+    /// state and is zeroed on the EXACT same exit paths as `reviews` (zeroAllSnapshots/reset/beginNextPerson/
+    /// recapture). Never persisted, never written to disk, never part of `QualityCapture` or the roster.
+    private var windowStats: [EnrolmentPose: WindowStat] = [:]
+    /// Canonical phase read by the camera background queue (the @Published `phase` mirrors it for the UI).
+    private var workingPhase: EnrolmentPhase = .harvesting
+    private var qualityStreak = 0
+    private var framesSinceProgress = 0
+    /// The live composite capture threshold the harvest loop reads each frame. Lock-guarded because it is
+    /// written from the UI (the Settings slider, mirrored via `setCaptureThreshold`) and read on the camera
+    /// background queue. Seeds to the 0.5 default; the enrolment view pushes the persisted AppSettings value
+    /// on appear and on every live drag, so dragging the slider takes effect immediately without re-arming.
+    private var liveCaptureThreshold: Double = EnrolmentModel.defaultCaptureThreshold
+
+    /// The active best-of-window, or nil when no window is open. While set, the harvest loop is in
+    /// "windowing" mode for `slot`: it ignores other slots, keeps the best-scoring qualifying frame, and
+    /// commits the winner when `now() - startedAt >= captureWindow`. The `bestFrame` CGImage is the only
+    /// pixel buffer the window holds; it is in memory ONLY and is released the moment the window commits or
+    /// is cleared (ADR-0004 / Flow A — no frame ever hits disk).
+    private struct CaptureWindow {
+        let slot: EnrolmentPose
+        let startedAt: Double
+        /// DEV instrumentation: the composite score of the FIRST qualifying frame that opened this window,
+        /// fixed once at open. Compared against `bestScore` at commit to measure window uplift. Transient
+        /// display state only — never persisted, never enters `QualityCapture`.
+        let seedScore: Double
+        /// DEV instrumentation: how many times `bestScore` was strictly improved over the seed during this
+        /// window (0 = the seed frame stayed the winner). Transient display state only.
+        var improvementCount: Int
+        /// The best qualifying frame seen so far in this window, held in memory only.
+        var bestFrame: CGImage
+        var bestFace: FaceBox
+        var bestScore: Double
+        var bestYaw: Double
+        var bestPitch: Double
+    }
+    private var captureWindow: CaptureWindow?
+
+    /// The in-flight one-time get-ready countdown, or nil when none is running. Stored so every teardown
+    /// (`stop()`, `reset()`, `beginNextPerson()`, `start()` re-entry) can CANCEL it, guaranteeing a count
+    /// that was abandoned mid-flight can never later flip `isCapturing` true after the user has left.
+    private var countdownTask: Task<Void, Never>?
 
     /// - Parameters:
     ///   - existingID: pass an existing person's id to run enrolment in *recapture* mode — the finished
-    ///     person keeps this id (and the supplied `name`) so the roster replaces their templates in place.
+    ///     person keeps this id (and the supplied `name`) so the roster replaces their captures in place.
     ///   - name: a fixed starting name. nil mints a fresh "Member XXXX" default (new enrolment).
     init(pipeline: RecognitionPipeline, existingID: UUID? = nil, name: String? = nil) {
         self.pipeline = pipeline
@@ -215,67 +356,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
         "Member " + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(4).uppercased()
     }
 
-    /// The kept in-memory snapshot for a pose, for the icon-tap review. nil for a pose not yet captured
-    /// (the view then makes it the working pose instead of opening review). The frame is read-only — it is
-    /// never copied to disk or Photos. Main-actor reads observe `snapshotsRevision` for re-render.
-    func snapshot(for pose: EnrolmentPose) -> CGImage? { capturedSnapshots[pose] }
-
-    /// The stored headline score (0..1) of a pose's committed capture, for the per-pose review readout.
-    /// nil if the pose isn't captured. The view renders it as "N / 100".
-    func captureScore(for pose: EnrolmentPose) -> Double? {
-        lock.lock(); let s = captures[pose]?.score; lock.unlock()
-        return s
-    }
-
-    /// Zero EVERY in-memory captured frame — the per-pose kept snapshots AND the transient review frame —
-    /// and bump the revision so observers re-render. The single chokepoint the privacy invariant relies on:
-    /// call it on save, reset, stop, and (per-pose variants aside) any teardown (ADR-0004). Touches
-    /// @Published state, so callers invoke it on the main thread (as the rest of this model does for its
-    /// derived state); `stop()` hops to main before calling it.
-    private func zeroAllSnapshots() {
-        capturedSnapshots.removeAll()
-        pendingSnapshot = nil
-        snapshotsRevision &+= 1
-    }
-
-    /// Clear all captured poses and start a fresh person with a new default name. Camera keeps running.
-    /// In recapture mode the name is fixed to the existing person, so it is preserved, not regenerated.
-    func reset() {
-        lock.lock()
-        captures.removeAll()
-        workingPose = .straight
-        pendingCapture = nil
-        latestFrame = nil
-        frameTick = 0
-        lock.unlock()
-        captured = []
-        currentPose = .straight
-        // Privacy invariant (ADR-0004): zero the in-memory review frame, every kept per-pose snapshot, and
-        // all instrumentation. No captured frame may survive into the next person.
-        zeroAllSnapshots()
-        reviewingPose = nil
-        wasSaved = false
-        pendingScore = nil
-        liveScore = nil
-        liveHint = nil
-        setConsistency = nil; setSpread = nil; setCoverageYaw = nil; setCoveragePitch = nil
-        debugYaw = nil; debugPitch = nil; debugSharpness = nil; debugFacePx = nil
-        debugPoseQuality = nil; debugImageQuality = nil; debugFaceQuality = nil; debugSmile = nil
-        // Disarm: chaining into the next person returns to the pre-Start gate (camera choice + Start),
-        // so beginning biometric capture for the new person is again a deliberate, consented action.
-        // The camera keeps running for the live preview; the chosen camera is preserved.
-        isCapturing = false
-        if !isRecapture { name = Self.defaultName() }
-    }
-
     static let allPoses = EnrolmentPose.allCases
 
-    static func isComplete(capturedCount: Int) -> Bool { capturedCount >= allPoses.count }
+    static func isComplete(filledCount: Int) -> Bool { filledCount >= allPoses.count }
 
     /// The target yaw/pitch for each pose, in the SAME transformed space `matches()` compares against
-    /// (front-camera yaw negated, pitch negated — `let y = cameraIsFront ? yaw : -yaw; let p = -pitch`).
-    /// These drive the headline composite's `poseQuality`, so the climbing score and the guidance hint
-    /// agree. straight/smile centre at (0,0); left/right turn the yaw; up/down nod the pitch.
+    /// (front-camera yaw negated, pitch negated). These drive `poseQuality`. straight/smile centre at
+    /// (0,0); left/right turn the yaw; up/down nod the pitch.
     static func target(for pose: EnrolmentPose) -> (y: Double, p: Double) {
         switch pose {
         case .straight: return (0, 0)
@@ -287,19 +374,18 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
     }
 
-    /// Whether the live head pose satisfies a target pose. The front camera is mirrored, which
-    /// flips apparent left/right, so we negate yaw for the front camera. Signs/thresholds are
-    /// tuned on device (flip a single comparison if "left" triggers on a right turn, etc.).
+    /// Whether the live head pose satisfies a target pose. The front camera is mirrored, which flips
+    /// apparent left/right, so we negate yaw for the front camera. Signs/thresholds are tuned on device.
     static func matches(_ pose: EnrolmentPose, yaw: Double, pitch: Double, cameraIsFront: Bool,
-                        center: Double = 0.12, turn: Double = 0.22, nod: Double = 0.16,
+                        center: Double = 0.12, turn: Double = turnThreshold, nod: Double = 0.16,
                         smileCenter: Double = 0.30) -> Bool {
-        // Tuned on device: front (mirrored) and rear cameras are mirror-opposite in yaw, and
-        // the reported pitch reads inverted, so negate it for both.
+        // Tuned on device: front (mirrored) and rear cameras are mirror-opposite in yaw, and the
+        // reported pitch reads inverted, so negate it for both.
         let y = cameraIsFront ? yaw : -yaw
         let p = -pitch
         switch pose {
         case .straight: return abs(y) < center && abs(p) < center
-        case .smile:    return abs(y) < smileCenter && abs(p) < smileCenter   // lenient: smile shifts pose; not verified
+        case .smile:    return abs(y) < smileCenter && abs(p) < smileCenter   // lenient: smile shifts pose
         case .left:  return y < -turn
         case .right: return y >  turn
         case .up:    return p >  nod
@@ -307,9 +393,57 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - Snapshot accessors + zeroing
+
+    /// The wider review snapshot for a slot (context image + matcher-rect + score) for the dashed-crop
+    /// review overlay. nil for an unfilled slot. The image is read-only and never copied to disk.
+    func review(for pose: EnrolmentPose) -> SlotReview? {
+        lock.lock(); let r = reviews[pose]; lock.unlock()
+        return r
+    }
+
+    /// The stored headline score (0...1) of a slot's committed capture, for the review badge. nil if the
+    /// slot isn't filled.
+    func captureScore(for pose: EnrolmentPose) -> Double? {
+        lock.lock(); let s = captures[pose]?.score; lock.unlock()
+        return s
+    }
+
+    /// DEV-ONLY: the transient seed-vs-best stat (`WindowStat`) for a slot's committed best-of-window, for the
+    /// developer review readout. nil for an unfilled slot. Display-only — never persisted; carries no pixels.
+    func windowStat(for pose: EnrolmentPose) -> WindowStat? {
+        lock.lock(); let s = windowStats[pose]; lock.unlock()
+        return s
+    }
+
+    /// Push the live capture threshold the harvest loop should use from now on. Called from the enrolment
+    /// view on appear and on every change of the Settings > Developer slider, so the camera-queue loop —
+    /// which reads `liveCaptureThreshold` under the lock each frame — picks up a drag immediately, with no
+    /// re-arm. Lock-guarded to cross the UI -> camera-queue boundary safely.
+    func setCaptureThreshold(_ value: Double) {
+        lock.lock(); liveCaptureThreshold = value; lock.unlock()
+    }
+
+    /// Zero EVERY in-memory captured frame, crop, and snapshot. The single chokepoint the privacy
+    /// invariant relies on: call it on confirm, reset, stop, and any teardown (ADR-0004 / Flow A). The
+    /// only references to the CoreGraphics backing buffers are here, so clearing releases them.
+    func zeroAllSnapshots() {
+        lock.lock()
+        reviews.removeAll()
+        windowStats.removeAll()   // dev display state: cleared alongside the review snapshots
+        captureWindow = nil   // release the in-flight best frame held by an open window
+        lock.unlock()
+        DispatchQueue.main.async {
+            self.thumbnails = [:]
+            self.windowingPose = nil
+        }
+    }
+
+    // MARK: - Lifecycle
+
     /// Power the camera on for PREVIEW ONLY, with an explicit permission check. Call this from the
-    /// enrolment screen's `.onAppear`/`.task`. The session runs and feeds `previewImage`, but no
-    /// biometric processing happens until `start()` arms it. Fails loud on denial (no silent spinner).
+    /// enrolment screen's `.task`. The session runs and feeds `previewImage`, but no biometric processing
+    /// happens until `start()` arms it. Fails loud on denial (no silent spinner).
     @MainActor
     func powerOnCamera() async {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -317,11 +451,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
             beginPreview()
         case .notDetermined:
             let granted = await AVCaptureDevice.requestAccess(for: .video)
-            if granted {
-                beginPreview()
-            } else {
-                cameraState = .denied
-            }
+            if granted { beginPreview() } else { cameraState = .denied }
         case .denied, .restricted:
             cameraState = .denied
         @unknown default:
@@ -330,35 +460,69 @@ final class EnrolmentModel: NSObject, ObservableObject {
     }
 
     /// Configure + start the session for live preview. Assumes permission is granted. Idempotent at the
-    /// CameraSession layer (start() guards on isRunning); the configure call seeds orientation + inputs.
+    /// CameraSession layer; the configure call seeds orientation + inputs.
     @MainActor
     private func beginPreview() {
         cameraState = .starting
         haptic.prepare()
         camera.configure()
         camera.start()
-        // If the input never attached, the delegate's didFailInput flips us to .noInput; otherwise the
-        // first frame flips us to .running.
         if !camera.hasInput { cameraState = .noInput }
     }
 
-    /// Arm capture: this is the Start button action. The camera is ALREADY running (from powerOnCamera);
-    /// this only flips on biometric processing in `offer()`. Idempotent and gated on a camera choice.
+    /// Arm capture: the Start button action. The camera is ALREADY running (from powerOnCamera); this only
+    /// flips on biometric processing in the harvest loop — but ONLY after a one-time "get ready" 3-2-1
+    /// countdown so the operator can frame the person first. Throughout the count `isCapturing` stays false,
+    /// so the harvest loop's `guard isCapturing` blocks every detection / crop / embed; the preview still
+    /// updates (above that guard). The countdown is CANCELLABLE: every teardown cancels it (see
+    /// `cancelCountdown`), and the task honours `Task.isCancelled` between ticks, so a count abandoned by
+    /// leaving the screen can never arm capture after the fact. Idempotent: a no-op if already capturing or
+    /// already counting, and gated on a camera choice. "Next" (`beginNextPerson()`) does NOT use this path —
+    /// it re-arms instantly with no countdown. Called on the main thread (the Start button action / tests);
+    /// the countdown itself runs as a `@MainActor` task so its `@Published` mutations stay on main.
     func start() {
-        guard !isCapturing, selectedCamera != nil else { return }
-        isCapturing = true
+        guard !isCapturing, countdown == nil, selectedCamera != nil else { return }
+        let ticks = Self.countdownStart
+        let tick = countdownTickSeconds
+        countdownTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.countdown = ticks
+            var current = ticks
+            while current > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(tick * 1_000_000_000))
+                if Task.isCancelled { return }   // left mid-count: do NOT arm, leave countdown cleared by teardown
+                current -= 1
+                self.countdown = current > 0 ? current : nil
+            }
+            // Reached zero without cancellation: clear the task handle and ONLY NOW arm biometric processing.
+            self.countdownTask = nil
+            self.isCapturing = true
+        }
     }
+
+    /// Cancel any in-flight get-ready countdown and clear its display state, so a count abandoned mid-flight
+    /// can never later flip `isCapturing` true. Safe to call when no countdown is running. `countdown` is
+    /// @Published, so this hops to main to clear it; the cancelled task's `Task.isCancelled` check then
+    /// prevents it arming even if it had already passed a tick.
+    private func cancelCountdown() {
+        countdownTask?.cancel()
+        countdownTask = nil
+        DispatchQueue.main.async { self.countdown = nil }
+    }
+
     func stop() {
         camera.stop()
-        // Privacy invariant (ADR-0004): leaving the screen must not leave a captured frame in memory —
-        // neither the frozen review snapshot, NOR any kept per-pose snapshot, nor the latest live frame
-        // the shutter would have used.
-        lock.lock(); pendingCapture = nil; latestFrame = nil; lock.unlock()
+        // Cancel any in-flight get-ready countdown FIRST, so leaving mid-count can never arm capture after
+        // the screen is gone (the task's cancellation check blocks the post-tick `isCapturing = true`).
+        cancelCountdown()
+        // Privacy invariant (ADR-0004 / Flow A): leaving the screen must not leave any captured crop or
+        // snapshot in memory. Confirmation is an explicit action on the review screen; an un-confirmed
+        // session is dropped here.
+        zeroAllSnapshots()   // also clears any open best-of-window (the in-flight best frame)
         DispatchQueue.main.async {
-            self.zeroAllSnapshots()   // clears capturedSnapshots + pendingSnapshot
-            self.reviewingPose = nil
-            self.pendingScore = nil
-            self.liveHint = nil
+            self.nudge = nil
+            self.liveScore = nil
+            self.isCapturing = false   // ensure leaving ends disarmed even if a count was mid-flight
         }
     }
 
@@ -367,356 +531,448 @@ final class EnrolmentModel: NSObject, ObservableObject {
     func selectCamera(_ facing: Facing) {
         selectedCamera = facing
         camera.select(position: facing.position)
-        // camera.position updates on the camera queue; mirror it for the UI/label.
         DispatchQueue.main.async { self.cameraIsFront = (facing.position == .front) }
     }
 
     func flipCamera() {
         camera.switchCamera()
-        // camera.position updates on the camera queue; mirror it for the UI/label.
         DispatchQueue.main.async {
             self.cameraIsFront = (self.camera.position == .front)
             self.selectedCamera = self.cameraIsFront ? .myself : .inFront
         }
     }
 
-    /// Open REVIEW of a captured pose by its icon: surface its kept snapshot + stored score with Retake/Done.
-    /// For a pose NOT yet captured, there is nothing to review — make it the working pose to capture instead.
-    /// Called from the icon tap on the main thread.
-    func reviewOrSelect(_ pose: EnrolmentPose) {
-        lock.lock(); let isCaptured = captures[pose] != nil; lock.unlock()
-        if isCaptured {
-            reviewingPose = pose            // drives the per-pose review panel (kept snapshot + score + Retake)
-        } else {
-            lock.lock(); workingPose = pose; lock.unlock()
-            currentPose = pose              // just retarget the working pose; no review for an empty pose
-        }
-    }
-
-    /// Dismiss the per-pose review without changing anything (the Done/back action). The kept snapshot stays.
-    func endReview() { reviewingPose = nil }
-
-    /// Re-capture a single pose: clear its committed capture, ZERO its kept snapshot, make it the current
-    /// target, and resume live capture for it. The re-armed pose flows back through the SAME Accept/Retake
-    /// confirm when it is re-captured (capture-quality design §12). Any in-flight pending capture is dropped
-    /// so the redo target is unambiguous. Reached either from the per-pose review's Retake or (legacy) a
-    /// direct icon tap.
-    func redo(_ pose: EnrolmentPose) {
+    /// Clear all slots and start a fresh person with a new default name. Camera keeps running, but capture
+    /// is disarmed so beginning biometric capture for the new person is again a deliberate, consented act.
+    /// In recapture mode the name is fixed, so it is preserved, not regenerated. Zeroes all snapshots.
+    func reset() {
+        cancelCountdown()   // reset disarms: abandon any in-flight get-ready countdown so it can't arm later
         lock.lock()
-        captures[pose] = nil
-        workingPose = pose
-        pendingCapture = nil
-        let capturedNow = Set(captures.keys)
-        let committed = Array(captures.values)
+        captures.removeAll()
+        reviews.removeAll()
+        windowStats.removeAll()   // dev display state: cleared alongside the review snapshots
+        captureWindow = nil   // drop any in-flight best frame
+        workingPhase = .harvesting
+        qualityStreak = 0
+        framesSinceProgress = 0
         lock.unlock()
-        captured = capturedNow
-        currentPose = pose
-        reviewingPose = nil
-        // Privacy invariant (ADR-0004): zero THIS pose's kept snapshot — a redo invalidates the frame that
-        // earned the old capture — and the transient review frame. Other poses' snapshots are untouched.
-        capturedSnapshots[pose] = nil
-        snapshotsRevision &+= 1
-        // Recompute the (debug-only) set summary off the now-smaller committed set.
-        let cov = SetQuality.coverage(committed)
-        setConsistency = SetQuality.consistency(committed)
-        setSpread = SetQuality.spread(committed)
-        setCoverageYaw = cov.yawRange
-        setCoveragePitch = cov.pitchRange
-        pendingSnapshot = nil
-        pendingScore = nil
-    }
-
-    /// The COMPLETE person (all six poses), for the explicit "Save and add next" / "Save new photos" button,
-    /// which stays gated on completeness. nil until every pose is captured.
-    func finishedPerson() -> EnrolledPerson? {
-        lock.lock(); let c = captures; lock.unlock()
-        guard Self.isComplete(capturedCount: c.count), !name.isEmpty else { return nil }
-        return buildPerson(from: c)
-    }
-
-    /// A person from WHATEVER is captured so far (>= 1 accepted pose), for the auto-save-on-leave path
-    /// (Item 4). Unlike `finishedPerson()` this does NOT require all six poses — a partial enrolment is
-    /// better than losing the work. nil only when nothing was captured (or the name is blank).
-    func partialPerson() -> EnrolledPerson? {
-        lock.lock(); let c = captures; lock.unlock()
-        guard c.count >= 1, !name.isEmpty else { return nil }
-        return buildPerson(from: c)
-    }
-
-    /// Build the `EnrolledPerson` from a captured-pose map, in canonical pose order. Recapture keeps the
-    /// existing id so the roster overwrites in place; a new enrolment mints one.
-    private func buildPerson(from c: [EnrolmentPose: QualityCapture]) -> EnrolledPerson {
-        let ordered = Self.allPoses.compactMap { c[$0] }
-        if let id = existingID {
-            return EnrolledPerson(id: id, name: name, captures: ordered)
+        DispatchQueue.main.async {
+            self.thumbnails = [:]
+            self.nudge = nil
+            self.liveScore = nil
+            self.windowingPose = nil
+            self.phase = .harvesting
+            self.wasSaved = false
+            self.isCapturing = false
+            if !self.isRecapture { self.name = Self.defaultName() }
         }
-        return EnrolledPerson(name: name, captures: ordered)
     }
 
-    /// Mark this session's person as persisted so the auto-save-on-leave path does not save them a second
-    /// time. Called by the view's explicit-save action right after it hands the person to `onSave`.
+    /// Begin a FRESH person while KEEPING capture armed and the camera running. The "Next" action: the
+    /// current person has already been committed (auto-saved), so this only clears the slots + snapshots,
+    /// mints a NEW stable id (so the next person upserts to its own record, not the previous one), resets a
+    /// fresh "Member XXXX" default name, and returns to harvesting — WITHOUT disarming. `isCapturing` stays
+    /// true, so the harvest loop keeps running with no re-Start and no camera re-pick. Distinct from
+    /// `reset()`, which disarms (a fresh person there must re-arm via Start). Zeroes all snapshots first
+    /// (ADR-0004 / Flow A: no captured crop or snapshot may survive into the next person).
+    func beginNextPerson() {
+        // "Next" re-arms INSTANTLY (no countdown). Defensively cancel any stray in-flight count so a leftover
+        // one cannot resolve and disturb the still-armed fresh person; `isCapturing` stays true (set below).
+        cancelCountdown()
+        lock.lock()
+        captures.removeAll()
+        reviews.removeAll()
+        windowStats.removeAll()   // dev display state: cleared for the fresh person
+        captureWindow = nil   // drop any in-flight best frame from the previous person
+        workingPhase = .harvesting
+        qualityStreak = 0
+        framesSinceProgress = 0
+        lock.unlock()
+        DispatchQueue.main.async {
+            self.thumbnails = [:]
+            self.nudge = nil
+            self.liveScore = nil
+            self.windowingPose = nil
+            self.phase = .harvesting
+            self.wasSaved = false
+            self.newPersonID = UUID()          // a fresh record for the next person
+            self.name = Self.defaultName()
+            // isCapturing deliberately stays true: capture remains armed for the next person.
+        }
+    }
+
+    /// Mark this session's person as persisted (Confirm / Confirm & Next), so a stray teardown does not
+    /// re-handle the same person.
     func markSaved() { wasSaved = true }
 
-    /// True when there is at least one accepted pose to persist. Drives the view's auto-save-on-disappear
-    /// guard (don't save an empty enrolment).
-    var hasAnyCapture: Bool {
-        lock.lock(); let n = captures.count; lock.unlock()
-        return n >= 1
+    // MARK: - Review / recapture / confirm
+
+    /// Move to review (all six are filled). Called from the harvest loop.
+    private func enterReview() {
+        lock.lock(); workingPhase = .review; lock.unlock()
+        DispatchQueue.main.async {
+            self.nudge = nil
+            self.phase = .review
+        }
     }
 
-    /// Called per live frame on the camera background queue. INSTRUMENTS ONLY — it never captures. It keeps
-    /// the preview live, stashes the latest frame for the manual shutter, and (throttled) publishes the live
-    /// score + sub-signals + plain-English guidance. The actual capture happens in `captureNow()` when the
-    /// operator taps the shutter (Refs #42 — auto-capture removed; capture is now an explicit manual action).
+    /// Redo exactly one slot: drop its capture + snapshot and hunt for ONLY that look, ignoring all other
+    /// angles, then return to review when it refills. Privacy invariant: the redone slot's crop/snapshot
+    /// is zeroed immediately (its old frame is invalidated); the other five are untouched.
+    func recapture(_ pose: EnrolmentPose) {
+        lock.lock()
+        captures[pose] = nil
+        reviews[pose] = nil
+        windowStats[pose] = nil   // dev display state: drop just this slot's stat (the others stand)
+        captureWindow = nil   // abandon any open window before hunting the redone look
+        workingPhase = .recapturing(pose)
+        qualityStreak = 0
+        framesSinceProgress = 0
+        lock.unlock()
+        DispatchQueue.main.async {
+            self.thumbnails[pose] = nil
+            self.nudge = pose.nudge
+            self.windowingPose = nil
+            self.phase = .recapturing(pose)
+        }
+    }
+
+    /// The person to persist from WHATEVER is currently captured, for the auto-save commit path (leave,
+    /// completion, Next). Built from the already-committed captures (embeddings extracted at capture time),
+    /// in canonical pose order, carrying the stable `personID` and the current trimmed name. PARTIALS are
+    /// allowed — one or more captures is enough (Carl confirmed). Returns nil only when there is nothing to
+    /// save: zero captures, or a blank name. Because it always uses `personID`, committing the same session
+    /// repeatedly upserts a single roster record (no duplicates).
+    func currentPerson() -> EnrolledPerson? {
+        lock.lock(); let c = captures; lock.unlock()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !c.isEmpty, !trimmed.isEmpty else { return nil }
+        let ordered = Self.allPoses.compactMap { c[$0] }
+        return EnrolledPerson(id: personID, name: trimmed, captures: ordered)
+    }
+
+    /// The COMPLETE person (all six slots). Built from the already-committed captures (embeddings extracted
+    /// at capture time), in canonical pose order, carrying the stable `personID`. nil until every slot is
+    /// filled or the name is blank — the stricter completeness gate over `currentPerson()`, used by tests
+    /// that assert on a fully-filled set.
+    func finishedPerson() -> EnrolledPerson? {
+        lock.lock(); let c = captures; lock.unlock()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isComplete(filledCount: c.count), !trimmed.isEmpty else { return nil }
+        let ordered = Self.allPoses.compactMap { c[$0] }
+        return EnrolledPerson(id: personID, name: trimmed, captures: ordered)
+    }
+
+    // MARK: - Harvest loop
+
+    /// Called per live frame on the camera background queue. Keeps the preview live and (once armed) runs the
+    /// best-of-window harvest: a qualifying frame opens a short per-slot window, the best-scoring qualifying
+    /// frame during the window is kept, and the winner is committed (embedded once) when the window elapses.
+    /// Pure instrumentation otherwise — it never captures garbage to "make progress".
     private func offer(frame: CGImage, cameraIsFront: Bool) {
-        // ALWAYS update the preview so the live viewport shows in both states (pre-Start and armed), keep the
-        // latest frame for the shutter, and mark the camera running on the first frame so the view leaves the
-        // "starting" placeholder.
-        lock.lock(); latestFrame = frame; lock.unlock()
+        // ALWAYS update the preview (both pre-arm and armed) and mark the camera running on the first frame.
         DispatchQueue.main.async {
             self.previewImage = frame
             if self.cameraState != .running { self.cameraState = .running }
         }
 
-        // Privacy invariant: NO Vision detection, pose check, alignment crop, or embedding until the
-        // user has armed capture. Before Start, frames are display-only — nothing is detected or stored.
+        // Privacy invariant: NO detection / crop / embed until the user has armed capture.
         guard isCapturing else { return }
 
-        // A decision is pending: a captured snapshot is frozen on the review gate awaiting Accept/Retake.
-        // Run NO instrumentation while it stands so the readout stays frozen on the reviewed shot (the
-        // preview above keeps updating underneath). Instrumentation resumes after accept/retake clears it.
-        lock.lock(); let awaiting = pendingCapture != nil; lock.unlock()
-        guard !awaiting else { return }
+        let nowTime = now()
 
-        lock.lock(); let target = workingPose; let done = captures.count >= Self.allPoses.count
-        frameTick &+= 1; let scoreThisFrame = frameTick % scoreThrottle == 0; lock.unlock()
-        guard !done, scoreThisFrame else { return }
-
-        // Throttled live instrumentation + guidance (NEVER a capture decision). sharpness, luminance and
-        // faceCaptureQuality are extra Vision / image passes, so they run only every `scoreThrottle`
-        // frames to keep the preview smooth. detectFaces here feeds the score + guidance only.
-        let faceQuality = scorer.faceCaptureQuality(frame)   // Apple's number — debug reference only now
-        let sharp = scorer.sharpness(frame)
-        let lum = scorer.meanLuminance(frame)
-
-        // Resolve a single clear face (exactly one, with a yaw/pitch). Used both for the sub-signals and to
-        // drive the guidance rules. A nil here means rule 1 ("Center your face in the frame") fires.
-        let detected = (try? pipeline.detectFaces(in: frame)) ?? []
-        let face: FaceBox? = (detected.count == 1) ? detected[0] : nil
-        let yaw = face?.yaw
-        let pitch = face?.pitch
-        let facePxWidth = face.map { Int($0.rect.width.rounded()) }
-        // Raw smile metric for THIS frame (0..1; nil when no mouth landmarks). Display-only here; it is folded
-        // into the composite below for the smile pose only, and surfaced in the gated debug readout.
-        let smileMetric = face?.smile
-        // Face width as a fraction of frame width (drives the "Move closer" rule + the composite's framing term).
-        let faceFraction: Double? = face.map { Double($0.rect.width) / Double(max(frame.width, 1)) }
-
-        // The headline composite = poseQuality * imageQuality (both 0..1). poseQuality compares the live head
-        // pose against this pose's target in the SAME transformed space matches() uses (front yaw negated,
-        // pitch negated); imageQuality blends sharpness + luminance + face framing. nil (no signal) when there
-        // is no single clear face, mirroring the "Center your face" guidance branch.
-        var composite: Double? = nil
-        var poseQ: Double? = nil
-        var imageQ: Double? = nil
-        // The transformed live pose (tY, tP) and the pose's target (goal), in the space matches() compares in.
-        // Held outside the if so the directional guidance below reuses the exact same numbers as the score.
-        var tY: Double? = nil
-        var tP: Double? = nil
-        let goal = Self.target(for: target)
-        if let yaw, let pitch, let faceFraction {
-            let transformedY = cameraIsFront ? yaw : -yaw
-            let transformedP = -pitch
-            tY = transformedY
-            tP = transformedP
-            let pq = scorer.poseQuality(yaw: transformedY, pitch: transformedP, targetYaw: goal.y, targetPitch: goal.p)
-            let iq = scorer.imageQuality(sharpness: sharp, luminance: lum, faceFraction: faceFraction)
-            poseQ = pq
-            imageQ = iq
-            // The SMILE pose folds in the smile metric so a centred-but-neutral face does NOT score high; every
-            // other pose uses 1.0 (unchanged). A missing smile metric (no mouth landmarks) counts as 0 for the
-            // smile pose so it can't pass on a blank signal.
-            let smileFactor = (target == .smile) ? (smileMetric ?? 0) : 1.0
-            composite = pq * iq * smileFactor
+        // STEP 1 — window-elapsed check, EVERY frame (even no-face frames), so an open window always closes
+        // on time. If the active window has run its course, commit the stored best and return.
+        lock.lock()
+        let elapsedWindow: CaptureWindow? = {
+            if let w = captureWindow, nowTime - w.startedAt >= Self.captureWindow { return w }
+            return nil
+        }()
+        lock.unlock()
+        if let w = elapsedWindow {
+            commitWindow(w)
+            return
         }
 
-        // Directional, corrective guidance (Item 2): one hint at a time, first failing condition wins.
-        // Distance to target picks the dominant axis and tells the user which way to MOVE to reduce it,
-        // rather than just naming the pose. Settles to a "hold it" confirmation when at target + image ok.
-        // Display-only — guidance never fires the shutter.
-        // SIGN NOTE: the pitch transform is `p = -pitch` and front-camera yaw is mirrored, so the up/down and
-        // left/right wording below is a FIRST GUESS confirmable only on device. Each comparison is kept
-        // separate and individually flippable — flip the one comparison if a nudge points the wrong way.
-        let hint: String
-        if let tY, let tP, let faceFraction {
-            let dY = tY - goal.y        // yaw delta to target (transformed space)
-            let dP = tP - goal.p        // pitch delta to target (transformed space)
-            let holdTolerance = 0.12    // tunable: within this distance the pose is "at target"
-            let distance = (dY * dY + dP * dP).squareRoot()
-            if distance > holdTolerance {
-                // Not at target yet — nudge the axis with the larger absolute delta toward the target.
-                if abs(dP) >= abs(dY) {
-                    // PITCH axis. tP > target means looking too HIGH (head tipped up past the goal) -> lower;
-                    // tP < target means looking too LOW -> lift. Flip this if it nudges the wrong way on device.
-                    hint = dP > 0 ? "Lower your head a little" : "Lift your chin a little"
-                } else {
-                    // YAW axis. tY > target means turned too far one way; nudge back toward target.
-                    // Flip this if "left"/"right" point the wrong way on device (front camera is mirrored).
-                    hint = dY > 0 ? "Turn your head left a touch" : "Turn your head right a touch"
-                }
-            } else if sharp < Self.sharpnessHintBelow {
-                hint = "Hold still"                                        // soft / motion-blurred
-            } else if faceFraction < Self.faceWidthFractionBelow {
-                hint = "Move closer"                                       // face too small / distant
-            } else if lum < Self.luminanceHintBelow {
-                hint = "Find more light"                                   // dim scene
-            } else if target == .smile && (smileMetric ?? 0) < Self.smileHintBelow {
-                // Centred + clean but not smiling enough: ask for a smile (the smile pose only). Two tiers so a
-                // near-neutral face gets a stronger nudge than a faint smile.
-                hint = (smileMetric ?? 0) < Self.smileHintBigger ? "Give a big smile" : "Smile bigger"
-            } else {
-                // At target + image ok. The straight/smile poses get a "looking straight" confirmation; the
-                // turned/nodded poses confirm the held pose.
-                hint = (target == .straight || target == .smile)
-                    ? "Hold it - looking straight"
-                    : "Hold it - \(target.name) pose"
+        // Read phase + still-needed slots + the live capture threshold under the lock (no hop to main).
+        lock.lock()
+        let phaseNow = workingPhase
+        let filled = Set(captures.keys)
+        let threshold = liveCaptureThreshold
+        let activeWindow = captureWindow
+        lock.unlock()
+        guard let targets = neededTargets(for: phaseNow, filled: filled), !targets.isEmpty else {
+            publishLiveScore(nil)   // review (or nothing needed): the loop does no capturing
+            return
+        }
+
+        // Require exactly one clear face with a pose. No face / multiple / no pose -> skip silently and
+        // reset the streak (fail loud, never fabricate a template). An OPEN window is NOT cancelled here:
+        // a dropped frame mid-window simply contributes no candidate; the window still commits its best
+        // when it elapses (the elapsed check above runs first, regardless of this frame having a face).
+        guard let faces = try? pipeline.detectFaces(in: frame),
+              faces.count == 1,
+              let yaw = faces[0].yaw, let pitch = faces[0].pitch else {
+            publishLiveScore(nil)
+            if activeWindow == nil { resetStreak() }
+            return
+        }
+        let face = faces[0]
+
+        // STEP 2 — a window is open and not yet elapsed. Score the current frame against the windowing slot;
+        // if it qualifies and beats the stored best, keep it as the new best. Lower / non-qualifying frames
+        // are ignored and do NOT reset the window. No embedding here — only the cheap composite decides.
+        if let w = activeWindow {
+            guard Self.matches(w.slot, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront),
+                  faceIsLargeEnough(face, in: frame) else {
+                publishLiveScore(nil)
+                return
             }
-        } else {
-            hint = "Center your face in the frame"                        // no single clear face
+            let score = compositeScore(frame: frame, face: face, slot: w.slot,
+                                       yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
+            publishLiveScore(score)
+            guard score >= threshold, score > w.bestScore else { return }
+            lock.lock()
+            // Re-check the window is still the same one (it may have committed/cleared between unlocks).
+            if var cur = captureWindow, cur.slot == w.slot {
+                cur.bestFrame = frame
+                cur.bestFace = face
+                cur.bestScore = score
+                cur.bestYaw = yaw
+                cur.bestPitch = pitch
+                cur.improvementCount += 1   // dev instrumentation: count this strict improvement over the seed
+                captureWindow = cur
+            }
+            lock.unlock()
+            return
         }
 
+        // STEP 3 — no window open (normal harvest / recapture). Find the first needed slot this pose matches.
+        // In harvest, the first matching slot in canonical order wins (a frontal face fills `.straight`
+        // before `.smile`). In recapture, `targets` is the single slot, so only that look matches.
+        guard let slot = targets.first(where: {
+            Self.matches($0, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
+        }) else {
+            // A usable face, but not in any needed bucket. After a while, nudge toward a slot.
+            publishLiveScore(nil)
+            advanceNoMatchAndMaybeNudge(targets: targets)
+            resetStreakKeepingNudgeCounter()
+            return
+        }
+
+        let score = compositeScore(frame: frame, face: face, slot: slot,
+                                   yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
+
+        // Developer readout: surface the score for the slot the current pose matches (display-only; the
+        // window decision below is unchanged). Mirrored to main; gated in the UI by the readout toggle.
+        publishLiveScore(score)
+
+        guard score >= threshold else {
+            // Pose matched but the shot isn't good enough yet. Don't open a window on a soft frame; reset the
+            // streak so quality has to be sustained, and keep the screen quiet (pose is on-target).
+            resetStreak()
+            return
+        }
+
+        // Light stability: require a short qualifying streak so one fluke frame doesn't OPEN a window.
+        lock.lock()
+        qualityStreak += 1
+        let ready = qualityStreak >= qualityStreakRequired
+        lock.unlock()
+        guard ready else { return }
+
+        // OPEN the best-of-window for this slot, seeded with this first qualifying frame as the initial best.
+        // No embedding yet — the expensive crop + embed runs ONCE for the winner when the window elapses.
+        // `seedScore` records THIS first frame's composite once (dev instrumentation, never persisted) so the
+        // commit can report how much better the winner is; `improvementCount` starts at 0.
+        lock.lock()
+        captureWindow = CaptureWindow(slot: slot, startedAt: nowTime, seedScore: score, improvementCount: 0,
+                                      bestFrame: frame, bestFace: face,
+                                      bestScore: score, bestYaw: yaw, bestPitch: pitch)
+        qualityStreak = 0
+        lock.unlock()
         DispatchQueue.main.async {
-            self.liveScore = composite
-            self.liveHint = hint
-            self.debugYaw = yaw
-            self.debugPitch = pitch
-            self.debugSharpness = sharp
-            self.debugFacePx = facePxWidth
-            self.debugPoseQuality = poseQ
-            self.debugImageQuality = imageQ
-            self.debugFaceQuality = faceQuality
-            self.debugSmile = smileMetric
-            // DIAGNOSTIC (camera-flip/mirror): surface the live camera state for the developer readout.
-            self.debugCamera = self.camera.debugCameraState
+            self.windowingPose = slot     // "locking in" pulse on this slot
+            self.nudge = nil
         }
     }
 
-    /// The manual shutter action: capture a template from the most recent live frame. Runs the SAME pipeline
-    /// the live preview never does (detect -> align -> embed -> score) and enters the existing Accept/Retake
-    /// review gate. The only path that produces a capture (auto-capture was removed — Refs #42).
-    func captureNow() {
-        // Arm + single-decision guards: must be capturing, no review pending, and a frame in hand.
-        guard isCapturing else { return }
-        lock.lock()
-        let awaiting = pendingCapture != nil
-        let frame = latestFrame
-        let target = workingPose
-        lock.unlock()
-        guard !awaiting, let frame else { return }
-
-        // Require exactly one clear face with a pose. No clear face -> guide + a light failure cue, and do
-        // NOT capture (fail loud, not a fabricated template).
-        let detected = (try? pipeline.detectFaces(in: frame)) ?? []
-        guard detected.count == 1, let yaw = detected[0].yaw, let pitch = detected[0].pitch else {
-            DispatchQueue.main.async {
-                self.liveHint = "No clear face - try again"
-                self.haptic.notificationOccurred(.error)
-            }
-            return
-        }
-
-        // Enrol via the SAME standardise + landmark-align crop the recognition kernel uses (FaceAlignment),
-        // so the stored template and the probe at capture time live in one canonical space (issue #44).
-        guard let crop = FaceAlignment.alignedCrop(frame, detected[0]),
-              let embedding = try? pipeline.embed(face: crop) else {
-            DispatchQueue.main.async {
-                self.liveHint = "No clear face - try again"
-                self.haptic.notificationOccurred(.error)
-            }
-            return
-        }
-
-        // Score the FULL captured frame (not the 112x112 alignment crop) with the headline composite:
-        // poseQuality (live head pose vs this pose's target, in the transformed space matches() uses) times
-        // imageQuality (sharpness + luminance + face framing). Instrumentation only — recognition reads the
-        // embedding, never the score. yaw/pitch are stored RAW (the values Vision reported), not transformed.
-        let cameraIsFront = camera.position == .front
-        let tY = cameraIsFront ? yaw : -yaw
-        let tP = -pitch
-        let goal = Self.target(for: target)
-        let poseQ = scorer.poseQuality(yaw: tY, pitch: tP, targetYaw: goal.y, targetPitch: goal.p)
-        let faceFraction = Double(detected[0].rect.width) / Double(max(frame.width, 1))
+    /// The composite capture-quality score (RecognitionKit's `CaptureQualityScorer`) for a frame/face against
+    /// a slot's target angles, in the transformed space `matches()` uses: `poseQuality * imageQuality`, with
+    /// the smile factor folded in for the smile slot only (mirrors the recognition-side capture path). This is
+    /// the CHEAP per-frame number — it computes no embedding — and is the only signal that ranks frames inside
+    /// a window.
+    private func compositeScore(frame: CGImage, face: FaceBox, slot: EnrolmentPose,
+                                yaw: Double, pitch: Double, cameraIsFront: Bool) -> Double {
+        let goal = Self.target(for: slot)
+        let transformedY = cameraIsFront ? yaw : -yaw
+        let transformedP = -pitch
+        let poseQ = scorer.poseQuality(yaw: transformedY, pitch: transformedP,
+                                       targetYaw: goal.y, targetPitch: goal.p)
+        let faceFraction = Double(face.rect.width) / Double(max(frame.width, 1))
         let imageQ = scorer.imageQuality(sharpness: scorer.sharpness(frame),
                                          luminance: scorer.meanLuminance(frame),
                                          faceFraction: faceFraction)
-        // Smile pose only: fold in the smile metric so a kept smile shot reflects an actual smile. Mirrors the
-        // live composite in offer(); every other pose uses 1.0. Missing metric (no mouth landmarks) -> 0.
-        let smileFactor = (target == .smile) ? (detected[0].smile ?? 0) : 1.0
-        let score = poseQ * imageQ * smileFactor
-        let capture = QualityCapture(pose: target.name, embedding: embedding,
-                                     score: score, yaw: yaw, pitch: pitch)
+        let smileFactor = (slot == .smile) ? (face.smile ?? 0) : 1.0
+        return poseQ * imageQ * smileFactor
+    }
 
-        // Enter the Confirm state: hold the capture and the exact frame that earned the score IN MEMORY ONLY;
-        // the operator now taps Accept (commit) or Retake (discard). Do NOT add to `captures`, do NOT advance
-        // workingPose, do NOT fire the success haptic yet.
-        lock.lock(); pendingCapture = (pose: target, capture: capture); lock.unlock()
+    /// Whether the detected face is a usable fraction of the frame. The composite score already folds the
+    /// face fraction into `imageQuality`, so the explicit threshold gate (`score >= captureThreshold`) is the
+    /// real size floor; this guard is a cheap sanity check that the box has positive extent before scoring a
+    /// candidate inside an open window.
+    private func faceIsLargeEnough(_ face: FaceBox, in frame: CGImage) -> Bool {
+        face.rect.width > 0 && face.rect.height > 0
+    }
+
+    /// Commit a best-of-window winner: run the EXPENSIVE step ONCE (matcher crop + embed) for the stored best
+    /// frame only, build the `QualityCapture` + wider review snapshot, fill the slot, clear the window, and
+    /// buzz. Fail-closed: if the winner's crop/embed fails (rare), the window is discarded and the slot stays
+    /// empty so the loop resumes hunting it — we never fabricate a template.
+    private func commitWindow(_ w: CaptureWindow) {
+        // THE matcher crop (eye-aligned 112x112, or square-margin fallback) — unchanged, so enrolment and
+        // recognition share one embedding space. Embedding runs for the WINNER only, here.
+        guard let crop = FaceAlignment.alignedCrop(w.bestFrame, w.bestFace),
+              let embedding = try? pipeline.embed(face: crop) else {
+            // Fail-closed: discard the window, resume hunting this slot (slot stays empty). Don't fabricate.
+            lock.lock()
+            if captureWindow?.slot == w.slot { captureWindow = nil }
+            qualityStreak = 0
+            lock.unlock()
+            DispatchQueue.main.async { if self.windowingPose == w.slot { self.windowingPose = nil } }
+            return
+        }
+
+        let capture = QualityCapture(pose: w.slot.name, embedding: embedding,
+                                     score: w.bestScore, yaw: w.bestYaw, pitch: w.bestPitch)
+        // The WIDER review snapshot: context crop + matcher-rect (for the dashed marker) + score. Memory only.
+        let snapshot = makeReviewSnapshot(frame: w.bestFrame, face: w.bestFace, score: w.bestScore)
+        // DEV instrumentation: the seed-vs-best stat for this committed window. Transient display state only —
+        // carries no pixels or embedding, never persisted, never part of `QualityCapture` / the roster.
+        let stat = WindowStat(seed: w.seedScore, best: w.bestScore, improvementCount: w.improvementCount)
+
+        #if MYCLICK_DEVELOPER
+        // One structured line per commit: how much (if any) the half-second window improved on the first
+        // qualifying frame. Composite scores are not PII; the channel is still compiled out of release.
+        windowLog.info(
+            "enrol-window slot=\(w.slot.name, privacy: .public) seed=\(stat.seed, format: .fixed(precision: 2), privacy: .public) best=\(stat.best, format: .fixed(precision: 2), privacy: .public) uplift=\(stat.uplift >= 0 ? "+" : "", privacy: .public)\(stat.uplift, format: .fixed(precision: 2), privacy: .public) improved=\(stat.improved, privacy: .public) improvementCount=\(stat.improvementCount, privacy: .public)"
+        )
+        #endif
+
+        // Clear the window (releasing the in-flight best frame) BEFORE filling the slot, so no path can read
+        // a stale window after the slot is committed.
+        lock.lock()
+        if captureWindow?.slot == w.slot { captureWindow = nil }
+        lock.unlock()
+        DispatchQueue.main.async { if self.windowingPose == w.slot { self.windowingPose = nil } }
+
+        captureSlot(capture: capture, snapshot: snapshot, stat: stat, into: w.slot)
+    }
+
+    /// Commit a capture + its review snapshot into a slot, surface its thumbnail with a haptic, and
+    /// advance the phase if the set is now complete or the single recapture is done. `stat` is the DEV-ONLY
+    /// seed-vs-best window instrumentation, stored alongside the review (display state only; never persisted).
+    private func captureSlot(capture: QualityCapture, snapshot: SlotReview?, stat: WindowStat,
+                             into slot: EnrolmentPose) {
+        lock.lock()
+        captures[slot] = capture
+        if let snapshot { reviews[slot] = snapshot }
+        windowStats[slot] = stat   // dev display state, mirrors the review snapshot's lifecycle
+        qualityStreak = 0
+        framesSinceProgress = 0
+        let filledNow = Set(captures.keys)
+        let wasRecapturing: Bool = { if case .recapturing = workingPhase { return true } else { return false } }()
+        lock.unlock()
+
         DispatchQueue.main.async {
-            self.pendingSnapshot = frame
-            self.pendingScore = score
-            self.haptic.notificationOccurred(.warning)   // light "captured, review me" cue (not the keep buzz)
+            self.thumbnails[slot] = snapshot?.image
+            self.nudge = nil
+            self.haptic.notificationOccurred(.success)   // light buzz: this slot was captured
+        }
+        // All six filled -> review. A single-slot redo grabbed its one frame -> back to review.
+        if Self.isComplete(filledCount: filledNow.count) || wasRecapturing {
+            enterReview()
         }
     }
 
-    /// Accept the frozen capture: commit it to the set, advance to the first unfilled pose, recompute the
-    /// derived state + set summary, fire the keep haptic, and — instead of discarding the reviewed frame —
-    /// MOVE it into `capturedSnapshots[pose]` so the operator can review/redo this pose by its icon. The
-    /// transient `pendingSnapshot` is cleared; the kept frame still lives ONLY in memory (ADR-0004).
-    func acceptPending() {
-        lock.lock()
-        guard let pending = pendingCapture else { lock.unlock(); return }
-        captures[pending.pose] = pending.capture
-        pendingCapture = nil
-        workingPose = Self.allPoses.first { captures[$0] == nil } ?? pending.pose
-        let capturedNow = Set(captures.keys)
-        let nextPose = workingPose
-        let acceptedPose = pending.pose
-        let committed = Array(captures.values)
-        lock.unlock()
+    /// Build the wider in-memory review snapshot for a slot: crop the captured frame to a generous context
+    /// box around the face (clamped to the frame) so there is real context around the face, and compute
+    /// where the matcher crop sits within that snapshot for the dashed overlay. Returns nil only if the
+    /// context crop can't be rendered (the slot is then captured without a review image — still scored).
+    private func makeReviewSnapshot(frame: CGImage, face: FaceBox, score: Double) -> SlotReview? {
+        let frameBounds = CGRect(x: 0, y: 0, width: CGFloat(frame.width), height: CGFloat(frame.height))
+        let rect = face.rect
 
-        let consistency = SetQuality.consistency(committed)
-        let spread = SetQuality.spread(committed)
-        let cov = SetQuality.coverage(committed)
+        // Wider context box: expand the face box by reviewContextMargin on each side, clamp to the frame.
+        let mx = rect.width * Self.reviewContextMargin
+        let my = rect.height * Self.reviewContextMargin
+        let context = rect.insetBy(dx: -mx, dy: -my).intersection(frameBounds).integral
+        guard !context.isEmpty, let image = frame.cropping(to: context) else { return nil }
 
-        DispatchQueue.main.async {
-            self.captured = capturedNow
-            self.currentPose = nextPose
-            self.setConsistency = consistency
-            self.setSpread = spread
-            self.setCoverageYaw = cov.yawRange
-            self.setCoveragePitch = cov.pitchRange
-            self.haptic.notificationOccurred(.success)   // buzz: this pose was kept
-            // Keep-snapshots flow (ADR-0004 updated): MOVE the reviewed frame into the kept-snapshots dict
-            // (still in-memory only, never disk/Photos) rather than zeroing it, then clear only the transient
-            // review frame. The kept frame is zeroed later by save/reset/stop/retake.
-            if let frame = self.pendingSnapshot {
-                self.capturedSnapshots[acceptedPose] = frame
-                self.snapshotsRevision &+= 1
-            }
-            self.pendingSnapshot = nil
-            self.pendingScore = nil
+        // The matcher-crop extent, expressed in the CONTEXT snapshot's own pixel space. This mirrors
+        // FaceAlignment's square-margin fallback region (rect expanded by FaceAlignment.marginFraction,
+        // squared about the face centre, clamped to the frame) translated into snapshot coordinates. It is
+        // a faithful APPROXIMATION of the aligned-crop extent — eye-alignment may rotate/scale slightly.
+        let fmx = rect.width * FaceAlignment.marginFraction
+        let fmy = rect.height * FaceAlignment.marginFraction
+        let expanded = rect.insetBy(dx: -fmx, dy: -fmy)
+        let side = max(expanded.width, expanded.height)
+        let square = CGRect(x: expanded.midX - side / 2, y: expanded.midY - side / 2,
+                            width: side, height: side).intersection(frameBounds)
+        // Translate from frame coords into the context snapshot's coords (origin at context.origin).
+        let matcherRect = square.offsetBy(dx: -context.minX, dy: -context.minY)
+
+        return SlotReview(image: image, matcherRect: matcherRect, score: score)
+    }
+
+    // MARK: - Targets + nudges
+
+    /// The slots the harvester should currently try to fill, or nil when nothing is being harvested
+    /// (review). Harvest -> all empties in canonical order; recapture -> just that one look.
+    private func neededTargets(for phase: EnrolmentPhase, filled: Set<EnrolmentPose>) -> [EnrolmentPose]? {
+        switch phase {
+        case .review:
+            return nil
+        case .recapturing(let pose):
+            return filled.contains(pose) ? [] : [pose]
+        case .harvesting:
+            return Self.allPoses.filter { !filled.contains($0) }
         }
     }
 
-    /// Discard the frozen capture: drop it, keep the SAME working pose (it re-arms for another shutter tap),
-    /// and ZERO the in-memory snapshot (ADR-0004). Instrumentation + the shutter resume for the same pose.
-    func retakePending() {
+    /// A usable face that matched no needed slot: count it and, past the threshold, surface a single calm
+    /// nudge toward the first still-empty slot.
+    private func advanceNoMatchAndMaybeNudge(targets: [EnrolmentPose]) {
         lock.lock()
-        pendingCapture = nil
+        framesSinceProgress += 1
+        let shouldNudge = framesSinceProgress >= nudgeAfterFrames
         lock.unlock()
+        guard shouldNudge, let next = targets.first else { return }
         DispatchQueue.main.async {
-            // Privacy invariant (ADR-0004): the review frame is zeroed the instant the operator decides.
-            self.pendingSnapshot = nil
-            self.pendingScore = nil
+            if self.nudge != next.nudge { self.nudge = next.nudge }
+        }
+    }
+
+    /// No usable face this frame (none, multiple, no pose, or sub-threshold quality): reset the quality
+    /// streak AND the no-progress counter, and clear any standing nudge. We only nudge while a real face
+    /// is present but pointed the wrong way — not into an empty room.
+    private func resetStreak() {
+        lock.lock(); qualityStreak = 0; framesSinceProgress = 0; lock.unlock()
+        DispatchQueue.main.async { if self.nudge != nil { self.nudge = nil } }
+    }
+
+    /// A usable face is present but in the wrong bucket: reset the quality streak but keep counting toward
+    /// a nudge (handled by `advanceNoMatchAndMaybeNudge`). "No progress", not "no face".
+    private func resetStreakKeepingNudgeCounter() {
+        lock.lock(); qualityStreak = 0; lock.unlock()
+    }
+
+    /// Mirror the developer live-score readout to main, skipping a hop when the value is unchanged so the
+    /// camera queue isn't dispatching to main on every quiet frame. Called from the camera-queue harvest
+    /// loop only; display-only, never part of the capture decision.
+    private func publishLiveScore(_ value: Double?) {
+        DispatchQueue.main.async {
+            if self.liveScore != value { self.liveScore = value }
         }
     }
 }

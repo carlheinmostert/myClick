@@ -79,6 +79,77 @@ final class RosterStoreTests: XCTestCase {
         XCTAssertEqual(s.all().first?.captures.count, 1, "the existing person is untouched")
     }
 
+    // MARK: - Upsert (idempotent enrolment auto-save)
+
+    func test_upsert_newIdAppends() throws {
+        let s = tempStore()
+        let p = person("A")
+        try s.upsert(p)
+        XCTAssertEqual(s.all().map(\.name), ["A"], "upsert with a new id appends the person")
+        XCTAssertEqual(s.all().count, 1)
+    }
+
+    func test_upsert_existingIdReplacesCapturesAndNameInPlace_noDuplicate() throws {
+        let s = tempStore()
+        let original = EnrolledPerson(name: "A", captures: [capture(0.1)])
+        try s.upsert(original)
+
+        // Same id, different name + a fuller capture set: replace in place, no second record.
+        let fresh = (0..<6).map { i in capture(Float(i)) }
+        let updated = EnrolledPerson(id: original.id, name: "Annie", captures: fresh)
+        try s.upsert(updated)
+
+        XCTAssertEqual(s.all().count, 1, "upsert by an existing id never creates a duplicate")
+        let stored = s.all().first
+        XCTAssertEqual(stored?.id, original.id, "the id is preserved")
+        XCTAssertEqual(stored?.name, "Annie", "the name is replaced in place")
+        XCTAssertEqual(stored?.captures.count, 6, "the captures are replaced wholesale")
+    }
+
+    func test_upsert_repeatedSameIdYieldsSingleRecord() throws {
+        // Mirrors the auto-save triggers: completion, Next, leave all commit the same stable id.
+        let s = tempStore()
+        let p = EnrolledPerson(name: "A", captures: [capture(0.1)])
+        try s.upsert(p)
+        try s.upsert(EnrolledPerson(id: p.id, name: "A", captures: [capture(0.2), capture(0.3)]))
+        try s.upsert(EnrolledPerson(id: p.id, name: "A", captures: [capture(0.4)]))
+        XCTAssertEqual(s.all().count, 1, "committing the same person three times leaves one record")
+        XCTAssertEqual(s.all().first?.captures.count, 1, "the latest commit wins")
+    }
+
+    func test_upsert_persistsAcrossInstances() throws {
+        let url = tempURL()
+        let crypto = isolatedCryptoKey()
+        let s1 = RosterStore(fileURL: url, cryptoKey: crypto)
+        let p = person("A")
+        try s1.upsert(p)
+        // A fresh instance over the same file + key reads the upserted person back.
+        let s2 = RosterStore(fileURL: url, cryptoKey: crypto)
+        XCTAssertEqual(s2.all().map(\.name), ["A"])
+    }
+
+    func test_upsert_refusesWhenLoadFailureIsSet_failLoud() throws {
+        // The fail-loud guard is preserved: an unreadable-but-present roster must never be clobbered by an
+        // upsert. Seal under one key, reopen under a stranger key (loadFailure set), then upsert must throw.
+        let url = tempURL()
+        let writer = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
+        try writer.add(person("Original"))
+        let originalBytes = try Data(contentsOf: url)
+
+        let store = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
+        XCTAssertTrue(store.hasUnreadableRoster, "the present-but-undecodable roster is flagged")
+        XCTAssertThrowsError(try store.upsert(person("WouldClobber")),
+                             "upsert over an unreadable roster must fail loud, not silently overwrite it")
+        XCTAssertEqual(try Data(contentsOf: url), originalBytes,
+                       "after the refused upsert the original bytes are still intact")
+
+        // Clean up the preserved-aside copy this test created.
+        let asideFiles = try FileManager.default
+            .contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains(".unreadable-") }
+        for f in asideFiles { try? FileManager.default.removeItem(at: f) }
+    }
+
     // MARK: - Encryption at rest (issue #48)
 
     func test_onDiskBlobIsEncryptedNotPlaintextJSON() throws {
@@ -146,6 +217,59 @@ final class RosterStoreTests: XCTestCase {
         // And a fresh instance reads the now-encrypted file back.
         let reopened = RosterStore(fileURL: url, cryptoKey: crypto)
         XCTAssertEqual(reopened.all().map(\.name), ["Dee", "Eli"])
+    }
+
+    // MARK: - Fail-loud load (data-loss footgun fix)
+
+    func test_missingFile_loadsEmpty_andSaveWorks() throws {
+        // A path with no file is legitimately empty (normal first launch) — no load failure, and a
+        // subsequent add() must succeed and persist.
+        let url = tempURL()
+        let crypto = isolatedCryptoKey()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+
+        let s = RosterStore(fileURL: url, cryptoKey: crypto)
+        XCTAssertTrue(s.all().isEmpty, "a missing file loads as empty")
+        XCTAssertFalse(s.hasUnreadableRoster, "a missing file is not an unreadable-roster failure")
+        try s.add(person("New"))
+        XCTAssertEqual(s.all().map(\.name), ["New"])
+
+        // And a fresh instance reads it back.
+        let reopened = RosterStore(fileURL: url, cryptoKey: crypto)
+        XCTAssertEqual(reopened.all().map(\.name), ["New"])
+    }
+
+    func test_presentButUndecodableFile_doesNotSilentlyEmptyAndOverwrite() throws {
+        // Write a sealed roster under one key, then open it under a DIFFERENT key so it cannot be decrypted
+        // and is not any known legacy plaintext shape. The store must NOT start empty-and-overwritable: it
+        // flags the failure, preserves the original bytes aside, and a save() must refuse to clobber.
+        let url = tempURL()
+        let writer = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
+        try writer.add(person("Original"))
+        let originalBytes = try Data(contentsOf: url)
+
+        // Open with a stranger key: the bytes exist but decrypt fails, and they are not legacy plaintext.
+        let store = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
+        XCTAssertTrue(store.all().isEmpty, "an unreadable roster yields no readable people")
+        XCTAssertTrue(store.hasUnreadableRoster,
+                      "a present-but-undecodable roster is flagged as a load failure, not legitimately empty")
+
+        // The original file must still be intact on disk (NOT silently emptied), AND a save() must throw
+        // rather than overwrite it — so an enrolment can never clobber an unreadable-but-present roster.
+        XCTAssertEqual(try Data(contentsOf: url), originalBytes,
+                       "the present roster file is left intact, not silently emptied")
+        XCTAssertThrowsError(try store.add(person("WouldClobber")),
+                             "saving over an unreadable roster must fail loud, not silently overwrite it")
+        XCTAssertEqual(try Data(contentsOf: url), originalBytes,
+                       "after the refused save the original bytes are still intact")
+
+        // The original bytes were also preserved aside under roster.unreadable-<n>.bin.
+        let asideFiles = try FileManager.default
+            .contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains(".unreadable-") }
+        XCTAssertFalse(asideFiles.isEmpty, "the unreadable roster is preserved aside for recovery")
+        // Clean up the aside copies this test created.
+        for f in asideFiles { try? FileManager.default.removeItem(at: f) }
     }
 
     func test_migratesDoubleLegacyPlaintextTemplatesBagToEncrypted() throws {

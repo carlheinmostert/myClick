@@ -17,9 +17,15 @@ final class AppSettings: ObservableObject {
     private let defaults: UserDefaults
     private static let captureDebugKey = "showCaptureDebug"
     private static let shutterLatencyKey = "showShutterLatency"
+    private static let captureThresholdKey = "captureThreshold"
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
     #endif
+
+    /// The default composite capture threshold (0...1) on the enrolment harvest score. Mirrors the
+    /// `EnrolmentModel` default; an absent UserDefaults key seeds from this so a first run never reads the
+    /// nonsense 0.0 that `UserDefaults.double` returns for a missing key.
+    static let captureThresholdDefault: Double = 0.5
 
     /// The review next-card style. Standardised on Exposé (issue #71): the "Next-card style" setting was
     /// removed, so this is now a fixed value rather than a stored/user-selectable preference.
@@ -37,6 +43,17 @@ final class AppSettings: ObservableObject {
     /// build number alone unless this is turned on (issue #71). A fuller developer panel is parked in #102.
     @Published var showShutterLatency: Bool {
         didSet { defaults.set(showShutterLatency, forKey: Self.shutterLatencyKey) }
+    }
+
+    /// The live composite capture threshold (0...1) the enrolment harvest loop uses to decide whether a
+    /// frame is good enough to fill a slot. Surfaced as a slider in Settings > Developer (dev builds only),
+    /// but the value itself is NOT compiled out: `EnrolmentModel` (a production file) reads it every run,
+    /// defaulting to `captureThresholdDefault` (0.5) when the key is unset. UserDefaults-backed so it
+    /// survives relaunch, and `@Published` so the enrolment view can mirror live drags onto the model
+    /// without a re-arm. In a release build the slider is gone, so this simply stays at 0.5 unless a prior
+    /// developer build wrote a different value — acceptable, because the public default is the constant.
+    @Published var captureThreshold: Double {
+        didSet { defaults.set(captureThreshold, forKey: Self.captureThresholdKey) }
     }
 
     #if MYCLICK_DEVELOPER
@@ -61,6 +78,13 @@ final class AppSettings: ObservableObject {
         self.defaults = defaults
         self.showCaptureDebug = defaults.bool(forKey: Self.captureDebugKey)   // absent key -> false
         self.showShutterLatency = defaults.bool(forKey: Self.shutterLatencyKey) // absent key -> false
+        // Absent key -> use the 0.5 default (UserDefaults.double returns 0.0 for a missing key, which would
+        // mean "capture every frame"), so seed explicitly from the constant on first run.
+        if defaults.object(forKey: Self.captureThresholdKey) == nil {
+            self.captureThreshold = Self.captureThresholdDefault
+        } else {
+            self.captureThreshold = defaults.double(forKey: Self.captureThresholdKey)
+        }
         #if MYCLICK_DEVELOPER
         // Absent key -> use the calibrated default (UserDefaults.double returns 0.0 for a missing key,
         // which would be a nonsense threshold), so seed explicitly from the constant on first run.
