@@ -162,6 +162,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// live preview but NO biometric processing happens — frames are display-only. Arming is the
     /// deliberate, consented step that begins face detection / cropping / embedding.
     @Published private(set) var isCapturing: Bool = false
+    /// The live "get ready" countdown shown ONCE before harvesting begins: 3, then 2, then 1, then nil.
+    /// nil whenever no countdown is running. While non-nil the camera preview runs but `isCapturing`
+    /// stays false, so the harvest loop's `guard isCapturing` blocks ALL detection / cropping / embedding —
+    /// the countdown is a pure get-ready beat with no biometric processing. Only `start()` (entering
+    /// capture) triggers it; "Next" (`beginNextPerson()`) re-arms instantly with NO countdown.
+    @Published private(set) var countdown: Int?
     /// Backwards-compatible alias the view (and tests) switch on for the armed UI. Mirrors `isCapturing`.
     var hasStarted: Bool { isCapturing }
     /// The camera the user picked. nil until they choose, which keeps Start disabled. The live preview
@@ -263,6 +269,16 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// (a monotonic, unaffected-by-wall-clock-changes timebase).
     var now: () -> Double = { CACurrentMediaTime() }
 
+    /// The starting count for the one-time "get ready" countdown that plays when the user taps Start (3 ->
+    /// 2 -> 1 -> harvest). A pre-harvest beat so the operator can frame the person before any capture; no
+    /// biometric processing happens during it.
+    static let countdownStart = 3
+
+    /// Seconds between countdown ticks. An instance var (not a constant) so tests can shrink it to keep the
+    /// suite fast and non-flaky; production uses one second per number.
+    // TODO(tune-on-device): countdown tick duration / overall get-ready feel — tune with Carl on device.
+    var countdownTickSeconds: Double = 1.0
+
     /// After this many consecutive frames with a usable face that matches NO still-needed slot, surface a
     /// single calm nudge toward the next empty slot. Keeps the live screen quiet most of the time.
     private let nudgeAfterFrames = 12
@@ -315,6 +331,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
         var bestPitch: Double
     }
     private var captureWindow: CaptureWindow?
+
+    /// The in-flight one-time get-ready countdown, or nil when none is running. Stored so every teardown
+    /// (`stop()`, `reset()`, `beginNextPerson()`, `start()` re-entry) can CANCEL it, guaranteeing a count
+    /// that was abandoned mid-flight can never later flip `isCapturing` true after the user has left.
+    private var countdownTask: Task<Void, Never>?
 
     /// - Parameters:
     ///   - existingID: pass an existing person's id to run enrolment in *recapture* mode — the finished
@@ -449,15 +470,51 @@ final class EnrolmentModel: NSObject, ObservableObject {
         if !camera.hasInput { cameraState = .noInput }
     }
 
-    /// Arm capture: the Start button action. The camera is ALREADY running (from powerOnCamera); this
-    /// only flips on biometric processing in the harvest loop. Idempotent and gated on a camera choice.
+    /// Arm capture: the Start button action. The camera is ALREADY running (from powerOnCamera); this only
+    /// flips on biometric processing in the harvest loop — but ONLY after a one-time "get ready" 3-2-1
+    /// countdown so the operator can frame the person first. Throughout the count `isCapturing` stays false,
+    /// so the harvest loop's `guard isCapturing` blocks every detection / crop / embed; the preview still
+    /// updates (above that guard). The countdown is CANCELLABLE: every teardown cancels it (see
+    /// `cancelCountdown`), and the task honours `Task.isCancelled` between ticks, so a count abandoned by
+    /// leaving the screen can never arm capture after the fact. Idempotent: a no-op if already capturing or
+    /// already counting, and gated on a camera choice. "Next" (`beginNextPerson()`) does NOT use this path —
+    /// it re-arms instantly with no countdown. Called on the main thread (the Start button action / tests);
+    /// the countdown itself runs as a `@MainActor` task so its `@Published` mutations stay on main.
     func start() {
-        guard !isCapturing, selectedCamera != nil else { return }
-        isCapturing = true
+        guard !isCapturing, countdown == nil, selectedCamera != nil else { return }
+        let ticks = Self.countdownStart
+        let tick = countdownTickSeconds
+        countdownTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.countdown = ticks
+            var current = ticks
+            while current > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(tick * 1_000_000_000))
+                if Task.isCancelled { return }   // left mid-count: do NOT arm, leave countdown cleared by teardown
+                current -= 1
+                self.countdown = current > 0 ? current : nil
+            }
+            // Reached zero without cancellation: clear the task handle and ONLY NOW arm biometric processing.
+            self.countdownTask = nil
+            self.isCapturing = true
+        }
+    }
+
+    /// Cancel any in-flight get-ready countdown and clear its display state, so a count abandoned mid-flight
+    /// can never later flip `isCapturing` true. Safe to call when no countdown is running. `countdown` is
+    /// @Published, so this hops to main to clear it; the cancelled task's `Task.isCancelled` check then
+    /// prevents it arming even if it had already passed a tick.
+    private func cancelCountdown() {
+        countdownTask?.cancel()
+        countdownTask = nil
+        DispatchQueue.main.async { self.countdown = nil }
     }
 
     func stop() {
         camera.stop()
+        // Cancel any in-flight get-ready countdown FIRST, so leaving mid-count can never arm capture after
+        // the screen is gone (the task's cancellation check blocks the post-tick `isCapturing = true`).
+        cancelCountdown()
         // Privacy invariant (ADR-0004 / Flow A): leaving the screen must not leave any captured crop or
         // snapshot in memory. Confirmation is an explicit action on the review screen; an un-confirmed
         // session is dropped here.
@@ -465,6 +522,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         DispatchQueue.main.async {
             self.nudge = nil
             self.liveScore = nil
+            self.isCapturing = false   // ensure leaving ends disarmed even if a count was mid-flight
         }
     }
 
@@ -488,6 +546,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// is disarmed so beginning biometric capture for the new person is again a deliberate, consented act.
     /// In recapture mode the name is fixed, so it is preserved, not regenerated. Zeroes all snapshots.
     func reset() {
+        cancelCountdown()   // reset disarms: abandon any in-flight get-ready countdown so it can't arm later
         lock.lock()
         captures.removeAll()
         reviews.removeAll()
@@ -517,6 +576,9 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// `reset()`, which disarms (a fresh person there must re-arm via Start). Zeroes all snapshots first
     /// (ADR-0004 / Flow A: no captured crop or snapshot may survive into the next person).
     func beginNextPerson() {
+        // "Next" re-arms INSTANTLY (no countdown). Defensively cancel any stray in-flight count so a leftover
+        // one cannot resolve and disturb the still-armed fresh person; `isCapturing` stays true (set below).
+        cancelCountdown()
         lock.lock()
         captures.removeAll()
         reviews.removeAll()

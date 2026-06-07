@@ -151,6 +151,12 @@ struct EnrolmentView: View {
         ZStack {
             Color.black
             viewport
+            // One-time get-ready countdown, drawn LARGE and centred over the live preview. Neutral colour,
+            // a subtle per-number scale+fade (motion, not colour). No biometric processing runs while this
+            // shows — it is a pure framing beat before the harvest arms.
+            if let count = model.countdown {
+                countdownOverlay(count)
+            }
             // Flip-camera affordance during capture (not in review / pre-arm).
             if model.isCapturing && model.phase != .review {
                 VStack {
@@ -186,6 +192,27 @@ struct EnrolmentView: View {
         }
     }
 
+    /// The large centred get-ready number over the preview. A small "Get ready" caption sits above it. Each
+    /// number scales+fades in (`.id(count)` re-triggers the transition per tick) so the count feels alive —
+    /// motion only, a single neutral colour, no colour-coding.
+    private func countdownOverlay(_ count: Int) -> some View {
+        VStack(spacing: 8) {
+            Text("Get ready")
+                .font(.headline)
+                .foregroundStyle(.white.opacity(0.9))
+            Text("\(count)")
+                .font(.system(size: 96, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .id(count)   // a fresh identity per number so the transition replays each tick
+                .transition(.scale.combined(with: .opacity))
+        }
+        .shadow(radius: 8)
+        .animation(.easeOut(duration: 0.35), value: count)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Get ready, capture starts in \(count)")
+    }
+
     // MARK: - Control panel routing
 
     @ViewBuilder
@@ -194,11 +221,30 @@ struct EnrolmentView: View {
             reviewPanel
         } else if model.isCapturing {
             capturePanel
+        } else if model.countdown != nil {
+            // Get-ready beat: a count is running but biometric processing has NOT started. Show a minimal
+            // "Get ready" panel rather than falling back to the camera-choice panel (the camera is already
+            // chosen) or the live nudge (no harvest is running yet).
+            getReadyPanel
         } else if model.cameraState != .denied && model.cameraState != .noInput {
             chooseCameraPanel
         } else {
             EmptyView()   // the loud message already fills the viewport above
         }
+    }
+
+    /// The minimal control-panel state shown WHILE the get-ready countdown runs (after Start, before the
+    /// harvest arms). The big number itself is drawn over the preview; this keeps the panel quiet and stops
+    /// it flashing the camera-choice panel mid-count. Neutral, no colour.
+    private var getReadyPanel: some View {
+        VStack(spacing: 14) {
+            Text("Get ready...")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.primary)
+                .frame(minHeight: 26)
+            slotStrip   // the six empty slots, so the strip is already in place when harvesting begins
+        }
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: - Pre-arm camera choice

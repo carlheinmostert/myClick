@@ -102,6 +102,126 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertTrue(model.thumbnails.isEmpty, "no slot fills before Start")
     }
 
+    // MARK: - Get-ready countdown (one-time, before harvesting)
+
+    /// Drive main until `cond` holds or the deadline passes, so async countdown ticks land before asserting.
+    private func waitUntil(_ timeout: Double = 2.0, _ cond: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !cond() && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+    }
+
+    func test_start_setsCountdownToThreeAndDoesNotArmImmediately() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        model.countdownTickSeconds = 0.2   // long enough to observe the count before it arms
+        model.selectCamera(.myself)
+        model.start()
+        // The count begins at 3 and capture is NOT yet armed.
+        waitUntil { model.countdown == 3 }
+        XCTAssertEqual(model.countdown, 3, "Start opens the get-ready countdown at 3")
+        XCTAssertFalse(model.isCapturing, "Start does NOT arm capture until the countdown completes")
+    }
+
+    func test_countdown_doesNotHarvestWhileCounting() {
+        // No detection / embed / slot fill may happen while the get-ready count is running — isCapturing is
+        // false, so the harvest loop's guard blocks everything. Push a qualifying frame mid-count: nothing fills.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        model.countdownTickSeconds = 0.3
+        model.selectCamera(.myself)
+        model.start()
+        waitUntil { model.countdown != nil }
+        XCTAssertNotNil(model.countdown, "a count is running")
+        // A qualifying straight frame during the count must fill nothing and run no embed.
+        for _ in 0..<5 { pushFrame(model, pipeline, face: face(for: .straight)) }
+        drainMain()
+        XCTAssertEqual(pipeline.embedCount, 0, "no embedding runs while the get-ready count is showing")
+        XCTAssertTrue(model.thumbnails.isEmpty, "no slot fills while the get-ready count is showing")
+        XCTAssertNil(model.windowingPose, "no best-of-window opens during the count")
+    }
+
+    func test_countdown_armsCaptureWhenItReachesZero() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        model.countdownTickSeconds = tinyTick
+        model.selectCamera(.myself)
+        model.start()
+        waitUntil { model.isCapturing }
+        XCTAssertNil(model.countdown, "once the countdown elapses it clears to nil")
+        XCTAssertTrue(model.isCapturing, "once the countdown elapses capture is armed")
+    }
+
+    func test_stop_duringCountdown_cancelsItAndNeverArms() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        model.countdownTickSeconds = 0.3   // slow enough to interrupt mid-count
+        model.selectCamera(.myself)
+        model.start()
+        waitUntil { model.countdown != nil }
+        XCTAssertNotNil(model.countdown, "a count is running")
+        model.stop()
+        // Wait out well past what a full count would have taken; capture must NEVER arm.
+        waitUntil(1.0) { model.countdown == nil }
+        XCTAssertNil(model.countdown, "stop cancels the in-flight countdown")
+        XCTAssertFalse(model.isCapturing, "stop during the countdown leaves capture disarmed")
+        // Belt-and-braces: give the cancelled task ample time, then re-check it never flipped true.
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertFalse(model.isCapturing, "a cancelled countdown can never arm capture after the fact")
+    }
+
+    func test_reset_duringCountdown_cancelsItAndNeverArms() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        model.countdownTickSeconds = 0.3
+        model.selectCamera(.myself)
+        model.start()
+        waitUntil { model.countdown != nil }
+        XCTAssertNotNil(model.countdown, "a count is running")
+        model.reset()
+        waitUntil(1.0) { model.countdown == nil }
+        XCTAssertNil(model.countdown, "reset cancels the in-flight countdown")
+        XCTAssertFalse(model.isCapturing, "reset during the countdown leaves capture disarmed")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertFalse(model.isCapturing, "a reset-cancelled countdown can never arm capture after the fact")
+    }
+
+    func test_start_isNoOpWhileAlreadyCounting() {
+        // A second Start while a count is already running must not stack a second countdown.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        model.countdownTickSeconds = 0.3
+        model.selectCamera(.myself)
+        model.start()
+        waitUntil { model.countdown == 3 }
+        model.start()   // second tap: ignored
+        XCTAssertEqual(model.countdown, 3, "a second Start mid-count does not restart the countdown")
+        XCTAssertFalse(model.isCapturing)
+    }
+
+    func test_start_requiresACameraChoice() {
+        // Start with no camera chosen opens no countdown and does not arm.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        model.countdownTickSeconds = tinyTick
+        model.start()   // no selectCamera
+        drainMain()
+        XCTAssertNil(model.countdown, "Start with no camera choice opens no countdown")
+        XCTAssertFalse(model.isCapturing, "Start with no camera choice does not arm")
+    }
+
+    func test_beginNextPerson_doesNotStartACountdown() {
+        // "Next" re-arms instantly: it must NOT open a get-ready countdown, and capture stays armed.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+        model.beginNextPerson()
+        drainMain()
+        XCTAssertNil(model.countdown, "Next does not open a get-ready countdown")
+        XCTAssertTrue(model.isCapturing, "Next keeps capture armed without re-counting")
+    }
+
     // MARK: - Harvest fills slots + reaches review
 
     func test_harvest_qualifyingFramesFillTheMatchingSlot() {
@@ -734,18 +854,35 @@ final class EnrolmentModelTests: XCTestCase {
     }
 
     /// A model wired to a controllable clock. Returns both so the test can advance time. The clock starts at
-    /// a fixed base so windows open at a known instant.
+    /// a fixed base so windows open at a known instant. The get-ready countdown tick is shrunk to a tiny
+    /// value so `arm()` resolves the count near-instantly and the suite stays fast / non-flaky.
     private func makeModel(pipeline: RecognitionPipeline) -> (EnrolmentModel, TestClock) {
         let model = EnrolmentModel(pipeline: pipeline)
+        model.countdownTickSeconds = tinyTick
         let clock = TestClock()
         model.now = clock.read
         return (model, clock)
     }
 
-    /// Arm the model the way the UI does: pick the front camera and tap Start.
+    /// A near-zero countdown tick so the one-time get-ready countdown completes almost instantly in tests
+    /// (the count's behaviour is verified separately; everywhere else we just want past it fast).
+    private let tinyTick: Double = 0.001
+
+    /// Arm the model the way the UI does: pick the front camera, tap Start, then run the get-ready countdown
+    /// to completion so `isCapturing` is true before the test pushes frames. Shrinks the tick (idempotent if
+    /// `makeModel` already did) so the wait is short, then drains main long enough for the 3 ticks to elapse
+    /// and the post-count `isCapturing = true` to land.
     private func arm(_ model: EnrolmentModel) {
+        model.countdownTickSeconds = tinyTick
         model.selectCamera(.myself)
         model.start()
+        // Drain main until the countdown has armed capture (3 tiny ticks + async hops), with a safety bound.
+        let deadline = Date().addingTimeInterval(2.0)
+        while !model.isCapturing && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertTrue(model.isCapturing, "the get-ready countdown should have armed capture")
+        XCTAssertNil(model.countdown, "the countdown clears to nil once it arms")
     }
 
     /// Push one live frame through the delegate with the given detected face. The default camera is front.
