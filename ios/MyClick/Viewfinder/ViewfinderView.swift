@@ -53,7 +53,10 @@ struct ViewfinderView: View {
     /// The shutter button — identical internals in both layouts. Factored out so the portrait bottom
     /// bar and the landscape trailing bar share it.
     @ViewBuilder private var shutterButton: some View {
-        Button { model.shutter() } label: {
+        Button {
+            Haptics.shutter()   // a firmer "you took the shot" tap (issue #100)
+            model.shutter()
+        } label: {
             Circle().fill(.white).frame(width: 72, height: 72)
                 .overlay(Circle().stroke(.black.opacity(0.2), lineWidth: 2))
         }
@@ -63,7 +66,10 @@ struct ViewfinderView: View {
     /// session (camera-flip jam fix, issue #4) so a rapid double-tap can't churn the swap mid-flight;
     /// `CameraSession` also drops the second tap at the source, this just reflects busy in the chrome.
     @ViewBuilder private var flipButton: some View {
-        Button { model.flipCamera() } label: {
+        Button {
+            Haptics.tap()   // light tap on the camera flip (issue #100)
+            model.flipCamera()
+        } label: {
             Image(systemName: "arrow.triangle.2.circlepath.camera")
                 .font(.title2).foregroundStyle(.white).frame(width: 56, height: 56)
                 // Counter-rotate the glyph (not the button frame) so it stays upright in landscape.

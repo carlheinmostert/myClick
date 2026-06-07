@@ -162,7 +162,10 @@ struct EnrolmentView: View {
                 VStack {
                     HStack {
                         Spacer()
-                        Button { model.flipCamera() } label: {
+                        Button {
+                            Haptics.tap()   // light tap on the camera flip (issue #100)
+                            model.flipCamera()
+                        } label: {
                             Image(systemName: "arrow.triangle.2.circlepath.camera")
                                 .font(.title3).foregroundStyle(.white).padding(10)
                                 .background(.black.opacity(0.35), in: Circle())
@@ -259,6 +262,10 @@ struct EnrolmentView: View {
             }
 
             Button(model.isRecapture ? "Start recapture" : "Start capture") {
+                Haptics.shutter()   // firmer "you took the shot" tap as the harvest begins (issue #100);
+                                    // #129's continuous harvest replaced the old per-frame shutter button,
+                                    // so this Start press is the capture-initiating action the shutter feel
+                                    // belongs to now.
                 model.start()
             }
             .buttonStyle(.borderedProminent)
