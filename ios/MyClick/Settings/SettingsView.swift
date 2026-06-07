@@ -32,6 +32,18 @@ struct SettingsView: View {
                 Toggle("Capture quality readout", isOn: $settings.showCaptureDebug)
                 Toggle("Shutter latency", isOn: $settings.showShutterLatency)
 
+                // Match threshold override (dev-only). Live value label + slider over the calibrated
+                // working band, plus a one-tap reset to the 0.40 default. Re-sourced by the camera on its
+                // next open (see ViewfinderModel.start), so there is no per-frame live wiring to do here.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Match threshold: \(settings.matchThresholdOverride, format: .number.precision(.fractionLength(2)))")
+                    Slider(value: $settings.matchThresholdOverride, in: 0.20...0.70, step: 0.01)
+                    Button("Reset to default (0.40)") {
+                        settings.matchThresholdOverride = Matcher.defaultThreshold
+                    }
+                    .font(.footnote)
+                }
+
                 // Export the current decrypted roster as plaintext `[EnrolledPerson]` JSON so it can be
                 // dropped into the test bench at `ios/testbench/fixtures/roster.json`. The file is written
                 // to the temporary directory ONLY (never the persistent app container) — no plaintext
@@ -52,7 +64,7 @@ struct SettingsView: View {
             } header: {
                 Text("Developer")
             } footer: {
-                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment, plus a live camera-state line in the viewfinder. Shutter latency appends the capture time to the build readout. Export roster writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json. Internal builds only.")
+                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment, plus a live camera-state line in the viewfinder. Shutter latency appends the capture time to the build readout. Recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open. Export roster writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json. Internal builds only.")
             }
             #endif
         }

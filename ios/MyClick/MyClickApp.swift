@@ -10,6 +10,17 @@ struct MyClickApp: App {
     // built yet — that is a separate, larger track.
     @State private var showClicksComingSoon = false
 
+    /// Match threshold for the enrolment-side RosterListView pipeline. Production reads the calibrated
+    /// `Matcher.defaultThreshold` constant; developer builds read the live Settings > Developer slider
+    /// override so enrolment matching tracks the same value as the camera. Dev branch compiled out of release.
+    private var rosterMatchThreshold: Double {
+        #if MYCLICK_DEVELOPER
+        settings.effectiveMatchThreshold
+        #else
+        RecognitionConfig.default.matchThreshold
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             NavigationStack {
@@ -19,7 +30,11 @@ struct MyClickApp: App {
                             NavigationLink {
                                 RosterListView(
                                     store: viewfinder.store,
-                                    pipeline: DefaultRecognitionPipeline(threshold: RecognitionConfig.default.matchThreshold),
+                                    // Production: the calibrated `Matcher.defaultThreshold` constant via
+                                    // RecognitionConfig. Developer builds: the live Settings > Developer
+                                    // slider override, so enrolment-side matching tracks the same value the
+                                    // camera uses. The override branch is compiled out of release.
+                                    pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
                                     onChange: { viewfinder.refreshRoster() }
                                 )
                             } label: {

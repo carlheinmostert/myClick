@@ -3,10 +3,10 @@
 public struct Matcher {
     /// The canonical match threshold — RecognitionKit is the single source of truth. The app's
     /// `RecognitionConfig.matchThreshold` and the test bench both derive from this so there is exactly
-    /// one number to tune. Calibrated on real faces: same-person cosine ~0.38 (one template), stranger
-    /// ~0.10; 0.30 sits between, above strangers and below same-person. The bench's threshold sweep
-    /// (precision/recall vs ground truth) exists to re-tune this value.
-    public static let defaultThreshold: Double = 0.30
+    /// one number to tune. Calibrated on the test bench (#104): strangers score <=~0.32, genuine matches
+    /// >=~0.47; 0.40 sits in the clean gap (precision 1.00, recall 0.67 on the labelled set). Single
+    /// source of truth — app + bench both read this.
+    public static let defaultThreshold: Double = 0.40
 
     public let threshold: Double
     public init(threshold: Double) { self.threshold = threshold }

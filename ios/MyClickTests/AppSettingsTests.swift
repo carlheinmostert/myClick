@@ -1,6 +1,9 @@
 // MyClickTests/AppSettingsTests.swift
 import XCTest
 @testable import MyClick
+#if MYCLICK_DEVELOPER
+import RecognitionKit
+#endif
 
 final class AppSettingsTests: XCTestCase {
     private func suite() -> UserDefaults {
@@ -25,4 +28,29 @@ final class AppSettingsTests: XCTestCase {
         let b = AppSettings(defaults: d)
         XCTAssertTrue(b.showShutterLatency)
     }
+
+    #if MYCLICK_DEVELOPER
+    // The dev-only threshold override seeds from the calibrated constant on first run (an absent key must
+    // NOT read back as 0.0, which would be a nonsense threshold), and `effectiveMatchThreshold` mirrors it.
+    func test_matchThresholdOverrideDefaultsToConstant() {
+        let s = AppSettings(defaults: suite())
+        XCTAssertEqual(s.matchThresholdOverride, Matcher.defaultThreshold, accuracy: 1e-9)
+        XCTAssertEqual(s.effectiveMatchThreshold, Matcher.defaultThreshold, accuracy: 1e-9)
+    }
+
+    func test_matchThresholdOverridePersistsAndStaticReaderMatches() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.matchThresholdOverride = 0.55
+        let b = AppSettings(defaults: d)
+        XCTAssertEqual(b.matchThresholdOverride, 0.55, accuracy: 1e-9)
+        // The construction-time static reader sees the same persisted value the instance does.
+        XCTAssertEqual(AppSettings.storedEffectiveMatchThreshold(defaults: d), 0.55, accuracy: 1e-9)
+    }
+
+    func test_storedEffectiveMatchThresholdDefaultsToConstantWhenUnset() {
+        XCTAssertEqual(AppSettings.storedEffectiveMatchThreshold(defaults: suite()),
+                       Matcher.defaultThreshold, accuracy: 1e-9)
+    }
+    #endif
 }

@@ -52,8 +52,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     let store: RosterStore
     let camera = CameraSession()
     let reviewQueue: ReviewQueue
-    private let processor: FrameProcessor
-    private let capturePipeline: CapturePipeline
+    // Rebuilt on each camera open (`start()`) so a developer threshold change applies on the next open
+    // (see `rebuildPipelines`). `var` rather than `let` purely to allow that re-source; the rebuild only
+    // swaps the threshold VALUE — the detect/embed/match kernel and obscurers are unchanged. Read on the
+    // camera background queue (the frame callback) and rewritten on the main thread, so access is guarded
+    // by `pipelineLock` to keep the swap race-free on the obscure-decision path (mirrors `rosterLock`).
+    private var processor: FrameProcessor
+    private var capturePipeline: CapturePipeline
+    private let pipelineLock = NSLock()
     private let rosterLock = NSLock()
     private var rosterSnapshot: [EnrolledPerson] = []
 
@@ -84,11 +90,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
     @MainActor
     init(threshold: Double = RecognitionConfig.default.matchThreshold, store: RosterStore = RosterStore()) {
         self.store = store
-        let pipeline = DefaultRecognitionPipeline(threshold: threshold)
-        // Live viewfinder: fast feathered-ellipse mask (no per-frame ML).
-        self.processor = FrameProcessor(pipeline: pipeline, obscurer: EllipseObscurer())
-        self.capturePipeline = CapturePipeline(
-            processor: CaptureProcessor(detector: TiledFaceDetector(), pipeline: pipeline))
+        (self.processor, self.capturePipeline) = Self.buildPipelines(threshold: threshold)
         // Saved/review (the only artefact that leaves the device): person-segmentation head cutout,
         // with ellipse then rectangle fallbacks built in.
         self.reviewQueue = ReviewQueue(obscurer: SegmentationObscurer(), saver: PhotoLibrarySaver())
@@ -101,8 +103,62 @@ final class ViewfinderModel: NSObject, ObservableObject {
         startObservingOrientation()
     }
 
-    func start() { camera.configure(); camera.start() }
+    func start() {
+        // Re-source the recognition threshold on each camera open. In production this is the calibrated
+        // `Matcher.defaultThreshold` constant (unchanged from build time); in developer builds it picks up
+        // the live Settings > Developer slider override, so changing the slider and re-opening the camera
+        // takes effect — exactly what the slider footer promises ("Applies on next camera open").
+        rebuildPipelines(threshold: Self.currentThreshold())
+        camera.configure(); camera.start()
+    }
     func stop() { camera.stop() }
+
+    /// Builds the live-viewfinder `FrameProcessor` and the still `CapturePipeline` from one shared
+    /// `DefaultRecognitionPipeline` at the given threshold. Constructing the pipeline is cheap — the
+    /// MobileFaceNet model is a lazily-loaded singleton (`FaceEmbedder` -> `MobileFaceNetEmbedder.shared`),
+    /// so this only swaps the matcher's threshold value; no model reload. The obscurers (live = fast
+    /// feathered-ellipse, capture = the still path) are unchanged regardless of threshold. Nonisolated:
+    /// nothing here touches actor-isolated state (the `CapturePipeline` actor's init is nonisolated), so
+    /// it can run from `start()` on whatever thread `.onAppear` delivers.
+    private static func buildPipelines(threshold: Double) -> (FrameProcessor, CapturePipeline) {
+        let pipeline = DefaultRecognitionPipeline(threshold: threshold)
+        let processor = FrameProcessor(pipeline: pipeline, obscurer: EllipseObscurer())
+        let capture = CapturePipeline(
+            processor: CaptureProcessor(detector: TiledFaceDetector(), pipeline: pipeline))
+        return (processor, capture)
+    }
+
+    /// Re-source the recognition pipelines at a (possibly) new threshold. Called on camera open so a
+    /// developer override applies on the next open / next capture. Only the threshold VALUE changes —
+    /// the recognition decision logic in `Matcher`/`RecognitionEngine` is untouched. Written under
+    /// `pipelineLock` because the frame callback reads these on the camera queue. Nonisolated: the write
+    /// is serialised by the lock, not by the main actor, so it is safe to call from `start()`.
+    private func rebuildPipelines(threshold: Double) {
+        let built = Self.buildPipelines(threshold: threshold)
+        pipelineLock.lock(); (self.processor, self.capturePipeline) = built; pipelineLock.unlock()
+    }
+
+    /// Lock-guarded snapshots of the current pipelines, for the readers that run off the main thread
+    /// (the frame callback on the camera queue; the capture task). A struct copy under the lock, used
+    /// outside it — so a concurrent `rebuildPipelines` swap can never tear the reference.
+    private func currentProcessor() -> FrameProcessor {
+        pipelineLock.lock(); defer { pipelineLock.unlock() }; return processor
+    }
+    private func currentCapturePipeline() -> CapturePipeline {
+        pipelineLock.lock(); defer { pipelineLock.unlock() }; return capturePipeline
+    }
+
+    /// The recognition match threshold the pipeline should use right now. Production: the calibrated
+    /// `Matcher.defaultThreshold` constant via `RecognitionConfig`. Developer builds: the live
+    /// Settings > Developer slider override (persisted in `UserDefaults`), read at camera-open time. The
+    /// override branch is compiled out of release, so the public build can only ever use the constant.
+    private static func currentThreshold() -> Double {
+        #if MYCLICK_DEVELOPER
+        return AppSettings.storedEffectiveMatchThreshold()
+        #else
+        return RecognitionConfig.default.matchThreshold
+        #endif
+    }
 
     // MARK: Device-orientation -> glyph counter-rotation
     //
@@ -213,7 +269,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // placeholder RESOLVES in place to the finished, safe card; on failure it is MARKED failed
             // (loud, held, never leaked). Either way the in-flight count drops.
             do {
-                let (item, ms) = try await self.capturePipeline.run(original: original, roster: roster)
+                let (item, ms) = try await self.currentCapturePipeline().run(original: original, roster: roster)
                 await MainActor.run {
                     self.processingCount -= 1
                     self.lastCaptureMs = ms
@@ -272,8 +328,9 @@ extension ViewfinderModel: CameraSessionDelegate {
         // background queue) and publish on main; #if-gated in the view, but cheap enough to always keep
         // current so the gated overlay never shows a stale string.
         let camState = s.debugCameraState
-        // Fail-closed: a nil result publishes nil (no clear frame).
-        let result = processor.process(frame, roster: currentRoster())
+        // Fail-closed: a nil result publishes nil (no clear frame). Snapshot the processor under the lock
+        // so a concurrent threshold re-source (camera re-open) can't tear the struct reference.
+        let result = currentProcessor().process(frame, roster: currentRoster())
         DispatchQueue.main.async {
             self.displayImage = result?.image
             self.debugCamera = camState
