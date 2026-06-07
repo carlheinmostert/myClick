@@ -20,6 +20,21 @@ final class RosterStore {
     private let key: SymmetricKey
     private var people: [EnrolledPerson]
 
+    /// True when an EXISTING roster file was present on disk but could not be decrypted/decoded into any
+    /// known shape, so it was preserved aside (see `load`) and `people` is empty NOT because the user has
+    /// no enrolments but because we could not read them. The UI can surface this loudly; crucially, while
+    /// it is true the store must never let an enrolment overwrite the (preserved) original. nil/false means
+    /// "legitimately empty" (no file yet) — the normal first-launch state.
+    private(set) var loadFailure: Error?
+    var hasUnreadableRoster: Bool { loadFailure != nil }
+
+    /// Raised when an existing-but-unreadable roster file was found. The unreadable file is preserved aside
+    /// (renamed to `roster.unreadable-<n>.bin`); we never silently empty-and-overwrite a present roster.
+    struct UnreadableRosterError: Error {
+        /// Where the original unreadable bytes were preserved.
+        let preservedAt: URL
+    }
+
     init(fileURL: URL? = nil, cryptoKey: RosterCryptoKey = RosterCryptoKey()) {
         self.fileURL = fileURL ?? FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -31,14 +46,49 @@ final class RosterStore {
         } catch {
             fatalError("RosterStore: could not establish roster encryption key: \(error)")
         }
-        self.people = Self.load(from: self.fileURL, key: self.key)
-        migratePlaintextIfNeeded()
+        // load() distinguishes "no file -> legitimately empty" from "file exists but unreadable -> error".
+        switch Self.load(from: self.fileURL, key: self.key) {
+        case .loaded(let people):
+            self.people = people
+            self.loadFailure = nil
+            migratePlaintextIfNeeded()
+        case .empty:
+            self.people = []
+            self.loadFailure = nil
+            // A missing file may still be a legacy plaintext one waiting to migrate (it isn't, if it's
+            // truly missing — migrate guards on `people.isEmpty` then re-reads the same path and no-ops).
+            migratePlaintextIfNeeded()
+        case .unreadable(let preservedAt):
+            // An EXISTING roster we could not decrypt/decode in any known shape. Do NOT start empty in a
+            // way that lets the next save() clobber it: keep `people` empty (we genuinely can't read the
+            // enrolments) but record the failure so callers fail loud and never overwrite. The original
+            // bytes are already preserved aside at `preservedAt`.
+            self.people = []
+            self.loadFailure = UnreadableRosterError(preservedAt: preservedAt)
+        }
     }
 
     func all() -> [EnrolledPerson] { people }
 
     func add(_ person: EnrolledPerson) throws {
         people.append(person)
+        try save()
+    }
+
+    /// Idempotent persistence for the continuous-harvest enrolment flow. If a person with the same `id`
+    /// already exists, replace their `captures` AND `name` in place; otherwise append. Then `save()`.
+    /// Committing the same person repeatedly (the auto-save triggers all funnel here) therefore yields a
+    /// single roster record — no duplicates — because the enrolment session holds one stable id.
+    ///
+    /// Respects the same fail-loud guard as every other writer: `save()` refuses to clobber a
+    /// present-but-unreadable roster (`loadFailure` set), so this throws rather than silently overwrite.
+    func upsert(_ person: EnrolledPerson) throws {
+        if let i = people.firstIndex(where: { $0.id == person.id }) {
+            people[i].captures = person.captures
+            people[i].name = person.name
+        } else {
+            people.append(person)
+        }
         try save()
     }
 
@@ -64,6 +114,12 @@ final class RosterStore {
     }
 
     private func save() throws {
+        // Never let an enrolment clobber a present-but-unreadable roster. If load() found an existing file
+        // it could not decrypt/decode, `loadFailure` is set and the original bytes are preserved aside;
+        // overwriting the file here would destroy them. Fail loud instead (no silent data loss).
+        if let loadFailure {
+            throw loadFailure
+        }
         try FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let plaintext = try JSONEncoder().encode(people)
@@ -72,17 +128,74 @@ final class RosterStore {
         try combined.write(to: fileURL, options: .atomic)
     }
 
-    /// Decrypts the sealed roster in memory. Returns `[]` for a missing/corrupt file or for a
-    /// legacy *plaintext* file (sealed or unsealed) — the plaintext cases are recovered separately
-    /// by `migratePlaintextIfNeeded`, which also re-seals them in place. Only the current sealed
-    /// labelled-capture shape is decoded here.
-    private static func load(from url: URL, key: SymmetricKey) -> [EnrolledPerson] {
-        guard let data = try? Data(contentsOf: url),
-              let box = try? AES.GCM.SealedBox(combined: data),
-              let plaintext = try? AES.GCM.open(box, using: key),
-              let decoded = try? JSONDecoder().decode([EnrolledPerson].self, from: plaintext)
-        else { return [] }
-        return decoded
+    /// The outcome of reading the on-disk roster, which the initialiser must tell apart so an enrolment
+    /// can never silently empty-and-overwrite a roster that merely can't be read.
+    private enum LoadResult {
+        /// The current sealed labelled-capture shape decoded cleanly.
+        case loaded([EnrolledPerson])
+        /// No file on disk yet — legitimately empty (normal first launch). A subsequent save() is safe.
+        case empty
+        /// A file EXISTS but did not decode as the sealed shape OR any known legacy plaintext shape. The
+        /// original bytes have been preserved aside at the associated URL; a save() must refuse to clobber.
+        case unreadable(preservedAt: URL)
+    }
+
+    /// Reads the roster, distinguishing "no file" from "file present but unreadable". The sealed
+    /// labelled-capture shape is decoded here. A present file that is NOT the sealed shape is left for
+    /// `migratePlaintextIfNeeded` to recover (the two legacy plaintext shapes); only when it is neither a
+    /// sealed roster NOR a recognised legacy shape is it treated as unreadable and preserved aside.
+    private static func load(from url: URL, key: SymmetricKey) -> LoadResult {
+        // No file -> legitimately empty (first launch). Use the path's existence, not a read failure, so a
+        // genuinely missing file is never confused with a present-but-unreadable one.
+        guard FileManager.default.fileExists(atPath: url.path) else { return .empty }
+        guard let data = try? Data(contentsOf: url) else {
+            // The path exists but the bytes can't be read at all. Treat as unreadable, preserve aside.
+            return .unreadable(preservedAt: preserveUnreadable(at: url, data: nil))
+        }
+
+        // 1. Current sealed labelled-capture shape.
+        if let box = try? AES.GCM.SealedBox(combined: data),
+           let plaintext = try? AES.GCM.open(box, using: key),
+           let decoded = try? JSONDecoder().decode([EnrolledPerson].self, from: plaintext) {
+            return .loaded(decoded)
+        }
+
+        // 2. A present file that is NOT the sealed shape but IS a recognised legacy PLAINTEXT shape — leave
+        //    it for migratePlaintextIfNeeded to recover + re-seal. We report .empty (people start empty,
+        //    no loadFailure) so the migration path can re-read and upgrade it; the file is untouched here.
+        let decoder = JSONDecoder()
+        if let current = try? decoder.decode([EnrolledPerson].self, from: data), !current.isEmpty {
+            return .empty
+        }
+        if let legacy = try? decoder.decode([LegacyPerson].self, from: data), !legacy.isEmpty {
+            return .empty
+        }
+
+        // 3. A present file that is neither the sealed shape nor any known legacy shape (e.g. wrong key,
+        //    truncated, or corrupted ciphertext). Do NOT return empty-and-overwritable: preserve the
+        //    original bytes aside and flag it unreadable so a save() can never destroy a present roster.
+        return .unreadable(preservedAt: preserveUnreadable(at: url, data: data))
+    }
+
+    /// Move an unreadable-but-present roster file aside to `roster.unreadable-<n>.bin` (the next free
+    /// index) so an enrolment cannot overwrite it, and return where it landed. Best-effort copy: if even
+    /// the copy fails we still report the would-be path, and `save()` still refuses to clobber the original
+    /// in place because `loadFailure` is set regardless.
+    private static func preserveUnreadable(at url: URL, data: Data?) -> URL {
+        let dir = url.deletingLastPathComponent()
+        let base = url.deletingPathExtension().lastPathComponent   // "roster"
+        var index = 1
+        var dest = dir.appendingPathComponent("\(base).unreadable-\(index).bin")
+        while FileManager.default.fileExists(atPath: dest.path) {
+            index += 1
+            dest = dir.appendingPathComponent("\(base).unreadable-\(index).bin")
+        }
+        if let data {
+            try? data.write(to: dest, options: .atomic)
+        } else {
+            try? FileManager.default.copyItem(at: url, to: dest)
+        }
+        return dest
     }
 
     /// One-time upgrade for any on-disk roster that is still *plaintext* (the file pre-dates

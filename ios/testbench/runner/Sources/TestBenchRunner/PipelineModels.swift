@@ -10,6 +10,40 @@ struct FaceResult: Codable {
     let score: Double
     /// Name of the matched person for a recognised face; nil for a stranger.
     let name: String?
+    /// The best-matching roster person REGARDLESS of threshold — populated even for a stranger
+    /// (sub-threshold). This is the telemetry the threshold sweep needs: re-classifying a face at an
+    /// arbitrary threshold requires the best candidate's identity + score, which `decision`/`name`
+    /// discard once a sub-threshold match collapses to "stranger". Mirrors RecognitionKit's
+    /// `RecognizedFace.bestPersonName` / `.bestScore`. Optional with safe defaults so old sidecars
+    /// (written before this field existed) still decode.
+    let bestPerson: String?
+    /// Best cosine similarity over the whole roster, regardless of threshold (`-1` when none).
+    let bestScore: Double
+
+    init(box: [Double], decision: String, score: Double, name: String?,
+         bestPerson: String? = nil, bestScore: Double = -1) {
+        self.box = box
+        self.decision = decision
+        self.score = score
+        self.name = name
+        self.bestPerson = bestPerson
+        self.bestScore = bestScore
+    }
+
+    // Custom decoding so sidecars written before bestPerson/bestScore existed still parse
+    // (the VerdictServer re-reads old run sidecars to rebuild its hash index).
+    enum CodingKeys: String, CodingKey {
+        case box, decision, score, name, bestPerson, bestScore
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        box = try c.decode([Double].self, forKey: .box)
+        decision = try c.decode(String.self, forKey: .decision)
+        score = try c.decode(Double.self, forKey: .score)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        bestPerson = try c.decodeIfPresent(String.self, forKey: .bestPerson)
+        bestScore = try c.decodeIfPresent(Double.self, forKey: .bestScore) ?? -1
+    }
 }
 
 struct PhotoSidecar: Codable {
