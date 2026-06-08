@@ -2,8 +2,11 @@ import SwiftUI
 import UIKit
 
 extension Color {
-    /// Provisional brand accent (homefit coral #FF6B35). Single source of truth; the final
-    /// myClick accent is pending the brand sprint. Change here only.
+    /// RETIRED (issue #135 — "no coral anywhere"). This was the provisional homefit coral (#FF6B35),
+    /// borrowed while the real myClick signature colour waits on the brand sprint. Every consumer now
+    /// uses plain white instead, so this constant is unreferenced. Kept only so the value is documented;
+    /// DO NOT reintroduce it as a UI colour — coral is homefit's accent, never myClick's. The final
+    /// signature colour (NOT coral) lands at the brand sprint and gets its own named token then.
     static let brandAccent = Color(red: 1.0, green: 107.0 / 255.0, blue: 53.0 / 255.0)
 
     /// The review-screen control accent — the orange the sorting-table edge docks (Save/Discard) are
@@ -13,9 +16,9 @@ extension Color {
     static let dockAccent = Color(red: 0xF4 / 255.0, green: 0x8C / 255.0, blue: 0x37 / 255.0)
 }
 
-/// The same provisional brand accent for UIKit layers (the build-45 marker annotation view inside the
-/// scroll view's zooming content draws its handle buttons with this). Mirrors `Color.brandAccent`
-/// exactly — change the RGB in ONE place if the brand-sprint accent lands.
+/// RETIRED (issue #135 — "no coral anywhere"). UIKit mirror of the old provisional coral, used by the
+/// marker annotation view's handle buttons; those are now white. Unreferenced — kept only to document
+/// the value. DO NOT reintroduce as a UI colour.
 let brandAccentUIColor = UIColor(red: 1.0, green: 107.0 / 255.0, blue: 53.0 / 255.0, alpha: 1.0)
 
 /// Shared tactile feedback for the camera action buttons (issue #100). A single helper so the shutter,

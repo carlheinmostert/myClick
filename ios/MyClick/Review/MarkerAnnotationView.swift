@@ -84,7 +84,7 @@ final class MarkerAnnotationView: UIView {
     /// Per-marker caption pills (issue #3), keyed by face id. Present ONLY for a marker whose `caption`
     /// is non-empty (a recognised person). Display-only, never interactive — they sit below the face and
     /// counter-scale like the stroke so they hold a constant screen size at any zoom. Mirrors the live
-    /// viewfinder caption (coral text on a dark capsule, small semibold).
+    /// viewfinder caption (white text on a dark capsule, small semibold; issue #135, no coral).
     private var captionViews: [UUID: CaptionPill] = [:]
     /// The three handle buttons for the selected manual ellipse (move / resize / delete). Recreated when
     /// the selection changes; empty when nothing is selected.
@@ -231,13 +231,15 @@ final class MarkerAnnotationView: UIView {
 
     private func makeHandle(_ symbol: String) -> UIView {
         let circle = UIView()
-        circle.backgroundColor = brandAccentUIColor
+        // No coral anywhere (issue #135): the manual-ellipse handle is a white circle with a black glyph,
+        // inverting the old coral-circle / white-glyph treatment so the glyph stays legible on white.
+        circle.backgroundColor = .white
         circle.layer.cornerRadius = Self.handleSize / 2
         circle.frame = CGRect(x: 0, y: 0, width: Self.handleSize, height: Self.handleSize)
         circle.isUserInteractionEnabled = true
         let glyph = UIImageView(image: UIImage(systemName: symbol,
                                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)))
-        glyph.tintColor = .white
+        glyph.tintColor = .black
         glyph.contentMode = .center
         glyph.frame = circle.bounds
         glyph.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -471,7 +473,7 @@ final class CaptionPill: UIView {
         super.init(frame: frame)
         isUserInteractionEnabled = false        // display-only: never swallow a tap
         backgroundColor = UIColor.black.withAlphaComponent(0.45)   // viewfinder: .black.opacity(0.45)
-        label.textColor = brandAccentUIColor                       // viewfinder: Color.brandAccent
+        label.textColor = .white                                   // viewfinder: white (issue #135, no coral)
         // .caption ~ 12pt; .semibold weight — matches `.font(.caption.weight(.semibold))`.
         label.font = .systemFont(ofSize: 12, weight: .semibold)
         label.numberOfLines = 1

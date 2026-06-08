@@ -113,7 +113,7 @@ struct CardStackBackground: View {
 /// on-screen). It is bound DIRECTLY to the live scrub (no spring/animation), so it tracks the finger
 /// instantly instead of lagging behind a per-frame spring. The strip thumbnails themselves stay at
 /// their resting FIT size (no scale-up, no fisheye); at rest the current item is ringed in
-/// `Color.brandAccent`. The preview disappears on drag end.
+/// white (issue #135 — no coral anywhere). The preview disappears on drag end.
 ///
 /// FIX 1 (scrubber lag) — DECOUPLE the live preview from the heavy current-card swap:
 ///  - Both the strip thumbs AND the floating preview render from `ScrubThumbnailCache` (cached,
@@ -175,14 +175,15 @@ struct UpcomingStrip: View {
                 let isCurrent = i == currentIndex
                 let cx = ScrubberLayout.centreX(i, count: items.count, availableWidth: availableWidth)
                 // Thumbnails stay at their RESTING fit size — no scale-up, no fisheye (build 38). The
-                // current item is ringed in the accent; everything else rests dimmer. Rendered from
+                // current item is ringed in white; everything else rests dimmer. Rendered from
                 // the cached obscured thumbnail (FIX 1), so the strip never re-blurs during a scrub.
+                // No coral anywhere (issue #135): the selected ring is white, not coral.
                 thumbImage(item)?.resizable().scaledToFill()
                     .frame(width: thumb, height: thumb)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay {
                         RoundedRectangle(cornerRadius: 8)
-                            .stroke(Color.brandAccent, lineWidth: isCurrent ? 3 : 0)
+                            .stroke(Color.white, lineWidth: isCurrent ? 3 : 0)
                     }
                     .opacity(isCurrent ? 1 : 0.7)
                     .position(x: cx, y: Self.bandHeight / 2)
@@ -229,7 +230,8 @@ struct UpcomingStrip: View {
                 .frame(width: Self.previewSize, height: Self.previewSize)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 12).stroke(Color.brandAccent, lineWidth: 3)
+                    // No coral anywhere (issue #135): the scrub preview ring matches the strip's white ring.
+                    RoundedRectangle(cornerRadius: 12).stroke(Color.white, lineWidth: 3)
                 }
                 .shadow(color: .black.opacity(0.5), radius: 12, y: 6)
                 // topLeading anchor: x = clamped centre minus half; y lifts the whole box above the band.
