@@ -9,18 +9,66 @@ import Foundation
 /// "is this face crop usable" value. It is `-1` when the score is unknown — a legacy
 /// capture migrated from the old unlabelled `templates` bag, or a frame Vision could not
 /// score. `yaw`/`pitch` are the Vision head-pose estimate (radians) at capture time.
+///
+/// `variant` is the OPTIONAL eyewear context the capture was taken under (glasses-aware
+/// enrolment, Refs #92). `nil` means the mandatory no-glasses BASE set — the canonical recall
+/// path, always recorded first. A non-nil value is the user-given name of an additive eyewear
+/// pass ("reading glasses", "sunglasses", ...) — extra templates that buy recall for a
+/// sometimes-glasses wearer for free, because the `Matcher` already takes the MAX cosine over a
+/// person's whole capture set, so an eyewear-variant template simply joins the pool to match
+/// against. There is no glasses detector; the variant is the user's explicit, named choice, never
+/// auto-inferred. The field is decoded leniently (absent -> `nil`) so pre-#92 rosters load as
+/// base captures with no migration.
 public struct QualityCapture: Codable, Equatable, Sendable {
     public let pose: String          // EnrolmentPose name, e.g. "straight"
     public let embedding: Embedding
     public let score: Double         // faceCaptureQuality 0...1; -1 when unknown/legacy
     public let yaw: Double
     public let pitch: Double
+    /// The eyewear variant this capture belongs to: `nil` for the mandatory no-glasses base set, or a
+    /// user-named additive pass (e.g. "reading glasses", "sunglasses"). Never auto-detected.
+    public let variant: String?
 
-    public init(pose: String, embedding: Embedding, score: Double, yaw: Double, pitch: Double) {
+    public init(pose: String, embedding: Embedding, score: Double, yaw: Double, pitch: Double,
+                variant: String? = nil) {
         self.pose = pose
         self.embedding = embedding
         self.score = score
         self.yaw = yaw
         self.pitch = pitch
+        self.variant = variant
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case pose, embedding, score, yaw, pitch, variant
+    }
+
+    /// Custom decode so a pre-#92 roster (no `variant` key) loads as a base capture (`nil`) with no
+    /// migration, and an empty-string variant normalises to `nil` (defensive — the UI mints non-empty
+    /// names, but an empty tag must read as "base", never as an unnamed variant).
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pose = try c.decode(String.self, forKey: .pose)
+        embedding = try c.decode(Embedding.self, forKey: .embedding)
+        score = try c.decode(Double.self, forKey: .score)
+        yaw = try c.decode(Double.self, forKey: .yaw)
+        pitch = try c.decode(Double.self, forKey: .pitch)
+        let rawVariant = try c.decodeIfPresent(String.self, forKey: .variant)
+        variant = (rawVariant?.isEmpty == true) ? nil : rawVariant
+    }
+
+    /// Custom encode that OMITS `variant` for base captures, keeping the on-disk shape byte-identical
+    /// to pre-#92 base rosters (no spurious `"variant": null` keys). Only named variants write the key.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(pose, forKey: .pose)
+        try c.encode(embedding, forKey: .embedding)
+        try c.encode(score, forKey: .score)
+        try c.encode(yaw, forKey: .yaw)
+        try c.encode(pitch, forKey: .pitch)
+        try c.encodeIfPresent(variant, forKey: .variant)
+    }
+
+    /// Whether this capture belongs to the mandatory no-glasses base set (the canonical recall path).
+    public var isBase: Bool { variant == nil }
 }

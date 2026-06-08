@@ -836,6 +836,134 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertNil(model.review(for: .down), "ADR-0004: the wider review snapshots are zeroed on stop")
     }
 
+    // MARK: - Eyewear variants (glasses-aware enrolment, Refs #92)
+
+    func test_baseSet_capturesAreUntaggedBaseAndIsRecordingBaseSetIsTrue() {
+        // The mandatory first pass records the no-glasses base set: captures carry no variant tag, and the
+        // model reports it's recording the base set (so the view can show the loud up-front instruction).
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        XCTAssertTrue(model.isRecordingBaseSet, "the first pass is the base set")
+        XCTAssertNil(model.activeVariant, "the base set has no active variant")
+        captureSlot(model, clock, pipeline, pose: .straight)
+        let person = model.currentPerson()
+        XCTAssertEqual(person?.captures.first?.variant, nil, "base-set captures are untagged (the base set)")
+        XCTAssertTrue(person?.captures.allSatisfy { $0.isBase } ?? false, "every base capture is a base capture")
+    }
+
+    func test_beginVariant_tagsThePassAndAppendsToBaseWithoutReplacingIt() {
+        // After the base set, a named variant pass tags its six captures and APPENDS them to the base set —
+        // the base captures survive untouched (recall is additive, never a replacement).
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)   // base set: 6 captures, now at review
+        XCTAssertEqual(model.currentPerson()?.captures.count, 6, "base set is six captures")
+
+        model.beginVariant(named: "reading glasses")
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "reading glasses", "the variant pass is now active")
+        XCTAssertTrue(model.thumbnails.isEmpty, "the variant pass starts with empty slots")
+        XCTAssertTrue(model.isCapturing, "the variant pass keeps capture armed (no re-Start)")
+
+        // Fill the variant pass's six looks.
+        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        drainMain()
+
+        let person = model.finishedPerson()
+        XCTAssertEqual(person?.captures.count, 12, "base (6) + reading-glasses variant (6) = 12 captures")
+        let base = person?.captures.filter { $0.isBase } ?? []
+        let variant = person?.captures.filter { $0.variant == "reading glasses" } ?? []
+        XCTAssertEqual(base.count, 6, "the six base captures survive the variant pass")
+        XCTAssertEqual(variant.count, 6, "the variant pass adds six tagged captures")
+        XCTAssertEqual(person?.eyewearVariants, ["reading glasses"], "the recorded variant is listed")
+    }
+
+    func test_multipleVariants_eachAppendsItsOwnTaggedSet() {
+        // Carl's ask: reading glasses AND sunglasses are separate variants. Two variant passes append two
+        // distinct tagged sets on top of the base.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)   // base
+
+        model.beginVariant(named: "reading glasses")
+        drainMain()
+        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        drainMain()
+
+        model.beginVariant(named: "sunglasses")
+        drainMain()
+        XCTAssertEqual(model.completedVariants, ["reading glasses"],
+                       "starting the second variant banks the first into the recorded list")
+        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        drainMain()
+
+        let person = model.finishedPerson()
+        XCTAssertEqual(person?.captures.count, 18, "base + 2 variants = 18 captures")
+        XCTAssertEqual(person?.eyewearVariants, ["reading glasses", "sunglasses"],
+                       "both named variants are recorded, in order")
+        XCTAssertEqual(person?.captures.filter { $0.variant == "sunglasses" }.count, 6)
+    }
+
+    func test_beginVariant_rejectsBlankAndDuplicateNames() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+
+        model.beginVariant(named: "   ")
+        drainMain()
+        XCTAssertNil(model.activeVariant, "a blank variant name is rejected (no pass starts)")
+        XCTAssertEqual(model.phase, .review, "a rejected variant leaves the review screen in place")
+
+        model.beginVariant(named: "Reading glasses")
+        drainMain()
+        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        drainMain()
+        XCTAssertTrue(model.isVariantNameTaken("reading glasses"),
+                      "the in-progress variant is reported as taken (case-insensitive)")
+        // A duplicate (case-insensitive) of the active variant is a no-op: it must not bank the current pass
+        // or start a new one — the active pass stays exactly as it was.
+        let before = model.currentPerson()?.captures.count
+        model.beginVariant(named: "reading GLASSES")
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "Reading glasses",
+                       "a duplicate variant name does not start a new pass (the active one is unchanged)")
+        XCTAssertEqual(model.currentPerson()?.captures.count, before,
+                       "a rejected duplicate does not bank or drop any captures")
+    }
+
+    func test_reset_clearsBankedVariantsAndReturnsToBaseSet() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+        model.beginVariant(named: "sunglasses")
+        drainMain()
+        captureSlot(model, clock, pipeline, pose: .straight)
+
+        model.reset()
+        drainMain()
+        XCTAssertNil(model.activeVariant, "reset returns to the base set")
+        XCTAssertTrue(model.completedVariants.isEmpty, "reset drops the recorded variants")
+        XCTAssertTrue(model.isRecordingBaseSet, "reset is back to recording the base set")
+        XCTAssertNil(model.currentPerson(), "reset drops every banked + current capture")
+    }
+
+    func test_beginNextPerson_clearsBankedVariantsForTheFreshPerson() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+        model.beginVariant(named: "reading glasses")
+        drainMain()
+        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        drainMain()
+
+        model.beginNextPerson()
+        drainMain()
+        XCTAssertNil(model.activeVariant, "the next person starts on the base set")
+        XCTAssertTrue(model.completedVariants.isEmpty, "the next person inherits no recorded variants")
+        XCTAssertTrue(model.isRecordingBaseSet, "the next person records the base set first")
+    }
+
     // MARK: - Helpers
 
     /// A pipeline whose detection result is controlled per frame. `detectFaces` returns the configured

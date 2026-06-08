@@ -220,6 +220,29 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// save and is reset when a fresh person begins.
     private(set) var wasSaved = false
 
+    // MARK: - Glasses-aware enrolment (eyewear variants, Refs #92)
+
+    /// The variant the CURRENT capture pass is recording. `nil` is the mandatory no-glasses BASE set
+    /// (always recorded first; the canonical recall path). A non-nil value is the user-named eyewear
+    /// variant ("reading glasses", "sunglasses", ...) — an ADDITIVE pose set whose captures are tagged
+    /// with this name and appended to the person's set, never replacing the base. There is no glasses
+    /// detector, so the variant is the user's explicit choice, set when they start the pass — it is never
+    /// inferred from the frame. Published so the view can title the pass ("Reading glasses pass") and show
+    /// the up-front glare guidance. Mirrored to main; the canonical value is `workingVariant` under the lock.
+    @Published private(set) var activeVariant: String?
+
+    /// The names of eyewear variants already completed this session, in capture order (e.g.
+    /// ["reading glasses"]). Drives the review screen's "variants recorded so far" line and prevents a
+    /// duplicate name. Display state; the captures themselves live in `completedCaptures`.
+    @Published private(set) var completedVariants: [String] = []
+
+    /// True while the BASE no-glasses set is still being recorded (the very first pass). The view reads
+    /// this to show the loud up-front "take these with NO glasses on" instruction — because there is no
+    /// glasses detector, the only guard against someone defaulting into glasses for the base set is making
+    /// the instruction unmistakable before they start. Flips false once the base set reaches review and the
+    /// user begins adding variants. Mirrors `activeVariant == nil && completedVariants.isEmpty`.
+    var isRecordingBaseSet: Bool { activeVariant == nil && completedVariants.isEmpty }
+
     let camera: CameraSession
     private let pipeline: RecognitionPipeline
     /// Image-derived capture-quality scorer (shared RecognitionKit type, so the app and the bench compute
@@ -307,7 +330,19 @@ final class EnrolmentModel: NSObject, ObservableObject {
     private let lock = NSLock()
     /// The committed captures, one per filled slot (pose, embedding, score, raw yaw, raw pitch). The
     /// embedding is already extracted at capture time via the matcher crop, so confirm needs no camera.
+    /// These belong to the CURRENT pass only (base or the active variant); completed earlier passes are
+    /// banked in `completedCaptures` (Refs #92).
     private var captures: [EnrolmentPose: QualityCapture] = [:]
+    /// Captures from passes already completed this session — the base set plus any finished eyewear
+    /// variants — in capture order (Refs #92). The current pass's slots live in `captures`; the person
+    /// persisted at any moment is `completedCaptures` + the current pass's filled slots. Cleared on the
+    /// same teardown paths as `captures` (reset / stop / beginNextPerson / zeroAllSnapshots). Carries
+    /// embeddings (the biometric) but NO pixels, so it is zeroed wherever the snapshots are.
+    private var completedCaptures: [QualityCapture] = []
+    /// The variant the current pass records (lock-guarded mirror of `activeVariant`): nil = base set, a
+    /// name = the active eyewear variant tagged onto every capture this pass commits. Read on the camera
+    /// queue at commit time so the tag is applied without hopping to main.
+    private var workingVariant: String?
     /// The wider in-memory review snapshots, one per filled slot (context crop + matcher-rect + score).
     /// Held ONLY here until confirm/cancel/dismiss/recapture, then zeroed. NEVER written to disk.
     private var reviews: [EnrolmentPose: SlotReview] = [:]
@@ -596,6 +631,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
         cancelCountdown()   // reset disarms: abandon any in-flight get-ready countdown so it can't arm later
         lock.lock()
         captures.removeAll()
+        completedCaptures.removeAll()   // drop every banked pass (base + variants) for the fresh start
+        workingVariant = nil            // back to the mandatory no-glasses base pass
         reviews.removeAll()
         windowStats.removeAll()   // dev display state: cleared alongside the review snapshots
         captureWindow = nil   // drop any in-flight best frame
@@ -611,6 +648,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.phase = .harvesting
             self.wasSaved = false
             self.isCapturing = false
+            self.activeVariant = nil
+            self.completedVariants = []
             if !self.isRecapture { self.name = Self.defaultName() }
         }
     }
@@ -628,6 +667,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
         cancelCountdown()
         lock.lock()
         captures.removeAll()
+        completedCaptures.removeAll()   // the next person starts with no banked passes
+        workingVariant = nil            // the next person starts on the mandatory no-glasses base pass
         reviews.removeAll()
         windowStats.removeAll()   // dev display state: cleared for the fresh person
         captureWindow = nil   // drop any in-flight best frame from the previous person
@@ -642,6 +683,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.windowingPose = nil
             self.phase = .harvesting
             self.wasSaved = false
+            self.activeVariant = nil
+            self.completedVariants = []
             self.newPersonID = UUID()          // a fresh record for the next person
             self.name = Self.defaultName()
             // isCapturing deliberately stays true: capture remains armed for the next person.
@@ -651,6 +694,74 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// Mark this session's person as persisted (Confirm / Confirm & Next), so a stray teardown does not
     /// re-handle the same person.
     func markSaved() { wasSaved = true }
+
+    // MARK: - Eyewear variants (glasses-aware enrolment, Refs #92)
+
+    /// The user-facing title for the current pass: "Reading glasses pass" for a named eyewear variant, or
+    /// the plain base-set instruction otherwise. Display-only.
+    var passTitle: String {
+        if let v = activeVariant { return "\(v.capitalizingFirstLetter()) pass" }
+        return "No-glasses set"
+    }
+
+    /// Whether `name` clashes with an eyewear variant already recorded OR currently being recorded this
+    /// session (case/space-insensitive), so the view can block a duplicate. Covers both the banked variants
+    /// (`completedVariants`) and the active pass (`activeVariant`) — the active variant isn't banked until the
+    /// NEXT pass starts, so without it a user could re-add the very variant they're recording. The base set
+    /// has no name to clash with.
+    func isVariantNameTaken(_ name: String) -> Bool {
+        let needle = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return false }
+        if activeVariant?.lowercased() == needle { return true }
+        return completedVariants.contains { $0.lowercased() == needle }
+    }
+
+    /// Begin an ADDITIVE eyewear-variant pass (Refs #92): bank the just-finished pass's captures, then
+    /// re-run the SAME six-pose harvest with every capture tagged `variant`. Called from the review screen
+    /// after the base set (and any earlier variants) are done — never before the base set, so the canonical
+    /// no-glasses recall path is always recorded first. Keeps capture ARMED (like "Next"), reuses the SAME
+    /// person id (these captures append to the same person), and does NOT touch the name. Idempotent-safe:
+    /// a blank or duplicate name is rejected (no-op) so the loud-up-front-instruction invariant holds and we
+    /// never bank a pass under an unnamed/duplicate variant.
+    ///
+    /// The banked pass's six captures already carry their own variant tag (nil for the base set, the prior
+    /// variant's name for an earlier variant), so appending them to `completedCaptures` preserves the full
+    /// labelled history. The new pass's six slots start empty and will commit tagged with `variant`.
+    func beginVariant(named rawName: String) {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isVariantNameTaken(trimmed) else { return }
+        // "Add variant" re-arms instantly (no countdown), exactly like "Next"; defensively cancel any stray
+        // in-flight count so it can't resolve and disturb the armed variant pass.
+        cancelCountdown()
+        lock.lock()
+        // Bank the pass that just finished (its captures carry their own correct tags) before clearing.
+        let finishingVariant = workingVariant
+        let banked = Self.allPoses.compactMap { captures[$0] }
+        completedCaptures.append(contentsOf: banked)
+        captures.removeAll()
+        reviews.removeAll()
+        windowStats.removeAll()
+        captureWindow = nil
+        workingVariant = trimmed   // every capture this pass commits is tagged with the new variant
+        workingPhase = .harvesting
+        qualityStreak = 0
+        framesSinceProgress = 0
+        lock.unlock()
+        DispatchQueue.main.async {
+            // The just-banked pass, if it was itself an eyewear variant, joins the recorded list (the base
+            // set carries no name, so a nil finishingVariant adds nothing).
+            if let finishingVariant, !self.completedVariants.contains(finishingVariant) {
+                self.completedVariants.append(finishingVariant)
+            }
+            self.activeVariant = trimmed
+            self.thumbnails = [:]
+            self.nudge = nil
+            self.liveScore = nil
+            self.windowingPose = nil
+            self.phase = .harvesting
+            // isCapturing stays true: the variant pass harvests with no re-Start.
+        }
+    }
 
     // MARK: - Review / recapture / confirm
 
@@ -691,10 +802,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// save: zero captures, or a blank name. Because it always uses `personID`, committing the same session
     /// repeatedly upserts a single roster record (no duplicates).
     func currentPerson() -> EnrolledPerson? {
-        lock.lock(); let c = captures; lock.unlock()
+        lock.lock(); let c = captures; let banked = completedCaptures; lock.unlock()
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !c.isEmpty, !trimmed.isEmpty else { return nil }
-        let ordered = Self.allPoses.compactMap { c[$0] }
+        let ordered = banked + Self.allPoses.compactMap { c[$0] }
+        guard !ordered.isEmpty, !trimmed.isEmpty else { return nil }
         return EnrolledPerson(id: personID, name: trimmed, captures: ordered)
     }
 
@@ -703,10 +814,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// filled or the name is blank — the stricter completeness gate over `currentPerson()`, used by tests
     /// that assert on a fully-filled set.
     func finishedPerson() -> EnrolledPerson? {
-        lock.lock(); let c = captures; lock.unlock()
+        lock.lock(); let c = captures; let banked = completedCaptures; lock.unlock()
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isComplete(filledCount: c.count), !trimmed.isEmpty else { return nil }
-        let ordered = Self.allPoses.compactMap { c[$0] }
+        // The complete current pass plus every pass banked earlier this session (base + finished
+        // eyewear variants — Refs #92), in capture order: banked passes first, then this pass's six.
+        let ordered = banked + Self.allPoses.compactMap { c[$0] }
         return EnrolledPerson(id: personID, name: trimmed, captures: ordered)
     }
 
@@ -917,8 +1030,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
             return
         }
 
+        // Tag the capture with the pass's variant (nil for the base no-glasses set; the named eyewear
+        // variant otherwise — Refs #92). Read under the lock so the camera-queue commit sees the variant
+        // the UI set when this pass started.
+        lock.lock(); let variant = workingVariant; lock.unlock()
         let capture = QualityCapture(pose: w.slot.name, embedding: embedding,
-                                     score: w.bestScore, yaw: w.bestYaw, pitch: w.bestPitch)
+                                     score: w.bestScore, yaw: w.bestYaw, pitch: w.bestPitch,
+                                     variant: variant)
         // The WIDER review snapshot: context crop + matcher-rect (for the dashed marker) + score. Memory only.
         let snapshot = makeReviewSnapshot(frame: w.bestFrame, face: w.bestFace, score: w.bestScore)
         // DEV instrumentation: the seed-vs-best stat for this committed window. Transient display state only —
@@ -1060,5 +1178,14 @@ extension EnrolmentModel: CameraSessionDelegate {
     func cameraSessionDidFailInput(_ s: CameraSession) {
         // No usable video input attached — show the loud "no camera" state, never an eternal spinner.
         DispatchQueue.main.async { self.cameraState = .noInput }
+    }
+}
+
+private extension String {
+    /// Uppercase only the first character (for a variant pass title like "Reading glasses pass"), leaving
+    /// the rest as the user typed it. Display-only.
+    func capitalizingFirstLetter() -> String {
+        guard let first else { return self }
+        return first.uppercased() + dropFirst()
     }
 }
