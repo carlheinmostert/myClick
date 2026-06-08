@@ -2,13 +2,20 @@
 import SwiftUI
 
 /// The SAVE effect in the sorting-table model (issue #38), reworked for build-68 to GLAZE instead of
-/// fold. There is NO keep-frame and NO 3D fold any more. As the finger drags DOWN toward the bottom dock
-/// (the filing cabinet), a progressive frosted "glaze" sweeps over the WHOLE photo — the same face-obscure
-/// treatment applied to the entire image, reading as "sealed / safe / saved" — and the rigid sheet slides
-/// straight down 1:1 with the finger. On release past the commit threshold the glaze holds full and the
-/// photo slides FULLY off the bottom of the screen; below threshold it reverses back to a bare, un-glazed
-/// photo. The photo never resizes or pixelates from a transform — sharpness + rigidity is the point; the
-/// only "blur" is the glaze filter.
+/// fold, then re-grounded as an OVERHEAD TABLETOP in issue #153. There is NO keep-frame and NO 3D fold
+/// any more. As the finger drags DOWN toward the bottom dock (the filing cabinet), a progressive frosted
+/// "glaze" sweeps over the WHOLE photo — the same face-obscure treatment applied to the entire image,
+/// reading as "sealed / safe / saved" — and the rigid sheet slides straight down 1:1 with the finger. On
+/// release past the commit threshold the glaze holds full and the frosted plate slides down and VANISHES
+/// EXACTLY AT THE TABLE EDGE — the bottom dock's hard edge line (`dockTopY`) — never off the whole screen
+/// (issue #153). Below threshold it reverses back to a bare, un-glazed photo. The photo never resizes or
+/// pixelates from a transform — sharpness + rigidity is the point; the only "blur" is the glaze filter.
+///
+/// **Tabletop clip (issue #153).** The whole plate is clipped to the tabletop — the region ABOVE the
+/// bottom dock's edge line — so nothing the save animation moves ever renders past that line. The plate
+/// falls off the table and disappears precisely at the edge, mirroring the discard's clip at the top
+/// edge. The committed slide therefore only needs to carry the plate down by its own height (it is gone
+/// the moment its top passes the edge), not all the way off the physical screen.
 ///
 /// Two continuous drivers, BOTH supplied by ReviewView (no internal `.onAppear` timer any more):
 ///   - `engage` (0...1): the live DRAG ENGAGEMENT (`clamp(|dy| / commitThreshold, 0...1)`). Ramps the
@@ -38,8 +45,8 @@ struct SaveSettle: View {
     /// release past threshold (or a button tap), then animated to 1 by ReviewView.
     let commit: CGFloat
     /// The y, in full-screen (ignoresSafeArea) coordinates, of the bottom dock's INNER (top) edge — the
-    /// filing lip. Retained in the public init for the call site; the committed slide now carries the
-    /// photo PAST this lip and fully off the bottom of the screen.
+    /// table edge line. The plate is CLIPPED to the tabletop (everything above this line) so the save
+    /// slide makes the plate vanish exactly here, off the table, never off the whole screen (issue #153).
     let dockTopY: CGFloat
 
     /// The frosted glaze radius at full glaze, matching the prototype's `blur(13px)`.
@@ -67,11 +74,18 @@ struct SaveSettle: View {
             // save drag is downward, so dragOffset.height is positive. Carl device feedback (build 68/69).
             let dragFrost = max(0, min(1, dragOffset.height / Self.frostDistance))
             let frost = max(dragFrost, commit)
-            // The committed slide carries the photo FULLY off the bottom of the screen — from its rest
-            // centre, past the bottom edge by its own half-height plus a margin (the prototype adds ~320pt
-            // beyond the lip). Travel from rest centre to fully-exited = (screen height / 2 + photoH / 2)
-            // plus the margin; applied on the commit driver (the live drag already moved it partway).
-            let exitTravel = geo.size.height / 2 + photoH / 2 + 320
+            // The TABLE EDGE: the bottom dock's inner (top) line, in full-screen coords. Everything below
+            // it is the floor band; the plate is clipped to the tabletop ABOVE it (issue #153). Fall back
+            // to the screen bottom if the dock anchor hasn't resolved yet, so a degenerate value never
+            // clips the plate away early.
+            let tableEdgeY = dockTopY > 0 ? dockTopY : geo.size.height
+            // The committed slide carries the plate down until it is fully past the table edge — it has
+            // already VANISHED at the edge by then (the clip below removes everything past the line), so
+            // we only need to travel by the photo's own height plus a small margin, not off the whole
+            // screen. Measured from the plate's rest top: rest top sits at (screen centre - photoH/2),
+            // and the plate is gone once its top passes the edge, so travel = (edge - rest top) + photoH.
+            let restTopY = geo.size.height / 2 - photoH / 2
+            let exitTravel = max(0, tableEdgeY - restTopY) + photoH + 24
 
             Image(decorative: image, scale: 1, orientation: .up)
                 .resizable()
@@ -86,12 +100,23 @@ struct SaveSettle: View {
                 // glaze. Matches the prototype `.glaze` rule.
                 .overlay(glazeSheen(glaze: frost))
                 .frame(width: displaySize.width, height: displaySize.height)
-                // The photo rides the live finger translation (vertical only), plus the committed slide
-                // that carries it fully off the bottom of the screen. No resize, no fold, no horizontal
-                // drift — a rigid sheet sliding straight down.
+                // The plate rides the live finger translation (vertical only), plus the committed slide
+                // that carries it down past the table edge. No resize, no fold, no horizontal drift — a
+                // rigid sheet sliding straight down.
                 .offset(x: 0,
                         y: dragOffset.height + exitTravel * Double(commit))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        // TABLETOP CLIP (issue #153): mask the whole effect to the region ABOVE the bottom table edge so
+        // the falling plate vanishes EXACTLY at the edge line, off the table — never past it. Nothing the
+        // save animation moves renders south of the edge.
+        .mask(alignment: .top) {
+            GeometryReader { geo in
+                let tableEdgeY = dockTopY > 0 ? dockTopY : geo.size.height
+                Rectangle()
+                    .frame(height: max(0, tableEdgeY))
+            }
+            .ignoresSafeArea()
         }
         .allowsHitTesting(false)
     }

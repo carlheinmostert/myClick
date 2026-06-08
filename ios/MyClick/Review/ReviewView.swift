@@ -463,9 +463,9 @@ struct ReviewView: View {
             Spacer()
         }
         .padding(.horizontal, 16)
-        // The top Discard dock sits flush to the top safe-area edge (35pt). The header (close X,
-        // counter, trust chip) is offset BELOW it so they never collide — the prototype order is
-        // discard dock -> header -> photo (issue #38). 8pt gap below the dock band.
+        // The top Discard floor band sits flush to the top safe-area edge (44pt, issue #153). The header
+        // (close X, counter, trust chip) is offset BELOW it so they never collide — the order is
+        // discard band -> header -> photo (issue #38). 8pt gap below the band.
         .padding(.top, EdgeDock.topHeight + 8)
         .animation(.easeInOut(duration: 0.2), value: zoomed)
     }
@@ -718,18 +718,23 @@ struct ReviewView: View {
         .accessibilityLabel("Recognition unavailable. Everyone has been obscured.")
     }
 
-    // MARK: edge docks (the sorting-table boundaries, issue #38)
-    // The review screen is a sorting table: the TOP edge is the Discard shredder, the BOTTOM edge is
-    // the Save filing cabinet, and left/right browse. Two FULL-WIDTH bars (35pt) sit flush to the top
-    // and bottom screen edges — clean icon + label buttons, the whole bar tappable, rolled-lip shading
-    // with a cast shadow onto the photo (the "precipice"). They are the boundaries of the table, so
-    // they stay present (not floating cues that fade) — the layout teaches the gesture map: Discard at
-    // the top = swipe up; Save at the bottom = swipe down.
-    //              [ ===== Discard (top dock) ===== ]
+    // MARK: edge docks (the sorting-table boundaries, issue #38; overhead tabletop, issue #153)
+    // The review screen is an OVERHEAD TABLETOP: the photo is the table surface, and the TOP and BOTTOM
+    // bands are the floor seen below it. The TOP edge is the Discard shredder, the BOTTOM edge is the
+    // Save filing cabinet, and left/right browse. Two FULL-WIDTH, SYMMETRIC 44pt floor bands sit flush to
+    // the top and bottom screen edges — OPAQUE light "foam" tone, dark labels, a HARD edge line facing
+    // the photo, and a flat drop shadow cast at that line (the table edge). They are the boundaries of
+    // the table, so they stay present (not floating cues that fade) — the layout teaches the gesture map:
+    // Discard at the top = swipe up; Save at the bottom = swipe down. The fall animations are clipped to
+    // the tabletop and vanish exactly at the edge line, north (shred) or south (frost), never off-screen.
+    //              [ ===== Discard (top floor band) ===== ]
     //    photo (left=skip, right=undo via horizontal browse)
-    //              [ ====== Save (bottom dock) ===== ]
+    //              [ ====== Save (bottom floor band) ===== ]
 
-    private let controlAccent: Color = .dockAccent
+    // The hidden Skip control's tint. The visible docks carry NO accent (dark label on the light band,
+    // issue #153 / #135); this control is rendered at opacity 0 and is non-interactive, so its tint is
+    // never seen — kept as the dark label ink so no coral feeds any dock chrome (no-coral rule).
+    private let controlAccent: Color = DockShading.labelInk
 
     /// The edge docks + the hidden Skip/Undo anchors. `readyForFullTriage` is false for a
     /// `.processing`/`.failed` card (issue #40): Save is withheld (you cannot file a photo that isn't
