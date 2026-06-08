@@ -51,6 +51,47 @@ final class EnrolmentModelTests: XCTestCase {
                        "a turn just short of the 0.32 three-quarter threshold does NOT match LEFT")
     }
 
+    // MARK: - Smile gate (Refs #88)
+
+    /// `smileSatisfied` accepts a face whose mouth-derived smile signal clears the threshold, rejects one
+    /// below it, and treats the on-threshold value as acceptable (>=).
+    func test_smileSatisfied_honoursThreshold() {
+        let frontal = CGRect(x: 40, y: 40, width: 100, height: 100)
+        let strongSmile = FaceBox(rect: frontal, yaw: 0, pitch: 0, roll: 0, smile: 0.9)
+        let neutral     = FaceBox(rect: frontal, yaw: 0, pitch: 0, roll: 0, smile: 0.1)
+        let onThreshold = FaceBox(rect: frontal, yaw: 0, pitch: 0, roll: 0,
+                                  smile: EnrolmentModel.smileThreshold)
+        XCTAssertTrue(EnrolmentModel.smileSatisfied(strongSmile), "a clear smile clears the gate")
+        XCTAssertFalse(EnrolmentModel.smileSatisfied(neutral), "a neutral mouth does NOT clear the gate")
+        XCTAssertTrue(EnrolmentModel.smileSatisfied(onThreshold), "the threshold value itself is accepted (>=)")
+    }
+
+    /// Graceful fallback: when the landmarks pass produced no mouth region (`smile == nil`), the smile gate
+    /// fails closed — an unmeasurable face is not accepted as a smile (it just doesn't qualify; the loop
+    /// keeps hunting and other slots fill normally).
+    func test_smileSatisfied_nilSignalFailsClosed() {
+        let noLandmarks = FaceBox(rect: CGRect(x: 40, y: 40, width: 100, height: 100),
+                                  yaw: 0, pitch: 0, roll: 0, smile: nil)
+        XCTAssertFalse(EnrolmentModel.smileSatisfied(noLandmarks),
+                       "a frame with no mouth landmarks must not bank as a smile")
+    }
+
+    /// The full slot gate: the `.smile` slot requires BOTH the frontal pose AND a verified smile, so a
+    /// neutral frontal face is rejected for `.smile` while still being accepted for `.straight` (pose-only).
+    /// This is the core of #88 — the two frontal slots are no longer interchangeable.
+    func test_slotAccepts_smileRequiresAnActualSmile_straightDoesNot() {
+        let frontal = CGRect(x: 40, y: 40, width: 100, height: 100)
+        let neutral = FaceBox(rect: frontal, yaw: 0, pitch: 0, roll: 0, smile: 0.1)
+        let smiling = FaceBox(rect: frontal, yaw: 0, pitch: 0, roll: 0, smile: 0.9)
+
+        XCTAssertFalse(EnrolmentModel.slotAccepts(.smile, face: neutral, yaw: 0, pitch: 0, cameraIsFront: true),
+                       "a neutral frontal face must NOT be accepted as a smile")
+        XCTAssertTrue(EnrolmentModel.slotAccepts(.smile, face: smiling, yaw: 0, pitch: 0, cameraIsFront: true),
+                      "a smiling frontal face IS accepted as a smile")
+        XCTAssertTrue(EnrolmentModel.slotAccepts(.straight, face: neutral, yaw: 0, pitch: 0, cameraIsFront: true),
+                      "the straight slot stays pose-only — a neutral frontal face still fills it")
+    }
+
     // MARK: - Identity / naming
 
     func test_newEnrolment_hasNoExistingIdAndDefaultName() {
@@ -236,6 +277,32 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(model.captureScore(for: .straight) ?? -1,
                                     EnrolmentModel.defaultCaptureThreshold,
                                     "a captured slot's score is at or above the capture threshold")
+    }
+
+    /// End-to-end #88 guard at the harvest-loop level: once `.straight` is filled, a stream of NEUTRAL
+    /// frontal frames must NOT fill the `.smile` slot (they no longer collapse into the same look), but a
+    /// stream of SMILING frontal frames does. Proves the smile gate is live on the real frame path, not just
+    /// in the pure predicate.
+    func test_harvest_neutralFrontalDoesNotFillSmile_butASmileDoes() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        // Fill straight first (canonical order) so the only remaining frontal slot is smile.
+        captureSlot(model, clock, pipeline, pose: .straight)
+        XCTAssertNotNil(model.thumbnails[.straight], "straight fills first from a frontal face")
+
+        // A neutral frontal face (smile below threshold) must NOT bank as a smile, no matter how many frames.
+        let frontal = CGRect(x: 40, y: 40, width: 100, height: 100)
+        let neutral = FaceBox(rect: frontal, yaw: 0, pitch: 0, roll: 0, smile: 0.1)
+        for _ in 0..<3 { pushFrame(model, pipeline, face: neutral) }
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: neutral)
+        drainMain()
+        XCTAssertNil(model.thumbnails[.smile], "a neutral frontal face must NOT fill the smile slot (#88)")
+
+        // Now an actual smile fills it.
+        captureSlot(model, clock, pipeline, pose: .smile)   // face(for: .smile) carries smile: 0.9
+        XCTAssertNotNil(model.thumbnails[.smile], "a verified smile fills the smile slot")
     }
 
     // MARK: - Best-of-window: open, track best, commit once
