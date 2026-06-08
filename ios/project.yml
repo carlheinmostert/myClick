@@ -88,5 +88,19 @@ schemes:
         MyClick: all
         MyClickTests: [test]
     test:
+      # Two test plans (issue #148):
+      #   MyClick.xctestplan (default) — skips the 11 hardware-dependent
+      #     Vision/CoreML tests that fail on a headless CI runner (no Neural
+      #     Engine / GPU). This mirrors the CI workflow's -skip-testing list so a
+      #     plain local `xcodebuild test` and the CI gate agree on what runs.
+      #   MyClick-DeviceTests.xctestplan — runs ONLY those 11. Select this plan
+      #     and run on a connected device (real ANE/GPU) to cover the
+      #     capture / obscure / recognition core. See ios/MyClick-DeviceTests.md.
+      # CI is unaffected: ios-ci.yml passes its own -skip-testing flags and does
+      # not reference a test plan.
+      testPlans:
+        - path: MyClick.xctestplan
+          defaultPlan: true
+        - path: MyClick-DeviceTests.xctestplan
       targets:
         - MyClickTests
