@@ -71,10 +71,17 @@ struct ViewfinderView: View {
             model.flipCamera()
         } label: {
             Image(systemName: "arrow.triangle.2.circlepath.camera")
-                .font(.title2).foregroundStyle(.white).frame(width: 56, height: 56)
+                .font(.title2).foregroundStyle(.white)
                 // Counter-rotate the glyph (not the button frame) so it stays upright in landscape.
+                // IMPORTANT: rotate BEFORE constraining to the 56x56 box (issue #134). The flip glyph
+                // (`arrow.triangle.2.circlepath.camera`) is wider than it is tall; if the frame is
+                // applied first, layout reserves the UNROTATED box, and a 90-degree counter-rotation in
+                // landscape pushes the glyph's bounding box past 56pt so the ancestor clips its edges.
+                // Applying `.rotationEffect` first lets the fixed square frame measure the ROTATED glyph
+                // and centre it without clipping, in any orientation.
                 .rotationEffect(model.glyphRotation)
                 .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
+                .frame(width: 56, height: 56)
         }
         .disabled(model.isSwitching)
     }
