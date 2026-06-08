@@ -10,7 +10,42 @@ public protocol FaceDetecting {
 }
 
 public struct FaceDetector: FaceDetecting {
-    public init() {}
+    // False-positive rejection (Refs #127). Vision's `VNDetectFaceRectanglesRequest` occasionally
+    // fires on non-face regions (the reported foot/leg). Every detection becomes a fail-closed blur
+    // region, so a spurious box yields a spurious blur — fail-safe (no real person leaked) but it
+    // erodes trust in the output. These three gates reject implausible detections at the SINGLE point
+    // where an observation becomes a `FaceBox`, so every downstream consumer (live, still, tiled,
+    // rotation, and secondary passes) inherits the filter. The hard constraint is recall: the gates
+    // must drop non-faces WITHOUT lowering real-face recall (the #51 / #130 fail-open concern), so
+    // the defaults are deliberately permissive first-guesses — TUNE on the bench, do not trust blindly.
+    //
+    /// Minimum `VNFaceObservation.confidence` to accept a detection. The cheapest precision lever.
+    /// Vision reports a 0..1 confidence per box; a foot/leg false positive scores low, a real face
+    /// high. Set low so only the most spurious boxes are dropped; raise it on the bench if non-faces
+    /// still slip through, lower it if real faces start being missed. 0 disables the gate.
+    let minConfidence: Float
+    /// When true, additionally require the landmarks pass to find an eye/nose/mouth region for the
+    /// face before accepting it (a foot yields no facial landmarks; a real face does). Stronger than
+    /// the confidence floor but it depends on landmarks being populated — the Simulator's Revision2
+    /// fallback may leave them empty, which is why this is OFF by default (enabling it on the
+    /// Simulator would reject every face). Enable + validate on device via the bench.
+    let requireLandmarks: Bool
+    /// Minimum face-box shorter side as a fraction of the image's shorter side. A backstop against
+    /// implausibly tiny detections that are almost always edge-crop noise. Independent of
+    /// `TiledFaceDetector`'s per-TILE size gate (this is image-relative). 0 disables the gate.
+    let minFaceFraction: CGFloat
+
+    /// Default gates ship the confidence floor (cheapest lever, per the approved fix) with the
+    /// landmark gate held behind it (off) and a permissive size backstop. `FaceDetector()` keeps the
+    /// same construction site; only the confidence floor changes behaviour, and only by dropping the
+    /// lowest-confidence (spurious) boxes.
+    public init(minConfidence: Float = 0.3,
+                requireLandmarks: Bool = false,
+                minFaceFraction: CGFloat = 0.0) {
+        self.minConfidence = minConfidence
+        self.requireLandmarks = requireLandmarks
+        self.minFaceFraction = minFaceFraction
+    }
 
     // Smile-metric tuning (Refs #42). FIRST-GUESS values — calibrate against the gated debug readout, which
     // shows the raw `smile` number during real enrolments. The smile signal is corner LIFT (how far the mouth
@@ -59,13 +94,34 @@ public struct FaceDetector: FaceDetecting {
         let rects = VNDetectFaceRectanglesRequest()
         rects.revision = rev3 ? VNDetectFaceRectanglesRequestRevision3 : VNDetectFaceRectanglesRequestRevision2
         try handler.perform([rects])
-        let poseFaces = rects.results ?? []
+        // GATE 1 — confidence floor (Refs #127). Drop the lowest-confidence boxes (foot/leg false
+        // positives) before they cost a landmarks pass or become a blur region. 0 disables.
+        let confident = (rects.results ?? []).filter { $0.confidence >= minConfidence }
+        let poseFaces = Self.sizeFiltered(confident, image: image, minFraction: minFaceFraction)
         guard !poseFaces.isEmpty else { return [] }
         let lm = VNDetectFaceLandmarksRequest()
         lm.revision = rev3 ? VNDetectFaceLandmarksRequestRevision3 : VNDetectFaceLandmarksRequestRevision2
         lm.inputFaceObservations = poseFaces
         try handler.perform([lm])
-        return Self.boxes(pose: poseFaces, landmarks: lm.results ?? [], image: image)
+        return Self.boxes(pose: poseFaces, landmarks: lm.results ?? [], image: image,
+                          requireLandmarks: requireLandmarks)
+    }
+
+    /// GATE 3 — image-relative size backstop (Refs #127). Rejects boxes whose shorter side is below
+    /// `minFraction` of the image's shorter side: implausibly tiny detections are almost always
+    /// edge-crop noise, not faces. `minFraction <= 0` disables the gate (returns the input unchanged).
+    private static func sizeFiltered(_ faces: [VNFaceObservation],
+                                     image: CGImage,
+                                     minFraction: CGFloat) -> [VNFaceObservation] {
+        guard minFraction > 0 else { return faces }
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let minSide = min(w, h) * minFraction
+        return faces.filter { obs in
+            // boundingBox is normalised [0,1]; convert the shorter side to pixels.
+            let bb = obs.boundingBox
+            let shorter = min(bb.width * w, bb.height * h)
+            return shorter >= minSide
+        }
     }
 
     /// Process-wide cached answer to "can this device run Vision's Revision3 face requests?".
@@ -104,13 +160,21 @@ public struct FaceDetector: FaceDetecting {
     // Pose (yaw/pitch/roll) + rect from the rectangles observation (reliably populated); eye centres from
     // the matched landmarks observation (same order via inputFaceObservations). Eyes nil if unmatched ->
     // FaceAlignment falls back to the square-margin crop.
-    private static func boxes(pose: [VNFaceObservation], landmarks: [VNFaceObservation], image: CGImage) -> [FaceBox] {
+    //
+    // GATE 2 — landmark gate (Refs #127). When `requireLandmarks` is true, a face is dropped entirely
+    // unless its matched landmarks observation actually carries facial landmark regions (a foot/leg
+    // false positive yields none; a real face does). Held behind the confidence floor and off by
+    // default because the Simulator's Revision2 fallback may leave landmarks empty — enabling it there
+    // would reject every face. Validate on device via the bench before turning it on.
+    private static func boxes(pose: [VNFaceObservation], landmarks: [VNFaceObservation], image: CGImage,
+                              requireLandmarks: Bool) -> [FaceBox] {
         let w = CGFloat(image.width), h = CGFloat(image.height)
         let bounds = CGRect(x: 0, y: 0, width: w, height: h)
-        return pose.enumerated().map { (i, obs) in
+        return pose.enumerated().compactMap { (i, obs) -> FaceBox? in
+            let lmObs: VNFaceObservation? = i < landmarks.count ? landmarks[i] : nil
+            if requireLandmarks && !hasFacialLandmarks(lmObs) { return nil }
             let bb = obs.boundingBox
             let rect = CGRect(x: bb.minX * w, y: (1 - bb.maxY) * h, width: bb.width * w, height: bb.height * h)
-            let lmObs: VNFaceObservation? = i < landmarks.count ? landmarks[i] : nil
             let eyes = lmObs.map { eyeCentres($0, boundingBox: $0.boundingBox, imageW: w, imageH: h) } ?? (nil, nil)
             let smile = lmObs.flatMap { smileMetric($0) }
             return FaceBox(rect: rect.integral.intersection(bounds),
@@ -121,6 +185,17 @@ public struct FaceDetector: FaceDetecting {
                            rightEye: eyes.1,
                            smile: smile)
         }
+    }
+
+    /// True when the landmarks observation carries at least one populated facial landmark region
+    /// (eyes / nose / mouth). A non-face detection (a foot) returns no landmarks; a real face does.
+    /// nil or a landmarks object with no populated regions reads as "no landmarks".
+    private static func hasFacialLandmarks(_ obs: VNFaceObservation?) -> Bool {
+        guard let landmarks = obs?.landmarks else { return false }
+        let regions: [VNFaceLandmarkRegion2D?] = [
+            landmarks.leftEye, landmarks.rightEye, landmarks.nose, landmarks.outerLips, landmarks.innerLips
+        ]
+        return regions.contains { ($0?.pointCount ?? 0) > 0 }
     }
 
     /// Eye-centre points in image-pixel coordinates with a top-left origin (the same space as
