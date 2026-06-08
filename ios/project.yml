@@ -22,11 +22,31 @@ targets:
     platform: iOS
     sources:
       - path: MyClick
+        # BuildInfo.swift is generated (git-ignored). Exclude the template and the
+        # generated xcconfig from the compile-sources phase so they aren't treated as
+        # Swift to compile.
+        excludes:
+          - "BuildInfo.swift.template"
+          - "BuildNumber.xcconfig"
+    # CFBundleVersion (CURRENT_PROJECT_VERSION) is read from the generated xcconfig so
+    # it stays in lock-step with the on-screen build number. The pre-build script
+    # phase below regenerates both before each build from the git commit count.
+    configFiles:
+      Debug: MyClick/BuildNumber.xcconfig
+      Release: MyClick/BuildNumber.xcconfig
+    preBuildScripts:
+      - name: Stamp build number from git commit count
+        # Auto-derives the build number so it can never be hand-forgotten or drift
+        # between the on-screen readout and CFBundleVersion (issue #128). Runs before
+        # the compile-sources phase. Always exits 0 on a shallow/absent repo (falls
+        # back gracefully) so it can never fail a build.
+        basedOnDependencyAnalysis: false
+        script: |
+          "${SRCROOT}/scripts/generate-build-info.sh"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios
         MARKETING_VERSION: "0.1"
-        CURRENT_PROJECT_VERSION: "3"
         GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: "1"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

@@ -18,6 +18,12 @@ ios/.build-device/
 # xcodegen-generated project (regenerated from project.yml, never committed)
 ios/MyClick.xcodeproj/
 
+# Auto-generated build-number stamp (derived from git commit count at build time by
+# ios/scripts/generate-build-info.sh; source of truth is BuildInfo.swift.template).
+# Never committed — would re-conflict on every build.
+ios/MyClick/BuildInfo.swift
+ios/MyClick/BuildNumber.xcconfig
+
 # Swift Package Manager
 .build/
 .swiftpm/
