@@ -22,9 +22,10 @@ targets:
     platform: iOS
     sources:
       - path: MyClick
-        # BuildInfo.swift is generated (git-ignored). Exclude the template and the
-        # generated xcconfig from the compile-sources phase so they aren't treated as
-        # Swift to compile.
+        # BuildInfo.swift is tracked only as a bootstrap default and is overwritten by
+        # the pre-build script from the git commit count; it stays in the compile
+        # sources. Exclude the template and the xcconfig from the compile-sources phase
+        # so they aren't treated as Swift to compile.
         excludes:
           - "BuildInfo.swift.template"
           - "BuildNumber.xcconfig"
