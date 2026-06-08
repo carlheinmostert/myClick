@@ -255,6 +255,18 @@ final class EnrolmentModel: NSObject, ObservableObject {
     // TODO(tune-on-device): three-quarter turn threshold; tuned with Carl on a real device.
     static let turnThreshold: Double = 0.32
 
+    /// The minimum mouth-derived smile signal (RecognitionKit's `FaceBox.smile`, a 0...1 corner-lift /
+    /// mouth-aspect blend from the `outerLips` landmarks) a frame must clear for the `.smile` slot to accept
+    /// it. The smile pose targets the SAME frontal angles as `.straight`, so without this gate the two slots
+    /// are interchangeable and a neutral frontal face banks as a "smile" — the slot then adds no pose
+    /// diversity to the enrolment set (Refs #88). Requiring a real smile here makes the captured frame
+    /// genuinely differ from the neutral looks. 0.35 is a deliberate starting point: high enough to reject a
+    /// relaxed/neutral mouth, low enough to accept a natural (not exaggerated) smile. The smile signal is a
+    /// FIRST-GUESS metric (see `FaceDetector.smileLiftRef` et al.), so calibrate this against the gated
+    /// developer smile readout on a real device before trusting the exact number.
+    // TODO(tune-on-device): smile-acceptance threshold; tune with Carl against the live smile readout.
+    static let smileThreshold: Double = 0.35
+
     /// How far (each side) the face box is expanded to make the WIDER review snapshot, as a fraction of
     /// the box size, before clamping to the frame. ~0.9 gives real context around the face so the shot is
     /// judgeable. Does NOT affect the embedding (that is the unchanged `FaceAlignment.alignedCrop`).
@@ -392,12 +404,40 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let p = -pitch
         switch pose {
         case .straight: return abs(y) < center && abs(p) < center
-        case .smile:    return abs(y) < smileCenter && abs(p) < smileCenter   // lenient: smile shifts pose
+        // The smile slot's POSE gate is frontal (like straight) but a touch more lenient because a broad
+        // smile naturally shifts the head. The actual smile is verified separately by `smileSatisfied` —
+        // this predicate is pose-only, so the harvest loop must AND it with the smile check for `.smile`.
+        case .smile:    return abs(y) < smileCenter && abs(p) < smileCenter
         case .left:  return y < -turn
         case .right: return y >  turn
         case .up:    return p >  nod
         case .down:  return p < -nod
         }
+    }
+
+    /// Whether a detected face carries a verified smile strong enough for the `.smile` slot. The mouth-derived
+    /// `FaceBox.smile` signal (corner-lift / mouth-aspect from the `outerLips` landmarks, computed in
+    /// `FaceDetector`) must clear `smileThreshold`. Returns `false` when `smile` is nil — i.e. the landmarks
+    /// pass produced no mouth region for this frame — so a clearly-neutral (or unmeasurable) face is NOT
+    /// accepted as a smile. This is fail-closed by design: a nil-smile frame simply doesn't qualify and the
+    /// harvest loop keeps hunting (it does not hard-block enrolment — every other slot fills normally, and a
+    /// later frame with populated landmarks will qualify). On device the Rev3 landmarks pass reliably
+    /// populates `outerLips`, so nil is the rare degenerate case, not the norm.
+    static func smileSatisfied(_ face: FaceBox, threshold: Double = smileThreshold) -> Bool {
+        guard let smile = face.smile else { return false }
+        return smile >= threshold
+    }
+
+    /// The full per-slot acceptance gate the harvest loop applies to a candidate frame: the head-pose match
+    /// for `pose`, ANDed with the verified-smile check for the `.smile` slot only. Every other pose is
+    /// pose-only (unchanged). Centralising this here keeps the window-open path (STEP 3) and the
+    /// window-continuation path (STEP 2) in lockstep so a smile slot can neither open nor extend a window on a
+    /// neutral face.
+    static func slotAccepts(_ pose: EnrolmentPose, face: FaceBox, yaw: Double, pitch: Double,
+                            cameraIsFront: Bool) -> Bool {
+        guard matches(pose, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront) else { return false }
+        if pose == .smile { return smileSatisfied(face) }
+        return true
     }
 
     // MARK: - Snapshot accessors + zeroing
@@ -740,7 +780,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // if it qualifies and beats the stored best, keep it as the new best. Lower / non-qualifying frames
         // are ignored and do NOT reset the window. No embedding here — only the cheap composite decides.
         if let w = activeWindow {
-            guard Self.matches(w.slot, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront),
+            guard Self.slotAccepts(w.slot, face: face, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront),
                   faceIsLargeEnough(face, in: frame) else {
                 publishLiveScore(nil)
                 return
@@ -764,11 +804,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
             return
         }
 
-        // STEP 3 — no window open (normal harvest / recapture). Find the first needed slot this pose matches.
-        // In harvest, the first matching slot in canonical order wins (a frontal face fills `.straight`
-        // before `.smile`). In recapture, `targets` is the single slot, so only that look matches.
+        // STEP 3 — no window open (normal harvest / recapture). Find the first needed slot this frame accepts.
+        // In harvest, the first accepting slot in canonical order wins (a frontal NEUTRAL face fills
+        // `.straight`; `.smile` only accepts once the mouth landmarks read an actual smile, so the two no
+        // longer collapse into the same look). In recapture, `targets` is the single slot, so only that look
+        // can accept.
         guard let slot = targets.first(where: {
-            Self.matches($0, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
+            Self.slotAccepts($0, face: face, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
         }) else {
             // A usable face, but not in any needed bucket. After a while, nudge toward a slot.
             publishLiveScore(nil)
