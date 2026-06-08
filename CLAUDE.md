@@ -138,6 +138,8 @@ myClick-specific:
 - **Protocol spec first, code second.** Update the spec doc *before* implementing any cryptographic or data-flow change.
 - **Founder voice in user-facing copy.** Plain English, slightly warm, occasionally direct. Honest about limits.
 - **Plain-English explanations to Carl.** He's a non-technical builder despite being capable of writing code — pitch architecture in plain-English story form, not file paths + symbol references. Sub-agent briefs and code comments stay technical.
+- **Documents live on `main`.** `main` is the canonical place we read documents — the founding brief, specs, ADRs, explainers, diagrams, and the Library all land on `main`. Commit docs direct to `main` (via a worktree off `main`, never the shared checkout). App/engineering code follows the feature-branch → staging flow; only documents go straight to `main`.
+- **Every document has a home in the Library.** [docs/library/index.html](docs/library/index.html) is the central, self-contained reader (sidebar of grouped documents). When you create any new doc, add one line for it to [docs/library/library.json](docs/library/library.json) under the right group, then regenerate with `python3 scripts/build-library.py`. Never leave a document orphaned somewhere in the repo. The generator is the only step; the manifest is the source of truth for grouping.
 
 ## Immediate next steps
 

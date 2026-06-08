@@ -1,0 +1,90 @@
+{
+  "title": "myClick Library",
+  "subtitle": "Every document, in one place. The home for everything we write.",
+  "footer": "Generated from docs/library/library.json by scripts/build-library.py. Add a new document by adding one line to the manifest, then re-run the generator.",
+  "groups": [
+    {
+      "title": "Start here",
+      "blurb": "The big-picture documents. Read these first.",
+      "items": [
+        { "file": "docs/myClick_founding_brief.md", "title": "Founding brief", "desc": "The comprehensive brief to Cat — product, the Click-as-primitive model, schools-as-v1 thesis, equity, timeline, risks. The single source of truth.", "pdf": "docs/myClick_founding_brief_v2.4.pdf" },
+        { "file": "docs/myClick_competitive_landscape.md", "title": "Competitive landscape", "desc": "Premise validation and the competitor scan, prepared alongside the founding brief for Cat's review.", "pdf": "docs/myClick_competitive_landscape.pdf" },
+        { "file": "README.md", "title": "Repo README", "desc": "The short orientation note at the root of the repository." },
+        { "file": "docs/SESSION-2026-05-27.md", "title": "Origin session notes", "desc": "The evening handover from the two design sessions where myClick was conceived (2026-05-27)." },
+        { "file": "backlog.md", "title": "Backlog", "desc": "The running list of ideas, features, and open threads not yet scheduled." }
+      ]
+    },
+    {
+      "title": "Brand & voice",
+      "blurb": "How myClick speaks.",
+      "items": [
+        { "file": "docs/copy-guide.md", "title": "Copy guide", "desc": "The locked voice and copy rules — plain English, slightly warm, honest about limits.", "pdf": "docs/copy-guide_v1.0.pdf" }
+      ]
+    },
+    {
+      "title": "Product & UX",
+      "blurb": "What the app is and how it feels.",
+      "items": [
+        { "file": "docs/v1-ux-spec.md", "title": "v1 UX specification", "desc": "The consolidated v1.0 user-experience spec from the front-end design grilling." },
+        { "file": "docs/mockups/v1-screens.html", "title": "Screen mockups", "desc": "Interactive HTML mockups of the v1 screens." },
+        { "file": "docs/mockups/v1-screens-notes.md", "title": "Mockup decisions log", "desc": "The autonomous decisions made while building the v1 screen mockups." }
+      ]
+    },
+    {
+      "title": "How it works",
+      "blurb": "Explainers and diagrams of the on-device pipeline.",
+      "items": [
+        { "file": "docs/recognition-detection-pipeline.md", "title": "How myClick sees faces", "desc": "The on-device detection and recognition pipeline, end to end, with hand-drawn diagrams.", "badge": "recovered" },
+        { "file": "docs/explainers/detection-tiling-explainer.html", "title": "Detection tiling & ratio", "desc": "Interactive explainer for the tiling and minimum-face-ratio detection strategy." },
+        { "file": "docs/disk-lifecycle-dataflow.html", "title": "Disk lifecycle & data-flow", "desc": "Where bytes live and for how long — the in-memory-only capture posture, visualised." },
+        { "file": "docs/explainer-diagrams.md", "title": "Bench vs app — what's shared", "desc": "Diagrams of what the test bench and the app actually share." }
+      ]
+    },
+    {
+      "title": "Architecture & data model",
+      "blurb": "The nouns, the storage, the encryption.",
+      "items": [
+        { "file": "docs/data-model.md", "title": "Data model & RPC surface", "desc": "The v1 data model and the SECURITY DEFINER RPC surface." },
+        { "file": "docs/data-model-diagrams.html", "title": "Data model diagrams", "desc": "Rendered entity and flow diagrams for the data model." },
+        { "file": "docs/protocol/roster-encryption.md", "title": "Roster encryption at rest", "desc": "How the recognition roster is encrypted on disk." }
+      ]
+    },
+    {
+      "title": "Decisions (ADRs)",
+      "blurb": "Architecture decision records — what we chose and why.",
+      "items": [
+        { "file": "docs/adr/0001-review-zoom-uiscrollview-native-markers.md", "title": "ADR 0001 — Review-screen zoom", "desc": "UIScrollView with native marker subviews for review-screen zoom." },
+        { "file": "docs/adr/0002-orientation-aware-camera-capture.md", "title": "ADR 0002 — Orientation-aware capture", "desc": "Portrait + landscape orientation handling in the camera." },
+        { "file": "docs/adr/0003-open-source-posture-private-working-public-mirror.md", "title": "ADR 0003 — Open-source posture", "desc": "Private working repo, public code mirror." },
+        { "file": "docs/adr/0004-transient-in-memory-capture-quality-snapshot.md", "title": "ADR 0004 — Transient quality snapshot", "desc": "In-memory-only capture-quality calibration, no image retention." },
+        { "file": "docs/adr/0005-capture-on-disk-posture.md", "title": "ADR 0005 — Capture on-disk posture", "desc": "“No recoverable cleartext original” replaces “originals never touch disk.”" }
+      ]
+    },
+    {
+      "title": "Specs & plans",
+      "blurb": "Engineering design specs and implementation plans.",
+      "items": [
+        { "file": "docs/implementation-plan.md", "title": "Implementation plan & tracker", "desc": "The living, cross-session source of truth for build progress." },
+        { "file": "docs/superpowers/specs/2026-05-28-recognition-spike-design.md", "title": "Spec — Recognition spike", "desc": "Slice 1: the local on-device recognition spike design." },
+        { "file": "docs/superpowers/specs/2026-05-29-guided-enrolment-design.md", "title": "Spec — Guided enrolment", "desc": "The guided enrolment flow refinement." },
+        { "file": "docs/superpowers/specs/2026-05-29-rigorous-capture-pipeline-design.md", "title": "Spec — Rigorous capture pipeline", "desc": "Slice 1.5: the upgraded shutter path." },
+        { "file": "docs/superpowers/specs/2026-05-29-review-screen-design.md", "title": "Spec — Review screen", "desc": "The human-backstop review screen (Slice 1.5, step B)." },
+        { "file": "docs/superpowers/specs/2026-05-29-review-manual-face-capture-design.md", "title": "Spec — Manual face capture", "desc": "Pinch-zoom + tap-to-reverse-detect on the review screen." },
+        { "file": "docs/superpowers/specs/2026-05-29-head-cutout-obscuring-design.md", "title": "Spec — Head-cutout obscuring", "desc": "Moving obscuring from a rectangle to a head cutout." },
+        { "file": "docs/superpowers/specs/2026-06-04-bench-feedback-collaboration-design.md", "title": "Spec — Bench feedback & collaboration", "desc": "Turning the test bench into a two-way feedback tool." },
+        { "file": "docs/superpowers/specs/2026-06-05-capture-quality-instrumentation-design.md", "title": "Spec — Capture-quality instrumentation", "desc": "Pose-aware capture-quality scoring and session-memory snapshots." },
+        { "file": "docs/superpowers/plans/2026-05-28-recognition-spike.md", "title": "Plan — Recognition spike", "desc": "Implementation plan for Slice 1." },
+        { "file": "docs/superpowers/plans/2026-05-29-review-screen.md", "title": "Plan — Review screen", "desc": "Implementation plan for the review screen (Slice 1.5, step B)." },
+        { "file": "docs/superpowers/plans/2026-06-04-bench-feedback-collaboration.md", "title": "Plan — Bench feedback & collaboration", "desc": "Implementation plan for the bench feedback tool." }
+      ]
+    },
+    {
+      "title": "Process & archive",
+      "blurb": "Working process and deprecated documents.",
+      "items": [
+        { "file": "docs/publish-to-mirror.md", "title": "Publishing to the mirror", "desc": "How code flows from the private working repo to the public mirror (ADR-0003)." },
+        { "file": "docs/HANDOVER.md", "title": "Original handover", "desc": "The first session handover. Superseded by the founding brief.", "badge": "deprecated" }
+      ]
+    }
+  ]
+}
