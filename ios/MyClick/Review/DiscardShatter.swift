@@ -2,10 +2,13 @@
 import SwiftUI
 
 /// The DISCARD effect in the sorting-table model (issue #38), reworked for build-65 feedback to be
-/// DRAG-PROGRESSIVE rather than fire-on-commit. The bare photo's strips progressively TEAR apart and
-/// begin to RISE toward the top dock (the shredder) as the finger drags up; on release past the commit
-/// threshold they finish rising straight up through the dock and fade; below threshold they reverse back
-/// to a whole photo.
+/// DRAG-PROGRESSIVE rather than fire-on-commit, then re-grounded as an OVERHEAD TABLETOP in issue #153.
+/// The bare photo's strips progressively TEAR apart and begin to RISE toward the top dock (the shredder)
+/// as the finger drags up; on release past the commit threshold they finish rising straight up and
+/// VANISH EXACTLY AT THE TABLE EDGE — the top dock's hard edge line (`dockBottomY`) — never above it;
+/// below threshold they reverse back to a whole photo. The strips are CLIPPED to the tabletop (the region
+/// BELOW the top edge line), the mirror of the save plate's clip at the bottom edge, so nothing the
+/// shred moves ever renders north of the table edge (issue #153).
 ///
 /// Two continuous drivers, BOTH supplied by ReviewView (no internal `.onAppear` timer any more):
 ///   - `engage` (0...1): the live DRAG ENGAGEMENT (`clamp(|dy| / commitThreshold, 0...1)`). Drives the
@@ -17,10 +20,10 @@ import SwiftUI
 ///   - `dragOffset` (points, vertical): the live finger translation, so the whole strip stack tracks
 ///     the finger 1:1 like sliding paper. VERTICAL ONLY — there is no horizontal drift on a discard.
 ///
-/// The whole stack is clipped to the screen so strips that pass the top dock line vanish into the
-/// shredder. There is NO frame anywhere in discard — the frame is the keep tell (it appears only on
-/// SAVE). The strips are masked copies of the already-rendered obscured `image`; pure SwiftUI transform
-/// animation off the hot path.
+/// The whole stack is clipped to the tabletop (below the top dock's edge line) so strips that rise to
+/// the line vanish off the table — never above it. There is NO frame anywhere in discard — the frame is
+/// the keep tell (it appears only on SAVE). The strips are masked copies of the already-rendered obscured
+/// `image`; pure SwiftUI transform animation off the hot path.
 struct DiscardShatter: View {
     let image: CGImage
     /// The size the photo occupied in the review card.
@@ -33,7 +36,8 @@ struct DiscardShatter: View {
     /// release past threshold (or a button tap), then animated to 1 by ReviewView.
     let commit: CGFloat
     /// The y, in full-screen (ignoresSafeArea) coordinates, of the top dock's INNER (bottom) edge — the
-    /// shredder slot the strips rise to meet and are clipped at.
+    /// table edge line. The strips are CLIPPED to the tabletop (everything BELOW this line) so a risen
+    /// strip vanishes exactly here, off the table, never above it (issue #153).
     let dockBottomY: CGFloat
 
     /// Number of vertical strips the photo shreds into (prototype: 16).
@@ -70,8 +74,18 @@ struct DiscardShatter: View {
             .frame(width: displaySize.width, height: displaySize.height)
             // The whole stack rides the live finger translation (vertical only).
             .offset(x: 0, y: dragOffset.height)
-            // Clip to the screen so risen strips vanish into the shredder rather than floating above it.
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        // TABLETOP CLIP (issue #153): mask the whole effect to the region BELOW the top table edge so a
+        // risen strip vanishes EXACTLY at the edge line, off the table — never above it. The mirror of the
+        // save plate's clip at the bottom edge.
+        .mask(alignment: .bottom) {
+            GeometryReader { geo in
+                let tableEdgeY = dockBottomY > 0 ? dockBottomY : 0
+                Rectangle()
+                    .frame(height: max(0, geo.size.height - tableEdgeY))
+            }
+            .ignoresSafeArea()
         }
         .allowsHitTesting(false)
     }
