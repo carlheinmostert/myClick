@@ -75,10 +75,12 @@ struct SegmentationObscurer: ImageObscuring {
         // Blur radius + feather both scale with the largest face; computed in one shared pass.
         let radii = obscureRadii(for: boxes, config: config)
 
-        // Feather the combined mask for a soft blend.
-        let mask = union.clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radii.feather])
-            .cropped(to: extent)
+        // Feather the combined mask OUTWARD ONLY for a soft blend that never erodes inward into the
+        // head silhouette — the opaque core stays a hard 1.0 so no face pixels leak through a
+        // translucent edge (see featherOutward). Fall back to the ellipse path if feathering fails.
+        guard let mask = featherOutward(union, radius: radii.feather, config: config, extent: extent) else {
+            return fallback.obscure(image, blurring: boxes)
+        }
 
         let blurred = base.clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radii.blur])
