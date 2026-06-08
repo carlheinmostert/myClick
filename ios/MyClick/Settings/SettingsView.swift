@@ -54,6 +54,19 @@ struct SettingsView: View {
                     .font(.footnote)
                 }
 
+                // Min face-in-tile floor (dev-only, issue #130 / closing #51). The smallest a detected
+                // face may be relative to its tile before the still path's tiled detector rejects it.
+                // Lower = recovers smaller frontal faces (and risks edge-crop false positives). Re-sourced
+                // by the camera on its next open (see ViewfinderModel.start), like the match threshold.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Min face-in-tile: \(settings.minFaceRatioOverride, format: .number.precision(.fractionLength(2)))")
+                    Slider(value: $settings.minFaceRatioOverride, in: 0.0...0.30, step: 0.01)
+                    Button("Reset to default (0.06)") {
+                        settings.minFaceRatioOverride = TiledFaceDetector.defaultMinFaceRatioInTile
+                    }
+                    .font(.footnote)
+                }
+
                 // Capture threshold (dev-only). The composite quality bar the enrolment harvest loop uses
                 // to decide whether a frame fills a slot. Unlike the match threshold, this is read LIVE on
                 // the camera queue every frame, so dragging it takes effect immediately without re-arming.

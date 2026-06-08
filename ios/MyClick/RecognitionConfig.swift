@@ -18,6 +18,14 @@ struct RecognitionConfig {
     /// threshold — the app, the on-device matcher, and the test-bench sweep all read one number.
     var matchThreshold: Double = Matcher.defaultThreshold
 
+    /// Minimum detected-face width as a fraction of a tile's shorter side, for the still path's tiled
+    /// detector (`TiledFaceDetector`). Lower recovers smaller frontal faces (issue #130 / closing #51);
+    /// too low admits edge-crop false positives. Sourced from RecognitionKit's
+    /// `TiledFaceDetector.defaultMinFaceRatioInTile` so the detector default is the single source of
+    /// truth, and exposed as a dev-only Settings slider (`AppSettings.minFaceRatioOverride`) for
+    /// on-device tuning, mirroring the match-threshold slider (#104).
+    var minFaceRatioInTile: Double = TiledFaceDetector.defaultMinFaceRatioInTile
+
     /// Gaussian blur radius as a fraction of face-box width. Full-resolution faces can be 400+ px
     /// wide; a fixed radius would be visibly insufficient, so the blur scales with face width.
     var blurScale: Double = 0.6
