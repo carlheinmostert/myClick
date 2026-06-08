@@ -25,6 +25,12 @@ struct MyClickApp: App {
         WindowGroup {
             NavigationStack {
                 ViewfinderView(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
+                    // No coral anywhere (issue #135). The top-right People / Clicks / Settings glyphs
+                    // sit on a transparent nav bar over the dark camera preview, so they are tinted plain
+                    // white to match the rest of the viewfinder chrome (flip button, shutter stroke, build
+                    // readout). White, not a new accent — the signature colour is still pending the brand
+                    // sprint and must never be coral.
+                    .tint(.white)
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
                             NavigationLink {

@@ -821,7 +821,9 @@ struct ReviewView: View {
                 .padding(.horizontal, 32)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.brandAccent.opacity(0.18))
+        // No coral anywhere (issue #135): the failed-card wash is a faint white over the dark backdrop,
+        // not coral. The loud "couldn't make this safe" treatment carries on the bold glyph + copy.
+        .background(Color.white.opacity(0.18))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Couldn't make this photo safe. Nothing was saved. Discard and retake.")
     }
