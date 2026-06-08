@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- CI-ONLY. Referenced solely by .github/workflows/ios-ci.yml via CODE_SIGN_ENTITLEMENTS
+	     for ad-hoc simulator signing, so the hosted-test app launch can reach the Keychain
+	     (avoids errSecMissingEntitlement / -34018, issue #67). NOT used by device/release builds. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>camera.myclick.ios</string>
+	</array>
+</dict>
+</plist>
