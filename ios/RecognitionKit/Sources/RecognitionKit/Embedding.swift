@@ -14,8 +14,10 @@ public struct Embedding: Equatable, Sendable, Codable {
         self.values = Embedding.l2normalised(values)
     }
 
-    public init(blob: Data) {
-        precondition(blob.count == Embedding.byteLength, "blob must be 2048 bytes")
+    /// Initialises from a raw 2048-byte little-endian blob. Returns nil if the byte count is wrong
+    /// rather than crashing, so a corrupted roster row is skipped rather than bringing down the app.
+    public init?(blob: Data) {
+        guard blob.count == Embedding.byteLength else { return nil }
         var floats = [Float](repeating: 0, count: Embedding.dimension)
         _ = floats.withUnsafeMutableBytes { blob.copyBytes(to: $0) }
         self.init(values: floats)
@@ -49,6 +51,11 @@ public struct Embedding: Equatable, Sendable, Codable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let v = try c.decode([Float].self, forKey: .values)
+        guard v.count == Embedding.dimension else {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: c.codingPath,
+                debugDescription: "embedding must be \(Embedding.dimension)-d, got \(v.count)"))
+        }
         self.init(values: v)
     }
 

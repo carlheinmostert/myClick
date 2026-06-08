@@ -75,7 +75,7 @@ final class MobileFaceNetEmbedder {
             )
         }
 
-        var outputs: MLFeatureProvider!
+        var outputs: MLFeatureProvider?
         var inferenceError: Error?
         lock.sync {
             do {
@@ -88,6 +88,9 @@ final class MobileFaceNetEmbedder {
             throw MobileFaceNetEmbedderError.inferenceFailed(e.localizedDescription)
         }
 
+        guard let outputs = outputs else {
+            throw MobileFaceNetEmbedderError.inferenceFailed("prediction returned nil")
+        }
         guard let outputFeature = outputs.featureValue(for: outputName),
               let outputArray = outputFeature.multiArrayValue else {
             throw MobileFaceNetEmbedderError.outputShapeMismatch(
@@ -118,20 +121,15 @@ final class MobileFaceNetEmbedder {
     // MARK: - Loading
 
     private func loadIfNeeded() throws {
-        var loadResult: Error?
         lock.sync {
             guard model == nil, loadError == nil else { return }
             do {
                 try loadLocked()
             } catch {
                 loadError = error
-                loadResult = error
             }
         }
         if let e = loadError {
-            throw e
-        }
-        if let e = loadResult {
             throw e
         }
     }

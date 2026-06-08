@@ -73,13 +73,16 @@ struct SegmentationObscurer: ImageObscuring {
         }
         let union = segMask.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: ellipseMask])
 
+        // Cache the largest box width — used for both feather radius and blur radius below.
+        let maxBoxWidth = boxes.map { Double($0.width) }.max() ?? minRadius
+
         // Feather the combined mask for a soft blend.
-        let maxFeather = max(minFeather, (boxes.map { Double($0.width) }.max() ?? 0) * featherScale)
+        let maxFeather = max(minFeather, maxBoxWidth * featherScale)
         let mask = union.clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: maxFeather])
             .cropped(to: extent)
 
-        let radius = max(minRadius, (boxes.map { Double($0.width) }.max() ?? minRadius) * blurScale)
+        let radius = max(minRadius, maxBoxWidth * blurScale)
         let blurred = base.clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
             .cropped(to: extent)
