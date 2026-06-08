@@ -27,6 +27,17 @@ struct RecognitionConfig {
     var ellipseFeatherScale: Double = 0.12
     /// Floor for the feather radius so small faces keep a soft edge.
     var minEllipseFeather: Double = 3
+    /// Hard cap on the feather radius as a fraction of box width. The feather ramp lives entirely
+    /// *outside* the face (the opaque core is grown outward by the feather radius before blurring),
+    /// so the cap stops a large feather from pushing the soft edge so far it veils unrelated content
+    /// — it can never eat inward into the face. Keeps the outward-only feather bounded.
+    var maxFeatherScale: Double = 0.35
+    /// After the outward feather, the mask is re-thresholded so every pixel at or above this alpha
+    /// snaps to fully opaque (1.0). This keeps the obscured core a hard 1.0 — no translucent ring
+    /// over identifying features — and confines the soft ramp to the grown margin outside the face.
+    /// A face pixel can only leak if its mask alpha drops below 1.0; the threshold guarantees it does
+    /// not within the original (un-grown) head region. Fail-closed: lower = more opaque coverage.
+    var maskOpaqueThreshold: Double = 0.5
 
     /// The single shared tuning used everywhere unless a call site overrides it.
     static let `default` = RecognitionConfig()

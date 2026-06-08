@@ -79,12 +79,12 @@ struct EllipseObscurer: ImageObscuring {
             guard let ellipse = filledEllipse(in: ciRect, extent: extent) else { return nil }
             mask = ellipse.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: mask])
         }
-        // Feather the union so the blur blends rather than showing a hard ellipse edge.
-        // Feather radius is derived from the largest face, identically to the blur radius.
+        // Feather the union OUTWARD ONLY so the soft edge lives entirely outside the face and the
+        // opaque core stays a hard 1.0 — a plain Gaussian here would erode inward and leave a
+        // translucent ring over the face (see featherOutward). Feather radius derives from the
+        // largest face, identically to the blur radius.
         let feather = obscureRadii(for: boxes, config: config).feather
-        return mask.clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: feather])
-            .cropped(to: extent)
+        return featherOutward(mask, radius: feather, config: config, extent: extent)
     }
 
     /// A white filled ellipse inscribed in `rect`, on a transparent canvas cropped to `extent`.
