@@ -18,6 +18,14 @@ struct EnrolmentView: View {
     @StateObject private var model: EnrolmentModel
     private let onSave: (EnrolledPerson) -> Void
     private let isNameTaken: (String) -> Bool
+
+    /// Whether the "add an eyewear variant" picker is expanded on the review screen (Refs #92). Collapsed by
+    /// default so the review screen stays quiet; expands to the quick-picks + custom-name field on tap.
+    @State private var addingVariant = false
+    /// The custom eyewear-variant name being typed in the review picker's free-text field (Refs #92). Lets
+    /// the user name any eyewear ("NASA sunglasses", "reading glasses") beyond the quick-picks. Cleared once
+    /// a variant pass starts.
+    @State private var customVariantName = ""
     /// App settings, injected at the app root. Read only by the gated developer readout (compiled out of
     /// release via MYCLICK_DEVELOPER), so the dependency is inert in a public build.
     @EnvironmentObject private var settings: AppSettings
@@ -272,15 +280,57 @@ struct EnrolmentView: View {
             .disabled(model.selectedCamera == nil)
             .opacity(model.selectedCamera == nil ? 0.5 : 1)
 
-            Text(model.isRecapture
-                 ? "We'll catch six quick looks and replace the old ones — just move naturally."
-                 : "We'll catch six quick looks to learn this face — just move naturally.")
+            Text(startGuidance)
                 .font(.footnote)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 12)
+
+            // Glasses-aware enrolment (Refs #92): make the no-glasses instruction LOUD and UP FRONT for the
+            // base set. There is no glasses detector, so this is the only guard against someone defaulting
+            // into glasses for their whole base set and silently mislabelling it. For a named eyewear pass
+            // we instead tell them to put that eyewear ON and add glare guidance.
+            if !model.isRecapture {
+                eyewearStartGuidance
+            }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    /// The pre-arm one-liner about what the pass will do. Base set, named variant, and recapture each read
+    /// differently so the operator knows exactly what this pass records.
+    private var startGuidance: String {
+        if model.isRecapture {
+            return "We'll catch six quick looks and replace the old ones — just move naturally."
+        }
+        if let variant = model.activeVariant {
+            return "We'll catch six quick looks with \(variant) on — just move naturally."
+        }
+        return "We'll catch six quick looks to learn this face — just move naturally."
+    }
+
+    /// The loud, up-front eyewear instruction shown on the pre-arm screen for a NEW enrolment. For the base
+    /// set it insists on NO glasses (the canonical recall path); for a named variant it says to put that
+    /// eyewear on and tilt to kill lens glare. Neutral, no colour — emphasis carries by weight + an icon.
+    @ViewBuilder
+    private var eyewearStartGuidance: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "eyeglasses")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            if model.isRecordingBaseSet {
+                Text("Take this first set with **no glasses on**. You can add glasses or sunglasses as extra looks afterwards.")
+                    .font(.footnote)
+                    .multilineTextAlignment(.leading)
+                    .foregroundStyle(.secondary)
+            } else if let variant = model.activeVariant {
+                Text("Put your **\(variant)** on for this set. Tilt your head slightly to keep glare off the lenses.")
+                    .font(.footnote)
+                    .multilineTextAlignment(.leading)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 12)
     }
 
     /// One camera-choice chip. Selection is shown by a heavier fill + weight, not by colour.
@@ -360,7 +410,13 @@ struct EnrolmentView: View {
         if case .recapturing(let pose) = model.phase {
             return "Re-taking \(pose.label.lowercased())"
         }
-        return "\(model.thumbnails.count) of \(EnrolmentModel.allPoses.count) captured"
+        let count = "\(model.thumbnails.count) of \(EnrolmentModel.allPoses.count) captured"
+        // During an eyewear-variant pass, name the variant so the operator knows these six looks are the
+        // eyewear set (Refs #92). The base set reads plainly.
+        if let variant = model.activeVariant {
+            return "\(variant.capitalized) — \(count)"
+        }
+        return count
     }
 
     /// The row of six slots. An empty slot is a faint DASHED placeholder labelling the look it wants; a
@@ -389,7 +445,7 @@ struct EnrolmentView: View {
     /// Just the grid, so the review screen fits without scrolling.
     private var reviewPanel: some View {
         VStack(spacing: 18) {
-            Text("Tap a look to re-take it")
+            Text(reviewHeading)
                 .font(.footnote).foregroundStyle(.secondary)
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
@@ -399,6 +455,14 @@ struct EnrolmentView: View {
                                 review: model.review(for: pose),
                                 devStat: devWindowStat(for: pose)) { model.recapture(pose) }
                 }
+            }
+
+            // Glasses-aware enrolment (Refs #92): after the base set, offer to ADD named eyewear variants —
+            // each one re-runs the same six looks wearing that eyewear and APPENDS its templates (recall for
+            // free, since the matcher takes the max cosine over the whole set). Not offered for recapture
+            // (which overwrites an existing person's full set in place).
+            if !model.isRecapture {
+                eyewearVariantSection
             }
 
             // DEV-ONLY per-person window summary, behind the SAME gate as the live score readout
@@ -418,6 +482,129 @@ struct EnrolmentView: View {
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    /// The review-grid heading. For the base set it's the plain "tap to re-take"; for a named variant pass
+    /// it names the pass so the operator knows these six looks are the eyewear set they just recorded.
+    private var reviewHeading: String {
+        if let variant = model.activeVariant {
+            return "\(variant.capitalized) — tap a look to re-take it"
+        }
+        return "Tap a look to re-take it"
+    }
+
+    // MARK: - Eyewear variants (review screen, Refs #92)
+
+    /// The review-screen affordance to add named eyewear variants. Collapsed it's a single "Add glasses or
+    /// sunglasses" button; expanded it shows quick-pick chips for the common cases plus a free-text field so
+    /// any eyewear can be named (Carl's ask: reading glasses AND "NASA sunglasses" are separate variants).
+    /// Choosing one starts an additive six-look pass wearing that eyewear — the base set stays untouched.
+    @ViewBuilder
+    private var eyewearVariantSection: some View {
+        VStack(spacing: 10) {
+            // Variants already recorded this session, so the operator sees what's banked (base is implicit).
+            if !model.completedVariants.isEmpty {
+                Text("Added: " + model.completedVariants.joined(separator: ", "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            if addingVariant {
+                eyewearVariantPicker
+            } else {
+                Button {
+                    Haptics.tap()
+                    addingVariant = true
+                } label: {
+                    Label(model.completedVariants.isEmpty ? "Add glasses or sunglasses"
+                                                           : "Add another eyewear look",
+                          systemImage: "eyeglasses")
+                        .font(.subheadline)
+                }
+                .buttonStyle(.bordered)
+            }
+
+            Text("Wears glasses sometimes? Add each pair as an extra set of looks — recognition then works whether they have them on or not.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+        }
+        .padding(.top, 4)
+    }
+
+    /// The expanded picker: quick-pick chips for the two common variants plus a free-text field + Add for any
+    /// custom eyewear name. A quick-pick is hidden once that name is already recorded. Starting a variant
+    /// collapses the picker and clears the field.
+    private var eyewearVariantPicker: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                ForEach(Self.quickVariantNames, id: \.self) { suggestion in
+                    if !model.isVariantNameTaken(suggestion) {
+                        Button {
+                            startVariant(suggestion)
+                        } label: {
+                            Text(suggestion)
+                                .font(.subheadline)
+                                .padding(.vertical, 8).padding(.horizontal, 12)
+                                .frame(maxWidth: .infinity)
+                                .background(Color(.secondarySystemBackground),
+                                            in: RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField("Name another (e.g. ski goggles)", text: $customVariantName)
+                    .textFieldStyle(.roundedBorder)
+                    .submitLabel(.done)
+                    .onSubmit { startVariant(customVariantName) }
+                Button("Add") { startVariant(customVariantName) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canAddCustomVariant)
+            }
+
+            if isCustomVariantDuplicate {
+                Text("That eyewear is already added").font(.caption).foregroundStyle(.secondary)
+            }
+
+            Button("Cancel") {
+                addingVariant = false
+                customVariantName = ""
+            }
+            .font(.footnote)
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    /// The common eyewear quick-picks offered first. Free text covers everything else.
+    private static let quickVariantNames = ["Reading glasses", "Sunglasses"]
+
+    private var trimmedCustomVariant: String {
+        customVariantName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private var isCustomVariantDuplicate: Bool {
+        !trimmedCustomVariant.isEmpty && model.isVariantNameTaken(trimmedCustomVariant)
+    }
+    private var canAddCustomVariant: Bool {
+        !trimmedCustomVariant.isEmpty && !isCustomVariantDuplicate
+    }
+
+    /// Start an additive eyewear-variant pass under `name`: commit the just-finished pass first (so its
+    /// templates are banked to disk before the slots clear), then hand off to the model, collapse the picker,
+    /// and clear the field. A no-op on a blank/duplicate name (the model guards too).
+    private func startVariant(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !model.isVariantNameTaken(trimmed) else { return }
+        commit()   // persist the base/previous pass before its slots are cleared for the new variant
+        Haptics.tap()
+        model.beginVariant(named: trimmed)
+        addingVariant = false
+        customVariantName = ""
     }
 
     /// The DEV per-slot window stat to hand a `ReviewThumb`, or nil when the readout is off / not a dev build.
