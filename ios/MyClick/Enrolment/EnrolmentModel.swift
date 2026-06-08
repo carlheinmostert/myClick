@@ -227,6 +227,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
     private let scorer = CaptureQualityScorer()
     private let haptic = UINotificationFeedbackGenerator()
 
+    /// Always-on logger for enrolment engine failures (detect / embed). Errors from Vision / CoreML are
+    /// engine-state errors (request failed, model unavailable) and carry no pixel or face-vector content, so
+    /// their `.public` descriptions are safe to log; we NEVER interpolate a frame, crop, or embedding here.
+    /// Unlike `windowLog`, this is NOT compiled out of release: a stuck enrolment in the field reads as "the
+    /// user isn't holding the pose", so the failure has to be visible in device logs to be diagnosable.
+    private let log = Logger(subsystem: "camera.myclick", category: "enrolment")
+
     #if MYCLICK_DEVELOPER
     /// DEV-ONLY structured logger for best-of-window instrumentation. One line per committed window records
     /// the seed-vs-best uplift, so the half-second window's value can be measured from device logs. Composite
@@ -710,8 +717,18 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // reset the streak (fail loud, never fabricate a template). An OPEN window is NOT cancelled here:
         // a dropped frame mid-window simply contributes no candidate; the window still commits its best
         // when it elapses (the elapsed check above runs first, regardless of this frame having a face).
-        guard let faces = try? pipeline.detectFaces(in: frame),
-              faces.count == 1,
+        let faces: [FaceBox]
+        do {
+            faces = try pipeline.detectFaces(in: frame)
+        } catch {
+            // Engine failure (model load, memory pressure, device quirk) — fail loud in the logs instead of
+            // collapsing to "no clean face this frame", which would hang enrolment showing the normal pose UI.
+            log.error("enrolment face detection failed: \(error.localizedDescription, privacy: .public)")
+            publishLiveScore(nil)
+            if activeWindow == nil { resetStreak() }
+            return
+        }
+        guard faces.count == 1,
               let yaw = faces[0].yaw, let pitch = faces[0].pitch else {
             publishLiveScore(nil)
             if activeWindow == nil { resetStreak() }
@@ -832,14 +849,29 @@ final class EnrolmentModel: NSObject, ObservableObject {
     private func commitWindow(_ w: CaptureWindow) {
         // THE matcher crop (eye-aligned 112x112, or square-margin fallback) — unchanged, so enrolment and
         // recognition share one embedding space. Embedding runs for the WINNER only, here.
-        guard let crop = FaceAlignment.alignedCrop(w.bestFrame, w.bestFace),
-              let embedding = try? pipeline.embed(face: crop) else {
-            // Fail-closed: discard the window, resume hunting this slot (slot stays empty). Don't fabricate.
+        // Fail-closed recovery shared by both failure paths below: discard the window, resume hunting this slot
+        // (slot stays empty). Don't fabricate a template.
+        func discardWindow() {
             lock.lock()
             if captureWindow?.slot == w.slot { captureWindow = nil }
             qualityStreak = 0
             lock.unlock()
             DispatchQueue.main.async { if self.windowingPose == w.slot { self.windowingPose = nil } }
+        }
+
+        guard let crop = FaceAlignment.alignedCrop(w.bestFrame, w.bestFace) else {
+            // Alignment couldn't place the matcher crop (no throw — just no usable crop). Fail-closed, quietly.
+            discardWindow()
+            return
+        }
+        let embedding: Embedding
+        do {
+            embedding = try pipeline.embed(face: crop)
+        } catch {
+            // Embedding the winner threw (model unavailable, request failure). Fail loud in the logs so a
+            // window that scores fine but never commits is diagnosable as an engine fault, not a UX miss.
+            log.error("enrolment embedding failed: \(error.localizedDescription, privacy: .public)")
+            discardWindow()
             return
         }
 
