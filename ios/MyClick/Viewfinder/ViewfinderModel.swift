@@ -90,7 +90,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     @MainActor
     init(threshold: Double = RecognitionConfig.default.matchThreshold, store: RosterStore = RosterStore()) {
         self.store = store
-        (self.processor, self.capturePipeline) = Self.buildPipelines(threshold: threshold)
+        (self.processor, self.capturePipeline) = Self.buildPipelines(threshold: threshold,
+                                                                     minFaceRatio: Self.currentMinFaceRatio())
         // Saved/review (the only artefact that leaves the device): person-segmentation head cutout,
         // with ellipse then rectangle fallbacks built in.
         self.reviewQueue = ReviewQueue(obscurer: SegmentationObscurer(), saver: PhotoLibrarySaver())
@@ -107,8 +108,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Re-source the recognition threshold on each camera open. In production this is the calibrated
         // `Matcher.defaultThreshold` constant (unchanged from build time); in developer builds it picks up
         // the live Settings > Developer slider override, so changing the slider and re-opening the camera
-        // takes effect — exactly what the slider footer promises ("Applies on next camera open").
-        rebuildPipelines(threshold: Self.currentThreshold())
+        // takes effect — exactly what the slider footer promises ("Applies on next camera open"). The
+        // tiled detector's small-face floor (#130 / #51) is re-sourced on the same open via its matching
+        // dev override.
+        rebuildPipelines(threshold: Self.currentThreshold(),
+                         minFaceRatio: Self.currentMinFaceRatio())
         camera.configure(); camera.start()
     }
     func stop() { camera.stop() }
@@ -120,11 +124,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// feathered-ellipse, capture = the still path) are unchanged regardless of threshold. Nonisolated:
     /// nothing here touches actor-isolated state (the `CapturePipeline` actor's init is nonisolated), so
     /// it can run from `start()` on whatever thread `.onAppear` delivers.
-    private static func buildPipelines(threshold: Double) -> (FrameProcessor, CapturePipeline) {
+    private static func buildPipelines(threshold: Double, minFaceRatio: Double) -> (FrameProcessor, CapturePipeline) {
         let pipeline = DefaultRecognitionPipeline(threshold: threshold)
         let processor = FrameProcessor(pipeline: pipeline, obscurer: EllipseObscurer())
+        // STILL (capture) path only. The recall lever lands here and NOT on the live viewfinder's
+        // `FrameProcessor` (which stays the fast single-pass path): the tiled first pass uses the
+        // (dev-tunable) small-face floor `minFaceRatio` (#130 / #51).
         let capture = CapturePipeline(
-            processor: CaptureProcessor(detector: TiledFaceDetector(), pipeline: pipeline))
+            processor: CaptureProcessor(detector: TiledFaceDetector(minFaceRatioInTile: minFaceRatio),
+                                        pipeline: pipeline))
         return (processor, capture)
     }
 
@@ -133,8 +141,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// the recognition decision logic in `Matcher`/`RecognitionEngine` is untouched. Written under
     /// `pipelineLock` because the frame callback reads these on the camera queue. Nonisolated: the write
     /// is serialised by the lock, not by the main actor, so it is safe to call from `start()`.
-    private func rebuildPipelines(threshold: Double) {
-        let built = Self.buildPipelines(threshold: threshold)
+    private func rebuildPipelines(threshold: Double, minFaceRatio: Double) {
+        let built = Self.buildPipelines(threshold: threshold, minFaceRatio: minFaceRatio)
         pipelineLock.lock(); (self.processor, self.capturePipeline) = built; pipelineLock.unlock()
     }
 
@@ -157,6 +165,19 @@ final class ViewfinderModel: NSObject, ObservableObject {
         return AppSettings.storedEffectiveMatchThreshold()
         #else
         return RecognitionConfig.default.matchThreshold
+        #endif
+    }
+
+    /// The still path's tiled-detector `minFaceRatioInTile` floor to use right now (#130 / closing #51).
+    /// Production: the calibrated `TiledFaceDetector.defaultMinFaceRatioInTile` (0.06) via
+    /// `RecognitionConfig`. Developer builds: the live Settings > Developer slider override, read at
+    /// camera-open time. The override branch is compiled out of release, so the public build can only
+    /// ever use the constant. Symmetric to `currentThreshold()`.
+    private static func currentMinFaceRatio() -> Double {
+        #if MYCLICK_DEVELOPER
+        return AppSettings.storedEffectiveMinFaceRatio()
+        #else
+        return RecognitionConfig.default.minFaceRatioInTile
         #endif
     }
 
