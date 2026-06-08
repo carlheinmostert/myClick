@@ -21,12 +21,16 @@ final class FaceDetectorTests: XCTestCase {
     }
 
     func test_detectsOneFace_inSingleFaceImage() throws {
-        let boxes = try FaceDetector().detectFaces(in: try loadFixture("personA_1"))
+        // Lift the fixture load to a top-level `try` so a missing fixture's XCTSkip propagates as a SKIP
+        // instead of being caught (and recorded as a failure) by the enclosing throwing assertion.
+        let img = try loadFixture("personA_1")
+        let boxes = try FaceDetector().detectFaces(in: img)
         XCTAssertEqual(boxes.count, 1)
     }
 
     func test_returnsEmpty_forNoFaceImage() throws {
-        let boxes = try FaceDetector().detectFaces(in: try loadFixture("noface"))
+        let img = try loadFixture("noface")
+        let boxes = try FaceDetector().detectFaces(in: img)
         XCTAssertTrue(boxes.isEmpty)
     }
 
@@ -41,7 +45,8 @@ final class FaceDetectorTests: XCTestCase {
     }
 
     func test_detectedFaceCarriesPose() throws {
-        let box = try XCTUnwrap(FaceDetector().detectFaces(in: try loadFixture("personA_1")).first)
+        let img = try loadFixture("personA_1")
+        let box = try XCTUnwrap(FaceDetector().detectFaces(in: img).first)
         XCTAssertNotNil(box.yaw)
         XCTAssertNotNil(box.pitch)
     }

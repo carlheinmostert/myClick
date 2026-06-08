@@ -3,22 +3,51 @@ import CoreGraphics
 import RecognitionKit
 @testable import MyClick
 
-/// Fake pipeline: embeds each face crop as a ONE-HOT unit vector keyed by the crop's pixel
-/// width. One-hot vectors are already L2-normalised, so they survive Embedding's internal
-/// normalisation (unlike encoding an id in a single magnitude, which normalisation erases).
-/// The "enrolled" person is the face whose width == knownWidth.
-private struct WidthKeyedPipeline: RecognitionPipeline {
-    let faces: [FaceBox]
-    let knownWidth: Int
+/// One face the fake pipeline knows about: a detection box plus a stable integer `tag` that identifies
+/// the person. The tag is the geometry-independent key the fake matches on — it travels with the box,
+/// not with the rendered crop.
+private struct TaggedFace {
+    let box: FaceBox
+    let tag: Int
+}
+
+/// Fake pipeline that embeds each detected face as a ONE-HOT unit vector keyed by the face's stable
+/// `tag`, NOT by the crop's pixel width.
+///
+/// Width-keying was the old approach and it broke: the shared crop -> embed -> match kernel (#4) now
+/// renders every crop through `FaceAlignment` to a fixed 112x112 (#44's alignment margin + canonical
+/// output size), so `embed` receives a constant-width crop for every face and could no longer tell the
+/// stranger from the enrolled person apart by width.
+///
+/// The fix keys on the box, not the pixels. The engine drives detect -> embed -> match strictly in
+/// detection order (`faces.map { recognise(...) }`), so the fake walks its `faces` in lock-step: each
+/// `embed` call consumes the next tag via a shared cursor. This is robust to ANY crop transformation
+/// because it never inspects crop pixels or dimensions. One-hot vectors are already L2-normalised, so
+/// they survive `Embedding`'s internal normalisation.
+///
+/// The "enrolled" person is the face whose tag == `knownTag`.
+private struct TagKeyedPipeline: RecognitionPipeline {
+    let faces: [TaggedFace]
+    let knownTag: Int
     var matchedPerson: EnrolledPerson? = nil   // returned on a match so the name can be asserted
-    func detectFaces(in image: CGImage) -> [FaceBox] { faces }
+    /// Detection-order cursor shared between `detectFaces` and `embed`. A reference box so the value-type
+    /// pipeline can advance it as the engine walks the faces in order.
+    private let cursor = Cursor()
+    private final class Cursor { var index = 0 }
+
+    func detectFaces(in image: CGImage) -> [FaceBox] {
+        cursor.index = 0           // reset so embed() reads tags from the start, in detection order
+        return faces.map(\.box)
+    }
     func embed(face: CGImage) throws -> Embedding {
+        let tag = faces[cursor.index].tag
+        cursor.index += 1
         var v = [Float](repeating: 0, count: 512)
-        v[face.width % 512] = 1
+        v[tag % 512] = 1
         return Embedding(values: v)
     }
     func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
-        let matched = e.values[knownWidth % 512] == 1
+        let matched = e.values[knownTag % 512] == 1
         return MatchResult(person: matched ? matchedPerson : nil,
                            similarity: matched ? 1 : 0, isMatch: matched)
     }
@@ -43,6 +72,8 @@ struct SpyObscurer: ImageObscuring {
 }
 
 final class FrameProcessorTests: XCTestCase {
+    /// A plain solid image. The fake keys on box tags, not pixels, so the image content is irrelevant —
+    /// it only has to be a real frame for the obscurer to pass through.
     private func solid(_ w: Int, _ h: Int) -> CGImage {
         let cs = CGColorSpaceCreateDeviceRGB()
         let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
@@ -55,35 +86,39 @@ final class FrameProcessorTests: XCTestCase {
 
     func test_blursStrangersKeepsMatched() {
         let img = solid(200, 200)
-        // One face crop of width 40 (stranger), one of width 60 (the enrolled person).
-        let faces = [FaceBox(rect: CGRect(x: 0, y: 0, width: 40, height: 40)),
-                     FaceBox(rect: CGRect(x: 100, y: 100, width: 60, height: 60))]
-        let pipeline = WidthKeyedPipeline(faces: faces, knownWidth: 60)
+        // One face tagged 1 (stranger), one tagged 2 (the enrolled person).
+        let strangerRect = CGRect(x: 0, y: 0, width: 40, height: 40)
+        let knownRect = CGRect(x: 100, y: 100, width: 60, height: 60)
+        let faces = [TaggedFace(box: FaceBox(rect: strangerRect), tag: 1),
+                     TaggedFace(box: FaceBox(rect: knownRect), tag: 2)]
+        let pipeline = TagKeyedPipeline(faces: faces, knownTag: 2)
         var blurred: [CGRect] = []
         let proc = FrameProcessor(pipeline: pipeline, obscurer: SpyObscurer { blurred = $0 })
         _ = proc.process(img, roster: [])
-        XCTAssertEqual(blurred, [CGRect(x: 0, y: 0, width: 40, height: 40)]) // only the stranger
+        XCTAssertEqual(blurred, [strangerRect]) // only the stranger
     }
 
     func test_surfacesRecognisedFacesWithName_notStrangers() {
         let img = solid(200, 200)
-        // Stranger crop (width 40) + enrolled person crop (width 60).
-        let faces = [FaceBox(rect: CGRect(x: 0, y: 0, width: 40, height: 40)),
-                     FaceBox(rect: CGRect(x: 100, y: 100, width: 60, height: 60))]
+        // Stranger (tag 1) + enrolled person (tag 2).
+        let strangerRect = CGRect(x: 0, y: 0, width: 40, height: 40)
+        let knownRect = CGRect(x: 100, y: 100, width: 60, height: 60)
+        let faces = [TaggedFace(box: FaceBox(rect: strangerRect), tag: 1),
+                     TaggedFace(box: FaceBox(rect: knownRect), tag: 2)]
         let person = EnrolledPerson(name: "Ada", captures: [])
-        let pipeline = WidthKeyedPipeline(faces: faces, knownWidth: 60, matchedPerson: person)
+        let pipeline = TagKeyedPipeline(faces: faces, knownTag: 2, matchedPerson: person)
         let proc = FrameProcessor(pipeline: pipeline, obscurer: SpyObscurer { _ in })
         let result = proc.process(img, roster: [])
         // Only the matched face is surfaced — with its box and the matched person's name. The
         // stranger is NOT in the recognised list (its embedding is discarded after the decision).
         XCTAssertEqual(result?.recognised,
-                       [RecognisedFace(rect: CGRect(x: 100, y: 100, width: 60, height: 60), name: "Ada")])
+                       [RecognisedFace(rect: knownRect, name: "Ada")])
     }
 
     func test_noRecognisedFacesWhenAllStrangers() {
         let img = solid(200, 200)
-        let faces = [FaceBox(rect: CGRect(x: 0, y: 0, width: 40, height: 40))]
-        let pipeline = WidthKeyedPipeline(faces: faces, knownWidth: 60) // nothing matches width 40
+        let faces = [TaggedFace(box: FaceBox(rect: CGRect(x: 0, y: 0, width: 40, height: 40)), tag: 1)]
+        let pipeline = TagKeyedPipeline(faces: faces, knownTag: 2) // nothing matches tag 1
         let proc = FrameProcessor(pipeline: pipeline, obscurer: SpyObscurer { _ in })
         let result = proc.process(img, roster: [])
         XCTAssertEqual(result?.recognised, [])
