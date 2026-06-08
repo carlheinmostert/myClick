@@ -15,18 +15,43 @@ import RecognitionKit
 /// See `docs/protocol/roster-encryption.md` for the cryptographic scheme. This type is
 /// intentionally small and swappable so a richer Secure-Enclave-backed store can replace
 /// it wholesale.
+///
+/// ## Thread safety (issue #143)
+///
+/// Every read and mutation of the in-memory `people` array, and every on-disk `save()`, is
+/// serialised through one private serial `DispatchQueue`. The public API stays *synchronous* —
+/// callers (SwiftUI views on the main thread, the recognition pipeline on the camera queue via
+/// `ViewfinderModel.refreshRoster()`) keep calling `all()`/`add()`/`delete()` exactly as before;
+/// the serialisation is invisible to them. This is deliberately a serial queue rather than an
+/// `actor` so the synchronous call sites don't have to become `async` (an actor would force an
+/// `await` across every consumer). It also guarantees two writers can never race on the same file:
+/// a Delete immediately followed by an Add runs one `save()` fully before the next begins, so a
+/// roster of biometric templates can never silently drop an entry to last-writer-wins.
+///
+/// Re-entrancy rule: the public methods are the ONLY callers that take the queue. The private
+/// primitives (`save()`, `migratePlaintextIfNeeded()`) assume they already run on the queue — they
+/// are invoked either from `init` (single-threaded by construction: no other thread can hold a
+/// reference to a half-built instance) or from inside a public method's `queue.sync` block. They
+/// must never call back into a public method, which would re-enter `queue.sync` and deadlock.
 final class RosterStore {
     private let fileURL: URL
     private let key: SymmetricKey
     private var people: [EnrolledPerson]
+
+    /// Serialises every access to `people`, `loadFailure`, and `save()`. See the type doc above.
+    private let queue = DispatchQueue(label: "app.myclick.rosterstore")
 
     /// True when an EXISTING roster file was present on disk but could not be decrypted/decoded into any
     /// known shape, so it was preserved aside (see `load`) and `people` is empty NOT because the user has
     /// no enrolments but because we could not read them. The UI can surface this loudly; crucially, while
     /// it is true the store must never let an enrolment overwrite the (preserved) original. nil/false means
     /// "legitimately empty" (no file yet) — the normal first-launch state.
-    private(set) var loadFailure: Error?
-    var hasUnreadableRoster: Bool { loadFailure != nil }
+    ///
+    /// Read through `queue` (it is only mutated in `init`, but `save()` reads it on the queue, so the
+    /// public accessor reads on the queue too to stay consistent with that ordering).
+    private var _loadFailure: Error?
+    var loadFailure: Error? { queue.sync { _loadFailure } }
+    var hasUnreadableRoster: Bool { queue.sync { _loadFailure != nil } }
 
     /// Raised when an existing-but-unreadable roster file was found. The unreadable file is preserved aside
     /// (renamed to `roster.unreadable-<n>.bin`); we never silently empty-and-overwrite a present roster.
@@ -47,14 +72,17 @@ final class RosterStore {
             fatalError("RosterStore: could not establish roster encryption key: \(error)")
         }
         // load() distinguishes "no file -> legitimately empty" from "file exists but unreadable -> error".
+        // `init` runs single-threaded by construction (no other thread can reach a half-built instance), so
+        // the migration's nested `save()` here is safe to call WITHOUT taking `queue` — taking it would be
+        // harmless now but would deadlock the moment migration ran on the queue, so we keep init off-queue.
         switch Self.load(from: self.fileURL, key: self.key) {
         case .loaded(let people):
             self.people = people
-            self.loadFailure = nil
+            self._loadFailure = nil
             migratePlaintextIfNeeded()
         case .empty:
             self.people = []
-            self.loadFailure = nil
+            self._loadFailure = nil
             // A missing file may still be a legacy plaintext one waiting to migrate (it isn't, if it's
             // truly missing — migrate guards on `people.isEmpty` then re-reads the same path and no-ops).
             migratePlaintextIfNeeded()
@@ -64,15 +92,17 @@ final class RosterStore {
             // enrolments) but record the failure so callers fail loud and never overwrite. The original
             // bytes are already preserved aside at `preservedAt`.
             self.people = []
-            self.loadFailure = UnreadableRosterError(preservedAt: preservedAt)
+            self._loadFailure = UnreadableRosterError(preservedAt: preservedAt)
         }
     }
 
-    func all() -> [EnrolledPerson] { people }
+    func all() -> [EnrolledPerson] { queue.sync { people } }
 
     func add(_ person: EnrolledPerson) throws {
-        people.append(person)
-        try save()
+        try queue.sync {
+            people.append(person)
+            try save()
+        }
     }
 
     /// Idempotent persistence for the continuous-harvest enrolment flow. If a person with the same `id`
@@ -83,19 +113,23 @@ final class RosterStore {
     /// Respects the same fail-loud guard as every other writer: `save()` refuses to clobber a
     /// present-but-unreadable roster (`loadFailure` set), so this throws rather than silently overwrite.
     func upsert(_ person: EnrolledPerson) throws {
-        if let i = people.firstIndex(where: { $0.id == person.id }) {
-            people[i].captures = person.captures
-            people[i].name = person.name
-        } else {
-            people.append(person)
+        try queue.sync {
+            if let i = people.firstIndex(where: { $0.id == person.id }) {
+                people[i].captures = person.captures
+                people[i].name = person.name
+            } else {
+                people.append(person)
+            }
+            try save()
         }
-        try save()
     }
 
     func rename(_ id: UUID, to name: String) throws {
-        guard let i = people.firstIndex(where: { $0.id == id }) else { return }
-        people[i].name = name
-        try save()
+        try queue.sync {
+            guard let i = people.firstIndex(where: { $0.id == id }) else { return }
+            people[i].name = name
+            try save()
+        }
     }
 
     /// Replace an existing person's labelled captures in place, keeping their `id` and `name`.
@@ -103,28 +137,38 @@ final class RosterStore {
     /// already exists overwrites their captures (there is no stored image to re-process). A no-op
     /// if the id is unknown, so callers don't need exception-driven control flow.
     func replaceTemplates(_ id: UUID, with captures: [QualityCapture]) throws {
-        guard let i = people.firstIndex(where: { $0.id == id }) else { return }
-        people[i].captures = captures
-        try save()
+        try queue.sync {
+            guard let i = people.firstIndex(where: { $0.id == id }) else { return }
+            people[i].captures = captures
+            try save()
+        }
     }
 
     func delete(_ id: UUID) throws {
-        people.removeAll { $0.id == id }
-        try save()
+        try queue.sync {
+            people.removeAll { $0.id == id }
+            try save()
+        }
     }
 
+    /// Encrypt the in-memory roster and write it to disk. PRECONDITION: the caller already holds `queue`
+    /// (every public mutator wraps its body in `queue.sync`; `init` calls this single-threaded). It must
+    /// never take `queue` itself, or a mutator's `queue.sync { ... save() }` would deadlock re-entrantly.
     private func save() throws {
         // Never let an enrolment clobber a present-but-unreadable roster. If load() found an existing file
-        // it could not decrypt/decode, `loadFailure` is set and the original bytes are preserved aside;
+        // it could not decrypt/decode, `_loadFailure` is set and the original bytes are preserved aside;
         // overwriting the file here would destroy them. Fail loud instead (no silent data loss).
-        if let loadFailure {
-            throw loadFailure
+        if let _loadFailure {
+            throw _loadFailure
         }
         try FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let plaintext = try JSONEncoder().encode(people)
         let sealed = try AES.GCM.seal(plaintext, using: key)
         guard let combined = sealed.combined else { throw CocoaError(.fileWriteUnknown) }
+        // `.atomic` writes to a temp file and renames over `fileURL`, so a crash mid-write can never leave
+        // a half-written (corrupt) roster on disk — readers see either the old file or the complete new one.
+        // Serialisation through `queue` additionally guarantees two saves never race on this path.
         try combined.write(to: fileURL, options: .atomic)
     }
 
@@ -210,6 +254,9 @@ final class RosterStore {
     ///    which no longer decodes as `EnrolledPerson`. Wrap each embedding as a "legacy"
     ///    `QualityCapture` with the -1 unknown-score sentinel and zeroed angles — the labels/scores
     ///    genuinely aren't known, and recognition only needs the embeddings — then re-seal.
+    ///
+    /// PRECONDITION: only ever called from `init`, which is single-threaded by construction, so the
+    /// nested `save()` runs without taking `queue`. Do NOT call this from a queue-serialised method.
     private func migratePlaintextIfNeeded() {
         guard people.isEmpty else { return } // sealed load already succeeded
         guard let data = try? Data(contentsOf: fileURL) else { return }

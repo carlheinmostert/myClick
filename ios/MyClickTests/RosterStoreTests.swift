@@ -318,4 +318,59 @@ final class RosterStoreTests: XCTestCase {
         let reopened = RosterStore(fileURL: url, cryptoKey: crypto)
         XCTAssertEqual(reopened.all().map(\.name), ["Fia", "Gus"])
     }
+
+    // MARK: - Thread safety (issue #143)
+
+    /// Many writers adding distinct people from many threads at once must not drop, duplicate, or corrupt
+    /// any entry, and concurrent reads must never crash. Before serialisation, the unsynchronised
+    /// `people.append` + `save()` could tear the array or lose an entry to last-writer-wins; this exercises
+    /// exactly that race. The on-disk file must also reload with the full set intact.
+    func test_concurrentWritersDoNotDropEntries() throws {
+        let url = tempURL()
+        let crypto = isolatedCryptoKey()
+        let s = RosterStore(fileURL: url, cryptoKey: crypto)
+
+        let count = 200
+        // Concurrently add `count` distinct people. concurrentPerform fans these across all cores, so the
+        // append + save paths genuinely overlap.
+        DispatchQueue.concurrentPerform(iterations: count) { i in
+            try? s.add(person("P\(i)"))
+            // Interleave reads to exercise read/write overlap; the result is unused, we only require no crash.
+            _ = s.all()
+        }
+
+        XCTAssertEqual(s.all().count, count, "every concurrent add is present — none lost to a write race")
+        XCTAssertEqual(Set(s.all().map(\.name)).count, count, "no entry was duplicated or corrupted")
+
+        // The persisted file must also hold the complete set: a fresh instance reads all `count` back.
+        let reopened = RosterStore(fileURL: url, cryptoKey: crypto)
+        XCTAssertEqual(reopened.all().count, count,
+                       "the on-disk roster survived overlapping atomic saves with every entry intact")
+    }
+
+    /// A worker repeatedly mutating the roster (the enrolment / recognition-refresh pattern) while another
+    /// worker hammers `all()` must not crash. This is the `ViewfinderModel.refreshRoster()`-off-the-camera-
+    /// queue-vs-main-thread-enrolment scenario that motivated the fix. Pure smoke test for data-race safety.
+    func test_concurrentReadsDuringMutationDoNotCrash() throws {
+        let s = tempStore()
+        let writer = expectation(description: "writer done")
+        let reader = expectation(description: "reader done")
+
+        DispatchQueue.global().async {
+            for i in 0..<300 {
+                let p = self.person("W\(i)")
+                try? s.add(p)
+                try? s.delete(p.id)
+            }
+            writer.fulfill()
+        }
+        DispatchQueue.global().async {
+            for _ in 0..<300 { _ = s.all() }
+            reader.fulfill()
+        }
+
+        wait(for: [writer, reader], timeout: 30)
+        // If we got here without an EXC_BAD_ACCESS the serialisation held; the roster ends consistent.
+        XCTAssertTrue(s.all().isEmpty, "every added person was also deleted, leaving an empty roster")
+    }
 }
