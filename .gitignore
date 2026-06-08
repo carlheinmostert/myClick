@@ -18,6 +18,16 @@ ios/.build-device/
 # xcodegen-generated project (regenerated from project.yml, never committed)
 ios/MyClick.xcodeproj/
 
+# Auto-generated build-number stamp (derived from the git commit count at build time
+# by ios/scripts/generate-build-info.sh; source of truth is BuildInfo.swift.template).
+#
+# These two files ARE tracked, but only as bootstrap defaults (build number 1). They
+# must exist on a clean clone so `xcodegen generate` can validate the configFiles path
+# and the first compile can find BuildInfo. The pre-build script overwrites them with
+# the real git commit count on every build (write-only-on-change, so a real build that
+# changes the number shows as a local modification rather than thrashing the tree).
+# Do NOT git-ignore them — that breaks a fresh CI checkout (issue #128 CI failure).
+
 # Swift Package Manager
 .build/
 .swiftpm/

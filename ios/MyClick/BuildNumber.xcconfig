@@ -1,0 +1,6 @@
+// BOOTSTRAP DEFAULT — tracked on purpose so a clean clone has a valid configFiles path.
+// Written by ios/scripts/generate-build-info.sh; keeps CFBundleVersion in lock-step
+// with the on-screen build number (both derive from the git commit count). xcodegen
+// validates this path at generate-time, before the pre-build script runs, so it must
+// exist in git. A real build overwrites it with the true commit count.
+CURRENT_PROJECT_VERSION = 1
