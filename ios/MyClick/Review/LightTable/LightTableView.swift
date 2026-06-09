@@ -1,14 +1,15 @@
 import SwiftUI
 
-/// The Light Table surface (slice 1, static): a film-frame plate floating over a frosted live
-/// viewfinder, with 2-axis keep/cut/page gestures, a light-switch that persists the table, a Develop
-/// action that prints the keepers, and a shred-undo window. No motion choreography (slice 2) — the
-/// keep mark is a static chinagraph stamp, not a drawn-on stroke.
+/// The Light Table surface: a film-frame plate floating over a frosted live viewfinder, with 2-axis
+/// keep/cut/page gestures, a light-switch that persists the table, a Develop action that prints the
+/// keepers, and a shred-undo window.
 ///
-/// The model (`LightTableSession`) is the source of truth; this view owns only the ephemeral gesture /
-/// undo-timer state. View-layer `try?` is used only where a throw means "couldn't refresh the strip" —
-/// keep/shred/develop failures are not silently swallowed on the load-bearing Develop path (it surfaces
-/// via the session's own throw + the disabled state).
+/// SLICE 2 — motion choreography (first pass). The surface now plays the light-table setup animation on
+/// open (backlight ramps in, the film lays onto the glass and lifts off the feed), the cut + 16-strip
+/// shred (clipped to the plate edge), the grease-pencil keep mark drawing on, a paging slide, and the
+/// switch-off reverse. All physics gate behind Reduce Motion (cross-fade fallbacks). The model
+/// (`LightTableSession`) is still the source of truth; this view owns only the ephemeral animation /
+/// gesture / undo-timer state.
 ///
 /// PLATE vs INSPECT. At rest the plate renders a STATIC `Image`, so the SwiftUI 2-axis drag (page /
 /// keep / cut) owns the gesture cleanly — a full-screen `ZoomableImageView` (a `UIScrollView` with an
@@ -24,13 +25,30 @@ struct LightTableView: View {
     let saver: PhotoSaving
     var onPowerOff: () -> Void              // the light switch: dismiss; the table persists
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
     @State private var drag: CGSize = .zero
     @State private var pendingUndo: UUID?
     @State private var undoTask: Task<Void, Never>?
 
+    // Choreography state.
+    @State private var activated = false            // beat 1: backlight + plate lift
+    @State private var pageOffset: CGFloat = 0       // beat 4: paging slide
+    @State private var shred: ShredState?            // beat 2: cut + 16-strip shred in flight
+    @State private var keepProgress: Double = 0      // beat 3: grease-pencil draw-on
+    @State private var keptFrameID: UUID?            // which frame keepProgress belongs to
+    @State private var switchingOff = false          // beat 5: reverse-then-dismiss guard
+
     private let plateSize = CGSize(width: 320, height: 444)
+
+    /// An in-flight shred: the frame being torn, its render, and the animated progress (0 → 1).
+    private struct ShredState: Equatable {
+        let id: UUID
+        let render: CGImage
+        var progress: Double
+    }
 
     private var current: LightTableFrame? {
         let f = session.visibleFrames
@@ -41,13 +59,20 @@ struct LightTableView: View {
     var body: some View {
         ZStack {
             FrostedViewfinderBackdrop(frame: liveFrame)
+                // Beat 1 + 5: the backlit glass ramps in first / dims on switch-off.
+                .opacity(activated ? 1 : 0)
 
             if let frame = current {
                 plate(frame)
                     .frame(width: plateSize.width, height: plateSize.height)
+                    .overlay { shredOverlay(frame) }
+                    // Beat 1: the plate lifts off the feed — scale + upward settle, shadow deepens last.
+                    .scaleEffect(activated ? 1 : 0.84)
+                    .offset(x: pageOffset, y: activated ? 0 : 34)
                     .offset(drag)
+                    .opacity(activated ? 1 : 0)
+                    .shadow(color: .black.opacity(activated ? 0.55 : 0), radius: 22, y: activated ? 18 : 0)
                     .gesture(dragGesture)
-                    .shadow(color: .black.opacity(0.55), radius: 22, y: 18)
                     // Pinch or double-tap opens the inspect overlay on the current frame.
                     .gesture(MagnificationGesture().onEnded { scale in
                         if scale > 1.1 { openInspect(frame) }
@@ -62,10 +87,13 @@ struct LightTableView: View {
 
             if let frame = inspecting { inspectOverlay(frame) }
         }
-        .onAppear { try? session.load() }
+        .onAppear {
+            try? session.load()
+            playActivation()
+        }
     }
 
-    // MARK: the plate (static at rest)
+    // MARK: the plate (static at rest; render hidden while its own strips shred)
 
     @ViewBuilder
     private func plate(_ frame: LightTableFrame) -> some View {
@@ -74,9 +102,26 @@ struct LightTableView: View {
             Image(decorative: frame.render, scale: 1, orientation: .up)
                 .resizable()
                 .scaledToFill()
+                // While THIS frame is shredding, hide the intact render — the strips stand in for it.
+                .opacity(shred?.id == frame.id ? 0 : 1)
         }
         .overlay(alignment: .center) {
-            if frame.isKept { keepStamp }
+            if frame.isKept || (keptFrameID == frame.id && keepProgress > 0) {
+                KeepMark(progress: keptFrameID == frame.id ? keepProgress : 1,
+                         reduceMotion: reduceMotion)
+            }
+        }
+    }
+
+    /// Beat 2: the cut + shred layer, sized and clipped to the plate. Only present while this frame is
+    /// the one being torn.
+    @ViewBuilder
+    private func shredOverlay(_ frame: LightTableFrame) -> some View {
+        if let shred, shred.id == frame.id {
+            ShredStrips(image: shred.render,
+                        plateSize: plateSize,
+                        progress: shred.progress,
+                        reduceMotion: reduceMotion)
         }
     }
 
@@ -102,20 +147,32 @@ struct LightTableView: View {
         inspecting = nil
     }
 
-    /// The static grease-pencil keep mark (slice 2 will animate the draw-on). Chinagraph red wax — the
-    /// only accent on this surface.
-    private var keepStamp: some View {
-        Text("keep")
-            .font(.system(size: 17, weight: .heavy))
-            .foregroundStyle(Color.chinagraph)
-            .rotationEffect(.degrees(-7))
-            .overlay(
-                RoundedRectangle(cornerRadius: 4)
-                    .stroke(Color.chinagraph, lineWidth: 3)
-                    .padding(-8)
-                    .rotationEffect(.degrees(-7))
-            )
-            .allowsHitTesting(false)
+    // MARK: beat 1 — activation (and beat 5 — switch-off reverse)
+
+    /// Play the light-table setup: backlight ramps in, the plate lays on and lifts off the feed. With
+    /// Reduce Motion, a single cross-fade stands in for the staggered lift.
+    private func playActivation() {
+        guard !activated else { return }
+        if reduceMotion {
+            withAnimation(.easeInOut(duration: 0.3)) { activated = true }
+            return
+        }
+        // Staggered beats, ~0.5s total, eased like the mockup's cubic-bezier(.22,.61,.36,1).
+        let ease = Animation.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.48)
+        withAnimation(ease) { activated = true }
+    }
+
+    /// Beat 5: reverse of activation (plate lowers, backlight dims), then dismiss.
+    private func switchOff() {
+        guard !switchingOff else { return }
+        switchingOff = true
+        if reduceMotion {
+            withAnimation(.easeInOut(duration: 0.2)) { activated = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { onPowerOff() }
+            return
+        }
+        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.34)) { activated = false }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) { onPowerOff() }
     }
 
     // MARK: 2-axis gesture (vertical: up = cut/shred, down = keep-toggle; horizontal: page)
@@ -136,32 +193,79 @@ struct LightTableView: View {
             }
     }
 
+    /// Beat 4: slide the plate frame-to-frame instead of an instant swap. First-pass: slide the current
+    /// plate out, swap the index, slide the new one in from the other side.
     private func page(_ d: Int) {
         let n = session.visibleFrames.count
         guard n > 0 else { return }
-        session.currentIndex = min(max(0, session.currentIndex + d), n - 1)
+        let next = min(max(0, session.currentIndex + d), n - 1)
+        guard next != session.currentIndex else { return }
+        if reduceMotion {
+            session.currentIndex = next
+            return
+        }
+        let slide: CGFloat = 330
+        let ease = Animation.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.22)
+        // Out: current plate slides off in the swipe direction.
+        withAnimation(ease) { pageOffset = -CGFloat(d) * slide }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+            session.currentIndex = next
+            // Jump the new plate to the far side, then ease it home.
+            pageOffset = CGFloat(d) * slide
+            withAnimation(ease) { pageOffset = 0 }
+        }
     }
 
     private func toggleKeep() {
         guard let f = current else { return }
+        let willKeep = !f.isKept
         // A keep/un-keep that throws means the stamp didn't persist; refreshing the strip is the only
         // remediation here and the next load corrects it, so a view-layer try? is acceptable.
         try? (f.isKept ? session.unkeep(f.id) : session.keep(f.id))
+        // Beat 3: drive the grease-pencil draw-on (keep) or fade-out (un-keep).
+        keptFrameID = f.id
+        if willKeep {
+            keepProgress = 0
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.2)
+                                       : .timingCurve(0.22, 0.61, 0.36, 1, duration: 0.5)) {
+                keepProgress = 1
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) { keepProgress = 0 }
+        }
     }
 
+    /// Beat 2: play the cut + 16-strip shred, THEN run the existing undo-window flow. The shred animation
+    /// is presentation only; once it completes we call `session.requestShred` exactly as before, so the
+    /// 4s undo window / `confirmShred` / `cancelShred` behaviour is unchanged.
     private func startShred() {
-        guard let f = current else { return }
+        guard let f = current, shred == nil else { return }
         let id = f.id
-        session.requestShred(id)
-        pendingUndo = id
-        undoTask?.cancel()
-        undoTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled, pendingUndo == id else { return }
-            // The window elapsed: make the crypto-shred permanent. A throw here would mean the shred
-            // didn't land — reloading the strip on the next interaction reconciles it.
-            try? session.confirmShred(id)
-            pendingUndo = nil
+        let render = f.render
+
+        // Reduce Motion: skip the strip physics, do a quick cross-fade then hand off.
+        let shredDuration = reduceMotion ? 0.25 : 0.62
+
+        shred = ShredState(id: id, render: render, progress: 0)
+        withAnimation(reduceMotion ? .easeInOut(duration: shredDuration)
+                                   : .timingCurve(0.22, 0.61, 0.36, 1, duration: shredDuration)) {
+            shred?.progress = 1
+        }
+
+        // After the shred plays, the frame leaves via the session + the existing undo window runs.
+        DispatchQueue.main.asyncAfter(deadline: .now() + shredDuration) {
+            shred = nil
+            session.requestShred(id)
+            pendingUndo = id
+            undoTask?.cancel()
+            undoTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled, pendingUndo == id else { return }
+                // The window elapsed: make the crypto-shred permanent. A throw here would mean the shred
+                // didn't land — reloading the strip on the next interaction reconciles it.
+                try? session.confirmShred(id)
+                pendingUndo = nil
+            }
         }
     }
 
@@ -188,7 +292,7 @@ struct LightTableView: View {
     private var controls: some View {
         VStack {
             HStack {
-                Button(action: onPowerOff) {       // the light switch — the table persists
+                Button(action: switchOff) {        // the light switch — reverse, then the table persists
                     Image(systemName: "power").font(.title3)
                         .padding(10).background(.ultraThinMaterial, in: Circle())
                 }
@@ -208,6 +312,7 @@ struct LightTableView: View {
             .padding(.bottom, 34)
         }
         .foregroundStyle(.white)
+        .opacity(activated ? 1 : 0)
     }
 
     private var emptyState: some View {
@@ -215,6 +320,7 @@ struct LightTableView: View {
             Image(systemName: "checkmark.seal.fill").font(.largeTitle).foregroundStyle(.white.opacity(0.8))
             Text("Nothing left on the table").foregroundStyle(.white.opacity(0.8))
         }
+        .opacity(activated ? 1 : 0)
     }
 
     // MARK: frame labels (mockup-style "3B · NN" / "NN / total")
