@@ -59,7 +59,8 @@
         { "file": "docs/adr/0002-orientation-aware-camera-capture.md", "title": "ADR 0002 — Orientation-aware capture", "desc": "Portrait + landscape orientation handling in the camera." },
         { "file": "docs/adr/0003-open-source-posture-private-working-public-mirror.md", "title": "ADR 0003 — Open-source posture", "desc": "Private working repo, public code mirror." },
         { "file": "docs/adr/0004-transient-in-memory-capture-quality-snapshot.md", "title": "ADR 0004 — Transient quality snapshot", "desc": "In-memory-only capture-quality calibration, no image retention." },
-        { "file": "docs/adr/0005-capture-on-disk-posture.md", "title": "ADR 0005 — Capture on-disk posture", "desc": "“No recoverable cleartext original” replaces “originals never touch disk.”" }
+        { "file": "docs/adr/0005-capture-on-disk-posture.md", "title": "ADR 0005 — Capture on-disk posture", "desc": "“No recoverable cleartext original” replaces “originals never touch disk.”" },
+        { "file": "docs/adr/0006-on-device-encrypted-store-lanes-and-persistence.md", "title": "ADR 0006 — On-device encrypted store", "desc": "One lane-based encrypted store (scratch / pocket / stream) for on-disk originals, extending ADR-0005. Device-bound keys, the persistent Light Table pocket, the switch-off commit, and bounded-with-a-nudge retention. Subsumes #105; unblocks the Light Table (#153)." }
       ]
     },
     {
