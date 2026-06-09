@@ -11,5 +11,12 @@ runs/
 # macOS cruft
 .DS_Store
 
-# Synced roster — real names + face templates pulled from device; never commit
-fixtures/roster.json
+# Synced roster — real names + face templates pulled from device; never commit.
+# Broadened: ANY .json under fixtures/ is real biometric data (rosters, derived
+# variants like roster_nosmile.json, etc.). The non-biometric plumbing example is
+# embedding.json.example (.example, not .json), so it stays tracked.
+fixtures/*.json
+
+# Python bytecode from the bench tools
+tools/__pycache__/
+*.pyc

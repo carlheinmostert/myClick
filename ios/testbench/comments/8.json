@@ -1,0 +1,14 @@
+{
+  "hash": "932fbb3b82b8f2474e2363ebab15c6635a65f6afc874b525eb0903743b47444f",
+  "items": [
+    {
+      "author": "claude",
+      "id": "autorun-8",
+      "resolved": false,
+      "text": "GT: 5 strangers. These are on-screen faces in a photo OF A TV. The #146 floor fix now catches faces down to ~0.05% area (2 clear + 3 tiny). No off-TV false positives. Please eyeball whether the 3 tiny boxes are real faces or screen artefacts -- either way #146 is validated (more small faces recovered, no FP regression).",
+      "ts": "2026-06-09T02:34:10Z"
+    }
+  ],
+  "photo": "IMG_2008.JPG",
+  "test_case": 8
+}

@@ -1,0 +1,11 @@
+{
+  "expected_counts": {
+    "confirmed": false,
+    "recognised": [],
+    "stranger_count": 1
+  },
+  "faces": [],
+  "hash": "7dd745d430c3d515483b80e8df4d45a1f0e7973d4f8e5cc7d971e5d46d149e20",
+  "photo": "IMG_2139.HEIC",
+  "test_case": 12
+}

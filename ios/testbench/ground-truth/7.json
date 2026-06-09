@@ -1,12 +1,19 @@
 {
-  "faces" : [
+  "expected_counts": {
+    "confirmed": false,
+    "recognised": [
+      "Carl"
+    ],
+    "stranger_count": 0
+  },
+  "faces": [
     {
-      "expected_decision" : "recognised",
-      "expected_score_min" : 0.4,
-      "index" : 0
+      "expected_decision": "recognised",
+      "expected_score_min": 0.4,
+      "index": 0
     }
   ],
-  "hash" : "c41e6fa55fb44e0bdd83be17dd7d34d54cdcc081111f96c1d6ad50a8519a509c",
-  "photo" : "IMG_2007.HEIC",
-  "test_case" : 7
+  "hash": "c41e6fa55fb44e0bdd83be17dd7d34d54cdcc081111f96c1d6ad50a8519a509c",
+  "photo": "IMG_2007.HEIC",
+  "test_case": 7
 }

@@ -104,6 +104,12 @@ func runPostShutterPipeline(
 ) throws -> [FaceResult] {
     guard let raw = loadRawCGImage(imageURL) else { throw PipelineError.cannotLoadImage(imageURL) }
     let orientation = exifOrientation(of: imageURL)
+    // DEBUG-ONLY (cutoff tuning, #131): emit a per-photo marker on stderr just before the still pass so
+    // the interleaved `[YuNetDebug]` candidate lines can be attributed to a specific photo. No-op unless
+    // MYCLICK_YUNET_DEBUG=1 (the same gate the decoder uses).
+    if ProcessInfo.processInfo.environment["MYCLICK_YUNET_DEBUG"] == "1" {
+        FileHandle.standardError.write(Data("[YuNetDebugPhoto] \(imageURL.lastPathComponent)\n".utf8))
+    }
     let engine = makeEngine()
     guard let faces = engine.recognizeStill(in: raw, orientation: orientation,
                                             against: roster) else {

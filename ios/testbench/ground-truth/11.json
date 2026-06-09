@@ -1,0 +1,14 @@
+{
+  "expected_counts": {
+    "confirmed": false,
+    "recognised": [
+      "gem",
+      "lauren"
+    ],
+    "stranger_count": 6
+  },
+  "faces": [],
+  "hash": "e55fd1980381a2f79c0260686e2c46dcf9af3f587b24fb724353e79ea0ce1872",
+  "photo": "IMG_2113.JPG",
+  "test_case": 11
+}

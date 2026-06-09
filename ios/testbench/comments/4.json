@@ -1,0 +1,14 @@
+{
+  "hash": "b7e22d73e00d94842c6b5415c826d09daa79887e785001722e8a2ed03b1724a9",
+  "items": [
+    {
+      "author": "claude",
+      "id": "autorun-4",
+      "resolved": false,
+      "text": "GT: 1 stranger (frontal man). Engine correct. Note: the framed ANIMAL painting on the wall is correctly NOT detected (no false positive).",
+      "ts": "2026-06-09T02:34:10Z"
+    }
+  ],
+  "photo": "IMG_1772.JPG",
+  "test_case": 4
+}

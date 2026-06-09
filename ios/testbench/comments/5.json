@@ -1,0 +1,14 @@
+{
+  "hash": "620ef58cbb1361d90bd76e8d34fc67671cd4db4e703a7472fb92891f6be832a0",
+  "items": [
+    {
+      "author": "claude",
+      "id": "autorun-5",
+      "resolved": false,
+      "text": "GT: lauren recognised (~0.61) + 1 stranger (right-hand woman at the HYROX wall). This is the #50 false-accept case: the stranger is currently CORRECTLY rejected (~0.17), so NO false-accept is reproducing. Confirm the right-hand woman is genuinely not in the roster.",
+      "ts": "2026-06-09T02:34:10Z"
+    }
+  ],
+  "photo": "IMG_1844.HEIC",
+  "test_case": 5
+}

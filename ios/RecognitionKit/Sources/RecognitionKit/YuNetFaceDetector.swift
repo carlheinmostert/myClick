@@ -53,7 +53,15 @@ public struct YuNetFaceDetector: FaceDetecting {
     private let confidenceThreshold: Double
 
     public init(confidenceThreshold: Double = YuNetFaceDetector.defaultConfidenceThreshold) {
-        self.confidenceThreshold = confidenceThreshold
+        // DEBUG-ONLY (cutoff tuning, #131): MYCLICK_YUNET_CONF, if set to a parseable Double, overrides
+        // the threshold so a debug run can lower it (e.g. 0.30) to expose the 0.5..0.7 candidate band.
+        // Default behaviour (env unset) is UNCHANGED — production/normal runs are byte-identical.
+        if let raw = ProcessInfo.processInfo.environment["MYCLICK_YUNET_CONF"],
+           let override = Double(raw) {
+            self.confidenceThreshold = override
+        } else {
+            self.confidenceThreshold = confidenceThreshold
+        }
     }
 
     public func detectFaces(in image: CGImage) throws -> [FaceBox] {

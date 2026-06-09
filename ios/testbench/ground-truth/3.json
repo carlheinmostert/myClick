@@ -1,12 +1,17 @@
 {
-  "faces" : [
+  "expected_counts": {
+    "confirmed": false,
+    "recognised": [],
+    "stranger_count": 1
+  },
+  "faces": [
     {
-      "expected_decision" : "stranger",
-      "expected_score_min" : 0,
-      "index" : 0
+      "expected_decision": "stranger",
+      "expected_score_min": 0,
+      "index": 0
     }
   ],
-  "hash" : "4fda9900adde725607bf9137c27f248007b36581fa800c45f07f4834ec9adbf5",
-  "photo" : "IMG_1769.JPG",
-  "test_case" : 3
+  "hash": "4fda9900adde725607bf9137c27f248007b36581fa800c45f07f4834ec9adbf5",
+  "photo": "IMG_1769.JPG",
+  "test_case": 3
 }

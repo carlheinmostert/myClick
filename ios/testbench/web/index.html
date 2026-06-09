@@ -233,7 +233,92 @@
     .face-should-be, .face-note { font-size: 11px; margin-left: 4px; }
     .composition-note { display:block; width:100%; margin:8px 0 0; padding:6px 8px;
       background:#161616; border:1px solid #333; color:#ddd; border-radius:4px; font-size:0.8rem; }
-  </style>
+
+    /* Ground-truth counts panel */
+    .counts-panel {
+      margin: 10px 0 0;
+      padding: 10px 12px;
+      background: #161616;
+      border: 1px solid #2a2a2a;
+      border-radius: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .counts-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 0.78rem;
+    }
+    .counts-tag {
+      font-size: 0.62rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #888;
+      background: #222;
+      border: 1px solid #333;
+      padding: 2px 7px;
+      border-radius: 3px;
+      flex-shrink: 0;
+      min-width: 70px;
+      text-align: center;
+    }
+    .counts-tag.detected { color: #aaa; }
+    .counts-badge {
+      font-size: 0.62rem;
+      padding: 2px 7px;
+      border-radius: 10px;
+      flex-shrink: 0;
+    }
+    .counts-badge.confirmed { background: #1e3a2a; color: #7fd1a0; border: 1px solid #2e5a40; }
+    .counts-badge.seeded    { background: #2a2410; color: #d6bd6a; border: 1px solid #4a4020; }
+    .counts-recog-input {
+      flex: 1 1 220px;
+      min-width: 160px;
+      padding: 5px 8px;
+      background: #111;
+      border: 1px solid #333;
+      color: #e0e0e0;
+      border-radius: 4px;
+      font-size: 0.78rem;
+    }
+    .counts-mini-label { color: #777; font-size: 0.72rem; }
+    .counts-stranger-input {
+      width: 56px;
+      padding: 5px 6px;
+      background: #111;
+      border: 1px solid #333;
+      color: #e0e0e0;
+      border-radius: 4px;
+      font-size: 0.78rem;
+    }
+    .counts-save-btn {
+      padding: 5px 12px;
+      background: #2a3a4a;
+      border: 1px solid #3a5570;
+      color: #cfe2ff;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 0.76rem;
+      flex-shrink: 0;
+    }
+    .counts-save-btn:hover { filter: brightness(1.2); }
+    .counts-detected { color: #bbb; }
+    .counts-detected.dim { color: #777; }
+    .counts-detected b { color: #999; font-weight: 600; }
+    .counts-match {
+      font-size: 0.76rem;
+      padding: 6px 10px;
+      border-radius: 4px;
+      background: #1c1c1c;
+      color: #999;
+      border: 1px solid #2a2a2a;
+    }
+    .counts-match.ok  { background: #16271c; color: #8bd9aa; border-color: #2a4a36; }
+    .counts-match.bad { background: #2a1818; color: #e0a0a0; border-color: #4a2a2a; }
+</style>
 </head>
 <body>
 
@@ -377,6 +462,29 @@ async function submitNote(photoHash, faceIndex, note) {
 }
 
 // ---------------------------------------------------------------------------
+// Counts-based ground-truth submission
+// ---------------------------------------------------------------------------
+async function submitCounts(photoHash, recognised /* array */, strangerCount /* int */) {
+  const payload = {
+    photo_hash: photoHash,
+    recognised: recognised,
+    stranger_count: strangerCount
+  };
+  try {
+    const res = await fetch(`${VERDICT_SERVER}/counts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error(`Server responded ${res.status}`);
+    showToast(`Counts saved: ${recognised.length} recognised + ${strangerCount} stranger(s)`);
+  } catch (err) {
+    showToast(`Couldn't save counts: ${err.message} — see console`, 4000);
+    console.error('Counts POST failed:', err);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // DOM rendering
 // ---------------------------------------------------------------------------
 function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterNames, feedback, groundTruth) {
@@ -515,6 +623,151 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
   place();
 }
 
+// Build the per-case "Ground-truth counts" panel: EXPECTED (editable) vs
+// DETECTED (this run's post-shutter faces) with a one-line match indicator.
+function renderCountsPanel(sidecar, rosterNames, groundTruth) {
+  const expected = groundTruth && groundTruth.expected_counts;
+
+  // DETECTED — derive from the sidecar faces for each pipeline.
+  function detectedFor(pipeline) {
+    const faces = sidecar[pipeline] || [];
+    const recog = [...new Set(faces
+      .filter(f => f.decision === 'recognised' && f.name)
+      .map(f => f.name))].sort();
+    const strangerCount = faces.filter(f => f.decision === 'stranger').length;
+    return { recognised: recog, strangerCount, total: recog.length + strangerCount };
+  }
+  const detPost = detectedFor('postshutter');
+  const detView = detectedFor('viewfinder');
+
+  const panel = document.createElement('div');
+  panel.className = 'counts-panel';
+
+  // --- EXPECTED row (editable) ---
+  const expRow = document.createElement('div');
+  expRow.className = 'counts-row';
+
+  const expLabel = document.createElement('span');
+  expLabel.className = 'counts-tag';
+  expLabel.textContent = 'EXPECTED';
+  expRow.appendChild(expLabel);
+
+  const confirmBadge = document.createElement('span');
+  confirmBadge.className = 'counts-badge ' + (expected && expected.confirmed ? 'confirmed' : 'seeded');
+  confirmBadge.textContent = expected
+    ? (expected.confirmed ? 'confirmed' : 'seeded (unconfirmed)')
+    : 'not set';
+  expRow.appendChild(confirmBadge);
+
+  const recogInput = document.createElement('input');
+  recogInput.type = 'text';
+  recogInput.className = 'counts-recog-input';
+  recogInput.placeholder = 'recognised names (comma-separated)';
+  const datalistId = `roster-datalist-${sidecar.hash.slice(0, 8)}`;
+  recogInput.setAttribute('list', datalistId);
+  recogInput.value = expected ? (expected.recognised || []).join(', ') : '';
+  expRow.appendChild(recogInput);
+
+  // Datalist of roster names as an autocomplete hint.
+  const datalist = document.createElement('datalist');
+  datalist.id = datalistId;
+  (rosterNames || []).forEach(n => {
+    const o = document.createElement('option');
+    o.value = n;
+    datalist.appendChild(o);
+  });
+  expRow.appendChild(datalist);
+
+  const strangerLabel = document.createElement('span');
+  strangerLabel.className = 'counts-mini-label';
+  strangerLabel.textContent = 'strangers';
+  expRow.appendChild(strangerLabel);
+
+  const strangerInput = document.createElement('input');
+  strangerInput.type = 'number';
+  strangerInput.min = '0';
+  strangerInput.className = 'counts-stranger-input';
+  strangerInput.value = expected ? (expected.stranger_count ?? 0) : 0;
+  expRow.appendChild(strangerInput);
+
+  const parseRecog = () => recogInput.value
+    .split(',').map(s => s.trim()).filter(s => s.length > 0);
+  const parseStrangers = () => {
+    const n = parseInt(strangerInput.value, 10);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  };
+
+  const saveBtn = document.createElement('button');
+  saveBtn.className = 'counts-save-btn';
+  saveBtn.textContent = 'Save counts';
+  saveBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    submitCounts(sidecar.hash, parseRecog(), parseStrangers());
+    confirmBadge.className = 'counts-badge confirmed';
+    confirmBadge.textContent = 'confirmed';
+    updateMatch();
+  });
+  expRow.appendChild(saveBtn);
+
+  panel.appendChild(expRow);
+
+  // --- DETECTED row (read-only, this run) ---
+  const detRow = document.createElement('div');
+  detRow.className = 'counts-row';
+  const fmt = (d) => `${d.recognised.length ? d.recognised.join(', ') : '—'} · ${d.strangerCount} stranger(s) · total ${d.total}`;
+  detRow.innerHTML =
+    `<span class="counts-tag detected">DETECTED</span>` +
+    `<span class="counts-detected"><b>post-shutter:</b> ${fmt(detPost)}</span>` +
+    `<span class="counts-detected dim"><b>viewfinder:</b> ${fmt(detView)}</span>`;
+  panel.appendChild(detRow);
+
+  // --- Match indicator (post-shutter vs expected) ---
+  const matchRow = document.createElement('div');
+  matchRow.className = 'counts-match';
+  panel.appendChild(matchRow);
+
+  function updateMatch() {
+    // Read the current EXPECTED values from the inputs so the indicator stays
+    // live as the user edits (before any save).
+    const expRecog = parseRecog();
+    const expStrangers = parseStrangers();
+    const hasExpected = expected || recogInput.value.trim() || strangerInput.value !== '';
+    if (!hasExpected) {
+      matchRow.className = 'counts-match';
+      matchRow.textContent = 'No expected counts yet — fill in EXPECTED and Save.';
+      return;
+    }
+    const expSet = new Set(expRecog);
+    const detSet = new Set(detPost.recognised);
+    const expTotal = expSet.size + expStrangers;
+    const detTotal = detPost.total;
+
+    const missedRecognised = [...expSet].filter(n => !detSet.has(n));   // expected but not detected
+    const falseAccept      = [...detSet].filter(n => !expSet.has(n));   // detected but not expected
+    const falsePositive    = Math.max(0, detTotal - expTotal);         // extra boxes
+    const missingBoxes     = Math.max(0, expTotal - detTotal);         // missing boxes
+
+    const ok = missedRecognised.length === 0 && detTotal === expTotal;
+    if (ok) {
+      matchRow.className = 'counts-match ok';
+      matchRow.textContent = `OK — post-shutter matches expected (${expSet.size} recognised + ${expStrangers} stranger(s)).`;
+    } else {
+      const parts = [];
+      if (missedRecognised.length) parts.push(`missed recognised: ${missedRecognised.join(', ')}`);
+      if (falseAccept.length)      parts.push(`false-accept (unexpected recognised): ${falseAccept.join(', ')}`);
+      if (falsePositive)           parts.push(`extra boxes (false-positive): ${falsePositive}`);
+      if (missingBoxes)            parts.push(`missing boxes: ${missingBoxes}`);
+      matchRow.className = 'counts-match bad';
+      matchRow.textContent = 'Mismatch — ' + parts.join('; ');
+    }
+  }
+  recogInput.addEventListener('input', updateMatch);
+  strangerInput.addEventListener('input', updateMatch);
+  updateMatch();
+
+  return panel;
+}
+
 function renderPhotoCard(manifest, sidecar, timestamp, feedback, groundTruth) {
   const card = document.createElement('div');
   card.className = 'photo-card';
@@ -540,6 +793,9 @@ function renderPhotoCard(manifest, sidecar, timestamp, feedback, groundTruth) {
   });
   comp.value = (feedback && feedback.composition_note) || '';
   card.appendChild(comp);
+
+  // Ground-truth counts panel (expected vs detected, with a match indicator).
+  card.appendChild(renderCountsPanel(sidecar, manifest.rosterNames, groundTruth));
 
   const pipelines = document.createElement('div');
   pipelines.className = 'pipelines';

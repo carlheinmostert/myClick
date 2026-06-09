@@ -1,4 +1,11 @@
 {
+  "expected_counts": {
+    "confirmed": false,
+    "recognised": [
+      "lauren"
+    ],
+    "stranger_count": 0
+  },
   "faces": [
     {
       "expected_decision": "recognised",

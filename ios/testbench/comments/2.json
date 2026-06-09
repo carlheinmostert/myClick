@@ -1,0 +1,14 @@
+{
+  "hash": "a916d9a71a8f531e7ff3e3336e0537610dd05ab588200bbc49df862aeb3de62e",
+  "items": [
+    {
+      "author": "claude",
+      "id": "autorun-2",
+      "resolved": false,
+      "text": "GT set to Adams recognised + 1 stranger. BUT the engine MISSES Adams: both men are FRONTAL and both detected/obscured, yet Adams scores only ~0.22. Root cause = enrollment: Adams has 6 LEGACY captures (no structured pose set), unlike Carl/lauren/Cat. So this is an ENROLLMENT-QUALITY miss, not a detection gap -> YuNet cannot help here. Recommend re-enrolling Adams with the pose set. Confirm Adams is one of these two men.",
+      "ts": "2026-06-09T02:34:10Z"
+    }
+  ],
+  "photo": "IMG_1764.JPG",
+  "test_case": 2
+}

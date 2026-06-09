@@ -42,6 +42,13 @@ public enum YuNetDecoder {
     /// YuNet emits five facial landmarks per anchor.
     public static let landmarkCount: Int = 5
 
+    /// DEBUG-ONLY (cutoff tuning, #131): true when `MYCLICK_YUNET_DEBUG=1`. Gates the per-candidate
+    /// stderr confidence log in `decode(...)`. Read once per call site; default (env unset) is false so
+    /// normal/production runs are byte-identical.
+    static var debugLoggingEnabled: Bool {
+        ProcessInfo.processInfo.environment["MYCLICK_YUNET_DEBUG"] == "1"
+    }
+
     /// Decode ONE stride's raw head tensors into `FaceBox`es in ORIGINAL image pixel space.
     ///
     /// - Parameters:
@@ -83,9 +90,13 @@ public enum YuNetDecoder {
         var out: [FaceBox] = []
         out.reserveCapacity(8)
 
+        // DEBUG-ONLY (cutoff tuning, issue #131): when MYCLICK_YUNET_DEBUG=1, log EVERY decoded
+        // candidate's confidence + box BEFORE the threshold filter, so the full 0..1 distribution is
+        // greppable on stderr. No effect on output; pure observation. Production runs (env unset) skip it.
+        let debugLog = YuNetDecoder.debugLoggingEnabled
+
         for i in 0..<anchors {
             let score = Double((cls[i] * obj[i]).squareRootClampedToZero())
-            guard score >= confidenceThreshold else { continue }
 
             let r = CGFloat(i / gridCols)
             let c = CGFloat(i % gridCols)
@@ -103,6 +114,27 @@ public enum YuNetDecoder {
             // Map model-space -> original image space (inverse resize).
             let rect = mapRect(CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h),
                                scaleX: scaleX, scaleY: scaleY, padX: padX, padY: padY)
+
+            let passed = score >= confidenceThreshold
+            if debugLog {
+                // Reconstruct the upright-image dimensions from the resize transform (origDim = inputDim/scale)
+                // to report normalized coords too. inputDim = stride * grid for this stride; equivalently the
+                // image edge that scale maps from. We derive each axis independently.
+                let origW = scaleX > 0 ? CGFloat(s) * CGFloat(gridCols) / scaleX : 0
+                let origH = scaleY > 0 ? CGFloat(s) * CGFloat(gridRows) / scaleY : 0
+                let nx = origW > 0 ? rect.minX / origW : 0
+                let ny = origH > 0 ? rect.minY / origH : 0
+                let nw = origW > 0 ? rect.width / origW : 0
+                let nh = origH > 0 ? rect.height / origH : 0
+                FileHandle.standardError.write(Data(
+                    ("[YuNetDebug] conf=\(String(format: "%.3f", score))" +
+                     " box=[\(Int(rect.minX)),\(Int(rect.minY)),\(Int(rect.width)),\(Int(rect.height))]" +
+                     " norm=[\(String(format: "%.3f", Double(nx))),\(String(format: "%.3f", Double(ny)))," +
+                     "\(String(format: "%.3f", Double(nw))),\(String(format: "%.3f", Double(nh)))]" +
+                     " stride=\(stride) passed=\(passed)\n").utf8))
+            }
+
+            guard passed else { continue }
 
             // Landmarks. YuNet order: [0]=right eye, [1]=left eye, [2]=nose, [3]=right mouth corner,
             // [4]=left mouth corner. FaceBox.leftEye is the IMAGE-LEFT eye (the convention FaceAlignment's

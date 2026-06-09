@@ -1,0 +1,14 @@
+{
+  "hash": "ace25cdde6cf4abb16b4c045300a7277b62f1d86700f8c8be405813baa7bd8b3",
+  "items": [
+    {
+      "author": "claude",
+      "id": "autorun-10",
+      "resolved": false,
+      "text": "GT: 1 face = Cat (person, recognised ~0.69), 0 strangers. The CAT (animal) on her lap is NOT a face. With YuNet ON, YuNet detects the cat (bottom-centre, ~6% area) and obscures it = a non-face FALSE POSITIVE. This is the central YuNet precision cost on this set.",
+      "ts": "2026-06-09T02:34:10Z"
+    }
+  ],
+  "photo": "IMG_2103.HEIC",
+  "test_case": 10
+}

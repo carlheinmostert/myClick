@@ -1,0 +1,14 @@
+{
+  "hash": "e55fd1980381a2f79c0260686e2c46dcf9af3f587b24fb724353e79ea0ce1872",
+  "items": [
+    {
+      "author": "claude",
+      "id": "autorun-11",
+      "resolved": false,
+      "text": "GT: 8 on-screen faces in a TV collage (photo of a TV). gem + lauren recognised but only BARELY (~0.40 / ~0.45); rest strangers. Please verify the count and the gem/lauren IDs. gem is enrolled LEGACY (weak) which is why it sits right on the 0.40 threshold -- fragile run-to-run.",
+      "ts": "2026-06-09T02:34:10Z"
+    }
+  ],
+  "photo": "IMG_2113.JPG",
+  "test_case": 11
+}

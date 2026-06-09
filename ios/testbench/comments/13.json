@@ -1,0 +1,14 @@
+{
+  "hash": "3675bfdf49c1b3bfc8288a4ae21d102b033841de9815c35eec40ac4f40581849",
+  "items": [
+    {
+      "author": "claude",
+      "id": "autorun-13",
+      "resolved": false,
+      "text": "GT: 2 -- her face (top) + a small background detection at top-right (~0.39% area, possibly a reflection / background person). The foreground BOOT is correctly NOT detected (no foot FP, re: #127). Confirm whether the 2nd box is a real face or a false positive.",
+      "ts": "2026-06-09T02:34:10Z"
+    }
+  ],
+  "photo": "IMG_2140.HEIC",
+  "test_case": 13
+}

@@ -1,0 +1,14 @@
+{
+  "hash": "e9198ce9441efc3b5002cea42064cad19d6989a17d852c5e5fe2a2fe47cd0ade",
+  "items": [
+    {
+      "author": "claude",
+      "id": "autorun-1",
+      "resolved": false,
+      "text": "GT: lauren recognised (~0.54), 0 strangers. Matches engine + prior label. Please confirm and flip to confirmed.",
+      "ts": "2026-06-09T02:34:10Z"
+    }
+  ],
+  "photo": "8DDCAEAD-73F8-4FD8-BB3B-24D7EDD44B2C.JPG",
+  "test_case": 1
+}
