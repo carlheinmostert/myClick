@@ -323,8 +323,15 @@ struct LightTableView: View {
         VStack {
             HStack {
                 Button(action: switchOff) {        // the light switch — reverse, then the table persists
-                    Image(systemName: "power").font(.title3)
-                        .padding(10).background(.ultraThinMaterial, in: Circle())
+                    HStack(spacing: 6) {
+                        Image(systemName: "power")
+                        Text("Switch off")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.black.opacity(0.5), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.3), lineWidth: 1))
                 }
                 Spacer()
             }
