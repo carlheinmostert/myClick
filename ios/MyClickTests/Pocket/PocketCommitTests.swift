@@ -1,0 +1,73 @@
+import XCTest
+import CoreGraphics
+@testable import MyClick
+
+private final class SpySaver: PhotoSaving {
+    var saved: [CGImage] = []
+    var failAfter: Int? = nil      // throw once this many saves have succeeded
+    struct Boom: Error {}
+    func save(_ image: CGImage) async throws {
+        if let n = failAfter, saved.count >= n { throw Boom() }
+        saved.append(image)
+    }
+}
+
+final class PocketCommitTests: XCTestCase {
+    private var dir: URL!
+    private let key = InMemoryStoreKeyProvider()
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("commit-\(UUID().uuidString)")
+    }
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    private func solid(_ g: UInt8) -> CGImage {
+        let cs = CGColorSpaceCreateDeviceGray()
+        let ctx = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 8,
+                            space: cs, bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        ctx.setFillColor(gray: CGFloat(g) / 255, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        return ctx.makeImage()!
+    }
+    private func store() throws -> EncryptedPocketStore {
+        try EncryptedPocketStore(directory: dir, keyProvider: key)
+    }
+
+    func test_commit_savesStamped_keepsUndecided() async throws {
+        let s = try store()
+        let stamped = try s.putUndecided(original: solid(1), render: solid(2), faces: [])
+        _ = try s.putUndecided(original: solid(3), render: solid(4), faces: [])   // undecided
+        try s.stamp(stamped)
+        let saver = SpySaver()
+
+        try await s.commit(using: saver)
+
+        XCTAssertEqual(saver.saved.count, 1)                 // only the stamped one
+        let remaining = try s.loadAll()
+        XCTAssertEqual(remaining.count, 1)                   // the undecided one stays
+        XCTAssertEqual(remaining.first?.state, .undecided)
+    }
+
+    func test_commit_isIdempotent_afterInterruption() async throws {
+        let s = try store()
+        let a = try s.putUndecided(original: solid(1), render: solid(2), faces: [])
+        let b = try s.putUndecided(original: solid(3), render: solid(4), faces: [])
+        try s.stamp(a); try s.stamp(b)
+
+        let crashy = SpySaver(); crashy.failAfter = 1
+        await XCTAssertThrowsErrorAsync(try await s.commit(using: crashy))   // dies after 1 save
+
+        // Re-run with a clean saver: the already-saved item must NOT be saved again.
+        let resume = SpySaver()
+        try await s.commit(using: resume)
+        XCTAssertEqual(resume.saved.count, 1)                // only the not-yet-saved one
+        XCTAssertEqual(try s.loadAll().count, 0)             // both committed + shredded
+    }
+}
+
+// Small async-throws assertion helper.
+func XCTAssertThrowsErrorAsync(_ expression: @autoclosure () async throws -> Void,
+                               file: StaticString = #filePath, line: UInt = #line) async {
+    do { try await expression(); XCTFail("Expected error", file: file, line: line) }
+    catch { /* expected */ }
+}
