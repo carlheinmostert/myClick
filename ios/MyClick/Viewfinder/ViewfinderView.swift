@@ -270,7 +270,10 @@ struct ViewfinderView: View {
                         ReviewView(queue: queue, settings: settings)
                     }
                 }
-                .ignoresSafeArea()
+                // NOTE: no `.ignoresSafeArea()` here. The Light Table's own frosted backdrop fills the
+                // screen via its INTERNAL ignoresSafeArea, but the surface itself must RESPECT the safe
+                // area so its top-leading power switch sits below the Dynamic Island / status bar rather
+                // than tucking behind it (a real-device bug the simulator's lenient status bar hid).
                 .transition(.opacity)
             }
         }
