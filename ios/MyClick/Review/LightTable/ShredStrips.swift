@@ -1,13 +1,17 @@
 import SwiftUI
 
-/// The cut + 16-strip shred overlay (slice 2 choreography). Two quick white "cut" snips at the left and
-/// right film edges, then the current render is sliced into 16 vertical strips (via `CGImage.cropping`)
-/// that tear UPWARD with a small per-strip random rotation and stagger.
+/// The cut + 16-strip shred overlay (slice 2 choreography; reworked for the hand-driven cut, #153 item 11).
+/// Two quick white "cut" snips at the left and right film edges, then the current render is sliced into 16
+/// vertical strips (via `CGImage.cropping`) that tear UPWARD with a small per-strip deterministic rotation
+/// and stagger.
 ///
-/// CRITICAL — the shred is clipped to the PLATE frame, not the screen. This view is sized to the plate
-/// (`plateSize`) and applies `.clipped()`, so each strip vanishes exactly at the plate's top edge and
-/// never animates off-screen. This is the build-291 bug the mockup fixes (its `.negative` has
-/// `overflow:hidden`); here the clip shape is the plate's own bounds.
+/// TEAR IN THE AIR — the strips fly up and OFF the SCREEN top, NOT clipped to the plate. The hand lifts the
+/// negative out of its slot first (the parent floats the centred plate on top), then on release this tear
+/// plays ABOVE the strip: the negative must visibly come APART in the air and leave the top of the screen,
+/// rather than vanishing INTO the film (the old, wrong reading where strips clipped at the plate's top
+/// edge). So this view no longer applies `.clipped()` to the plate bounds, and the per-strip lift is sized
+/// to clear the screen (`liftTravel`) regardless of where the plate was let go. The per-strip deterministic
+/// rotation/stagger is preserved (a stable per-index tilt; see `rotation(_:)`).
 struct ShredStrips: View {
     /// The 16 precomputed column crops (length `stripCount`). Cropping is a pure function of the fixed
     /// source render, so the parent crops ONCE when the shred starts via `columns(of:count:)` — not per
@@ -23,6 +27,11 @@ struct ShredStrips: View {
 
     private let stripCount = 16
     private let rebate: CGFloat = 26   // matches NegativeTrimFrame
+    /// How far each strip travels up at full progress. Sized to clear the screen top from the plate's
+    /// resting position (the plate is ~444pt and sits mid-screen, and on a cut the hand has already lifted
+    /// it further), so the torn strips leave the visible area rather than stalling at the plate edge. Ample
+    /// on purpose — the strips also fade out, so over-travel is invisible. Tunable on device.
+    private let liftTravel: CGFloat = 1100
 
     /// Per-strip rotation + stagger. DETERMINISTIC by strip index, NOT `SystemRandomNumberGenerator`:
     /// SwiftUI re-inits this view on every animated frame (progress drives the redraw), so a fresh RNG
@@ -51,10 +60,11 @@ struct ShredStrips: View {
                 stripsLayer
                 cuts
             }
-            // Clip everything to the plate's own bounds: strips disappear at the table edge, not the
-            // screen edge.
+            // Sized to the plate, but NOT clipped — the torn strips must animate up and OFF the screen top
+            // (the tear happens in the air above the strip), so clipping to the plate bounds is exactly the
+            // wrong reading. The strips fade as they leave, so the over-travel past the screen edge is
+            // invisible.
             .frame(width: plateSize.width, height: plateSize.height)
-            .clipped()
             .allowsHitTesting(false)
         }
     }
@@ -79,7 +89,9 @@ struct ShredStrips: View {
     private func stripView(_ i: Int) -> some View {
         // Stagger: each strip starts a little after the previous, so they don't all leave at once.
         let staggered = staggeredProgress(i)
-        let lift = -staggered * plateSize.height * 1.15   // translateY(-115%) of plate height
+        // Fly UP and OFF the screen top (no plate clip): the lift is sized to clear the screen, so the
+        // negative comes apart in the air and leaves the visible area instead of stalling at the plate edge.
+        let lift = -staggered * liftTravel
         let rot = rotation(i) * staggered
 
         if i < strips.count, let column = strips[i] {

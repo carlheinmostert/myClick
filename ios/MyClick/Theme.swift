@@ -47,4 +47,17 @@ enum Haptics {
     static func shutter() {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
+
+    /// Light Table KEEP landing (#153, item 6): a SOFT thunk as the dragged negative clips onto the drying
+    /// line. A `.soft` impact reads as the print settling on the clothesline — gentler than the shutter.
+    static func keepLanded() {
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+    }
+
+    /// Light Table CUT tear (#153, item 6): a SHARPER snap as the lifted negative tears apart in the air. A
+    /// `.rigid` impact reads as the crisp rip of film — deliberately more incisive than the keep thunk, so
+    /// the two verdicts feel distinct in the hand (the WORD/haptic carry the meaning, never colour).
+    static func cutTear() {
+        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+    }
 }

@@ -2,8 +2,11 @@ import SwiftUI
 
 /// One film frame on the continuous 35mm strip: the negative IMAGE area, with a black film rebate band
 /// above and below, each band carrying a continuous row of TRANSPARENT sprocket perforations running the
-/// full width of the frame. A small gray frame-number chip sits on each rebate. No corner radius — the
-/// plate butts flush against its neighbours so the three plates in `LightTableView` read as ONE strip.
+/// full width of the frame. The image is inset horizontally by a black GUTTER — the frame-line a real
+/// negative has between pictures (they are not edge-to-edge) — and its frame number rides the photo's
+/// TOP-RIGHT corner. No corner radius — the plate butts flush against its neighbours so the three plates
+/// in `LightTableView` read as ONE strip: the perforations run continuous across the flush boundaries,
+/// and only the IMAGES are separated, by the black gutters meeting between butted plates.
 ///
 /// `trimHidden` drops the rebates entirely and renders the content full-bleed — the zoom-inspect mode,
 /// where the film trim gets out of the way so the photo can fill the plate.
@@ -36,6 +39,11 @@ struct NegativeTrimFrame<Content: View>: View {
     /// width edge-to-edge and — crucially — so the pitch is identical on every plate, letting the rows line
     /// up seamlessly across the flush plate boundaries (one continuous run of holes across the whole strip).
     private let holePitch: CGFloat = 22
+    /// The horizontal inset of the negative image inside its plate — the black GUTTER on each side. Two
+    /// butted plates show 2x this as the black frame-line between pictures: a real negative is NOT edge-to-
+    /// edge, there is film between frames (Carl). The perforation rebates stay full-width, so the holes run
+    /// continuous across the strip while only the IMAGES are separated. Device-tunable.
+    private let gutter: CGFloat = 6
 
     var body: some View {
         if trimHidden {
@@ -44,74 +52,76 @@ struct NegativeTrimFrame<Content: View>: View {
             content().clipShape(RoundedRectangle(cornerRadius: 6))
         } else {
             ZStack {
-                // The negative image, inset so it lives BETWEEN the two rebate bands (never under the holes).
-                content()
+                // The black film behind the image band — it shows through the horizontal GUTTERS as the
+                // frame-line between butted frames. Opaque, but confined BETWEEN the rebates, so it is never
+                // behind a transparent perforation hole (which would then reveal black, not the backdrop).
+                Color(white: 0.04)
                     .padding(.vertical, rebate)
-                // The two black rebate bands with their punched-through perforations and number chips.
+                // The negative image: inset vertically (between the rebates) AND horizontally (the gutter =
+                // the black frame-line between pictures). Its frame number rides the photo's TOP-RIGHT corner.
+                content()
+                    .overlay(alignment: .topTrailing) { numberChip }
+                    .padding(.vertical, rebate)
+                    .padding(.horizontal, gutter)
+                // The two black rebate bands with their punched-through perforations.
                 VStack(spacing: 0) {
-                    rebateBand(label: frameNumber, alignChipTrailing: true)
+                    rebateBand()
                     Spacer(minLength: 0)
-                    rebateBand(label: positionLabel, alignChipTrailing: false)
+                    rebateBand()
                 }
             }
-            // No corner radius and no clip: the plate is a flush rectangle that butts against its
-            // neighbours so the strip reads continuous. The image content already fills its inset box.
+            // No corner radius and no clip: the plate is a flush rectangle that butts against its neighbours
+            // so the strip reads continuous. Only the inset image (with its gutters) sits between the rebates.
         }
     }
 
+    /// The frame number on the photo's TOP-RIGHT corner (Carl: off the film top, onto the picture). Small
+    /// light monospaced text on a dark translucent chip so it stays legible over any photo. UI-only — a
+    /// display label derived from the frame's strip position; it is never written to the encrypted pocket.
+    private var numberChip: some View {
+        Text(frameNumber)
+            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .padding(6)
+    }
+
     /// A single black rebate band: a continuous, full-width row of TRANSPARENT sprocket holes punched out
-    /// of the black, plus the gray frame-number chip resting on top.
+    /// of the black.
     ///
     /// The holes are drawn with `Canvas` (one transparent path per hole) so the perforation pitch is exact
     /// and width-independent — every plate uses the same `holePitch`, so the rows align across butted plate
     /// edges. The `.blendMode(.destinationOut)` + `.compositingGroup()` is what makes the holes real
     /// transparency (see the type comment): the group is the black bar, the canvas erases the holes from it.
-    private func rebateBand(label: String, alignChipTrailing: Bool) -> some View {
-        ZStack {
-            // The black bar with holes punched clean through it. Composited as its own group so the
-            // destinationOut erase is confined to this band and reveals the backdrop behind the strip.
-            Rectangle()
-                .fill(Color(white: 0.04))
-                .overlay {
-                    Canvas { ctx, size in
-                        // Tile the holes from the left edge across the full width, centred vertically in the
-                        // band. A small left margin keeps the first hole off the very edge; the constant
-                        // pitch (not a width-derived spacing) is what makes neighbouring plates line up.
-                        let margin = holePitch / 2
-                        var x = margin
-                        while x <= size.width - margin + 0.5 {
-                            let rect = CGRect(x: x - holeSize.width / 2,
-                                              y: (size.height - holeSize.height) / 2,
-                                              width: holeSize.width,
-                                              height: holeSize.height)
-                            ctx.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(.black))
-                            x += holePitch
-                        }
+    private func rebateBand() -> some View {
+        // The black bar with holes punched clean through it. Composited as its own group so the
+        // destinationOut erase is confined to this band and reveals the backdrop behind the strip.
+        Rectangle()
+            .fill(Color(white: 0.04))
+            .overlay {
+                Canvas { ctx, size in
+                    // Tile the holes from the left edge across the full width, centred vertically in the
+                    // band. A small left margin keeps the first hole off the very edge; the constant
+                    // pitch (not a width-derived spacing) is what makes neighbouring plates line up.
+                    let margin = holePitch / 2
+                    var x = margin
+                    while x <= size.width - margin + 0.5 {
+                        let rect = CGRect(x: x - holeSize.width / 2,
+                                          y: (size.height - holeSize.height) / 2,
+                                          width: holeSize.width,
+                                          height: holeSize.height)
+                        ctx.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(.black))
+                        x += holePitch
                     }
-                    // `.destinationOut` erases the band wherever the canvas painted a hole; the canvas colour
-                    // is irrelevant (only its coverage matters), so opaque black gives a clean full erase.
-                    .blendMode(.destinationOut)
                 }
-                // Confine destinationOut to the bar + its hole overlay: the bar is the destination, the holes
-                // the source. Without this group the erase would punch through the whole plate, not just here.
-                .compositingGroup()
-
-            // The frame-number chip rides on the rebate: a gray rounded chip with black monospaced text.
-            // The continuous perforations now own the spot the bare number used to sit in, so the number
-            // moves onto its own legible chip.
-            HStack(spacing: 0) {
-                if alignChipTrailing { Spacer(minLength: 0) }
-                Text(label)
-                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Color(white: 0.08))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color(white: 0.78),
-                                in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                if !alignChipTrailing { Spacer(minLength: 0) }
+                // `.destinationOut` erases the band wherever the canvas painted a hole; the canvas colour
+                // is irrelevant (only its coverage matters), so opaque black gives a clean full erase.
+                .blendMode(.destinationOut)
             }
-            .padding(.horizontal, 10)
-        }
-        .frame(height: rebate)
+            // Confine destinationOut to the bar + its hole overlay: the bar is the destination, the holes
+            // the source. Without this group the erase would punch through the whole plate, not just here.
+            .compositingGroup()
+            .frame(height: rebate)
     }
 }

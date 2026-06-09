@@ -1,0 +1,53 @@
+import SwiftUI
+
+/// The hand-driven drag HINT for the Light Table's vertical gestures (issue #153, item 8). While a
+/// vertical drag is live the centred plate is being pulled toward a verdict — KEEP (down) or CUT (up) —
+/// and this floating word names the outcome BEFORE the finger commits, growing in as the drag approaches
+/// the commit threshold. It is text-driven on purpose: the WORD carries the meaning, never colour (the
+/// no-colour-coding rule, #135 / memory) — both words are plain white, the same chinagraph-accented
+/// backing, and the only thing that distinguishes "Keep" from "Cut" is the word itself plus WHERE it sits
+/// (Keep low, in the direction a down-drag travels; Cut high, where an up-drag is heading).
+///
+/// `progress` is the live |drag.height| normalised toward the commit threshold (0 at rest, ~1 at the
+/// commit point), driven directly off the gesture's `onChanged` — nothing here animates on its own, so the
+/// hint tracks the hand 1:1 and simply vanishes when the gesture ends and `progress` returns to 0.
+struct DragHint: View {
+    /// "Keep" (down-drag) or "Cut" (up-drag).
+    let text: String
+    /// Which way the finger is travelling, so the hint sits in the direction of travel: `.bottom` for a
+    /// down/keep drag, `.top` for an up/cut drag.
+    let edge: VerticalEdge
+    /// 0 at rest, ~1 at the commit threshold. Drives both opacity and a small grow-in scale.
+    let progress: Double
+
+    var body: some View {
+        VStack {
+            if edge == .top { hint } else { Spacer() }
+            if edge == .top { Spacer() } else { hint }
+        }
+        // Generous vertical padding so the word floats clear of the plate edges, in the direction of travel.
+        .padding(.vertical, 70)
+        .allowsHitTesting(false)
+    }
+
+    private var hint: some View {
+        // Ease the bare linear progress so the word firms up as it nears the commit point rather than
+        // appearing instantly. Opacity tracks |drag|; the slight scale grow reinforces "almost there".
+        let p = min(max(progress, 0), 1)
+        return Text(text)
+            .font(.system(size: 17, weight: .semibold, design: .rounded))
+            .tracking(2)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 9)
+            // A subtle dark backing keyed to the chinagraph wax accent (the Light Table's only accent) so
+            // the word reads against the bright frosted glass — NOT a green/red verdict colour.
+            .background(
+                Capsule(style: .continuous)
+                    .fill(.black.opacity(0.45))
+                    .overlay(Capsule(style: .continuous).stroke(Color.chinagraph.opacity(0.5), lineWidth: 1))
+            )
+            .scaleEffect(0.8 + 0.2 * p)
+            .opacity(p)
+    }
+}
