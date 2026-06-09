@@ -41,8 +41,20 @@ public struct QualityCapture: Codable, Equatable, Sendable {
     /// false-accept risk). Independent of `variant`: the base set is always `false`.
     public let occludesEyes: Bool
 
+    /// Provenance: whether this capture came from a DELIBERATE CORRECTION (a person, in Mode A post-shutter
+    /// review or the Mode B lightroom, explicitly re-labelling a wrongly-obscured face as one of their own
+    /// roster members) rather than the guided enrolment sweep (PROTOCOL §4.7). The spec's one-bit `source`
+    /// provenance: the only two values are enrolled-in-session (`false`) and corrected-from-review (`true`).
+    /// `false` for every sweep capture (and every pre-#164 roster, by lenient decode).
+    ///
+    /// A correction targets a HARDER angle — exactly where false-accepts concentrate (§4.4) — so the
+    /// `Matcher` holds a corrected capture to a STRICTER contribution bar (`correctedThreshold`) than a
+    /// sweep capture, the same tier mechanism as `occludesEyes`. Independent of `variant` and `occludesEyes`:
+    /// a correction can itself be bare or eyes-occluding, and the strictest applicable bar wins.
+    public let isCorrection: Bool
+
     public init(pose: String, embedding: Embedding, score: Double, yaw: Double, pitch: Double,
-                variant: String? = nil, occludesEyes: Bool = false) {
+                variant: String? = nil, occludesEyes: Bool = false, isCorrection: Bool = false) {
         self.pose = pose
         self.embedding = embedding
         self.score = score
@@ -50,10 +62,11 @@ public struct QualityCapture: Codable, Equatable, Sendable {
         self.pitch = pitch
         self.variant = variant
         self.occludesEyes = occludesEyes
+        self.isCorrection = isCorrection
     }
 
     private enum CodingKeys: String, CodingKey {
-        case pose, embedding, score, yaw, pitch, variant, occludesEyes
+        case pose, embedding, score, yaw, pitch, variant, occludesEyes, isCorrection
     }
 
     /// Custom decode so a pre-#92 roster (no `variant` key) loads as a base capture (`nil`) with no
@@ -71,12 +84,17 @@ public struct QualityCapture: Codable, Equatable, Sendable {
         let rawVariant = try c.decodeIfPresent(String.self, forKey: .variant)
         variant = (rawVariant?.isEmpty == true) ? nil : rawVariant
         occludesEyes = try c.decodeIfPresent(Bool.self, forKey: .occludesEyes) ?? false
+        // `isCorrection` decodes leniently the same way (PROTOCOL §4.7): absent -> `false`, so a pre-#164
+        // roster loads with every capture as a sweep capture (the non-stricter base/occluded bar) with no
+        // migration, exactly like `variant` and `occludesEyes`.
+        isCorrection = try c.decodeIfPresent(Bool.self, forKey: .isCorrection) ?? false
     }
 
     /// Custom encode that OMITS `variant` for base captures, keeping the on-disk shape byte-identical
     /// to pre-#92 base rosters (no spurious `"variant": null` keys). Only named variants write the key.
-    /// Likewise `occludesEyes` is only written when `true`, so a base / non-occluding capture stays
-    /// byte-identical to a pre-tier roster (an absent key decodes back to `false`).
+    /// Likewise `occludesEyes` and `isCorrection` are only written when `true`, so a base / non-occluding /
+    /// sweep capture stays byte-identical to a pre-tier / pre-#164 roster (an absent key decodes back to
+    /// `false`).
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(pose, forKey: .pose)
@@ -86,6 +104,7 @@ public struct QualityCapture: Codable, Equatable, Sendable {
         try c.encode(pitch, forKey: .pitch)
         try c.encodeIfPresent(variant, forKey: .variant)
         if occludesEyes { try c.encode(occludesEyes, forKey: .occludesEyes) }
+        if isCorrection { try c.encode(isCorrection, forKey: .isCorrection) }
     }
 
     /// Whether this capture belongs to the mandatory no-glasses base set (the canonical recall path).
