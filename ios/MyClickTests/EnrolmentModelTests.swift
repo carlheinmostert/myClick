@@ -1008,8 +1008,8 @@ final class EnrolmentModelTests: XCTestCase {
         let person = model.finishedPerson()
         let base = person?.captures.filter { $0.isBase } ?? []
         let sunnies = person?.captures.filter { $0.variant == "sunglasses" } ?? []
-        XCTAssertEqual(base.count, 6, "the six base captures survive")
-        XCTAssertEqual(sunnies.count, 6, "the sunglasses pass adds six tagged captures")
+        XCTAssertEqual(base.count, EnrolmentModel.allPoses.count, "the base captures survive the variant pass")
+        XCTAssertEqual(sunnies.count, EnrolmentModel.allPoses.count, "the sunglasses pass adds one tagged capture per grid cell")
         XCTAssertTrue(base.allSatisfy { !$0.occludesEyes }, "the base set never occludes the eyes")
         XCTAssertTrue(sunnies.allSatisfy { $0.occludesEyes },
                       "an eyes-covered variant pass stamps occludesEyes=true on each capture")
@@ -1029,7 +1029,7 @@ final class EnrolmentModelTests: XCTestCase {
 
         let person = model.finishedPerson()
         let reading = person?.captures.filter { $0.variant == "reading glasses" } ?? []
-        XCTAssertEqual(reading.count, 6, "the reading-glasses pass adds six tagged captures")
+        XCTAssertEqual(reading.count, EnrolmentModel.allPoses.count, "the reading-glasses pass adds one tagged capture per grid cell")
         XCTAssertTrue(reading.allSatisfy { !$0.occludesEyes },
                       "an eyes-visible variant leaves occludesEyes false (normal bar)")
     }
