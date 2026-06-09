@@ -26,6 +26,13 @@ struct EnrolmentView: View {
     /// the user name any eyewear ("NASA sunglasses", "reading glasses") beyond the quick-picks. Cleared once
     /// a variant pass starts.
     @State private var customVariantName = ""
+    /// Whether the eyewear being added in the free-text field COVERS THE EYES (sunglasses, ski goggles;
+    /// spec §13, the sunglasses trust tier). The user's explicit one-bit declaration — there is no glasses
+    /// detector and the name is open-ended, so the operator tells us. A `true` here holds every capture in
+    /// that pass to the matcher's stricter bar so it can never wave a stranger through. The quick-picks set
+    /// this implicitly (Sunglasses -> covers eyes; Reading glasses -> not); the toggle is for the custom
+    /// name. Reset to `false` whenever the picker is dismissed or a pass starts.
+    @State private var variantOccludesEyes = false
     /// App settings, injected at the app root. Read only by the gated developer readout (compiled out of
     /// release via MYCLICK_DEVELOPER), so the dependency is inert in a public build.
     @EnvironmentObject private var settings: AppSettings
@@ -515,6 +522,7 @@ struct EnrolmentView: View {
             } else {
                 Button {
                     Haptics.tap()
+                    variantOccludesEyes = false   // start each custom-name entry from the safe default (eyes visible)
                     addingVariant = true
                 } label: {
                     Label(model.completedVariants.isEmpty ? "Add glasses or sunglasses"
@@ -543,7 +551,9 @@ struct EnrolmentView: View {
                 ForEach(Self.quickVariantNames, id: \.self) { suggestion in
                     if !model.isVariantNameTaken(suggestion) {
                         Button {
-                            startVariant(suggestion)
+                            // The quick-picks carry their eyes-occluded answer implicitly: "Sunglasses"
+                            // covers the eyes (stricter bar), "Reading glasses" does not (spec §13).
+                            startVariant(suggestion, occludesEyes: Self.quickPickOccludesEyes(suggestion))
                         } label: {
                             Text(suggestion)
                                 .font(.subheadline)
@@ -561,10 +571,21 @@ struct EnrolmentView: View {
                 TextField("Name another (e.g. ski goggles)", text: $customVariantName)
                     .textFieldStyle(.roundedBorder)
                     .submitLabel(.done)
-                    .onSubmit { startVariant(customVariantName) }
-                Button("Add") { startVariant(customVariantName) }
+                    .onSubmit { startVariant(customVariantName, occludesEyes: variantOccludesEyes) }
+                Button("Add") { startVariant(customVariantName, occludesEyes: variantOccludesEyes) }
                     .buttonStyle(.borderedProminent)
                     .disabled(!canAddCustomVariant)
+            }
+
+            // The eyes-occluded declaration for the custom name. No glasses detector + an open-ended name
+            // ("ski goggles", "NASA sunglasses") means the operator tells us. ON holds this pass to the
+            // matcher's stricter bar so a sunglasses template can't wave a stranger through (spec §13).
+            Toggle(isOn: $variantOccludesEyes) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("These cover the eyes (sunglasses)").font(.subheadline)
+                    Text("Held to a stricter match so they never recognise the wrong person.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
             }
 
             if isCustomVariantDuplicate {
@@ -574,6 +595,7 @@ struct EnrolmentView: View {
             Button("Cancel") {
                 addingVariant = false
                 customVariantName = ""
+                variantOccludesEyes = false
             }
             .font(.footnote)
             .buttonStyle(.plain)
@@ -583,6 +605,14 @@ struct EnrolmentView: View {
 
     /// The common eyewear quick-picks offered first. Free text covers everything else.
     private static let quickVariantNames = ["Reading glasses", "Sunglasses"]
+
+    /// Whether a quick-pick name covers the eyes (spec §13, the sunglasses trust tier). "Sunglasses"
+    /// does; "Reading glasses" (eyes still visible) does not. Only the two built-in quick-picks pass
+    /// through here — any custom name uses the explicit `variantOccludesEyes` toggle instead, never a
+    /// name-sniff, because the free-text name is open-ended.
+    private static func quickPickOccludesEyes(_ name: String) -> Bool {
+        name.caseInsensitiveCompare("Sunglasses") == .orderedSame
+    }
 
     private var trimmedCustomVariant: String {
         customVariantName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -596,15 +626,18 @@ struct EnrolmentView: View {
 
     /// Start an additive eyewear-variant pass under `name`: commit the just-finished pass first (so its
     /// templates are banked to disk before the slots clear), then hand off to the model, collapse the picker,
-    /// and clear the field. A no-op on a blank/duplicate name (the model guards too).
-    private func startVariant(_ name: String) {
+    /// and clear the field. `occludesEyes` is the user's explicit eyes-covered declaration (spec §13, the
+    /// sunglasses trust tier) — `true` holds every capture in this pass to the matcher's stricter bar. A
+    /// no-op on a blank/duplicate name (the model guards too).
+    private func startVariant(_ name: String, occludesEyes: Bool) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !model.isVariantNameTaken(trimmed) else { return }
         commit()   // persist the base/previous pass before its slots are cleared for the new variant
         Haptics.tap()
-        model.beginVariant(named: trimmed)
+        model.beginVariant(named: trimmed, occludesEyes: occludesEyes)
         addingVariant = false
         customVariantName = ""
+        variantOccludesEyes = false
     }
 
     /// The DEV per-slot window stat to hand a `ReviewThumb`, or nil when the readout is off / not a dev build.

@@ -130,4 +130,38 @@ final class EnrolledPersonTests: XCTestCase {
         XCTAssertEqual(person.embeddings.count, 3,
                        "embeddings span base + every variant capture (the recall the matcher sees)")
     }
+
+    // MARK: - Sunglasses trust tier (occludesEyes; spec §13 / slice c)
+
+    func test_qualityCapture_defaultOccludesEyesIsFalse() {
+        let c = QualityCapture(pose: "straight",
+                               embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                               score: 0.5, yaw: 0, pitch: 0)
+        XCTAssertFalse(c.occludesEyes, "a capture defaults to NOT eyes-occluded (the base / normal bar)")
+    }
+
+    func test_qualityCapture_missingOccludesEyesKeyDecodesAsFalse() throws {
+        // A pre-tier on-disk capture has NO `occludesEyes` key (it predates slice c). It must decode as
+        // `false` — every capture on the normal bar — with NO migration, exactly like `variant` does.
+        let pretierJSON = try JSONEncoder().encode(capture(variant: nil))   // base encoder omits the key
+        let json = String(data: pretierJSON, encoding: .utf8) ?? ""
+        XCTAssertFalse(json.contains("occludesEyes"), "a non-occluding capture omits the key on disk")
+
+        let decoded = try JSONDecoder().decode(QualityCapture.self, from: pretierJSON)
+        XCTAssertFalse(decoded.occludesEyes, "an absent occludesEyes key decodes to false (no migration)")
+    }
+
+    func test_qualityCapture_occludesEyesRoundTripsWhenTrue() throws {
+        let cap = QualityCapture(pose: "straight",
+                                 embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                                 score: 0.5, yaw: 0, pitch: 0,
+                                 variant: "sunglasses", occludesEyes: true)
+        let encoded = try JSONEncoder().encode(cap)
+        let json = String(data: encoded, encoding: .utf8) ?? ""
+        XCTAssertTrue(json.contains("occludesEyes"), "a true occludesEyes bit IS written to disk")
+
+        let decoded = try JSONDecoder().decode(QualityCapture.self, from: encoded)
+        XCTAssertTrue(decoded.occludesEyes, "the eyes-occluded bit round-trips through Codable")
+        XCTAssertEqual(decoded.variant, "sunglasses")
+    }
 }

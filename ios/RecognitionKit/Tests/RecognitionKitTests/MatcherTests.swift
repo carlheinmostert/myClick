@@ -109,4 +109,79 @@ final class MatcherTests: XCTestCase {
         XCTAssertEqual(r.person?.name, "A")
         XCTAssertEqual(r.similarity, 0.55, accuracy: 1e-5, "must report the BEST template's score")
     }
+
+    // MARK: - Sunglasses trust tier (occludesEyes; spec §13 / slice c)
+    //
+    // An eyes-occluded capture (sunglasses) is held to the STRICTER `occludedThreshold`, not the base
+    // `threshold`. The base bar here is 0.40 and the occluded bar 0.55 (the production defaults), pinned
+    // via `templateWithCosine` so a cosine sits exactly between them.
+
+    /// A capture whose cosine to `probeE0()` is exactly `c`, tagged occluding or not.
+    private func capCosine(_ c: Float, occludesEyes: Bool) -> QualityCapture {
+        QualityCapture(pose: "straight", embedding: templateWithCosine(c),
+                       score: -1, yaw: 0, pitch: 0,
+                       variant: occludesEyes ? "sunglasses" : nil, occludesEyes: occludesEyes)
+    }
+
+    func test_occludedCaptureBetweenBars_doesNotMatch_butNonOccludingPersonDoes() {
+        // The spec §13 worked example. Person A: a sunglasses capture at cos 0.50 — ABOVE the base 0.40 but
+        // BELOW the occluded 0.55, so it does NOT clear its own (stricter) bar. Person B: a bare capture at
+        // cos 0.45 — clears the base 0.40. Result: B is the match; A's only near-hit is an unqualified
+        // sunglasses one. The tier changed WHO matches, not just whether the top raw scorer matches.
+        let a = EnrolledPerson(name: "A", captures: [capCosine(0.50, occludesEyes: true)])
+        let b = EnrolledPerson(name: "B", captures: [capCosine(0.45, occludesEyes: false)])
+        let m = Matcher(threshold: Matcher.defaultThreshold,
+                        occludedThreshold: Matcher.defaultOccludedThreshold)
+        // Order A first so a naive "highest raw score wins" would wrongly pick A.
+        let r = m.match(probeE0(), against: [a, b])
+
+        XCTAssertTrue(r.isMatch, "B's bare 0.45 clears the base bar, so there IS a match")
+        XCTAssertEqual(r.person?.name, "B", "the qualifying person (B) is the match, not the higher raw A")
+        XCTAssertEqual(r.similarity, 0.45, accuracy: 1e-5, "similarity is the matched (B's) rawBest")
+        // bestPerson/bestScore are UNCONDITIONAL telemetry: still A at 0.50 (the highest raw score overall).
+        XCTAssertEqual(r.bestPerson?.name, "A", "telemetry: A is still the top RAW scorer")
+        XCTAssertEqual(r.bestScore, 0.50, accuracy: 1e-5, "telemetry: A's raw 0.50 (ignores the bar)")
+    }
+
+    func test_occludedCaptureCanStillMatch_whenItClearsTheStricterBar() {
+        // A sunglasses capture at cos 0.60 clears the occluded 0.55 bar — recall is preserved, the tier
+        // only adds a margin, it does not forbid an occluding match outright.
+        let a = EnrolledPerson(name: "A", captures: [capCosine(0.60, occludesEyes: true)])
+        let r = Matcher(threshold: Matcher.defaultThreshold,
+                        occludedThreshold: Matcher.defaultOccludedThreshold)
+            .match(probeE0(), against: [a])
+        XCTAssertTrue(r.isMatch, "0.60 clears the stricter 0.55 occluded bar")
+        XCTAssertEqual(r.person?.name, "A")
+        XCTAssertEqual(r.similarity, 0.60, accuracy: 1e-5)
+    }
+
+    func test_occludedSoleCandidateBetweenBars_isStranger() {
+        // The only candidate is a sunglasses capture at 0.50 (between 0.40 and 0.55). On the base bar it
+        // would have matched; the stricter occluded bar makes it a stranger — fail closed.
+        let a = EnrolledPerson(name: "A", captures: [capCosine(0.50, occludesEyes: true)])
+        let r = Matcher(threshold: Matcher.defaultThreshold,
+                        occludedThreshold: Matcher.defaultOccludedThreshold)
+            .match(probeE0(), against: [a])
+        XCTAssertFalse(r.isMatch, "0.50 is below the stricter 0.55 occluded bar -> stranger")
+        XCTAssertNil(r.person, "a sub-bar occluded score must not leak the candidate person")
+        // Telemetry still carries the best raw candidate so the bench can sweep thresholds.
+        XCTAssertEqual(r.bestPerson?.name, "A")
+        XCTAssertEqual(r.bestScore, 0.50, accuracy: 1e-5)
+        XCTAssertEqual(r.similarity, 0.50, accuracy: 1e-5, "no-match similarity is the overall best raw")
+    }
+
+    func test_nonOccludingCapturesBehaveExactlyAsBefore_atBaseBar() {
+        // Regression guard: a non-occluding capture at exactly the base threshold still matches (inclusive
+        // boundary), unchanged by the tier. 0.40 base, default occluded bar.
+        let a = EnrolledPerson(name: "A", captures: [capCosine(0.40, occludesEyes: false)])
+        let r = Matcher(threshold: Matcher.defaultThreshold).match(probeE0(), against: [a])
+        XCTAssertTrue(r.isMatch, "non-occluding 0.40 matches at the base bar, exactly as before the tier")
+        XCTAssertEqual(r.person?.name, "A")
+    }
+
+    func test_defaultOccludedThreshold_isStricterThanBase() {
+        // The tier may only ever make recognition MORE conservative for occluding captures.
+        XCTAssertGreaterThan(Matcher.defaultOccludedThreshold, Matcher.defaultThreshold,
+                             "the occluded bar must be strictly stricter than the base bar")
+    }
 }
