@@ -23,6 +23,26 @@ final class LightTableSession: ObservableObject {
     func keep(_ id: UUID) throws { try store.stamp(id); try load() }
     func unkeep(_ id: UUID) throws { try store.unstamp(id); try load() }
 
+    /// Start the undo window: the frame leaves the strip but is not yet shredded.
+    func requestShred(_ id: UUID) {
+        pendingShred.insert(id)
+        objectWillChange.send()
+        clampIndex()
+    }
+
+    /// Undo: bring the frame back; nothing was destroyed.
+    func cancelShred(_ id: UUID) {
+        pendingShred.remove(id)
+        objectWillChange.send()
+    }
+
+    /// The window elapsed: make the crypto-shred permanent.
+    func confirmShred(_ id: UUID) throws {
+        pendingShred.remove(id)
+        try store.shred(id)
+        try load()
+    }
+
     private func clampIndex() {
         if currentIndex >= visibleFrames.count { currentIndex = max(0, visibleFrames.count - 1) }
     }

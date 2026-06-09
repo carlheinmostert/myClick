@@ -53,4 +53,33 @@ final class LightTableSessionTests: XCTestCase {
         let again = LightTableSession(store: s); try again.load()
         XCTAssertEqual(again.keeperCount, 1)
     }
+
+    func test_requestShred_hidesFrame_butStoreStillHasIt() throws {
+        let s = try store()
+        let id = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s)
+        try session.load()
+        session.requestShred(id)
+        XCTAssertEqual(session.visibleFrames.count, 0)          // hidden from the strip
+        XCTAssertEqual(try s.loadAll().count, 1)                // not yet shredded
+    }
+
+    func test_cancelShred_restoresFrame() throws {
+        let s = try store()
+        let id = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        session.requestShred(id); session.cancelShred(id)
+        XCTAssertEqual(session.visibleFrames.count, 1)
+    }
+
+    func test_confirmShred_isPermanent() throws {
+        let s = try store()
+        let id = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        session.requestShred(id)
+        try session.confirmShred(id)
+        XCTAssertEqual(session.visibleFrames.count, 0)
+        XCTAssertEqual(try s.loadAll().count, 0)               // crypto-shredded
+        XCTAssertThrowsError(try s.decryptOriginal(id))        // unrecoverable
+    }
 }
