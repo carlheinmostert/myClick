@@ -77,7 +77,8 @@
         { "file": "docs/superpowers/specs/2026-06-08-enrolment-coverage-variants-and-progressive-recognition-design.md", "title": "Spec — Enrolment (the consolidated spec)", "desc": "THE single source of truth for enrolment. Coverage grid (angle x variant), head-roll / parent-orbit, the capture-quality score, best-of-window harvest, subject-only capture, sunglasses on a stricter trust tier, progressive learning from review-screen corrections, the data model, privacy posture, and device-test plan. Folds in the former Guided-enrolment and Capture-quality specs. With UI mockups.", "badge": "consolidated" },
         { "file": "docs/superpowers/plans/2026-05-28-recognition-spike.md", "title": "Plan — Recognition spike", "desc": "Implementation plan for Slice 1." },
         { "file": "docs/superpowers/plans/2026-05-29-review-screen.md", "title": "Plan — Review screen", "desc": "Implementation plan for the review screen (Slice 1.5, step B)." },
-        { "file": "docs/superpowers/plans/2026-06-04-bench-feedback-collaboration.md", "title": "Plan — Bench feedback & collaboration", "desc": "Implementation plan for the bench feedback tool." }
+        { "file": "docs/superpowers/plans/2026-06-04-bench-feedback-collaboration.md", "title": "Plan — Bench feedback & collaboration", "desc": "Implementation plan for the bench feedback tool." },
+        { "file": "docs/superpowers/plans/2026-06-08-encrypted-pocket-store-foundation.md", "title": "Plan — Encrypted pocket store (foundation)", "desc": "Test-first build plan for the headless encrypted pocket store (ADR-0006): device-bound Keychain key, AES-GCM blobs, the encrypted journal, crypto-shred, the idempotent switch-off commit, and launch reconciliation. Foundation for the Light Table (#153); no UI." }
       ]
     },
     {
