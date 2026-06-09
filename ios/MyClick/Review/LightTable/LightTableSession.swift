@@ -14,9 +14,24 @@ final class LightTableSession: ObservableObject {
 
     init(store: EncryptedPocketStore) { self.store = store }
 
-    /// Frames the surface should show — excludes those mid-undo-window.
+    /// Frames the surface should show — excludes those mid-undo-window. This is the WHOLE table (undecided
+    /// + kept), the count the home pill on the viewfinder reads; its semantics are load-bearing for tests
+    /// and UI and must not change. The darkroom split below derives from it.
     var visibleFrames: [LightTableFrame] { frames.filter { !pendingShred.contains($0.id) } }
     var keeperCount: Int { visibleFrames.filter { $0.isKept }.count }
+
+    /// The NEGATIVES strip: undecided frames only (mirroring `visibleFrames`'s pendingShred exclusion).
+    /// `currentIndex` pages THIS array — a kept print has left the strip, so it can't be the centred
+    /// negative. Shrinks on a keep, grows on a take-back; `clampIndex()` keeps the index in range.
+    var negativeFrames: [LightTableFrame] {
+        frames.filter { $0.state == .undecided && !pendingShred.contains($0.id) }
+    }
+
+    /// The DRYING LINE: kept (stamped) frames, hanging as pegged prints (again excluding pendingShred).
+    /// The clothesline scrubs through these; switch-off develops them and clears the line.
+    var keptFrames: [LightTableFrame] {
+        frames.filter { $0.state == .stamped && !pendingShred.contains($0.id) }
+    }
 
     func load() throws {
         frames = try store.loadAll().map(LightTableFrame.init)
@@ -31,11 +46,17 @@ final class LightTableSession: ObservableObject {
     func keep(_ id: UUID) throws {
         try store.stamp(id)
         if let i = frames.firstIndex(where: { $0.id == id }) { frames[i].state = .stamped }
+        // The kept frame just left the negatives strip (it now hangs on the line), so the strip shrank —
+        // re-clamp `currentIndex` against the smaller `negativeFrames`.
+        clampIndex()
     }
 
     func unkeep(_ id: UUID) throws {
         try store.unstamp(id)
         if let i = frames.firstIndex(where: { $0.id == id }) { frames[i].state = .undecided }
+        // The taken-back frame re-entered the negatives strip, so it grew — re-clamp (the caller then
+        // sets `currentIndex` to the returned frame's slot to fly it back to centre).
+        clampIndex()
     }
 
     /// Start the undo window: the frame leaves the strip but is not yet shredded.
@@ -83,7 +104,10 @@ final class LightTableSession: ObservableObject {
         }
     }
 
+    /// `currentIndex` pages the NEGATIVES strip, so it is clamped against `negativeFrames` (not the whole
+    /// `visibleFrames` table). Called after every load / keep / unkeep / shred / develop so the centred
+    /// negative is always a valid undecided frame.
     private func clampIndex() {
-        if currentIndex >= visibleFrames.count { currentIndex = max(0, visibleFrames.count - 1) }
+        if currentIndex >= negativeFrames.count { currentIndex = max(0, negativeFrames.count - 1) }
     }
 }

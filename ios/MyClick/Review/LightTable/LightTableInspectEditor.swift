@@ -38,9 +38,11 @@ struct LightTableInspectEditor: View {
     var onClose: () -> Void
 
     /// The frame currently shown — resolved LIVE from the session index so paging in focus mode tracks.
-    /// Falls back to the frame the editor opened on if the index is somehow out of range.
+    /// `session.currentIndex` pages the NEGATIVES strip (undecided frames), which is where inspect is
+    /// entered from, so it resolves against `negativeFrames`. Falls back to the frame the editor opened on
+    /// if the index is somehow out of range.
     private var frame: LightTableFrame {
-        let f = session.visibleFrames
+        let f = session.negativeFrames
         if session.currentIndex >= 0, session.currentIndex < f.count { return f[session.currentIndex] }
         return initialFrame
     }
@@ -284,7 +286,7 @@ struct LightTableInspectEditor: View {
     private func pageInFocus(_ dx: CGFloat) {
         let threshold: CGFloat = 48
         guard abs(dx) > threshold else { return }   // a stray tiny drag shouldn't page
-        let n = session.visibleFrames.count
+        let n = session.negativeFrames.count
         guard n > 0 else { return }
         let dir = dx < 0 ? 1 : -1                    // swipe LEFT -> next; swipe RIGHT -> prev
         let next = min(max(0, session.currentIndex + dir), n - 1)

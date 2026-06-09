@@ -44,6 +44,41 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertEqual(session.keeperCount, 0)
     }
 
+    func test_keep_movesFrameFromNegativesToDryingLine() throws {
+        // Two undecided negatives; keeping one hangs it on the drying line and removes it from the strip,
+        // while the whole-table count (`visibleFrames`, the viewfinder pill) is unchanged.
+        let s = try store()
+        let keep = try s.putUndecided(original: img(), render: img(), faces: [])
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s)
+        try session.load()
+        XCTAssertEqual(session.negativeFrames.count, 2)
+        XCTAssertEqual(session.keptFrames.count, 0)
+
+        try session.keep(keep)
+        XCTAssertEqual(session.negativeFrames.count, 1)        // left the strip
+        XCTAssertEqual(session.keptFrames.count, 1)            // hung on the line
+        XCTAssertEqual(session.visibleFrames.count, 2)         // whole table unchanged
+    }
+
+    func test_keep_thenUnkeep_returnsFrameToNegatives() throws {
+        // The take-back path at the model level: a hung print dragged up off the line returns to the
+        // negatives strip as undecided (and leaves the drying line).
+        let s = try store()
+        let id = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s)
+        try session.load()
+
+        try session.keep(id)
+        XCTAssertEqual(session.negativeFrames.count, 0)
+        XCTAssertEqual(session.keptFrames.count, 1)
+
+        try session.unkeep(id)
+        XCTAssertEqual(session.negativeFrames.count, 1)        // back on the strip
+        XCTAssertEqual(session.keptFrames.count, 0)            // off the line
+        XCTAssertEqual(session.negativeFrames.first?.id, id)
+    }
+
     func test_keep_persistsToStore() throws {
         let s = try store()
         let id = try s.putUndecided(original: img(), render: img(), faces: [])

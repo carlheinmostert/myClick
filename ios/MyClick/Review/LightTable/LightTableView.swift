@@ -1,13 +1,16 @@
 import SwiftUI
 
-/// The Light Table surface: a film-frame plate floating over a frosted live viewfinder, with 2-axis
-/// keep/cut/page gestures, a light-switch that persists the table, a Develop action that prints the
-/// keepers, and a shred-undo window.
+/// The Light Table surface — the darkroom "clothesline". A film-frame plate of UNDECIDED negatives floats
+/// over a frosted live viewfinder; 2-axis gestures cut (up), keep (down), or page (sideways). A KEPT
+/// negative shrinks and flies down to hang on a DRYING LINE pinned along the bottom (the kept prints,
+/// pegged). The light-switch is now the ONLY commit: switching off dries the hung prints into Apple Photos
+/// and powers down; undecided negatives persist. A hung print is dragged back UP to return to the strip.
 ///
 /// SLICE 2 — motion choreography (first pass). The surface warms up in place (the outer cross-dissolve in
 /// ViewfinderView dissolves the live feed into this surface like a bulb coming up to temperature; the
 /// backlit glass warms in and the plate forms — fade + scale, no bottom-up slide), then plays the cut +
-/// 16-strip shred (clipped to the plate edge), the grease-pencil keep mark drawing on, a paging slide, and
+/// 16-strip shred (clipped to the plate edge), the keep-and-hang fly (a matched-geometry shrink from the
+/// plate down to the drying-line slot — this REPLACES the grease-pencil keep mark), a paging slide, and
 /// the switch-off warm-down. All physics gate behind Reduce Motion (cross-fade fallbacks). The model
 /// (`LightTableSession`) is still the source of truth; this view owns only the ephemeral animation /
 /// gesture / undo-timer state.
@@ -29,6 +32,11 @@ struct LightTableView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Shared matched-geometry namespace for the keep-and-hang fly: the centred plate's render is the
+    /// source, each drying-line thumbnail the destination. A keep moves the frame negatives -> kept in one
+    /// transaction and SwiftUI interpolates the shrink + fly from plate to clothesline slot.
+    @Namespace private var lineNS
+
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
     @State private var drag: CGSize = .zero
@@ -45,8 +53,6 @@ struct LightTableView: View {
     @State private var activated = false            // beat 1: backlight + plate lift
     @State private var pageOffset: CGFloat = 0       // beat 4: paging slide
     @State private var shred: ShredState?            // beat 2: cut + 16-strip shred in flight
-    @State private var keepProgress: Double = 0      // beat 3: grease-pencil draw-on
-    @State private var keptFrameID: UUID?            // which frame keepProgress belongs to
     @State private var switchingOff = false          // beat 5: reverse-then-dismiss guard
 
     private let plateSize = CGSize(width: 320, height: 444)
@@ -62,10 +68,11 @@ struct LightTableView: View {
 
     private var current: LightTableFrame? { frame(at: session.currentIndex) }
 
-    /// A frame at an absolute index in the visible strip, or nil when out of range (so the filmstrip can
-    /// ask for prev/next and get nothing past the ends — no neighbour peeks there).
+    /// A frame at an absolute index in the NEGATIVES strip, or nil when out of range (so the filmstrip can
+    /// ask for prev/next and get nothing past the ends — no neighbour peeks there). The strip pages
+    /// undecided negatives only; kept prints have left for the drying line.
     private func frame(at index: Int) -> LightTableFrame? {
-        let f = session.visibleFrames
+        let f = session.negativeFrames
         guard index >= 0, index < f.count else { return nil }
         return f[index]
     }
@@ -100,7 +107,6 @@ struct LightTableView: View {
                 emptyState
             }
 
-            controls
             if let id = pendingUndo { undoBar(id) }
             if let message = session.lastError { errorBanner(message) }
 
@@ -129,6 +135,18 @@ struct LightTableView: View {
             .padding(.leading, 18)
             .padding(.top, 6)
             .opacity(activated ? 1 : 0)
+        }
+        // The drying line, pinned along the bottom safe area. Only present once a print has been kept;
+        // switch-off develops it and clears it. The kept thumbnails are the matched-geometry destinations
+        // for the keep-and-hang fly (see `keepAndHang`).
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !session.keptFrames.isEmpty {
+                DryingLine(frames: session.keptFrames,
+                           namespace: lineNS,
+                           reduceMotion: reduceMotion,
+                           onTakeBack: takeBack)
+                    .opacity(activated ? 1 : 0)
+            }
         }
     }
 
@@ -165,6 +183,9 @@ struct LightTableView: View {
             plate(frame, at: session.currentIndex)
                 .frame(width: plateSize.width, height: plateSize.height)
                 .overlay { shredOverlay(frame) }
+                // Source of the keep-and-hang fly: when this frame is kept it moves negatives -> kept in
+                // one transaction and SwiftUI interpolates the shrink + fly down to its drying-line slot.
+                .matchedGeometryEffect(id: frame.id, in: lineNS, isSource: true)
                 // Vertical drag only — horizontal lives in the strip offset.
                 .offset(y: dragAxis == .vertical ? drag.height : 0)
                 .gesture(MagnificationGesture().onEnded { scale in
@@ -223,12 +244,6 @@ struct LightTableView: View {
                 .scaledToFill()
                 // While THIS frame is shredding, hide the intact render — the strips stand in for it.
                 .opacity(shred?.id == frame.id ? 0 : 1)
-        }
-        .overlay(alignment: .center) {
-            if frame.isKept || (keptFrameID == frame.id && keepProgress > 0) {
-                KeepMark(progress: keptFrameID == frame.id ? keepProgress : 1,
-                         reduceMotion: reduceMotion)
-            }
         }
     }
 
@@ -296,18 +311,32 @@ struct LightTableView: View {
         try? session.confirmShred(id)
     }
 
-    /// Beat 5: reverse of activation (plate lowers, backlight dims), then dismiss.
+    /// Beat 5: switch off the light. This is now the ONLY commit — switching off FIRST dries the hung
+    /// prints into Apple Photos (`session.develop` === the store's commit), clears the line, THEN powers
+    /// down. Undecided negatives persist on the table. On a develop error we surface it and stay on the
+    /// table (do NOT power off) so the user can hit the switch again — the prints are still on the line.
+    /// The warm-down (activated = false) + the delay before `onPowerOff()` keep their original timing.
     private func switchOff() {
         guard !switchingOff else { return }
         switchingOff = true
         commitPendingShred()         // persist a deferred shred before leaving the table
-        if reduceMotion {
-            withAnimation(.easeInOut(duration: 0.2)) { activated = false }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { onPowerOff() }
-            return
+        Task { @MainActor in
+            do {
+                try await session.develop(using: saver)
+            } catch {
+                session.lastError = "Couldn't dry your prints into Photos. They're still on the line — try the switch again."
+                switchingOff = false
+                return
+            }
+            // Prints filed, line cleared: now play the warm-down and dismiss (timings unchanged).
+            if reduceMotion {
+                withAnimation(.easeInOut(duration: 0.2)) { activated = false }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { onPowerOff() }
+                return
+            }
+            withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.34)) { activated = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) { onPowerOff() }
         }
-        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.34)) { activated = false }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) { onPowerOff() }
     }
 
     // MARK: 2-axis gesture (vertical: up = cut/shred, down = keep-toggle; horizontal: page)
@@ -344,7 +373,7 @@ struct LightTableView: View {
                 case .vertical:
                     drag = .zero; dragAxis = .none
                     if dy < -60 { startShred() }
-                    else if dy > 60 { toggleKeep() }
+                    else if dy > 60 { keepAndHang() }
                 case .none:
                     drag = .zero; dragAxis = .none
                 }
@@ -362,7 +391,7 @@ struct LightTableView: View {
     /// snap `pageOffset` back to 0 — because the strip re-renders centred on the new frame, the reset is
     /// invisible (the new centre frame is exactly where the neighbour just slid to). Snappy / near-immediate.
     private func page(_ d: Int) {
-        let n = session.visibleFrames.count
+        let n = session.negativeFrames.count
         guard n > 0 else { return }
         let next = min(max(0, session.currentIndex + d), n - 1)
         guard next != session.currentIndex else { snapBack(); return }   // at an end: rubber-band back
@@ -383,22 +412,32 @@ struct LightTableView: View {
         }
     }
 
-    private func toggleKeep() {
+    /// KEEP-AND-HANG: the centred negative is always undecided (kept prints have left the strip), so a
+    /// down-swipe is always a KEEP — never an un-keep, so no toggle. The keep moves the frame from
+    /// `negativeFrames` to `keptFrames` in ONE animated transaction; the matched-geometry pair (source on
+    /// the centred plate, destination on the drying-line thumbnail) interpolates the shrink + fly down to
+    /// the line. Reduce Motion is a quick cross-fade with no physics; either way the model move is the same.
+    private func keepAndHang() {
         guard let f = current else { return }
-        let willKeep = !f.isKept
-        // A keep/un-keep that throws means the stamp didn't persist; refreshing the strip is the only
-        // remediation here and the next load corrects it, so a view-layer try? is acceptable.
-        try? (f.isKept ? session.unkeep(f.id) : session.keep(f.id))
-        // Beat 3: drive the grease-pencil draw-on (keep) or fade-out (un-keep).
-        keptFrameID = f.id
-        if willKeep {
-            keepProgress = 0
-            withAnimation(reduceMotion ? .easeInOut(duration: 0.2)
-                                       : .timingCurve(0.22, 0.61, 0.36, 1, duration: 0.5)) {
-                keepProgress = 1
+        let ease: Animation = reduceMotion ? .easeInOut(duration: 0.25)
+                                           : .timingCurve(0.22, 0.61, 0.36, 1, duration: 0.45)
+        // A keep that throws means the stamp didn't persist; the next load reconciles it, so a view-layer
+        // try? is acceptable here as elsewhere on this surface.
+        withAnimation(ease) { try? session.keep(f.id) }
+    }
+
+    /// TAKE IT BACK: drag a hung print up off the line and it returns to the negatives strip as undecided,
+    /// becoming the current negative so it flies back to centre. The unkeep moves it kept -> negatives in
+    /// one animated transaction; setting `currentIndex` to its slot makes it the centred plate (the
+    /// matched-geometry source), so SwiftUI interpolates it back up. An up-drag here NEVER shreds.
+    private func takeBack(_ id: UUID) {
+        let ease: Animation = reduceMotion ? .easeInOut(duration: 0.25)
+                                           : .timingCurve(0.22, 0.61, 0.36, 1, duration: 0.45)
+        withAnimation(ease) {
+            try? session.unkeep(id)
+            if let i = session.negativeFrames.firstIndex(where: { $0.id == id }) {
+                session.currentIndex = i
             }
-        } else {
-            withAnimation(.easeOut(duration: 0.2)) { keepProgress = 0 }
         }
     }
 
@@ -457,32 +496,7 @@ struct LightTableView: View {
         .foregroundStyle(.white)
     }
 
-    // MARK: controls (light switch + Develop)
-
-    private var controls: some View {
-        VStack {
-            Spacer()
-            Button {
-                commitPendingShred()      // persist a deferred shred before files leave for Photos
-                Task {
-                    do { try await session.develop(using: saver) }
-                    catch {
-                        session.lastError = "Couldn't develop your keepers to Photos. They're still on the table — try again."
-                    }
-                }
-            } label: {
-                Text("Develop (\(session.keeperCount))")
-                    .font(.headline).foregroundStyle(.black)
-                    .padding(.horizontal, 22).padding(.vertical, 12)
-                    .background(Color.white, in: Capsule())
-            }
-            .disabled(session.keeperCount == 0)
-            .padding(.bottom, 34)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .foregroundStyle(.white)
-        .opacity(activated ? 1 : 0)
-    }
+    // MARK: empty state (nothing left to decide)
 
     private var emptyState: some View {
         VStack(spacing: 12) {
@@ -500,12 +514,12 @@ struct LightTableView: View {
         "3B · \(String(format: "%02d", index + 5))"
     }
     private func positionBottom(at index: Int) -> String {
-        "\(String(format: "%02d", index + 1)) / \(session.visibleFrames.count)"
+        "\(String(format: "%02d", index + 1)) / \(session.negativeFrames.count)"
     }
     private func positionTop(_ f: LightTableFrame) -> String {
-        positionTop(at: session.visibleFrames.firstIndex(where: { $0.id == f.id }) ?? session.currentIndex)
+        positionTop(at: session.negativeFrames.firstIndex(where: { $0.id == f.id }) ?? session.currentIndex)
     }
     private func positionBottom(_ f: LightTableFrame) -> String {
-        positionBottom(at: session.visibleFrames.firstIndex(where: { $0.id == f.id }) ?? session.currentIndex)
+        positionBottom(at: session.negativeFrames.firstIndex(where: { $0.id == f.id }) ?? session.currentIndex)
     }
 }
