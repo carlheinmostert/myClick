@@ -79,7 +79,8 @@
         { "file": "docs/superpowers/plans/2026-05-28-recognition-spike.md", "title": "Plan — Recognition spike", "desc": "Implementation plan for Slice 1." },
         { "file": "docs/superpowers/plans/2026-05-29-review-screen.md", "title": "Plan — Review screen", "desc": "Implementation plan for the review screen (Slice 1.5, step B)." },
         { "file": "docs/superpowers/plans/2026-06-04-bench-feedback-collaboration.md", "title": "Plan — Bench feedback & collaboration", "desc": "Implementation plan for the bench feedback tool." },
-        { "file": "docs/superpowers/plans/2026-06-08-encrypted-pocket-store-foundation.md", "title": "Plan — Encrypted pocket store (foundation)", "desc": "Test-first build plan for the headless encrypted pocket store (ADR-0006): device-bound Keychain key, AES-GCM blobs, the encrypted journal, crypto-shred, the idempotent switch-off commit, and launch reconciliation. Foundation for the Light Table (#153); no UI." }
+        { "file": "docs/superpowers/plans/2026-06-08-encrypted-pocket-store-foundation.md", "title": "Plan — Encrypted pocket store (foundation)", "desc": "Test-first build plan for the headless encrypted pocket store (ADR-0006): device-bound Keychain key, AES-GCM blobs, the encrypted journal, crypto-shred, the idempotent switch-off commit, and launch reconciliation. Foundation for the Light Table (#153); no UI." },
+        { "file": "docs/superpowers/plans/2026-06-09-light-table-static-surface.md", "title": "Plan — Light Table (slice 1, static surface)", "desc": "Build plan for the visible Light Table slice 1 (#153): a TDD core (LightTableSession + two store methods) and a device-QA'd SwiftUI surface (negative-trim plate, frosted backdrop, 2-axis gestures, light-switch persistence, Develop-to-Photos, shred undo window). Static; motion + polish are slices 2-3." }
       ]
     },
     {
