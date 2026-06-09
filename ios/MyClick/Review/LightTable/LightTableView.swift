@@ -32,8 +32,14 @@ struct LightTableView: View {
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
     @State private var drag: CGSize = .zero
+    /// The axis the current table drag is locked to. Once the dominant direction is clear (past a small
+    /// threshold) the gesture commits to ONE straight axis for the rest of the drag — pure vertical
+    /// (keep/shred) OR pure horizontal (page), never diagonal. Reset to `.none` on gesture end.
+    @State private var dragAxis: DragAxis = .none
     @State private var pendingUndo: UUID?
     @State private var undoTask: Task<Void, Never>?
+
+    private enum DragAxis { case none, horizontal, vertical }
 
     // Choreography state.
     @State private var activated = false            // beat 1: backlight + plate lift
@@ -245,18 +251,35 @@ struct LightTableView: View {
 
     // MARK: 2-axis gesture (vertical: up = cut/shred, down = keep-toggle; horizontal: page)
 
+    /// Axis-locked so the drag follows ONE straight line — never a diagonal. Once movement passes a small
+    /// threshold the dominant direction wins and the off-axis component is zeroed for the rest of the drag,
+    /// cleanly separating vertical (keep/shred) from horizontal (page).
     private var dragGesture: some Gesture {
         DragGesture()
-            .onChanged { drag = $0.translation }
+            .onChanged { value in
+                let t = value.translation
+                // Lock the axis the first time the finger has moved enough to disambiguate.
+                if dragAxis == .none, abs(t.width) > 6 || abs(t.height) > 6 {
+                    dragAxis = abs(t.width) > abs(t.height) ? .horizontal : .vertical
+                }
+                switch dragAxis {
+                case .horizontal: drag = CGSize(width: t.width, height: 0)
+                case .vertical:   drag = CGSize(width: 0, height: t.height)
+                case .none:       drag = .zero
+                }
+            }
             .onEnded { value in
-                defer { drag = .zero }
+                defer { drag = .zero; dragAxis = .none }
                 let dx = value.translation.width, dy = value.translation.height
-                if abs(dx) > abs(dy) {
+                // Commit along the LOCKED axis only, so a near-diagonal release can't trip the wrong action.
+                switch dragAxis {
+                case .horizontal:
                     if abs(dx) > 60 { page(dx < 0 ? 1 : -1) }
-                } else if dy < -60 {
-                    startShred()
-                } else if dy > 60 {
-                    toggleKeep()
+                case .vertical:
+                    if dy < -60 { startShred() }
+                    else if dy > 60 { toggleKeep() }
+                case .none:
+                    break
                 }
             }
     }
