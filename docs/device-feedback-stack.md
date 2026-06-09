@@ -23,7 +23,7 @@
 
 ### 1. Enrolled-people list — a standing "enrol only close family" responsibility note
 
-**Status:** stacked — design proposed, awaiting Carl's pick of tone + wording.
+**Status:** stacked — design refined with a versioned acknowledgment gate (Carl, 2026-06-09); awaiting his tone + wording pick.
 
 **Feedback (2026-06-09).** On the enrolled-people list / card view, show a note to the effect of *"you should only enrol close family and your own children."*
 
@@ -32,7 +32,8 @@
 **Proposed UI.** A **calm, standing note** on the people list — not an alarm, not a blocking modal, no colour-coding (house rule). Two parts:
 - A persistent one-line **footer caption** under the list, always visible so it reads as a standing norm rather than a one-time dialog that's dismissed and forgotten.
 - The caption is **tappable** ("Why only family?") to expand the fuller rationale once, for anyone who wants the reasoning — keeps the list uncluttered while making the "why" available.
-- Optionally, a **one-time fuller note** the first time a person is enrolled (can come later; the standing footer is the core).
+- **Versioned acknowledgment gate (Carl, 2026-06-09).** The user must **explicitly acknowledge** the note — an "I understand" sheet showing the full text — **at least once before enrolling**, and **again whenever the wording materially changes**. Implemented as a stored `acknowledgedResponsibilityVersion` compared against a `responsibilityNoteVersion` constant: when acknowledged `<` current, the sheet is shown and enrolment is gated until accepted. This makes it a real, re-consented attestation (POPIA-friendly), not a passive banner. (Open detail: gate at the *first enrol attempt* — recommended, only blocks the relevant action — vs on opening the people list.)
+- **Then it stays — acknowledge AND persist.** After acknowledgment the note does **not** disappear; it remains as the persistent, UI-friendly **footer** above, a standing reminder. So the full behaviour is: forced acknowledgment once + on every change, *plus* an always-present calm footer.
 
 Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** note. The brand voice (plain, slightly warm, honest about limits) leans guidance; the wording options below cover both.
 
