@@ -43,10 +43,12 @@ struct LightTableView: View {
 
     private let plateSize = CGSize(width: 320, height: 444)
 
-    /// An in-flight shred: the frame being torn, its render, and the animated progress (0 → 1).
+    /// An in-flight shred: the frame being torn, its render, the 16 precomputed column crops, and the
+    /// animated progress (0 → 1). `strips` is cropped once when the shred starts, not per animation tick.
     private struct ShredState: Equatable {
         let id: UUID
         let render: CGImage
+        let strips: [CGImage?]
         var progress: Double
     }
 
@@ -118,7 +120,8 @@ struct LightTableView: View {
     @ViewBuilder
     private func shredOverlay(_ frame: LightTableFrame) -> some View {
         if let shred, shred.id == frame.id {
-            ShredStrips(image: shred.render,
+            ShredStrips(strips: shred.strips,
+                        image: shred.render,
                         plateSize: plateSize,
                         progress: shred.progress,
                         reduceMotion: reduceMotion)
@@ -246,7 +249,9 @@ struct LightTableView: View {
         // Reduce Motion: skip the strip physics, do a quick cross-fade then hand off.
         let shredDuration = reduceMotion ? 0.25 : 0.62
 
-        shred = ShredState(id: id, render: render, progress: 0)
+        // Crop the 16 columns ONCE here; the in-flight ShredStrips reuses them every animation tick.
+        let strips = ShredStrips.columns(of: render, count: 16)
+        shred = ShredState(id: id, render: render, strips: strips, progress: 0)
         withAnimation(reduceMotion ? .easeInOut(duration: shredDuration)
                                    : .timingCurve(0.22, 0.61, 0.36, 1, duration: shredDuration)) {
             shred?.progress = 1

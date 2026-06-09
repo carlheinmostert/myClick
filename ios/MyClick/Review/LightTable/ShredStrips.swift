@@ -9,6 +9,11 @@ import SwiftUI
 /// never animates off-screen. This is the build-291 bug the mockup fixes (its `.negative` has
 /// `overflow:hidden`); here the clip shape is the plate's own bounds.
 struct ShredStrips: View {
+    /// The 16 precomputed column crops (length `stripCount`). Cropping is a pure function of the fixed
+    /// source render, so the parent crops ONCE when the shred starts via `columns(of:count:)` — not per
+    /// SwiftUI animation tick (this view re-inits on every frame as `progress` drives the redraw).
+    let strips: [CGImage?]
+    /// The intact render — used only by the Reduce-Motion cross-fade fallback, which needs the whole image.
     let image: CGImage
     let plateSize: CGSize
     /// 0 = at rest (strips home), 1 = fully torn up and faded.
@@ -43,7 +48,7 @@ struct ShredStrips: View {
                 .allowsHitTesting(false)
         } else {
             ZStack {
-                strips
+                stripsLayer
                 cuts
             }
             // Clip everything to the plate's own bounds: strips disappear at the table edge, not the
@@ -59,7 +64,7 @@ struct ShredStrips: View {
     private var contentHeight: CGFloat { plateSize.height - rebate * 2 }
     private var stripWidth: CGFloat { plateSize.width / CGFloat(stripCount) }
 
-    private var strips: some View {
+    private var stripsLayer: some View {
         HStack(spacing: 0) {
             ForEach(0..<stripCount, id: \.self) { i in
                 stripView(i)
@@ -77,7 +82,7 @@ struct ShredStrips: View {
         let lift = -staggered * plateSize.height * 1.15   // translateY(-115%) of plate height
         let rot = rotation(i) * staggered
 
-        if let column = cropColumn(i) {
+        if i < strips.count, let column = strips[i] {
             Image(decorative: column, scale: 1, orientation: .up)
                 .resizable()
                 .frame(width: stripWidth, height: contentHeight)
@@ -98,16 +103,18 @@ struct ShredStrips: View {
         return min(max(p, 0), 1)
     }
 
-    /// Crop one vertical column out of the source render, scaled to the strip's pixel column.
-    private func cropColumn(_ i: Int) -> CGImage? {
+    /// Crop the source render into `count` vertical column images, ONCE per shred. The parent calls this
+    /// when the tear starts and passes the result in as `strips`, so the crop math doesn't run per tick.
+    static func columns(of image: CGImage, count: Int) -> [CGImage?] {
         let w = image.width
         let h = image.height
-        let colW = w / stripCount
-        guard colW > 0 else { return nil }
-        let x = i * colW
-        let cropW = (i == stripCount - 1) ? (w - x) : colW   // last column takes the remainder
-        let rect = CGRect(x: x, y: 0, width: cropW, height: h)
-        return image.cropping(to: rect)
+        let colW = w / count
+        guard colW > 0 else { return Array(repeating: nil, count: count) }
+        return (0..<count).map { i in
+            let x = i * colW
+            let cropW = (i == count - 1) ? (w - x) : colW   // last column takes the remainder
+            return image.cropping(to: CGRect(x: x, y: 0, width: cropW, height: h))
+        }
     }
 
     // MARK: cut snips
