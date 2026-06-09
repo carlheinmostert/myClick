@@ -31,6 +31,11 @@ struct MyClickApp: App {
                     // readout). White, not a new accent — the signature colour is still pending the brand
                     // sprint and must never be coral.
                     .tint(.white)
+                    // Hide the People / Clicks / Settings chrome while the Light Table review surface is up
+                    // (issue #153, Carl): that nav bar floats above the full-screen review overlay, so it
+                    // must disappear when the table warms in and return when it powers off. Driven by the
+                    // model's `showReview`, which flips inside the same warm-up / warm-down animation.
+                    .toolbar(viewfinder.showReview ? .hidden : .visible, for: .navigationBar)
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
                             NavigationLink {

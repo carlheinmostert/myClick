@@ -32,6 +32,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// the system won't rotate the glyphs for us — we drive this angle from the physical device
     /// orientation instead. Updated on the main thread from `UIDevice.orientationDidChangeNotification`.
     @Published var glyphRotation: Angle = .zero
+    /// Whether the Light Table review surface is presented over the viewfinder. Lifted out of
+    /// `ViewfinderView`'s local @State into the model so the APP-LEVEL nav bar (People / Clicks /
+    /// Settings, defined in `MyClickApp`) can hide itself while the table is up — that chrome must not
+    /// float over the review surface. Toggled on the main thread inside the warm-up / warm-down animation.
+    @Published var showReview = false
 
     // The live-detection PREVIEW pass is ALWAYS on (the user-facing on/off toggle was removed). Every
     // frame runs the per-frame recognition pass and draws the live "trust display" overlay over

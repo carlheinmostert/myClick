@@ -45,7 +45,7 @@ struct ViewfinderView: View {
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
     @State private var showError = false
-    @State private var showReview = false
+    // `showReview` now lives on the model (so the app-level nav bar can hide while the Light Table is up).
     // Async pipeline (issue #40): opacity of the white shutter-blink overlay. Driven by `model.shutterFlash`
     // (bumped at the press instant): we snap it to ~0.85 and animate back to 0, so every press gives an
     // immediate, loud blink the moment the button is tapped — decoupled from the deferred obscure pass.
@@ -99,7 +99,7 @@ struct ViewfinderView: View {
     @ViewBuilder private var reviewPill: some View {
         Button {
             // Warm UP into the Light Table: a slow cross-dissolve in place over the live feed (issue #153).
-            withAnimation(.easeInOut(duration: 1.0)) { showReview = true }
+            withAnimation(.easeInOut(duration: 1.0)) { model.showReview = true }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "photo.stack")
@@ -259,13 +259,13 @@ struct ViewfinderView: View {
         // unavailable, so we fall back to the in-memory ReviewView rather than show nothing — the
         // documented degraded path, logged at construction, not a silent swap. The fallback crossfades too.
         .overlay {
-            if showReview {
+            if model.showReview {
                 Group {
                     if let lightTable = model.lightTable {
                         LightTableView(session: lightTable,
                                        liveFrame: model.displayImage,
                                        saver: PhotoLibrarySaver(),
-                                       onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { showReview = false } })
+                                       onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { model.showReview = false } })
                     } else {
                         ReviewView(queue: queue, settings: settings)
                     }
