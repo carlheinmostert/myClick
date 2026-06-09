@@ -26,13 +26,20 @@ struct EnrolmentView: View {
     /// the user name any eyewear ("NASA sunglasses", "reading glasses") beyond the quick-picks. Cleared once
     /// a variant pass starts.
     @State private var customVariantName = ""
-    /// Whether the eyewear being added in the free-text field COVERS THE EYES (sunglasses, ski goggles;
-    /// spec §13, the sunglasses trust tier). The user's explicit one-bit declaration — there is no glasses
-    /// detector and the name is open-ended, so the operator tells us. A `true` here holds every capture in
-    /// that pass to the matcher's stricter bar so it can never wave a stranger through. The quick-picks set
-    /// this implicitly (Sunglasses -> covers eyes; Reading glasses -> not); the toggle is for the custom
-    /// name. Reset to `false` whenever the picker is dismissed or a pass starts.
+    /// Whether the eyewear being added COVERS THE EYES (sunglasses, ski goggles; spec §13, the sunglasses
+    /// trust tier). The user's explicit one-bit declaration — there is no glasses detector and the name is
+    /// open-ended, so the operator tells us. A `true` here holds every capture in that pass to the matcher's
+    /// stricter bar so it can never wave a stranger through. This single toggle governs EVERY pass — both
+    /// quick-picks and the custom free-text name. A quick-pick pre-sets it to a sensible default (Sunglasses
+    /// -> on, Reading glasses -> off) but the operator can still flip it before the pass starts (tinted
+    /// reading glasses, clear "sunglasses" frames). Whatever it reads the instant the pass starts is what we
+    /// pass to `beginVariant`. Reset to `false` whenever the picker is dismissed or a pass starts.
     @State private var variantOccludesEyes = false
+    /// The quick-pick name the operator has tapped but not yet started (Refs #92). Holds the selection so the
+    /// shared eyes-occluded toggle is visible and overridable before the pass begins, instead of a quick-pick
+    /// firing on the first tap with a hard-coded answer. `nil` when no quick-pick is selected (the custom
+    /// free-text field is the active intent). Cleared once a pass starts or the picker is dismissed.
+    @State private var selectedQuickPick: String?
     /// App settings, injected at the app root. Read only by the gated developer readout (compiled out of
     /// release via MYCLICK_DEVELOPER), so the dependency is inert in a public build.
     @EnvironmentObject private var settings: AppSettings
@@ -522,7 +529,8 @@ struct EnrolmentView: View {
             } else {
                 Button {
                     Haptics.tap()
-                    variantOccludesEyes = false   // start each custom-name entry from the safe default (eyes visible)
+                    variantOccludesEyes = false   // start each entry from the safe default (eyes visible)
+                    selectedQuickPick = nil       // nothing pre-selected; the operator picks or types next
                     addingVariant = true
                 } label: {
                     Label(model.completedVariants.isEmpty ? "Add glasses or sunglasses"
@@ -542,25 +550,32 @@ struct EnrolmentView: View {
         .padding(.top, 4)
     }
 
-    /// The expanded picker: quick-pick chips for the two common variants plus a free-text field + Add for any
-    /// custom eyewear name. A quick-pick is hidden once that name is already recorded. Starting a variant
-    /// collapses the picker and clears the field.
+    /// The expanded picker: quick-pick chips for the two common variants plus a free-text field for any custom
+    /// eyewear name. A quick-pick is hidden once that name is already recorded. Tapping a quick-pick SELECTS it
+    /// (pre-setting the shared eyes-occluded toggle to that pick's sensible default) rather than firing the
+    /// pass outright, so the operator can see and override the toggle first; "Start" then begins the pass with
+    /// whatever the toggle currently reads. Starting a variant collapses the picker and clears the field.
     private var eyewearVariantPicker: some View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 ForEach(Self.quickVariantNames, id: \.self) { suggestion in
                     if !model.isVariantNameTaken(suggestion) {
+                        let isSelected = selectedQuickPick == suggestion
                         Button {
-                            // The quick-picks carry their eyes-occluded answer implicitly: "Sunglasses"
-                            // covers the eyes (stricter bar), "Reading glasses" does not (spec §13).
-                            startVariant(suggestion, occludesEyes: Self.quickPickOccludesEyes(suggestion))
+                            selectQuickPick(suggestion)
                         } label: {
                             Text(suggestion)
                                 .font(.subheadline)
+                                .fontWeight(isSelected ? .semibold : .regular)
                                 .padding(.vertical, 8).padding(.horizontal, 12)
                                 .frame(maxWidth: .infinity)
                                 .background(Color(.secondarySystemBackground),
                                             in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .strokeBorder(isSelected ? Color.accentColor : .clear,
+                                                      lineWidth: isSelected ? 2 : 0)
+                                )
                         }
                         .buttonStyle(.plain)
                     }
@@ -571,15 +586,22 @@ struct EnrolmentView: View {
                 TextField("Name another (e.g. ski goggles)", text: $customVariantName)
                     .textFieldStyle(.roundedBorder)
                     .submitLabel(.done)
+                    // Typing a custom name is its own intent — drop any quick-pick selection so the toggle
+                    // and "Add" govern the custom pass.
+                    .onChange(of: customVariantName) { _, newValue in
+                        if !newValue.isEmpty { selectedQuickPick = nil }
+                    }
                     .onSubmit { startVariant(customVariantName, occludesEyes: variantOccludesEyes) }
                 Button("Add") { startVariant(customVariantName, occludesEyes: variantOccludesEyes) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!canAddCustomVariant)
+                    .disabled(selectedQuickPick != nil || !canAddCustomVariant)
             }
 
-            // The eyes-occluded declaration for the custom name. No glasses detector + an open-ended name
-            // ("ski goggles", "NASA sunglasses") means the operator tells us. ON holds this pass to the
-            // matcher's stricter bar so a sunglasses template can't wave a stranger through (spec §13).
+            // The eyes-occluded declaration — one toggle for EVERY pass (quick-pick or custom name). No glasses
+            // detector + an open-ended name ("ski goggles", "NASA sunglasses") means the operator tells us. A
+            // quick-pick pre-sets it (Sunglasses on, Reading glasses off) but it stays overridable. ON holds
+            // this pass to the matcher's stricter bar so a sunglasses template can't wave a stranger through
+            // (spec §13).
             Toggle(isOn: $variantOccludesEyes) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("These cover the eyes (sunglasses)").font(.subheadline)
@@ -592,15 +614,39 @@ struct EnrolmentView: View {
                 Text("That eyewear is already added").font(.caption).foregroundStyle(.secondary)
             }
 
+            // The start button for a selected quick-pick — begins the pass with whatever the toggle reads now.
+            if let quickPick = selectedQuickPick {
+                Button("Start \(quickPick)") {
+                    startVariant(quickPick, occludesEyes: variantOccludesEyes)
+                }
+                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity)
+            }
+
             Button("Cancel") {
                 addingVariant = false
                 customVariantName = ""
                 variantOccludesEyes = false
+                selectedQuickPick = nil
             }
             .font(.footnote)
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
         }
+    }
+
+    /// Select a quick-pick (or deselect it if already selected) and pre-set the shared eyes-occluded toggle to
+    /// that pick's sensible default — Sunglasses on, Reading glasses off (spec §13) — leaving it overridable.
+    /// Selecting clears any half-typed custom name so the two intents don't conflict.
+    private func selectQuickPick(_ name: String) {
+        Haptics.tap()
+        if selectedQuickPick == name {
+            selectedQuickPick = nil
+            return
+        }
+        selectedQuickPick = name
+        customVariantName = ""
+        variantOccludesEyes = Self.quickPickOccludesEyes(name)
     }
 
     /// The common eyewear quick-picks offered first. Free text covers everything else.
@@ -638,6 +684,7 @@ struct EnrolmentView: View {
         addingVariant = false
         customVariantName = ""
         variantOccludesEyes = false
+        selectedQuickPick = nil
     }
 
     /// The DEV per-slot window stat to hand a `ReviewThumb`, or nil when the readout is off / not a dev build.
