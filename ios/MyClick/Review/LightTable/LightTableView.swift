@@ -112,6 +112,11 @@ struct LightTableView: View {
 
             if let frame = inspecting { inspectOverlay(frame) }
         }
+        // Fill the whole screen so the centred filmstrip stays vertically centred and the top-leading
+        // power switch pins to the screen top. The removed Develop control (a maxWidth/maxHeight VStack)
+        // used to force this size implicitly; without an explicit fill the ZStack collapses toward its
+        // content and the plate + switch slide off-centre (the build-344 regression).
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             try? session.load()
             playActivation()
@@ -136,16 +141,19 @@ struct LightTableView: View {
             .padding(.top, 6)
             .opacity(activated ? 1 : 0)
         }
-        // The drying line, pinned along the bottom safe area. Only present once a print has been kept;
-        // switch-off develops it and clears it. The kept thumbnails are the matched-geometry destinations
-        // for the keep-and-hang fly (see `keepAndHang`).
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        // The drying line floats along the bottom as an OVERLAY, not a `.safeAreaInset`: a bottom inset
+        // reshapes the safe area and shoves the centred negative off-centre (part of the build-344
+        // regression). As an overlay it hangs at the bottom edge without touching the filmstrip's layout.
+        // Only present once a print has been kept; switch-off develops it and clears it. The kept
+        // thumbnails are the matched-geometry destinations for the keep-and-hang fly (see `keepAndHang`).
+        .overlay(alignment: .bottom) {
             if !session.keptFrames.isEmpty {
                 DryingLine(frames: session.keptFrames,
                            namespace: lineNS,
                            reduceMotion: reduceMotion,
                            onTakeBack: takeBack)
                     .opacity(activated ? 1 : 0)
+                    .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
             }
         }
     }
