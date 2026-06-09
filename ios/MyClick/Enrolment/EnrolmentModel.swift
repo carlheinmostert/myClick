@@ -8,48 +8,98 @@ import RecognitionKit
 import os
 #endif
 
-/// The six enrolment looks, in canonical slot order. The harvester fills these as the subject moves
-/// naturally; it does NOT march through them one at a time.
+/// The enrolment looks, in canonical slot order. The angular cells form a diagonal-inclusive 3x3 grid
+/// (straight at the centre, the four cardinals, and the four diagonals), plus the frontal `smile`. The
+/// harvester fills whichever are still empty as the subject moves naturally; it does NOT march through
+/// them one at a time. The diagonals were added because the bench showed turned-and-down "diagonal" poses
+/// fall in the gap between a level left-profile and a straight-down look (coverage-grid design §4/§9).
+///
+/// Raw-value order is load-bearing for canonical capture order (`currentPerson()` reads `allPoses` in this
+/// order), so new diagonal cells are appended after the original cardinals and `smile` stays last — the
+/// pre-existing five-angle-plus-smile order is preserved as a prefix.
 enum EnrolmentPose: Int, CaseIterable, Identifiable {
-    case straight, left, right, up, down, smile
+    case straight, left, right, up, down
+    case upLeft, upRight, downLeft, downRight
+    case smile
     var id: Int { rawValue }
 
-    /// The pose label stored on a `QualityCapture` (e.g. "straight", "left"). Derived from the case
-    /// name so it stays in lockstep with the enum.
+    /// The pose label stored on a `QualityCapture` (e.g. "straight", "left", "upLeft"). Derived from the
+    /// case name so it stays in lockstep with the enum.
     var name: String { String(describing: self) }
 
-    /// Short label shown inside a slot / on a review thumbnail (what look that slot is waiting for).
+    /// Whether this cell is one of the four combined yaw+pitch diagonals. Diagonal pose matching tests BOTH
+    /// axes (a level profile or a pure nod must not satisfy a diagonal).
+    var isDiagonal: Bool {
+        switch self {
+        case .upLeft, .upRight, .downLeft, .downRight: return true
+        default: return false
+        }
+    }
+
+    /// Short label shown inside a slot / on a review thumbnail (what look that cell is waiting for).
     var label: String {
         switch self {
-        case .straight: return "Front"
-        case .left:     return "Left"
-        case .right:    return "Right"
-        case .up:       return "Up"
-        case .down:     return "Down"
-        case .smile:    return "Smile"
+        case .straight:  return "Front"
+        case .left:      return "Left"
+        case .right:     return "Right"
+        case .up:        return "Up"
+        case .down:      return "Down"
+        case .upLeft:    return "Up-left"
+        case .upRight:   return "Up-right"
+        case .downLeft:  return "Down-left"
+        case .downRight: return "Down-right"
+        case .smile:     return "Smile"
         }
     }
 
     /// A single, calm directional nudge used when the harvester wants this look and is not getting it.
     var nudge: String {
         switch self {
-        case .straight: return "Look straight at me"
-        case .left:     return "Turn your head left"
-        case .right:    return "Turn your head right"
-        case .up:       return "Tip your head up"
-        case .down:     return "Tip your head down"
-        case .smile:    return "Look straight and smile"
+        case .straight:  return "Look straight at me"
+        case .left:      return "Turn your head left"
+        case .right:     return "Turn your head right"
+        case .up:        return "Tip your head up"
+        case .down:      return "Tip your head down"
+        case .upLeft:    return "Turn left and tip your chin up"
+        case .upRight:   return "Turn right and tip your chin up"
+        case .downLeft:  return "Turn left and tip your chin down"
+        case .downRight: return "Turn right and tip your chin down"
+        case .smile:     return "Look straight and smile"
         }
     }
 
     var iconName: String {
         switch self {
-        case .straight: return "face.smiling"
-        case .left:     return "arrow.left"
-        case .right:    return "arrow.right"
-        case .up:       return "arrow.up"
-        case .down:     return "arrow.down"
-        case .smile:    return "face.smiling.inverse"
+        case .straight:  return "face.smiling"
+        case .left:      return "arrow.left"
+        case .right:     return "arrow.right"
+        case .up:        return "arrow.up"
+        case .down:      return "arrow.down"
+        case .upLeft:    return "arrow.up.left"
+        case .upRight:   return "arrow.up.right"
+        case .downLeft:  return "arrow.down.left"
+        case .downRight: return "arrow.down.right"
+        case .smile:     return "face.smiling.inverse"
+        }
+    }
+
+    /// The cell's position on the unit constellation, with the live face at the origin: x grows RIGHT, y
+    /// grows DOWN (SwiftUI screen convention). The angular cells sit on a 3x3 lattice around the face;
+    /// `straight` and `smile` are both frontal — `straight` sits at the centre and `smile` is nudged just
+    /// below-centre so the two frontal cells never overlap in the ring. Used only by the constellation UI to
+    /// pin each thumbnail at the angle it represents; it does not feed any capture decision.
+    var unitOffset: CGPoint {
+        switch self {
+        case .straight:  return CGPoint(x: 0,  y: 0)
+        case .left:      return CGPoint(x: -1, y: 0)
+        case .right:     return CGPoint(x: 1,  y: 0)
+        case .up:        return CGPoint(x: 0,  y: -1)
+        case .down:      return CGPoint(x: 0,  y: 1)
+        case .upLeft:    return CGPoint(x: -1, y: -1)
+        case .upRight:   return CGPoint(x: 1,  y: -1)
+        case .downLeft:  return CGPoint(x: -1, y: 1)
+        case .downRight: return CGPoint(x: 1,  y: 1)
+        case .smile:     return CGPoint(x: 0,  y: 0.42)
         }
     }
 }
@@ -79,11 +129,11 @@ enum CameraAccessState: Equatable {
 
 /// Where the enrolment flow is right now. Capture (harvest or single-slot recapture) vs review.
 enum EnrolmentPhase: Equatable {
-    /// Filling whichever of the six slots are still empty, in any order, as the subject moves.
+    /// Filling whichever grid cells are still empty, in any order, as the subject moves.
     case harvesting
-    /// Hunting for exactly one look (a redo): every other angle is ignored until this slot fills.
+    /// Hunting for exactly one look (a redo): every other angle is ignored until this cell fills.
     case recapturing(EnrolmentPose)
-    /// All six slots filled (or returned from a recapture); the user names + confirms here.
+    /// All cells filled (or returned from a recapture); the user names + confirms here.
     case review
 }
 
@@ -138,7 +188,7 @@ struct WindowStat {
 /// expensive `FaceAlignment.alignedCrop` + `pipeline.embed` runs for the winner only, a `QualityCapture` is
 /// built (the matcher crop, unchanged, plus the winner's score and raw yaw/pitch), a wider in-memory review
 /// snapshot is kept, the slot thumbnail animates in, and a light haptic fires. The user is never asked to
-/// hold a pose. When all six slots are filled we go to review. From review the user can redo any one slot
+/// hold a pose. When all grid cells are filled we go to review. From review the user can redo any one cell
 /// (targeted recapture) or confirm.
 ///
 /// Embeddings are computed for the WINNING frame only, never per live frame — during a window only the cheap
@@ -277,6 +327,29 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// so left/right templates are genuinely turned. Start at 0.32 and tune on device.
     // TODO(tune-on-device): three-quarter turn threshold; tuned with Carl on a real device.
     static let turnThreshold: Double = 0.32
+
+    /// The TARGET yaw magnitude the diagonal cells aim for (the `(yaw, pitch)` target's yaw component;
+    /// `target(for:)` applies the left/right sign). Diagonals are a genuinely turned-AND-nodded look, but a
+    /// touch shy of a full cardinal profile so a diagonal is comfortably reachable while still distinct from
+    /// the pure left/right cells. Grid density / target placement is an explicit open dial in the spec
+    /// (set on-device later), so this lives here as a tunable.
+    // TODO(tune-on-device): diagonal yaw target magnitude; tune with Carl against the live readout.
+    static let diagonalYawTarget: Double = 0.34
+
+    /// The TARGET pitch magnitude the diagonal cells aim for (the `(yaw, pitch)` target's pitch component;
+    /// `target(for:)` applies the up/down sign). Mirrors `diagonalYawTarget` on the nod axis — a real chin
+    /// lift/drop, slightly shy of the pure up/down cells.
+    // TODO(tune-on-device): diagonal pitch target magnitude; tune with Carl against the live readout.
+    static let diagonalPitchTarget: Double = 0.26
+
+    /// The per-axis magnitude a diagonal pose must clear on BOTH yaw and pitch to be accepted (the gate, as
+    /// distinct from the score target above). A diagonal is a combined turn-and-nod, so a level profile (no
+    /// pitch) or a pure nod (no yaw) must NOT satisfy it — `matches()` ANDs the two axis tests. Set a notch
+    /// below the cardinal thresholds (turn 0.32 / nod 0.16) so a comfortable diagonal qualifies without
+    /// needing a full cardinal turn on either axis.
+    // TODO(tune-on-device): diagonal acceptance magnitudes; tune with Carl on a real device.
+    static let diagonalYawGate: Double = 0.20
+    static let diagonalPitchGate: Double = 0.12
 
     /// The minimum mouth-derived smile signal (RecognitionKit's `FaceBox.smile`, a 0...1 corner-lift /
     /// mouth-aspect blend from the `outerLips` landmarks) a frame must clear for the `.smile` slot to accept
@@ -422,23 +495,39 @@ final class EnrolmentModel: NSObject, ObservableObject {
 
     /// The target yaw/pitch for each pose, in the SAME transformed space `matches()` compares against
     /// (front-camera yaw negated, pitch negated). These drive `poseQuality`. straight/smile centre at
-    /// (0,0); left/right turn the yaw; up/down nod the pitch.
+    /// (0,0); left/right turn the yaw; up/down nod the pitch; the four diagonals are a COMBINED yaw+pitch
+    /// target (`diagonalYawTarget` x `diagonalPitchTarget` with the appropriate signs). Sign convention in
+    /// this transformed space (see `matches()`): yaw < 0 is a LEFT turn, yaw > 0 is RIGHT; pitch > 0 is an
+    /// UP look, pitch < 0 is DOWN.
     static func target(for pose: EnrolmentPose) -> (y: Double, p: Double) {
+        let yt = diagonalYawTarget
+        let pt = diagonalPitchTarget
         switch pose {
-        case .straight: return (0, 0)
-        case .smile:    return (0, 0)
-        case .left:     return (-0.40, 0)
-        case .right:    return (0.40, 0)
-        case .up:       return (0, 0.30)
-        case .down:     return (0, -0.30)
+        case .straight:  return (0, 0)
+        case .smile:     return (0, 0)
+        case .left:      return (-0.40, 0)
+        case .right:     return (0.40, 0)
+        case .up:        return (0, 0.30)
+        case .down:      return (0, -0.30)
+        case .upLeft:    return (-yt, pt)
+        case .upRight:   return (yt, pt)
+        case .downLeft:  return (-yt, -pt)
+        case .downRight: return (yt, -pt)
         }
     }
 
     /// Whether the live head pose satisfies a target pose. The front camera is mirrored, which flips
     /// apparent left/right, so we negate yaw for the front camera. Signs/thresholds are tuned on device.
+    ///
+    /// The diagonals test BOTH axes (combined turn-and-nod): each requires a clear turn on yaw AND a clear
+    /// nod on pitch, with the matching signs, so a level profile (no pitch) or a pure nod (no yaw) never
+    /// satisfies a diagonal — they bank as the cardinal cell instead. Diagonal gates are a notch below the
+    /// cardinal thresholds (`diagonalYawGate` / `diagonalPitchGate`) because a comfortable diagonal turns
+    /// less far on each axis than a full cardinal profile.
     static func matches(_ pose: EnrolmentPose, yaw: Double, pitch: Double, cameraIsFront: Bool,
                         center: Double = 0.12, turn: Double = turnThreshold, nod: Double = 0.16,
-                        smileCenter: Double = 0.30) -> Bool {
+                        smileCenter: Double = 0.30,
+                        diagTurn: Double = diagonalYawGate, diagNod: Double = diagonalPitchGate) -> Bool {
         // Tuned on device: front (mirrored) and rear cameras are mirror-opposite in yaw, and the
         // reported pitch reads inverted, so negate it for both.
         let y = cameraIsFront ? yaw : -yaw
@@ -453,6 +542,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
         case .right: return y >  turn
         case .up:    return p >  nod
         case .down:  return p < -nod
+        // Diagonals: a genuine combined turn (yaw) AND nod (pitch), correctly signed on both axes.
+        case .upLeft:    return y < -diagTurn && p >  diagNod
+        case .upRight:   return y >  diagTurn && p >  diagNod
+        case .downLeft:  return y < -diagTurn && p < -diagNod
+        case .downRight: return y >  diagTurn && p < -diagNod
         }
     }
 
@@ -725,16 +819,16 @@ final class EnrolmentModel: NSObject, ObservableObject {
     }
 
     /// Begin an ADDITIVE eyewear-variant pass (Refs #92): bank the just-finished pass's captures, then
-    /// re-run the SAME six-pose harvest with every capture tagged `variant`. Called from the review screen
+    /// re-run the SAME grid harvest with every capture tagged `variant`. Called from the review screen
     /// after the base set (and any earlier variants) are done — never before the base set, so the canonical
     /// no-glasses recall path is always recorded first. Keeps capture ARMED (like "Next"), reuses the SAME
     /// person id (these captures append to the same person), and does NOT touch the name. Idempotent-safe:
     /// a blank or duplicate name is rejected (no-op) so the loud-up-front-instruction invariant holds and we
     /// never bank a pass under an unnamed/duplicate variant.
     ///
-    /// The banked pass's six captures already carry their own variant tag (nil for the base set, the prior
+    /// The banked pass's captures already carry their own variant tag (nil for the base set, the prior
     /// variant's name for an earlier variant) and `occludesEyes` bit, so appending them to
-    /// `completedCaptures` preserves the full labelled history. The new pass's six slots start empty and
+    /// `completedCaptures` preserves the full labelled history. The new pass's cells start empty and
     /// will commit tagged with `variant` and the supplied `occludesEyes`.
     ///
     /// - Parameter occludesEyes: whether this eyewear COVERS the eyes (sunglasses / goggles; spec §13, the
@@ -782,7 +876,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
 
     // MARK: - Review / recapture / confirm
 
-    /// Move to review (all six are filled). Called from the harvest loop.
+    /// Move to review (all cells are filled). Called from the harvest loop.
     private func enterReview() {
         lock.lock(); workingPhase = .review; lock.unlock()
         DispatchQueue.main.async {
@@ -826,8 +920,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
         return EnrolledPerson(id: personID, name: trimmed, captures: ordered)
     }
 
-    /// The COMPLETE person (all six slots). Built from the already-committed captures (embeddings extracted
-    /// at capture time), in canonical pose order, carrying the stable `personID`. nil until every slot is
+    /// The COMPLETE person (every grid cell). Built from the already-committed captures (embeddings extracted
+    /// at capture time), in canonical pose order, carrying the stable `personID`. nil until every cell is
     /// filled or the name is blank — the stricter completeness gate over `currentPerson()`, used by tests
     /// that assert on a fully-filled set.
     func finishedPerson() -> EnrolledPerson? {
@@ -835,7 +929,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isComplete(filledCount: c.count), !trimmed.isEmpty else { return nil }
         // The complete current pass plus every pass banked earlier this session (base + finished
-        // eyewear variants — Refs #92), in capture order: banked passes first, then this pass's six.
+        // eyewear variants — Refs #92), in capture order: banked passes first, then this pass's cells.
         let ordered = banked + Self.allPoses.compactMap { c[$0] }
         return EnrolledPerson(id: personID, name: trimmed, captures: ordered)
     }
@@ -934,14 +1028,18 @@ final class EnrolmentModel: NSObject, ObservableObject {
             return
         }
 
-        // STEP 3 — no window open (normal harvest / recapture). Find the first needed slot this frame accepts.
-        // In harvest, the first accepting slot in canonical order wins (a frontal NEUTRAL face fills
-        // `.straight`; `.smile` only accepts once the mouth landmarks read an actual smile, so the two no
-        // longer collapse into the same look). In recapture, `targets` is the single slot, so only that look
-        // can accept.
-        guard let slot = targets.first(where: {
+        // STEP 3 — no window open (normal harvest / recapture). Pick the needed slot this frame accepts.
+        // A frontal NEUTRAL face fills `.straight`; `.smile` only accepts once the mouth landmarks read an
+        // actual smile, so the two no longer collapse into the same look. A combined turn-and-nod pose can
+        // satisfy BOTH its diagonal and the overlapping cardinal (e.g. a down-left look clears the LEFT yaw
+        // gate too), so when both are still needed we PREFER the diagonal — it is the more specific,
+        // representative cell, and preferring it is what stops the diagonal holes the bench saw. Within each
+        // tier (diagonals, then the rest) canonical order breaks ties. In recapture, `targets` is the single
+        // slot, so only that look can accept.
+        let accepting = targets.filter {
             Self.slotAccepts($0, face: face, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
-        }) else {
+        }
+        guard let slot = accepting.first(where: \.isDiagonal) ?? accepting.first else {
             // A usable face, but not in any needed bucket. After a while, nudge toward a slot.
             publishLiveScore(nil)
             advanceNoMatchAndMaybeNudge(targets: targets)
@@ -1102,7 +1200,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.nudge = nil
             self.haptic.notificationOccurred(.success)   // light buzz: this slot was captured
         }
-        // All six filled -> review. A single-slot redo grabbed its one frame -> back to review.
+        // All cells filled -> review. A single-cell redo grabbed its one frame -> back to review.
         if Self.isComplete(filledCount: filledNow.count) || wasRecapturing {
             enterReview()
         }

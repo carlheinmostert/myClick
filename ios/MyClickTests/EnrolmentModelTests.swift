@@ -13,12 +13,21 @@ final class EnrolmentModelTests: XCTestCase {
     // MARK: - Pure pose math (unchanged predicates the harvest loop reads)
 
     func test_isCompleteAtAllPoses() {
-        XCTAssertFalse(EnrolmentModel.isComplete(filledCount: 5))
-        XCTAssertTrue(EnrolmentModel.isComplete(filledCount: 6))
+        // The grid is now the 9 angular cells (3x3, diagonals included) + smile = 10 cells.
+        let n = EnrolmentModel.allPoses.count
+        XCTAssertFalse(EnrolmentModel.isComplete(filledCount: n - 1))
+        XCTAssertTrue(EnrolmentModel.isComplete(filledCount: n))
     }
 
-    func test_allSixPosesExist() {
-        XCTAssertEqual(EnrolmentModel.allPoses.count, 6)
+    func test_gridHasTenCells_nineAngularPlusSmile() {
+        // Coverage-grid design §4/§9: 9 angular cells (straight, 4 cardinals, 4 diagonals) + smile.
+        XCTAssertEqual(EnrolmentModel.allPoses.count, 10)
+        let diagonals = EnrolmentModel.allPoses.filter(\.isDiagonal)
+        XCTAssertEqual(Set(diagonals), [.upLeft, .upRight, .downLeft, .downRight],
+                       "the four diagonals are present and flagged isDiagonal")
+        // straight stays the FIRST cell (canonical order is load-bearing for capture order) and smile LAST.
+        XCTAssertEqual(EnrolmentModel.allPoses.first, .straight)
+        XCTAssertEqual(EnrolmentModel.allPoses.last, .smile)
     }
 
     func test_straightMatchesFrontalNotTurned() {
@@ -49,6 +58,51 @@ final class EnrolmentModelTests: XCTestCase {
                       "a turn just past the 0.32 three-quarter threshold matches LEFT")
         XCTAssertFalse(EnrolmentModel.matches(.left, yaw: 0.31, pitch: 0.0, cameraIsFront: false),
                        "a turn just short of the 0.32 three-quarter threshold does NOT match LEFT")
+    }
+
+    // MARK: - Diagonal pose math (coverage-grid design §4/§6)
+
+    /// A diagonal must clear BOTH the yaw gate AND the pitch gate, with the matching signs. Rear camera:
+    /// y = -yaw, p = -pitch. downLeft wants y < -diagYawGate (a left turn) AND p < -diagPitchGate (a down
+    /// nod). A combined turn-and-nod satisfies it.
+    func test_diagonal_requiresBothTurnAndNod() {
+        // yaw 0.5 -> y = -0.5 (left, past -0.20); pitch -0.4 -> p = 0.4 ... wait, signs:
+        // For downLeft on rear we need a left turn (y negative) and a down nod (p negative).
+        // y = -yaw so yaw = 0.5 -> y = -0.5 (left). p = -pitch so pitch = 0.4 -> p = -0.4 (down).
+        XCTAssertTrue(EnrolmentModel.matches(.downLeft, yaw: 0.5, pitch: 0.4, cameraIsFront: false),
+                      "a clear left-and-down pose satisfies downLeft")
+        XCTAssertTrue(EnrolmentModel.matches(.upRight, yaw: -0.5, pitch: -0.4, cameraIsFront: false),
+                      "a clear right-and-up pose satisfies upRight (rear: yaw<0 -> right, pitch<0 -> up)")
+    }
+
+    /// A LEVEL profile (turn only, no nod) must NOT satisfy any diagonal — that is the gap that left the
+    /// diagonal cells stuck at 0.33 on the bench, and the whole reason the diagonal tests both axes.
+    func test_diagonal_levelProfileDoesNotMatchDiagonal() {
+        // A pure left turn (rear): yaw 0.5 -> y = -0.5 (left), pitch 0 -> p = 0 (no nod).
+        XCTAssertFalse(EnrolmentModel.matches(.downLeft, yaw: 0.5, pitch: 0.0, cameraIsFront: false),
+                       "a level left profile (no down nod) does not satisfy downLeft")
+        XCTAssertFalse(EnrolmentModel.matches(.upLeft, yaw: 0.5, pitch: 0.0, cameraIsFront: false),
+                       "a level left profile (no up nod) does not satisfy upLeft")
+    }
+
+    /// A pure NOD (nod only, no turn) must NOT satisfy any diagonal either.
+    func test_diagonal_pureNodDoesNotMatchDiagonal() {
+        // A pure down nod (rear): yaw 0 -> y = 0 (no turn), pitch 0.4 -> p = -0.4 (down).
+        XCTAssertFalse(EnrolmentModel.matches(.downLeft, yaw: 0.0, pitch: 0.4, cameraIsFront: false),
+                       "a pure down nod (no turn) does not satisfy downLeft")
+        XCTAssertFalse(EnrolmentModel.matches(.downRight, yaw: 0.0, pitch: 0.4, cameraIsFront: false),
+                       "a pure down nod (no turn) does not satisfy downRight")
+    }
+
+    /// Targets are the combined yaw+pitch the score (`poseQuality`) homes on, with the correct signs in the
+    /// transformed space (yaw<0 LEFT, yaw>0 RIGHT, pitch>0 UP, pitch<0 DOWN).
+    func test_diagonalTargets_haveCombinedSignedYawAndPitch() {
+        let ul = EnrolmentModel.target(for: .upLeft)
+        XCTAssertLessThan(ul.y, 0, "upLeft target turns left (yaw < 0)")
+        XCTAssertGreaterThan(ul.p, 0, "upLeft target tips up (pitch > 0)")
+        let dr = EnrolmentModel.target(for: .downRight)
+        XCTAssertGreaterThan(dr.y, 0, "downRight target turns right (yaw > 0)")
+        XCTAssertLessThan(dr.p, 0, "downRight target tips down (pitch < 0)")
     }
 
     // MARK: - Smile gate (Refs #88)
@@ -305,6 +359,34 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertNotNil(model.thumbnails[.smile], "a verified smile fills the smile slot")
     }
 
+    /// Diagonal-over-cardinal preference on the real frame path: with BOTH `.left` and `.downLeft` still
+    /// empty, a combined left-and-down frame (which clears the LEFT yaw gate too) must bank as the DIAGONAL,
+    /// not the cardinal — otherwise the diagonal cell could never fill (the bench's stuck-diagonal bug).
+    func test_harvest_combinedTurnAndNodPrefersDiagonalOverCardinal() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        // face(for: .downLeft) is yaw -0.5 / pitch 0.4 (front: y = -0.5 left, p = -0.4 down) — past BOTH
+        // the diagonal gates AND the cardinal LEFT turn threshold. Both cells are empty here.
+        captureSlot(model, clock, pipeline, pose: .downLeft)
+        XCTAssertNotNil(model.thumbnails[.downLeft], "the combined turn-and-nod frame banks as the diagonal")
+        XCTAssertNil(model.thumbnails[.left],
+                     "it must NOT bank as the overlapping cardinal LEFT when the diagonal is still needed")
+    }
+
+    /// Once the diagonal is filled, the same overlapping cardinal still fills from a LEVEL profile (no nod),
+    /// so the cardinal cell is not starved by the preference — it just yields the combined pose to the
+    /// diagonal.
+    func test_harvest_cardinalStillFillsFromALevelProfileAfterDiagonal() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        captureSlot(model, clock, pipeline, pose: .downLeft)   // diagonal first
+        XCTAssertNotNil(model.thumbnails[.downLeft])
+        captureSlot(model, clock, pipeline, pose: .left)       // a level left profile (no nod)
+        XCTAssertNotNil(model.thumbnails[.left], "a level left profile fills the cardinal LEFT cell")
+    }
+
     // MARK: - Best-of-window: open, track best, commit once
 
     func test_window_firstQualifyingFrameOpensWindowButDoesNotFillSlot() {
@@ -438,15 +520,16 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertNil(model.thumbnails[.straight], "one fluke qualifying frame does not open/commit a window")
     }
 
-    func test_harvest_sixLooksReachReviewAndMakeAFinishedPerson() {
+    func test_harvest_allLooksReachReviewAndMakeAFinishedPerson() {
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
         fillAllSlots(model, clock, pipeline)
-        XCTAssertEqual(model.thumbnails.count, 6, "all six slots fill")
-        XCTAssertEqual(model.phase, .review, "filling all six slots enters review")
+        let n = EnrolmentModel.allPoses.count
+        XCTAssertEqual(model.thumbnails.count, n, "every grid cell fills")
+        XCTAssertEqual(model.phase, .review, "filling every cell enters review")
         let finished = model.finishedPerson()
-        XCTAssertNotNil(finished, "six filled slots make a finished person")
-        XCTAssertEqual(finished?.captures.count, 6)
+        XCTAssertNotNil(finished, "a fully filled grid makes a finished person")
+        XCTAssertEqual(finished?.captures.count, n)
     }
 
     func test_harvest_noClearFace_doesNotCapture() {
@@ -723,13 +806,15 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertNil(model.currentPerson(), "a blank name yields no savable person even with captures")
     }
 
-    func test_currentPerson_completeSetCarriesAllSixOrdered() {
-        // The completeness path via currentPerson: all six filled -> six captures in canonical pose order.
+    func test_currentPerson_completeSetCarriesEveryCellOrdered() {
+        // The completeness path via currentPerson: every cell filled -> one capture per cell in canonical
+        // pose order (straight first ... smile last).
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
         fillAllSlots(model, clock, pipeline)
         let person = model.currentPerson()
-        XCTAssertEqual(person?.captures.count, 6, "a complete set is savable via currentPerson")
+        XCTAssertEqual(person?.captures.count, EnrolmentModel.allPoses.count,
+                       "a complete set is savable via currentPerson")
         XCTAssertEqual(person?.captures.map(\.pose),
                        EnrolmentModel.allPoses.map(\.name),
                        "captures are in canonical pose order")
@@ -741,7 +826,7 @@ final class EnrolmentModelTests: XCTestCase {
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
         fillAllSlots(model, clock, pipeline)
-        XCTAssertEqual(model.thumbnails.count, 6)
+        XCTAssertEqual(model.thumbnails.count, EnrolmentModel.allPoses.count)
         let firstID = model.personID
         let firstName = model.name
 
@@ -782,7 +867,7 @@ final class EnrolmentModelTests: XCTestCase {
         let finished = model.finishedPerson()
         XCTAssertEqual(finished?.id, id, "recapture's finished person keeps the original id")
         XCTAssertEqual(finished?.name, "Annie")
-        XCTAssertEqual(finished?.captures.count, 6)
+        XCTAssertEqual(finished?.captures.count, EnrolmentModel.allPoses.count)
     }
 
     func test_finishedPerson_nilWhenIncomplete() {
@@ -857,8 +942,9 @@ final class EnrolmentModelTests: XCTestCase {
         // the base captures survive untouched (recall is additive, never a replacement).
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
-        fillAllSlots(model, clock, pipeline)   // base set: 6 captures, now at review
-        XCTAssertEqual(model.currentPerson()?.captures.count, 6, "base set is six captures")
+        let n = EnrolmentModel.allPoses.count
+        fillAllSlots(model, clock, pipeline)   // base set: n captures, now at review
+        XCTAssertEqual(model.currentPerson()?.captures.count, n, "base set is one capture per cell")
 
         model.beginVariant(named: "reading glasses")
         drainMain()
@@ -866,16 +952,16 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertTrue(model.thumbnails.isEmpty, "the variant pass starts with empty slots")
         XCTAssertTrue(model.isCapturing, "the variant pass keeps capture armed (no re-Start)")
 
-        // Fill the variant pass's six looks.
+        // Fill the variant pass's looks (every cell again).
         for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
         drainMain()
 
         let person = model.finishedPerson()
-        XCTAssertEqual(person?.captures.count, 12, "base (6) + reading-glasses variant (6) = 12 captures")
+        XCTAssertEqual(person?.captures.count, 2 * n, "base (n) + reading-glasses variant (n) = 2n captures")
         let base = person?.captures.filter { $0.isBase } ?? []
         let variant = person?.captures.filter { $0.variant == "reading glasses" } ?? []
-        XCTAssertEqual(base.count, 6, "the six base captures survive the variant pass")
-        XCTAssertEqual(variant.count, 6, "the variant pass adds six tagged captures")
+        XCTAssertEqual(base.count, n, "the base captures survive the variant pass")
+        XCTAssertEqual(variant.count, n, "the variant pass adds one tagged capture per cell")
         XCTAssertEqual(person?.eyewearVariants, ["reading glasses"], "the recorded variant is listed")
     }
 
@@ -884,6 +970,7 @@ final class EnrolmentModelTests: XCTestCase {
         // distinct tagged sets on top of the base.
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
+        let n = EnrolmentModel.allPoses.count
         fillAllSlots(model, clock, pipeline)   // base
 
         model.beginVariant(named: "reading glasses")
@@ -899,10 +986,10 @@ final class EnrolmentModelTests: XCTestCase {
         drainMain()
 
         let person = model.finishedPerson()
-        XCTAssertEqual(person?.captures.count, 18, "base + 2 variants = 18 captures")
+        XCTAssertEqual(person?.captures.count, 3 * n, "base + 2 variants = 3n captures")
         XCTAssertEqual(person?.eyewearVariants, ["reading glasses", "sunglasses"],
                        "both named variants are recorded, in order")
-        XCTAssertEqual(person?.captures.filter { $0.variant == "sunglasses" }.count, 6)
+        XCTAssertEqual(person?.captures.filter { $0.variant == "sunglasses" }.count, n)
     }
 
     func test_beginVariant_eyesCoveredPass_stampsOccludesEyesOnItsCaptures() {
@@ -1146,15 +1233,26 @@ final class EnrolmentModelTests: XCTestCase {
     /// A front-camera face whose yaw/pitch satisfies `pose` (front: y == yaw, p == -pitch), with a box
     /// large enough (relative to the 200px frame) that the face-fraction term keeps imageQuality up. The
     /// values are comfortably past each pose threshold so `matches` classifies the look cleanly.
+    ///
+    /// Front-camera transform: y = yaw, p = -pitch. A LEFT look needs y < 0 -> yaw < 0; an UP look needs
+    /// p > 0 -> pitch < 0. The diagonals supply a clear turn AND nod on both axes, comfortably past the
+    /// diagonal gates, AND past the cardinal turn/nod thresholds — that overlap is deliberate: it exercises
+    /// the harvest loop's diagonal-over-cardinal preference (a downLeft frame also clears the LEFT gate, yet
+    /// must bank as downLeft).
     private func face(for pose: EnrolmentPose) -> FaceBox {
         let rect = CGRect(x: 40, y: 40, width: 100, height: 100)   // 0.5 of the 200px frame width
         switch pose {
-        case .straight: return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: 0)
-        case .smile:    return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: 0, smile: 0.9)
-        case .left:     return FaceBox(rect: rect, yaw: -0.6, pitch: 0, roll: 0)
-        case .right:    return FaceBox(rect: rect, yaw: 0.6, pitch: 0, roll: 0)
-        case .up:       return FaceBox(rect: rect, yaw: 0, pitch: -0.5, roll: 0)
-        case .down:     return FaceBox(rect: rect, yaw: 0, pitch: 0.5, roll: 0)
+        case .straight:  return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: 0)
+        case .smile:     return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: 0, smile: 0.9)
+        case .left:      return FaceBox(rect: rect, yaw: -0.6, pitch: 0, roll: 0)
+        case .right:     return FaceBox(rect: rect, yaw: 0.6, pitch: 0, roll: 0)
+        case .up:        return FaceBox(rect: rect, yaw: 0, pitch: -0.5, roll: 0)
+        case .down:      return FaceBox(rect: rect, yaw: 0, pitch: 0.5, roll: 0)
+        // Diagonals: clear turn AND nod (front: yaw<0 left, pitch<0 up).
+        case .upLeft:    return FaceBox(rect: rect, yaw: -0.5, pitch: -0.4, roll: 0)
+        case .upRight:   return FaceBox(rect: rect, yaw: 0.5,  pitch: -0.4, roll: 0)
+        case .downLeft:  return FaceBox(rect: rect, yaw: -0.5, pitch: 0.4,  roll: 0)
+        case .downRight: return FaceBox(rect: rect, yaw: 0.5,  pitch: 0.4,  roll: 0)
         }
     }
 
