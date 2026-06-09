@@ -111,32 +111,53 @@ struct LightTableInspectEditor: View {
                                       withTransaction(t) { selectedFaceId = nil }
                                   })
             }
-            controls(trimHidden: trimHidden)
+            // The reset-zoom control stays in-flow (only present while zoomed). The CLOSE control is
+            // pinned in the safe area below (mirrors the table's Switch off fix), so it can never tuck
+            // under the status bar / Dynamic Island.
+            resetControl(trimHidden: trimHidden)
+        }
+        // The way OUT of focus mode — a high-contrast dark circle + white xmark, pinned top-leading in the
+        // safe area so it can NEVER tuck behind the status bar / Dynamic Island (same fix as the table's
+        // Switch off button). Clearly tappable; always visible.
+        .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
+            Button { close() } label: {
+                Image(systemName: "xmark")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(.black.opacity(0.5), in: Circle())
+                    .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
+            }
+            .padding(.leading, 18)
+            .padding(.top, 6)
         }
         .onAppear { seed() }
     }
 
     // MARK: chrome
 
-    private func controls(trimHidden: Bool) -> some View {
-        VStack {
-            HStack {
-                Button { close() } label: {
-                    Image(systemName: "xmark").font(.title3.bold())
-                        .padding(10).background(.ultraThinMaterial, in: Circle())
+    /// The reset-to-fit control, shown only while zoomed past fit. Pinned trailing in the safe area so it
+    /// mirrors the close control and never tucks under the Dynamic Island.
+    @ViewBuilder
+    private func resetControl(trimHidden: Bool) -> some View {
+        if trimHidden {
+            VStack {
+                HStack {
+                    Spacer()
+                    Button { resetToken += 1 } label: {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.title3)
+                            .foregroundStyle(.white)
+                            .frame(width: 46, height: 46)
+                            .background(.black.opacity(0.5), in: Circle())
+                            .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
+                    }
+                    .padding(.trailing, 18)
+                    .padding(.top, 6)
                 }
                 Spacer()
-                if trimHidden {
-                    Button { resetToken += 1 } label: {
-                        Image(systemName: "arrow.down.right.and.arrow.up.left").font(.title3)
-                            .padding(10).background(.ultraThinMaterial, in: Circle())
-                    }
-                }
             }
-            .padding([.top, .leading, .trailing], 18)
-            Spacer()
         }
-        .foregroundStyle(.white)
     }
 
     /// Project the working faces into the annotation layer's display specs. Identical projection to
