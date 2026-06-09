@@ -13,9 +13,11 @@ import SwiftUI
 /// PLATE vs INSPECT. At rest the plate renders a STATIC `Image`, so the SwiftUI 2-axis drag (page /
 /// keep / cut) owns the gesture cleanly — a full-screen `ZoomableImageView` (a `UIScrollView` with an
 /// always-on triage pan) would otherwise swallow those drags. A pinch or double-tap on the plate enters
-/// a full-screen INSPECT overlay backed by the real `ZoomableImageView` (native pinch/pan/double-tap +
-/// the trim drop); a Done/reset control returns to the table. This keeps both surfaces correct without
-/// the two gesture systems fighting.
+/// a full-screen INSPECT + manual face-fix overlay (`LightTableInspectEditor`) backed by the real
+/// `ZoomableImageView` — native pinch/pan/double-tap, the trim drop, AND interactive marker editing
+/// (add / select / move / resize / delete + reverse-detect-on-tap) re-obscured against the frame's
+/// decrypted original and persisted via `session.applyFaceFix` on close. A Done control returns to the
+/// table. This keeps both surfaces correct without the two gesture systems fighting.
 struct LightTableView: View {
     @ObservedObject var session: LightTableSession
     let liveFrame: CGImage?                 // ViewfinderModel.displayImage, for the frosted backdrop
@@ -24,15 +26,9 @@ struct LightTableView: View {
 
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
-    @State private var inspectZoom: CGFloat = 1
-    @State private var inspectResetToken = 0
     @State private var drag: CGSize = .zero
     @State private var pendingUndo: UUID?
     @State private var undoTask: Task<Void, Never>?
-
-    // Zoom feel, matching ReviewView's inspect surface.
-    private let maxZoom: CGFloat = 5
-    private let doubleTapZoom: CGFloat = 2.5
 
     private let plateSize = CGSize(width: 320, height: 444)
 
@@ -84,79 +80,26 @@ struct LightTableView: View {
         }
     }
 
-    /// The full-screen zoom-to-INSPECT overlay (view-only). Reuses the real `ZoomableImageView` so
-    /// pinch / pan / double-tap and the trim drop are native and correct. Markers render for context but
-    /// are NOT interactive (`markersInteractive: false`).
-    ///
-    /// slice-1 follow-up: wire marker edit -> re-obscure -> session.applyFaceFix.
-    /// The full manual face-fix path needs a local mutable [ReviewFace] working copy (seeded from
-    /// `frame.faces` via `FaceBridge`), the add/toggle/update/remove editing model that `ReviewQueue`
-    /// owns, a `SegmentationObscurer` re-render on each edit against `session.original(of: frame.id)`,
-    /// and a persist via `session.applyFaceFix(id: frame.id, render:, faces:)` on close. That is a
-    /// stateful re-implementation of ReviewQueue's face-editing surface whose marker hit-testing and
-    /// coordinate correctness must be validated on device, so it is intentionally deferred here:
-    /// inspect is view-only for now (a clean build with an honest gap, not a fake stub).
+    /// The full-screen INSPECT + manual face-fix overlay. Presents `LightTableInspectEditor`, which owns
+    /// the mutable working faces, the on-demand decrypt of the original, the per-edit re-obscure, the
+    /// interactive markers, and the persist-on-close via `session.applyFaceFix`. The Light Table view
+    /// stays the host for the gesture-system separation (plate drag vs scroll-view pan); the editor is a
+    /// self-contained subview so this file stays about the table.
+    @ViewBuilder
     private func inspectOverlay(_ frame: LightTableFrame) -> some View {
-        let trimHidden = inspectZoom > 1.001
-        return ZStack {
-            Color.black.ignoresSafeArea()
-            NegativeTrimFrame(frameNumber: positionTop(frame),
-                              positionLabel: positionBottom(frame),
-                              trimHidden: trimHidden) {
-                ZoomableImageView(image: frame.render,
-                                  imageSize: CGSize(width: frame.render.width, height: frame.render.height),
-                                  maxZoom: maxZoom,
-                                  doubleTapZoom: doubleTapZoom,
-                                  resetToken: inspectResetToken,
-                                  markers: markerSpecs(frame),
-                                  selectedFaceId: nil,
-                                  markersInteractive: false,
-                                  zoomScale: $inspectZoom)
-            }
-            VStack {
-                HStack {
-                    Button { closeInspect() } label: {
-                        Image(systemName: "xmark").font(.title3.bold())
-                            .padding(10).background(.ultraThinMaterial, in: Circle())
-                    }
-                    Spacer()
-                    if trimHidden {
-                        Button { inspectResetToken += 1 } label: {
-                            Image(systemName: "arrow.down.right.and.arrow.up.left").font(.title3)
-                                .padding(10).background(.ultraThinMaterial, in: Circle())
-                        }
-                    }
-                }
-                .padding([.top, .leading, .trailing], 18)
-                Spacer()
-            }
-            .foregroundStyle(.white)
-        }
+        LightTableInspectEditor(session: session,
+                                frame: frame,
+                                frameNumber: positionTop(frame),
+                                positionLabel: positionBottom(frame),
+                                onClose: { closeInspect() })
     }
 
     private func openInspect(_ frame: LightTableFrame) {
-        inspectZoom = 1
-        inspectResetToken += 1
         inspecting = frame
     }
 
     private func closeInspect() {
         inspecting = nil
-        inspectZoom = 1
-    }
-
-    /// Project the persisted faces into the annotation layer's display specs. Mirrors ReviewView's
-    /// `markerSpecs` projection (caption recognised people only); here it is display-only.
-    private func markerSpecs(_ frame: LightTableFrame) -> [MarkerSpec] {
-        frame.faces.map { record in
-            let face = FaceBridge.face(from: record)
-            let recognised = face.source == .detected && face.isMatch && !face.isHidden
-            return MarkerSpec(id: face.id,
-                              imageRect: face.rect,
-                              isManual: face.source == .manual,
-                              isHidden: face.isHidden,
-                              caption: recognised ? face.name : "")
-        }
     }
 
     /// The static grease-pencil keep mark (slice 2 will animate the draw-on). Chinagraph red wax — the
