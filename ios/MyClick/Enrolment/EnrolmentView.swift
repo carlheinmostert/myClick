@@ -3,10 +3,12 @@ import UIKit
 import RecognitionKit
 
 /// Continuous-harvest enrolment screen. After a deliberate camera choice + Start, the camera runs the
-/// whole time; six slots fill themselves with real cropped-face thumbnails as the subject moves naturally
-/// (the model gates each on RecognitionKit's `CaptureQualityScorer`). When all six are filled the view
-/// switches to a review screen: each slot shows a WIDER context snapshot with a dashed marker for the
-/// matcher crop and the capture's score, tap a slot to redo just that one.
+/// whole time; the coverage-grid cells fill themselves with real cropped-face thumbnails as the subject
+/// moves naturally (the model gates each on RecognitionKit's `CaptureQualityScorer`). The cells are pinned
+/// in a SPATIAL CONSTELLATION around the live face — each look at its true angle, empty cells as dashed
+/// placeholders — so a hole in the ring is a visible coverage gap. When all cells are filled the view
+/// switches to a review grid: each cell shows a WIDER context snapshot with a dashed marker for the matcher
+/// crop and the capture's score, tap a cell to redo just that one.
 ///
 /// Enrolment is IMMEDIATELY PERSISTENT — there is no Confirm button. A single `commit()` (model ->
 /// `currentPerson()` -> `onSave` -> `RosterStore.upsert`) fires on every save trigger: leaving the screen
@@ -26,6 +28,20 @@ struct EnrolmentView: View {
     /// the user name any eyewear ("NASA sunglasses", "reading glasses") beyond the quick-picks. Cleared once
     /// a variant pass starts.
     @State private var customVariantName = ""
+    /// Whether the eyewear being added COVERS THE EYES (sunglasses, ski goggles; spec §13, the sunglasses
+    /// trust tier). The user's explicit one-bit declaration — there is no glasses detector and the name is
+    /// open-ended, so the operator tells us. A `true` here holds every capture in that pass to the matcher's
+    /// stricter bar so it can never wave a stranger through. This single toggle governs EVERY pass — both
+    /// quick-picks and the custom free-text name. A quick-pick pre-sets it to a sensible default (Sunglasses
+    /// -> on, Reading glasses -> off) but the operator can still flip it before the pass starts (tinted
+    /// reading glasses, clear "sunglasses" frames). Whatever it reads the instant the pass starts is what we
+    /// pass to `beginVariant`. Reset to `false` whenever the picker is dismissed or a pass starts.
+    @State private var variantOccludesEyes = false
+    /// The quick-pick name the operator has tapped but not yet started (Refs #92). Holds the selection so the
+    /// shared eyes-occluded toggle is visible and overridable before the pass begins, instead of a quick-pick
+    /// firing on the first tap with a hard-coded answer. `nil` when no quick-pick is selected (the custom
+    /// free-text field is the active intent). Cleared once a pass starts or the picker is dismissed.
+    @State private var selectedQuickPick: String?
     /// App settings, injected at the app root. Read only by the gated developer readout (compiled out of
     /// release via MYCLICK_DEVELOPER), so the dependency is inert in a public build.
     @EnvironmentObject private var settings: AppSettings
@@ -60,8 +76,11 @@ struct EnrolmentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // TOP: the clean viewport — JUST the camera feed (or loud denied / no-input states). A fixed
-            // 3:4 area keeps the framing stable across states. Nothing is drawn over the face here.
+            // TOP: the camera feed (or loud denied / no-input states) in a fixed 3:4 area so framing stays
+            // stable across states. During capture the spatial constellation rings the live face here — each
+            // captured look is pinned at its true angle (left-profile to the left, a down-left diagonal
+            // lower-left), an empty cell is a dashed placeholder at that angle. The centre of the frame, over
+            // the face itself, stays clear; the cells sit in a ring around it.
             viewportArea
                 .frame(maxWidth: .infinity)
                 .aspectRatio(3.0 / 4.0, contentMode: .fit)
@@ -100,8 +119,8 @@ struct EnrolmentView: View {
         .onChange(of: settings.captureThreshold) { _, newValue in
             model.setCaptureThreshold(newValue)
         }
-        // Auto-save trigger #1 (completion / retake-return): when the flow reaches review — all six slots
-        // filled, or a re-taken slot refilled — commit the person immediately. Idempotent upsert.
+        // Auto-save trigger #1 (completion / retake-return): when the flow reaches review — all cells
+        // filled, or a re-taken cell refilled — commit the person immediately. Idempotent upsert.
         .onChange(of: model.phase) { _, newPhase in
             if newPhase == .review { commit() }
         }
@@ -124,8 +143,8 @@ struct EnrolmentView: View {
     /// New enrolment: PARTIALS are saved (Carl confirmed) — one or more captures is enough; a zero-capture
     /// person yields nil and is never saved. Recapture: the existing person ALREADY has a full template set
     /// on disk and the recapture session starts empty, so a partial commit would overwrite a complete set
-    /// with fewer looks — data loss. So recapture commits ONLY when complete (six filled), matching today's
-    /// behaviour where overwriting was gated on a full set. A part-way recapture that is left simply keeps
+    /// with fewer looks — data loss. So recapture commits ONLY when complete (every cell filled), matching
+    /// today's behaviour where overwriting was gated on a full set. A part-way recapture that is left keeps
     /// the person's existing captures untouched.
     private func commit() {
         guard !nameTaken else { return }
@@ -159,6 +178,17 @@ struct EnrolmentView: View {
         ZStack {
             Color.black
             viewport
+            // The spatial constellation: captured looks pinned around the live face at their true angle,
+            // empty cells as dashed placeholders. Shown while capturing OR during the get-ready beat (so the
+            // dashed ring is already in place when the harvest arms), but never in review (the review grid
+            // takes over below) or pre-arm. Sits over the preview but rings the face — the centre stays clear.
+            if showConstellation {
+                ConstellationOverlay(thumbnails: model.thumbnails,
+                                     windowingPose: model.windowingPose,
+                                     activeRecaptureSlot: activeRecaptureSlot,
+                                     onTapFilled: { model.recapture($0) })
+                    .allowsHitTesting(model.isCapturing)
+            }
             // One-time get-ready countdown, drawn LARGE and centred over the live preview. Neutral colour,
             // a subtle per-number scale+fade (motion, not colour). No biometric processing runs while this
             // shows — it is a pure framing beat before the harvest arms.
@@ -185,6 +215,15 @@ struct EnrolmentView: View {
                 }
             }
         }
+    }
+
+    /// Whether the spatial constellation should ring the preview right now. Shown while capturing or during
+    /// the get-ready beat (the dashed ring is already in place when the harvest arms), and only when the
+    /// camera is actually feeding frames — never in review (the review grid takes over) or pre-arm.
+    private var showConstellation: Bool {
+        guard model.phase != .review else { return false }
+        guard model.cameraState == .running || model.cameraState == .starting else { return false }
+        return model.isCapturing || model.countdown != nil
     }
 
     @ViewBuilder
@@ -253,7 +292,10 @@ struct EnrolmentView: View {
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.primary)
                 .frame(minHeight: 26)
-            slotStrip   // the six empty slots, so the strip is already in place when harvesting begins
+            // The empty constellation is already pinned around the preview above, so the panel stays quiet
+            // here — no duplicate strip. Just the progress line for the cells still to fill.
+            Text(progressText)
+                .font(.footnote).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
     }
@@ -301,12 +343,12 @@ struct EnrolmentView: View {
     /// differently so the operator knows exactly what this pass records.
     private var startGuidance: String {
         if model.isRecapture {
-            return "We'll catch six quick looks and replace the old ones — just move naturally."
+            return "We'll catch a few quick looks and replace the old ones — just move naturally."
         }
         if let variant = model.activeVariant {
-            return "We'll catch six quick looks with \(variant) on — just move naturally."
+            return "We'll catch a few quick looks with \(variant) on — just move naturally."
         }
-        return "We'll catch six quick looks to learn this face — just move naturally."
+        return "We'll catch a few quick looks from every angle to learn this face — just move naturally."
     }
 
     /// The loud, up-front eyewear instruction shown on the pre-arm screen for a NEW enrolment. For the base
@@ -367,8 +409,8 @@ struct EnrolmentView: View {
                 .foregroundStyle(.primary)
                 .frame(minHeight: 26)
 
-            slotStrip
-
+            // The captured/empty cells live in the constellation around the preview above (off the panel),
+            // so the panel keeps only the running count + the dev readout.
             Text(progressText)
                 .font(.footnote).foregroundStyle(.secondary)
 
@@ -410,31 +452,13 @@ struct EnrolmentView: View {
         if case .recapturing(let pose) = model.phase {
             return "Re-taking \(pose.label.lowercased())"
         }
-        let count = "\(model.thumbnails.count) of \(EnrolmentModel.allPoses.count) captured"
-        // During an eyewear-variant pass, name the variant so the operator knows these six looks are the
+        let count = "\(model.thumbnails.count) of \(EnrolmentModel.allPoses.count) looks"
+        // During an eyewear-variant pass, name the variant so the operator knows these looks are the
         // eyewear set (Refs #92). The base set reads plainly.
         if let variant = model.activeVariant {
             return "\(variant.capitalized) — \(count)"
         }
         return count
-    }
-
-    /// The row of six slots. An empty slot is a faint DASHED placeholder labelling the look it wants; a
-    /// filled slot is the actual cropped-face thumbnail, appearing with a subtle scale/fade (NOT a colour
-    /// change). The slot being re-taken — OR the slot whose best-of-window is currently open ("locking in")
-    /// — gets a quiet pulsing outline so the user knows which look the camera is settling on. The thumbnail
-    /// still pops in only at window-commit, so the picture does not flicker mid-window. Filled/empty +
-    /// active are carried by thumbnail presence, dash, and motion (never colour).
-    private var slotStrip: some View {
-        HStack(spacing: 10) {
-            ForEach(EnrolmentModel.allPoses) { pose in
-                CaptureSlot(pose: pose,
-                            image: model.thumbnails[pose],
-                            isPulsing: activeRecaptureSlot == pose || model.windowingPose == pose)
-            }
-        }
-        .padding(.horizontal)
-        .animation(.spring(response: 0.35, dampingFraction: 0.7), value: model.thumbnails.count)
     }
 
     // MARK: - Review
@@ -515,6 +539,8 @@ struct EnrolmentView: View {
             } else {
                 Button {
                     Haptics.tap()
+                    variantOccludesEyes = false   // start each entry from the safe default (eyes visible)
+                    selectedQuickPick = nil       // nothing pre-selected; the operator picks or types next
                     addingVariant = true
                 } label: {
                     Label(model.completedVariants.isEmpty ? "Add glasses or sunglasses"
@@ -534,23 +560,32 @@ struct EnrolmentView: View {
         .padding(.top, 4)
     }
 
-    /// The expanded picker: quick-pick chips for the two common variants plus a free-text field + Add for any
-    /// custom eyewear name. A quick-pick is hidden once that name is already recorded. Starting a variant
-    /// collapses the picker and clears the field.
+    /// The expanded picker: quick-pick chips for the two common variants plus a free-text field for any custom
+    /// eyewear name. A quick-pick is hidden once that name is already recorded. Tapping a quick-pick SELECTS it
+    /// (pre-setting the shared eyes-occluded toggle to that pick's sensible default) rather than firing the
+    /// pass outright, so the operator can see and override the toggle first; "Start" then begins the pass with
+    /// whatever the toggle currently reads. Starting a variant collapses the picker and clears the field.
     private var eyewearVariantPicker: some View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 ForEach(Self.quickVariantNames, id: \.self) { suggestion in
                     if !model.isVariantNameTaken(suggestion) {
+                        let isSelected = selectedQuickPick == suggestion
                         Button {
-                            startVariant(suggestion)
+                            selectQuickPick(suggestion)
                         } label: {
                             Text(suggestion)
                                 .font(.subheadline)
+                                .fontWeight(isSelected ? .semibold : .regular)
                                 .padding(.vertical, 8).padding(.horizontal, 12)
                                 .frame(maxWidth: .infinity)
                                 .background(Color(.secondarySystemBackground),
                                             in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .strokeBorder(isSelected ? Color.accentColor : .clear,
+                                                      lineWidth: isSelected ? 2 : 0)
+                                )
                         }
                         .buttonStyle(.plain)
                     }
@@ -561,19 +596,48 @@ struct EnrolmentView: View {
                 TextField("Name another (e.g. ski goggles)", text: $customVariantName)
                     .textFieldStyle(.roundedBorder)
                     .submitLabel(.done)
-                    .onSubmit { startVariant(customVariantName) }
-                Button("Add") { startVariant(customVariantName) }
+                    // Typing a custom name is its own intent — drop any quick-pick selection so the toggle
+                    // and "Add" govern the custom pass.
+                    .onChange(of: customVariantName) { _, newValue in
+                        if !newValue.isEmpty { selectedQuickPick = nil }
+                    }
+                    .onSubmit { startVariant(customVariantName, occludesEyes: variantOccludesEyes) }
+                Button("Add") { startVariant(customVariantName, occludesEyes: variantOccludesEyes) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!canAddCustomVariant)
+                    .disabled(selectedQuickPick != nil || !canAddCustomVariant)
+            }
+
+            // The eyes-occluded declaration — one toggle for EVERY pass (quick-pick or custom name). No glasses
+            // detector + an open-ended name ("ski goggles", "NASA sunglasses") means the operator tells us. A
+            // quick-pick pre-sets it (Sunglasses on, Reading glasses off) but it stays overridable. ON holds
+            // this pass to the matcher's stricter bar so a sunglasses template can't wave a stranger through
+            // (spec §13).
+            Toggle(isOn: $variantOccludesEyes) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("These cover the eyes (sunglasses)").font(.subheadline)
+                    Text("Held to a stricter match so they never recognise the wrong person.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
             }
 
             if isCustomVariantDuplicate {
                 Text("That eyewear is already added").font(.caption).foregroundStyle(.secondary)
             }
 
+            // The start button for a selected quick-pick — begins the pass with whatever the toggle reads now.
+            if let quickPick = selectedQuickPick {
+                Button("Start \(quickPick)") {
+                    startVariant(quickPick, occludesEyes: variantOccludesEyes)
+                }
+                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity)
+            }
+
             Button("Cancel") {
                 addingVariant = false
                 customVariantName = ""
+                variantOccludesEyes = false
+                selectedQuickPick = nil
             }
             .font(.footnote)
             .buttonStyle(.plain)
@@ -581,8 +645,30 @@ struct EnrolmentView: View {
         }
     }
 
+    /// Select a quick-pick (or deselect it if already selected) and pre-set the shared eyes-occluded toggle to
+    /// that pick's sensible default — Sunglasses on, Reading glasses off (spec §13) — leaving it overridable.
+    /// Selecting clears any half-typed custom name so the two intents don't conflict.
+    private func selectQuickPick(_ name: String) {
+        Haptics.tap()
+        if selectedQuickPick == name {
+            selectedQuickPick = nil
+            return
+        }
+        selectedQuickPick = name
+        customVariantName = ""
+        variantOccludesEyes = Self.quickPickOccludesEyes(name)
+    }
+
     /// The common eyewear quick-picks offered first. Free text covers everything else.
     private static let quickVariantNames = ["Reading glasses", "Sunglasses"]
+
+    /// Whether a quick-pick name covers the eyes (spec §13, the sunglasses trust tier). "Sunglasses"
+    /// does; "Reading glasses" (eyes still visible) does not. Only the two built-in quick-picks pass
+    /// through here — any custom name uses the explicit `variantOccludesEyes` toggle instead, never a
+    /// name-sniff, because the free-text name is open-ended.
+    private static func quickPickOccludesEyes(_ name: String) -> Bool {
+        name.caseInsensitiveCompare("Sunglasses") == .orderedSame
+    }
 
     private var trimmedCustomVariant: String {
         customVariantName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -596,15 +682,19 @@ struct EnrolmentView: View {
 
     /// Start an additive eyewear-variant pass under `name`: commit the just-finished pass first (so its
     /// templates are banked to disk before the slots clear), then hand off to the model, collapse the picker,
-    /// and clear the field. A no-op on a blank/duplicate name (the model guards too).
-    private func startVariant(_ name: String) {
+    /// and clear the field. `occludesEyes` is the user's explicit eyes-covered declaration (spec §13, the
+    /// sunglasses trust tier) — `true` holds every capture in this pass to the matcher's stricter bar. A
+    /// no-op on a blank/duplicate name (the model guards too).
+    private func startVariant(_ name: String, occludesEyes: Bool) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !model.isVariantNameTaken(trimmed) else { return }
         commit()   // persist the base/previous pass before its slots are cleared for the new variant
         Haptics.tap()
-        model.beginVariant(named: trimmed)
+        model.beginVariant(named: trimmed, occludesEyes: occludesEyes)
         addingVariant = false
         customVariantName = ""
+        variantOccludesEyes = false
+        selectedQuickPick = nil
     }
 
     /// The DEV per-slot window stat to hand a `ReviewThumb`, or nil when the readout is off / not a dev build.
@@ -691,45 +781,104 @@ struct EnrolmentView: View {
     }
 }
 
-// MARK: - Capture-screen slot
+// MARK: - Spatial constellation
 
-/// One slot in the capture strip. Empty = a faint dashed outline labelling the look it wants; filled =
-/// the actual cropped-face thumbnail (appears with a subtle scale/fade, not a colour change). A slot
-/// pulses quietly while it is the look being re-taken OR while its best-of-window is "locking in".
-/// Filled/empty/active are carried by thumbnail presence, dash, and motion.
-private struct CaptureSlot: View {
-    let pose: EnrolmentPose
-    let image: CGImage?
-    /// Quiet pulse driver: true while this slot is the active recapture target OR has an open best-of-window
-    /// settling on a look. Same motion-only cue for both — no colour.
-    let isPulsing: Bool
+/// The spatial constellation that rings the live preview during capture. Each grid cell is pinned at its
+/// true angular position around the face (`EnrolmentPose.unitOffset`): a left-profile sits left, a down-left
+/// diagonal lower-left, the up cell above. A FILLED cell shows its captured thumbnail; an EMPTY cell is a
+/// dashed placeholder at that angle (the house "to-be-filled" affordance) — so a hole in the ring IS a
+/// visible coverage gap the eye is drawn to fill. The cell whose best-of-window is "locking in", or the one
+/// being re-taken, pulses quietly (motion, not colour). Tapping a filled thumbnail re-takes just that cell.
+///
+/// The centre of the frame, over the face, is left clear — cells sit on a ring at a fixed fraction of the
+/// half-extent. `straight` (centre) and `smile` (just below-centre) are the only cells inside the ring;
+/// they are nudged off the dead-centre face so the live face stays visible between them.
+///
+/// No colour anywhere: filled vs dashed, and the pulse motion, carry all the state.
+private struct ConstellationOverlay: View {
+    let thumbnails: [EnrolmentPose: CGImage]
+    let windowingPose: EnrolmentPose?
+    let activeRecaptureSlot: EnrolmentPose?
+    let onTapFilled: (EnrolmentPose) -> Void
 
-    private let side: CGFloat = 48
+    /// How far out the cardinal cells sit, as a fraction of the smaller half-extent of the constellation
+    /// area. Tuned so the ring clears a centred face but stays inside the preview. A pure layout knob.
+    private static let ringFraction: CGFloat = 0.74
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(style: StrokeStyle(lineWidth: 1.5, dash: image == nil ? [4, 3] : []))
-                .foregroundStyle(.secondary)
-
-            if let image {
-                Image(decorative: image, scale: 1, orientation: .up)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: side, height: side)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .transition(.scale.combined(with: .opacity))
-            } else {
-                VStack(spacing: 3) {
-                    Image(systemName: pose.iconName).font(.subheadline)
-                    Text(pose.label).font(.system(size: 9))
-                }
-                .foregroundStyle(.secondary)
+        GeometryReader { geo in
+            let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+            // The ring radius is a fraction of the smaller half-extent so the constellation stays square and
+            // inside the preview on any aspect; each cell's unit offset scales by this radius.
+            let radius = min(geo.size.width, geo.size.height) / 2 * Self.ringFraction
+            ForEach(EnrolmentModel.allPoses) { pose in
+                let off = pose.unitOffset
+                ConstellationCell(pose: pose,
+                                  image: thumbnails[pose],
+                                  isPulsing: windowingPose == pose || activeRecaptureSlot == pose,
+                                  onTap: { onTapFilled(pose) })
+                    .position(x: center.x + off.x * radius,
+                              y: center.y + off.y * radius)
             }
         }
-        .frame(width: side, height: side)
-        // A quiet pulsing outline marks the one look being re-taken or locking in. Motion (not colour).
-        .scaleEffect(isPulsing ? 1.08 : 1.0)
+        .animation(.spring(response: 0.35, dampingFraction: 0.7), value: thumbnails.count)
+    }
+}
+
+/// One cell of the spatial constellation. Empty = a faint dashed rounded square labelling the look it wants
+/// (icon + label); filled = the captured thumbnail (appears with a subtle scale/fade, not a colour change),
+/// tappable to re-take just that cell. The cell pulses quietly while it is the look being re-taken OR while
+/// its best-of-window is "locking in". Filled/empty/active are carried by thumbnail presence, dash, and
+/// motion — never colour. A dark scrim behind each cell keeps it legible over a bright preview without
+/// adding colour.
+private struct ConstellationCell: View {
+    let pose: EnrolmentPose
+    let image: CGImage?
+    /// Quiet pulse driver: true while this cell is the active recapture target OR has an open best-of-window
+    /// settling on a look. Same motion-only cue for both — no colour.
+    let isPulsing: Bool
+    let onTap: () -> Void
+
+    private let side: CGFloat = 46
+
+    var body: some View {
+        Group {
+            if let image {
+                // Filled: the captured thumbnail. Tappable to re-take this one cell.
+                Button(action: onTap) {
+                    Image(decorative: image, scale: 1, orientation: .up)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: side, height: side)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(.white.opacity(0.85), lineWidth: 1.5)
+                        )
+                        .transition(.scale.combined(with: .opacity))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(pose.label) captured. Tap to re-take.")
+            } else {
+                // Empty: a dashed placeholder at this angle — the house "to-be-filled" affordance.
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(.black.opacity(0.28))
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                        .foregroundStyle(.white.opacity(0.9))
+                    VStack(spacing: 2) {
+                        Image(systemName: pose.iconName).font(.footnote)
+                        Text(pose.label).font(.system(size: 8))
+                    }
+                    .foregroundStyle(.white.opacity(0.9))
+                }
+                .frame(width: side, height: side)
+                .accessibilityLabel("\(pose.label) not captured yet")
+            }
+        }
+        // A quiet pulsing scale marks the one look being re-taken or locking in. Motion (not colour).
+        .scaleEffect(isPulsing ? 1.1 : 1.0)
         .animation(isPulsing
                    ? .easeInOut(duration: 0.8).repeatForever(autoreverses: true)
                    : .default,

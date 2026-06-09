@@ -130,4 +130,152 @@ final class EnrolledPersonTests: XCTestCase {
         XCTAssertEqual(person.embeddings.count, 3,
                        "embeddings span base + every variant capture (the recall the matcher sees)")
     }
+
+    // MARK: - Sunglasses trust tier (occludesEyes; spec §13 / slice c)
+
+    func test_qualityCapture_defaultOccludesEyesIsFalse() {
+        let c = QualityCapture(pose: "straight",
+                               embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                               score: 0.5, yaw: 0, pitch: 0)
+        XCTAssertFalse(c.occludesEyes, "a capture defaults to NOT eyes-occluded (the base / normal bar)")
+    }
+
+    func test_qualityCapture_missingOccludesEyesKeyDecodesAsFalse() throws {
+        // A pre-tier on-disk capture has NO `occludesEyes` key (it predates slice c). It must decode as
+        // `false` — every capture on the normal bar — with NO migration, exactly like `variant` does.
+        let pretierJSON = try JSONEncoder().encode(capture(variant: nil))   // base encoder omits the key
+        let json = String(data: pretierJSON, encoding: .utf8) ?? ""
+        XCTAssertFalse(json.contains("occludesEyes"), "a non-occluding capture omits the key on disk")
+
+        let decoded = try JSONDecoder().decode(QualityCapture.self, from: pretierJSON)
+        XCTAssertFalse(decoded.occludesEyes, "an absent occludesEyes key decodes to false (no migration)")
+    }
+
+    func test_qualityCapture_occludesEyesRoundTripsWhenTrue() throws {
+        let cap = QualityCapture(pose: "straight",
+                                 embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                                 score: 0.5, yaw: 0, pitch: 0,
+                                 variant: "sunglasses", occludesEyes: true)
+        let encoded = try JSONEncoder().encode(cap)
+        let json = String(data: encoded, encoding: .utf8) ?? ""
+        XCTAssertTrue(json.contains("occludesEyes"), "a true occludesEyes bit IS written to disk")
+
+        let decoded = try JSONDecoder().decode(QualityCapture.self, from: encoded)
+        XCTAssertTrue(decoded.occludesEyes, "the eyes-occluded bit round-trips through Codable")
+        XCTAssertEqual(decoded.variant, "sunglasses")
+    }
+
+    // MARK: - Correction provenance (isCorrection; PROTOCOL §4.7 / slice d1)
+
+    func test_qualityCapture_defaultIsCorrectionIsFalse() {
+        let c = QualityCapture(pose: "straight",
+                               embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                               score: 0.5, yaw: 0, pitch: 0)
+        XCTAssertFalse(c.isCorrection, "a capture defaults to a sweep capture (not a correction)")
+    }
+
+    func test_qualityCapture_missingIsCorrectionKeyDecodesAsFalse() throws {
+        // A pre-#164 on-disk capture has NO `isCorrection` key. It must decode as `false` — every capture a
+        // sweep capture on the non-stricter bar — with NO migration, exactly like `variant` / `occludesEyes`.
+        let preCorrectionJSON = try JSONEncoder().encode(capture(variant: nil))  // base encoder omits the key
+        let json = String(data: preCorrectionJSON, encoding: .utf8) ?? ""
+        XCTAssertFalse(json.contains("isCorrection"), "a sweep capture omits the isCorrection key on disk")
+
+        let decoded = try JSONDecoder().decode(QualityCapture.self, from: preCorrectionJSON)
+        XCTAssertFalse(decoded.isCorrection, "an absent isCorrection key decodes to false (no migration)")
+    }
+
+    func test_qualityCapture_isCorrectionRoundTripsWhenTrue() throws {
+        let cap = QualityCapture(pose: "left",
+                                 embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                                 score: 0.7, yaw: 0, pitch: 0, isCorrection: true)
+        let encoded = try JSONEncoder().encode(cap)
+        let json = String(data: encoded, encoding: .utf8) ?? ""
+        XCTAssertTrue(json.contains("isCorrection"), "a true isCorrection bit IS written to disk")
+
+        let decoded = try JSONDecoder().decode(QualityCapture.self, from: encoded)
+        XCTAssertTrue(decoded.isCorrection, "the correction bit round-trips through Codable")
+    }
+
+    func test_qualityCapture_sweepCaptureEncodesByteIdenticallyToPreCorrectionRoster() throws {
+        // A non-correction (sweep) capture must encode EXACTLY as it did before #164 — no spurious
+        // "isCorrection" key — so existing rosters stay byte-identical (the same guarantee as occludesEyes).
+        let sweep = QualityCapture(pose: "straight",
+                                   embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                                   score: 0.5, yaw: 0, pitch: 0)  // isCorrection defaults to false
+        let data = try JSONEncoder().encode(sweep)
+        let json = String(data: data, encoding: .utf8) ?? ""
+        XCTAssertFalse(json.contains("isCorrection"), "a sweep capture omits the isCorrection key on disk")
+    }
+
+    // MARK: - Correction budget (EnrolledPerson.budgeted; PROTOCOL §4.7 / spec §16)
+
+    private func scored(pose: String, variant: String? = nil, score: Double) -> QualityCapture {
+        QualityCapture(pose: pose, embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                       score: score, yaw: 0, pitch: 0, variant: variant)
+    }
+
+    func test_budgeted_prunesToBestScorePerCell() {
+        // Three captures of the same (pose, variant) cell — only the highest-score one survives.
+        let captures = [
+            scored(pose: "straight", score: 0.4),
+            scored(pose: "straight", score: 0.9),  // best of the cell
+            scored(pose: "straight", score: 0.6),
+        ]
+        let result = EnrolledPerson.budgeted(captures)
+        XCTAssertEqual(result.count, 1, "one capture survives per (pose, variant) cell")
+        XCTAssertEqual(result.first?.score, 0.9, "the highest-score capture of the cell is kept")
+    }
+
+    func test_budgeted_distinctCellsAllSurvive() {
+        // Different poses, and same pose under different variants, are DISTINCT cells — all kept.
+        let captures = [
+            scored(pose: "straight", score: 0.5),
+            scored(pose: "left", score: 0.5),
+            scored(pose: "straight", variant: "sunglasses", score: 0.5),  // same pose, different cell
+        ]
+        let result = EnrolledPerson.budgeted(captures)
+        XCTAssertEqual(result.count, 3, "each distinct (pose, variant) cell is its own slot")
+    }
+
+    func test_budgeted_capEvictsTheWeakest() {
+        // Five distinct cells, cap of 3: the two lowest-score captures are evicted.
+        let captures = [
+            scored(pose: "a", score: 0.2),  // evicted (weakest)
+            scored(pose: "b", score: 0.9),
+            scored(pose: "c", score: 0.3),  // evicted (2nd weakest)
+            scored(pose: "d", score: 0.8),
+            scored(pose: "e", score: 0.7),
+        ]
+        let result = EnrolledPerson.budgeted(captures, maxCaptures: 3)
+        XCTAssertEqual(result.count, 3, "the set is capped at maxCaptures")
+        XCTAssertEqual(Set(result.map(\.score)), [0.9, 0.8, 0.7], "the three highest-score captures survive")
+    }
+
+    func test_budgeted_underCapIsUnchangedAndStable() {
+        // Already within the cap and one-per-cell: returned unchanged, in original order (stable).
+        let captures = [scored(pose: "a", score: 0.5), scored(pose: "b", score: 0.6)]
+        let result = EnrolledPerson.budgeted(captures, maxCaptures: 30)
+        XCTAssertEqual(result.map(\.pose), ["a", "b"], "an under-cap set keeps its order, unchanged")
+    }
+
+    func test_budgeted_pruneTieKeepsFirstOccurrence() {
+        // Equal-score captures of the same cell: the FIRST is kept (no needless churn for a later equal).
+        let first = scored(pose: "straight", score: 0.5)
+        let second = scored(pose: "straight", score: 0.5)
+        let result = EnrolledPerson.budgeted([first, second])
+        XCTAssertEqual(result.count, 1)
+        XCTAssertEqual(result.first?.embedding, first.embedding, "a tie keeps the earlier capture")
+    }
+
+    func test_budgeted_correctionCanEvictWeakerSweepOfSameCell() {
+        // A correction and a sweep capture share a cell; the higher score wins regardless of provenance.
+        let weakSweep = scored(pose: "straight", score: 0.4)
+        let strongCorrection = QualityCapture(
+            pose: "straight", embedding: Embedding(values: [Float](repeating: 1, count: 512)),
+            score: 0.8, yaw: 0, pitch: 0, isCorrection: true)
+        let result = EnrolledPerson.budgeted([weakSweep, strongCorrection])
+        XCTAssertEqual(result.count, 1, "sweep and correction of the same cell prune together")
+        XCTAssertTrue(result.first?.isCorrection == true, "the higher-score capture wins, here the correction")
+    }
 }

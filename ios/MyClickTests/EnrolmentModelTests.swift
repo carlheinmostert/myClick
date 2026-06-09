@@ -13,12 +13,21 @@ final class EnrolmentModelTests: XCTestCase {
     // MARK: - Pure pose math (unchanged predicates the harvest loop reads)
 
     func test_isCompleteAtAllPoses() {
-        XCTAssertFalse(EnrolmentModel.isComplete(filledCount: 5))
-        XCTAssertTrue(EnrolmentModel.isComplete(filledCount: 6))
+        // The grid is now the 9 angular cells (3x3, diagonals included) + smile = 10 cells.
+        let n = EnrolmentModel.allPoses.count
+        XCTAssertFalse(EnrolmentModel.isComplete(filledCount: n - 1))
+        XCTAssertTrue(EnrolmentModel.isComplete(filledCount: n))
     }
 
-    func test_allSixPosesExist() {
-        XCTAssertEqual(EnrolmentModel.allPoses.count, 6)
+    func test_gridHasTenCells_nineAngularPlusSmile() {
+        // Coverage-grid design §4/§9: 9 angular cells (straight, 4 cardinals, 4 diagonals) + smile.
+        XCTAssertEqual(EnrolmentModel.allPoses.count, 10)
+        let diagonals = EnrolmentModel.allPoses.filter(\.isDiagonal)
+        XCTAssertEqual(Set(diagonals), [.upLeft, .upRight, .downLeft, .downRight],
+                       "the four diagonals are present and flagged isDiagonal")
+        // straight stays the FIRST cell (canonical order is load-bearing for capture order) and smile LAST.
+        XCTAssertEqual(EnrolmentModel.allPoses.first, .straight)
+        XCTAssertEqual(EnrolmentModel.allPoses.last, .smile)
     }
 
     func test_straightMatchesFrontalNotTurned() {
@@ -49,6 +58,51 @@ final class EnrolmentModelTests: XCTestCase {
                       "a turn just past the 0.32 three-quarter threshold matches LEFT")
         XCTAssertFalse(EnrolmentModel.matches(.left, yaw: 0.31, pitch: 0.0, cameraIsFront: false),
                        "a turn just short of the 0.32 three-quarter threshold does NOT match LEFT")
+    }
+
+    // MARK: - Diagonal pose math (coverage-grid design §4/§6)
+
+    /// A diagonal must clear BOTH the yaw gate AND the pitch gate, with the matching signs. Rear camera:
+    /// y = -yaw, p = -pitch. downLeft wants y < -diagYawGate (a left turn) AND p < -diagPitchGate (a down
+    /// nod). A combined turn-and-nod satisfies it.
+    func test_diagonal_requiresBothTurnAndNod() {
+        // yaw 0.5 -> y = -0.5 (left, past -0.20); pitch -0.4 -> p = 0.4 ... wait, signs:
+        // For downLeft on rear we need a left turn (y negative) and a down nod (p negative).
+        // y = -yaw so yaw = 0.5 -> y = -0.5 (left). p = -pitch so pitch = 0.4 -> p = -0.4 (down).
+        XCTAssertTrue(EnrolmentModel.matches(.downLeft, yaw: 0.5, pitch: 0.4, cameraIsFront: false),
+                      "a clear left-and-down pose satisfies downLeft")
+        XCTAssertTrue(EnrolmentModel.matches(.upRight, yaw: -0.5, pitch: -0.4, cameraIsFront: false),
+                      "a clear right-and-up pose satisfies upRight (rear: yaw<0 -> right, pitch<0 -> up)")
+    }
+
+    /// A LEVEL profile (turn only, no nod) must NOT satisfy any diagonal — that is the gap that left the
+    /// diagonal cells stuck at 0.33 on the bench, and the whole reason the diagonal tests both axes.
+    func test_diagonal_levelProfileDoesNotMatchDiagonal() {
+        // A pure left turn (rear): yaw 0.5 -> y = -0.5 (left), pitch 0 -> p = 0 (no nod).
+        XCTAssertFalse(EnrolmentModel.matches(.downLeft, yaw: 0.5, pitch: 0.0, cameraIsFront: false),
+                       "a level left profile (no down nod) does not satisfy downLeft")
+        XCTAssertFalse(EnrolmentModel.matches(.upLeft, yaw: 0.5, pitch: 0.0, cameraIsFront: false),
+                       "a level left profile (no up nod) does not satisfy upLeft")
+    }
+
+    /// A pure NOD (nod only, no turn) must NOT satisfy any diagonal either.
+    func test_diagonal_pureNodDoesNotMatchDiagonal() {
+        // A pure down nod (rear): yaw 0 -> y = 0 (no turn), pitch 0.4 -> p = -0.4 (down).
+        XCTAssertFalse(EnrolmentModel.matches(.downLeft, yaw: 0.0, pitch: 0.4, cameraIsFront: false),
+                       "a pure down nod (no turn) does not satisfy downLeft")
+        XCTAssertFalse(EnrolmentModel.matches(.downRight, yaw: 0.0, pitch: 0.4, cameraIsFront: false),
+                       "a pure down nod (no turn) does not satisfy downRight")
+    }
+
+    /// Targets are the combined yaw+pitch the score (`poseQuality`) homes on, with the correct signs in the
+    /// transformed space (yaw<0 LEFT, yaw>0 RIGHT, pitch>0 UP, pitch<0 DOWN).
+    func test_diagonalTargets_haveCombinedSignedYawAndPitch() {
+        let ul = EnrolmentModel.target(for: .upLeft)
+        XCTAssertLessThan(ul.y, 0, "upLeft target turns left (yaw < 0)")
+        XCTAssertGreaterThan(ul.p, 0, "upLeft target tips up (pitch > 0)")
+        let dr = EnrolmentModel.target(for: .downRight)
+        XCTAssertGreaterThan(dr.y, 0, "downRight target turns right (yaw > 0)")
+        XCTAssertLessThan(dr.p, 0, "downRight target tips down (pitch < 0)")
     }
 
     // MARK: - Smile gate (Refs #88)
@@ -90,6 +144,102 @@ final class EnrolmentModelTests: XCTestCase {
                       "a smiling frontal face IS accepted as a smile")
         XCTAssertTrue(EnrolmentModel.slotAccepts(.straight, face: neutral, yaw: 0, pitch: 0, cameraIsFront: true),
                       "the straight slot stays pose-only — a neutral frontal face still fills it")
+    }
+
+    // MARK: - Subject isolation (PROTOCOL.md §4.1, slice b1)
+
+    /// A standard 1000x1000 enrolment frame for these geometry-only cases. `FaceBox.rect` is in source-image
+    /// pixel coordinates (top-left origin), so a face's prominence is its box area / frame area blended with
+    /// how near the box centre sits to the frame centre (500, 500).
+    private let isoFrame = CGSize(width: 1000, height: 1000)
+
+    /// A pose-carrying face box at the given pixel rect, so a returned subject can flow into the rest of the
+    /// harvest gate (which then reads yaw/pitch). The pose values are immaterial to subject selection — only
+    /// the box geometry is.
+    private func isoFace(_ rect: CGRect, yaw: Double = 0, pitch: Double = 0) -> FaceBox {
+        FaceBox(rect: rect, yaw: yaw, pitch: pitch, roll: 0)
+    }
+
+    /// Zero faces -> nil (nothing to enrol this frame).
+    func test_subjectFace_zeroFaces_returnsNil() {
+        XCTAssertNil(EnrolmentModel.subjectFace(among: [], frameSize: isoFrame))
+    }
+
+    /// One face -> that face, trivially the subject. This is the common solo-enrolment path and must behave
+    /// exactly as the old exactly-one-face gate did.
+    func test_subjectFace_oneFace_isTheSubject() {
+        let only = isoFace(CGRect(x: 450, y: 450, width: 100, height: 100))
+        XCTAssertEqual(EnrolmentModel.subjectFace(among: [only], frameSize: isoFrame), only,
+                       "a single face is always the subject (unchanged solo behaviour)")
+    }
+
+    /// Two faces where one is both bigger AND centred clears the strict margin -> that one is the subject.
+    /// The subject fills ~16% of the frame dead-centre; the bystander is a small box up in the corner.
+    func test_subjectFace_dominantBiggerCentredFace_isSelected() {
+        let subject   = isoFace(CGRect(x: 300, y: 300, width: 400, height: 400)) // big, centred
+        let bystander = isoFace(CGRect(x: 50,  y: 50,  width: 120, height: 120)) // small, corner
+        let chosen = EnrolmentModel.subjectFace(among: [bystander, subject], frameSize: isoFrame)
+        XCTAssertEqual(chosen, subject,
+                       "a clearly larger, centred face leads the runner-up past the 1.6 margin and is chosen")
+    }
+
+    /// Two faces of similar size and position do NOT clear the margin -> nil (fail-closed skip). Side-by-side
+    /// equal boxes, symmetric about the centre, have near-equal prominence; neither dominates, so the frame
+    /// is skipped rather than guessed.
+    func test_subjectFace_twoSimilarFaces_failsClosedToNil() {
+        let left  = isoFace(CGRect(x: 250, y: 400, width: 200, height: 200))
+        let right = isoFace(CGRect(x: 550, y: 400, width: 200, height: 200))
+        XCTAssertNil(EnrolmentModel.subjectFace(among: [left, right], frameSize: isoFrame),
+                     "two faces of similar size/position are ambiguous -> skip the frame (fail-closed)")
+    }
+
+    /// Documented prominence-blend intent: size is the DOMINANT term. A large off-centre face out-prominences
+    /// a small dead-centre face, so the big one wins even though it is further from the frame centre. This
+    /// pins the formula's design choice (a framed-up close-up subject banks even when not perfectly centred).
+    func test_subjectFace_largeOffCentreBeatsSmallCentred_sizeDominates() {
+        let largeOffCentre = isoFace(CGRect(x: 600, y: 600, width: 380, height: 380)) // ~14.4% area, off-centre
+        let smallCentred   = isoFace(CGRect(x: 460, y: 460, width: 80,  height: 80))  // ~0.64% area, centred
+        // Sanity-check the blend matches the asserted intent before trusting the selector's verdict.
+        let pLarge = EnrolmentModel.prominence(of: largeOffCentre, in: isoFrame)
+        let pSmall = EnrolmentModel.prominence(of: smallCentred, in: isoFrame)
+        XCTAssertGreaterThan(pLarge, pSmall * EnrolmentModel.defaultDominanceMargin,
+                             "the size term dominates: the large off-centre face leads past the margin")
+        XCTAssertEqual(EnrolmentModel.subjectFace(among: [smallCentred, largeOffCentre], frameSize: isoFrame),
+                       largeOffCentre,
+                       "size-led prominence picks the large off-centre face over a small centred one")
+    }
+
+    /// Centrality is the tie-breaker: two SAME-size boxes, one centred and one in the corner, are NOT a
+    /// 1.6x split (size is equal, only the small centrality weight differs), so the frame fails closed. This
+    /// guards against the blend ever letting position alone manufacture false dominance between equal sizes.
+    func test_subjectFace_equalSizeDifferentPosition_doesNotManufactureDominance() {
+        let centred = isoFace(CGRect(x: 400, y: 400, width: 200, height: 200))
+        let corner  = isoFace(CGRect(x: 0,   y: 0,   width: 200, height: 200))
+        XCTAssertNil(EnrolmentModel.subjectFace(among: [centred, corner], frameSize: isoFrame),
+                     "equal-size boxes never reach a 1.6x lead on centrality alone -> fail-closed")
+    }
+
+    /// A degenerate (non-positive) frame size cannot normalise the geometry, so the multi-face case fails
+    /// closed rather than dividing by zero or guessing.
+    func test_subjectFace_degenerateFrameSize_failsClosed() {
+        let a = isoFace(CGRect(x: 0, y: 0, width: 100, height: 100))
+        let b = isoFace(CGRect(x: 200, y: 200, width: 50, height: 50))
+        XCTAssertNil(EnrolmentModel.subjectFace(among: [a, b], frameSize: .zero),
+                     "a zero-size frame can't establish dominance -> skip (fail-closed)")
+    }
+
+    /// Purity / never-embed-bystanders guarantee (§4.1): `subjectFace` is a pure static function over face
+    /// geometry — it takes NO pipeline and CANNOT embed anything. Its only outputs are an element of the input
+    /// array (the chosen subject) or nil. We assert the returned subject is one of the supplied boxes, so by
+    /// construction no embedding or identity work ran on the non-subject faces — only geometry was read.
+    func test_subjectFace_isPureGeometry_returnsAnInputFaceNeverEmbeds() {
+        let subject   = isoFace(CGRect(x: 300, y: 300, width: 400, height: 400))
+        let bystander = isoFace(CGRect(x: 50,  y: 50,  width: 120, height: 120))
+        let input = [bystander, subject]
+        let chosen = EnrolmentModel.subjectFace(among: input, frameSize: isoFrame)
+        XCTAssertNotNil(chosen)
+        XCTAssertTrue(input.contains(chosen!),
+                      "the subject is one of the input boxes — selection read geometry only, embedded nothing")
     }
 
     // MARK: - Identity / naming
@@ -305,6 +455,34 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertNotNil(model.thumbnails[.smile], "a verified smile fills the smile slot")
     }
 
+    /// Diagonal-over-cardinal preference on the real frame path: with BOTH `.left` and `.downLeft` still
+    /// empty, a combined left-and-down frame (which clears the LEFT yaw gate too) must bank as the DIAGONAL,
+    /// not the cardinal — otherwise the diagonal cell could never fill (the bench's stuck-diagonal bug).
+    func test_harvest_combinedTurnAndNodPrefersDiagonalOverCardinal() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        // face(for: .downLeft) is yaw -0.5 / pitch 0.4 (front: y = -0.5 left, p = -0.4 down) — past BOTH
+        // the diagonal gates AND the cardinal LEFT turn threshold. Both cells are empty here.
+        captureSlot(model, clock, pipeline, pose: .downLeft)
+        XCTAssertNotNil(model.thumbnails[.downLeft], "the combined turn-and-nod frame banks as the diagonal")
+        XCTAssertNil(model.thumbnails[.left],
+                     "it must NOT bank as the overlapping cardinal LEFT when the diagonal is still needed")
+    }
+
+    /// Once the diagonal is filled, the same overlapping cardinal still fills from a LEVEL profile (no nod),
+    /// so the cardinal cell is not starved by the preference — it just yields the combined pose to the
+    /// diagonal.
+    func test_harvest_cardinalStillFillsFromALevelProfileAfterDiagonal() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        captureSlot(model, clock, pipeline, pose: .downLeft)   // diagonal first
+        XCTAssertNotNil(model.thumbnails[.downLeft])
+        captureSlot(model, clock, pipeline, pose: .left)       // a level left profile (no nod)
+        XCTAssertNotNil(model.thumbnails[.left], "a level left profile fills the cardinal LEFT cell")
+    }
+
     // MARK: - Best-of-window: open, track best, commit once
 
     func test_window_firstQualifyingFrameOpensWindowButDoesNotFillSlot() {
@@ -438,15 +616,16 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertNil(model.thumbnails[.straight], "one fluke qualifying frame does not open/commit a window")
     }
 
-    func test_harvest_sixLooksReachReviewAndMakeAFinishedPerson() {
+    func test_harvest_allLooksReachReviewAndMakeAFinishedPerson() {
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
         fillAllSlots(model, clock, pipeline)
-        XCTAssertEqual(model.thumbnails.count, 6, "all six slots fill")
-        XCTAssertEqual(model.phase, .review, "filling all six slots enters review")
+        let n = EnrolmentModel.allPoses.count
+        XCTAssertEqual(model.thumbnails.count, n, "every grid cell fills")
+        XCTAssertEqual(model.phase, .review, "filling every cell enters review")
         let finished = model.finishedPerson()
-        XCTAssertNotNil(finished, "six filled slots make a finished person")
-        XCTAssertEqual(finished?.captures.count, 6)
+        XCTAssertNotNil(finished, "a fully filled grid makes a finished person")
+        XCTAssertEqual(finished?.captures.count, n)
     }
 
     func test_harvest_noClearFace_doesNotCapture() {
@@ -723,13 +902,15 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertNil(model.currentPerson(), "a blank name yields no savable person even with captures")
     }
 
-    func test_currentPerson_completeSetCarriesAllSixOrdered() {
-        // The completeness path via currentPerson: all six filled -> six captures in canonical pose order.
+    func test_currentPerson_completeSetCarriesEveryCellOrdered() {
+        // The completeness path via currentPerson: every cell filled -> one capture per cell in canonical
+        // pose order (straight first ... smile last).
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
         fillAllSlots(model, clock, pipeline)
         let person = model.currentPerson()
-        XCTAssertEqual(person?.captures.count, 6, "a complete set is savable via currentPerson")
+        XCTAssertEqual(person?.captures.count, EnrolmentModel.allPoses.count,
+                       "a complete set is savable via currentPerson")
         XCTAssertEqual(person?.captures.map(\.pose),
                        EnrolmentModel.allPoses.map(\.name),
                        "captures are in canonical pose order")
@@ -741,7 +922,7 @@ final class EnrolmentModelTests: XCTestCase {
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
         fillAllSlots(model, clock, pipeline)
-        XCTAssertEqual(model.thumbnails.count, 6)
+        XCTAssertEqual(model.thumbnails.count, EnrolmentModel.allPoses.count)
         let firstID = model.personID
         let firstName = model.name
 
@@ -782,7 +963,7 @@ final class EnrolmentModelTests: XCTestCase {
         let finished = model.finishedPerson()
         XCTAssertEqual(finished?.id, id, "recapture's finished person keeps the original id")
         XCTAssertEqual(finished?.name, "Annie")
-        XCTAssertEqual(finished?.captures.count, 6)
+        XCTAssertEqual(finished?.captures.count, EnrolmentModel.allPoses.count)
     }
 
     func test_finishedPerson_nilWhenIncomplete() {
@@ -857,8 +1038,9 @@ final class EnrolmentModelTests: XCTestCase {
         // the base captures survive untouched (recall is additive, never a replacement).
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
-        fillAllSlots(model, clock, pipeline)   // base set: 6 captures, now at review
-        XCTAssertEqual(model.currentPerson()?.captures.count, 6, "base set is six captures")
+        let n = EnrolmentModel.allPoses.count
+        fillAllSlots(model, clock, pipeline)   // base set: n captures, now at review
+        XCTAssertEqual(model.currentPerson()?.captures.count, n, "base set is one capture per cell")
 
         model.beginVariant(named: "reading glasses")
         drainMain()
@@ -866,16 +1048,16 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertTrue(model.thumbnails.isEmpty, "the variant pass starts with empty slots")
         XCTAssertTrue(model.isCapturing, "the variant pass keeps capture armed (no re-Start)")
 
-        // Fill the variant pass's six looks.
+        // Fill the variant pass's looks (every cell again).
         for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
         drainMain()
 
         let person = model.finishedPerson()
-        XCTAssertEqual(person?.captures.count, 12, "base (6) + reading-glasses variant (6) = 12 captures")
+        XCTAssertEqual(person?.captures.count, 2 * n, "base (n) + reading-glasses variant (n) = 2n captures")
         let base = person?.captures.filter { $0.isBase } ?? []
         let variant = person?.captures.filter { $0.variant == "reading glasses" } ?? []
-        XCTAssertEqual(base.count, 6, "the six base captures survive the variant pass")
-        XCTAssertEqual(variant.count, 6, "the variant pass adds six tagged captures")
+        XCTAssertEqual(base.count, n, "the base captures survive the variant pass")
+        XCTAssertEqual(variant.count, n, "the variant pass adds one tagged capture per cell")
         XCTAssertEqual(person?.eyewearVariants, ["reading glasses"], "the recorded variant is listed")
     }
 
@@ -884,6 +1066,7 @@ final class EnrolmentModelTests: XCTestCase {
         // distinct tagged sets on top of the base.
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
+        let n = EnrolmentModel.allPoses.count
         fillAllSlots(model, clock, pipeline)   // base
 
         model.beginVariant(named: "reading glasses")
@@ -899,10 +1082,52 @@ final class EnrolmentModelTests: XCTestCase {
         drainMain()
 
         let person = model.finishedPerson()
-        XCTAssertEqual(person?.captures.count, 18, "base + 2 variants = 18 captures")
+        XCTAssertEqual(person?.captures.count, 3 * n, "base + 2 variants = 3n captures")
         XCTAssertEqual(person?.eyewearVariants, ["reading glasses", "sunglasses"],
                        "both named variants are recorded, in order")
-        XCTAssertEqual(person?.captures.filter { $0.variant == "sunglasses" }.count, 6)
+        XCTAssertEqual(person?.captures.filter { $0.variant == "sunglasses" }.count, n)
+    }
+
+    func test_beginVariant_eyesCoveredPass_stampsOccludesEyesOnItsCaptures() {
+        // Spec §13 (the sunglasses trust tier): a variant pass marked eyes-covered stamps occludesEyes=true
+        // on every capture it commits, while the base set stays occludesEyes=false. The bit travels onto the
+        // QualityCaptures so the matcher can hold those templates to the stricter bar.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)   // base set: 6 captures, eyes visible
+
+        model.beginVariant(named: "sunglasses", occludesEyes: true)
+        drainMain()
+        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        drainMain()
+
+        let person = model.finishedPerson()
+        let base = person?.captures.filter { $0.isBase } ?? []
+        let sunnies = person?.captures.filter { $0.variant == "sunglasses" } ?? []
+        XCTAssertEqual(base.count, EnrolmentModel.allPoses.count, "the base captures survive the variant pass")
+        XCTAssertEqual(sunnies.count, EnrolmentModel.allPoses.count, "the sunglasses pass adds one tagged capture per grid cell")
+        XCTAssertTrue(base.allSatisfy { !$0.occludesEyes }, "the base set never occludes the eyes")
+        XCTAssertTrue(sunnies.allSatisfy { $0.occludesEyes },
+                      "an eyes-covered variant pass stamps occludesEyes=true on each capture")
+    }
+
+    func test_beginVariant_eyesVisiblePass_leavesOccludesEyesFalse() {
+        // A named variant whose eyes are still visible (reading/clear glasses) must NOT set the bit, so the
+        // tier only tightens recognition for genuinely eye-occluding eyewear. occludesEyes defaults to false.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+
+        model.beginVariant(named: "reading glasses")   // occludesEyes defaults to false
+        drainMain()
+        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        drainMain()
+
+        let person = model.finishedPerson()
+        let reading = person?.captures.filter { $0.variant == "reading glasses" } ?? []
+        XCTAssertEqual(reading.count, EnrolmentModel.allPoses.count, "the reading-glasses pass adds one tagged capture per grid cell")
+        XCTAssertTrue(reading.allSatisfy { !$0.occludesEyes },
+                      "an eyes-visible variant leaves occludesEyes false (normal bar)")
     }
 
     func test_beginVariant_rejectsBlankAndDuplicateNames() {
@@ -1104,15 +1329,26 @@ final class EnrolmentModelTests: XCTestCase {
     /// A front-camera face whose yaw/pitch satisfies `pose` (front: y == yaw, p == -pitch), with a box
     /// large enough (relative to the 200px frame) that the face-fraction term keeps imageQuality up. The
     /// values are comfortably past each pose threshold so `matches` classifies the look cleanly.
+    ///
+    /// Front-camera transform: y = yaw, p = -pitch. A LEFT look needs y < 0 -> yaw < 0; an UP look needs
+    /// p > 0 -> pitch < 0. The diagonals supply a clear turn AND nod on both axes, comfortably past the
+    /// diagonal gates, AND past the cardinal turn/nod thresholds — that overlap is deliberate: it exercises
+    /// the harvest loop's diagonal-over-cardinal preference (a downLeft frame also clears the LEFT gate, yet
+    /// must bank as downLeft).
     private func face(for pose: EnrolmentPose) -> FaceBox {
         let rect = CGRect(x: 40, y: 40, width: 100, height: 100)   // 0.5 of the 200px frame width
         switch pose {
-        case .straight: return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: 0)
-        case .smile:    return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: 0, smile: 0.9)
-        case .left:     return FaceBox(rect: rect, yaw: -0.6, pitch: 0, roll: 0)
-        case .right:    return FaceBox(rect: rect, yaw: 0.6, pitch: 0, roll: 0)
-        case .up:       return FaceBox(rect: rect, yaw: 0, pitch: -0.5, roll: 0)
-        case .down:     return FaceBox(rect: rect, yaw: 0, pitch: 0.5, roll: 0)
+        case .straight:  return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: 0)
+        case .smile:     return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: 0, smile: 0.9)
+        case .left:      return FaceBox(rect: rect, yaw: -0.6, pitch: 0, roll: 0)
+        case .right:     return FaceBox(rect: rect, yaw: 0.6, pitch: 0, roll: 0)
+        case .up:        return FaceBox(rect: rect, yaw: 0, pitch: -0.5, roll: 0)
+        case .down:      return FaceBox(rect: rect, yaw: 0, pitch: 0.5, roll: 0)
+        // Diagonals: clear turn AND nod (front: yaw<0 left, pitch<0 up).
+        case .upLeft:    return FaceBox(rect: rect, yaw: -0.5, pitch: -0.4, roll: 0)
+        case .upRight:   return FaceBox(rect: rect, yaw: 0.5,  pitch: -0.4, roll: 0)
+        case .downLeft:  return FaceBox(rect: rect, yaw: -0.5, pitch: 0.4,  roll: 0)
+        case .downRight: return FaceBox(rect: rect, yaw: 0.5,  pitch: 0.4,  roll: 0)
         }
     }
 

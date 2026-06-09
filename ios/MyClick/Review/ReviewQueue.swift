@@ -25,14 +25,28 @@ final class ReviewQueue: ObservableObject {
     private let obscurer: ImageObscuring
     private let saver: PhotoSaving
     private let manualCapture: ManualFaceCapture
+    /// The "Who is this?" correction collaborator (slice d2). nil disables identify entirely — the picker is
+    /// then empty and `identify` is a no-op — so existing call sites / tests that don't wire it are unchanged.
+    /// When present, it teaches the named member's profile from a corrected crop (PROTOCOL §4.7, via the d1
+    /// core). The roster MEMBERS for the picker come from `rosterMembers`, snapshotted live each time so a
+    /// just-finished enrolment shows up.
+    private let correction: (any FaceCorrecting)?
+    /// Live snapshot of the roster members (id + name) for the "Who is this?" picker — only EXISTING people,
+    /// so the picker can never offer "add a new person" (the never-mint guarantee, §4.7 step 1). Returns []
+    /// when no correction collaborator is wired.
+    private let rosterMembersProvider: () -> [(id: UUID, name: String)]
 
     private enum Disposition { case discarded, skipped }
     private var lastDispatched: (item: ReviewItem, disposition: Disposition)?
 
-    init(obscurer: ImageObscuring, saver: PhotoSaving, manualCapture: ManualFaceCapture = ManualFaceCapture()) {
+    init(obscurer: ImageObscuring, saver: PhotoSaving, manualCapture: ManualFaceCapture = ManualFaceCapture(),
+         correction: (any FaceCorrecting)? = nil,
+         rosterMembers: @escaping () -> [(id: UUID, name: String)] = { [] }) {
         self.obscurer = obscurer
         self.saver = saver
         self.manualCapture = manualCapture
+        self.correction = correction
+        self.rosterMembersProvider = rosterMembers
     }
 
     var current: ReviewItem? { items.indices.contains(currentIndex) ? items[currentIndex] : nil }
@@ -124,6 +138,68 @@ final class ReviewQueue: ObservableObject {
     func removeFace(id: UUID) {
         guard items.indices.contains(currentIndex) else { return }
         items[currentIndex].faces.removeAll { $0.id == id }
+    }
+
+    // MARK: - "Who is this?" correction (slice d2, PROTOCOL §4.7)
+
+    /// The EXISTING roster members the "Who is this?" picker offers (id + name). Only ever existing people —
+    /// there is NO "add a new person" entry — so a correction can only re-label among already-consented
+    /// members and never mints a biometric for a non-consenting subject (§4.7 step 1). Empty when no
+    /// correction collaborator is wired.
+    func rosterMembers() -> [(id: UUID, name: String)] { rosterMembersProvider() }
+
+    /// The result of identifying a wrongly-obscured face as a roster member. The face is ALWAYS un-blurred in
+    /// THIS photo (identity is the user's assertion — §4.7: a human looked at a specific face and chose to
+    /// act); this reports only whether the member's PROFILE was also taught, and if not, why — so the view can
+    /// show a quiet, honest note rather than silently swallowing a quality refusal.
+    enum IdentifyOutcome: Equatable {
+        /// Un-blurred AND the member's profile learned this capture (cleared the quality gate).
+        case taughtAndUnblurred
+        /// Un-blurred, but the crop was too poor to fold into the profile (gate refused, or re-detect/embed
+        /// failed). The note tells the user honestly. Carries the member's name for the copy.
+        case unblurredOnly(name: String)
+        /// Nothing happened: no current card, the face id wasn't found, or no correction collaborator wired.
+        case noop
+    }
+
+    /// Identify the obscured face `faceID` on the current card as roster member `personID`: un-blur it in this
+    /// photo (re-label it a recognised member) and, best-effort + quality-gated, teach that member's profile
+    /// from the in-memory crop (PROTOCOL §4.7, via the d1 core `appendCorrection`).
+    ///
+    /// The un-blur is UNCONDITIONAL — it flips the face to `isMatch = true`, `isHidden = false`, and stamps
+    /// the member's name so the review caption reads it (and the obscure re-runs with this face no longer in
+    /// the blur set). The teach is the best-effort extra: a poor crop un-blurs here but does NOT improve the
+    /// profile, and that split is reported in the outcome (never silently swallowed). Only a `.ready` card has
+    /// a held original to correct against; a placeholder/failed card is a guarded no-op.
+    @discardableResult
+    func identify(faceID: UUID, asPersonID personID: UUID) -> IdentifyOutcome {
+        guard let correction,
+              items.indices.contains(currentIndex), items[currentIndex].status == .ready,
+              let original = items[currentIndex].original,
+              let faceIndex = items[currentIndex].faces.firstIndex(where: { $0.id == faceID })
+        else { return .noop }
+
+        let name = rosterMembersProvider().first(where: { $0.id == personID })?.name ?? ""
+        let faceRect = items[currentIndex].faces[faceIndex].rect
+
+        // UN-BLUR FIRST, unconditionally: re-label the face as the named recognised member. The obscure render
+        // (driven by `blurRects` = hidden faces) drops it on the next render, and the caption picks up the name.
+        items[currentIndex].faces[faceIndex].isMatch = true
+        items[currentIndex].faces[faceIndex].isHidden = false
+        items[currentIndex].faces[faceIndex].name = name
+
+        // TEACH (best-effort, quality-gated): hand the in-memory original + face rect to the correction service,
+        // which crops -> scores -> aligns -> embeds -> zeroes the crop -> calls the d1 core. The un-blur above
+        // stands regardless of the outcome.
+        switch correction.teach(personID: personID, faceRect: faceRect, in: original) {
+        case .taught:
+            return .taughtAndUnblurred
+        case .tooPoorToLearn, .unknownPerson:
+            // `.unknownPerson` should never occur (the picker only offers existing members), but if it does we
+            // still un-blurred and we report it the same honest way rather than crashing (fail-loud, no silent
+            // swallow). Either way the profile was not improved this time.
+            return .unblurredOnly(name: name)
+        }
     }
 
     /// Point the review card at the item at `index` (carousel scrub / tap). Clamps to a valid index;

@@ -55,7 +55,8 @@ struct ZoomableImageView: UIViewRepresentable {
     // Marker interaction callbacks -> ReviewQueue (model stays in SwiftUI).
     var onAddFace: (CGPoint) -> Void = { _ in }          // empty-image tap, IMAGE px
     var onSelectFace: (UUID) -> Void = { _ in }          // manual ellipse tapped
-    var onToggleDetected: (UUID) -> Void = { _ in }      // detected marker tapped
+    var onToggleDetected: (UUID) -> Void = { _ in }      // detected marker tapped (kept/shown -> hide)
+    var onWhoIsThis: (UUID) -> Void = { _ in }           // OBSCURED detected marker tapped -> "Who is this?"
     var onUpdateFace: (UUID, CGRect) -> Void = { _, _ in } // manual moved/resized, IMAGE px
     var onRemoveFace: (UUID) -> Void = { _ in }          // manual delete handle
     var onDeselect: () -> Void = {}                      // empty tap while a face is selected
@@ -350,8 +351,16 @@ struct ZoomableImageView: UIViewRepresentable {
                 return
             }
             // Detected marker under the finger? Hit-test in image px (the markers are in image space).
+            // Route by state (slice d2): an OBSCURED detected face (a stranger / fail-closed / head-fallback
+            // blur) offers "Who is this?" — the correction entry point. A SHOWN (kept) detected face keeps the
+            // plain toggle-to-hide. The "Who is this?" sheet itself still offers "Show anyway" so revealing a
+            // stranger without identifying remains one tap away.
             if let detected = parent.markers.reversed().first(where: { !$0.isManual && $0.imageRect.contains(imgPt) }) {
-                parent.onToggleDetected(detected.id)
+                if detected.isHidden {
+                    parent.onWhoIsThis(detected.id)
+                } else {
+                    parent.onToggleDetected(detected.id)
+                }
                 return
             }
             // A selection present -> a tap on empty space deselects first (swallows the add).

@@ -150,6 +150,155 @@ final class RosterStoreTests: XCTestCase {
         for f in asideFiles { try? FileManager.default.removeItem(at: f) }
     }
 
+    // MARK: - Append correction (PROTOCOL §4.7, deliberate-correction enrolment / slice d1)
+
+    /// A 512-d embedding seeded so distinct seeds give distinct vectors (mirrors the matcher tests' helper).
+    private func embedding(_ seed: Float) -> Embedding {
+        Embedding(values: (0..<512).map { sin(Float($0) * 0.01 + seed) })
+    }
+
+    func test_appendCorrection_appendsTaggedCorrectionToExistingPerson() throws {
+        let s = tempStore()
+        let p = person("A")  // one base capture
+        try s.add(p)
+        try s.appendCorrection(toPersonID: p.id, embedding: embedding(1.0),
+                               pose: "left", score: 0.8, yaw: 0.3, pitch: 0)
+        let stored = try XCTUnwrap(s.all().first)
+        XCTAssertEqual(stored.captures.count, 2, "the correction is appended to the existing capture set")
+        let correction = try XCTUnwrap(stored.captures.first { $0.pose == "left" })
+        XCTAssertTrue(correction.isCorrection, "the appended capture is stamped as a correction")
+        XCTAssertEqual(correction.score, 0.8, accuracy: 1e-9)
+    }
+
+    func test_appendCorrection_stampsIsCorrectionEvenIfPassedFlagWereWrong() throws {
+        // The method ALWAYS stamps isCorrection = true (it builds the capture from pieces), so a correction
+        // can never be smuggled in as a sweep capture and dodge the stricter matcher bar.
+        let s = tempStore()
+        let p = person("A")
+        try s.add(p)
+        try s.appendCorrection(toPersonID: p.id, embedding: embedding(2.0),
+                               pose: "right", score: 0.9, yaw: 0, pitch: 0)
+        let correction = try XCTUnwrap(s.all().first?.captures.first { $0.pose == "right" })
+        XCTAssertTrue(correction.isCorrection)
+    }
+
+    func test_appendCorrection_unknownPersonThrows_neverMints() throws {
+        // §4.7: correction can NEVER mint a new person. An unknown id must throw and leave the roster untouched.
+        let s = tempStore()
+        try s.add(person("A"))
+        let countBefore = s.all().count
+        XCTAssertThrowsError(
+            try s.appendCorrection(toPersonID: UUID(), embedding: embedding(3.0),
+                                   pose: "straight", score: 0.9, yaw: 0, pitch: 0),
+            "a correction targeting an unknown person id must throw, never create a person"
+        ) { error in
+            XCTAssertTrue(error is RosterStore.UnknownPersonError, "the error names the no-mint invariant")
+        }
+        XCTAssertEqual(s.all().count, countBefore, "no new person was minted")
+        XCTAssertEqual(s.all().first?.captures.count, 1, "the existing person is untouched")
+    }
+
+    func test_appendCorrection_lowScoreCropIsRefused_qualityGate() throws {
+        // §4.7 step 2: a poor crop must be refused (a loud throw), so a bad capture cannot poison the set.
+        let s = tempStore()
+        let p = person("A")
+        try s.add(p)
+        let poorScore = RosterStore.correctionQualityGate - 0.01
+        XCTAssertThrowsError(
+            try s.appendCorrection(toPersonID: p.id, embedding: embedding(4.0),
+                                   pose: "left", score: poorScore, yaw: 0, pitch: 0),
+            "a sub-gate crop must be refused, not silently skipped"
+        ) { error in
+            XCTAssertTrue(error is RosterStore.CorrectionQualityError, "the refusal names the quality gate")
+        }
+        XCTAssertEqual(s.all().first?.captures.count, 1, "the set is unchanged after a refused correction")
+    }
+
+    func test_appendCorrection_unscoredCropIsRefused() throws {
+        // The -1 unknown-score sentinel must NOT pass the gate: a correction is a deliberately-chosen, live
+        // crop, so we require a real measurement that clears the gate.
+        let s = tempStore()
+        let p = person("A")
+        try s.add(p)
+        XCTAssertThrowsError(
+            try s.appendCorrection(toPersonID: p.id, embedding: embedding(5.0),
+                                   pose: "left", score: -1, yaw: 0, pitch: 0))
+        XCTAssertEqual(s.all().first?.captures.count, 1, "an unscored crop is refused")
+    }
+
+    func test_appendCorrection_prunesToBestPerCell() throws {
+        // Correcting the SAME (pose, variant) cell twice keeps only the higher-score capture (best-per-cell).
+        let s = tempStore()
+        let p = EnrolledPerson(name: "A", captures: [])  // start empty so the cell math is unambiguous
+        try s.add(p)
+        try s.appendCorrection(toPersonID: p.id, embedding: embedding(6.0),
+                               pose: "down", score: 0.6, yaw: 0, pitch: -0.3)
+        try s.appendCorrection(toPersonID: p.id, embedding: embedding(7.0),
+                               pose: "down", score: 0.9, yaw: 0, pitch: -0.3)  // same cell, higher score
+        let stored = try XCTUnwrap(s.all().first)
+        XCTAssertEqual(stored.captures.count, 1, "two corrections of one cell collapse to the best")
+        let keptScore = try XCTUnwrap(stored.captures.first?.score)
+        XCTAssertEqual(keptScore, 0.9, accuracy: 1e-9, "the higher-score capture is kept")
+    }
+
+    func test_appendCorrection_capEvictsTheWeakest() throws {
+        // With a small cap, appending a stronger correction once full evicts the weakest existing capture.
+        let s = tempStore()
+        // Three distinct strong cells already enrolled, scored ascending.
+        let captures = [
+            QualityCapture(pose: "a", embedding: embedding(10), score: 0.5, yaw: 0, pitch: 0),
+            QualityCapture(pose: "b", embedding: embedding(11), score: 0.6, yaw: 0, pitch: 0),
+            QualityCapture(pose: "c", embedding: embedding(12), score: 0.7, yaw: 0, pitch: 0),
+        ]
+        let p = EnrolledPerson(name: "A", captures: captures)
+        try s.add(p)
+        // Cap of 3: appending a 4th (distinct cell) stronger than the weakest evicts the 0.5 capture.
+        try s.appendCorrection(toPersonID: p.id, embedding: embedding(13),
+                               pose: "d", score: 0.8, yaw: 0, pitch: 0, maxCaptures: 3)
+        let stored = try XCTUnwrap(s.all().first)
+        XCTAssertEqual(stored.captures.count, 3, "the set stays capped at maxCaptures")
+        XCTAssertEqual(Set(stored.captures.map(\.score)), [0.6, 0.7, 0.8],
+                       "the weakest (0.5) was evicted; the three strongest survive")
+        XCTAssertFalse(stored.captures.contains { $0.pose == "a" }, "the evicted cell is gone")
+    }
+
+    func test_appendCorrection_persistsAcrossInstances() throws {
+        let url = tempURL()
+        let crypto = isolatedCryptoKey()
+        let s1 = RosterStore(fileURL: url, cryptoKey: crypto)
+        let p = person("A")
+        try s1.add(p)
+        try s1.appendCorrection(toPersonID: p.id, embedding: embedding(8.0),
+                                pose: "left", score: 0.8, yaw: 0, pitch: 0)
+        // A fresh instance over the same file + key reads the correction back, still tagged.
+        let s2 = RosterStore(fileURL: url, cryptoKey: crypto)
+        let correction = try XCTUnwrap(s2.all().first?.captures.first { $0.pose == "left" })
+        XCTAssertTrue(correction.isCorrection, "the correction survives the encrypt/decrypt round trip, tagged")
+    }
+
+    func test_appendCorrection_refusesWhenLoadFailureIsSet_failLoud() throws {
+        // The fail-loud guard is preserved: an unreadable-but-present roster must never be clobbered.
+        let url = tempURL()
+        let writer = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
+        let p = person("Original")
+        try writer.add(p)
+        let originalBytes = try Data(contentsOf: url)
+
+        let store = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
+        XCTAssertTrue(store.hasUnreadableRoster)
+        // The id is unknown to this (empty) store, so the no-mint guard would throw anyway; use the original
+        // id to prove the SAVE guard fails loud. Either way nothing is written.
+        XCTAssertThrowsError(
+            try store.appendCorrection(toPersonID: p.id, embedding: embedding(9.0),
+                                       pose: "left", score: 0.9, yaw: 0, pitch: 0))
+        XCTAssertEqual(try Data(contentsOf: url), originalBytes, "the original bytes are intact after refusal")
+
+        let asideFiles = try FileManager.default
+            .contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains(".unreadable-") }
+        for f in asideFiles { try? FileManager.default.removeItem(at: f) }
+    }
+
     // MARK: - Encryption at rest (issue #48)
 
     func test_onDiskBlobIsEncryptedNotPlaintextJSON() throws {

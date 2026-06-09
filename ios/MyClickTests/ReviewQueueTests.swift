@@ -24,6 +24,17 @@ private struct NoFaceDetector: FaceDetecting {
 private struct NoBodyDetector: HumanBodyDetecting {
     func detectBodies(in image: CGImage) -> [CGRect] { [] }
 }
+/// A fake correction that returns a pre-set outcome and records what it was asked to teach (slice d2),
+/// so the queue's identify wiring is testable without Vision/CoreML.
+private final class FakeCorrection: FaceCorrecting {
+    var outcome: CorrectionService.TeachOutcome
+    private(set) var taughtPersonID: UUID?
+    private(set) var taughtCount = 0
+    init(_ outcome: CorrectionService.TeachOutcome) { self.outcome = outcome }
+    func teach(personID: UUID, faceRect: CGRect, in original: CGImage) -> CorrectionService.TeachOutcome {
+        taughtPersonID = personID; taughtCount += 1; return outcome
+    }
+}
 
 @MainActor
 final class ReviewQueueTests: XCTestCase {
@@ -422,5 +433,104 @@ final class ReviewQueueTests: XCTestCase {
         q.resolve(id: pid, with: ReviewItem(id: pid, original: solid(), faces: []))
         XCTAssertEqual(q.currentIndex, 0, "resolving a back-of-tray placeholder leaves the focus put")
         XCTAssertEqual(q.items[1].status, .ready)
+    }
+
+    // MARK: - "Who is this?" correction (slice d2, PROTOCOL §4.7)
+
+    private let alice = (id: UUID(), name: "Alice")
+
+    /// A card with one OBSCURED stranger face (the wrongly-blurred face the user identifies).
+    private func strangerItem() -> ReviewItem {
+        ReviewItem(id: UUID(), original: solid(),
+                   faces: [ReviewFace(rect: CGRect(x: 0, y: 0, width: 2, height: 2), isMatch: false, isHidden: true)])
+    }
+
+    func test_rosterMembers_offersExistingMembers_only() {
+        // The picker source is the live roster snapshot — existing people only, never an "add new" entry.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: FakeCorrection(.taught),
+                            rosterMembers: { [self.alice] })
+        XCTAssertEqual(q.rosterMembers().map(\.id), [alice.id])
+        XCTAssertEqual(q.rosterMembers().map(\.name), ["Alice"])
+    }
+
+    func test_identify_unblursAndTeaches_onSuccess() {
+        let correction = FakeCorrection(.taught)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueue(strangerItem())
+        let faceId = q.current!.faces.first!.id
+        XCTAssertEqual(q.current?.hiddenCount, 1)
+
+        let outcome = q.identify(faceID: faceId, asPersonID: alice.id)
+
+        XCTAssertEqual(outcome, .taughtAndUnblurred)
+        // Un-blurred AND re-labelled as the named member (so the caption reads it and the obscure drops it).
+        let face = q.current!.faces.first!
+        XCTAssertFalse(face.isHidden, "the identified face is un-blurred in this photo")
+        XCTAssertTrue(face.isMatch, "it is now a recognised member")
+        XCTAssertEqual(face.name, "Alice", "the member name is stamped for the review caption")
+        XCTAssertEqual(q.current?.hiddenCount, 0, "it left the blur set")
+        XCTAssertEqual(correction.taughtPersonID, alice.id, "the profile is taught for the SELECTED member")
+    }
+
+    func test_identify_unblursButReportsNote_whenCropTooPoor() {
+        // The gate-refusal split (§4.7): the face still un-blurs here, but the profile is NOT taught and the
+        // caller is told so (never silently swallowed).
+        let correction = FakeCorrection(.tooPoorToLearn)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueue(strangerItem())
+        let faceId = q.current!.faces.first!.id
+
+        let outcome = q.identify(faceID: faceId, asPersonID: alice.id)
+
+        XCTAssertEqual(outcome, .unblurredOnly(name: "Alice"), "the un-blur stands; the note carries the name")
+        XCTAssertFalse(q.current!.faces.first!.isHidden, "still un-blurred even when too poor to teach")
+        XCTAssertTrue(q.current!.faces.first!.isMatch)
+    }
+
+    func test_identify_unknownPerson_stillUnblurs_reportsOutcome() {
+        // Should never occur (the picker only offers existing members), but if the core's never-mint guard
+        // fires we still un-blur and report it (fail-loud, no crash, no silent swallow).
+        let correction = FakeCorrection(.unknownPerson)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueue(strangerItem())
+        let faceId = q.current!.faces.first!.id
+
+        let outcome = q.identify(faceID: faceId, asPersonID: alice.id)
+
+        XCTAssertEqual(outcome, .unblurredOnly(name: "Alice"))
+        XCTAssertFalse(q.current!.faces.first!.isHidden)
+    }
+
+    func test_identify_noop_whenNoCorrectionWired() {
+        // No correction collaborator: identify does nothing and the face stays obscured (the default
+        // construction site is unchanged).
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        q.enqueue(strangerItem())
+        let faceId = q.current!.faces.first!.id
+        XCTAssertEqual(q.identify(faceID: faceId, asPersonID: alice.id), .noop)
+        XCTAssertTrue(q.current!.faces.first!.isHidden, "nothing changed without a correction collaborator")
+    }
+
+    func test_identify_noop_forUnknownFaceId() {
+        let correction = FakeCorrection(.taught)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueue(strangerItem())
+        XCTAssertEqual(q.identify(faceID: UUID(), asPersonID: alice.id), .noop)
+        XCTAssertEqual(correction.taughtCount, 0, "an unknown face id never reaches the teach path")
+    }
+
+    func test_identify_noop_onProcessingPlaceholder() {
+        // A placeholder has no held, decided card to correct against: identify is a guarded no-op.
+        let correction = FakeCorrection(.taught)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueuePlaceholder(id: UUID(), original: solid())
+        XCTAssertEqual(q.identify(faceID: UUID(), asPersonID: alice.id), .noop)
+        XCTAssertEqual(correction.taughtCount, 0)
     }
 }

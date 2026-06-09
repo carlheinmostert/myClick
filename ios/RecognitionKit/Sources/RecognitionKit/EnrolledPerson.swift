@@ -33,6 +33,67 @@ public struct EnrolledPerson: Identifiable, Equatable, Codable, Sendable {
         return ordered
     }
 
+    // MARK: - Correction budget (PROTOCOL §4.7, spec §16)
+
+    /// The default hard cap on total captures per person. A correction grows the template set, and §4.4 is
+    /// explicit that more templates raise the aggregate false-accept rate, so the set is bounded: once the
+    /// cap is reached, a new correction evicts the WEAKEST capture (lowest `score`) rather than piling on.
+    /// 30 is a TUNABLE FIRST GUESS — comfortably above the sweep's 10 grid cells (× a few eyewear variants)
+    /// so corrections have headroom, but bounded so the per-frame match cost and the false-accept budget stay
+    /// in hand. The exact cap is calibrated on the bench against real faces (PROTOCOL §4.7).
+    // TODO(tune-on-bench): max captures per person — calibrate the cap on the labelled bench set (spec §16).
+    public static let defaultMaxCapturesPerPerson = 30
+
+    /// Apply the §4.7 correction budget to a capture set and return the bounded result. Pure and
+    /// side-effect free so it is unit-testable without a roster store, keychain, or disk. Two bounds, in
+    /// order:
+    ///
+    ///   1. **Prune to the best capture per angle cell.** A cell is a `(pose, variant)` pair: the same look
+    ///      under the same eyewear context. For each cell, only the highest-`score` capture is kept, so a
+    ///      correction REPLACES rather than piles onto the existing capture for that angle, and the set does
+    ///      not grow without bound as the same look is corrected repeatedly. Base sweep captures and
+    ///      corrections live in the same set and prune together (a stronger correction can evict a weaker
+    ///      sweep capture of the same cell, and vice versa). Ties (equal score) keep the first occurrence,
+    ///      so a later equal-score correction does not needlessly churn the set.
+    ///   2. **Hard cap.** If still over `maxCaptures`, evict the lowest-`score` captures until at the cap.
+    ///
+    /// The `-1` unknown-score sentinel (legacy / unscored captures) sorts LOWEST, so an unscored capture is
+    /// pruned before any scored one — correct, since we cannot vouch for its quality. Capture ORDER among the
+    /// survivors is otherwise preserved (stable), so the on-disk shape stays predictable.
+    public static func budgeted(_ captures: [QualityCapture],
+                                maxCaptures: Int = defaultMaxCapturesPerPerson) -> [QualityCapture] {
+        // 1. Prune to best-per-(pose,variant) cell, preserving first-seen order of the surviving cells.
+        struct Cell: Hashable { let pose: String; let variant: String? }
+        var bestIndexForCell: [Cell: Int] = [:]
+        var order: [Cell] = []
+        for (i, c) in captures.enumerated() {
+            let cell = Cell(pose: c.pose, variant: c.variant)
+            if let j = bestIndexForCell[cell] {
+                // Strictly-greater replaces, so equal scores keep the earlier capture (no needless churn).
+                if c.score > captures[j].score { bestIndexForCell[cell] = i }
+            } else {
+                bestIndexForCell[cell] = i
+                order.append(cell)
+            }
+        }
+        var pruned = order.map { captures[bestIndexForCell[$0]!] }
+
+        // 2. Hard cap: if still over, evict the lowest-score captures. Sort a copy by score to find the
+        //    survivors, then re-emit them in their original (stable) order so the on-disk shape is stable.
+        guard pruned.count > maxCaptures, maxCaptures >= 0 else { return pruned }
+        let survivorIndices = Set(
+            pruned.enumerated()
+                .sorted { a, b in
+                    // Higher score survives; break ties by original index so the choice is deterministic.
+                    a.element.score != b.element.score ? a.element.score > b.element.score : a.offset < b.offset
+                }
+                .prefix(maxCaptures)
+                .map(\.offset)
+        )
+        pruned = pruned.enumerated().filter { survivorIndices.contains($0.offset) }.map(\.element)
+        return pruned
+    }
+
     /// The mean composite capture score (0...1) across this person's *scored* captures, or `nil` when
     /// none are scored. Captures carrying the `-1` unknown/legacy sentinel (a template migrated from the
     /// old unlabelled bag, or a frame Vision could not score) are excluded — they are not zeros, they are

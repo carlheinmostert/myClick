@@ -132,6 +132,11 @@ struct ReviewView: View {
     @State private var toastMessage: String? = nil  // post-action toast ("Saved — Undo" / "Trashed — Undo")
     @State private var toastTask: Task<Void, Never>? = nil  // auto-dismiss timer
     @State private var showSaveError = false        // drives the save-failure alert (FIX 6)
+    // "Who is this?" correction (slice d2). The obscured face the user tapped to identify (nil = no sheet),
+    // and a quiet, honest note shown when a correction un-blurs the face here but the crop was too poor to
+    // teach the member's profile (PROTOCOL §4.7 — the gate-refusal split, never silently swallowed).
+    @State private var whoIsThisFaceId: UUID?
+    @State private var correctionNote: String?
     @State private var cardSize: CGSize = UIScreen.main.bounds.size  // captured from the card's GeometryReader
     @State private var reviewedCount = 0          // controls fade once the user is fluent
     @State private var rootSize: CGSize = UIScreen.main.bounds.size  // ZStack size, for screen-centre math
@@ -421,6 +426,54 @@ struct ReviewView: View {
         } message: {
             Text(queue.lastError ?? "")
         }
+        // "Who is this?" correction (slice d2). Tapping an obscured face opens this sheet of EXISTING roster
+        // members (never an "add new person" entry — the never-mint guarantee, §4.7). Picking a member
+        // un-blurs the face here and teaches their profile (quality-gated); "Show anyway" reveals it without
+        // identifying (the old toggle). A plain list of names matches the review screen's minimal style.
+        .confirmationDialog("Who is this?",
+                            isPresented: Binding(get: { whoIsThisFaceId != nil },
+                                                 set: { if !$0 { whoIsThisFaceId = nil } }),
+                            titleVisibility: .visible) {
+            ForEach(queue.rosterMembers(), id: \.id) { member in
+                Button(member.name) { identify(faceId: whoIsThisFaceId, asPersonID: member.id) }
+            }
+            Button("Show anyway") {
+                if let id = whoIsThisFaceId, let item = queue.current,
+                   let idx = item.faces.firstIndex(where: { $0.id == id }) {
+                    queue.toggleFace(idx)
+                }
+                whoIsThisFaceId = nil
+            }
+            Button("Cancel", role: .cancel) { whoIsThisFaceId = nil }
+        } message: {
+            Text("Identify this person to keep them in the photo.")
+        }
+        // Quiet, honest note when a correction un-blurred the face but the crop was too poor to teach the
+        // member's profile (§4.7 — never silently swallowed).
+        .alert("Added to this photo",
+               isPresented: Binding(get: { correctionNote != nil },
+                                    set: { if !$0 { correctionNote = nil } })) {
+            Button("OK") { correctionNote = nil }
+        } message: {
+            Text(correctionNote ?? "")
+        }
+    }
+
+    /// Run the "Who is this?" correction for the sheet-selected face + member (slice d2). Un-blurs the face in
+    /// this photo unconditionally and teaches the member's profile when the crop clears the quality gate;
+    /// surfaces a quiet note when it doesn't. Clears the sheet either way.
+    private func identify(faceId: UUID?, asPersonID personID: UUID) {
+        defer { whoIsThisFaceId = nil }
+        guard let faceId else { return }
+        switch queue.identify(faceID: faceId, asPersonID: personID) {
+        case .taughtAndUnblurred, .noop:
+            break   // un-blurred (and learned, when taught); nothing to surface.
+        case .unblurredOnly(let name):
+            // Honest about the limit: the face is kept in this photo, but it was too blurry to improve the
+            // saved profile. No colour-coding, no emoji — a plain sentence.
+            let who = name.isEmpty ? "this person's" : "\(name)'s"
+            correctionNote = "Kept in this photo — too blurry to add to \(who) profile."
+        }
     }
 
     // MARK: header (counter + exit + trust chip + reset-zoom)
@@ -583,6 +636,19 @@ struct ReviewView: View {
                                           onToggleDetected: { id in
                                               if let idx = item.faces.firstIndex(where: { $0.id == id }) {
                                                   queue.toggleFace(idx)
+                                              }
+                                          },
+                                          onWhoIsThis: { id in
+                                              // Tapped an OBSCURED face -> offer "Who is this?" (slice d2).
+                                              // Open the roster picker for this face. Only if there ARE roster
+                                              // members to offer; with an empty roster, fall back to the plain
+                                              // reveal so a tap is never a dead end.
+                                              if queue.rosterMembers().isEmpty {
+                                                  if let idx = item.faces.firstIndex(where: { $0.id == id }) {
+                                                      queue.toggleFace(idx)
+                                                  }
+                                              } else {
+                                                  whoIsThisFaceId = id
                                               }
                                           },
                                           onUpdateFace: { id, rect in

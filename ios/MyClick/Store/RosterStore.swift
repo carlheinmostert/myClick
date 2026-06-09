@@ -132,6 +132,84 @@ final class RosterStore {
         }
     }
 
+    /// The minimum composite `score` (0...1) a corrected crop must clear to be folded into the roster
+    /// (PROTOCOL §4.7 step 2: "must pass the same quality gate as enrolment ... a poor crop is refused, so a
+    /// bad capture cannot poison the set"). Mirrors the enrolment harvest's accept threshold
+    /// (`EnrolmentModel.defaultCaptureThreshold`, 0.5) — declared here, not imported, so the at-rest store
+    /// does not depend on the enrolment UI layer; both are the same 0...1 composite-quality scale. A crop
+    /// scored below this (or carrying the `-1` unknown-score sentinel) is refused.
+    /// A correction must be a DELIBERATELY-chosen, in-focus face, so an unscored crop is refused outright —
+    /// unlike a legacy migrated capture, we have a live measurement here and require it to clear the gate.
+    // TODO(tune-on-bench): correction quality gate — keep in lockstep with the enrolment accept threshold.
+    static let correctionQualityGate: Double = 0.5
+
+    /// Raised when a correction targets a person id that is not in the local roster. The §4.7 invariant is
+    /// that correction can ONLY ever re-label among existing roster people the user owns — it can NEVER mint
+    /// a new person or learn an unknown face. We surface this as a loud error (no silent fallback) so a
+    /// caller can never accidentally create a persistent biometric for a non-consenting subject.
+    struct UnknownPersonError: Error { let id: UUID }
+
+    /// Raised when a corrected crop fails the quality gate (PROTOCOL §4.7 step 2). A loud refusal, not a
+    /// silent skip — the caller knows the correction did not land and the set was not touched.
+    struct CorrectionQualityError: Error {
+        /// The crop's composite score (0...1, or -1 unknown) and the gate it failed to clear.
+        let score: Double
+        let gate: Double
+    }
+
+    /// Fold a DELIBERATE CORRECTION into an EXISTING roster person's capture set (PROTOCOL §4.7,
+    /// deliberate-correction enrolment). The biometric write path — the most privacy-sensitive path in the
+    /// app — so the guarantees are explicit and fail loud:
+    ///
+    ///   - **Existing person only — never mints.** `personID` MUST already be in the local roster, or this
+    ///     throws `UnknownPersonError` and touches nothing. Correction can only ever re-label among people
+    ///     already in the roster; it can never create a new person or learn an unknown face (§4.7 step 1).
+    ///     In this local-only model every roster member is the user's own enrolment (themselves or a
+    ///     dependent they enrolled), so "is in the local roster" IS the ownership-and-no-new-person guarantee.
+    ///   - **Quality gate.** The capture's `score` must clear `correctionQualityGate` (the enrolment accept
+    ///     threshold); a poorer crop throws `CorrectionQualityError` and is refused, so a bad capture cannot
+    ///     poison the set (§4.7 step 2). A loud refusal, never a silent skip.
+    ///   - **Provenance stamped.** The appended capture is re-stamped `isCorrection = true` regardless of the
+    ///     passed value, so the Matcher holds it to the stricter corrected-contribution bar (§4.7 step 3).
+    ///   - **Budget applied.** After appending, the set is pruned to the best capture per `(pose, variant)`
+    ///     cell and hard-capped at `maxCaptures` (lowest-score evicted), so the corrected set stays inside
+    ///     the same false-accept ceiling as a sweep-only set (§4.7). Base sweep captures and corrections live
+    ///     in one set and are budgeted together.
+    ///
+    /// Takes an already-extracted `embedding` plus the capture's pose/angles/score and builds the
+    /// `QualityCapture` here: this CORE never holds an image. Embedding extraction and crop zeroing are the
+    /// UI layer's job (slice d2) — by the time the core is called the crop is already gone.
+    ///
+    /// - Note: TODO — when multi-account / Click sync lands, add the explicit own-or-dependent ownership
+    ///   check from §3 (the key hierarchy). For now, local roster membership alone satisfies §4.7 because
+    ///   every local roster member is the user's own enrolment.
+    func appendCorrection(toPersonID personID: UUID,
+                          embedding: Embedding,
+                          pose: String,
+                          score: Double,
+                          yaw: Double,
+                          pitch: Double,
+                          variant: String? = nil,
+                          occludesEyes: Bool = false,
+                          maxCaptures: Int = EnrolledPerson.defaultMaxCapturesPerPerson) throws {
+        // Quality gate first (cheap, no lock needed): refuse a poor crop loudly before touching the roster.
+        guard score >= Self.correctionQualityGate else {
+            throw CorrectionQualityError(score: score, gate: Self.correctionQualityGate)
+        }
+        let correction = QualityCapture(pose: pose, embedding: embedding, score: score,
+                                        yaw: yaw, pitch: pitch, variant: variant,
+                                        occludesEyes: occludesEyes, isCorrection: true)
+        try queue.sync {
+            // Existing-person-only: never mint. If the id is unknown, throw and touch nothing.
+            guard let i = people.firstIndex(where: { $0.id == personID }) else {
+                throw UnknownPersonError(id: personID)
+            }
+            let appended = people[i].captures + [correction]
+            people[i].captures = EnrolledPerson.budgeted(appended, maxCaptures: maxCaptures)
+            try save()
+        }
+    }
+
     /// Replace an existing person's labelled captures in place, keeping their `id` and `name`.
     /// This is the persistence half of "recapture": re-running guided enrolment for someone who
     /// already exists overwrites their captures (there is no stored image to re-process). A no-op
