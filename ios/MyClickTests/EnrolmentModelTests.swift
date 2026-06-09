@@ -146,6 +146,102 @@ final class EnrolmentModelTests: XCTestCase {
                       "the straight slot stays pose-only — a neutral frontal face still fills it")
     }
 
+    // MARK: - Subject isolation (PROTOCOL.md §4.1, slice b1)
+
+    /// A standard 1000x1000 enrolment frame for these geometry-only cases. `FaceBox.rect` is in source-image
+    /// pixel coordinates (top-left origin), so a face's prominence is its box area / frame area blended with
+    /// how near the box centre sits to the frame centre (500, 500).
+    private let isoFrame = CGSize(width: 1000, height: 1000)
+
+    /// A pose-carrying face box at the given pixel rect, so a returned subject can flow into the rest of the
+    /// harvest gate (which then reads yaw/pitch). The pose values are immaterial to subject selection — only
+    /// the box geometry is.
+    private func isoFace(_ rect: CGRect, yaw: Double = 0, pitch: Double = 0) -> FaceBox {
+        FaceBox(rect: rect, yaw: yaw, pitch: pitch, roll: 0)
+    }
+
+    /// Zero faces -> nil (nothing to enrol this frame).
+    func test_subjectFace_zeroFaces_returnsNil() {
+        XCTAssertNil(EnrolmentModel.subjectFace(among: [], frameSize: isoFrame))
+    }
+
+    /// One face -> that face, trivially the subject. This is the common solo-enrolment path and must behave
+    /// exactly as the old exactly-one-face gate did.
+    func test_subjectFace_oneFace_isTheSubject() {
+        let only = isoFace(CGRect(x: 450, y: 450, width: 100, height: 100))
+        XCTAssertEqual(EnrolmentModel.subjectFace(among: [only], frameSize: isoFrame), only,
+                       "a single face is always the subject (unchanged solo behaviour)")
+    }
+
+    /// Two faces where one is both bigger AND centred clears the strict margin -> that one is the subject.
+    /// The subject fills ~16% of the frame dead-centre; the bystander is a small box up in the corner.
+    func test_subjectFace_dominantBiggerCentredFace_isSelected() {
+        let subject   = isoFace(CGRect(x: 300, y: 300, width: 400, height: 400)) // big, centred
+        let bystander = isoFace(CGRect(x: 50,  y: 50,  width: 120, height: 120)) // small, corner
+        let chosen = EnrolmentModel.subjectFace(among: [bystander, subject], frameSize: isoFrame)
+        XCTAssertEqual(chosen, subject,
+                       "a clearly larger, centred face leads the runner-up past the 1.6 margin and is chosen")
+    }
+
+    /// Two faces of similar size and position do NOT clear the margin -> nil (fail-closed skip). Side-by-side
+    /// equal boxes, symmetric about the centre, have near-equal prominence; neither dominates, so the frame
+    /// is skipped rather than guessed.
+    func test_subjectFace_twoSimilarFaces_failsClosedToNil() {
+        let left  = isoFace(CGRect(x: 250, y: 400, width: 200, height: 200))
+        let right = isoFace(CGRect(x: 550, y: 400, width: 200, height: 200))
+        XCTAssertNil(EnrolmentModel.subjectFace(among: [left, right], frameSize: isoFrame),
+                     "two faces of similar size/position are ambiguous -> skip the frame (fail-closed)")
+    }
+
+    /// Documented prominence-blend intent: size is the DOMINANT term. A large off-centre face out-prominences
+    /// a small dead-centre face, so the big one wins even though it is further from the frame centre. This
+    /// pins the formula's design choice (a framed-up close-up subject banks even when not perfectly centred).
+    func test_subjectFace_largeOffCentreBeatsSmallCentred_sizeDominates() {
+        let largeOffCentre = isoFace(CGRect(x: 600, y: 600, width: 380, height: 380)) // ~14.4% area, off-centre
+        let smallCentred   = isoFace(CGRect(x: 460, y: 460, width: 80,  height: 80))  // ~0.64% area, centred
+        // Sanity-check the blend matches the asserted intent before trusting the selector's verdict.
+        let pLarge = EnrolmentModel.prominence(of: largeOffCentre, in: isoFrame)
+        let pSmall = EnrolmentModel.prominence(of: smallCentred, in: isoFrame)
+        XCTAssertGreaterThan(pLarge, pSmall * EnrolmentModel.defaultDominanceMargin,
+                             "the size term dominates: the large off-centre face leads past the margin")
+        XCTAssertEqual(EnrolmentModel.subjectFace(among: [smallCentred, largeOffCentre], frameSize: isoFrame),
+                       largeOffCentre,
+                       "size-led prominence picks the large off-centre face over a small centred one")
+    }
+
+    /// Centrality is the tie-breaker: two SAME-size boxes, one centred and one in the corner, are NOT a
+    /// 1.6x split (size is equal, only the small centrality weight differs), so the frame fails closed. This
+    /// guards against the blend ever letting position alone manufacture false dominance between equal sizes.
+    func test_subjectFace_equalSizeDifferentPosition_doesNotManufactureDominance() {
+        let centred = isoFace(CGRect(x: 400, y: 400, width: 200, height: 200))
+        let corner  = isoFace(CGRect(x: 0,   y: 0,   width: 200, height: 200))
+        XCTAssertNil(EnrolmentModel.subjectFace(among: [centred, corner], frameSize: isoFrame),
+                     "equal-size boxes never reach a 1.6x lead on centrality alone -> fail-closed")
+    }
+
+    /// A degenerate (non-positive) frame size cannot normalise the geometry, so the multi-face case fails
+    /// closed rather than dividing by zero or guessing.
+    func test_subjectFace_degenerateFrameSize_failsClosed() {
+        let a = isoFace(CGRect(x: 0, y: 0, width: 100, height: 100))
+        let b = isoFace(CGRect(x: 200, y: 200, width: 50, height: 50))
+        XCTAssertNil(EnrolmentModel.subjectFace(among: [a, b], frameSize: .zero),
+                     "a zero-size frame can't establish dominance -> skip (fail-closed)")
+    }
+
+    /// Purity / never-embed-bystanders guarantee (§4.1): `subjectFace` is a pure static function over face
+    /// geometry — it takes NO pipeline and CANNOT embed anything. Its only outputs are an element of the input
+    /// array (the chosen subject) or nil. We assert the returned subject is one of the supplied boxes, so by
+    /// construction no embedding or identity work ran on the non-subject faces — only geometry was read.
+    func test_subjectFace_isPureGeometry_returnsAnInputFaceNeverEmbeds() {
+        let subject   = isoFace(CGRect(x: 300, y: 300, width: 400, height: 400))
+        let bystander = isoFace(CGRect(x: 50,  y: 50,  width: 120, height: 120))
+        let input = [bystander, subject]
+        let chosen = EnrolmentModel.subjectFace(among: input, frameSize: isoFrame)
+        XCTAssertNotNil(chosen)
+        XCTAssertTrue(input.contains(chosen!),
+                      "the subject is one of the input boxes — selection read geometry only, embedded nothing")
+    }
+
     // MARK: - Identity / naming
 
     func test_newEnrolment_hasNoExistingIdAndDefaultName() {
