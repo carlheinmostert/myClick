@@ -77,9 +77,12 @@ struct LightTableView: View {
         return f[index]
     }
 
-    /// The width of the black film-line between negatives, and the centre-to-centre step between plates.
-    /// The plate stays ~320pt wide so the neighbours peek at the wider screen edges (issue #153).
-    private let filmGap: CGFloat = 10
+    /// The plates butt FLUSH — no inter-plate gap — so the three plates read as one continuous strip of
+    /// real 35mm film: the black rebate bands (and their full-width perforation rows) of adjacent plates
+    /// meet edge-to-edge with no break, and the negative image areas touch with only the implicit film
+    /// frame-line between them. The plate stays ~320pt wide so the neighbours peek at the screen edges
+    /// (issue #153). The centre-to-centre paging step is therefore exactly the plate width.
+    private let filmGap: CGFloat = 0
     private var pageStep: CGFloat { plateSize.width + filmGap }
 
     /// The live horizontal offset of the whole strip: the committed inter-page slide (`pageOffset`) plus
@@ -174,11 +177,12 @@ struct LightTableView: View {
 
     // MARK: the filmstrip (a continuous strip of negatives — prev / current / next peek at the edges)
 
-    /// The strip reads as one continuous reel: the centred plate plus its neighbours, separated by black
-    /// film-lines, so the edge of the prev/next negative peeks in at the screen margins and it's obviously
-    /// scrollable (issue #153). Three plates in an HStack offset by the horizontal paging drag; the centred
-    /// plate alone carries the vertical keep/shred drag, the shred animation, the grease-pencil keep mark,
-    /// and the inspect tap. Paging recentres quickly (`page(_:)`).
+    /// The strip reads as ONE continuous reel of 35mm film: the centred plate plus its neighbours butted
+    /// FLUSH (no gap), so the black rebate bands and their full-width perforation rows run unbroken across
+    /// the plate boundaries and the edge of the prev/next negative peeks in at the screen margins (issue
+    /// #153). Three plates in an HStack offset by the horizontal paging drag; the centred plate alone
+    /// carries the vertical keep/shred drag, the shred animation, and the inspect tap. Paging recentres
+    /// quickly (`page(_:)`).
     @ViewBuilder
     private var filmstrip: some View {
         let idx = session.currentIndex
@@ -187,9 +191,10 @@ struct LightTableView: View {
             centeredPlate
             neighbourPlate(at: idx + 1)
         }
-        // The black reel behind the gaps IS the film-line between negatives (matches the negative-trim
-        // aesthetic). It extends past the visible plates so the neighbours read as cut from the same strip.
-        .background(Color.black)
+        // NO opaque background here. The plates supply their own black (the rebate bands), and the sprocket
+        // holes are punched clear THROUGH those bands (NegativeTrimFrame's destinationOut compositing) so
+        // the frosted viewfinder backdrop sitting behind the strip in the parent ZStack shows through them.
+        // A `.background(Color.black)` would sit between the holes and the backdrop and turn the holes black.
         // Slide the whole reel by the committed page slide + the in-flight horizontal drag.
         .offset(x: stripOffsetX)
         // The strip is wider than the screen (neighbours hang off both edges); let them spill, don't clip.
