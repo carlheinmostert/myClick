@@ -60,10 +60,25 @@ struct LightTableView: View {
         var progress: Double
     }
 
-    private var current: LightTableFrame? {
+    private var current: LightTableFrame? { frame(at: session.currentIndex) }
+
+    /// A frame at an absolute index in the visible strip, or nil when out of range (so the filmstrip can
+    /// ask for prev/next and get nothing past the ends — no neighbour peeks there).
+    private func frame(at index: Int) -> LightTableFrame? {
         let f = session.visibleFrames
-        guard session.currentIndex < f.count, session.currentIndex >= 0 else { return nil }
-        return f[session.currentIndex]
+        guard index >= 0, index < f.count else { return nil }
+        return f[index]
+    }
+
+    /// The width of the black film-line between negatives, and the centre-to-centre step between plates.
+    /// The plate stays ~320pt wide so the neighbours peek at the wider screen edges (issue #153).
+    private let filmGap: CGFloat = 10
+    private var pageStep: CGFloat { plateSize.width + filmGap }
+
+    /// The live horizontal offset of the whole strip: the committed inter-page slide (`pageOffset`) plus
+    /// the in-flight horizontal drag. Vertical drag never moves the strip — only the centred frame.
+    private var stripOffsetX: CGFloat {
+        pageOffset + (dragAxis == .horizontal ? drag.width : 0)
     }
 
     var body: some View {
@@ -74,23 +89,13 @@ struct LightTableView: View {
                 .opacity(activated ? 1 : 0)
                 .brightness(activated ? 0 : 0.12)
 
-            if let frame = current {
-                plate(frame)
-                    .frame(width: plateSize.width, height: plateSize.height)
-                    .overlay { shredOverlay(frame) }
-                    // The outer cross-dissolve (ViewfinderView) IS the warm-up now; the plate just FORMS in
+            if current != nil {
+                filmstrip
+                    // The outer cross-dissolve (ViewfinderView) IS the warm-up now; the strip just FORMS in
                     // place — a gentle fade + scale settle, with NO vertical "lift from the bottom" slide.
                     .scaleEffect(activated ? 1 : 0.92)
-                    .offset(x: pageOffset)
-                    .offset(drag)
                     .opacity(activated ? 1 : 0)
-                    .shadow(color: .black.opacity(activated ? 0.55 : 0), radius: 22, y: activated ? 18 : 0)
                     .gesture(dragGesture)
-                    // Pinch or double-tap opens the inspect overlay on the current frame.
-                    .gesture(MagnificationGesture().onEnded { scale in
-                        if scale > 1.1 { openInspect(frame) }
-                    })
-                    .onTapGesture(count: 2) { openInspect(frame) }
             } else {
                 emptyState
             }
@@ -127,6 +132,62 @@ struct LightTableView: View {
         }
     }
 
+    // MARK: the filmstrip (a continuous strip of negatives — prev / current / next peek at the edges)
+
+    /// The strip reads as one continuous reel: the centred plate plus its neighbours, separated by black
+    /// film-lines, so the edge of the prev/next negative peeks in at the screen margins and it's obviously
+    /// scrollable (issue #153). Three plates in an HStack offset by the horizontal paging drag; the centred
+    /// plate alone carries the vertical keep/shred drag, the shred animation, the grease-pencil keep mark,
+    /// and the inspect tap. Paging recentres quickly (`page(_:)`).
+    @ViewBuilder
+    private var filmstrip: some View {
+        let idx = session.currentIndex
+        HStack(spacing: filmGap) {
+            neighbourPlate(at: idx - 1)
+            centeredPlate
+            neighbourPlate(at: idx + 1)
+        }
+        // The black reel behind the gaps IS the film-line between negatives (matches the negative-trim
+        // aesthetic). It extends past the visible plates so the neighbours read as cut from the same strip.
+        .background(Color.black)
+        // Slide the whole reel by the committed page slide + the in-flight horizontal drag.
+        .offset(x: stripOffsetX)
+        // The strip is wider than the screen (neighbours hang off both edges); let them spill, don't clip.
+        .shadow(color: .black.opacity(activated ? 0.55 : 0), radius: 22, y: activated ? 18 : 0)
+    }
+
+    /// The centred, fully-interactive plate: vertical keep/shred drag offset, the shred strips, the keep
+    /// mark, and the pinch / double-tap to inspect. Only the vertical component of `drag` reaches it (the
+    /// horizontal component moves the whole strip), so a sideways swipe pages without nudging it up/down.
+    @ViewBuilder
+    private var centeredPlate: some View {
+        if let frame = current {
+            plate(frame, at: session.currentIndex)
+                .frame(width: plateSize.width, height: plateSize.height)
+                .overlay { shredOverlay(frame) }
+                // Vertical drag only — horizontal lives in the strip offset.
+                .offset(y: dragAxis == .vertical ? drag.height : 0)
+                .gesture(MagnificationGesture().onEnded { scale in
+                    if scale > 1.1 { openInspect(frame) }
+                })
+                .onTapGesture(count: 2) { openInspect(frame) }
+        } else {
+            Color.clear.frame(width: plateSize.width, height: plateSize.height)
+        }
+    }
+
+    /// A neighbour negative (prev/next) — a static plate, no gestures/overlays. nil index (past an end)
+    /// renders an empty slot so nothing peeks there (graceful end-handling, no phantom frame).
+    @ViewBuilder
+    private func neighbourPlate(at index: Int) -> some View {
+        if let frame = frame(at: index) {
+            plate(frame, at: index)
+                .frame(width: plateSize.width, height: plateSize.height)
+        } else {
+            Color.clear.frame(width: plateSize.width, height: plateSize.height)
+        }
+    }
+
     // MARK: error banner (a quiet, on-theme surface for a failed action — currently Develop only)
 
     /// A frosted capsule at the top that names what went wrong in plain language. Auto-dismisses after a
@@ -154,9 +215,9 @@ struct LightTableView: View {
     // MARK: the plate (static at rest; render hidden while its own strips shred)
 
     @ViewBuilder
-    private func plate(_ frame: LightTableFrame) -> some View {
-        NegativeTrimFrame(frameNumber: positionTop(frame),
-                          positionLabel: positionBottom(frame)) {
+    private func plate(_ frame: LightTableFrame, at index: Int) -> some View {
+        NegativeTrimFrame(frameNumber: positionTop(at: index),
+                          positionLabel: positionBottom(at: index)) {
             Image(decorative: frame.render, scale: 1, orientation: .up)
                 .resizable()
                 .scaledToFill()
@@ -269,41 +330,56 @@ struct LightTableView: View {
                 }
             }
             .onEnded { value in
-                defer { drag = .zero; dragAxis = .none }
                 let dx = value.translation.width, dy = value.translation.height
                 // Commit along the LOCKED axis only, so a near-diagonal release can't trip the wrong action.
                 switch dragAxis {
                 case .horizontal:
+                    // Hand the live drag offset to `pageOffset` so the snap continues from where the finger
+                    // let go (no jump), then reset `drag`. `page` snaps from there.
+                    pageOffset = drag.width
+                    drag = .zero
+                    dragAxis = .none
                     if abs(dx) > 60 { page(dx < 0 ? 1 : -1) }
+                    else { snapBack() }     // not far enough — rubber-band back to centre
                 case .vertical:
+                    drag = .zero; dragAxis = .none
                     if dy < -60 { startShred() }
                     else if dy > 60 { toggleKeep() }
                 case .none:
-                    break
+                    drag = .zero; dragAxis = .none
                 }
             }
     }
 
-    /// Beat 4: slide the plate frame-to-frame instead of an instant swap. First-pass: slide the current
-    /// plate out, swap the index, slide the new one in from the other side.
+    /// Spring the strip back to centre when a horizontal drag didn't travel far enough to page (or hit an
+    /// end). Snappy, almost immediate.
+    private func snapBack() {
+        if reduceMotion { pageOffset = 0; return }
+        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.18)) { pageOffset = 0 }
+    }
+
+    /// Page the filmstrip: slide the reel one step in the swipe direction, then swap the centred index and
+    /// snap `pageOffset` back to 0 — because the strip re-renders centred on the new frame, the reset is
+    /// invisible (the new centre frame is exactly where the neighbour just slid to). Snappy / near-immediate.
     private func page(_ d: Int) {
         let n = session.visibleFrames.count
         guard n > 0 else { return }
         let next = min(max(0, session.currentIndex + d), n - 1)
-        guard next != session.currentIndex else { return }
+        guard next != session.currentIndex else { snapBack(); return }   // at an end: rubber-band back
         if reduceMotion {
+            pageOffset = 0
             session.currentIndex = next
             return
         }
-        let slide: CGFloat = 330
-        let ease = Animation.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.22)
-        // Out: current plate slides off in the swipe direction.
-        withAnimation(ease) { pageOffset = -CGFloat(d) * slide }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+        // Snappy: slide the reel one full step toward the new frame, ~0.18s.
+        let duration = 0.18
+        let ease = Animation.timingCurve(0.22, 0.61, 0.36, 1, duration: duration)
+        withAnimation(ease) { pageOffset = -CGFloat(d) * pageStep }
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
             session.currentIndex = next
-            // Jump the new plate to the far side, then ease it home.
-            pageOffset = CGFloat(d) * slide
-            withAnimation(ease) { pageOffset = 0 }
+            // The new centre frame now sits where the slid-to neighbour was; zeroing the offset recentres
+            // with no visible jump.
+            pageOffset = 0
         }
     }
 
@@ -418,10 +494,18 @@ struct LightTableView: View {
 
     // MARK: frame labels (mockup-style "3B · NN" / "NN / total")
 
+    // Index-based so each plate in the filmstrip (prev / current / next) carries its OWN label, not the
+    // centred frame's. The frame-based wrappers resolve the frame's index in the visible strip.
+    private func positionTop(at index: Int) -> String {
+        "3B · \(String(format: "%02d", index + 5))"
+    }
+    private func positionBottom(at index: Int) -> String {
+        "\(String(format: "%02d", index + 1)) / \(session.visibleFrames.count)"
+    }
     private func positionTop(_ f: LightTableFrame) -> String {
-        "3B · \(String(format: "%02d", session.currentIndex + 5))"
+        positionTop(at: session.visibleFrames.firstIndex(where: { $0.id == f.id }) ?? session.currentIndex)
     }
     private func positionBottom(_ f: LightTableFrame) -> String {
-        "\(String(format: "%02d", session.currentIndex + 1)) / \(session.visibleFrames.count)"
+        positionBottom(at: session.visibleFrames.firstIndex(where: { $0.id == f.id }) ?? session.currentIndex)
     }
 }
