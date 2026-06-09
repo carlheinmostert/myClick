@@ -23,7 +23,7 @@
 
 ### 1. Enrolled-people list — a standing "enrol only close family" responsibility note
 
-**Status:** stacked — design refined with a versioned acknowledgment gate (Carl, 2026-06-09); awaiting his tone + wording pick.
+**Status:** **APPROVED (Carl, 2026-06-09) — ready to build at roll-out.** Locked: wording **C** (the firmer steward framing); the acknowledgment gate fires at the **first enrol attempt** and again on any material wording change (versioned); the note **persists as the standing footer** afterward. (Build detail: the footer may show a one-line distillation of C, with the full C on the acknowledgment sheet + the "Why only family?" expansion.)
 
 **Feedback (2026-06-09).** On the enrolled-people list / card view, show a note to the effect of *"you should only enrol close family and your own children."*
 
