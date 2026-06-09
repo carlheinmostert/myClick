@@ -97,12 +97,19 @@ struct LightTableView: View {
                 .brightness(activated ? 0 : 0.12)
 
             if current != nil {
-                filmstrip
-                    // The outer cross-dissolve (ViewfinderView) IS the warm-up now; the strip just FORMS in
-                    // place — a gentle fade + scale settle, with NO vertical "lift from the bottom" slide.
-                    .scaleEffect(activated ? 1 : 0.92)
-                    .opacity(activated ? 1 : 0)
-                    .gesture(dragGesture)
+                // The filmstrip is wider than the screen on purpose (neighbour negatives spill past both
+                // edges). Host it inside a screen-sized `Color.clear` so that spill is VISUAL ONLY and does
+                // not expand the ZStack's width — otherwise the top-leading power switch aligns to the
+                // spilled strip's far-left edge and slides ~280pt off-screen (the build-344/345 regression).
+                Color.clear
+                    .overlay {
+                        filmstrip
+                            // The outer cross-dissolve (ViewfinderView) IS the warm-up now; the strip just
+                            // FORMS in place — a gentle fade + scale settle, with NO bottom-up slide.
+                            .scaleEffect(activated ? 1 : 0.92)
+                            .opacity(activated ? 1 : 0)
+                            .gesture(dragGesture)
+                    }
             } else {
                 emptyState
             }
