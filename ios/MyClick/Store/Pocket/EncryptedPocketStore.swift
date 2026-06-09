@@ -71,6 +71,18 @@ final class EncryptedPocketStore {
         try journal.upsert(record)
     }
 
+    /// Replace an item's cached render and face metadata after a manual face-fix.
+    /// The original is unchanged; the render is re-encrypted under the same content key.
+    func update(_ id: UUID, render: CGImage, faces: [FaceRecord]) throws {
+        guard var record = try journal.load().first(where: { $0.id == id }) else {
+            throw StoreError.itemNotFound(id)
+        }
+        let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+        try blobs.write(try BlobCrypto.seal(ImageCodec.encodeJPEG(render), with: key), name: record.renderBlob)
+        record.faces = faces
+        try journal.upsert(record)
+    }
+
     /// Decrypt an item's original on demand (for re-review / manual face-fix).
     func decryptOriginal(_ id: UUID) throws -> CGImage {
         guard let record = try journal.load().first(where: { $0.id == id }) else {
