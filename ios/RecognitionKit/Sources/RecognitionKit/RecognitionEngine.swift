@@ -307,5 +307,9 @@ public struct RecognitionEngine {
     }
 
     /// One CIContext for orientation baking, reused across calls to avoid re-allocating GPU/CPU state.
-    private static let uprightContext = CIContext(options: nil)
+    /// `cacheIntermediates: false` is critical: this context does a single `createCGImage` per call and
+    /// never benefits from cross-call intermediates, but the default cache otherwise accumulates large
+    /// GPU/IOSurface buffers across every frame (the autorelease pool never frees them) — on the bench
+    /// that grew unbounded to tens of GB, and in the app it would creep up over a long capture session.
+    private static let uprightContext = CIContext(options: [.cacheIntermediates: false])
 }

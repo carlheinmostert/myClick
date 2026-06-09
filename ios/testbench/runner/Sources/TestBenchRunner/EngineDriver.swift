@@ -22,8 +22,10 @@ import RecognitionKit
 
 let RECOGNITION_THRESHOLD: Double = Matcher.defaultThreshold
 
-/// One shared CIContext for rasterising images (reused by the renderer).
-let sharedCIContext = CIContext(options: nil)
+/// One shared CIContext for rasterising images (reused by the renderer). `cacheIntermediates: false`
+/// stops it accumulating GPU/IOSurface buffers across the batch's images (the bench leak); the renderer
+/// also clearCaches() after each render as belt-and-suspenders.
+let sharedCIContext = CIContext(options: [.cacheIntermediates: false])
 
 enum PipelineError: Error {
     case cannotLoadImage(URL)

@@ -89,6 +89,14 @@ final class BatchRunner {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
 
         for photoURL in allItems {
+            // Per-image autorelease pool. Without it, every image's CoreGraphics / CoreImage /
+            // Vision / CoreML temporaries autorelease into the top-level pool and are never drained
+            // during the run — and NEVER in --server mode, where RunLoop.main.run() follows and the
+            // top-level pool lives for the whole process. The bench ballooned to ~27GB (which the
+            // long-lived verdict server then held idle, causing OOM). Draining per image bounds the
+            // footprint to one image's working set. NOTE: inside this closure, use `return` (not
+            // `continue`) to skip to the next image.
+            autoreleasepool {
             let photoName = photoURL.deletingPathExtension().lastPathComponent
             print("  -> \(photoURL.lastPathComponent)")
 
@@ -96,7 +104,7 @@ final class BatchRunner {
             guard let hash = hashForURL[photoURL],
                   let testCaseNumber = numberForHash[hash] else {
                 fputs("    [WARN] No registry entry for \(photoURL.lastPathComponent) — skipping\n", stderr)
-                continue
+                return
             }
 
             // Run viewfinder pipeline.
@@ -108,7 +116,7 @@ final class BatchRunner {
                 )
             } catch {
                 fputs("    [WARN] Viewfinder pipeline failed: \(error)\n", stderr)
-                continue
+                return
             }
 
             // Run post-shutter pipeline.
@@ -120,7 +128,7 @@ final class BatchRunner {
                 )
             } catch {
                 fputs("    [WARN] Post-shutter pipeline failed: \(error)\n", stderr)
-                continue
+                return
             }
 
             func describe(_ faces: [FaceResult]) -> String {
@@ -158,7 +166,7 @@ final class BatchRunner {
                 try saveJPEG(psImage, to: postShutterImageURL)
             } catch {
                 fputs("    [WARN] Image render failed: \(error)\n", stderr)
-                continue
+                return
             }
 
             // Write JSON sidecar.
@@ -175,7 +183,7 @@ final class BatchRunner {
                 try sidecarData.write(to: sidecarURL)
             } catch {
                 fputs("    [WARN] Could not write sidecar: \(error)\n", stderr)
-                continue
+                return
             }
 
             manifestEntries.append(ManifestEntry(
@@ -185,6 +193,7 @@ final class BatchRunner {
                 viewfinderImagePath: viewfinderImageName,
                 postshutterImagePath: postShutterImageName
             ))
+            }  // end per-image autoreleasepool
         }
 
         // Write manifest.

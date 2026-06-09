@@ -15,7 +15,7 @@ func renderAnnotatedImage(
     sourceURL: URL,
     faceResults: [FaceResult],
     label pipelineLabel: String
-) throws -> NSImage {
+) throws -> NSBitmapImageRep {
     // Load the base image in the SAME upright space the engine detected in: apply
     // the file's EXIF orientation to the raw pixels. FaceResult boxes are normalised
     // bottom-left in this upright space, so the drawn rects line up.
@@ -44,16 +44,33 @@ func renderAnnotatedImage(
     guard let cg = sharedCIContext.createCGImage(composited, from: extent) else {
         throw RenderError.cannotEncodeJPEG
     }
+    // Drop the CIContext's cached intermediate buffers after each full-res render. A shared/global
+    // CIContext reused across many large images accumulates GPU/IOSurface buffers the autorelease pool
+    // never frees — the batch ballooned to multi-GB. clearCaches() bounds it to one render's working set.
+    sharedCIContext.clearCaches()
 
     let size = NSSize(width: w, height: h)
-    let resultImage = NSImage(size: size)
-    resultImage.lockFocus()
-    defer { resultImage.unlockFocus() }
+    // Draw into an EXPLICIT 1x bitmap rep instead of NSImage.lockFocus(). lockFocus allocates a backing
+    // store at the screen's retina scale (2x => 4x the pixels), and the NSImage plus its cached lockFocus
+    // context were not freed per image — the batch leaked ~1GB/image and spiked ~2GB per render. An
+    // explicit 1x rep, JPEG-encoded directly from it (no tiffRepresentation round-trip), bounds the
+    // render to one frame's working set.
+    guard let rep = NSBitmapImageRep(
+              bitmapDataPlanes: nil, pixelsWide: Int(w), pixelsHigh: Int(h),
+              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+              colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+          let nsCtx = NSGraphicsContext(bitmapImageRep: rep)
+    else {
+        throw RenderError.cannotEncodeJPEG
+    }
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = nsCtx
+    defer { NSGraphicsContext.restoreGraphicsState() }
 
-    // Draw the obscured base (NSImage.draw renders upright regardless of context).
+    // Draw the obscured base (non-flipped, bottom-left origin — same as the old lockFocus context).
     NSImage(cgImage: cg, size: size).draw(in: NSRect(origin: .zero, size: size))
 
-    let ctx = NSGraphicsContext.current!.cgContext
+    let ctx = nsCtx.cgContext
 
     for face in faceResults {
         guard face.box.count == 4 else { continue }
@@ -92,7 +109,7 @@ func renderAnnotatedImage(
     NSAttributedString(string: pipelineLabel, attributes: headerAttrs)
         .draw(at: CGPoint(x: 8, y: h - 20))
 
-    return resultImage
+    return rep
 }
 
 /// Pixellates a single rectangular region of a CIImage and composites it back
@@ -107,11 +124,10 @@ private func obscure(region: CGRect, in image: CIImage) -> CIImage {
     return pixellated.cropped(to: region).composited(over: image)
 }
 
-func saveJPEG(_ image: NSImage, to url: URL) throws {
-    guard let tiff = image.tiffRepresentation,
-          let bitmap = NSBitmapImageRep(data: tiff),
-          let jpeg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.88])
-    else {
+func saveJPEG(_ rep: NSBitmapImageRep, to url: URL) throws {
+    // Encode straight from the bitmap rep — no tiffRepresentation -> NSBitmapImageRep(data:) round-trip,
+    // which held two extra full-res uncompressed copies per save.
+    guard let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.88]) else {
         throw RenderError.cannotEncodeJPEG
     }
     try jpeg.write(to: url)
