@@ -86,6 +86,7 @@
       "blurb": "Working process and deprecated documents.",
       "items": [
         { "file": "docs/publish-to-mirror.md", "title": "Publishing to the mirror", "desc": "How code flows from the private working repo to the public mirror (ADR-0003)." },
+        { "file": "docs/CHECKPOINT_2026-06-08-light-table-pocket.md", "title": "Checkpoint — Light Table pocket built", "desc": "Autonomous overnight session record (2026-06-08): the Light Table's encrypted pocket taken from spec to built, tested foundation (ADR-0006, plan, PR #170, 27/27 tests). Decision log, honest limitations, and what's next." },
         { "file": "docs/HANDOVER.md", "title": "Original handover", "desc": "The first session handover. Superseded by the founding brief.", "badge": "deprecated" }
       ]
     }
