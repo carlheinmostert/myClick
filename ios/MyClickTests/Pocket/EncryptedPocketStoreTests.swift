@@ -58,6 +58,14 @@ final class EncryptedPocketStoreTests: XCTestCase {
         let id = try store.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
         try store.shred(id)
         XCTAssertEqual(try store.loadAll().count, 0)
-        XCTAssertThrowsError(try store.decryptOriginalForTesting(id))   // key gone
+        XCTAssertThrowsError(try store.decryptOriginal(id))   // key gone
+    }
+
+    func test_decryptOriginal_returnsTheStoredOriginal() throws {
+        let store = try makeStore()
+        let id = try store.putUndecided(original: solid(20, 90), render: solid(20, 200), faces: [])
+        let original = try store.decryptOriginal(id)
+        XCTAssertEqual(original.width, 20)
+        XCTAssertEqual(original.height, 20)
     }
 }

@@ -71,8 +71,8 @@ final class EncryptedPocketStore {
         try journal.upsert(record)
     }
 
-    /// Test-only: prove that after shred the original cannot be decrypted.
-    func decryptOriginalForTesting(_ id: UUID) throws -> CGImage {
+    /// Decrypt an item's original on demand (for re-review / manual face-fix).
+    func decryptOriginal(_ id: UUID) throws -> CGImage {
         guard let record = try journal.load().first(where: { $0.id == id }) else {
             throw StoreError.itemNotFound(id)
         }
