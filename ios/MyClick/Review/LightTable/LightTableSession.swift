@@ -6,6 +6,9 @@ import SwiftUI
 final class LightTableSession: ObservableObject {
     @Published private(set) var frames: [LightTableFrame] = []
     @Published var currentIndex: Int = 0
+    /// A user-facing message for the most recent failed action; nil when there's nothing to surface.
+    /// The view shows it as a banner and clears it (tap or auto-dismiss).
+    @Published var lastError: String?
     private var pendingShred: Set<UUID> = []
     private let store: EncryptedPocketStore
 

@@ -86,6 +86,7 @@ struct LightTableView: View {
 
             controls
             if let id = pendingUndo { undoBar(id) }
+            if let message = session.lastError { errorBanner(message) }
 
             if let frame = inspecting { inspectOverlay(frame) }
         }
@@ -93,6 +94,30 @@ struct LightTableView: View {
             try? session.load()
             playActivation()
         }
+    }
+
+    // MARK: error banner (a quiet, on-theme surface for a failed action — currently Develop only)
+
+    /// A frosted capsule at the top that names what went wrong in plain language. Auto-dismisses after a
+    /// few seconds, or on tap — both just clear `session.lastError`.
+    private func errorBanner(_ message: String) -> some View {
+        VStack {
+            Text(message)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 18).padding(.vertical, 12)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.horizontal, 24)
+                .padding(.top, 60)
+                .onTapGesture { session.lastError = nil }
+                .task {
+                    try? await Task.sleep(for: .seconds(4))
+                    session.lastError = nil
+                }
+            Spacer()
+        }
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     // MARK: the plate (static at rest; render hidden while its own strips shred)
@@ -306,7 +331,12 @@ struct LightTableView: View {
             .padding([.top, .leading], 18)
             Spacer()
             Button {
-                Task { try? await session.develop(using: saver) }
+                Task {
+                    do { try await session.develop(using: saver) }
+                    catch {
+                        session.lastError = "Couldn't develop your keepers to Photos. They're still on the table — try again."
+                    }
+                }
             } label: {
                 Text("Develop (\(session.keeperCount))")
                     .font(.headline).foregroundStyle(.black)
