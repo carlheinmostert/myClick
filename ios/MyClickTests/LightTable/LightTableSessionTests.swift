@@ -82,4 +82,41 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertEqual(try s.loadAll().count, 0)               // crypto-shredded
         XCTAssertThrowsError(try s.decryptOriginal(id))        // unrecoverable
     }
+
+    private final class SpySaver: PhotoSaving {
+        var saved = 0
+        func save(_ image: CGImage) async throws { saved += 1 }
+    }
+
+    func test_develop_printsKeepers_keepsUndecided() async throws {
+        let s = try store()
+        let keep = try s.putUndecided(original: img(), render: img(), faces: [])
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])   // undecided
+        let session = LightTableSession(store: s); try session.load()
+        try session.keep(keep)
+
+        let saver = SpySaver()
+        try await session.develop(using: saver)
+
+        XCTAssertEqual(saver.saved, 1)                       // one keeper printed
+        XCTAssertEqual(session.visibleFrames.count, 1)       // undecided remains
+        XCTAssertEqual(session.keeperCount, 0)               // developed frame left the table
+    }
+
+    func test_applyFaceFix_persistsAndReloads() throws {
+        let s = try store()
+        let id = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        let fixed = ReviewFace(rect: CGRect(x: 0, y: 0, width: 5, height: 5),
+                               isMatch: false, isHidden: true, source: .manual, shape: .ellipse)
+        try session.applyFaceFix(id: id, render: img(12), faces: [fixed])
+        XCTAssertEqual(session.visibleFrames.first { $0.id == id }?.faces.count, 1)
+    }
+
+    func test_decryptOriginal_forFaceFix() throws {
+        let s = try store()
+        let id = try s.putUndecided(original: img(16), render: img(8), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        XCTAssertEqual(try session.original(of: id).width, 16)
+    }
 }

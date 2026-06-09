@@ -43,6 +43,22 @@ final class LightTableSession: ObservableObject {
         try load()
     }
 
+    /// Develop: print the grease-penciled keepers to Apple Photos (the store's commit).
+    /// Keepers leave the table (originals shredded); undecided frames stay.
+    func develop(using saver: PhotoSaving) async throws {
+        try await store.commit(using: saver)
+        try load()
+    }
+
+    /// The original, for entering inspect / face-fix on a persisted frame.
+    func original(of id: UUID) throws -> CGImage { try store.decryptOriginal(id) }
+
+    /// Persist a manual face-fix (re-obscured render + corrected faces).
+    func applyFaceFix(id: UUID, render: CGImage, faces: [ReviewFace]) throws {
+        try store.update(id, render: render, faces: faces.map(FaceBridge.record))
+        try load()
+    }
+
     private func clampIndex() {
         if currentIndex >= visibleFrames.count { currentIndex = max(0, visibleFrames.count - 1) }
     }
