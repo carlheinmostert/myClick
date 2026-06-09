@@ -29,4 +29,28 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertEqual(session.visibleFrames.count, 2)
         XCTAssertEqual(session.keeperCount, 0)
     }
+
+    func test_keep_thenUnkeep_togglesStateAndCount() throws {
+        let s = try store()
+        let id = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s)
+        try session.load()
+
+        try session.keep(id)
+        XCTAssertEqual(session.keeperCount, 1)
+        XCTAssertTrue(session.visibleFrames.first { $0.id == id }?.isKept ?? false)
+
+        try session.unkeep(id)
+        XCTAssertEqual(session.keeperCount, 0)
+    }
+
+    func test_keep_persistsToStore() throws {
+        let s = try store()
+        let id = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s)
+        try session.load(); try session.keep(id)
+        // a fresh session over the same store sees the stamp
+        let again = LightTableSession(store: s); try again.load()
+        XCTAssertEqual(again.keeperCount, 1)
+    }
 }

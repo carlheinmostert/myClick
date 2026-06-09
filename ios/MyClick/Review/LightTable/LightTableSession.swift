@@ -20,6 +20,9 @@ final class LightTableSession: ObservableObject {
         clampIndex()
     }
 
+    func keep(_ id: UUID) throws { try store.stamp(id); try load() }
+    func unkeep(_ id: UUID) throws { try store.unstamp(id); try load() }
+
     private func clampIndex() {
         if currentIndex >= visibleFrames.count { currentIndex = max(0, visibleFrames.count - 1) }
     }
