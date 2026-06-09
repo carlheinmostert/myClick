@@ -92,13 +92,17 @@ struct ViewfinderView: View {
     /// "close at hand"). Previously it was tucked at the shutter's bottom-right (issue #71); the corner
     /// placement reads as its own affordance. Icon + count only, so it counter-rotates with the rest of
     /// the chrome to stay upright in both orientations (build-56 rule: glyphs rotate, text labels don't).
+    /// The persistent Light Table count — the pocket is the source of truth, not the in-memory tray,
+    /// so the home pill stays coherent across relaunch, shred, and develop.
+    private var reviewCount: Int { model.lightTable?.visibleFrames.count ?? 0 }
+
     @ViewBuilder private var reviewPill: some View {
         Button {
             showReview = true
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "photo.stack")
-                Text("\(queue.count)").monospacedDigit()
+                Text("\(reviewCount)").monospacedDigit()
             }
             .font(.subheadline.bold())
             // No coral anywhere (issue #135): the review pill is now a white capsule with black
@@ -111,7 +115,7 @@ struct ViewfinderView: View {
             .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
         }
         .accessibilityLabel("Review queue")
-        .accessibilityValue("\(queue.count) to review")
+        .accessibilityValue("\(reviewCount) to review")
     }
 
     var body: some View {
@@ -168,7 +172,7 @@ struct ViewfinderView: View {
             // clearly thumb-reachable and distinct from the shutter). Tapping it opens the review screen.
             // Only shown when something is waiting to be reviewed.
             .overlay(alignment: .bottomTrailing) {
-                if queue.count > 0 {
+                if reviewCount > 0 {
                     reviewPill
                         .padding(.trailing, 20)
                         .padding(.bottom, 40)

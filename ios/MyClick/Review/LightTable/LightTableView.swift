@@ -322,20 +322,16 @@ struct LightTableView: View {
     private var controls: some View {
         VStack {
             HStack {
-                Button(action: switchOff) {        // the light switch — reverse, then the table persists
-                    HStack(spacing: 6) {
-                        Image(systemName: "power")
-                        Text("Switch off")
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(.black.opacity(0.5), in: Capsule())
-                    .overlay(Capsule().stroke(.white.opacity(0.3), lineWidth: 1))
+                Button(action: switchOff) {        // the light switch — icon only, reverse then the table persists
+                    Image(systemName: "power")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 46, height: 46)
+                        .background(.black.opacity(0.5), in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
                 }
                 Spacer()
             }
-            .padding([.top, .leading], 18)
             Spacer()
             Button {
                 Task {
@@ -353,6 +349,9 @@ struct LightTableView: View {
             .disabled(session.keeperCount == 0)
             .padding(.bottom, 34)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 18)
+        .padding(.top, 8)
         .foregroundStyle(.white)
         .opacity(activated ? 1 : 0)
     }

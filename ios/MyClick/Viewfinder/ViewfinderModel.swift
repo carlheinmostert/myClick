@@ -5,6 +5,7 @@ import UIKit
 import AudioToolbox
 import RecognitionKit
 import os
+import Combine
 
 /// Owns the live camera, the shared detect-blur trunk, and the shutter path.
 /// Not @MainActor: the camera delivers frames on a background queue; we process there and
@@ -60,6 +61,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// in which case the Light Table is unavailable but the in-memory review tray still works.
     let pocketStore: EncryptedPocketStore?
     let lightTable: LightTableSession?
+    /// Forwards the Light Table session's changes so the viewfinder pill (which observes this model)
+    /// re-renders when the persistent table changes — keep / shred / develop / launch-load.
+    private var lightTableObserver: AnyCancellable?
     /// The obscurer used to render a captured item into its persisted pocket render — the same
     /// person-segmentation path the review tray uses, so the pocket render matches the tray render.
     private let pocketObscurer: ImageObscuring = SegmentationObscurer()
@@ -129,6 +133,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
         camera.onSwitchingChanged = { [weak self] value in self?.isSwitching = value }
         refreshRoster()
         startObservingOrientation()
+        // Reflect the persistent Light Table count on the viewfinder pill from launch, and keep it live
+        // as the table changes (keep / shred / develop): the pocket is the source of truth, not the
+        // in-memory tray. Forward the session's changes so the observing view re-renders.
+        try? lightTable?.load()
+        lightTableObserver = lightTable?.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
     /// Build the encrypted pocket store under Application Support (`.../pocket`), keyed by the
