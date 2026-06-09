@@ -26,6 +26,7 @@ struct LightTableView: View {
     var onPowerOff: () -> Void              // the light switch: dismiss; the table persists
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
@@ -93,6 +94,26 @@ struct LightTableView: View {
         .onAppear {
             try? session.load()
             playActivation()
+        }
+        // Persist a deferred (undo-window) shred before the app backgrounds — otherwise a quick kill
+        // loses the crypto-shred and the photo reappears on relaunch.
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { commitPendingShred() }
+        }
+        // The light switch — icon only, pinned in the safe area at top-left so it can never tuck behind
+        // the status bar / Dynamic Island. Tapping it switches off; the table persists.
+        .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
+            Button(action: switchOff) {
+                Image(systemName: "power")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(.black.opacity(0.5), in: Circle())
+                    .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
+            }
+            .padding(.leading, 18)
+            .padding(.top, 6)
+            .opacity(activated ? 1 : 0)
         }
     }
 
@@ -190,10 +211,21 @@ struct LightTableView: View {
         withAnimation(ease) { activated = true }
     }
 
+    /// Commit a deferred (undo-window) shred now — called before a new shred, switch-off, develop, or the
+    /// app backgrounding — so the crypto-shred actually persists instead of being lost when the 4s window
+    /// never fires (a quick app-kill, or a second shred overwriting the single undo slot).
+    private func commitPendingShred() {
+        undoTask?.cancel()
+        guard let id = pendingUndo else { return }
+        pendingUndo = nil
+        try? session.confirmShred(id)
+    }
+
     /// Beat 5: reverse of activation (plate lowers, backlight dims), then dismiss.
     private func switchOff() {
         guard !switchingOff else { return }
         switchingOff = true
+        commitPendingShred()         // persist a deferred shred before leaving the table
         if reduceMotion {
             withAnimation(.easeInOut(duration: 0.2)) { activated = false }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { onPowerOff() }
@@ -268,6 +300,7 @@ struct LightTableView: View {
     /// 4s undo window / `confirmShred` / `cancelShred` behaviour is unchanged.
     private func startShred() {
         guard let f = current, shred == nil else { return }
+        commitPendingShred()         // a previous deferred shred persists now (single undo slot)
         let id = f.id
         let render = f.render
 
@@ -321,19 +354,9 @@ struct LightTableView: View {
 
     private var controls: some View {
         VStack {
-            HStack {
-                Button(action: switchOff) {        // the light switch — icon only, reverse then the table persists
-                    Image(systemName: "power")
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 46, height: 46)
-                        .background(.black.opacity(0.5), in: Circle())
-                        .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
-                }
-                Spacer()
-            }
             Spacer()
             Button {
+                commitPendingShred()      // persist a deferred shred before files leave for Photos
                 Task {
                     do { try await session.develop(using: saver) }
                     catch {
@@ -350,8 +373,6 @@ struct LightTableView: View {
             .padding(.bottom, 34)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 18)
-        .padding(.top, 8)
         .foregroundStyle(.white)
         .opacity(activated ? 1 : 0)
     }
