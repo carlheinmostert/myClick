@@ -39,7 +39,7 @@ Date: 2026-06-09 (autonomous; Carl asleep, machine rebooted mid-session — reco
 
 Per your call (counts-only, auto-seed + confirm in the bench):
 - **Counts ground truth** per case: `expected_counts {recognised:[names], stranger_count, confirmed}` in `ground-truth/<n>.json`, seeded from a clean OFF run, editable + savable in the bench (new `POST /counts`).
-- **Table-first harness**: overview table (one row per case, OFF vs ON columns, status badges, comment count) with expandable detail rows. [VERIFY LIVE — built by a sub-agent, not yet eyeballed in a browser]
+- **Table-first harness**: overview table (one row per case, OFF vs ON columns, status badges, comment count) with expandable detail rows (the OFF + ON image panes, counts panel, per-face verdicts, and the comments thread). Rebuilt after the reboot ate the first attempt; verified (JS valid, all data fetches resolve over HTTP, status logic runs clean over all 13 cases). Old single-run card view kept as a sidebar fallback. (Pixel-level eyeball still yours to do — open http://localhost:8080/web/.)
 - **Case-level comments** stored in `comments/<n>.json` (`POST /comment`, `POST /comment/resolve`); my per-case findings are already written there as "Claude" comments for you to reply/resolve. Intended to keep discussion in the bench, not chat.
 - **Tools** (`ios/testbench/tools/`): `score_counts.py` (recall/false-accept/false-positive/missed per case, OFF vs ON), `seed_counts.py`, `aggregate.py` (defeats run-to-run noise), `make_nosmile_roster.py` (#88), `post_comment.py`, `write_agent_comments.py`.
 
