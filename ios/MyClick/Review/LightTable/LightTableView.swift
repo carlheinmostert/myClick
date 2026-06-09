@@ -89,78 +89,89 @@ struct LightTableView: View {
     }
 
     var body: some View {
-        ZStack {
-            FrostedViewfinderBackdrop(frame: liveFrame)
-                // Beat 1 + 5: the backlit glass ramps in first / dims on switch-off. A subtle warm bloom
-                // (extra brightness as it forms, settling back) reads as the bulb coming up to temperature.
-                .opacity(activated ? 1 : 0)
-                .brightness(activated ? 0 : 0.12)
-
-            if current != nil {
-                // The filmstrip is wider than the screen on purpose (neighbour negatives spill past both
-                // edges). Host it inside a screen-sized `Color.clear` so that spill is VISUAL ONLY and does
-                // not expand the ZStack's width — otherwise the top-leading power switch aligns to the
-                // spilled strip's far-left edge and slides ~280pt off-screen (the build-344/345 regression).
-                Color.clear
-                    .overlay {
-                        filmstrip
-                            // The outer cross-dissolve (ViewfinderView) IS the warm-up now; the strip just
-                            // FORMS in place — a gentle fade + scale settle, with NO bottom-up slide.
-                            .scaleEffect(activated ? 1 : 0.92)
-                            .opacity(activated ? 1 : 0)
-                            .gesture(dragGesture)
-                    }
-            } else {
-                emptyState
-            }
-
-            if let id = pendingUndo { undoBar(id) }
-            if let message = session.lastError { errorBanner(message) }
-
-            if let frame = inspecting { inspectOverlay(frame) }
-        }
-        // Fill the whole screen so the centred filmstrip stays vertically centred and the top-leading
-        // power switch pins to the screen top. The removed Develop control (a maxWidth/maxHeight VStack)
-        // used to force this size implicitly; without an explicit fill the ZStack collapses toward its
-        // content and the plate + switch slide off-centre (the build-344 regression).
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear {
-            try? session.load()
-            playActivation()
-        }
-        // Persist a deferred (undo-window) shred before the app backgrounds — otherwise a quick kill
-        // loses the crypto-shred and the photo reappears on relaunch.
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { commitPendingShred() }
-        }
-        // The light switch — icon only, pinned in the safe area at top-left so it can never tuck behind
-        // the status bar / Dynamic Island. Tapping it switches off; the table persists.
-        .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
-            Button(action: switchOff) {
-                Image(systemName: "power")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 46, height: 46)
-                    .background(.black.opacity(0.5), in: Circle())
-                    .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
-            }
-            .padding(.leading, 18)
-            .padding(.top, 6)
-            .opacity(activated ? 1 : 0)
-        }
-        // The drying line floats along the bottom as an OVERLAY, not a `.safeAreaInset`: a bottom inset
-        // reshapes the safe area and shoves the centred negative off-centre (part of the build-344
-        // regression). As an overlay it hangs at the bottom edge without touching the filmstrip's layout.
-        // Only present once a print has been kept; switch-off develops it and clears it. The kept
-        // thumbnails are the matched-geometry destinations for the keep-and-hang fly (see `keepAndHang`).
-        .overlay(alignment: .bottom) {
-            if !session.keptFrames.isEmpty {
-                DryingLine(frames: session.keptFrames,
-                           namespace: lineNS,
-                           reduceMotion: reduceMotion,
-                           onTakeBack: takeBack)
+        // PIN the surface to the MEASURED screen size. The filmstrip is intentionally wider than the
+        // screen (neighbours spill past both edges); on a real device that spill was expanding the surface
+        // past the screen width, so every LEFT-anchored element (the power switch, the drying line) slid
+        // off the left edge while the centred plate still looked fine — exactly Carl's report. A hard
+        // `.frame(width:)` from the GeometryReader can't be overridden by oversized content, so the surface
+        // is EXACTLY the screen and the left-anchored chrome stays on-screen. (The simulator computed the
+        // width differently and hid this; the device exposed it. `maxWidth: .infinity` was not enough.)
+        GeometryReader { geo in
+            ZStack {
+                FrostedViewfinderBackdrop(frame: liveFrame)
+                    // Beat 1 + 5: the backlit glass ramps in first / dims on switch-off. A subtle warm bloom
+                    // (extra brightness as it forms, settling back) reads as the bulb coming up to temperature.
                     .opacity(activated ? 1 : 0)
-                    .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
+                    .brightness(activated ? 0 : 0.12)
+
+                if current != nil {
+                    // The filmstrip spills past both edges on purpose. Host it inside a `Color.clear` so the
+                    // spill is VISUAL ONLY and does not expand the pinned surface.
+                    Color.clear
+                        .overlay {
+                            filmstrip
+                                // The outer cross-dissolve (ViewfinderView) IS the warm-up now; the strip just
+                                // FORMS in place — a gentle fade + scale settle, with NO bottom-up slide.
+                                .scaleEffect(activated ? 1 : 0.92)
+                                .opacity(activated ? 1 : 0)
+                                .gesture(dragGesture)
+                        }
+                } else {
+                    emptyState
+                }
+
+                if let id = pendingUndo { undoBar(id) }
+                if let message = session.lastError { errorBanner(message) }
+
+                // TEMP on-device geometry readout (REMOVE): a device screenshot of this shows what the
+                // layout actually computes (surface size + safe-area insets), so we stop guessing blind.
+                Text("scr \(Int(geo.size.width))x\(Int(geo.size.height))  safe T\(Int(geo.safeAreaInsets.top)) B\(Int(geo.safeAreaInsets.bottom)) L\(Int(geo.safeAreaInsets.leading))")
+                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.yellow)
+                    .padding(6)
+                    .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 5))
+                    .allowsHitTesting(false)
+
+                if let frame = inspecting { inspectOverlay(frame) }
+            }
+            // The hard pin: exactly the screen, never wider (the fix for the off-screen left-anchored chrome).
+            .frame(width: geo.size.width, height: geo.size.height)
+            .onAppear {
+                try? session.load()
+                playActivation()
+            }
+            // Persist a deferred (undo-window) shred before the app backgrounds — otherwise a quick kill
+            // loses the crypto-shred and the photo reappears on relaunch.
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { commitPendingShred() }
+            }
+            // The light switch — icon only, pinned in the safe area at top-left. Anchored to the PINNED
+            // (screen-width) surface above, so the over-wide filmstrip can no longer drag it off-screen.
+            .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
+                Button(action: switchOff) {
+                    Image(systemName: "power")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 46, height: 46)
+                        .background(.black.opacity(0.5), in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
+                }
+                .padding(.leading, 18)
+                .padding(.top, 6)
+                .opacity(activated ? 1 : 0)
+            }
+            // The drying line floats along the bottom, anchored to the pinned surface so its prints stay
+            // on-screen. Only present once a print has been kept; switch-off develops it and clears it. The
+            // kept thumbnails are the matched-geometry destinations for the keep-and-hang fly.
+            .overlay(alignment: .bottom) {
+                if !session.keptFrames.isEmpty {
+                    DryingLine(frames: session.keptFrames,
+                               namespace: lineNS,
+                               reduceMotion: reduceMotion,
+                               onTakeBack: takeBack)
+                        .opacity(activated ? 1 : 0)
+                        .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
+                }
             }
         }
     }
