@@ -416,6 +416,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// name = the active eyewear variant tagged onto every capture this pass commits. Read on the camera
     /// queue at commit time so the tag is applied without hopping to main.
     private var workingVariant: String?
+    /// Whether the CURRENT pass's eyewear occludes the eyes (sunglasses / goggles; spec §13, the
+    /// sunglasses trust tier). Lock-guarded alongside `workingVariant` and read on the camera queue at
+    /// commit time so every capture this pass commits is stamped with the right `occludesEyes` bit. The
+    /// base no-glasses set is ALWAYS `false` (eyes visible); a named variant carries the user's explicit
+    /// one-bit declaration set when the pass started. Never inferred from the variant name or the pixels.
+    private var workingOccludesEyes = false
     /// The wider in-memory review snapshots, one per filled slot (context crop + matcher-rect + score).
     /// Held ONLY here until confirm/cancel/dismiss/recapture, then zeroed. NEVER written to disk.
     private var reviews: [EnrolmentPose: SlotReview] = [:]
@@ -727,6 +733,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         captures.removeAll()
         completedCaptures.removeAll()   // drop every banked pass (base + variants) for the fresh start
         workingVariant = nil            // back to the mandatory no-glasses base pass
+        workingOccludesEyes = false     // the base pass never occludes the eyes (spec §13)
         reviews.removeAll()
         windowStats.removeAll()   // dev display state: cleared alongside the review snapshots
         captureWindow = nil   // drop any in-flight best frame
@@ -763,6 +770,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         captures.removeAll()
         completedCaptures.removeAll()   // the next person starts with no banked passes
         workingVariant = nil            // the next person starts on the mandatory no-glasses base pass
+        workingOccludesEyes = false     // the base pass never occludes the eyes (spec §13)
         reviews.removeAll()
         windowStats.removeAll()   // dev display state: cleared for the fresh person
         captureWindow = nil   // drop any in-flight best frame from the previous person
@@ -819,9 +827,17 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// never bank a pass under an unnamed/duplicate variant.
     ///
     /// The banked pass's captures already carry their own variant tag (nil for the base set, the prior
-    /// variant's name for an earlier variant), so appending them to `completedCaptures` preserves the full
-    /// labelled history. The new pass's cells start empty and will commit tagged with `variant`.
-    func beginVariant(named rawName: String) {
+    /// variant's name for an earlier variant) and `occludesEyes` bit, so appending them to
+    /// `completedCaptures` preserves the full labelled history. The new pass's cells start empty and
+    /// will commit tagged with `variant` and the supplied `occludesEyes`.
+    ///
+    /// - Parameter occludesEyes: whether this eyewear COVERS the eyes (sunglasses / goggles; spec §13, the
+    ///   sunglasses trust tier). The user's explicit one-bit declaration — never inferred from the free-text
+    ///   name or the pixels. `true` holds every capture this pass commits to the matcher's stricter bar so a
+    ///   sunglasses template can never wave a stranger through. Defaults to `false` (eyes visible — bare or
+    ///   clear/reading glasses). The base no-glasses set is never started via this path, so it is always
+    ///   `false`.
+    func beginVariant(named rawName: String, occludesEyes: Bool = false) {
         let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isVariantNameTaken(trimmed) else { return }
         // "Add variant" re-arms instantly (no countdown), exactly like "Next"; defensively cancel any stray
@@ -836,7 +852,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
         reviews.removeAll()
         windowStats.removeAll()
         captureWindow = nil
-        workingVariant = trimmed   // every capture this pass commits is tagged with the new variant
+        workingVariant = trimmed              // every capture this pass commits is tagged with the new variant
+        workingOccludesEyes = occludesEyes    // ...and stamped with the eyes-occluded bit for the trust tier
         workingPhase = .harvesting
         qualityStreak = 0
         framesSinceProgress = 0
@@ -1129,12 +1146,16 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
 
         // Tag the capture with the pass's variant (nil for the base no-glasses set; the named eyewear
-        // variant otherwise — Refs #92). Read under the lock so the camera-queue commit sees the variant
+        // variant otherwise — Refs #92) and the eyes-occluded bit (sunglasses / goggles -> the matcher's
+        // stricter bar; spec §13). Both read under the lock so the camera-queue commit sees exactly what
         // the UI set when this pass started.
-        lock.lock(); let variant = workingVariant; lock.unlock()
+        lock.lock()
+        let variant = workingVariant
+        let occludesEyes = workingOccludesEyes
+        lock.unlock()
         let capture = QualityCapture(pose: w.slot.name, embedding: embedding,
                                      score: w.bestScore, yaw: w.bestYaw, pitch: w.bestPitch,
-                                     variant: variant)
+                                     variant: variant, occludesEyes: occludesEyes)
         // The WIDER review snapshot: context crop + matcher-rect (for the dashed marker) + score. Memory only.
         let snapshot = makeReviewSnapshot(frame: w.bestFrame, face: w.bestFace, score: w.bestScore)
         // DEV instrumentation: the seed-vs-best stat for this committed window. Transient display state only —

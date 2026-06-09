@@ -29,23 +29,38 @@ public struct QualityCapture: Codable, Equatable, Sendable {
     /// user-named additive pass (e.g. "reading glasses", "sunglasses"). Never auto-detected.
     public let variant: String?
 
+    /// Whether the eyewear in this capture's pass OCCLUDES THE EYES (sunglasses, ski goggles, anything
+    /// opaque over the eye region) — the single most discriminative facial region (Refs #92 / spec §13,
+    /// the sunglasses trust tier). `false` for the base no-glasses set and for clear/reading glasses
+    /// (the eyes are still visible); `true` only when the user marked the pass as eye-covering. This is
+    /// NOT inferred from a typed variant name or detected from pixels — there is no glasses detector and
+    /// the free-text variant name is open-ended ("NASA sunglasses", "ski goggles") — it is the user's
+    /// explicit one-bit declaration, set when the pass starts. The `Matcher` reads it to hold an
+    /// eyes-occluded capture to a STRICTER bar than a bare/reading match, so a sunglasses template can
+    /// never wave a stranger through (eyes-occluded captures are less discriminative and so carry more
+    /// false-accept risk). Independent of `variant`: the base set is always `false`.
+    public let occludesEyes: Bool
+
     public init(pose: String, embedding: Embedding, score: Double, yaw: Double, pitch: Double,
-                variant: String? = nil) {
+                variant: String? = nil, occludesEyes: Bool = false) {
         self.pose = pose
         self.embedding = embedding
         self.score = score
         self.yaw = yaw
         self.pitch = pitch
         self.variant = variant
+        self.occludesEyes = occludesEyes
     }
 
     private enum CodingKeys: String, CodingKey {
-        case pose, embedding, score, yaw, pitch, variant
+        case pose, embedding, score, yaw, pitch, variant, occludesEyes
     }
 
     /// Custom decode so a pre-#92 roster (no `variant` key) loads as a base capture (`nil`) with no
     /// migration, and an empty-string variant normalises to `nil` (defensive — the UI mints non-empty
-    /// names, but an empty tag must read as "base", never as an unnamed variant).
+    /// names, but an empty tag must read as "base", never as an unnamed variant). The `occludesEyes` bit
+    /// (spec §13, the sunglasses trust tier) decodes leniently the same way: absent -> `false`, so a
+    /// pre-tier roster loads with every capture on the normal (non-stricter) bar with no migration.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         pose = try c.decode(String.self, forKey: .pose)
@@ -55,10 +70,13 @@ public struct QualityCapture: Codable, Equatable, Sendable {
         pitch = try c.decode(Double.self, forKey: .pitch)
         let rawVariant = try c.decodeIfPresent(String.self, forKey: .variant)
         variant = (rawVariant?.isEmpty == true) ? nil : rawVariant
+        occludesEyes = try c.decodeIfPresent(Bool.self, forKey: .occludesEyes) ?? false
     }
 
     /// Custom encode that OMITS `variant` for base captures, keeping the on-disk shape byte-identical
     /// to pre-#92 base rosters (no spurious `"variant": null` keys). Only named variants write the key.
+    /// Likewise `occludesEyes` is only written when `true`, so a base / non-occluding capture stays
+    /// byte-identical to a pre-tier roster (an absent key decodes back to `false`).
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(pose, forKey: .pose)
@@ -67,6 +85,7 @@ public struct QualityCapture: Codable, Equatable, Sendable {
         try c.encode(yaw, forKey: .yaw)
         try c.encode(pitch, forKey: .pitch)
         try c.encodeIfPresent(variant, forKey: .variant)
+        if occludesEyes { try c.encode(occludesEyes, forKey: .occludesEyes) }
     }
 
     /// Whether this capture belongs to the mandatory no-glasses base set (the canonical recall path).

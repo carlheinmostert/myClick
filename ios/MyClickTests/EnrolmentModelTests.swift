@@ -992,6 +992,48 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertEqual(person?.captures.filter { $0.variant == "sunglasses" }.count, n)
     }
 
+    func test_beginVariant_eyesCoveredPass_stampsOccludesEyesOnItsCaptures() {
+        // Spec §13 (the sunglasses trust tier): a variant pass marked eyes-covered stamps occludesEyes=true
+        // on every capture it commits, while the base set stays occludesEyes=false. The bit travels onto the
+        // QualityCaptures so the matcher can hold those templates to the stricter bar.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)   // base set: 6 captures, eyes visible
+
+        model.beginVariant(named: "sunglasses", occludesEyes: true)
+        drainMain()
+        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        drainMain()
+
+        let person = model.finishedPerson()
+        let base = person?.captures.filter { $0.isBase } ?? []
+        let sunnies = person?.captures.filter { $0.variant == "sunglasses" } ?? []
+        XCTAssertEqual(base.count, EnrolmentModel.allPoses.count, "the base captures survive the variant pass")
+        XCTAssertEqual(sunnies.count, EnrolmentModel.allPoses.count, "the sunglasses pass adds one tagged capture per grid cell")
+        XCTAssertTrue(base.allSatisfy { !$0.occludesEyes }, "the base set never occludes the eyes")
+        XCTAssertTrue(sunnies.allSatisfy { $0.occludesEyes },
+                      "an eyes-covered variant pass stamps occludesEyes=true on each capture")
+    }
+
+    func test_beginVariant_eyesVisiblePass_leavesOccludesEyesFalse() {
+        // A named variant whose eyes are still visible (reading/clear glasses) must NOT set the bit, so the
+        // tier only tightens recognition for genuinely eye-occluding eyewear. occludesEyes defaults to false.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+
+        model.beginVariant(named: "reading glasses")   // occludesEyes defaults to false
+        drainMain()
+        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        drainMain()
+
+        let person = model.finishedPerson()
+        let reading = person?.captures.filter { $0.variant == "reading glasses" } ?? []
+        XCTAssertEqual(reading.count, EnrolmentModel.allPoses.count, "the reading-glasses pass adds one tagged capture per grid cell")
+        XCTAssertTrue(reading.allSatisfy { !$0.occludesEyes },
+                      "an eyes-visible variant leaves occludesEyes false (normal bar)")
+    }
+
     func test_beginVariant_rejectsBlankAndDuplicateNames() {
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
