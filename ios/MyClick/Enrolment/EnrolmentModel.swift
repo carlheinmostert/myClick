@@ -363,6 +363,28 @@ final class EnrolmentModel: NSObject, ObservableObject {
     // TODO(tune-on-device): smile-acceptance threshold; tune with Carl against the live smile readout.
     static let smileThreshold: Double = 0.35
 
+    /// Subject-isolation dominance margin (PROTOCOL.md §4.1). When more than one face is in the enrolment
+    /// frame we may process ONLY the single DOMINANT face — the one clearly larger and more central than any
+    /// other — and we do so only if its prominence leads the runner-up's by this multiplicative margin. If no
+    /// face clears the margin (two faces of similar size/position) we skip the frame, fail-closed. 1.6 means
+    /// the subject must read ~60% more prominent than the next face: a strict first guess, deliberately set so
+    /// a bystander never accidentally banks. The dominance decision is GEOMETRY ONLY — it never embeds or runs
+    /// identity on the non-subject faces (§4.1's "never detected-for-identity" guarantee); only the chosen
+    /// subject is ever scored/embedded downstream.
+    // TODO(tune-on-device): strict by default per Carl; loosen if a comfortable close-up subject won't bank.
+    static let defaultDominanceMargin: CGFloat = 1.6
+
+    /// Centrality modulation weight for the prominence metric used in subject isolation. Prominence is
+    /// SIZE-LED and centrality only nudges it: `prominence = size * (1 + centralityWeight * centrality)`,
+    /// where `size` = box area / frame area and `centrality` (0...1) = 1 - the box centre's normalised
+    /// distance from the frame centre. Making centrality a multiplier ON size — rather than an additive term —
+    /// keeps size strictly DOMINANT: a much smaller face can NEVER out-prominence a much larger one on
+    /// position alone (a tiny dead-centre bystander must not beat the framed-up subject), while between
+    /// similar-sized faces the centred one still leads. At 0.25, a perfectly centred face reads at most 25%
+    /// more prominent than the same-size face at the frame's edge — a tie-breaker, not a size override.
+    // TODO(tune-on-device): prominence centrality modulation; strict size-led by default per Carl.
+    static let prominenceCentralityWeight: CGFloat = 0.25
+
     /// How far (each side) the face box is expanded to make the WIDER review snapshot, as a fraction of
     /// the box size, before clamping to the frame. ~0.9 gives real context around the face so the shot is
     /// judgeable. Does NOT affect the embedding (that is the unchanged `FaceAlignment.alignedCrop`).
@@ -573,6 +595,75 @@ final class EnrolmentModel: NSObject, ObservableObject {
         guard matches(pose, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront) else { return false }
         if pose == .smile { return smileSatisfied(face) }
         return true
+    }
+
+    // MARK: - Subject isolation (PROTOCOL.md §4.1)
+
+    /// The single DOMINANT face to enrol from a frame, or nil to skip the frame (fail-closed). This is the
+    /// subject-isolation gate from PROTOCOL.md §4.1: enrolment may accept a frame with more than one face only
+    /// when one face is clearly larger and more central than every other by a required margin; the chosen
+    /// subject is the ONLY face ever scored or embedded downstream, so a bystander's biometric is never
+    /// computed.
+    ///
+    /// - 0 faces -> nil.
+    /// - 1 face -> that face (trivially the subject; unchanged behaviour for the common solo case).
+    /// - 2+ faces -> the top-`prominence` face, returned ONLY if it leads the runner-up by `dominanceMargin`
+    ///   (`top.prominence >= dominanceMargin * secondBest.prominence`). Otherwise nil — two faces of similar
+    ///   size/position are ambiguous, so we skip rather than guess (fail-closed).
+    ///
+    /// Pure geometry: the decision reads bounding boxes/positions only and NEVER triggers an embedding or
+    /// identity lookup on any face — §4.1's "never detected-for-identity" guarantee for the non-subjects.
+    ///
+    /// - Parameters:
+    ///   - faces: the detected face boxes for this frame.
+    ///   - frameSize: the frame's pixel size, used to normalise size and centrality (`FaceBox.rect` is in
+    ///     source-image pixel coordinates, top-left origin). A non-positive size yields nil for the 2+ case.
+    ///   - dominanceMargin: the strict-by-default multiplicative lead the subject must hold over the runner-up.
+    static func subjectFace(among faces: [FaceBox],
+                            frameSize: CGSize,
+                            dominanceMargin: CGFloat = EnrolmentModel.defaultDominanceMargin) -> FaceBox? {
+        switch faces.count {
+        case 0:
+            return nil
+        case 1:
+            return faces[0]
+        default:
+            // Geometry only — score each box's prominence, never embed. A degenerate frame size can't be
+            // normalised against, so we can't establish dominance; fail-closed.
+            guard frameSize.width > 0, frameSize.height > 0 else { return nil }
+            let scored = faces.map { (face: $0, prominence: prominence(of: $0, in: frameSize)) }
+                              .sorted { $0.prominence > $1.prominence }
+            guard let top = scored.first else { return nil }
+            let runnerUp = scored[1]
+            // Strict lead required, else ambiguous -> skip. (A zero-prominence runner-up — both boxes empty —
+            // can't be cleared by any finite margin, so this also fails closed on degenerate boxes.)
+            guard top.prominence >= dominanceMargin * runnerUp.prominence else { return nil }
+            return top.face
+        }
+    }
+
+    /// A size-led prominence score for one face box, GEOMETRY ONLY: `size * (1 + centralityWeight *
+    /// centrality)`. `size` is the box's area as a fraction of the frame area (the DOMINANT term). `centrality`
+    /// is `1 - d`, where `d` is the box-centre's distance from the frame centre as a fraction of the
+    /// half-diagonal (a perfectly centred box scores 1, a corner box scores ~0). Centrality enters as a small
+    /// multiplier on size so it only nudges the ranking between similar-sized faces and can never let a much
+    /// smaller face out-prominence a much larger one. Comparable across faces in the same frame. Used only to
+    /// rank faces for subject isolation; never persisted, never embedded.
+    static func prominence(of face: FaceBox, in frameSize: CGSize) -> CGFloat {
+        guard frameSize.width > 0, frameSize.height > 0 else { return 0 }
+        let frameArea = frameSize.width * frameSize.height
+        let size = max(0, (face.rect.width * face.rect.height) / frameArea)
+
+        let frameCentre = CGPoint(x: frameSize.width / 2, y: frameSize.height / 2)
+        let boxCentre = CGPoint(x: face.rect.midX, y: face.rect.midY)
+        let dx = boxCentre.x - frameCentre.x
+        let dy = boxCentre.y - frameCentre.y
+        let halfDiagonal = hypot(frameSize.width, frameSize.height) / 2
+        let centrality = halfDiagonal > 0
+            ? max(0, 1 - hypot(dx, dy) / halfDiagonal)
+            : 0
+
+        return size * (1 + prominenceCentralityWeight * centrality)
     }
 
     // MARK: - Snapshot accessors + zeroing
@@ -977,10 +1068,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
             return
         }
 
-        // Require exactly one clear face with a pose. No face / multiple / no pose -> skip silently and
-        // reset the streak (fail loud, never fabricate a template). An OPEN window is NOT cancelled here:
-        // a dropped frame mid-window simply contributes no candidate; the window still commits its best
-        // when it elapses (the elapsed check above runs first, regardless of this frame having a face).
+        // Subject isolation (PROTOCOL.md §4.1). A frame with multiple faces is allowed only when ONE face is
+        // clearly dominant — larger and more central than every other by a strict margin; that single subject
+        // is the only face ever scored or embedded, so a bystander's biometric is never computed. No face,
+        // an ambiguous pair (no face clears the margin), or no pose -> skip silently and reset the streak
+        // (fail-closed, never fabricate a template). An OPEN window is NOT cancelled here: a dropped frame
+        // mid-window simply contributes no candidate; the window still commits its best when it elapses (the
+        // elapsed check above runs first, regardless of this frame having a usable subject).
         let faces: [FaceBox]
         do {
             faces = try pipeline.detectFaces(in: frame)
@@ -992,13 +1086,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
             if activeWindow == nil { resetStreak() }
             return
         }
-        guard faces.count == 1,
-              let yaw = faces[0].yaw, let pitch = faces[0].pitch else {
+        let frameSize = CGSize(width: frame.width, height: frame.height)
+        guard let face = Self.subjectFace(among: faces, frameSize: frameSize),
+              let yaw = face.yaw, let pitch = face.pitch else {
             publishLiveScore(nil)
             if activeWindow == nil { resetStreak() }
             return
         }
-        let face = faces[0]
 
         // STEP 2 — a window is open and not yet elapsed. Score the current frame against the windowing slot;
         // if it qualifies and beats the stored best, keep it as the new best. Lower / non-qualifying frames
