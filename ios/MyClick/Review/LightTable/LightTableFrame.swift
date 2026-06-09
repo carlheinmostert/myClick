@@ -5,10 +5,12 @@ import CoreGraphics
 /// plus the metadata needed to inspect / face-fix. The original is fetched on demand.
 struct LightTableFrame: Identifiable {
     let id: UUID
-    let render: CGImage
-    let state: PocketState
+    // `render`, `state`, and `faces` are `var` so a single frame can be patched in place after a
+    // store mutation — no full reload + AES-decrypt + JPEG-decode of the whole table per gesture.
+    var render: CGImage
+    var state: PocketState
     let createdAt: Date
-    let faces: [FaceRecord]
+    var faces: [FaceRecord]
 
     init(_ item: PocketItem) {
         id = item.id; render = item.render; state = item.state

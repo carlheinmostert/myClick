@@ -20,8 +20,20 @@ final class LightTableSession: ObservableObject {
         clampIndex()
     }
 
-    func keep(_ id: UUID) throws { try store.stamp(id); try load() }
-    func unkeep(_ id: UUID) throws { try store.unstamp(id); try load() }
+    // Mutators persist via the store, then patch the in-memory `frames` array in place rather than
+    // calling `load()` — `load()` re-decrypts and re-decodes every frame on the main actor (O(table
+    // size) per gesture). Patching keeps the visible state in sync without touching the disk-backed
+    // frames that didn't change.
+
+    func keep(_ id: UUID) throws {
+        try store.stamp(id)
+        if let i = frames.firstIndex(where: { $0.id == id }) { frames[i].state = .stamped }
+    }
+
+    func unkeep(_ id: UUID) throws {
+        try store.unstamp(id)
+        if let i = frames.firstIndex(where: { $0.id == id }) { frames[i].state = .undecided }
+    }
 
     /// Start the undo window: the frame leaves the strip but is not yet shredded.
     func requestShred(_ id: UUID) {
@@ -40,14 +52,18 @@ final class LightTableSession: ObservableObject {
     func confirmShred(_ id: UUID) throws {
         pendingShred.remove(id)
         try store.shred(id)
-        try load()
+        frames.removeAll { $0.id == id }
+        clampIndex()
     }
 
     /// Develop: print the grease-penciled keepers to Apple Photos (the store's commit).
     /// Keepers leave the table (originals shredded); undecided frames stay.
     func develop(using saver: PhotoSaving) async throws {
         try await store.commit(using: saver)
-        try load()
+        // Commit develops the stamped frames and shreds their originals; undecided frames stay — so
+        // dropping the stamped frames from `frames` mirrors the store without a full reload.
+        frames.removeAll { $0.state == .stamped }
+        clampIndex()
     }
 
     /// The original, for entering inspect / face-fix on a persisted frame.
@@ -55,8 +71,13 @@ final class LightTableSession: ObservableObject {
 
     /// Persist a manual face-fix (re-obscured render + corrected faces).
     func applyFaceFix(id: UUID, render: CGImage, faces: [ReviewFace]) throws {
-        try store.update(id, render: render, faces: faces.map(FaceBridge.record))
-        try load()
+        let records = faces.map(FaceBridge.record)
+        try store.update(id, render: render, faces: records)
+        // Patch the in-memory frame so the table shows the new render without a re-decode.
+        if let i = frames.firstIndex(where: { $0.id == id }) {
+            frames[i].render = render
+            frames[i].faces = records
+        }
     }
 
     private func clampIndex() {
