@@ -1,0 +1,26 @@
+import SwiftUI
+
+/// The Light Table's model: a persistent, pocket-backed session. No camera, no
+/// view chrome. Power on/off is view presentation; this owns the frames + decisions.
+@MainActor
+final class LightTableSession: ObservableObject {
+    @Published private(set) var frames: [LightTableFrame] = []
+    @Published var currentIndex: Int = 0
+    private var pendingShred: Set<UUID> = []
+    private let store: EncryptedPocketStore
+
+    init(store: EncryptedPocketStore) { self.store = store }
+
+    /// Frames the surface should show — excludes those mid-undo-window.
+    var visibleFrames: [LightTableFrame] { frames.filter { !pendingShred.contains($0.id) } }
+    var keeperCount: Int { visibleFrames.filter { $0.isKept }.count }
+
+    func load() throws {
+        frames = try store.loadAll().map(LightTableFrame.init)
+        clampIndex()
+    }
+
+    private func clampIndex() {
+        if currentIndex >= visibleFrames.count { currentIndex = max(0, visibleFrames.count - 1) }
+    }
+}
