@@ -87,6 +87,7 @@
       "items": [
         { "file": "docs/publish-to-mirror.md", "title": "Publishing to the mirror", "desc": "How code flows from the private working repo to the public mirror (ADR-0003)." },
         { "file": "docs/CHECKPOINT_2026-06-08-light-table-pocket.md", "title": "Checkpoint — Light Table pocket built", "desc": "Autonomous overnight session record (2026-06-08): the Light Table's encrypted pocket taken from spec to built, tested foundation (ADR-0006, plan, PR #170, 27/27 tests). Decision log, honest limitations, and what's next." },
+        { "file": "docs/autonomous-build-log-2026-06-09.md", "title": "Autonomous build log — enrolment slices", "desc": "Autonomous overnight run (2026-06-09): building the consolidated enrolment spec slice by slice. Standing decisions, per-slice decision logs, the dials I picked, verification, and the status board. Everything as PRs for review — nothing auto-merged.", "badge": "live" },
         { "file": "docs/HANDOVER.md", "title": "Original handover", "desc": "The first session handover. Superseded by the founding brief.", "badge": "deprecated" }
       ]
     }
