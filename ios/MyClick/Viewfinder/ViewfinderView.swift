@@ -98,7 +98,8 @@ struct ViewfinderView: View {
 
     @ViewBuilder private var reviewPill: some View {
         Button {
-            showReview = true
+            // Warm UP into the Light Table: a slow cross-dissolve in place over the live feed (issue #153).
+            withAnimation(.easeInOut(duration: 1.0)) { showReview = true }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "photo.stack")
@@ -248,20 +249,29 @@ struct ViewfinderView: View {
                 .padding(.top, 8)
             }
         }
-        .fullScreenCover(isPresented: $showReview) {
-            // The Light Table replaces the Mode A post-shutter review screen (issue #153). It paints its
-            // own opaque frosted backdrop from `model.displayImage`, which stays live for Mode A because
-            // ViewfinderView observes `model` and the cover content re-evaluates as the frame updates.
-            // If the encrypted pocket could not be opened (Keychain unavailable) the Light Table is
-            // unavailable, so we fall back to the in-memory ReviewView rather than show nothing — the
-            // documented degraded path, logged at construction, not a silent swap.
-            if let lightTable = model.lightTable {
-                LightTableView(session: lightTable,
-                               liveFrame: model.displayImage,
-                               saver: PhotoLibrarySaver(),
-                               onPowerOff: { showReview = false })
-            } else {
-                ReviewView(queue: queue, settings: settings)
+        // The Light Table is NOT a bottom-up modal (issue #153 warm-up). It "warms up" in place over the
+        // live viewfinder: a slow opacity cross-dissolve — the live feed dissolves into the review surface
+        // like a light bulb coming up to temperature, and switch-off warms it back down. So it's a
+        // full-screen overlay in THIS ZStack (above the viewfinder, capturing gestures), gated by
+        // `showReview`, with `.transition(.opacity)`; the `showReview` toggles are wrapped in a slow
+        // `withAnimation(.easeInOut(duration: 1.0))` at the call sites (reviewPill open, onPowerOff close).
+        // If the encrypted pocket could not be opened (Keychain unavailable) the Light Table is
+        // unavailable, so we fall back to the in-memory ReviewView rather than show nothing — the
+        // documented degraded path, logged at construction, not a silent swap. The fallback crossfades too.
+        .overlay {
+            if showReview {
+                Group {
+                    if let lightTable = model.lightTable {
+                        LightTableView(session: lightTable,
+                                       liveFrame: model.displayImage,
+                                       saver: PhotoLibrarySaver(),
+                                       onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { showReview = false } })
+                    } else {
+                        ReviewView(queue: queue, settings: settings)
+                    }
+                }
+                .ignoresSafeArea()
+                .transition(.opacity)
             }
         }
         .onAppear { model.start() }

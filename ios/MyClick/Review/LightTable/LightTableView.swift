@@ -4,10 +4,11 @@ import SwiftUI
 /// keep/cut/page gestures, a light-switch that persists the table, a Develop action that prints the
 /// keepers, and a shred-undo window.
 ///
-/// SLICE 2 — motion choreography (first pass). The surface now plays the light-table setup animation on
-/// open (backlight ramps in, the film lays onto the glass and lifts off the feed), the cut + 16-strip
-/// shred (clipped to the plate edge), the grease-pencil keep mark drawing on, a paging slide, and the
-/// switch-off reverse. All physics gate behind Reduce Motion (cross-fade fallbacks). The model
+/// SLICE 2 — motion choreography (first pass). The surface warms up in place (the outer cross-dissolve in
+/// ViewfinderView dissolves the live feed into this surface like a bulb coming up to temperature; the
+/// backlit glass warms in and the plate forms — fade + scale, no bottom-up slide), then plays the cut +
+/// 16-strip shred (clipped to the plate edge), the grease-pencil keep mark drawing on, a paging slide, and
+/// the switch-off warm-down. All physics gate behind Reduce Motion (cross-fade fallbacks). The model
 /// (`LightTableSession`) is still the source of truth; this view owns only the ephemeral animation /
 /// gesture / undo-timer state.
 ///
@@ -62,16 +63,19 @@ struct LightTableView: View {
     var body: some View {
         ZStack {
             FrostedViewfinderBackdrop(frame: liveFrame)
-                // Beat 1 + 5: the backlit glass ramps in first / dims on switch-off.
+                // Beat 1 + 5: the backlit glass ramps in first / dims on switch-off. A subtle warm bloom
+                // (extra brightness as it forms, settling back) reads as the bulb coming up to temperature.
                 .opacity(activated ? 1 : 0)
+                .brightness(activated ? 0 : 0.12)
 
             if let frame = current {
                 plate(frame)
                     .frame(width: plateSize.width, height: plateSize.height)
                     .overlay { shredOverlay(frame) }
-                    // Beat 1: the plate lifts off the feed — scale + upward settle, shadow deepens last.
-                    .scaleEffect(activated ? 1 : 0.84)
-                    .offset(x: pageOffset, y: activated ? 0 : 34)
+                    // The outer cross-dissolve (ViewfinderView) IS the warm-up now; the plate just FORMS in
+                    // place — a gentle fade + scale settle, with NO vertical "lift from the bottom" slide.
+                    .scaleEffect(activated ? 1 : 0.92)
+                    .offset(x: pageOffset)
                     .offset(drag)
                     .opacity(activated ? 1 : 0)
                     .shadow(color: .black.opacity(activated ? 0.55 : 0), radius: 22, y: activated ? 18 : 0)
@@ -198,15 +202,16 @@ struct LightTableView: View {
 
     // MARK: beat 1 — activation (and beat 5 — switch-off reverse)
 
-    /// Play the light-table setup: backlight ramps in, the plate lays on and lifts off the feed. With
-    /// Reduce Motion, a single cross-fade stands in for the staggered lift.
+    /// Play the light-table setup: the backlit glass warms in and the plate forms in place (fade + scale
+    /// settle, no vertical slide — the outer cross-dissolve owns the warm-up). With Reduce Motion, a
+    /// single quick cross-fade stands in for the staggered form.
     private func playActivation() {
         guard !activated else { return }
         if reduceMotion {
-            withAnimation(.easeInOut(duration: 0.3)) { activated = true }
+            withAnimation(.easeInOut(duration: 0.25)) { activated = true }
             return
         }
-        // Staggered beats, ~0.5s total, eased like the mockup's cubic-bezier(.22,.61,.36,1).
+        // Warm in over ~0.5s, eased like the mockup's cubic-bezier(.22,.61,.36,1).
         let ease = Animation.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.48)
         withAnimation(ease) { activated = true }
     }
