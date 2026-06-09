@@ -17,7 +17,9 @@ enum FaceShape { case rect, ellipse }
 struct ReviewFace: Identifiable {
     let id = UUID()
     var rect: CGRect      // full-res image pixel coords, top-left origin (mutable: manual faces move/resize)
-    let isMatch: Bool     // machine: this face matched an enrolled person
+    var isMatch: Bool     // machine: this face matched an enrolled person. Mutable: a "Who is this?"
+                          // correction (slice d2) re-labels an obscured stranger as a known member, so this
+                          // flips false -> true when the user identifies a wrongly-obscured face.
     var isHidden: Bool    // effective: obscure this face when rendering / saving?
     var source: FaceSource = .detected   // .manual once a human reverse-detects a missed face
     var shape: FaceShape = .rect          // .ellipse for a manual final-fallback drop

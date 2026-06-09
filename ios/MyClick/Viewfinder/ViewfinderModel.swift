@@ -93,8 +93,22 @@ final class ViewfinderModel: NSObject, ObservableObject {
         (self.processor, self.capturePipeline) = Self.buildPipelines(threshold: threshold,
                                                                      minFaceRatio: Self.currentMinFaceRatio())
         // Saved/review (the only artefact that leaves the device): person-segmentation head cutout,
-        // with ellipse then rectangle fallbacks built in.
-        self.reviewQueue = ReviewQueue(obscurer: SegmentationObscurer(), saver: PhotoLibrarySaver())
+        // with ellipse then rectangle fallbacks built in. The "Who is this?" correction (slice d2) reuses a
+        // DefaultRecognitionPipeline for the embed — threshold is irrelevant to `embed` (it only gates the
+        // matcher), so a default-threshold pipeline is correct — and folds corrected captures into the
+        // existing roster via the d1 core `appendCorrection`. `rosterMembers` snapshots the roster live so a
+        // just-finished enrolment shows in the picker; only existing people are ever offered (never-mint, §4.7).
+        let correctionPipeline = DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)
+        let correction = CorrectionService(
+            pipeline: correctionPipeline,
+            appendCorrection: { personID, embedding, pose, score, yaw, pitch in
+                try store.appendCorrection(toPersonID: personID, embedding: embedding, pose: pose,
+                                           score: score, yaw: yaw, pitch: pitch)
+            })
+        self.reviewQueue = ReviewQueue(
+            obscurer: SegmentationObscurer(), saver: PhotoLibrarySaver(),
+            correction: correction,
+            rosterMembers: { store.all().map { (id: $0.id, name: $0.name) } })
         super.init()
         camera.delegate = self
         // Mirror the camera's switching flag into our @Published so the flip button can disable while a
