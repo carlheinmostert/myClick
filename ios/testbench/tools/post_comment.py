@@ -68,6 +68,8 @@ def main(argv):
             "items": [],
         }
 
+    # A pre-existing file might be malformed / missing "items"; don't KeyError.
+    record.setdefault("items", [])
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     item = {
         "id": f"c{len(record['items']) + 1}-{ts}",

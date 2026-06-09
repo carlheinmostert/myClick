@@ -42,14 +42,20 @@ def load_json(path):
 
 
 def detected(faces):
-    """(recognised name set, stranger count, total) from a face list."""
+    """(recognised name set, stranger count, total detected boxes) from a face list.
+
+    `recog` is a SET of distinct recognised people (for the identity comparison),
+    but `total` counts recognised BOXES, not unique names — so a photo that
+    recognises the same person in two boxes is not silently undercounted (which
+    would mask a duplicate false-positive)."""
     recog = {
         f["name"]
         for f in faces
         if f.get("decision") == "recognised" and f.get("name")
     }
+    recognised_boxes = sum(1 for f in faces if f.get("decision") == "recognised")
     strangers = sum(1 for f in faces if f.get("decision") == "stranger")
-    return recog, strangers, len(recog) + strangers
+    return recog, strangers, recognised_boxes + strangers
 
 
 def score_case(expected, faces):

@@ -344,9 +344,13 @@ async function resolveComment(photoHash, commentId, resolved) {
 // ---------------------------------------------------------------------------
 function detectedFor(sidecar, pipeline) {
   const faces = (sidecar && sidecar[pipeline]) || [];
+  // `recognised` is a SET of distinct people (for the identity comparison), but the
+  // total counts recognised BOXES, not unique names — so two boxes matched to the
+  // same person aren't silently undercounted (which would mask a duplicate FP).
   const recognised = [...new Set(faces.filter(f => f.decision === 'recognised' && f.name).map(f => f.name))].sort();
+  const recognisedBoxes = faces.filter(f => f.decision === 'recognised').length;
   const strangerCount = faces.filter(f => f.decision === 'stranger').length;
-  return { recognised, strangerCount, total: recognised.length + strangerCount };
+  return { recognised, strangerCount, total: recognisedBoxes + strangerCount };
 }
 // Compare expected_counts vs a run's post-shutter detection -> {ok, badges:[{cls,text}]}.
 function computeStatus(groundTruth, detPost) {
@@ -582,8 +586,8 @@ function renderCommentsThread(testCase, hash, comments, onChange) {
 let PAIR = { off: null, on: null };
 let OFF_MANIFEST = null, ON_MANIFEST = null;
 
-async function buildOverview() {
-  const allRuns = await discoverRuns();
+async function buildOverview(allRuns) {
+  if (!allRuns) allRuns = await discoverRuns();   // caller (init) passes the list it already fetched
   PAIR = await loadPair(allRuns);
   const ov = document.getElementById('overview');
   const empty = document.getElementById('empty-state');
@@ -602,7 +606,7 @@ async function buildOverview() {
   const table = document.createElement('table'); table.className = 'ov';
   table.innerHTML = `<thead><tr>
     <th></th><th>Case</th><th>Photo</th><th>Expected (recog / str)</th>
-    <th>OFF (recog / s / total)</th><th>ON·YuNet</th><th>Status</th><th>Comments</th>
+    <th>OFF (recog / s / total)</th><th>ON·YuNet</th><th>Status (OFF vs expected)</th><th>Comments</th>
   </tr></thead>`;
   const tbody = document.createElement('tbody'); table.appendChild(tbody);
   ov.appendChild(table);
@@ -627,7 +631,7 @@ async function buildOverview() {
 
     const row = document.createElement('tr'); row.className = 'ov-row';
     const thumbURL = `${RUNS_BASE}/${PAIR.off}/${entry.postshutterImagePath}`;
-    const expText = ec ? `${(ec.recognised || []).join(', ') || '—'} / ${ec.stranger_count || 0}` : '<span class="cell-on-na">unlabelled</span>';
+    const expText = ec ? `${esc((ec.recognised || []).join(', ') || '—')} / ${esc(String(ec.stranger_count || 0))}` : '<span class="cell-on-na">unlabelled</span>';
     row.innerHTML =
       `<td><span class="caret">▶</span></td>` +
       `<td class="cell-num">${tc}</td>` +
@@ -643,18 +647,27 @@ async function buildOverview() {
     const dtd = document.createElement('td'); dtd.colSpan = 8; detail.appendChild(dtd);
     tbody.appendChild(detail);
 
+    // Keep the comment-count pill live when a reply/resolve happens in the detail row.
+    const pillEl = row.querySelector('.cmt-pill');
+    const updatePill = (fresh) => {
+      const its = (fresh && fresh.items) || [];
+      const open = its.filter(c => !c.resolved).length;
+      pillEl.className = 'cmt-pill' + (open ? ' open' : '');
+      pillEl.textContent = open ? open + ' open' : (its.length ? its.length + ' done' : '0');
+    };
+
     const caseData = { tc, entry, offSide, onSide, gt, fb, comments };
     let built = false;
     row.addEventListener('click', () => {
       const isOpen = detail.style.display !== 'none';
       detail.style.display = isOpen ? 'none' : 'table-row';
       row.classList.toggle('open', !isOpen);
-      if (!isOpen && !built) { buildDetail(dtd, caseData); built = true; }
+      if (!isOpen && !built) { buildDetail(dtd, caseData, updatePill); built = true; }
     });
   }
 }
 
-function buildDetail(container, caseData) {
+function buildDetail(container, caseData, onCommentsChanged) {
   const { tc, entry, offSide, onSide, gt, fb } = caseData;
   const inner = document.createElement('div'); inner.className = 'detail-inner';
 
@@ -677,15 +690,24 @@ function buildDetail(container, caseData) {
   comp.addEventListener('blur', () => { if (comp.value.trim() && offSide) submitNote(offSide.hash, null, comp.value.trim()); });
   inner.appendChild(comp);
 
-  // Comments thread (re-fetches + re-renders itself on change).
-  const hash = offSide ? offSide.hash : (entry && entry.hash);
+  // Comments thread (re-fetches + re-renders itself on change). Needs the photo
+  // hash (from the OFF sidecar) to attach/resolve comments; if that sidecar failed
+  // to load there's nothing to key on, so show an unavailable note instead of a
+  // reply box that would POST an undefined hash.
+  const hash = offSide && offSide.hash;
   const threadHost = document.createElement('div'); inner.appendChild(threadHost);
-  async function refreshThread() {
-    const fresh = await loadComments(tc);
-    threadHost.innerHTML = '';
-    threadHost.appendChild(renderCommentsThread(tc, hash, fresh, refreshThread));
+  if (!hash) {
+    threadHost.className = 'cmt-thread';
+    threadHost.innerHTML = '<h4>Comments</h4><div class="cmt-empty">Unavailable — this case\'s sidecar failed to load (no photo hash to attach a comment to).</div>';
+  } else {
+    const refreshThread = async () => {
+      const fresh = await loadComments(tc);
+      threadHost.innerHTML = '';
+      threadHost.appendChild(renderCommentsThread(tc, hash, fresh, refreshThread));
+      if (onCommentsChanged) onCommentsChanged(fresh);   // keep the row's pill live
+    };
+    threadHost.appendChild(renderCommentsThread(tc, hash, caseData.comments, refreshThread));
   }
-  threadHost.appendChild(renderCommentsThread(tc, hash, caseData.comments, refreshThread));
 
   container.innerHTML = ''; container.appendChild(inner);
 }
@@ -746,7 +768,7 @@ async function init() {
     runList.appendChild(item);
   });
 
-  await buildOverview();
+  await buildOverview(runs);
 }
 
 init();
