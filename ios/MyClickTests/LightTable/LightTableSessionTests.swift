@@ -138,6 +138,43 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertEqual(session.keeperCount, 0)               // developed frame left the table
     }
 
+    func test_appendPersisted_addsOneVisibleNegative_withoutDiskReload() throws {
+        // The shutter hot path (issue #40 follow-up): after the background store write, the open surface
+        // syncs the single new frame in place via `appendPersisted` — NOT a full `load()`. So a fresh
+        // session that never reloaded should show exactly the appended frame as a visible, undecided
+        // negative, even though the store on disk holds nothing (the append is purely in-memory here).
+        let s = try store()
+        let session = LightTableSession(store: s)
+        // No load(): the in-memory frames start empty and the disk store is empty too.
+        XCTAssertEqual(session.visibleFrames.count, 0)
+
+        let id = UUID()
+        session.appendPersisted(id: id, render: img(), faces: [])
+
+        XCTAssertEqual(session.visibleFrames.count, 1)          // one frame now visible
+        XCTAssertEqual(session.negativeFrames.count, 1)         // it lands in the negatives strip
+        XCTAssertEqual(session.negativeFrames.first?.id, id)    // with the store-assigned id
+        XCTAssertEqual(session.keptFrames.count, 0)             // undecided, not on the drying line
+        XCTAssertEqual(try s.loadAll().count, 0)                // append touched the disk store not at all
+    }
+
+    func test_appendPersisted_appendsToExistingFrames_andReclampsIndex() throws {
+        // Appending a second frame grows the strip and leaves the index clamped in range — mirroring the
+        // in-place-patch mutators, no reload of the existing (already-decoded) frame.
+        let s = try store()
+        let first = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s)
+        try session.load()
+        XCTAssertEqual(session.negativeFrames.count, 1)
+
+        let second = UUID()
+        session.appendPersisted(id: second, render: img(), faces: [])
+
+        XCTAssertEqual(session.negativeFrames.count, 2)         // both frames in the strip
+        XCTAssertEqual(session.negativeFrames.map(\.id), [first, second])
+        XCTAssertTrue(session.currentIndex < session.negativeFrames.count)   // index still valid
+    }
+
     func test_applyFaceFix_persistsAndReloads() throws {
         let s = try store()
         let id = try s.putUndecided(original: img(), render: img(), faces: [])

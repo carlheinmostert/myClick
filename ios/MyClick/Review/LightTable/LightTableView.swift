@@ -116,21 +116,17 @@ struct LightTableView: View {
                                 .opacity(activated ? 1 : 0)
                                 .gesture(dragGesture)
                         }
+                        // Dead-centre on the FULL SCREEN, not the safe content area. The surface is pinned to
+                        // `geo.size` (safe-area-reduced), so a plain centre sits low because the Dynamic
+                        // Island makes the top inset larger than the bottom. Nudge up by half that asymmetry
+                        // so the film roll is balanced on the actual glass (Carl: "a hair low").
+                        .offset(y: (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
                 } else {
                     emptyState
                 }
 
                 if let id = pendingUndo { undoBar(id) }
                 if let message = session.lastError { errorBanner(message) }
-
-                // TEMP on-device geometry readout (REMOVE): a device screenshot of this shows what the
-                // layout actually computes (surface size + safe-area insets), so we stop guessing blind.
-                Text("scr \(Int(geo.size.width))x\(Int(geo.size.height))  safe T\(Int(geo.safeAreaInsets.top)) B\(Int(geo.safeAreaInsets.bottom)) L\(Int(geo.safeAreaInsets.leading))")
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.yellow)
-                    .padding(6)
-                    .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 5))
-                    .allowsHitTesting(false)
 
                 if let frame = inspecting { inspectOverlay(frame) }
             }

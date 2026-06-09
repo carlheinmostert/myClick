@@ -38,6 +38,23 @@ final class LightTableSession: ObservableObject {
         clampIndex()
     }
 
+    /// Append ONE just-persisted capture to the in-memory `frames` without re-reading the disk. The
+    /// store write (`putUndecided`) is the source of truth on disk; this keeps the open surface's
+    /// in-memory view in sync cheaply. Mirrors the in-place-patch discipline below — a single new
+    /// capture must NOT trigger a full `load()` (which re-decrypts + re-decodes the WHOLE pocket on the
+    /// main actor, O(table size); that heavy reload on the capture hot path is exactly the shutter
+    /// regression this method exists to avoid). The render passed is the obscured image the store
+    /// already wrote — never the raw original. `createdAt` orders the frame in the strip; on the next
+    /// real `load()` it reconciles to the store's exact value, so a best-effort capture-time stamp is
+    /// acceptable here. `state` is `.undecided` for a fresh capture (it lands in the negatives strip).
+    /// Re-clamps `currentIndex` against the grown strip. @MainActor: it mutates the @Published `frames`.
+    func appendPersisted(id: UUID, render: CGImage, state: PocketState = .undecided,
+                         createdAt: Date = Date(), faces: [FaceRecord] = []) {
+        let item = PocketItem(id: id, render: render, state: state, createdAt: createdAt, faces: faces)
+        frames.append(LightTableFrame(item))
+        clampIndex()
+    }
+
     // Mutators persist via the store, then patch the in-memory `frames` array in place rather than
     // calling `load()` — `load()` re-decrypts and re-decodes every frame on the main actor (O(table
     // size) per gesture). Patching keeps the visible state in sync without touching the disk-backed

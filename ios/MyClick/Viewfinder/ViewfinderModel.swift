@@ -69,9 +69,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Forwards the Light Table session's changes so the viewfinder pill (which observes this model)
     /// re-renders when the persistent table changes — keep / shred / develop / launch-load.
     private var lightTableObserver: AnyCancellable?
-    /// The obscurer used to render a captured item into its persisted pocket render — the same
-    /// person-segmentation path the review tray uses, so the pocket render matches the tray render.
-    private let pocketObscurer: ImageObscuring = SegmentationObscurer()
+    /// Serializes Light Table pocket writes OFF the main actor (issue #153 / #40 follow-up). Each capture's
+    /// obscure + encrypt + journal write runs here, ONE AT A TIME: the shutter never waits (the work is
+    /// deferred), and — critically — the journal's read-modify-write can't interleave across rapid-fire
+    /// captures, which would otherwise lose a record (a silently dropped photo). Nil when the pocket store
+    /// could not be opened. See `PocketWriter` + `persistToPocket`.
+    private let pocketWriter: PocketWriter?
     // Rebuilt on each camera open (`start()`) so a developer threshold change applies on the next open
     // (see `rebuildPipelines`). `var` rather than `let` purely to allow that re-source; the rebuild only
     // swaps the threshold VALUE — the detect/embed/match kernel and obscurers are unchanged. Read on the
@@ -145,6 +148,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
         self.pocketStore = openedStore
         self.lightTable = openedStore.map { LightTableSession(store: $0) }
+        self.pocketWriter = openedStore.map { PocketWriter(store: $0) }
         super.init()
         camera.delegate = self
         // Mirror the camera's switching flag into our @Published so the flip button can disable while a
@@ -366,8 +370,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
                     // the review tray shows / would save) — never the raw original; the original is held
                     // encrypted in the pocket for re-review and crypto-shredded on Develop / cut. We write
                     // only a fully-decided `.ready` item with both an in-memory original and a renderable
-                    // obscured image; a `.processing`/`.failed` item has nothing safe to persist. A write
-                    // failure is logged loud (no silent drop) but does not block the in-memory tray.
+                    // obscured image; a `.processing`/`.failed` item has nothing safe to persist. The
+                    // obscure + AES-encrypt + disk write run OFF the main thread (issue #40 follow-up): the
+                    // shutter button lives on the main actor, so doing the heavy pocket write here would
+                    // gate the next press on segmentation + crypto + IO. A write failure is logged loud
+                    // (no silent drop) but does not block the in-memory tray.
                     self.persistToPocket(item)
                 }
             } catch {
@@ -398,27 +405,44 @@ final class ViewfinderModel: NSObject, ObservableObject {
         AudioServicesPlaySystemSound(1108)
     }
 
-    /// Persist a finished capture into the Light Table's encrypted pocket (issue #153). Writes the
-    /// OBSCURED render (rendered here with the same person-segmentation obscurer the review tray uses)
-    /// alongside the encrypted original, with the per-face metadata bridged into the store's
+    /// Persist a finished capture into the Light Table's encrypted pocket (issue #153), OFF the main
+    /// thread. Writes the OBSCURED render (rendered with the same person-segmentation obscurer the review
+    /// tray uses) alongside the encrypted original, with the per-face metadata bridged into the store's
     /// string-typed `FaceRecord`. Only a `.ready` item with both an original and a renderable obscured
-    /// image is written — there is nothing safe to persist for a `.processing`/`.failed` item. After the
-    /// write the session reloads so the surface (if open) shows the new frame. A write failure is logged
-    /// at error level and not silently swallowed; the in-memory review tray is unaffected. Main-actor
-    /// because it touches the @MainActor `LightTableSession` and is called from `MainActor.run`.
+    /// image is written — there is nothing safe to persist for a `.processing`/`.failed` item.
+    ///
+    /// THREADING (issue #40 follow-up — the shutter regression this fixes): the heavy work — a SECOND
+    /// person-segmentation pass + AES-encrypt + two blob writes — runs in a detached background task, NOT
+    /// on the main actor. The SwiftUI shutter button lives on the main actor, so running segmentation /
+    /// crypto / IO here would gate the next press on this finishing. `EncryptedPocketStore` is not
+    /// @MainActor, so `putUndecided` is safe to call off the main actor; only the cheap in-memory append
+    /// hops back to the main actor afterwards. We deliberately do NOT call `session.load()` (which
+    /// re-decrypts + re-decodes the WHOLE pocket on the main actor, O(table size)) — instead we append the
+    /// single new frame in place via `appendPersisted`, reusing the render we already produced. The store
+    /// write is the source of truth on disk; the append keeps the open surface in sync cheaply.
+    ///
+    /// FAIL-CLOSED is unchanged: only a `.ready` item with a decided face set is ever persisted, and the
+    /// RENDER written is the obscured image (never the raw original — the original is held as encrypted
+    /// scratch in the pocket and crypto-shredded on Develop / cut). A write failure is logged at error
+    /// level and not silently swallowed; the in-memory review tray is unaffected. Called from
+    /// `MainActor.run`; the fail-closed guards read `item` here on the main actor before handing the
+    /// (value-type-safe) inputs to the background task.
     @MainActor
     private func persistToPocket(_ item: ReviewItem) {
-        guard let store = pocketStore, let session = lightTable else { return }
-        guard item.status == .ready,
-              let original = item.original,
-              let render = pocketObscurer.obscure(original, blurring: item.blurRects) else { return }
+        guard let session = lightTable, let writer = pocketWriter else { return }
+        guard item.status == .ready, let original = item.original else { return }
+        let blurRects = item.blurRects
         let faces = item.faces.map(FaceBridge.record)
-        do {
-            try store.putUndecided(original: original, render: render, faces: faces)
-            try session.load()
-        } catch {
-            os_log("failed to persist capture to the Light Table pocket: %{public}@",
-                   log: .default, type: .error, String(describing: error))
+        // Off the main actor AND serialized: `PocketWriter` is an actor, so rapid-fire captures queue their
+        // obscure + encrypt + write one at a time. Serial is REQUIRED — `journal.upsert` is a
+        // read-modify-write, so concurrent writes would lose a record (a dropped capture). The shutter
+        // never waits (the heavy work is deferred); only the cheap in-memory append hops back to the main
+        // actor afterwards, reusing the render and the id the store assigned (no full reload — that heavy
+        // re-decrypt was the regression).
+        Task {
+            guard let result = await writer.persist(original: original, blurRects: blurRects, faces: faces)
+            else { return }
+            await MainActor.run { session.appendPersisted(id: result.id, render: result.render, faces: faces) }
         }
     }
 
@@ -489,6 +513,47 @@ extension ViewfinderModel: CameraSessionDelegate {
         // Delivered on the camera background queue; hop to main where @Published lives.
         DispatchQueue.main.async {
             self.lastError = "The camera isn't available right now. Check that myClick has camera access in Settings."
+        }
+    }
+}
+
+/// Serializes Light Table pocket writes off the main actor (issue #153 / #40 follow-up).
+///
+/// The shutter is decoupled from processing (issue #40): rapid presses queue freely and each resolves on
+/// its own task. Persisting a finished capture into the encrypted pocket is heavy (a person-segmentation
+/// obscure + AES-encrypt + two blob writes + a journal mutation) and must NOT run on the main actor, or it
+/// would gate the next press. But it also must NOT run concurrently: `PocketJournal.upsert` is a
+/// read-modify-write of the whole journal file, so two overlapping captures would each load the journal,
+/// append their own record, and the second save would clobber the first — a SILENTLY dropped capture
+/// (orphaned blobs, no Light Table frame). An `actor` gives us exactly the right guarantee: off the main
+/// actor, and one `persist(...)` at a time. The shutter never waits; captures serialize safely behind it.
+private actor PocketWriter {
+    private let store: EncryptedPocketStore
+    /// The pocket render uses the same person-segmentation obscurer the review tray uses, so the stored
+    /// render matches the tray render. `ReviewItem` carries no pre-rendered obscured image (the tray
+    /// renders on demand), so the capture must be re-obscured — but here, off the main actor and serial.
+    private let obscurer: ImageObscuring = SegmentationObscurer()
+
+    init(store: EncryptedPocketStore) { self.store = store }
+
+    /// Obscure + encrypt + write one capture into the pocket; returns the new id and the obscured render
+    /// so the caller can cheaply append it to the in-memory surface. Returns nil (logged loud, never a
+    /// silent drop) if the frame could not be made safe or the write failed. FAIL-CLOSED: the RENDER
+    /// written is the obscured image; the raw original is held only as encrypted scratch by the store.
+    func persist(original: CGImage, blurRects: [CGRect],
+                 faces: [FaceRecord]) -> (id: UUID, render: CGImage)? {
+        guard let render = obscurer.obscure(original, blurring: blurRects) else {
+            os_log("failed to obscure capture for the Light Table pocket; not persisted",
+                   log: .default, type: .error)
+            return nil
+        }
+        do {
+            let id = try store.putUndecided(original: original, render: render, faces: faces)
+            return (id, render)
+        } catch {
+            os_log("failed to persist capture to the Light Table pocket: %{public}@",
+                   log: .default, type: .error, String(describing: error))
+            return nil
         }
     }
 }
