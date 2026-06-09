@@ -137,14 +137,12 @@ struct LightTableView: View {
         return min(Double(-drag.height / verdictTravel), 1)
     }
 
-    /// Cover-flow scale for a plate sitting `nominalX` points from screen-centre (its slot offset plus the
-    /// live `stripOffsetX`). 1.0 dead-centre, easing down to ~0.9 once a full page-step away — so as you
-    /// drag the strip the INCOMING neighbour grows toward full size while the centred plate eases down a
-    /// hair. Driven off the live offset, never an animation, so it tracks the finger.
-    private func coverFlowScale(nominalX: CGFloat) -> CGFloat {
-        let d = min(abs(nominalX) / pageStep, 1)        // 0 centred … 1 a full step away
-        return 1.0 - 0.1 * d                            // 1.0 → 0.9
-    }
+    /// Cover-flow scale — DISABLED (Carl: the neighbours "shouldn't grow bigger"; a real strip doesn't do
+    /// that, and the shrunk neighbours left open-air gaps between the pictures instead of the black film
+    /// frame-line). Every plate now stays full size (1.0) so they butt FLUSH; the black gutter inside each
+    /// `NegativeTrimFrame` is what separates the pictures. Kept as a stub so the call sites are a clean
+    /// no-op rather than threading `nominalX` removal through the strip.
+    private func coverFlowScale(nominalX: CGFloat) -> CGFloat { 1.0 }
 
     var body: some View {
         // PIN the surface to the MEASURED screen size. The filmstrip is intentionally wider than the
