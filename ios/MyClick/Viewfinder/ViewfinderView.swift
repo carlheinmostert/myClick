@@ -245,7 +245,20 @@ struct ViewfinderView: View {
             }
         }
         .fullScreenCover(isPresented: $showReview) {
-            ReviewView(queue: queue, settings: settings)
+            // The Light Table replaces the Mode A post-shutter review screen (issue #153). It paints its
+            // own opaque frosted backdrop from `model.displayImage`, which stays live for Mode A because
+            // ViewfinderView observes `model` and the cover content re-evaluates as the frame updates.
+            // If the encrypted pocket could not be opened (Keychain unavailable) the Light Table is
+            // unavailable, so we fall back to the in-memory ReviewView rather than show nothing — the
+            // documented degraded path, logged at construction, not a silent swap.
+            if let lightTable = model.lightTable {
+                LightTableView(session: lightTable,
+                               liveFrame: model.displayImage,
+                               saver: PhotoLibrarySaver(),
+                               onPowerOff: { showReview = false })
+            } else {
+                ReviewView(queue: queue, settings: settings)
+            }
         }
         .onAppear { model.start() }
         .onDisappear { model.stop() }

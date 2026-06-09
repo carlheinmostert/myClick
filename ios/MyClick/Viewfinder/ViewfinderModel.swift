@@ -52,6 +52,17 @@ final class ViewfinderModel: NSObject, ObservableObject {
     let store: RosterStore
     let camera = CameraSession()
     let reviewQueue: ReviewQueue
+    /// The persistent encrypted pocket behind the Light Table, and the session the surface observes.
+    /// Captures are written here (`putUndecided`) so the table survives backgrounding / relaunch; the
+    /// pocket is reconciled (not emptied) on launch. The render written is the same obscured image the
+    /// review pass produced — never the raw original (the original is held encrypted in the pocket and
+    /// shredded on Develop / cut). Nil only if the store could not be opened (no Keychain key, etc.),
+    /// in which case the Light Table is unavailable but the in-memory review tray still works.
+    let pocketStore: EncryptedPocketStore?
+    let lightTable: LightTableSession?
+    /// The obscurer used to render a captured item into its persisted pocket render — the same
+    /// person-segmentation path the review tray uses, so the pocket render matches the tray render.
+    private let pocketObscurer: ImageObscuring = SegmentationObscurer()
     // Rebuilt on each camera open (`start()`) so a developer threshold change applies on the next open
     // (see `rebuildPipelines`). `var` rather than `let` purely to allow that re-source; the rebuild only
     // swaps the threshold VALUE — the detect/embed/match kernel and obscurers are unchanged. Read on the
@@ -95,6 +106,22 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Saved/review (the only artefact that leaves the device): person-segmentation head cutout,
         // with ellipse then rectangle fallbacks built in.
         self.reviewQueue = ReviewQueue(obscurer: SegmentationObscurer(), saver: PhotoLibrarySaver())
+        // Open the persistent encrypted pocket behind the Light Table. Reconcile (prune vanished blobs,
+        // delete orphans) on launch — the pocket persists, it is not emptied. If the store cannot open
+        // (e.g. the Keychain key is unavailable) we surface it loudly in the log and leave the Light
+        // Table unavailable rather than crash the camera; the in-memory review tray still functions.
+        // No silent fallback: the failure is logged at error level, not swallowed.
+        var openedStore: EncryptedPocketStore?
+        do {
+            let store = try Self.makePocketStore()
+            try store.reconcile()
+            openedStore = store
+        } catch {
+            os_log("pocket store unavailable; Light Table disabled: %{public}@",
+                   log: .default, type: .error, String(describing: error))
+        }
+        self.pocketStore = openedStore
+        self.lightTable = openedStore.map { LightTableSession(store: $0) }
         super.init()
         camera.delegate = self
         // Mirror the camera's switching flag into our @Published so the flip button can disable while a
@@ -102,6 +129,17 @@ final class ViewfinderModel: NSObject, ObservableObject {
         camera.onSwitchingChanged = { [weak self] value in self?.isSwitching = value }
         refreshRoster()
         startObservingOrientation()
+    }
+
+    /// Build the encrypted pocket store under Application Support (`.../pocket`), keyed by the
+    /// device-bound Keychain store key. Application Support is excluded from the user's document space
+    /// and the per-file encryption + non-synchronizable key keep the originals off iCloud and backups.
+    private static func makePocketStore() throws -> EncryptedPocketStore {
+        let base = try FileManager.default.url(for: .applicationSupportDirectory,
+                                               in: .userDomainMask,
+                                               appropriateFor: nil, create: true)
+        let dir = base.appendingPathComponent("pocket", isDirectory: true)
+        return try EncryptedPocketStore(directory: dir, keyProvider: KeychainStoreKeyProvider())
     }
 
     func start() {
@@ -295,6 +333,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
                     self.processingCount -= 1
                     self.lastCaptureMs = ms
                     self.reviewQueue.resolve(id: captureID, with: item)
+                    // Persist the capture into the Light Table's encrypted pocket so it survives
+                    // backgrounding / relaunch. The render written is the OBSCURED image (the same one
+                    // the review tray shows / would save) — never the raw original; the original is held
+                    // encrypted in the pocket for re-review and crypto-shredded on Develop / cut. We write
+                    // only a fully-decided `.ready` item with both an in-memory original and a renderable
+                    // obscured image; a `.processing`/`.failed` item has nothing safe to persist. A write
+                    // failure is logged loud (no silent drop) but does not block the in-memory tray.
+                    self.persistToPocket(item)
                 }
             } catch {
                 // One generic, calm signal in the tray (the failed card carries the user-facing copy);
@@ -322,6 +368,30 @@ final class ViewfinderModel: NSObject, ObservableObject {
         shutterFlash &+= 1
         // 1108 is the system camera-shutter sound. No third-party SDKs; AudioToolbox is system-native.
         AudioServicesPlaySystemSound(1108)
+    }
+
+    /// Persist a finished capture into the Light Table's encrypted pocket (issue #153). Writes the
+    /// OBSCURED render (rendered here with the same person-segmentation obscurer the review tray uses)
+    /// alongside the encrypted original, with the per-face metadata bridged into the store's
+    /// string-typed `FaceRecord`. Only a `.ready` item with both an original and a renderable obscured
+    /// image is written — there is nothing safe to persist for a `.processing`/`.failed` item. After the
+    /// write the session reloads so the surface (if open) shows the new frame. A write failure is logged
+    /// at error level and not silently swallowed; the in-memory review tray is unaffected. Main-actor
+    /// because it touches the @MainActor `LightTableSession` and is called from `MainActor.run`.
+    @MainActor
+    private func persistToPocket(_ item: ReviewItem) {
+        guard let store = pocketStore, let session = lightTable else { return }
+        guard item.status == .ready,
+              let original = item.original,
+              let render = pocketObscurer.obscure(original, blurring: item.blurRects) else { return }
+        let faces = item.faces.map(FaceBridge.record)
+        do {
+            try store.putUndecided(original: original, render: render, faces: faces)
+            try session.load()
+        } catch {
+            os_log("failed to persist capture to the Light Table pocket: %{public}@",
+                   log: .default, type: .error, String(describing: error))
+        }
     }
 
     private func captureFullRes() async throws -> CGImage {
