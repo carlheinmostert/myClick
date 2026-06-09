@@ -28,7 +28,8 @@
         { "file": "docs/v1-ux-spec.md", "title": "v1 UX specification", "desc": "The consolidated v1.0 user-experience spec from the front-end design grilling." },
         { "file": "docs/mockups/v1-screens.html", "title": "Screen mockups", "desc": "Interactive HTML mockups of the v1 screens." },
         { "file": "docs/mockups/v1-screens-notes.md", "title": "Mockup decisions log", "desc": "The autonomous decisions made while building the v1 screen mockups." },
-        { "file": "docs/guardian-photo-streaming.md", "title": "Guardian Photo Streaming", "desc": "Post-v1.0 parent-side feature concept (prepared for Cat, 2026-06-07): obscured photos of your child stream back into a private, end-to-end-encrypted in-app gallery. The two consents (recognition vs distribution), the blur-and-deliver photo rule, crypto-shred retention, and the parent subscription model — Responsible Convenience.", "pdf": "docs/myClick_guardian_photo_streaming.pdf", "badge": "draft" }
+        { "file": "docs/guardian-photo-streaming.md", "title": "Guardian Photo Streaming", "desc": "Post-v1.0 parent-side feature concept (prepared for Cat, 2026-06-07): obscured photos of your child stream back into a private, end-to-end-encrypted in-app gallery. The two consents (recognition vs distribution), the blur-and-deliver photo rule, crypto-shred retention, and the parent subscription model — Responsible Convenience.", "pdf": "docs/myClick_guardian_photo_streaming.pdf", "badge": "draft" },
+        { "file": "docs/mockups/light-table-mockup.html", "title": "Light Table mockup", "desc": "Throwaway interactive prototype of the Light Table review surface (issue #153): the activation animation (backlight on, film lays down, plate lifts), negative-trim filmstrip, grease-pencil keep stamp, cut-and-shred discard terminating at the table edge, paging, and switch-off. Browser approximation of choreography and feel, not pixel-true SwiftUI.", "badge": "prototype" }
       ]
     },
     {
