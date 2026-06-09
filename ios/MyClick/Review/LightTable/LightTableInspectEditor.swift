@@ -27,10 +27,25 @@ import SwiftUI
 /// that is on-device-validated for `ReviewView`.
 struct LightTableInspectEditor: View {
     @ObservedObject var session: LightTableSession
-    let frame: LightTableFrame
-    let frameNumber: String
-    let positionLabel: String
+    /// The frame the editor opened on. While in focus mode the user can page left/right between photos
+    /// (at fit), which advances `session.currentIndex`; the live frame is then resolved from the session
+    /// by index (see `frame`), not from this fixed value — so it only seeds the FIRST appearance.
+    let initialFrame: LightTableFrame
+    /// Label builders, evaluated live against `session.currentIndex` so they stay correct as the user
+    /// pages. (The table owns the "3B · NN" / "NN / total" formatting; the editor just calls these.)
+    let frameNumberFor: (LightTableFrame) -> String
+    let positionLabelFor: (LightTableFrame) -> String
     var onClose: () -> Void
+
+    /// The frame currently shown — resolved LIVE from the session index so paging in focus mode tracks.
+    /// Falls back to the frame the editor opened on if the index is somehow out of range.
+    private var frame: LightTableFrame {
+        let f = session.visibleFrames
+        if session.currentIndex >= 0, session.currentIndex < f.count { return f[session.currentIndex] }
+        return initialFrame
+    }
+    private var frameNumber: String { frameNumberFor(frame) }
+    private var positionLabel: String { positionLabelFor(frame) }
 
     // Zoom feel, matching ReviewView's inspect surface.
     private let maxZoom: CGFloat = 5
@@ -109,7 +124,13 @@ struct LightTableInspectEditor: View {
                                   onDeselect: {
                                       var t = Transaction(); t.disablesAnimations = true
                                       withTransaction(t) { selectedFaceId = nil }
-                                  })
+                                  },
+                                  // Focus-mode paging: at FIT a horizontal swipe pages to the prev/next
+                                  // photo and stays in focus on the new one (issue #153). The browse pan
+                                  // is the SAME fit-gated horizontal recogniser ReviewView uses; while
+                                  // zoomed it never fires (the scroll view owns the pan), so a zoomed-in
+                                  // horizontal drag still pans the image — no paging while zoomed.
+                                  onBrowseEnded: { dx in pageInFocus(dx) })
             }
             // The reset-zoom control stays in-flow (only present while zoomed). The CLOSE control is
             // pinned in the safe area below (mirrors the table's Switch off fix), so it can never tuck
@@ -132,6 +153,10 @@ struct LightTableInspectEditor: View {
             .padding(.top, 6)
         }
         .onAppear { seed() }
+        // Paging in focus mode swaps `frame` (a new id). Re-seed the working copy + decrypt the new
+        // original for the frame now centred. The previous frame's pending edit was already persisted in
+        // `pageInFocus` BEFORE the index advanced, so this only ever seeds a clean new frame.
+        .onChange(of: frame.id) { _, _ in seed() }
     }
 
     // MARK: chrome
@@ -176,7 +201,14 @@ struct LightTableInspectEditor: View {
     // MARK: lifecycle
 
     /// Seed the working copy + decrypt the original (loud on failure), then build the first edit render.
+    /// Re-runnable: paging in focus mode calls this for the newly-centred frame, so it clears the previous
+    /// frame's display cache first (otherwise `refreshDisplay`'s blur-set guard could keep the old render).
     private func seed() {
+        // Clear the previous frame's cache so the new frame always re-renders from its own original.
+        display = nil
+        displayBlurKey = []
+        original = nil
+        resetToken += 1   // drop any leftover zoom from the previous frame so the new one opens at fit
         editFaces = frame.faces.map(FaceBridge.face)
         seedFingerprint = editFaces.map(FaceFingerprint.init)
         do {
@@ -243,25 +275,54 @@ struct LightTableInspectEditor: View {
         refreshDisplay()
     }
 
+    // MARK: focus-mode paging
+
+    /// Page to the prev/next photo and stay in focus mode (issue #153). The browse pan only fires at fit
+    /// (the scroll view owns horizontal drag while zoomed), so this never pages a zoomed image. ANY pending
+    /// face-fix on the current frame is persisted FIRST (against the frame id captured BEFORE the index
+    /// moves), then the index advances — `.onChange(of: frame.id)` re-seeds the editor for the new frame.
+    private func pageInFocus(_ dx: CGFloat) {
+        let threshold: CGFloat = 48
+        guard abs(dx) > threshold else { return }   // a stray tiny drag shouldn't page
+        let n = session.visibleFrames.count
+        guard n > 0 else { return }
+        let dir = dx < 0 ? 1 : -1                    // swipe LEFT -> next; swipe RIGHT -> prev
+        let next = min(max(0, session.currentIndex + dir), n - 1)
+        guard next != session.currentIndex else { return }   // at an end: nothing to do
+        // Persist the current frame's edits before we leave it, against the id we're STILL on.
+        persistIfChanged(for: frame)
+        // Advancing the index swaps `frame`; the onChange re-seeds (decrypts the new original) + resets
+        // selection so a stale selection can't leak onto the new frame.
+        selectedFaceId = nil
+        session.currentIndex = next
+    }
+
     // MARK: persist on close
 
-    /// Persist the face-fix if anything changed, then dismiss. "Changed" is any difference in the
-    /// ordered (rect + hidden-state) fingerprint — an add, a remove, a moved/resized manual ellipse, or
-    /// a detected-face hide/show toggle. On no change we skip the write entirely.
+    /// Persist the face-fix if anything changed, then dismiss. Delegates to `persistIfChanged` against the
+    /// frame currently in hand.
     private func close() {
-        defer { onClose() }
+        persistIfChanged(for: frame)
+        onClose()
+    }
+
+    /// Persist the face-fix for `target` if anything changed. "Changed" is any difference in the ordered
+    /// (rect + hidden-state) fingerprint — an add, a remove, a moved/resized manual ellipse, or a
+    /// detected-face hide/show toggle. On no change we skip the write entirely. Called on close AND before
+    /// paging away, so an edit is never lost when the user swipes to the next photo.
+    private func persistIfChanged(for target: LightTableFrame) {
         guard let original else { return }   // view-only: nothing was editable, nothing to persist
         guard editFaces.map(FaceFingerprint.init) != seedFingerprint else { return }
         // Re-obscure the FINAL render from the original + the final hidden rects, then persist the
         // corrected faces. The store call is load-bearing — a throw is logged LOUD, never swallowed.
         guard let finalRender = obscurer.obscure(original, blurring: blurRects) else {
-            print("[LightTable] inspect: final re-obscure failed for \(frame.id) — face-fix NOT persisted.")
+            print("[LightTable] inspect: final re-obscure failed for \(target.id) — face-fix NOT persisted.")
             return
         }
         do {
-            try session.applyFaceFix(id: frame.id, render: finalRender, faces: editFaces)
+            try session.applyFaceFix(id: target.id, render: finalRender, faces: editFaces)
         } catch {
-            print("[LightTable] inspect: applyFaceFix failed for \(frame.id): \(error). Face-fix NOT persisted.")
+            print("[LightTable] inspect: applyFaceFix failed for \(target.id): \(error). Face-fix NOT persisted.")
         }
     }
 }

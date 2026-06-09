@@ -185,10 +185,13 @@ struct LightTableView: View {
     /// self-contained subview so this file stays about the table.
     @ViewBuilder
     private func inspectOverlay(_ frame: LightTableFrame) -> some View {
+        // The editor can page between photos in focus mode (issue #153). It resolves the live frame from
+        // the session index itself; `frame` here is just the one it opens on. The label builders read
+        // `session.currentIndex` (which paging advances), so "3B · NN" / "NN / total" stay correct.
         LightTableInspectEditor(session: session,
-                                frame: frame,
-                                frameNumber: positionTop(frame),
-                                positionLabel: positionBottom(frame),
+                                initialFrame: frame,
+                                frameNumberFor: { positionTop($0) },
+                                positionLabelFor: { positionBottom($0) },
                                 onClose: { closeInspect() })
     }
 
