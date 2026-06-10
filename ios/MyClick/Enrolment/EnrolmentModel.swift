@@ -232,6 +232,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// review grid. IN-MEMORY ONLY, zeroed on confirm/reset/stop/recapture. The view reads via this dict
     /// (mirrored to a revision counter for SwiftUI re-render).
     @Published private(set) var thumbnails: [EnrolmentPose: CGImage] = [:]
+    /// Thumbnails for passes already COMPLETED this session, keyed by variant (`nil` = base set), mirroring
+    /// `completedReviews` for the UI (feedback item 4). The review screen's set selector reads this to draw a
+    /// non-active set's constellation. In-memory ONLY (CGImages), zeroed on every teardown path exactly like
+    /// `thumbnails`. The active pass's thumbnails stay in `thumbnails`; this holds only the banked passes.
+    @Published private(set) var completedThumbnails: [String?: [EnrolmentPose: CGImage]] = [:]
     /// A single, calm hint ("Turn your head left"), or nil for a quiet screen. One at a time. Surfaced
     /// only when a real face is present but matches no still-needed slot — never into an empty room.
     @Published private(set) var nudge: String?
@@ -434,6 +439,14 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// same teardown paths as `captures` (reset / stop / beginNextPerson / zeroAllSnapshots). Carries
     /// embeddings (the biometric) but NO pixels, so it is zeroed wherever the snapshots are.
     private var completedCaptures: [QualityCapture] = []
+    /// Captures from the existing person's OTHER sets that a TARGETED RECAPTURE must keep untouched while a
+    /// single chosen set (base or a named variant) is re-recorded (feedback item 3). Seeded once from the
+    /// existing person in `scopeRecapture(...)`, never harvested or shown, and merged ahead of the freshly
+    /// recaptured pass when the person is persisted — so redoing the glasses set keeps the bare set, and vice
+    /// versa, instead of the old full-overwrite. Empty for a brand-new enrolment and for a full (unscoped)
+    /// recapture. Carries embeddings but NO pixels; it is deliberately NOT cleared by `reset()` /
+    /// `beginNextPerson()` because a scoped recapture session never starts a fresh person.
+    private var preservedCaptures: [QualityCapture] = []
     /// The variant the current pass records (lock-guarded mirror of `activeVariant`): nil = base set, a
     /// name = the active eyewear variant tagged onto every capture this pass commits. Read on the camera
     /// queue at commit time so the tag is applied without hopping to main.
@@ -447,6 +460,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// The wider in-memory review snapshots, one per filled slot (context crop + matcher-rect + score).
     /// Held ONLY here until confirm/cancel/dismiss/recapture, then zeroed. NEVER written to disk.
     private var reviews: [EnrolmentPose: SlotReview] = [:]
+    /// Review snapshots for passes already COMPLETED this session, keyed by variant (`nil` = base set), so the
+    /// review screen's set selector (feedback item 4) can show every recorded set's constellation, not only the
+    /// active pass. Banked from `reviews` when a variant pass starts (`beginVariant`). Same lifecycle and
+    /// privacy invariant as `reviews`: in-memory ONLY, never written to disk, zeroed on every teardown path
+    /// (`zeroAllSnapshots` / `reset` / `beginNextPerson`). Holds context-crop pixels, so it is a load-bearing
+    /// part of the ADR-0004 / Flow A memory-only guarantee and is cleared everywhere `reviews` is.
+    private var completedReviews: [String?: [EnrolmentPose: SlotReview]] = [:]
     /// DEV-ONLY transient instrumentation, one per filled slot: the seed-vs-best comparison of that slot's
     /// committed best-of-window (see `WindowStat`). Populated in `commitWindow`, read by the dev review UI to
     /// show how often the window beat the first frame. Carries NO pixels and NO embedding; it is pure display
@@ -509,6 +529,49 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// The roster keys on a UUID, not the name, so this is for clarity, not key uniqueness.
     static func defaultName() -> String {
         "Member " + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(4).uppercased()
+    }
+
+    /// Configure a TARGETED RECAPTURE scoped to one of an existing person's sets (feedback item 3): re-record
+    /// just the `variant` set (nil = the bare base set, a name = an eyewear variant) while keeping every OTHER
+    /// set untouched. Call once, before arming, on a recapture model. It preserves the person's other-set
+    /// captures aside (`preservedCaptures`) so they survive into the saved person, and points the fresh pass
+    /// at the scoped set's eyewear context so the re-recorded captures are tagged identically to the ones they
+    /// replace. The scoped set's old captures are dropped — the fresh pass replaces them, the same
+    /// replace-this-set-keep-the-rest contract the people card promises.
+    ///
+    /// - Parameters:
+    ///   - existing: the existing person's full capture set (every set), read once to split.
+    ///   - variant: which set to re-record — `nil` for the mandatory no-glasses base set, or the named
+    ///     eyewear variant. A variant not present on the person re-records an EMPTY scoped set (it simply
+    ///     adds that named set), which is harmless; the people card only ever offers sets the person has.
+    func scopeRecapture(existing: [QualityCapture], variant: String?) {
+        // Everything that is NOT the scoped set survives untouched. The scoped set's old captures are dropped
+        // because the fresh pass re-records them.
+        let preserved = existing.filter { $0.variant != variant }
+        // The eyes-occluded bit of the set being re-recorded, taken from one of its captures so the fresh
+        // pass stamps the replacement captures the same way (a sunglasses set stays eyes-occluded). The base
+        // set is always eyes-visible. Defaults false when the set has no captures yet.
+        let occludes = existing.first { $0.variant == variant }?.occludesEyes ?? false
+        lock.lock()
+        preservedCaptures = preserved
+        completedCaptures.removeAll()   // a scoped recapture banks nothing — preserved sets ride alongside
+        captures.removeAll()
+        reviews.removeAll()
+        completedReviews.removeAll()   // no banked passes in a scoped recapture: keep the snapshot store clean
+        windowStats.removeAll()
+        captureWindow = nil
+        workingVariant = variant
+        workingOccludesEyes = occludes
+        workingPhase = .harvesting
+        qualityStreak = 0
+        framesSinceProgress = 0
+        lock.unlock()
+        DispatchQueue.main.async {
+            self.activeVariant = variant
+            self.completedVariants = []
+            self.thumbnails = [:]
+            self.completedThumbnails = [:]   // mirror the snapshot store: no banked-pass thumbnails to start
+        }
     }
 
     static let allPoses = EnrolmentPose.allCases
@@ -703,11 +766,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
     func zeroAllSnapshots() {
         lock.lock()
         reviews.removeAll()
+        completedReviews.removeAll()   // banked-pass review snapshots: same memory-only privacy invariant
         windowStats.removeAll()   // dev display state: cleared alongside the review snapshots
         captureWindow = nil   // release the in-flight best frame held by an open window
         lock.unlock()
         DispatchQueue.main.async {
             self.thumbnails = [:]
+            self.completedThumbnails = [:]   // banked-pass thumbnails (CGImages): cleared with the snapshots
             self.windowingPose = nil
         }
     }
@@ -823,9 +888,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.lock()
         captures.removeAll()
         completedCaptures.removeAll()   // drop every banked pass (base + variants) for the fresh start
+        // preservedCaptures is deliberately NOT cleared: a scoped recapture's other-set captures must survive a
+        // mid-session "clear" so completing still merges them back (clearing would resurrect the full-overwrite
+        // bug item 3 fixes). It carries embeddings but NO pixels, so it is outside the Flow A snapshot invariant.
         workingVariant = nil            // back to the mandatory no-glasses base pass
         workingOccludesEyes = false     // the base pass never occludes the eyes (spec §13)
         reviews.removeAll()
+        completedReviews.removeAll()   // banked-pass review snapshots (context pixels): same memory-only invariant
         windowStats.removeAll()   // dev display state: cleared alongside the review snapshots
         captureWindow = nil   // drop any in-flight best frame
         workingPhase = .harvesting
@@ -834,6 +903,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.unlock()
         DispatchQueue.main.async {
             self.thumbnails = [:]
+            self.completedThumbnails = [:]   // banked-pass thumbnails (CGImages): zeroed with the snapshots
             self.nudge = nil
             self.liveScore = nil
             self.windowingPose = nil
@@ -860,9 +930,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.lock()
         captures.removeAll()
         completedCaptures.removeAll()   // the next person starts with no banked passes
+        preservedCaptures.removeAll()   // "Next" begins a genuinely new person: no prior set may bleed across
         workingVariant = nil            // the next person starts on the mandatory no-glasses base pass
         workingOccludesEyes = false     // the base pass never occludes the eyes (spec §13)
         reviews.removeAll()
+        completedReviews.removeAll()   // banked-pass review snapshots (context pixels): zeroed for the new person
         windowStats.removeAll()   // dev display state: cleared for the fresh person
         captureWindow = nil   // drop any in-flight best frame from the previous person
         workingPhase = .harvesting
@@ -871,6 +943,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.unlock()
         DispatchQueue.main.async {
             self.thumbnails = [:]
+            self.completedThumbnails = [:]   // banked-pass thumbnails (CGImages): zeroed for the new person
             self.nudge = nil
             self.liveScore = nil
             self.windowingPose = nil
@@ -939,6 +1012,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let finishingVariant = workingVariant
         let banked = Self.allPoses.compactMap { captures[$0] }
         completedCaptures.append(contentsOf: banked)
+        // Retain the finished pass's review snapshots, keyed by its variant, so the review set selector
+        // (item 4) can still draw that set's constellation after the new pass starts. In-memory only.
+        completedReviews[finishingVariant] = reviews
+        let finishedThumbnails = thumbnailsSnapshot()
         captures.removeAll()
         reviews.removeAll()
         windowStats.removeAll()
@@ -955,6 +1032,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
             if let finishingVariant, !self.completedVariants.contains(finishingVariant) {
                 self.completedVariants.append(finishingVariant)
             }
+            // Retain the finished pass's published thumbnails for its set's constellation in review.
+            self.completedThumbnails[finishingVariant] = finishedThumbnails
             self.activeVariant = trimmed
             self.thumbnails = [:]
             self.nudge = nil
@@ -964,6 +1043,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
             // isCapturing stays true: the variant pass harvests with no re-Start.
         }
     }
+
+    /// A main-thread-consistent copy of the active pass's published thumbnails, read on the camera queue when
+    /// banking a finished pass. `thumbnails` is only mutated on main, and `beginVariant` is called from main
+    /// (the review screen's "Add variant" action), so this read sees the pass's full set.
+    private func thumbnailsSnapshot() -> [EnrolmentPose: CGImage] { thumbnails }
 
     // MARK: - Review / recapture / confirm
 
@@ -1004,9 +1088,15 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// save: zero captures, or a blank name. Because it always uses `personID`, committing the same session
     /// repeatedly upserts a single roster record (no duplicates).
     func currentPerson() -> EnrolledPerson? {
-        lock.lock(); let c = captures; let banked = completedCaptures; lock.unlock()
+        lock.lock()
+        let c = captures
+        let banked = completedCaptures
+        let preserved = preservedCaptures
+        lock.unlock()
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ordered = banked + Self.allPoses.compactMap { c[$0] }
+        // Preserved other-set captures (a targeted recapture) lead, then this session's banked passes, then
+        // the current pass's filled slots — all in capture order.
+        let ordered = preserved + banked + Self.allPoses.compactMap { c[$0] }
         guard !ordered.isEmpty, !trimmed.isEmpty else { return nil }
         return EnrolledPerson(id: personID, name: trimmed, captures: ordered)
     }
@@ -1016,12 +1106,16 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// filled or the name is blank — the stricter completeness gate over `currentPerson()`, used by tests
     /// that assert on a fully-filled set.
     func finishedPerson() -> EnrolledPerson? {
-        lock.lock(); let c = captures; let banked = completedCaptures; lock.unlock()
+        lock.lock()
+        let c = captures
+        let banked = completedCaptures
+        let preserved = preservedCaptures
+        lock.unlock()
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isComplete(filledCount: c.count), !trimmed.isEmpty else { return nil }
-        // The complete current pass plus every pass banked earlier this session (base + finished
-        // eyewear variants — Refs #92), in capture order: banked passes first, then this pass's cells.
-        let ordered = banked + Self.allPoses.compactMap { c[$0] }
+        // Preserved other-set captures (a targeted recapture) first, then every pass banked earlier this
+        // session (base + finished eyewear variants — Refs #92), then this pass's complete cells.
+        let ordered = preserved + banked + Self.allPoses.compactMap { c[$0] }
         return EnrolledPerson(id: personID, name: trimmed, captures: ordered)
     }
 

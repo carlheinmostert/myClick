@@ -43,8 +43,15 @@ struct RosterListView: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(person.name)
-                                Text("^[\(person.captures.count) pose](inflect: true) on file")
+                                // The total carries the headline reassurance; the per-set breakdown below it
+                                // makes a base + glasses person read as the full count (the flat total alone
+                                // hid that the variant pass landed — base 10 + reading glasses 10 = 20).
+                                Text("^[\(person.captures.count) capture](inflect: true) on file")
                                     .font(.caption).foregroundStyle(.secondary)
+                                if person.eyewearVariants.isEmpty == false {
+                                    Text(Self.captureBreakdown(person))
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
                             }
                             Spacer()
                             Text("score \(Self.aggregateScoreLabel(person))")
@@ -119,8 +126,14 @@ struct RosterListView: View {
         // navigation — set true either directly (already acknowledged) or by the sheet's "I understand".
         .navigationDestination(isPresented: $startEnrolment) {
             EnrolmentView(pipeline: pipeline,
-                          isNameTaken: { name in
-                              store.all().contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+                          isNameTaken: { name, excludingID in
+                              // A clash is a DIFFERENT person with the same name. Excluding the session's own
+                              // id is load-bearing: the base set auto-saves first, so a later commit of the
+                              // same person (e.g. after an eyewear-variant pass) must not read its own record
+                              // as a clash and refuse to persist — that left base+glasses people stuck at 10.
+                              store.all().contains {
+                                  $0.id != excludingID && $0.name.caseInsensitiveCompare(name) == .orderedSame
+                              }
                           }) { person in
                 // Idempotent upsert: enrolment auto-saves on every trigger (leave / completion /
                 // Next), all carrying the same stable id, so repeated commits update one record.
@@ -154,6 +167,15 @@ struct RosterListView: View {
     private static func aggregateScoreLabel(_ person: EnrolledPerson) -> String {
         guard let mean = person.averageCaptureScore else { return "--" }
         return String(Int((mean * 100).rounded()))
+    }
+
+    /// The variant-aware per-set breakdown line, e.g. "bare 10 · reading glasses 10". The base set reads
+    /// "bare" (the user never named it); each eyewear variant uses its own name. Shown only when the person
+    /// has at least one eyewear variant — a base-only person is already fully described by the total above.
+    static func captureBreakdown(_ person: EnrolledPerson) -> String {
+        person.captureSets
+            .map { "\($0.isBase ? "bare" : $0.variant!) \($0.count)" }
+            .joined(separator: " · ")
     }
 
     /// Debug affordance: serialises ALL of the person's pose templates (each a 512-Float array) to a
@@ -236,17 +258,30 @@ struct PersonDetailView: View {
                 Text("\(person.captures.count) faces stored. No photo is kept — myClick keeps only the math signature of a face, never the picture.")
                     .font(.footnote).foregroundStyle(.secondary)
 
-                // Recapture = re-run guided enrolment for this same person and overwrite their captures.
-                // The auto-save commit upserts by the person's existing id, so leaving (back / swipe)
-                // replaces their captures in place — same outcome as the old replaceTemplates path.
-                NavigationLink {
-                    EnrolmentView(pipeline: pipeline, recapturing: person) { updated in
-                        try? store.upsert(updated)
-                        person.captures = updated.captures   // reflect the new count immediately
-                        onChange()
+                // Variant-aware breakdown: when the person has eyewear variants, name each set and its count
+                // so a base + glasses person reads as the full set (bare 10 · reading glasses 10), not a flat
+                // total that hid the variant pass.
+                if person.eyewearVariants.isEmpty == false {
+                    Text(RosterListView.captureBreakdown(person))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                // Targeted recapture: pick WHICH set to redo (base, or a named eyewear variant) so a recapture
+                // replaces just that set and keeps the others — never the old full-overwrite. Each row pushes
+                // an enrolment scoped to that one set; leaving upserts the merged person in place.
+                ForEach(person.captureSets) { set in
+                    NavigationLink {
+                        EnrolmentView(pipeline: pipeline,
+                                      recapturing: person,
+                                      scopedTo: set.variant) { updated in
+                            try? store.upsert(updated)
+                            person.captures = updated.captures   // reflect the new count immediately
+                            onChange()
+                        }
+                    } label: {
+                        Label(Self.recaptureLabel(for: set),
+                              systemImage: "arrow.triangle.2.circlepath.camera")
                     }
-                } label: {
-                    Label("Recapture face", systemImage: "arrow.triangle.2.circlepath.camera")
                 }
             }
 
@@ -262,6 +297,14 @@ struct PersonDetailView: View {
         }
         .navigationTitle(person.name)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// The recapture-row label for one of the person's sets: "Recapture face" for the base set (no eyewear
+    /// qualifier needed when there's only one set), "Recapture bare looks" / "Recapture reading glasses looks"
+    /// when the person has variants, so each row says exactly which set it redoes.
+    private static func recaptureLabel(for set: EnrolledPerson.CaptureSet) -> String {
+        if set.isBase { return "Recapture bare looks" }
+        return "Recapture \(set.variant!) looks"
     }
 
     /// Persist the edited name if it is non-empty and doesn't clash; otherwise revert the field to the
