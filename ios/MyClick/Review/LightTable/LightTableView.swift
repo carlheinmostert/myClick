@@ -637,7 +637,10 @@ struct LightTableView: View {
                     // established during the heal and interpolates neighbour -> centre on release. Disarmed
                     // again once the verdict settles (commit completion / spring-back), so paging and
                     // take-back never see a frame-following bridge.
-                    if dragAxis == .vertical { bridgingVerdict = true }
+                    // Arm the successor bridge only when motion is allowed. Under Reduce Motion the ids stay
+                    // slot-anchored, so the successor index-swaps into centre with NO slide — the instant
+                    // recentre the removed `settleNextIntoCentre` used to provide via its `!reduceMotion` guard.
+                    if dragAxis == .vertical, !reduceMotion { bridgingVerdict = true }
                 }
                 switch dragAxis {
                 case .horizontal: drag = CGSize(width: t.width, height: 0)
@@ -724,37 +727,6 @@ struct LightTableView: View {
             // The new centre frame now sits where the slid-to neighbour settled; zeroing the offset
             // recentres with no visible jump.
             pageOffset = 0
-        }
-    }
-
-    /// Which way the NEXT negative arrives at centre after the current one leaves (keep or cut). When the
-    /// leaving frame is NOT the last in the strip, its right neighbour shifts left into the centre slot, so
-    /// the next slides in FROM THE RIGHT (+1). When it IS the last, `clampIndex` steps `currentIndex` back
-    /// onto the former LEFT neighbour, so the next slides in FROM THE LEFT (−1). Read BEFORE the model move,
-    /// off `negativeFrames`. Returns 0 when nothing follows (the strip empties → the empty state, no slide).
-    private func nextEntryDirection() -> CGFloat {
-        let n = session.negativeFrames.count
-        guard n > 1 else { return 0 }                                  // the only negative left → no successor
-        return session.currentIndex < n - 1 ? 1 : -1                   // right-neighbour shifts in, else left
-    }
-
-    /// Settle the freshly-centred negative INTO centre so it SLIDES rather than POPS after a keep/cut/take-
-    /// back. The model move has already swapped membership (the centre frame changed; the new `current`
-    /// renders dead-centre). We pre-displace the whole strip by one page-step in the entry direction so the
-    /// new current starts visually at the neighbour slot it came from, then on the NEXT runloop tick spring
-    /// `pageOffset` home — the frame glides into centre. Splitting the displacement (now) from the zeroing
-    /// (next tick) is what makes SwiftUI animate the slide instead of coalescing both writes into a no-op —
-    /// the same two-tick structure `page(_:)` relies on. Reduce Motion / no-direction is an instant recentre.
-    private func settleNextIntoCentre(from direction: CGFloat) {
-        guard !reduceMotion, direction != 0 else { pageOffset = 0; return }
-        // Tick 1: displace the strip so the new current sits at the neighbour slot it came from (no animation
-        // — this is the "from" of the slide).
-        pageOffset = direction * pageStep
-        // Tick 2: animate the displacement out — the frame slides one step into the centre.
-        DispatchQueue.main.async {
-            withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: nextSlideDuration)) {
-                pageOffset = 0
-            }
         }
     }
 
