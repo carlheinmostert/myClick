@@ -19,6 +19,7 @@ final class AppSettings: ObservableObject {
     private static let shutterLatencyKey = "showShutterLatency"
     private static let cameraDiagnosticKey = "showCameraDiagnostic"
     private static let captureThresholdKey = "captureThreshold"
+    private static let acknowledgedResponsibilityVersionKey = "acknowledgedResponsibilityVersion"
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
     private static let minFaceRatioOverrideKey = "minFaceRatioOverride"
@@ -67,6 +68,15 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(captureThreshold, forKey: Self.captureThresholdKey) }
     }
 
+    /// The `ResponsibilityNote.version` the user last acknowledged on the enrolled-people list. `0` (the
+    /// UserDefaults default for a missing key) means never acknowledged, so the first enrol attempt forces
+    /// the acknowledgment sheet. When the note wording materially changes and `ResponsibilityNote.version`
+    /// is bumped past this stored value, the gate re-fires. Not dev-gated — this is a production consent
+    /// gate that ships in every build. UserDefaults-backed so it survives relaunch.
+    @Published var acknowledgedResponsibilityVersion: Int {
+        didSet { defaults.set(acknowledgedResponsibilityVersion, forKey: Self.acknowledgedResponsibilityVersionKey) }
+    }
+
     #if MYCLICK_DEVELOPER
     /// Developer-only: a live override for the recognition match cut-off, surfaced as a slider in
     /// Settings > Developer. Lets Carl tune the threshold on-device without a rebuild. UserDefaults-backed
@@ -108,6 +118,9 @@ final class AppSettings: ObservableObject {
         } else {
             self.captureThreshold = defaults.double(forKey: Self.captureThresholdKey)
         }
+        // Absent key -> 0 ("never acknowledged"), which is exactly the state that forces the first-enrol
+        // acknowledgment, so the integer default is correct here with no explicit seeding.
+        self.acknowledgedResponsibilityVersion = defaults.integer(forKey: Self.acknowledgedResponsibilityVersionKey)
         #if MYCLICK_DEVELOPER
         // Absent key -> use the calibrated default (UserDefaults.double returns 0.0 for a missing key,
         // which would be a nonsense threshold), so seed explicitly from the constant on first run.

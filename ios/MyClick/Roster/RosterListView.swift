@@ -8,6 +8,20 @@ struct RosterListView: View {
     let onChange: () -> Void
     @State private var people: [EnrolledPerson] = []
 
+    // Settings carry the persisted `acknowledgedResponsibilityVersion`. Injected as an EnvironmentObject by
+    // the app root over the whole navigation stack, so this pushed destination can read and update it.
+    @EnvironmentObject private var settings: AppSettings
+
+    // The biometric-responsibility acknowledgment sheet (forced at the first enrol attempt and again on any
+    // material wording change). Presented only when the gate fires; on "I understand" we record the version
+    // and proceed into enrolment.
+    @State private var showResponsibilitySheet = false
+    // Drives the programmatic push into enrolment so the gate can sit in front of it: tapping "Enroll a
+    // Person" either presents the sheet (gate fires) or sets this true (gate already satisfied).
+    @State private var startEnrolment = false
+    // Footer disclosure: whether the full wording (option C) is expanded under the one-liner.
+    @State private var footerExpanded = false
+
     var body: some View {
         List {
             Section("Enrolled people") {
@@ -57,25 +71,76 @@ struct RosterListView: View {
                 }
             }
             Section {
-                // Deliberate enrolment entry point. Opening this no longer fires the camera — the user
-                // chooses to begin capture on the next screen (see EnrolmentView.beginPrompt).
-                NavigationLink {
-                    EnrolmentView(pipeline: pipeline,
-                                  isNameTaken: { name in
-                                      store.all().contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
-                                  }) { person in
-                        // Idempotent upsert: enrolment auto-saves on every trigger (leave / completion /
-                        // Next), all carrying the same stable id, so repeated commits update one record.
-                        try? store.upsert(person)
-                        reload()
+                // Deliberate enrolment entry point, gated by the responsibility acknowledgment. Tapping
+                // this is the enrol action: if the user hasn't acknowledged the current note wording we
+                // present the sheet first and only proceed on "I understand"; otherwise we go straight into
+                // enrolment. Browsing the list above is never blocked — only this action is.
+                Button {
+                    if ResponsibilityGate.requiresAcknowledgment(
+                        acknowledgedVersion: settings.acknowledgedResponsibilityVersion) {
+                        showResponsibilitySheet = true
+                    } else {
+                        startEnrolment = true
                     }
                 } label: {
                     Label("Enroll a Person", systemImage: "person.crop.circle.badge.plus")
                 }
             }
+
+            // The note persists as a calm standing footer regardless of acknowledgment state. The one-liner
+            // is always visible; "Why only family?" expands it inline to the full wording (option C). No
+            // colour-coding, no warning styling — plain secondary text in the founder voice (house rule).
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(ResponsibilityNote.footerLine)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if footerExpanded {
+                        Text(ResponsibilityNote.fullText)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button {
+                        withAnimation { footerExpanded.toggle() }
+                    } label: {
+                        Text(footerExpanded ? "Show less" : "Why only family?")
+                            .font(.footnote)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+                .listRowBackground(Color.clear)
+            }
         }
         .navigationTitle("People")
         .onAppear(perform: reload)
+        // Programmatic push into enrolment. Driven by `startEnrolment` so the gate can sit in front of the
+        // navigation — set true either directly (already acknowledged) or by the sheet's "I understand".
+        .navigationDestination(isPresented: $startEnrolment) {
+            EnrolmentView(pipeline: pipeline,
+                          isNameTaken: { name in
+                              store.all().contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+                          }) { person in
+                // Idempotent upsert: enrolment auto-saves on every trigger (leave / completion /
+                // Next), all carrying the same stable id, so repeated commits update one record.
+                try? store.upsert(person)
+                reload()
+            }
+        }
+        // The forced acknowledgment sheet. A single primary action ("I understand") records the current
+        // version and proceeds into enrolment; a Cancel / swipe-dismiss does neither (no acknowledgment,
+        // no enrolment).
+        .sheet(isPresented: $showResponsibilitySheet) {
+            ResponsibilityAcknowledgmentSheet(
+                onAcknowledge: {
+                    settings.acknowledgedResponsibilityVersion = ResponsibilityNote.version
+                    showResponsibilitySheet = false
+                    startEnrolment = true
+                },
+                onCancel: { showResponsibilitySheet = false }
+            )
+        }
     }
 
     private func reload() {
@@ -210,5 +275,42 @@ struct PersonDetailView: View {
         try? store.rename(person.id, to: trimmed)
         person.name = trimmed
         onChange()
+    }
+}
+
+/// The forced biometric-responsibility acknowledgment, shown before the first enrolment and again whenever
+/// the note wording materially changes (versioned via `ResponsibilityNote.version`). It shows the full
+/// wording (option C) and a single primary action. Plain, firm-but-warm copy in the founder voice — no
+/// colour-coding, no warning iconography, no emojis (house rules). Acknowledging is the only path that
+/// proceeds; Cancel or a swipe-dismiss records nothing.
+struct ResponsibilityAcknowledgmentSheet: View {
+    let onAcknowledge: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("Before you enrol")
+                        .font(.title2).fontWeight(.semibold)
+                    Text(ResponsibilityNote.fullText)
+                        .font(.body)
+                    Spacer(minLength: 8)
+                    Button(action: onAcknowledge) {
+                        Text("I understand")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: onCancel)
+                }
+            }
+        }
     }
 }

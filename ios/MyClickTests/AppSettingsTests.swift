@@ -58,6 +58,62 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(b.captureThreshold, 0.62, accuracy: 1e-9)
     }
 
+    // MARK: - Biometric-responsibility acknowledgment (feedback item 1)
+
+    // A fresh install has acknowledged nothing (key absent -> 0), so the first enrol attempt must show the
+    // gate against the current note version.
+    func test_acknowledgedResponsibilityVersionDefaultsToZero() {
+        XCTAssertEqual(AppSettings(defaults: suite()).acknowledgedResponsibilityVersion, 0)
+        XCTAssertTrue(ResponsibilityGate.requiresAcknowledgment(
+            acknowledgedVersion: AppSettings(defaults: suite()).acknowledgedResponsibilityVersion,
+            currentVersion: ResponsibilityNote.version))
+    }
+
+    func test_acknowledgedResponsibilityVersionPersistsAcrossInstances() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.acknowledgedResponsibilityVersion = ResponsibilityNote.version
+        let b = AppSettings(defaults: d)
+        XCTAssertEqual(b.acknowledgedResponsibilityVersion, ResponsibilityNote.version)
+    }
+
+    // The gate fires when the acknowledged version is older than the current note version...
+    func test_gateRequiresAcknowledgmentWhenAcknowledgedIsOlder() {
+        XCTAssertTrue(ResponsibilityGate.requiresAcknowledgment(acknowledgedVersion: 0, currentVersion: 1))
+        XCTAssertTrue(ResponsibilityGate.requiresAcknowledgment(acknowledgedVersion: 1, currentVersion: 2))
+    }
+
+    // ...and does NOT fire when the user has already acknowledged the current version (proceed straight to
+    // enrolment, no sheet).
+    func test_gateProceedsWithoutSheetWhenAcknowledgedEqualsCurrent() {
+        XCTAssertFalse(ResponsibilityGate.requiresAcknowledgment(acknowledgedVersion: 1, currentVersion: 1))
+        // Defensive: a stored value ahead of the current note (e.g. a downgrade) must not re-fire.
+        XCTAssertFalse(ResponsibilityGate.requiresAcknowledgment(acknowledgedVersion: 2, currentVersion: 1))
+    }
+
+    // Acknowledging records the current version, after which the gate no longer fires at that version.
+    func test_acknowledgingSetsAcknowledgedToCurrentAndClearsGate() {
+        let s = AppSettings(defaults: suite())
+        XCTAssertTrue(ResponsibilityGate.requiresAcknowledgment(
+            acknowledgedVersion: s.acknowledgedResponsibilityVersion))
+        // Simulate the "I understand" action.
+        s.acknowledgedResponsibilityVersion = ResponsibilityNote.version
+        XCTAssertEqual(s.acknowledgedResponsibilityVersion, ResponsibilityNote.version)
+        XCTAssertFalse(ResponsibilityGate.requiresAcknowledgment(
+            acknowledgedVersion: s.acknowledgedResponsibilityVersion))
+    }
+
+    // Bumping the note version re-triggers the gate for a user who acknowledged the previous wording.
+    func test_bumpingNoteVersionReTriggersGate() {
+        let alreadyAcknowledged = ResponsibilityNote.version
+        // A future wording change bumps the version; the previously-acknowledged user is now stale.
+        let bumpedVersion = ResponsibilityNote.version + 1
+        XCTAssertFalse(ResponsibilityGate.requiresAcknowledgment(
+            acknowledgedVersion: alreadyAcknowledged, currentVersion: ResponsibilityNote.version))
+        XCTAssertTrue(ResponsibilityGate.requiresAcknowledgment(
+            acknowledgedVersion: alreadyAcknowledged, currentVersion: bumpedVersion))
+    }
+
     #if MYCLICK_DEVELOPER
     // The dev-only threshold override seeds from the calibrated constant on first run (an absent key must
     // NOT read back as 0.0, which would be a nonsense threshold), and `effectiveMatchThreshold` mirrors it.
