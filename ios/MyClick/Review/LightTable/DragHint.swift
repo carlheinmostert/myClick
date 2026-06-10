@@ -40,12 +40,13 @@ struct DragHint: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 18)
             .padding(.vertical, 9)
-            // A subtle dark backing keyed to the chinagraph wax accent (the Light Table's only accent) so
-            // the word reads against the bright frosted glass — NOT a green/red verdict colour.
+            // A subtle dark backing with a plain white ring so the word reads against the bright frosted
+            // glass — NOT a green/red verdict colour, and no invented accent (Carl 2026-06-10: white
+            // everywhere until the brand sprint picks the signature colour).
             .background(
                 Capsule(style: .continuous)
                     .fill(.black.opacity(0.45))
-                    .overlay(Capsule(style: .continuous).stroke(Color.chinagraph.opacity(0.5), lineWidth: 1))
+                    .overlay(Capsule(style: .continuous).stroke(.white.opacity(0.35), lineWidth: 1))
             )
             .scaleEffect(0.8 + 0.2 * p)
             .opacity(p)

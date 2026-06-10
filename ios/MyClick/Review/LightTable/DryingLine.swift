@@ -129,10 +129,10 @@ private struct HungPrint: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // The chinagraph peg/clip — a small rounded bar in the wax-pencil red, the only accent the
-            // hung print carries (the keep scribble it replaces was the same colour).
+            // The peg/clip — a small rounded bar, plain WHITE like the lasers (Carl 2026-06-10: no red
+            // anywhere on this surface; the accent colour waits for the brand sprint).
             RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(Color.chinagraph)
+                .fill(.white.opacity(0.9))
                 .frame(width: 16, height: 8)
                 .offset(y: 4)
                 .zIndex(1)
