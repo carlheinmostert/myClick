@@ -52,6 +52,32 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ---
 
+### 2. People view — show the true capture count across variants (not just "10 looks")
+
+**Status:** stacked — design proposed.
+
+**Feedback (2026-06-09, device).** After enrolling the base set (10 looks) plus a glasses-variant pass (another 10), the enrolled-people list still shows "10 looks on file" — it reports the grid size, not the actual number of captures, so a person with a glasses set is indistinguishable from one without.
+
+**Why it matters.** Misleading; it under-reports what's enrolled. You can't see from the list that a glasses set exists, or how well-covered a person is.
+
+**Proposed UI.** Make the people card **variant-aware**: show the real total plus the per-variant breakdown, not a fixed "10". e.g. *"20 captures — bare 10, reading glasses 10"*, or a cleaner one-liner / small chips ("Bare · Reading glasses"). The model already carries this (`EnrolledPerson.captures.count` for the total; `eyewearVariants` + per-variant counts for the breakdown). Open: exact phrasing/format, and whether to show per-set completeness (e.g. "glasses 7/10").
+
+---
+
+### 3. Targeted recapture — redo one set or one look, not the whole sequence
+
+**Status:** stacked — design proposed.
+
+**Feedback (2026-06-09, device).** Recapture is all-or-nothing: re-enrolling redoes the entire sequence (every look, every set). You should be able to recapture just one thing — e.g. only the glasses set, or a single look within it.
+
+**Why it matters.** Redoing 10+ looks to fix one is tedious and throws away good captures you wanted to keep.
+
+**Proposed UI.** From the people card, **Recapture** opens a picker of *what* to redo: a specific **set** (base / a named variant like "reading glasses"), and within it optionally a single **look**. The per-look redo already exists inside an enrolment session (tap a thumbnail to redo just that cell); this exposes that choice at the re-entry point, so an existing person can be topped up surgically. Minimum: recapture-one-set (redo just the glasses pass, keep the base). Ideally also recapture-one-look-within-a-set. Open: how granular for v1.
+
+**Related:** shares the variant-aware people view with item 2 — likely built together.
+
+---
+
 ## Shipped
 
 _(none yet — items move here as the batch ships)_
