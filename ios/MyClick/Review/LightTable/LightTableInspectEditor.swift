@@ -2,23 +2,39 @@ import SwiftUI
 
 /// The full-screen LOUPE — the Light Table's inspect + manual face-fix surface for one persisted frame.
 ///
-/// REBUILT (issue #153, build-361 device feedback). The previous loupe leaned on the review screen's
-/// `ZoomableImageView` (a `UIScrollView`) and was dysfunctional on device: the table chrome bled through,
-/// the backdrop was opaque black, the negative lost its bottom perforation row, pinch was dead, double-tap
-/// could not exit (the user was trapped), and left/right swipes leaked to the strip paging behind the
-/// overlay. This rebuild owns EVERY gesture in SwiftUI — one continuous hand-driven zoom axis, a pinch-to-
-/// dismiss that flows into the photo shrinking back to plate size, a guaranteed double-tap escape, and a
-/// 1:1 loupe-slide to the neighbouring negatives — so nothing can leak to the strip and no state can trap
-/// the user. The face-fix model (decrypt-on-demand original, re-obscure-per-edit, the marker add / toggle /
-/// move / resize / delete machinery) is preserved verbatim against the SAME `editFaces` working copy, the
-/// SAME `SegmentationObscurer`, and the SAME `ManualFaceCapture` the review tray uses — only its rendering /
-/// hit-testing moved from the UIKit `MarkerAnnotationView` into SwiftUI here, reusing the pure, unit-tested
-/// image<->display coordinate helpers (`aspectFitRect`, `ellipseContains`, …).
+/// REBUILT (issue #153, build-364 device feedback). The previous loupe was a HALF-WAY HOUSE: the negative
+/// plate floated mid-size in the centre of the screen, visibly detached, with the frosted backdrop sliding
+/// behind it during a pinch — and a double-tap then jumped to a SECOND, actually-fullscreen presentation.
+/// Two inspect states, neither of them right. The model is now Carl's: "the boundaries of the screen should
+/// be the film strip itself — it should remain intact; if I'm zooming, the picture will zoom inside of that."
+///
+/// THE FILM FRAME IS THE SCREEN. On entering inspect the negative's frame (`NegativeTrimFrame` — the black
+/// rebate + BOTH perforation rows) scales up from its in-strip footprint to FILL the screen edge-to-edge
+/// (width-fit; the perforation rows landing at/near the top and bottom screen edges) and SITS STATIC. It
+/// never moves, never detaches — it IS the window chrome. There is exactly ONE inspect presentation; the
+/// old intermediate/fullscreen split is gone.
+///
+///  - ENTRY / EXIT. One motion: the plate grows from its in-strip size (`frameScale` from the entry ratio up
+///    to 1) into the full-screen frame, and the reverse on exit — no intermediate floating rest.
+///  - ZOOM / PAN happen INSIDE the frame's picture aperture. Pinch (fit -> 8x) scales the PHOTO within the
+///    static frame, clipped to the aperture; a one-finger drag pans when zoomed. The FRAME and the BACKDROP
+///    never move during zoom/pan (the background motion was the tell of the old model).
+///  - DOUBLE-TAP. At fit -> exit to the strip; zoomed -> back to fit. No second fullscreen state.
+///  - PINCH BELOW FIT -> the WHOLE frame shrinks back toward the strip (interactive dismiss): release past
+///    the threshold exits, else it springs back to the full-screen frame.
+///  - LOUPE-SLIDE at fit -> a horizontal drag slides CONTINUOUSLY (1:1) to the neighbour: the neighbouring
+///    FULL-SCREEN frame drags in alongside (film moving through a fixed viewer), settles on release, and
+///    syncs `session.currentIndex`. At zoom, horizontal = pan.
+///
+/// The face-fix model (decrypt-on-demand original, re-obscure-per-edit, the marker add / toggle / move /
+/// resize / delete machinery) is preserved verbatim against the SAME `editFaces` working copy, the SAME
+/// `SegmentationObscurer`, and the SAME `ManualFaceCapture` the review tray uses — only its rendering /
+/// hit-testing lives inside the static aperture now, reusing the pure coordinate helper (`aspectFitRect`).
 ///
 /// PRESENTATION. A frosted live-viewfinder backdrop (the same `FrostedViewfinderBackdrop` the table floats
-/// over) shows through; the photo is a COMPLETE film negative (`NegativeTrimFrame`, both perforation rows,
-/// never `trimHidden`). The host (`LightTableView`) hides the washing line, power switch, and drag hints
-/// while inspecting, so the loupe stands alone.
+/// over) shows through only AROUND whatever the frame does not cover — nothing when full-frame, but visible
+/// during entry / exit / dismiss while the frame is scaled below the screen. The host (`LightTableView`)
+/// hides the washing line, power switch, and drag hints while inspecting, so the loupe stands alone.
 ///
 /// FLOW (the face-fix half, mirroring `ReviewView` against the pocket instead of `ReviewQueue`):
 ///  - Working copy. On appear it seeds a mutable `editFaces: [ReviewFace]` from the frame's persisted
@@ -62,20 +78,31 @@ struct LightTableInspectEditor: View {
     // MARK: feel constants (FIRST-PASS — Carl tunes on device)
 
     /// The deepest pinch-in — one continuous axis from fit (1x) up to here, anchored at the pinch point.
-    private let maxInspectZoom: CGFloat = 8
-    /// Below this the pinch flows into an interactive DISMISS (the photo shrinks back toward its in-strip
-    /// plate size). At fit a further pinch-in crosses below 1 and starts the dismiss.
+    /// This zooms the PHOTO inside the static frame, not the frame.
+    private let maxPhotoZoom: CGFloat = 8
+    /// Photo fit (1x). Pinch below it inside the aperture does nothing to the photo; the dismiss is driven
+    /// by the FRAME scale instead (a pinch-in at fit shrinks the whole frame — see the gesture handler).
     private let fitZoom: CGFloat = 1
-    /// Release the dismiss below this residual scale -> exit to the table; above it -> spring back to fit.
-    /// ~0.8 == "you pulled it most of the way closed" (iOS-Photos close-into-grid feel).
-    private let dismissReleaseThreshold: CGFloat = 0.8
-    /// The smallest the live dismiss lets the plate shrink to before release decides (so the photo doesn't
-    /// vanish under the finger). It still reads as heading back to the small in-strip plate.
-    private let dismissFloorScale: CGFloat = 0.55
-    /// A double-tap above this is treated as "zoomed" and animates to fit; at/under it, double-tap EXITS.
+    /// A double-tap above this is treated as "zoomed" and animates the photo to fit; at/under it, the
+    /// double-tap EXITS the loupe.
     private let doubleTapFitEpsilon: CGFloat = 1.05
-    /// The zoom a double-tap (from fit) springs INTO, anchored on the tap.
+    /// The photo zoom a double-tap (from fit) springs INTO, anchored on the tap.
     private let doubleTapZoom: CGFloat = 2.5
+
+    /// The full-screen frame at rest is `frameScale == 1`. The interactive dismiss (and the entry/exit
+    /// grow) drives `frameScale` between this floor and 1. The floor is the smallest the live dismiss lets
+    /// the frame shrink to before release decides — it still reads as heading back to the small in-strip
+    /// plate without vanishing under the finger.
+    private let frameFitScale: CGFloat = 1
+    private let frameDismissFloor: CGFloat = 0.5
+    /// Release a dismiss below this frame scale -> exit to the table; above it -> spring back to full frame.
+    /// ~0.78 == "you pulled it most of the way closed" (iOS-Photos close-into-grid feel).
+    private let frameDismissReleaseThreshold: CGFloat = 0.78
+    /// The frame scale the plate STARTS at on entry (its in-strip footprint relative to the full-screen
+    /// frame) — it grows from here to 1. ~0.42 reads as "the small negative on the table swelling up to fill
+    /// the screen". The exact in-strip size is host-owned; this is a faithful first-pass.
+    private let frameEntryScale: CGFloat = 0.42
+
     /// Loupe-slide: travel past this fraction of the screen width (1:1 with the finger) commits the page;
     /// short of it the neighbour snaps back. ~28% reads as a deliberate flick, not a twitch.
     private let slideCommitFraction: CGFloat = 0.28
@@ -85,33 +112,47 @@ struct LightTableInspectEditor: View {
     /// Spring used to settle every committed/sprung-back hand gesture. Quick, lightly damped.
     private let settleResponse: Double = 0.34
     private let settleDamping: Double = 0.82
-    /// The dismiss-exit travel: after release past the threshold the plate shrinks toward its in-strip size
-    /// over this beat, then the overlay is removed. Short enough that the exit feels decisive.
+    /// The entry grow + the dismiss/exit travel beat. Short enough that entry/exit feel decisive.
+    private let growResponse: Double = 0.32
+    private let growDamping: Double = 0.86
     private let dismissExitDuration: Double = 0.22
     /// Reduce Motion swaps every spring for this near-instant cross-fade.
     private let reduceMotionDuration: Double = 0.18
 
-    // MARK: zoom / pan / dismiss / slide state (hand-driven; one continuous axis)
+    // MARK: photo zoom / pan state (hand-driven; one continuous axis INSIDE the aperture)
 
-    /// The live zoom relative to fit. 1 == fit; > 1 == zoomed in (pan enabled); < 1 == the interactive
-    /// dismiss is in progress (the whole plate shrinks toward its in-strip size). Pinch drives it directly.
+    /// The live PHOTO zoom relative to fit. 1 == fit; > 1 == zoomed in (pan enabled). A pinch drives it
+    /// directly; it never drops below fit (a pinch-in at fit drives the FRAME dismiss instead).
     @State private var zoom: CGFloat = 1
     /// The zoom committed at the START of the current pinch — `zoom` is `gestureZoom * committedZoom`, so a
     /// pinch resumes from where the last one left off rather than snapping to 1.
     @State private var committedZoom: CGFloat = 1
-    /// The pan translation of the zoomed photo, in screen points, clamped to the content so the image can't
-    /// be dragged off its own edges. Zero at fit.
+    /// The pan translation of the zoomed photo, in aperture points, clamped to the content so the image
+    /// can't be dragged off its own edges. Zero at fit.
     @State private var pan: CGSize = .zero
     /// Pan committed at the START of the current one-finger drag, so a drag resumes from the last position.
     @State private var committedPan: CGSize = .zero
-    /// The pinch's anchor in the plate's local space (unit coords, 0...1), captured on the first pinch tick
-    /// so the zoom grows AROUND the pinch point rather than the centre.
+    /// The pinch's anchor in the aperture's local space (unit coords, 0...1), captured on the first pinch
+    /// tick so the zoom grows AROUND the pinch point rather than the centre.
     @State private var pinchAnchor: UnitPoint = .center
+
+    // MARK: frame scale + slide state (the WHOLE-frame transforms — entry/exit/dismiss/slide)
+
+    /// The whole-frame scale. 1 == the static full-screen frame. < 1 == either the entry grow not-yet-
+    /// finished or the interactive dismiss in progress (the frame shrinking back toward its in-strip size).
+    /// During zoom/pan this stays pinned at 1 — the frame NEVER moves while the photo zooms.
+    @State private var frameScale: CGFloat = 1
+    /// The frame scale committed at the start of the current dismiss pinch (always 1 — the dismiss only
+    /// starts from the full frame), kept symmetric with the photo's `committedZoom` for resume maths.
+    @State private var committedFrameScale: CGFloat = 1
 
     /// The loupe-slide page drag, in screen points (1:1 with the finger at fit). Negative slides toward the
     /// NEXT negative (finger left), positive toward the PREVIOUS. Settles to 0 on release after the index
     /// moves (the reel re-centres on the new frame), or springs back to 0 if short / rubber-banded.
     @State private var slide: CGFloat = 0
+
+    /// Drives the entry grow exactly once on appear (so `frameScale` springs from the entry ratio to 1).
+    @State private var entered = false
 
     // MARK: face-fix state (preserved from the previous editor)
 
@@ -133,30 +174,32 @@ struct LightTableInspectEditor: View {
     /// The blur rects (hidden faces) — the obscurer input, and the change key for the display cache.
     private var blurRects: [CGRect] { editFaces.filter { $0.isHidden }.map { $0.rect } }
 
-    /// True while the interactive dismiss is in progress (a pinch crossed below fit and hasn't released).
-    private var dismissing: Bool { zoom < fitZoom - 0.001 }
+    /// True while the interactive dismiss is in progress (a pinch shrank the whole frame below 1).
+    private var dismissing: Bool { frameScale < frameFitScale - 0.001 }
     /// Backdrop dim fades out as the dismiss progresses, so the table reads as coming back UP behind the
-    /// shrinking plate. 0 dismiss -> full frost; full dismiss -> nearly clear.
+    /// shrinking frame. Full frame -> full frost; full dismiss -> nearly clear. During the entry grow the
+    /// frost stays full so the room doesn't flash through.
     private var backdropOpacity: Double {
         guard dismissing else { return 1 }
-        let t = (zoom - dismissFloorScale) / (fitZoom - dismissFloorScale)   // 1 at fit -> 0 at floor
+        let t = (frameScale - frameDismissFloor) / (frameFitScale - frameDismissFloor)   // 1 full -> 0 floor
         return max(0.15, min(1, Double(t)))
     }
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                // FROSTED BACKDROP — never opaque black. It dims toward clear as a dismiss develops so the
-                // table behind reads as rising back up. Full-screen; the plate floats over it.
+                // FROSTED BACKDROP — never opaque black. It is fully covered by the full-screen frame at
+                // rest and only shows AROUND it during the entry grow / exit / dismiss, dimming toward clear
+                // as a dismiss develops so the table behind reads as rising back up.
                 FrostedViewfinderBackdrop(frame: liveFrame)
                     .opacity(backdropOpacity)
 
-                // The plate(s). At fit the loupe-slide reveals the neighbouring negatives alongside the
-                // centred one; while zoomed only the centred plate is mounted (no neighbours to slide).
-                plateReel(in: geo.size)
+                // The frame reel: the centred full-screen frame plus, at fit, its neighbours peeking in as
+                // the loupe-slide drags. The WHOLE reel carries the entry/exit/dismiss `frameScale`.
+                frameReel(in: geo.size)
 
-                // Chrome: the close control is pinned in the safe area below; the reset-to-fit control
-                // floats trailing only while zoomed. Both ride above the plate.
+                // Chrome: the close control is pinned in the safe area; the reset-to-fit control floats
+                // trailing only while the photo is zoomed. Both ride above the frame.
                 chrome
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -167,68 +210,76 @@ struct LightTableInspectEditor: View {
             //
             // ONE drag gesture (not two): the slide and the pan are the SAME one-finger drag, branched on
             // the live `zoom` inside the handler (at fit -> loupe-slide; zoomed -> pan). Two competing
-            // high-priority `DragGesture`s would let whichever recognised last STARVE the other — at fit the
-            // pan-gated drag would still claim the stream and the slide would never fire, and vice versa. A
-            // single drag combined SIMULTANEOUSLY with the magnify keeps pinch + drag both alive; the
-            // double-tap is independent so it always resolves regardless of pinch/drag state.
+            // high-priority `DragGesture`s would let whichever recognised last STARVE the other. A single
+            // drag combined SIMULTANEOUSLY with the magnify keeps pinch + drag both alive; the double-tap is
+            // independent so it always resolves regardless of pinch/drag state.
             .contentShape(Rectangle())
             .highPriorityGesture(dragAndPinchGesture(in: geo.size))
             .highPriorityGesture(doubleTapGesture(in: geo.size))
         }
         .ignoresSafeArea()
-        .onAppear { seed() }
+        .onAppear {
+            seed()
+            growIn()
+        }
         // Loupe-slide paging swaps `frame` (a new id). Re-seed the working copy + decrypt the new original
         // for the frame now centred. The previous frame's pending edit was persisted in `commitSlide`
         // BEFORE the index advanced, so this only ever seeds a clean new frame.
         .onChange(of: frame.id) { _, _ in seed() }
     }
 
-    // MARK: the plate reel (centred negative + sliding neighbours)
+    // MARK: the frame reel (centred full-screen frame + sliding neighbours)
 
-    /// The negative reel: the centred plate plus, at fit, its immediate neighbours peeking in as the
-    /// loupe-slide drags. Each plate is a COMPLETE `NegativeTrimFrame` (both perforation rows). The centred
-    /// plate carries the zoom/pan/dismiss transform AND the interactive markers; the neighbours are static
-    /// renders that only exist to be dragged into view (no markers, no zoom). While zoomed the neighbours
-    /// are not mounted — there is no paging while zoomed (a horizontal drag pans instead).
+    /// The negative reel at full-screen size: the centred frame plus, at fit, its immediate neighbours
+    /// peeking in as the loupe-slide drags. Each is a COMPLETE `NegativeTrimFrame` sized to fill the screen
+    /// (width-fit, perforation rows near top/bottom). The centred frame carries the photo zoom/pan AND the
+    /// interactive markers; the neighbours are static renders that only exist to be dragged into view (no
+    /// markers, no photo zoom). While the photo is zoomed the neighbours are not mounted — there is no
+    /// paging while zoomed (a horizontal drag pans the photo instead). The WHOLE reel carries the
+    /// entry/exit/dismiss `frameScale`, anchored centre (the frame heads back toward its small in-strip
+    /// footprint, which lives centred on this surface).
     @ViewBuilder
-    private func plateReel(in size: CGSize) -> some View {
-        let plate = plateSize(in: size)
-        let step = plate.width + neighbourGap
+    private func frameReel(in size: CGSize) -> some View {
+        let step = size.width + neighbourGap
         ZStack {
             if !dismissing, zoom <= fitZoom + 0.001 {
                 // Neighbours only matter at fit, where the slide can reveal them.
                 if let prev = neighbour(at: session.currentIndex - 1) {
-                    staticPlate(prev, at: session.currentIndex - 1, size: plate)
+                    staticFrame(prev, in: size)
                         .offset(x: -step + slide)
                 }
                 if let next = neighbour(at: session.currentIndex + 1) {
-                    staticPlate(next, at: session.currentIndex + 1, size: plate)
+                    staticFrame(next, in: size)
                         .offset(x: step + slide)
                 }
             }
-            centrePlate(size: plate)
+            centreFrame(in: size)
                 .offset(x: slide)
         }
-        // The reel is centred on the screen; the dismiss shrink is anchored at centre too (the plate heads
-        // back toward its small in-strip footprint, which lives centred on this surface).
         .frame(width: size.width, height: size.height)
+        // The whole reel grows in on entry and shrinks on dismiss/exit, anchored centre.
+        .scaleEffect(frameScale, anchor: .center)
     }
 
-    /// The CENTRED negative — the interactive one. It hosts the live re-obscured render inside a complete
-    /// negative frame, the SwiftUI marker layer, and carries the continuous zoom/pan/dismiss transform.
+    /// The CENTRED full-screen negative — the interactive one. The frame itself is STATIC (it never moves
+    /// while the photo zooms); the photo and the marker layer live INSIDE the picture aperture and carry the
+    /// zoom/pan, clipped to the aperture so the photo can never spill onto the rebate or the gutter.
     @ViewBuilder
-    private func centrePlate(size plate: CGSize) -> some View {
+    private func centreFrame(in size: CGSize) -> some View {
         // Until the original decrypts, fall back to the persisted render so the frame is never blank.
         let shown = display ?? frame.render
         NegativeTrimFrame(frameNumber: frameNumber, positionLabel: positionLabel) {
-            GeometryReader { imgGeo in
-                // The aspect-fit rect of the photo inside the negative's image well — the marker basis.
+            // The picture aperture — the image well between the rebates and inside the gutter. The photo
+            // zooms/pans WITHIN this, clipped to it: the frame stays put, only the picture moves.
+            GeometryReader { ap in
+                // The aspect-fit rect of the photo inside the aperture at fit — the marker basis and the
+                // pan-clamp basis.
                 let fit = aspectFitRect(imageSize: CGSize(width: shown.width, height: shown.height),
-                                        in: imgGeo.size)
+                                        in: ap.size)
                 ZStack {
                     // ASPECT-FIT (not fill): the whole photo must be inspectable, and the marker basis is
                     // `aspectFitRect`, so the displayed geometry MUST match it — a `scaledToFill` would crop
-                    // and the markers would drift off their faces. The negative well letterboxes the photo.
+                    // and the markers would drift off their faces. The aperture letterboxes the photo.
                     Image(decorative: shown, scale: 1, orientation: .up)
                         .resizable()
                         .scaledToFit()
@@ -236,43 +287,44 @@ struct LightTableInspectEditor: View {
                     // original is in hand (fail-loud on decrypt — no fake editor).
                     markerLayer(fit: fit)
                 }
-                // Tap routing for face-fix lives on the image well, NOT the whole plate, so a tap in the
-                // film rebate never adds a face. Single-tap = toggle detected / deselect / add; it is a
-                // descendant gesture and only fires when the zoom/pan/double-tap above it don't claim the
-                // touch (a stationary tap).
+                // THE PHOTO ZOOM/PAN. Anchored at the pinch point so the zoom grows AROUND it; the offset
+                // pans the zoomed photo. The FRAME does not carry this — only the aperture content does.
+                .scaleEffect(zoom, anchor: pinchAnchor)
+                .offset(pan)
+                // Clip to the aperture so the zoomed photo never spills onto the film rebate / gutter — the
+                // picture zooms INSIDE the static frame's window, exactly as a real loupe over a negative.
+                .frame(width: ap.size.width, height: ap.size.height)
+                .clipped()
+                // Tap routing for face-fix lives on the aperture content, NOT the whole frame, so a tap in
+                // the film rebate never adds a face. It is a descendant gesture and only fires when the
+                // zoom/pan/double-tap above it don't claim the touch (a stationary tap). The tap location is
+                // in aperture space; `handlePhotoTap` un-projects the live zoom/pan to reach image pixels.
                 .contentShape(Rectangle())
-                .onTapGesture { location in handlePhotoTap(location, fit: fit) }
+                .onTapGesture { location in handlePhotoTap(location, fit: fit, aperture: ap.size) }
             }
         }
-        .frame(width: plate.width, height: plate.height)
-        // ONE CONTINUOUS ZOOM AXIS. Above fit -> zoom + pan (anchored at the pinch point); at/below fit ->
-        // the dismiss shrink. `scaleEffect` with the captured anchor grows the plate around the pinch.
-        .scaleEffect(zoom, anchor: dismissing ? .center : pinchAnchor)
-        .offset(pan)
+        // The frame fills the screen: width-fit means the frame is the full screen width, and a full-screen
+        // height puts the perforation rows at/near the top and bottom screen edges (the rebates sit there).
+        .frame(width: size.width, height: size.height)
     }
 
-    /// A non-interactive neighbour negative — a static render in a complete negative frame, mounted only so
-    /// the loupe-slide has something to drag into view. No markers, no zoom, no decrypt (it shows the
-    /// persisted render, exactly as it hangs in the strip).
+    /// A non-interactive neighbour negative at full-screen size — a static render in a complete negative
+    /// frame, mounted only so the loupe-slide has something to drag into view. No markers, no photo zoom, no
+    /// decrypt (it shows the persisted render, exactly as it hangs in the strip).
     @ViewBuilder
-    private func staticPlate(_ f: LightTableFrame, at index: Int, size plate: CGSize) -> some View {
+    private func staticFrame(_ f: LightTableFrame, in size: CGSize) -> some View {
         NegativeTrimFrame(frameNumber: frameNumberFor(f), positionLabel: positionLabelFor(f)) {
-            Image(decorative: f.render, scale: 1, orientation: .up)
-                .resizable()
-                .scaledToFill()
+            GeometryReader { ap in
+                Image(decorative: f.render, scale: 1, orientation: .up)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: ap.size.width, height: ap.size.height)
+            }
         }
-        .frame(width: plate.width, height: plate.height)
+        .frame(width: size.width, height: size.height)
     }
 
-    /// The plate's resting size inside the loupe — a generous aspect-stable footprint that leaves room for
-    /// the neighbours to peek at the screen edges during a slide. Derived from the surface so it scales with
-    /// the device. Matches the 320x444 feel of the table plate, capped to the screen.
-    private func plateSize(in size: CGSize) -> CGSize {
-        let w = min(size.width - 24, 360)
-        let h = min(size.height - 120, w * 444 / 320)
-        return CGSize(width: w, height: h)
-    }
-    /// Horizontal gap between the centred plate and a peeking neighbour during a slide.
+    /// Horizontal gap between the centred full-screen frame and a peeking neighbour during a slide.
     private let neighbourGap: CGFloat = 16
 
     private func neighbour(at index: Int) -> LightTableFrame? {
@@ -283,11 +335,12 @@ struct LightTableInspectEditor: View {
 
     // MARK: markers (SwiftUI; preserves the face-fix interaction model)
 
-    /// The marker overlay in the photo's DISPLAY space (`fit` is the aspect-fit rect of the photo inside
-    /// the image well). Each face projects from image pixels to display points via the fit rect. Detected
+    /// The marker overlay in the photo's DISPLAY space (`fit` is the aspect-fit rect of the photo inside the
+    /// aperture at fit). Each face projects from image pixels to display points via the fit rect. Detected
     /// faces draw a solid outline (white obscured / green kept) and caption recognised people; manual
-    /// ellipses draw a dashed white oval and, when selected, a move/resize/delete handle row. Counter-
-    /// scaled by the live zoom so the strokes + handles hold a constant on-screen size.
+    /// ellipses draw a dashed white oval and, when selected, a move/resize/delete handle row. Counter-scaled
+    /// by the live zoom so the strokes + handles hold a constant on-screen size. The whole layer rides
+    /// INSIDE the aperture content, so the photo's `scaleEffect`/`offset` carry the markers with the picture.
     @ViewBuilder
     private func markerLayer(fit: CGRect) -> some View {
         let imageSize = CGSize(width: (display ?? frame.render).width, height: (display ?? frame.render).height)
@@ -313,10 +366,10 @@ struct LightTableInspectEditor: View {
                               onDelete: { deleteSelected() })
             }
         }
-        // The layer's frame IS the aspect-fit photo rect. `aspectFitRect` centres the photo inside the image
-        // well, and a `.frame(fit.width x fit.height)` is centred in that same well by default — so the two
-        // coincide and the marker positions (`displayRect` returns fit-LOCAL coords) land on their faces with
-        // no extra offset. (An `.offset(fit.minX, fit.minY)` here would DOUBLE-shift off the centred frame.)
+        // The layer's frame IS the aspect-fit photo rect. `aspectFitRect` centres the photo inside the
+        // aperture, and a `.frame(fit.width x fit.height)` is centred in that same aperture by default — so
+        // the two coincide and the marker positions (`displayRect` returns fit-LOCAL coords) land on their
+        // faces with no extra offset. (An `.offset(fit.minX, fit.minY)` here would DOUBLE-shift off centre.)
         .frame(width: fit.width, height: fit.height)
     }
 
@@ -362,8 +415,8 @@ struct LightTableInspectEditor: View {
                         .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
                 }
                 Spacer()
-                // Reset-to-fit, only while zoomed past fit. Mirrors the close control; never tucks under
-                // the Dynamic Island.
+                // Reset-to-fit, only while the photo is zoomed past fit. Mirrors the close control; never
+                // tucks under the Dynamic Island.
                 if zoom > doubleTapFitEpsilon {
                     Button { animateToFit() } label: {
                         Image(systemName: "arrow.down.right.and.arrow.up.left")
@@ -387,44 +440,53 @@ struct LightTableInspectEditor: View {
     /// continuous pinch, so a one-finger drag and a two-finger pinch are both live without two competing
     /// drag recognisers starving each other.
     ///
-    ///   - PINCH (magnify): ONE CONTINUOUS ZOOM AXIS. Drives `zoom` directly from `committedZoom` (so a
-    ///     pinch resumes, never snaps), anchored at the pinch point. Pinching IN below fit flows into the
-    ///     dismiss — the plate shrinks toward its in-strip size; release decides exit vs spring-back.
-    ///   - DRAG (one finger), branched on the live zoom:
-    ///       * AT FIT -> the LOUPE-SLIDE: 1:1 horizontal travel to the prev/next negative, the neighbour
-    ///         dragging in alongside; release past the threshold commits the page (and updates
-    ///         `session.currentIndex` so the strip underneath stays synced), else snaps back; rubber-bands
-    ///         at the ends. A clearly-vertical drag at fit is ignored (no vertical action in the loupe).
+    ///   - PINCH (magnify): ONE CONTINUOUS AXIS. Above fit it zooms the PHOTO inside the static aperture
+    ///     (anchored at the pinch point); the FRAME stays put. Pinching IN below fit drives the FRAME
+    ///     dismiss instead — the whole frame shrinks toward its in-strip size; release decides exit vs
+    ///     spring-back. So one pinch axis spans: frame-dismiss (below fit) <-> photo-zoom (above fit).
+    ///   - DRAG (one finger), branched on the live PHOTO zoom:
+    ///       * AT FIT -> the LOUPE-SLIDE: 1:1 horizontal travel to the prev/next negative, the neighbouring
+    ///         FULL-SCREEN frame dragging in alongside; release past the threshold commits the page (and
+    ///         updates `session.currentIndex` so the strip underneath stays synced), else snaps back;
+    ///         rubber-bands at the ends. A clearly-vertical drag at fit is ignored.
     ///       * ZOOMED -> a PAN of the photo, clamped to content so it can't be dragged off its own edges.
     private func dragAndPinchGesture(in size: CGSize) -> some Gesture {
+        let aperture = apertureSize(in: size)
         // `MagnifyGesture` (iOS 17+) reports `startAnchor` — the pinch's centroid as a UnitPoint in the
-        // gesture view's (the full-screen container's) space — so we can anchor the zoom AT the pinch point
-        // (the spec's anchored zoom), not the plate centre. `magnification` is the scalar (1 at the start).
+        // gesture view's (the full-screen container's) space — so we can anchor the photo zoom AT the pinch
+        // point (the spec's anchored zoom), not the centre. `magnification` is the scalar (1 at the start).
         let magnify = MagnifyGesture()
             .onChanged { value in
                 if reduceMotion { return }   // RM: zoom is a discrete double-tap action, not a live pinch
                 let raw = committedZoom * value.magnification
-                // Anchor the growth at the pinch point while zooming IN; a dismiss (below fit) always
-                // shrinks toward centre (where the small in-strip plate lives). The pinch anchor is in the
-                // CONTAINER's unit space but `scaleEffect`'s anchor is the PLATE's unit space — both centred
-                // — so map the screen offset-from-centre into the plate's, exact because they share a centre.
-                pinchAnchor = raw >= fitZoom ? plateAnchor(fromScreen: value.startAnchor, in: size) : .center
-                // Clamp: never past maxInspectZoom; allow below fit for the dismiss, floored so the plate
-                // doesn't vanish under the finger.
-                zoom = min(maxInspectZoom, max(dismissFloorScale, raw))
-                clampPan(in: size)
+                if raw >= fitZoom {
+                    // ABOVE FIT — zoom the PHOTO inside the static aperture, anchored at the pinch point. The
+                    // anchor is in the CONTAINER's unit space; map it into the APERTURE's unit space.
+                    frameScale = frameFitScale
+                    pinchAnchor = apertureAnchor(fromScreen: value.startAnchor, in: size, aperture: aperture)
+                    zoom = min(maxPhotoZoom, raw)
+                    clampPan(aperture: aperture)
+                } else {
+                    // BELOW FIT — the whole FRAME dismisses. Map the residual pinch (raw < 1) onto the frame
+                    // scale, floored so the frame doesn't vanish under the finger. The photo stays at fit and
+                    // the dismiss shrinks toward centre (where the small in-strip plate lives).
+                    zoom = fitZoom
+                    pinchAnchor = .center
+                    frameScale = max(frameDismissFloor, min(frameFitScale, raw))
+                }
             }
             .onEnded { value in
                 if reduceMotion { return }
                 let raw = committedZoom * value.magnification
-                if raw < dismissReleaseThreshold {
-                    exitFromDismiss()           // pulled most of the way closed -> exit to the table
-                } else if raw < fitZoom {
-                    springToFit()               // released short of the dismiss threshold -> back to fit
-                } else {
-                    committedZoom = min(maxInspectZoom, raw)
+                if raw >= fitZoom {
+                    committedZoom = min(maxPhotoZoom, raw)
                     zoom = committedZoom
-                    clampPan(in: size)
+                    frameScale = frameFitScale; committedFrameScale = frameFitScale
+                    clampPan(aperture: aperture)
+                } else if raw < frameDismissReleaseThreshold {
+                    exitFromDismiss()           // pulled most of the way closed -> exit to the table
+                } else {
+                    springToFullFrame()         // released short of the dismiss threshold -> back to full
                 }
             }
 
@@ -434,7 +496,7 @@ struct LightTableInspectEditor: View {
                     // ZOOMED -> pan the photo (clamped).
                     pan = CGSize(width: committedPan.width + value.translation.width,
                                  height: committedPan.height + value.translation.height)
-                    clampPan(in: size)
+                    clampPan(aperture: aperture)
                 } else if !dismissing {
                     // AT FIT -> the loupe-slide. Horizontal only; ignore a clearly-vertical drag.
                     guard abs(value.translation.width) > abs(value.translation.height) else { return }
@@ -460,37 +522,60 @@ struct LightTableInspectEditor: View {
         return magnify.simultaneously(with: drag)
     }
 
-    /// DOUBLE-TAP — the discrete zoom toggle, and the ONLY zoom-IN path under Reduce Motion (where the live
-    /// pinch is suppressed). Zoomed past ~1.05 -> animate back to fit; at fit -> zoom IN to `doubleTapZoom`,
-    /// anchored on the tap location so the spot you tapped grows under the finger (iOS-Photos double-tap
-    /// feel). Both legs route through `animateToZoom`, which has a working RM instant branch, so a
-    /// Reduce-Motion user can still zoom in and out — the loupe's whole reason to exist (close inspection /
-    /// manual face-fix on small faces) is reachable without a live pinch. `SpatialTapGesture` (not plain
-    /// `TapGesture`) reports the tap point so the zoom-in can anchor on it; the point is in the full-screen
-    /// container's space, mapped into the plate's anchor space exactly as the pinch anchor is. A separate
-    /// high-priority gesture so it always resolves regardless of the pinch/slide state. Close is NOT on this
-    /// gesture anymore (it used to exit at fit) — the always-present xmark button is the guaranteed escape, so
-    /// double-tap is free to be the zoom toggle on both axes.
+    /// DOUBLE-TAP — the discrete zoom toggle (spec): zoomed past ~1.05 -> animate the photo back to fit; at
+    /// fit -> EXIT the loupe to the strip. There is NO second fullscreen state, so a double-tap at fit has
+    /// nothing larger to grow into — its job is the way back out.
+    ///
+    /// THE ONE Reduce-Motion EXCEPTION. Under Reduce Motion the live pinch is suppressed, so double-tap is
+    /// the ONLY zoom-IN path — the loupe's whole reason to exist (close inspection / manual face-fix on small
+    /// faces) would be unreachable if double-tap-at-fit only ever exited. So under RM, a double-tap at fit
+    /// zooms IN to `doubleTapZoom` (anchored on the tap), and a second double-tap (now zoomed) returns to
+    /// fit; the xmark button stays the RM user's exit. Under normal motion the live pinch handles zoom-in, so
+    /// double-tap-at-fit is free to be the spec's exit.
+    ///
+    /// `SpatialTapGesture` (not plain `TapGesture`) reports the tap point so the RM zoom-in can anchor on it;
+    /// the point is in the full-screen container's space, mapped into the aperture's anchor space exactly as
+    /// the pinch anchor is. A separate high-priority gesture so it always resolves regardless of the
+    /// pinch/slide state.
     private func doubleTapGesture(in size: CGSize) -> some Gesture {
-        SpatialTapGesture(count: 2)
+        let aperture = apertureSize(in: size)
+        return SpatialTapGesture(count: 2)
             .onEnded { value in
                 if zoom > doubleTapFitEpsilon {
-                    animateToFit()
+                    animateToFit()                  // zoomed -> back to fit (both motion modes)
+                } else if reduceMotion {
+                    // RM only: double-tap at fit zooms IN (the sole zoom-in path without a live pinch),
+                    // anchored on the tap. `animateToZoom` lands instantly under Reduce Motion.
+                    let anchor = apertureAnchor(fromScreen: unitPoint(of: value.location, in: size),
+                                                in: size, aperture: aperture)
+                    animateToZoom(doubleTapZoom, anchor: anchor, aperture: aperture)
                 } else {
-                    let anchor = plateAnchor(fromScreen: unitPoint(of: value.location, in: size), in: size)
-                    animateToZoom(doubleTapZoom, anchor: anchor, in: size)
+                    close()                         // spec: double-tap at fit EXITS the loupe to the strip
                 }
             }
     }
 
     /// Convert a tap location (points, full-screen container space) to a UnitPoint in that same space, so it
-    /// can be threaded into `plateAnchor(fromScreen:in:)` exactly like the pinch's `startAnchor`.
+    /// can be threaded into `apertureAnchor(fromScreen:in:aperture:)` exactly like the pinch's `startAnchor`.
     private func unitPoint(of location: CGPoint, in size: CGSize) -> UnitPoint {
         guard size.width > 0, size.height > 0 else { return .center }
         return UnitPoint(x: location.x / size.width, y: location.y / size.height)
     }
 
-    // MARK: zoom / dismiss / slide mechanics
+    // MARK: entry / exit / zoom / dismiss / slide mechanics
+
+    /// The entry grow — once, on appear: the frame springs from its in-strip footprint (`frameEntryScale`)
+    /// up to the full-screen frame (1). Under Reduce Motion it lands at full frame instantly.
+    private func growIn() {
+        guard !entered else { return }
+        entered = true
+        if reduceMotion { frameScale = frameFitScale; committedFrameScale = frameFitScale; return }
+        frameScale = frameEntryScale
+        withAnimation(.spring(response: growResponse, dampingFraction: growDamping)) {
+            frameScale = frameFitScale
+        }
+        committedFrameScale = frameFitScale
+    }
 
     /// Rubber-band the slide at the ends: a drag toward a missing neighbour (start/end of the strip) tracks
     /// the finger at the reduced `slideRubberBand` rate so the reel resists but still gives.
@@ -501,12 +586,12 @@ struct LightTableInspectEditor: View {
         return blocked ? dx * slideRubberBand : dx
     }
 
-    /// Commit a loupe-slide page: settle the reel one step in the swipe direction, then advance the index
-    /// and re-centre. The pending face-fix on the current frame is persisted FIRST (against the id we're
-    /// STILL on), so an edit is never lost when the user slides to the next photo. Updating
-    /// `session.currentIndex` keeps the strip underneath synced — exiting lands on the photo being viewed.
+    /// Commit a loupe-slide page: settle the reel one step (a full screen width) in the swipe direction,
+    /// then advance the index and re-centre. The pending face-fix on the current frame is persisted FIRST
+    /// (against the id we're STILL on), so an edit is never lost when the user slides to the next photo.
+    /// Updating `session.currentIndex` keeps the strip underneath synced — exiting lands on the photo viewed.
     private func commitSlide(direction d: Int, in size: CGSize) {
-        let step = plateSize(in: size).width + neighbourGap
+        let step = size.width + neighbourGap
         persistIfChanged(for: frame)
         selectedFaceId = nil
         if reduceMotion {
@@ -534,7 +619,7 @@ struct LightTableInspectEditor: View {
         max(0, min(i, session.negativeFrames.count - 1))
     }
 
-    /// Animate the zoom back to fit (double-tap when zoomed, or the reset control). Clears the pan.
+    /// Animate the PHOTO zoom back to fit (double-tap when zoomed, or the reset control). Clears the pan.
     private func animateToFit() {
         if reduceMotion {
             zoom = fitZoom; committedZoom = fitZoom; pan = .zero; committedPan = .zero
@@ -547,68 +632,89 @@ struct LightTableInspectEditor: View {
         committedZoom = fitZoom; committedPan = .zero; pinchAnchor = .center
     }
 
-    /// Animate the zoom IN to a target scale, anchored on a point (the symmetric counterpart of
+    /// Animate the PHOTO zoom IN to a target scale, anchored on a point (the symmetric counterpart of
     /// `animateToFit`). Double-tap-from-fit uses it, and it is the loupe's only zoom-IN path under Reduce
     /// Motion — so it carries the same RM instant branch `animateToFit` has: set `zoom`/`committedZoom`
     /// directly (no spring), with the pan reset and clamped, so a Reduce-Motion user lands at the zoomed
     /// scale instantly rather than getting no zoom at all. `pinchAnchor` is committed so the displayed
     /// `scaleEffect` grows around the tapped spot, and so a subsequent pinch resumes from this scale/anchor.
-    private func animateToZoom(_ target: CGFloat, anchor: UnitPoint, in size: CGSize) {
-        let clamped = min(maxInspectZoom, max(fitZoom, target))
+    private func animateToZoom(_ target: CGFloat, anchor: UnitPoint, aperture: CGSize) {
+        let clamped = min(maxPhotoZoom, max(fitZoom, target))
         pinchAnchor = anchor
         pan = .zero; committedPan = .zero
         if reduceMotion {
             zoom = clamped; committedZoom = clamped
-            clampPan(in: size)
+            clampPan(aperture: aperture)
             return
         }
         withAnimation(.spring(response: settleResponse, dampingFraction: settleDamping)) {
             zoom = clamped
         }
         committedZoom = clamped
-        clampPan(in: size)
+        clampPan(aperture: aperture)
     }
 
-    /// Released a dismiss short of the exit threshold -> spring the plate back up to fit.
-    private func springToFit() {
-        if reduceMotion { zoom = fitZoom; committedZoom = fitZoom; return }
-        withAnimation(.spring(response: settleResponse, dampingFraction: settleDamping)) { zoom = fitZoom }
-        committedZoom = fitZoom
+    /// Released a dismiss short of the exit threshold -> spring the whole FRAME back up to the full screen.
+    private func springToFullFrame() {
+        if reduceMotion { frameScale = frameFitScale; committedFrameScale = frameFitScale; return }
+        withAnimation(.spring(response: settleResponse, dampingFraction: settleDamping)) {
+            frameScale = frameFitScale
+        }
+        committedFrameScale = frameFitScale
     }
 
-    /// Released a dismiss past the exit threshold -> let the plate finish shrinking toward its in-strip size
+    /// Released a dismiss past the exit threshold -> let the FRAME finish shrinking toward its in-strip size
     /// and exit. The host removes the overlay; the photo it returns to is the one being viewed
     /// (`session.currentIndex` already tracks any loupe-slide), so the strip lands where the loupe was.
     private func exitFromDismiss() {
         if reduceMotion { close(); return }
         // Persist before leaving (the dismiss is an exit, like the close button).
         persistIfChanged(for: frame)
-        withAnimation(.spring(response: settleResponse, dampingFraction: settleDamping)) {
-            zoom = dismissFloorScale
+        withAnimation(.spring(response: growResponse, dampingFraction: growDamping)) {
+            frameScale = frameEntryScale
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + dismissExitDuration) { onClose() }
     }
 
-    /// Map a pinch anchor from the CONTAINER's unit space (full screen) into the PLATE's unit space. Both
-    /// rects are centred on the surface, so a unit offset-from-centre in screen space scales to the plate's
-    /// by the ratio of their sizes: `0.5 + (u - 0.5) * (screen / plate)` per axis. Exact (shared centre),
-    /// clamped to [0,1] so a pinch started in the surrounding frost still anchors at the nearest plate edge.
-    private func plateAnchor(fromScreen u: UnitPoint, in size: CGSize) -> UnitPoint {
-        let plate = plateSize(in: size)
-        guard plate.width > 0, plate.height > 0 else { return .center }
-        let x = 0.5 + (u.x - 0.5) * (size.width / plate.width)
-        let y = 0.5 + (u.y - 0.5) * (size.height / plate.height)
+    // MARK: aperture geometry + anchor mapping
+
+    /// The picture aperture's size inside the full-screen frame — the screen inset by the rebate bands
+    /// (top/bottom) and the gutter (left/right). It MUST track `NegativeTrimFrame`'s own insets (`rebate`
+    /// 26pt, `gutter` 6pt) so the pinch/double-tap anchor and the pan clamp are computed against the same
+    /// well the photo is actually drawn in. (Kept in step with `NegativeTrimFrame` by these named constants;
+    /// if its insets change, change these too.)
+    private let frameRebate: CGFloat = 26
+    private let frameGutter: CGFloat = 6
+    private func apertureSize(in size: CGSize) -> CGSize {
+        CGSize(width: max(0, size.width - frameGutter * 2),
+               height: max(0, size.height - frameRebate * 2))
+    }
+    /// The aperture's origin on the full screen (top-left), so a container-space point can be mapped into
+    /// aperture-local space.
+    private func apertureOrigin() -> CGPoint { CGPoint(x: frameGutter, y: frameRebate) }
+
+    /// Map an anchor from the CONTAINER's unit space (full screen) into the APERTURE's unit space, so the
+    /// photo's `scaleEffect` grows around the pinch/tap point INSIDE the picture window. The aperture is the
+    /// screen inset by the rebate/gutter, so: aperture-local point = screen point - aperture origin, divided
+    /// by the aperture size. Clamped to [0,1] so a pinch started over the rebate still anchors at the
+    /// nearest aperture edge.
+    private func apertureAnchor(fromScreen u: UnitPoint, in size: CGSize, aperture: CGSize) -> UnitPoint {
+        guard aperture.width > 0, aperture.height > 0 else { return .center }
+        let origin = apertureOrigin()
+        let px = u.x * size.width - origin.x
+        let py = u.y * size.height - origin.y
+        let x = px / aperture.width
+        let y = py / aperture.height
         return UnitPoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
     }
 
     /// Clamp the pan so the zoomed photo can't be dragged off its own edges. At fit (or below) the pan is
-    /// always zero. The clamp is approximate (plate-space, not pixel-perfect) — enough that the content
+    /// always zero. The clamp is approximate (aperture-space, not pixel-perfect) — enough that the content
     /// stays under the finger without floating away.
-    private func clampPan(in size: CGSize) {
+    private func clampPan(aperture: CGSize) {
         guard zoom > fitZoom + 0.001 else { pan = .zero; committedPan = .zero; return }
-        let plate = plateSize(in: size)
-        let overflowX = max(0, (plate.width * zoom - plate.width) / 2)
-        let overflowY = max(0, (plate.height * zoom - plate.height) / 2)
+        let overflowX = max(0, (aperture.width * zoom - aperture.width) / 2)
+        let overflowY = max(0, (aperture.height * zoom - aperture.height) / 2)
         pan.width = min(overflowX, max(-overflowX, pan.width))
         pan.height = min(overflowY, max(-overflowY, pan.height))
     }
@@ -617,18 +723,26 @@ struct LightTableInspectEditor: View {
 
     /// A single tap on the photo: a detected marker under the finger -> toggle hide/show; a selection
     /// present -> deselect; otherwise -> reverse-detect-add at the image point. Manual-ellipse taps are
-    /// claimed by the marker's own tap (select). Only acts while editable.
-    private func handlePhotoTap(_ location: CGPoint, fit: CGRect) {
+    /// claimed by the marker's own tap (select). Only acts while editable. The tap arrives in APERTURE space;
+    /// the photo is scaled by `zoom` (anchored `pinchAnchor`) and offset by `pan` inside the aperture, so the
+    /// tap is first un-projected back to fit-space before the fit rect maps it to image pixels.
+    private func handlePhotoTap(_ location: CGPoint, fit: CGRect, aperture: CGSize) {
         guard editable, let original else { return }
         let imageSize = CGSize(width: original.width, height: original.height)
-        // The tap is in the image-well's local space; map into the fit rect, then to image pixels.
-        guard fit.contains(location) else {
+        // Un-project the live zoom/pan: the displayed point `p` relates to the unzoomed (fit-space) point
+        // `q` by `p = anchorPt + (q - anchorPt) * zoom + pan`, anchored at the pinch anchor in aperture
+        // points. Invert for `q` so the fit rect (which is in fit-space) can map the tap to image pixels.
+        let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
+        let q = CGPoint(x: anchorPt.x + (location.x - anchorPt.x - pan.width) / max(zoom, 0.0001),
+                        y: anchorPt.y + (location.y - anchorPt.y - pan.height) / max(zoom, 0.0001))
+        // `q` is in aperture space; the fit rect is centred in the same aperture, so it maps directly.
+        guard fit.contains(q) else {
             // Tapped the letterbox margin: deselect if anything was selected, else nothing.
             if selectedFaceId != nil { selectedFaceId = nil }
             return
         }
-        let imgPt = CGPoint(x: (location.x - fit.minX) / fit.width * imageSize.width,
-                            y: (location.y - fit.minY) / fit.height * imageSize.height)
+        let imgPt = CGPoint(x: (q.x - fit.minX) / fit.width * imageSize.width,
+                            y: (q.y - fit.minY) / fit.height * imageSize.height)
         // Detected marker under the finger? Toggle it (topmost first).
         if let hit = editFaces.reversed().first(where: { $0.source == .detected && $0.rect.contains(imgPt) }) {
             toggleDetected(id: hit.id)
@@ -695,7 +809,7 @@ struct LightTableInspectEditor: View {
 
     /// Seed the working copy + decrypt the original (loud on failure), then build the first edit render.
     /// Re-runnable: loupe-slide paging calls this for the newly-centred frame, so it clears the previous
-    /// frame's display cache + resets zoom/pan first.
+    /// frame's display cache + resets the photo zoom/pan first (the FRAME stays full-screen across a slide).
     private func seed() {
         display = nil
         displayBlurKey = []

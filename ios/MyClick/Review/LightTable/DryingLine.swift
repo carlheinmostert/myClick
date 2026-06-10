@@ -1,22 +1,69 @@
 import SwiftUI
 
+/// The matched-geometry id space for the keep-and-hang fly (issue #153 item 1 — the fly-back-in artifact fix).
+/// `lineNS` pairs a negative's strip plate (SOURCE) with its drying-line thumbnail (DESTINATION) so a keep
+/// interpolates the plate down to its peg. The bug: EVERY mounted strip plate was an UNCONDITIONAL live source
+/// keyed by the bare `frame.id`, so a neighbour/successor with no destination was an unpaired source — and
+/// during a second cut's `commitPendingShred()` (with prints hung as live destinations) the matched-geometry
+/// graph mis-resolved one of those unpaired sources and snapped a stray plate in from the upper-left anchor.
+///
+/// The fix gives the id TWO cases in ONE type, so the pairing is structural:
+///   - `.flight(id)` — the SINGLE frame currently transacting with the line (the keep-fly source, or a
+///     take-back-returning frame). Drying-line destinations ALWAYS use this case, so ONLY the in-flight frame
+///     can ever pair with a destination.
+///   - `.parked(id)` — every OTHER strip plate. A stable, per-frame UNIQUE throwaway (carries the frame's id
+///     so the modifier chain stays structurally identical and view identity never churns) that — being a
+///     different enum case — can NEVER equal any destination's `.flight(id)`. An unpaired `.parked` source is
+///     therefore impossible to mis-resolve: it has no partner by construction.
+enum LineMatchID: Hashable {
+    case flight(UUID)
+    case parked(UUID)
+}
+
 /// The darkroom DRYING LINE: a clothesline pinned along the bottom holding the KEPT prints as small,
 /// pegged thumbnails. Replaces the grease-pencil "keep" scribble — a kept negative shrinks, flies down
-/// off its plate, and hangs here. Scrubbing is a horizontal `ScrollView`; the line stacks up as more
-/// prints are kept.
+/// off its plate, and hangs here.
 ///
-/// The line is FURNITURE (issue #153 item 3): it is always present while the table is lit, not just while
-/// prints exist. When the line is EMPTY exactly one DASHED PLACEHOLDER hangs at the first peg — a
-/// dashed-outline empty frame in the film-neutral vocabulary (no colour, no fill, no text) quietly saying
-/// "prints develop here". The placeholder is the DROP TARGET: a kept negative's keep-and-hang fly settles
-/// into the first slot the placeholder occupies, so the descending print visibly lands where the dashed
-/// frame was. It RETIRES (fades out) the instant a real print hangs and RETURNS when the line empties
-/// again. It is never interactive — no peg, no take-back, no tap target.
+/// FIT-TO-WIDTH SCRUBBER (issue #153 item 3 — Carl: ">5 keeps the run off-screen; they all need to fit in
+/// and create the scrubber effect"). The line must hold EVERY kept print on screen at once. It is NOT a
+/// horizontal `ScrollView` any more (that ran the tail off the edge): the prints are positioned by their
+/// CENTRES across the measured width, and as the count grows past the comfortable pitch the centre-to-centre
+/// STRIDE compresses so neighbouring prints OVERLAP progressively — a fanned, stacked contact-sheet read,
+/// always bounded to the screen. The compression math is the repo's prior fit-to-width scrubber
+/// (`ScrubberLayout` in SwipeAction.swift), reused so it is unit-tested and consistent — but the Light Table
+/// LOOK (pegs, film-neutral, the cached render) wins over the old review visual.
 ///
-/// Each hung thumbnail uses the cheap cached `frame.render` (NOT the heavier `NegativeTrimFrame`) — these
-/// are small and there can be many. A take-back is a vertical DRAG up off the line (never a tap: the
-/// targets are too small to tap reliably); released with enough upward travel it calls `onTakeBack`,
-/// otherwise it springs back down. While dragging, the print visibly lifts off the line.
+/// SCRUBBING. Because compression hides prints under their neighbours, a horizontal drag along the line
+/// sweeps a FLOATING PREVIEW: the print under the finger lifts and enlarges (~2x) above the line, following
+/// the finger, so any print can be found despite the overlap. Release DROPS the preview (no action — it is
+/// pure find-by-scrub, never a verdict). The focused print is also raised in z-order so it reads clearly even
+/// before the peek mounts. Under Reduce Motion the focus changes instantly with no lift physics.
+///
+/// TAKE-BACK. The existing take-back is an UP-drag on the FOCUSED print (never a tap: the targets are too
+/// small, more so when compressed). One unified axis-locked drag on the line owns both gestures — horizontal
+/// scrubs the peek, a vertical up-drag on the focused print lifts it and, released with enough travel, calls
+/// `onTakeBack`. This mirrors the main strip's axis-lock discipline and avoids two competing gestures.
+///
+/// CONTINUOUS TAKE-BACK (issue #153 item 4 — Carl: "it must continuously work, not just when I release it";
+/// the standing law: nothing moves except under the hand or settling from it). The vertical up-drag STREAMS:
+///   - `onTakeBackBegan(id)` fires once on the FIRST upward tick, so the host can pre-roll the reel to the
+///     print's home slot (unanimated) BEFORE the gap starts opening — a far-jump print's parting neighbours
+///     are mounted by the time the open begins.
+///   - `onTakeBackProgress(id, liftFraction)` fires every vertical `onChanged` tick with the lift normalised
+///     0…1 toward the commit threshold, so the host can OPEN the strip's gap proportionally as the print lifts
+///     and fly the rising print into it. Dropping back below threshold drives the fraction down and the gap
+///     closes with the hand (reversible).
+///   - `onTakeBack(id)` (release past threshold) COMPLETES the open + rise from wherever the hand left it; or,
+///     released short, `onTakeBackCancelled(id)` closes the gap back down. The print's own `takeBackLift`
+///     still springs back on a short release so the thumbnail settles onto the line.
+/// Under Reduce Motion the host ignores the live stream and treats the release as the whole gesture (the
+/// fallback): the gap doesn't track the finger, it lands on commit.
+///
+/// FURNITURE. The line is always present while the table is lit (issue #153 item 3). When EMPTY exactly one
+/// DASHED PLACEHOLDER hangs at the first peg — a dashed-outline empty frame in the film-neutral vocabulary
+/// (no colour, no fill, no text) quietly saying "prints develop here". The placeholder is the DROP TARGET:
+/// a kept negative's keep-and-hang fly settles into the first slot it occupies. It RETIRES (fades out) the
+/// instant a real print hangs and RETURNS when the line empties again. Never interactive.
 struct DryingLine: View {
     /// The hung prints (`session.keptFrames`). The line itself is shown by the host whenever the table is
     /// lit; this array may be empty, in which case the dashed placeholder stands in.
@@ -24,7 +71,7 @@ struct DryingLine: View {
     /// The matched-geometry namespace shared with the centred plate, so a kept print interpolates from its
     /// plate position/size down to its slot here. Each thumbnail is the DESTINATION (`isSource: false`).
     let namespace: Namespace.ID
-    /// Reduce Motion: the lift / spring-back uses a quick ease instead of a spring.
+    /// Reduce Motion: the lift / spring-back / peek uses a quick ease (or no physics) instead of a spring.
     let reduceMotion: Bool
     /// SWITCH-OFF teardown (issue #153 item 6, beat 1). While true the real prints PLUCK off the line
     /// left-to-right (a short staggered upward lift + fade) as develop begins, and the dashed placeholder is
@@ -32,10 +79,24 @@ struct DryingLine: View {
     var pluckingAway: Bool = false
     /// Per-print stagger for the switch-off pluck (issue #153 item 6 — named; Carl tunes on device). Each
     /// print lifts off `pluckStagger` after the one to its left, so the line empties as a left-to-right ripple.
+    /// On a COMPRESSED line the stagger keys on the print's left-to-right ORDER (its array index, which the
+    /// fit-to-width layout preserves), so the pluck still ripples across the visible positions in order.
     var pluckStagger: Double = 0.08
     /// Take the print back to the negatives strip as undecided (the host wires this to `session.unkeep`
-    /// + recentre). Fired only on a sufficient upward drag release.
+    /// + recentre). Fired only on a sufficient upward drag release on the FOCUSED print — it COMPLETES the
+    /// hand-driven open.
     let onTakeBack: (UUID) -> Void
+    /// The upward take-back drag STARTED (issue #153 item 4). Fired once on the first upward tick so the host
+    /// can run the far-jump pre-roll unanimated before the gap opens. Default no-op for any caller that only
+    /// wants the release behaviour.
+    var onTakeBackBegan: (UUID) -> Void = { _ in }
+    /// The live take-back lift, normalised 0…1 toward the commit threshold (issue #153 item 4). Streamed every
+    /// vertical `onChanged` tick so the host opens the strip's gap proportionally and flies the rising print
+    /// into it.
+    var onTakeBackProgress: (UUID, CGFloat) -> Void = { _, _ in }
+    /// The take-back was RELEASED SHORT of the threshold (issue #153 item 4): the host closes the opened gap
+    /// back down (reversible). Distinct from `onTakeBack`, which completes it.
+    var onTakeBackCancelled: (UUID) -> Void = { _ in }
 
     private let thumbSize = CGSize(width: 64, height: 84)
     /// How far up the print must travel before release counts as a take-back.
@@ -43,53 +104,258 @@ struct DryingLine: View {
     /// How far a print lifts off the top of the line as it plucks away on switch-off (issue #153 item 6).
     private let pluckLift: CGFloat = 72
 
+    // FIT-TO-WIDTH layout (issue #153 item 3). The pegged print is a fixed visual size (`thumbSize`); the
+    // COMPRESSION is in the centre-to-centre PITCH, which shrinks below the thumb width as the count grows so
+    // the prints overlap into a fanned stack. The pitch is derived the same way the prior scrubber's `stride`
+    // is: the first/last centres are inset from the edges and the gaps between them divide the span evenly, so
+    // the whole run is always bounded to the measured width. First-pass; Carl tunes the feel on device.
+    /// Horizontal inset of the first/last print CENTRE from the line's edges.
+    private let edgeInset: CGFloat = 40
+    /// The resting (uncompressed) pitch — used while there's plenty of room, before the run saturates and the
+    /// pitch compresses past it toward overlap. Sized so a handful of prints sit comfortably apart.
+    private let restingPitch: CGFloat = 74
+    /// The PEEK lift: how high the focused print's floating preview rises above the line as the finger scrubs.
+    private let peekLift: CGFloat = 96
+    /// The peek's enlargement — the focused print grows to this multiple of its thumb size while scrubbing, so
+    /// it reads clearly above the compressed run (~2x, per the spec).
+    private let peekScale: CGFloat = 2.0
+
+    // SCRUB state — the index of the print currently under the finger (the peek target), and whether the
+    // finger is down on a HORIZONTAL scrub. Both clear on release so the peek drops with no action.
+    @State private var scrubFocus: Int? = nil
+    @State private var scrubbing = false
+    /// The axis the current line drag is locked to (mirrors the main strip's axis lock): horizontal scrubs the
+    /// peek; a vertical up-drag on the focused print is a take-back. `.none` until the finger disambiguates.
+    @State private var lineAxis: LineAxis = .none
+    /// The live upward lift of the focused print during a vertical take-back drag (<= 0). Springs back on a
+    /// short release; on a sufficient release `onTakeBack` fires.
+    @State private var takeBackLift: CGFloat = 0
+    /// Which print the vertical take-back drag latched onto (the focused one at axis-lock time), so the lift
+    /// rides that print even as the focus would otherwise track the finger.
+    @State private var takeBackIndex: Int? = nil
+    /// True once the live take-back stream has BEGUN for this vertical drag (so `onTakeBackBegan` fires exactly
+    /// once, on the first genuine UPWARD tick — not merely on the vertical axis lock, since a downward vertical
+    /// drag must not pre-roll the host's reel). Reset on release.
+    @State private var takeBackStreaming = false
+
+    private enum LineAxis { case none, horizontal, vertical }
+
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let count = frames.count
+            // The compressed centre-to-centre pitch: the prior scrubber's even-span division, capped at the
+            // resting pitch so a few prints don't fan out to the edges. Below `thumbSize.width` it overlaps.
+            let pitch = compressedPitch(count: count, width: width)
+            ZStack {
                 if frames.isEmpty {
                     // EMPTY LINE: the dashed placeholder occupies the first peg as the keep-and-hang drop
                     // target. Suppressed during the switch-off teardown so it never flashes in behind the
-                    // prints plucking away.
+                    // prints plucking away. Positioned at the first slot's centre so the fly lands on it.
                     if !pluckingAway {
                         EmptyPrintPlaceholder(size: thumbSize)
+                            .position(x: centreX(0, count: 1, pitch: restingPitch, width: width),
+                                      y: lineMidY)
                     }
                 } else {
                     ForEach(Array(frames.enumerated()), id: \.element.id) { index, frame in
+                        let isPeek = scrubbing && scrubFocus == index
                         HungPrint(frame: frame,
                                   size: thumbSize,
                                   namespace: namespace,
                                   reduceMotion: reduceMotion,
-                                  takeBackThreshold: takeBackThreshold,
+                                  // The peek: lift + enlarge the focused print above the compressed run.
+                                  peeking: isPeek,
+                                  peekLift: peekLift,
+                                  peekScale: peekScale,
+                                  // The take-back lift rides only the latched print.
+                                  takeBackLift: takeBackIndex == index ? takeBackLift : 0,
                                   // Switch-off pluck: lift this print up off the line and fade it, staggered
-                                  // by its position so the line clears left-to-right.
+                                  // by its left-to-right order so the line clears as a ripple.
                                   plucking: pluckingAway,
                                   pluckLift: pluckLift,
-                                  pluckDelay: Double(index) * pluckStagger,
-                                  onTakeBack: onTakeBack)
+                                  pluckDelay: Double(index) * pluckStagger)
+                            // Absolute centre placement so compressed prints can OVERLAP (an HStack can't). The
+                            // peek / focused / dragged print is raised in z so it reads above its neighbours.
+                            .position(x: centreX(index, count: count, pitch: pitch, width: width), y: lineMidY)
+                            .zIndex(zIndex(for: index, isPeek: isPeek))
                     }
                 }
             }
-            .padding(.horizontal, 18)
-            // Headroom above the line so a lifted print isn't clipped by the scroll view bounds as it
-            // drags up toward the negatives strip.
-            .padding(.top, 56)
-            .padding(.bottom, 6)
+            .frame(width: width, height: geo.size.height)
+            .contentShape(Rectangle())
+            // ONE unified axis-locked drag owns both the scrub-peek and the take-back, so they never compete.
+            .gesture(lineDrag(count: count, pitch: pitch, width: width))
+            // The clothesline rule, set just below the pegs at the print row.
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(.white.opacity(0.25))
+                    .frame(height: 1)
+                    .padding(.top, lineRuleTop)
+            }
         }
-        // The clothesline itself: a thin rule the pegs clip onto, set just below the pegs.
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(.white.opacity(0.25))
-                .frame(height: 1)
-                .padding(.top, 52)
-        }
+        // The line occupies a fixed-height band at the bottom of its host overlay; tall enough for the peek to
+        // rise without clipping. The host pins it into the safe area.
+        .frame(height: lineBandHeight)
+    }
+
+    // MARK: layout
+
+    /// The vertical centre of the print row within the line band (the prints hang from the pegs near the top
+    /// of the band, leaving headroom above for the peek/lift). Half the thumb height below the peg row.
+    private var lineMidY: CGFloat { peekLift + thumbSize.height / 2 }
+    /// Where the clothesline rule sits — just below the peg row, above the print images.
+    private var lineRuleTop: CGFloat { peekLift }
+    /// The band is tall enough for the print row PLUS the peek headroom above it.
+    private var lineBandHeight: CGFloat { peekLift + thumbSize.height + 12 }
+
+    /// The compressed centre-to-centre pitch (issue #153 item 3) — the prior scrubber's `stride`, capped at
+    /// the resting pitch. With few prints it sits at `restingPitch` (comfortable spacing); as the count grows
+    /// the even-span division shrinks it below `thumbSize.width`, so prints OVERLAP into a fanned stack — and
+    /// because the span itself is bounded by `width`, the whole run is always on screen.
+    private func compressedPitch(count: Int, width: CGFloat) -> CGFloat {
+        guard count > 1 else { return restingPitch }
+        let span = width - 2 * edgeInset                 // first-centre … last-centre distance
+        let even = max(0, span) / CGFloat(count - 1)
+        return min(restingPitch, even)
+    }
+
+    /// The x of the CENTRE of print `i`. The run is CENTRED in the line: total run width is `(count-1)*pitch`,
+    /// so the first centre sits at `(width - run)/2` and each subsequent centre steps by `pitch`. Centring (vs
+    /// left-anchoring) keeps a short line balanced and a long compressed line symmetric on the glass.
+    private func centreX(_ i: Int, count: Int, pitch: CGFloat, width: CGFloat) -> CGFloat {
+        let run = CGFloat(max(0, count - 1)) * pitch
+        let first = (width - run) / 2
+        return first + pitch * CGFloat(i)
+    }
+
+    /// Map a horizontal touch x to the nearest print index by rounding to the nearest centre with the same
+    /// pitch the layout uses, so the focused print is exactly the one the finger is over, edge to edge.
+    private func index(forX x: CGFloat, count: Int, pitch: CGFloat, width: CGFloat) -> Int {
+        guard count > 0 else { return 0 }
+        guard pitch > 0 else { return 0 }
+        let run = CGFloat(max(0, count - 1)) * pitch
+        let first = (width - run) / 2
+        let i = Int(((x - first) / pitch).rounded())
+        return min(max(0, i), count - 1)
+    }
+
+    /// z-order: the peek/take-back-dragged print floats highest; otherwise later prints stack ABOVE earlier
+    /// ones (a right-overlapping-left fan, the natural contact-sheet read). The focused (non-peek) print is
+    /// nudged up so it reads above its neighbours even before the peek mounts.
+    private func zIndex(for index: Int, isPeek: Bool) -> Double {
+        if isPeek || takeBackIndex == index { return 1000 }
+        if scrubFocus == index { return 500 }
+        return Double(index)
+    }
+
+    // MARK: the unified line drag (horizontal = scrub-peek; vertical-up on focus = take-back)
+
+    /// One axis-locked drag for the whole line. Horizontal scrubs the floating peek across the compressed run;
+    /// a vertical up-drag (on the focused print) is a take-back. Mirrors the main strip's axis lock so the two
+    /// never fight. On release: horizontal DROPS the peek (no action); vertical fires `onTakeBack` past the
+    /// threshold, else springs the lifted print back. Reduce Motion swaps the spring for a quick ease and the
+    /// focus change is instant (no peek lift physics — the focus index still tracks so the right print reads).
+    ///
+    /// The vertical path STREAMS the take-back to the host (issue #153 item 4): the first genuine upward tick
+    /// fires `onTakeBackBegan` (far-jump pre-roll), every tick streams `onTakeBackProgress` (lift fraction so
+    /// the strip's gap opens with the hand), release past threshold fires `onTakeBack` (complete the open) and
+    /// a short release fires `onTakeBackCancelled` (close the gap back down). Under Reduce Motion the host
+    /// ignores the live stream and treats the release as the whole gesture.
+    private func lineDrag(count: Int, pitch: CGFloat, width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 4)
+            .onChanged { value in
+                guard count > 0 else { return }
+                // Lock the axis the first time the finger has moved enough to disambiguate.
+                if lineAxis == .none {
+                    let t = value.translation
+                    if abs(t.width) > 6 || abs(t.height) > 6 {
+                        lineAxis = abs(t.width) > abs(t.height) ? .horizontal : .vertical
+                        if lineAxis == .vertical {
+                            // Latch the take-back onto the print under the finger at lock time.
+                            takeBackIndex = index(forX: value.location.x, count: count, pitch: pitch, width: width)
+                            scrubbing = false
+                        }
+                    }
+                }
+                switch lineAxis {
+                case .horizontal:
+                    // SCRUB: focus the print under the finger; the focused print lifts/enlarges as the peek.
+                    scrubbing = true
+                    let i = index(forX: value.location.x, count: count, pitch: pitch, width: width)
+                    if reduceMotion {
+                        scrubFocus = i                     // instant focus change, no lift physics
+                    } else {
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.8)) { scrubFocus = i }
+                    }
+                case .vertical:
+                    // TAKE-BACK lift: clamp downward drag to 0 so the focused print rises, never sags.
+                    takeBackLift = min(0, value.translation.height)
+                    // STREAM the live take-back to the host (issue #153 item 4). The first GENUINE upward tick
+                    // (`takeBackLift < 0`) fires `began` so the host can far-jump pre-roll BEFORE the gap opens
+                    // — gated on real lift so a downward vertical drag never pre-rolls the reel. Every tick then
+                    // streams the lift fraction (0…1 toward the threshold) so the host opens the strip's gap
+                    // with the hand and flies the print into it. Released short, the host closes it (reversible).
+                    if let idx = takeBackIndex, idx >= 0, idx < frames.count {
+                        let id = frames[idx].id
+                        if takeBackLift < 0, !takeBackStreaming {
+                            takeBackStreaming = true
+                            onTakeBackBegan(id)
+                        }
+                        if takeBackStreaming {
+                            let fraction = min(-takeBackLift / takeBackThreshold, 1)
+                            onTakeBackProgress(id, fraction)
+                        }
+                    }
+                case .none:
+                    break
+                }
+            }
+            .onEnded { value in
+                defer { lineAxis = .none }
+                switch lineAxis {
+                case .horizontal:
+                    // Drop the peek — pure find-by-scrub, no action. The print settles back onto the line.
+                    if reduceMotion {
+                        scrubbing = false; scrubFocus = nil
+                    } else {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                            scrubbing = false; scrubFocus = nil
+                        }
+                    }
+                case .vertical:
+                    let latched = takeBackIndex
+                    let wasStreaming = takeBackStreaming
+                    takeBackStreaming = false
+                    if value.translation.height < -takeBackThreshold,
+                       let i = latched, i >= 0, i < frames.count {
+                        let id = frames[i].id
+                        takeBackIndex = nil
+                        takeBackLift = 0
+                        onTakeBack(id)                     // enough upward travel: host COMPLETES the open + rise
+                    } else {
+                        // Not far enough — the host closes the opened gap back down (only if a live stream had
+                        // begun), and the lifted print springs back onto the line.
+                        if wasStreaming, let i = latched, i >= 0, i < frames.count {
+                            onTakeBackCancelled(frames[i].id)
+                        }
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.18)
+                                                   : .spring(response: 0.3, dampingFraction: 0.7)) {
+                            takeBackLift = 0
+                        }
+                        takeBackIndex = nil
+                    }
+                case .none:
+                    break
+                }
+            }
     }
 }
 
 /// The DASHED PLACEHOLDER that hangs at the first peg when the line is empty (issue #153 item 3). A
-/// dashed-outline empty frame in the film-neutral vocabulary — no chinagraph peg, no fill, no text, no
-/// colour — sized to a hung thumbnail so the keep-and-hang fly settles into exactly its slot. It carries a
-/// soft cross-fade so it retires gracefully as the first real print arrives and returns when the line
-/// empties. Non-interactive (`.allowsHitTesting(false)`): it is furniture, never a target.
+/// dashed-outline empty frame in the film-neutral vocabulary — no peg, no fill, no text, no colour — sized to
+/// a hung thumbnail so the keep-and-hang fly settles into exactly its slot. It carries a soft cross-fade so it
+/// retires gracefully as the first real print arrives and returns when the line empties. Non-interactive.
 private struct EmptyPrintPlaceholder: View {
     let size: CGSize
 
@@ -100,37 +366,38 @@ private struct EmptyPrintPlaceholder: View {
                 style: StrokeStyle(lineWidth: 1, dash: [4, 4])
             )
             .frame(width: size.width, height: size.height)
-            // Drop the placeholder to where a hung print's thumbnail sits (the prints carry an 8pt peg
-            // above them via the VStack), so the dashed frame lines up with the real first slot.
-            .padding(.top, 12)
             .allowsHitTesting(false)
             .transition(.opacity)
     }
 }
 
-/// One pegged print on the line: the cached render clipped to a small rounded rect, a chinagraph peg at
-/// the top-centre, and a vertical take-back drag. The drag offset is clamped to upward travel only so the
-/// print lifts toward the strip but never droops below the line.
+/// One pegged print on the line: the cached render clipped to a small rounded rect, a peg at the top-centre,
+/// and the lift transforms (scrub peek + take-back drag + switch-off pluck). The print is positioned by the
+/// parent (`.position`) so it can overlap its neighbours on a compressed line; this view only carries the
+/// per-print lift/scale/fade — the unified `lineDrag` on the parent owns all touch.
 private struct HungPrint: View {
     let frame: LightTableFrame
     let size: CGSize
     let namespace: Namespace.ID
     let reduceMotion: Bool
-    let takeBackThreshold: CGFloat
+    /// SCRUB PEEK (issue #153 item 3): when true this print is the one under the finger — it lifts off the
+    /// line and enlarges so it reads above the compressed run. No physics under Reduce Motion.
+    var peeking: Bool = false
+    var peekLift: CGFloat = 96
+    var peekScale: CGFloat = 2.0
+    /// The live upward lift while a take-back drag rides this print (<= 0). Springs back / fires in the parent.
+    var takeBackLift: CGFloat = 0
     /// SWITCH-OFF pluck (issue #153 item 6, beat 1): when true this print lifts off the line and fades,
     /// after `pluckDelay`, so the develop reads as the prints leaving the clothesline left-to-right.
     var plucking: Bool = false
     var pluckLift: CGFloat = 72
     var pluckDelay: Double = 0
-    let onTakeBack: (UUID) -> Void
-
-    /// The live upward lift while dragging (<= 0). Springs back to 0 on an insufficient release.
-    @State private var lift: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
-            // The peg/clip — a small rounded bar, plain WHITE like the lasers (Carl 2026-06-10: no red
-            // anywhere on this surface; the accent colour waits for the brand sprint).
+            // The peg/clip — a small rounded bar, plain WHITE. The COLOUR LAW (Carl 2026-06-10): the lasers
+            // are the ONE red on this surface (descriptive of the trimmer beam); the pegs — and everything
+            // else — stay white. The brand signature accent still waits for the brand sprint.
             RoundedRectangle(cornerRadius: 2, style: .continuous)
                 .fill(.white.opacity(0.9))
                 .frame(width: 16, height: 8)
@@ -144,34 +411,21 @@ private struct HungPrint: View {
                 .clipped()
                 .cornerRadius(4)
                 // Destination of the keep-and-hang fly: SwiftUI interpolates the centred plate's render
-                // down to this slot when the frame moves negatives -> kept in one transaction.
-                .matchedGeometryEffect(id: frame.id, in: namespace, isSource: false)
+                // down to this slot when the frame moves negatives -> kept in one transaction. The id is the
+                // `.flight` case (issue #153 item 1), so it only ever pairs with the ONE in-flight strip
+                // plate — never with a parked neighbour source.
+                .matchedGeometryEffect(id: LineMatchID.flight(frame.id), in: namespace, isSource: false)
                 .shadow(color: .black.opacity(0.4), radius: 4, y: 3)
         }
-        // Resting lift is the drag; on switch-off the pluck lifts it clear of the line and fades it. The
-        // pluck delay staggers each print so the line empties as a left-to-right ripple.
-        .offset(y: plucking ? -pluckLift : lift)
+        // The print grows when it is the scrub peek; the take-back drag lifts it; switch-off plucks it clear.
+        .scaleEffect(peeking ? peekScale : 1, anchor: .bottom)
+        .offset(y: plucking ? -pluckLift : (peeking ? -peekLift : takeBackLift))
         .opacity(plucking ? 0 : 1)
+        // The pluck and the peek both animate; the peek is driven by the parent's withAnimation so it tracks
+        // the finger, and the pluck uses the staggered ease (instant-ish under Reduce Motion).
         .animation(reduceMotion ? .easeInOut(duration: 0.18)
                                 : .easeIn(duration: 0.22).delay(pluckDelay),
                    value: plucking)
-        .gesture(
-            DragGesture()
-                .onChanged { value in
-                    // Lift only — clamp downward drag to 0 so the print rises toward the strip, never sags.
-                    lift = min(0, value.translation.height)
-                }
-                .onEnded { value in
-                    if value.translation.height < -takeBackThreshold {
-                        onTakeBack(frame.id)   // enough upward travel: back to the negatives strip
-                    } else {
-                        // Not far enough — settle back onto the line.
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.18)
-                                                   : .spring(response: 0.3, dampingFraction: 0.7)) {
-                            lift = 0
-                        }
-                    }
-                }
-        )
+        .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.8), value: peeking)
     }
 }

@@ -62,6 +62,18 @@ struct LightTableView: View {
     /// fly is byte-unchanged — only the slot-content swap that used to sit under it is gone.
     @Namespace private var lineNS
 
+    /// The SINGLE frame currently transacting with the drying line (issue #153 item 1 — the fly-back-in
+    /// artifact fix). Only this frame's strip plate carries a LIVE `lineNS` source (`LineMatchID.flight(id)`,
+    /// `isSource: true`) so its keep-and-hang fly pairs with its line thumbnail; every OTHER mounted plate
+    /// carries a per-frame UNIQUE PARKED throwaway (`LineMatchID.parked(id)`, `isSource: false`) that can
+    /// never pair with any destination. That kills the unpaired-source mis-resolution: the old build made
+    /// EVERY neighbour/successor an unconditional live source, so when a second cut's `commitPendingShred()`
+    /// fired with prints hung on the line (live destinations), the matched-geometry graph snapped one of those
+    /// unpaired plates in from the upper-left anchor. Set on a keep just before the move transaction (so the
+    /// leaving plate is still a source on the tick it exits the window, which is what enables the fly) and on
+    /// a take-back's returning frame; cleared once the fly/rise completes. nil at rest — no live source exists.
+    @State private var lineFlightID: UUID?
+
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
     @State private var drag: CGSize = .zero
@@ -149,6 +161,25 @@ struct LightTableView: View {
     /// coalescing straight to 1 and showing no travel, the same lesson as the cut mount).
     @State private var takeBackRise: CGFloat = 0
 
+    /// CONTINUOUS (hand-driven) TAKE-BACK in flight (issue #153 item 4 — Carl: "it must continuously work, not
+    /// just when I release it"). Set on the FIRST upward tick of a drag off the drying line (after any far-jump
+    /// pre-roll), holding the returning print's id + a pre-rasterised render for the rise overlay. While set,
+    /// the strip parts LIVE with the finger (`takeBackOpen`) and the rise overlay flies up with it
+    /// (`takeBackRise`), all UN-COMMITTED — the model `unkeep` runs only on release (`takeBack`), which then
+    /// COMPLETES the open from wherever the hand left it (no restart, no second beat). nil at rest and under
+    /// Reduce Motion (the RM fallback is the release-only path).
+    private struct LiveTakeBack: Equatable {
+        let id: UUID
+        let render: CGImage
+    }
+    @State private var liveTakeBack: LiveTakeBack?
+
+    /// How far the strip's gap has parted for the live take-back (0…1), driven directly by the lift fraction
+    /// every tick (issue #153 item 4). At 0 the strip is closed; at 1 the frames at/after the centre insertion
+    /// slot have slid one full page step right, vacating dead-centre for the returning print. The inverse of
+    /// the keep/cut heal — `takeBackOpenShift` reads it. Reversible: dropping the finger drives it back to 0.
+    @State private var takeBackOpen: CGFloat = 0
+
     /// The plate's resting size. The plate stays ~320pt wide so the neighbours peek at the screen edges.
     private let plateSize = CGSize(width: 320, height: 444)
 
@@ -226,7 +257,15 @@ struct LightTableView: View {
     // Carl tunes the feel on device.
     /// Switch-on BEAT 1: the empty room warms up — the backlit glass + the always-on fixtures (washing
     /// line, placeholder, lane fixture layers) fade into place. NO film yet.
-    private let warmUpDuration: Double = 0.45
+    ///
+    /// DOUBLED-AND-THEN-SOME (issue #153 item 6 — Carl: "the empty glowing room must READ before the film
+    /// rolls in"). Was 0.45, which the OUTER 1.0s cross-dissolve in ViewfinderView swallowed whole — beat 1
+    /// finished while the live feed was still dissolving away, so the empty room never registered on device.
+    /// At 1.40 the warm-up CLEARLY OUTLASTS that 1.0s dissolve (the room is still warming for ~0.4s after the
+    /// feed has fully gone), so the glowing-empty beat is its own readable moment before beat 2 rolls the film
+    /// in. Beat 2 is scheduled `+ warmUpDuration` (see `playActivation`), so the beats stay STRICTLY sequential
+    /// — doubling this just lengthens the empty beat; it does not overlap the roll-in. First-pass; Carl tunes.
+    private let warmUpDuration: Double = 1.40
     /// Switch-on BEAT 2: the negatives roll in from off-screen right as ONE rigid film and settle to rest.
     /// A spring so the reel arrives with a little momentum-settle rather than a hard stop.
     private let rollInResponse: Double = 0.52
@@ -379,6 +418,21 @@ struct LightTableView: View {
             guard delta < 0 else { return 0 }            // last negative leaving: the LEFT tail steps in
             return CGFloat(heal) * pageStep
         }
+    }
+
+    /// The LIVE take-back gap-open shift for the frame at absolute `index` (issue #153 item 4). The INVERSE of
+    /// the heal: while a continuous take-back is in flight the centre slot must VACATE so the returning print
+    /// can rise into it, so every frame at or after the insertion slot (`session.currentIndex`, which the
+    /// pre-roll has parked at the print's home slot) slides one page step RIGHT, proportional to `takeBackOpen`.
+    /// At `takeBackOpen == 1` the tail sits exactly one step out — pixel-identical to where the post-`unkeep`
+    /// `restX` will place it — so the release-time model move is a no-op slide and nothing jumps. Gated on
+    /// `liveTakeBack` so it is zero at rest and during a committed (post-`unkeep`) take-back, where `restX`
+    /// already carries the open.
+    private func takeBackOpenShift(index: Int) -> CGFloat {
+        guard takeBackOpen > 0, liveTakeBack != nil else { return 0 }
+        // Only the centre slot and everything to its right part outward; the left tail is already at rest.
+        guard index - session.currentIndex >= 0 else { return 0 }
+        return takeBackOpen * pageStep
     }
 
     /// The plates butt FLUSH — no inter-plate gap — so the three plates read as one continuous strip of
@@ -645,7 +699,10 @@ struct LightTableView: View {
                                namespace: lineNS,
                                reduceMotion: reduceMotion,
                                pluckingAway: switchingOff,
-                               onTakeBack: takeBack)
+                               onTakeBack: takeBack,
+                               onTakeBackBegan: takeBackBegan,
+                               onTakeBackProgress: takeBackProgress,
+                               onTakeBackCancelled: takeBackCancelled)
                         .opacity(roomLit ? 1 : 0)
                         .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
                 }
@@ -713,10 +770,19 @@ struct LightTableView: View {
         let lifting = verticalActive && cutProgress > 0         // CUT: float out of the slot, on top
         // The finger-follow: only the current frame under a vertical drag moves up/down with the hand.
         let dragY = verticalActive ? drag.height : 0
-        // Effective screen-x of this frame's centre — its rest position plus the drag-time heal. Drives the
-        // (currently no-op) cover-flow scale; recomputed live so re-enabling the curve needs no plumbing.
-        let effectiveX = restX(index: index) + healShift(index: index)
+        // Effective screen-x of this frame's centre — its rest position plus the drag-time heal plus any live
+        // take-back gap-open. Drives the (currently no-op) cover-flow scale; recomputed live so re-enabling the
+        // curve needs no plumbing.
+        let effectiveX = restX(index: index) + healShift(index: index) + takeBackOpenShift(index: index)
         let pageScale = coverFlowScale(effectiveX: effectiveX)
+        // CONDITIONAL lineNS source (issue #153 item 1). Only the frame transacting with the drying line is a
+        // LIVE source paired to its line thumbnail (`.flight(id)`, isSource: true); every other plate carries a
+        // per-frame UNIQUE PARKED id (`.parked(id)`, isSource: false) that can pair with nothing. The id is a
+        // stable function of the frame's id either way, so the modifier chain is structurally identical across
+        // all frames (no view-identity churn), and no two views ever share an id unintentionally — the whole
+        // fix for the unpaired-source plate that snapped in from the upper-left.
+        let isLineSource = (frame.id == lineFlightID)
+        let lineID: LineMatchID = isLineSource ? .flight(frame.id) : .parked(frame.id)
 
         plate(frame, at: index)
             .frame(width: plateSize.width, height: plateSize.height)
@@ -731,18 +797,22 @@ struct LightTableView: View {
             // Placed at the SAME point in the chain as the shipped build-356 keep (before the scale/offset
             // transforms), so the keep fly Carl already approved is byte-unchanged — only the slot-content
             // swap underneath it is gone. The drag reset rides the commit transaction, so on release the fly
-            // and the neighbours' slide-close start together from their released/healed positions.
-            .matchedGeometryEffect(id: frame.id, in: lineNS, isSource: true)
+            // and the neighbours' slide-close start together from their released/healed positions. CONDITIONAL
+            // (issue #153 item 1): live `.flight` source only for the in-flight frame; a unique `.parked`
+            // throwaway for the rest, so no neighbour is ever an unpaired live source.
+            .matchedGeometryEffect(id: lineID, in: lineNS, isSource: isLineSource)
             // Live hand-driven scale: page cover-flow × keep shrink, anchored centre so the keep shrink pulls
             // toward the middle as it heads for the line.
             .scaleEffect(pageScale * keepScale, anchor: .center)
             // Vertical finger-follow + extra keep descent (current frame only); a cut carries the same
             // negative `drag.height` as the lift.
             .offset(y: dragY + keepExtraDescent)
-            // Horizontal position along the reel: rest slot + drag-time heal. THIS is the open/close — on a
-            // keep/cut/take-back the model re-indexes and `restX` slides each persistent frame to its new rest
-            // inside the commit's `withAnimation`; the heal is the drag-time half of that same motion.
-            .offset(x: restX(index: index) + healShift(index: index))
+            // Horizontal position along the reel: rest slot + drag-time heal + live take-back gap-open. THIS is
+            // the open/close — on a keep/cut/take-back the model re-indexes and `restX` slides each persistent
+            // frame to its new rest inside the commit's `withAnimation`; the heal is the drag-time half of a
+            // keep/cut close, and `takeBackOpenShift` is the hand-driven half of a take-back OPEN (issue #153
+            // item 4) — the centre slot and its right tail part outward with the lifting finger.
+            .offset(x: restX(index: index) + healShift(index: index) + takeBackOpenShift(index: index))
             // Lift the dragged/current frame above its neighbours (a CUT floats it out of the strip; a keep
             // keeps it above the closing neighbours as it heads down).
             .zIndex(lifting ? 3 : (isCurrent ? 2 : 1))
@@ -874,22 +944,27 @@ struct LightTableView: View {
         }
     }
 
-    /// The TAKE-BACK RISE OVERLAY (issue #153 item 2) — the returning print travelling up off the drying line
-    /// into the gap the strip just opened. Present only while a take-back is in flight (`takeBackFlight`). It is
-    /// a FULL plate — the `NegativeTrimFrame` wrapping the print's render with the returning frame's own labels
-    /// — so at `takeBackRise == 1` it is pixel-identical to the real plate the gate then reveals (the swap is
-    /// invisible). `takeBackRise` interpolates its position from the line slot (`takeBackStartYLocal`, scaled
-    /// down to `takeBackStartScale`) up to dead-centre at full size. The real plate is held invisible beneath it
-    /// (the take-back gate in `plate`) until the swap, so the gap reads as genuinely vacant during the rise.
-    /// Under Reduce Motion the rise is skipped entirely (the model move lands instantly and this never mounts).
+    /// The TAKE-BACK RISE OVERLAY (issue #153 items 2/4) — the returning print travelling up off the drying line
+    /// into the gap the strip opens. Present while a take-back is in flight, LIVE (`liveTakeBack`, hand-driven by
+    /// the lift) OR committed (`takeBackFlight`, after release); the render is the same print pixels either way,
+    /// so the hand-off across release shows no swap. It is a FULL plate — the `NegativeTrimFrame` wrapping the
+    /// print's render with the returning frame's own labels — so at `takeBackRise == 1` it is pixel-identical to
+    /// the real plate the gate then reveals (the swap is invisible). `takeBackRise` interpolates its position
+    /// from the line slot (`takeBackStartYLocal`, scaled down to `takeBackStartScale`) up to dead-centre at full
+    /// size; during the live phase `takeBackRise` IS the lift fraction, so the print rises with the finger. The
+    /// real plate (once inserted, on commit) is held invisible beneath it (the take-back gate in `plate`) until
+    /// the swap. Under Reduce Motion no live phase runs and the committed move lands instantly — this never mounts.
     @ViewBuilder
     private var takeBackRiseOverlay: some View {
-        if let flight = takeBackFlight {
+        // The overlay render comes from the LIVE take-back while the finger is parting the strip (issue #153
+        // item 4), or from the committed `takeBackFlight` once released — the same pixels either way, so the
+        // hand-off across release shows no swap. Present whenever a take-back (live or committed) is in flight.
+        if let render = liveTakeBack?.render ?? takeBackFlight?.render {
             // Labels match the real plate at the returning frame's slot (now `currentIndex`) so the swap reveals
             // the same "3B · NN" / "NN / total" the overlay was showing.
             NegativeTrimFrame(frameNumber: positionTop(at: session.currentIndex),
                               positionLabel: positionBottom(at: session.currentIndex)) {
-                Image(decorative: flight.render, scale: 1, orientation: .up)
+                Image(decorative: render, scale: 1, orientation: .up)
                     .resizable()
                     .scaledToFill()
             }
@@ -1234,6 +1309,11 @@ struct LightTableView: View {
         let duration: Double = reduceMotion ? reduceMotionCrossfade : keepFlyDuration
         let ease: Animation = reduceMotion ? .easeInOut(duration: duration)
                                            : .timingCurve(0.22, 0.61, 0.36, 1, duration: duration)
+        // Mark THIS frame as the one in flight to the line (issue #153 item 1) BEFORE the move transaction, so
+        // its strip plate is a live `.flight` source on the very tick `session.keep` removes it from the window
+        // — that paired source-on-exit is exactly what makes matched geometry interpolate the plate down to its
+        // thumbnail. Every other plate stays a parked (unpaired-by-construction) source, so none can snap in.
+        lineFlightID = id
         // A keep that throws means the stamp didn't persist; the next load reconciles it, so a view-layer
         // try? is acceptable here as elsewhere on this surface. Resetting the drag in the SAME transaction is
         // what makes the fly start from the released position and the remaining frames slide from their healed
@@ -1243,58 +1323,71 @@ struct LightTableView: View {
             drag = .zero
             dragAxis = .none
         }
-        // Soft impact when the print lands on the line, timed to the end of the fly.
+        // Soft impact when the print lands on the line, timed to the end of the fly. Clear the flight marker at
+        // the same moment so no plate carries a live source past the fly (a stale live source is precisely what
+        // re-introduces the unpaired-source risk on the next commit).
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+            if lineFlightID == id { lineFlightID = nil }
             Haptics.keepLanded()
         }
     }
 
-    /// TAKE IT BACK — the INVERSE of the keep close, now a deterministic THREE-BEAT (issue #153 item 2: the
-    /// take-back must OPEN the strip VISIBLY with the print travelling into the gap, not mount instantly at
-    /// dead-centre on top of the old centre). The earlier matched-geometry one-shot returned the frame INSTANTLY
-    /// at dead-centre via `.transition(.identity)`, so the neighbours' gap-open played invisibly UNDERNEATH it.
-    /// The three beats split that apart so the open is SEEN and the print is SEEN rising into it:
-    ///   (i)  MODEL MOVE, returning plate INVISIBLE — `unkeep` re-inserts the frame into `negativeFrames` and
-    ///        `currentIndex` moves to its slot, but `takeBackFlight` is set FIRST so the returned frame's real
-    ///        plate renders invisible (the take-back gate in `plate`, the same discipline as the shred gate).
-    ///   (ii) VISIBLE GAP-OPEN — every frame at/after the insertion now has a larger array index, so its `restX`
-    ///        recomputes OUTWARD by one page step. That outward slide of persistent identities IS the gap opening
-    ///        (the true inverse of the keep/cut heal) — and because the real plate is invisible it opens into an
-    ///        actually-vacant slot, not under an instantly-mounted print. The far-jump pre-roll below keeps the
-    ///        parting neighbours mounted so they slide rather than pop.
-    ///   (iii) RISE + SWAP — a `takeBackRiseOverlay` snapshot of the print flies from the drying-line slot up
-    ///        into the vacant gap (`performTakeBackRise`), then a pixel-aligned swap clears `takeBackFlight` and
-    ///        reveals the real plate. A soft haptic lands it. The `DryingLine` thumbnail leaves the line as the
-    ///        rise starts (its own removal on `unkeep`).
+    /// TAKE-BACK BEGAN (issue #153 item 4 — Carl: "it must continuously work, not just when I release it"). The
+    /// FIRST upward tick of a drag off the drying line. We set the gesture up so the rest of the drag can OPEN
+    /// the strip with the hand:
+    ///   - FAR-JUMP PRE-ROLL, AT DRAG START (not at release). The gap only PARTS visibly if the frames that
+    ///     must move are already MOUNTED (inside the ±windowRadius window). A print taken back while the strip
+    ///     is centred far from its home slot would otherwise pop. So we roll the reel to the print's home
+    ///     neighbourhood UNANIMATED here, on the first tick, BEFORE the gap starts opening — so by the time the
+    ///     finger lifts, the parting neighbours are mounted at their closed rest. The prospective slot derives
+    ///     from `createdAt` (both strip projections preserve master capture order); the target clamps into the
+    ///     PRE-insert strip and BECOMES the centre insertion slot (`currentIndex`), so the gap opens dead-centre.
+    ///   - SET UP THE LIVE FLIGHT — snapshot the print's render (the same pixels the real plate will show) into
+    ///     `liveTakeBack`, and zero `takeBackOpen`/`takeBackRise`. Nothing moves yet; `takeBackProgress` drives
+    ///     it from here. Under Reduce Motion we do NOTHING (no live state) — the RM fallback is the release-only
+    ///     model move in `takeBack`.
     /// An up-drag on a hung print NEVER shreds (this is the drying line's own gesture, not the strip's vertical
-    /// verdict). Reduce Motion: the model move lands instantly with no overlay (`performTakeBack`, instant gate
-    /// clear) — every new animation path keeps an instant branch.
-    private func takeBack(_ id: UUID) {
-        // FAR-JUMP PRE-ROLL. The open only ANIMATES if the frames that must part are already MOUNTED (inside
-        // the ±windowRadius render window). A print can be taken back while the strip is centred far from its
-        // home slot — its parting neighbours would then mount fresh at their new rest and POP instead of
-        // sliding apart. So when the insertion lands outside the window: first ROLL the reel to the insertion
-        // neighbourhood UNANIMATED (a hard cut that reads as "the film rolled to the print's home"), then run
-        // the open+rise on the NEXT runloop tick once those neighbours are mounted at their closed rest — the
-        // two-tick pattern `page(_:)` documents. The prospective slot derives from `createdAt` (both strip
-        // projections preserve the master capture order); the pre-roll target clamps into the PRE-insert strip.
-        if let kept = session.keptFrames.first(where: { $0.id == id }), !session.negativeFrames.isEmpty {
+    /// verdict).
+    private func takeBackBegan(_ id: UUID) {
+        guard !reduceMotion else { return }          // RM: no live phase — the release does the whole move
+        guard let kept = session.keptFrames.first(where: { $0.id == id }) else { return }
+        // Pre-roll the reel to the print's home neighbourhood, unanimated, so the parting neighbours are mounted
+        // before the gap opens. The clamped prospective slot becomes the centre insertion slot.
+        if !session.negativeFrames.isEmpty {
             let prospective = session.negativeFrames.firstIndex { $0.createdAt > kept.createdAt }
                 ?? session.negativeFrames.count
-            if abs(prospective - session.currentIndex) > windowRadius {
-                session.currentIndex = min(prospective, session.negativeFrames.count - 1)
-                DispatchQueue.main.async { performTakeBack(id) }
-                return
-            }
+            session.currentIndex = min(prospective, session.negativeFrames.count - 1)
         }
-        performTakeBack(id)
+        liveTakeBack = LiveTakeBack(id: id, render: kept.render)
+        takeBackOpen = 0
+        takeBackRise = 0
     }
 
-    /// The take-back transaction proper (beats i + ii). Under Reduce Motion: an instant model move and instant
-    /// gate clear — no overlay, no rise (the RM branch every new animation path is required to keep). Otherwise:
-    /// snapshot the print, set `takeBackFlight` (hiding the real plate), `unkeep` + re-centre in ONE animation
-    /// so the gap opens VISIBLY into the now-vacant slot, then hand off to the rise overlay (beat iii).
-    private func performTakeBack(_ id: UUID) {
+    /// TAKE-BACK PROGRESS (issue #153 item 4) — the live, hand-driven half. Called every tick with the lift
+    /// fraction 0…1 toward the commit threshold. The strip's gap parts proportionally (`takeBackOpen`) — the
+    /// centre slot and its right tail slide outward via `takeBackOpenShift` — and the rising print travels up
+    /// into that vacant slot in lock-step (`takeBackRise`). Set DIRECTLY (no `withAnimation`) so it tracks the
+    /// finger 1:1; dropping the finger drives the fraction back down and the gap closes with the hand
+    /// (reversible). No-op if the live flight isn't set (RM, or a stale id).
+    private func takeBackProgress(_ id: UUID, _ fraction: CGFloat) {
+        guard liveTakeBack?.id == id else { return }
+        let f = min(max(fraction, 0), 1)
+        takeBackOpen = f
+        takeBackRise = f
+    }
+
+    /// TAKE IT BACK — RELEASED PAST THE THRESHOLD (issue #153 item 4). COMPLETE the hand-driven open from
+    /// wherever the finger left it — no restart, no second beat:
+    ///   - finish the gap open + the print's rise to full (`takeBackOpen`/`takeBackRise` → 1) over the remaining
+    ///     travel, while
+    ///   - in the SAME transaction running the model move: `unkeep` re-inserts the frame at the centre slot and
+    ///     `restX` takes over the open the live `takeBackOpenShift` was carrying — and because at full open the
+    ///     two are pixel-identical (the tail sits one step out either way), clearing `liveTakeBack`/`takeBackOpen`
+    ///     as `restX` picks it up is a seamless swap. `takeBackFlight` is set so the freshly-inserted real plate
+    ///     stays invisible behind the rising overlay until the landing.
+    ///   - at the landing, the pixel-aligned swap reveals the real plate and a soft haptic lands it.
+    /// Reduce Motion (no live phase ran): the original instant model move — `unkeep` + re-centre with no overlay.
+    private func takeBack(_ id: UUID) {
         if reduceMotion {
             withAnimation(.easeInOut(duration: reduceMotionCrossfade)) {
                 try? session.unkeep(id)
@@ -1303,47 +1396,57 @@ struct LightTableView: View {
                 }
             }
             // No overlay under RM — the gate stays clear, the real plate shows at once.
+            liveTakeBack = nil
             takeBackFlight = nil
+            takeBackOpen = 0
             takeBackRise = 0
             return
         }
-        // The snapshot the overlay flies up: the print's own render, the same pixels the real plate will show.
-        guard let kept = session.keptFrames.first(where: { $0.id == id }) else { return }
-        takeBackFlight = TakeBackFlight(id: id, render: kept.render)
-        takeBackRise = 0
-        // Beat (ii): open the gap. The real plate is now invisible (the gate keys on `takeBackFlight.id`), so
-        // the neighbours part into an actually-vacant centre slot. The model move re-indexes inside the same
-        // animation as the `restX` slide — the structural open, unchanged but now SEEN.
-        let openEase = Animation.timingCurve(0.22, 0.61, 0.36, 1, duration: takeBackInsertDuration)
-        withAnimation(openEase) {
+        // The hand-driven open is in flight. Hold the print render so the overlay keeps its pixels across the
+        // hand-off, and hide the real plate the model move is about to insert.
+        let render = liveTakeBack?.render
+            ?? session.keptFrames.first(where: { $0.id == id })?.render
+        guard let render else { return }
+        takeBackFlight = TakeBackFlight(id: id, render: render)
+        // Complete the open + rise from the hand's fraction to 1, AND run the model move, in ONE transaction.
+        // `unkeep` re-inserts the frame at the centre slot; `restX` then carries the (now full) open that
+        // `takeBackOpenShift` was carrying. Clearing the live flight in the same transaction hands the open from
+        // `takeBackOpenShift` to `restX` with no jump (both place the tail one step out at full open).
+        let remaining = Double(1 - takeBackOpen)
+        let dur = max(takeBackInsertDuration * remaining, 0.12)   // finish proportional to what's left, with a floor
+        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: dur)) {
             try? session.unkeep(id)
             if let i = session.negativeFrames.firstIndex(where: { $0.id == id }) {
                 session.currentIndex = i
             }
+            liveTakeBack = nil       // hand the open over to restX (pixel-identical at full open)
+            takeBackOpen = 0         // restX now carries it; this drops the live shift in the same beat
+            takeBackRise = 1         // the overlay completes its rise to dead-centre / full size
         }
-        // Beat (iii): drive the rise overlay up into the gap on the NEXT runloop tick (two-tick mount, so the
-        // overlay paints at `takeBackRise == 0` before the 0 → 1 animation — otherwise the mount + animate
-        // coalesce into one body eval at 1 and the print shows no travel, the same lesson as the cut mount).
-        DispatchQueue.main.async { performTakeBackRise(id) }
+        // Landing: pixel-aligned swap to the real plate + soft haptic, scheduled to the completion.
+        DispatchQueue.main.asyncAfter(deadline: .now() + dur) {
+            guard takeBackFlight?.id == id else { return }   // a fresh take-back would have replaced it
+            takeBackFlight = nil     // reveal the real plate (pixel-aligned with the landed overlay)
+            takeBackRise = 0         // reset for the next take-back
+            Haptics.keepLanded()     // soft impact as the print settles into the strip
+        }
     }
 
-    /// Beat (iii) of the take-back: fly the rise overlay from the drying-line slot up into the opened gap, then
-    /// swap to the real plate. Animates `takeBackRise` 0 → 1 over `takeBackInsertDuration` (the print travelling
-    /// up and growing to full size), then clears `takeBackFlight` at the landing — a PIXEL-ALIGNED swap, because
-    /// at `takeBackRise == 1` the overlay is the real plate's pixels at the real plate's position, so revealing
-    /// the (until-now invisible) plate beneath is invisible. A soft haptic lands the print. Guarded on the
-    /// flight id so a second take-back during the rise can't clear the wrong one.
-    private func performTakeBackRise(_ id: UUID) {
-        guard takeBackFlight?.id == id else { return }
-        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: takeBackInsertDuration)) {
-            takeBackRise = 1
+    /// TAKE-BACK CANCELLED (issue #153 item 4) — released SHORT of the threshold. Close the opened gap back down
+    /// and lower the rising print back toward the line, then drop the live flight. Nothing was committed (the
+    /// model never changed; the print is still on the line), so this is a pure reverse of the live open. Under
+    /// Reduce Motion there was no live phase, so this is a no-op (the live state is already clear).
+    private func takeBackCancelled(_ id: UUID) {
+        guard liveTakeBack?.id == id else { return }
+        let dur = reduceMotionCrossfade
+        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.26)) {
+            takeBackOpen = 0
+            takeBackRise = 0
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + takeBackInsertDuration) {
-            // Only swap if THIS flight is still the one in the air (a fresh take-back would have replaced it).
-            guard takeBackFlight?.id == id else { return }
-            takeBackFlight = nil      // reveal the real plate (pixel-aligned with the landed overlay)
-            takeBackRise = 0          // reset for the next take-back
-            Haptics.keepLanded()      // soft impact as the print settles into the strip
+        // Drop the live flight once the close settles, so the overlay unmounts at the line (rise 0), where it is
+        // the line-thumb's footprint and the unmount is invisible. Guard on the id so a fresh take-back wins.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26 + dur) {
+            if liveTakeBack?.id == id { liveTakeBack = nil }
         }
     }
 
