@@ -5,6 +5,13 @@ import SwiftUI
 /// vertical strips (via `CGImage.cropping`) that tear UPWARD with a small per-strip deterministic rotation
 /// and stagger.
 ///
+/// WHOLE-NEGATIVE SHRED (issue #153 item 2). The source `image` is now a snapshot of the ENTIRE plate —
+/// the `NegativeTrimFrame` (black rebate bands + punched sprocket perforations + the gutter frame-line) AND
+/// the photo — rasterised by the parent (`wholePlateRender`). So the strips carry the film frame, not just
+/// the bare picture: the WHOLE negative disintegrates upward and NOTHING intact is left behind (the parent
+/// also hides the live plate while shredding, so there is no leftover blank frame). The strips therefore
+/// span the FULL plate height (no rebate inset) — they ARE the plate.
+///
 /// TEAR IN THE AIR — the strips fly up and OFF the SCREEN top, NOT clipped to the plate. The hand lifts the
 /// negative out of its slot first (the parent floats the centred plate on top), then on release this tear
 /// plays ABOVE the strip: the negative must visibly come APART in the air and leave the top of the screen,
@@ -17,7 +24,8 @@ struct ShredStrips: View {
     /// source render, so the parent crops ONCE when the shred starts via `columns(of:count:)` — not per
     /// SwiftUI animation tick (this view re-inits on every frame as `progress` drives the redraw).
     let strips: [CGImage?]
-    /// The intact render — used only by the Reduce-Motion cross-fade fallback, which needs the whole image.
+    /// The intact render — the WHOLE-PLATE snapshot. Used by the Reduce-Motion cross-fade fallback, which
+    /// fades the entire plate out in place.
     let image: CGImage
     let plateSize: CGSize
     /// 0 = at rest (strips home), 1 = fully torn up and faded.
@@ -26,7 +34,6 @@ struct ShredStrips: View {
     let reduceMotion: Bool
 
     private let stripCount = 16
-    private let rebate: CGFloat = 26   // matches NegativeTrimFrame
     /// How far each strip travels up at full progress. Sized to clear the screen top from the plate's
     /// resting position (the plate is ~444pt and sits mid-screen, and on a cut the hand has already lifted
     /// it further), so the torn strips leave the visible area rather than stalling at the plate edge. Ample
@@ -46,14 +53,13 @@ struct ShredStrips: View {
 
     var body: some View {
         if reduceMotion {
-            // First-pass Reduce Motion fallback: no strip physics — fade the whole render out in place.
+            // First-pass Reduce Motion fallback: no strip physics — fade the WHOLE plate snapshot out in
+            // place (it already includes the film frame, so it fills the full plate).
             Image(decorative: image, scale: 1, orientation: .up)
                 .resizable()
                 .scaledToFill()
-                .frame(width: plateSize.width, height: plateSize.height - rebate * 2)
-                .opacity(1 - progress)
                 .frame(width: plateSize.width, height: plateSize.height)
-                .clipped()
+                .opacity(1 - progress)
                 .allowsHitTesting(false)
         } else {
             ZStack {
@@ -71,7 +77,9 @@ struct ShredStrips: View {
 
     // MARK: strips
 
-    private var contentHeight: CGFloat { plateSize.height - rebate * 2 }
+    /// The strips span the FULL plate height now — the source snapshot is the whole plate (rebates + holes +
+    /// photo), so the columns are the full negative, not the inset photo (issue #153 item 2).
+    private var contentHeight: CGFloat { plateSize.height }
     private var stripWidth: CGFloat { plateSize.width / CGFloat(stripCount) }
 
     private var stripsLayer: some View {
@@ -80,8 +88,7 @@ struct ShredStrips: View {
                 stripView(i)
             }
         }
-        // Inset between the two rebates, like the photo in NegativeTrimFrame.
-        .frame(width: plateSize.width, height: contentHeight)
+        // The strips ARE the plate (full height): no rebate inset.
         .frame(width: plateSize.width, height: plateSize.height)
     }
 
@@ -141,7 +148,6 @@ struct ShredStrips: View {
             Spacer()
             cutBar(opacity: snipOpacity, scale: snip)
         }
-        .frame(width: plateSize.width, height: contentHeight)
         .frame(width: plateSize.width, height: plateSize.height)
     }
 

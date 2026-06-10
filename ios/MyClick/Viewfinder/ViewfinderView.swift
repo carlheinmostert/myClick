@@ -50,6 +50,13 @@ struct ViewfinderView: View {
     // (bumped at the press instant): we snap it to ~0.85 and animate back to 0, so every press gives an
     // immediate, loud blink the moment the button is tapped — decoupled from the deferred obscure pass.
     @State private var flashOpacity: Double = 0
+    /// Monotonic open counter for the Light Table surface. Each open bumps it, and it is the `.id(...)` of
+    /// the `LightTableView` below — so SwiftUI tears down the old surface and stands up a BRAND-NEW one on
+    /// every reopen, with fresh @State (`activated == false`, `switchingOff == false`). Without this the
+    /// view was reused across close → reopen with STALE state: it came back already powered-down and
+    /// invisible (the reopen-blank regression that only an app restart cleared). The fresh identity
+    /// guarantees `onAppear` → `playActivation()` re-warms it every time.
+    @State private var lightTableOpenCount = 0
 
     /// The shutter button — identical internals in both layouts. Factored out so the portrait bottom
     /// bar and the landscape trailing bar share it.
@@ -98,6 +105,9 @@ struct ViewfinderView: View {
 
     @ViewBuilder private var reviewPill: some View {
         Button {
+            // Bump the open counter FIRST so the `.id(lightTableOpenCount)` below mints a fresh Light Table
+            // surface for this open (defeats the reopen-blank regression — see `lightTableOpenCount`).
+            lightTableOpenCount += 1
             // Warm UP into the Light Table: a slow cross-dissolve in place over the live feed (issue #153).
             withAnimation(.easeInOut(duration: 1.0)) { model.showReview = true }
         } label: {
@@ -266,6 +276,10 @@ struct ViewfinderView: View {
                                        liveFrame: model.displayImage,
                                        saver: PhotoLibrarySaver(),
                                        onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { model.showReview = false } })
+                            // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new
+                            // `LightTableView` with `activated == false` every reopen, so `onAppear` →
+                            // `playActivation()` re-warms it instead of the view coming back powered-down.
+                            .id(lightTableOpenCount)
                     } else {
                         ReviewView(queue: queue, settings: settings)
                     }
