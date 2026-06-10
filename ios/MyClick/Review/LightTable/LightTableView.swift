@@ -170,7 +170,13 @@ struct LightTableView: View {
                                 // FORMS in place — a gentle fade + scale settle, with NO bottom-up slide.
                                 .scaleEffect(activated ? 1 : 0.92)
                                 .opacity(activated ? 1 : 0)
-                                .gesture(dragGesture)
+                                // HIGH PRIORITY (not `.gesture`): the centred plate's pinch + double-tap
+                                // (inspect) are DESCENDANT gestures and were winning the touch, starving this
+                                // pan of its `onChanged` — so the strip stayed frozen and only animated on the
+                                // commit (Carl: "it doesn't follow my finger; it moves on its own"). Taking
+                                // priority makes the pan fire continuously so the strip tracks the finger 1:1.
+                                // A stationary double-tap still inspects (the pan's minimumDistance isn't met).
+                                .highPriorityGesture(dragGesture)
                         }
                         // Dead-centre on the FULL SCREEN, not the safe content area. The surface is pinned to
                         // `geo.size` (safe-area-reduced), so a plain centre sits low because the Dynamic
