@@ -19,7 +19,13 @@ import RecognitionKit
 struct EnrolmentView: View {
     @StateObject private var model: EnrolmentModel
     private let onSave: (EnrolledPerson) -> Void
-    private let isNameTaken: (String) -> Bool
+    /// Whether `name` clashes with a DIFFERENT person already on the roster. The second argument is the
+    /// session's own person id, which the check MUST exclude — otherwise, once a base set auto-saves under
+    /// id X with name "Charlie", a later commit of the same session (e.g. after an eyewear-variant pass) sees
+    /// "Charlie" already on the roster, reads its own record as a clash, and silently refuses to persist the
+    /// added captures. That self-collision is exactly the bug where a base + glasses person stuck at 10 poses
+    /// instead of 20: the variant pass's 10 templates never landed because the second commit short-circuited.
+    private let isNameTaken: (String, UUID) -> Bool
 
     /// Whether the "add an eyewear variant" picker is expanded on the review screen (Refs #92). Collapsed by
     /// default so the review screen stays quiet; expands to the quick-picks + custom-name field on tap.
@@ -50,7 +56,7 @@ struct EnrolmentView: View {
     /// There is no Confirm step — the person is auto-saved on every trigger (see `commit()`); "Next" in the
     /// app bar saves the current person and begins a fresh one without leaving the screen.
     init(pipeline: RecognitionPipeline,
-         isNameTaken: @escaping (String) -> Bool = { _ in false },
+         isNameTaken: @escaping (String, UUID) -> Bool = { _, _ in false },
          onSave: @escaping (EnrolledPerson) -> Void) {
         _model = StateObject(wrappedValue: EnrolmentModel(pipeline: pipeline))
         self.isNameTaken = isNameTaken
@@ -60,18 +66,27 @@ struct EnrolmentView: View {
     /// Recapture initialiser: re-run guided enrolment for an existing person and overwrite their captures.
     /// The id and name are fixed (no rename here — rename lives on the person screen). No "Next" here;
     /// leaving auto-saves the updated captures in place via the existing id (upsert).
+    ///
+    /// `scopedTo` selects WHICH set to re-record (feedback item 3): `nil` (the default) re-records the bare
+    /// base set; a variant name re-records just that eyewear set. Either way every OTHER set is preserved
+    /// untouched and merged back, so a recapture replaces only the chosen set — never the old full-overwrite.
     init(pipeline: RecognitionPipeline,
          recapturing person: EnrolledPerson,
+         scopedTo variant: String? = nil,
          onSave: @escaping (EnrolledPerson) -> Void) {
-        _model = StateObject(wrappedValue: EnrolmentModel(pipeline: pipeline,
-                                                          existingID: person.id,
-                                                          name: person.name))
-        self.isNameTaken = { _ in false }   // same person; their own name is not a clash
+        let m = EnrolmentModel(pipeline: pipeline, existingID: person.id, name: person.name)
+        // Scope the session to the chosen set before the camera arms: preserve the other sets aside and point
+        // the fresh pass at this set's eyewear context so the replacements are tagged identically.
+        m.scopeRecapture(existing: person.captures, variant: variant)
+        _model = StateObject(wrappedValue: m)
+        self.isNameTaken = { _, _ in false }   // same person; their own name is not a clash
         self.onSave = onSave
     }
 
     private var nameTaken: Bool {
-        isNameTaken(model.name.trimmingCharacters(in: .whitespacesAndNewlines))
+        // Exclude the session's own person id so a re-commit of the same person (after an eyewear-variant
+        // pass, on leave, or on Next) never reads its own just-saved record as a name clash and refuses.
+        isNameTaken(model.name.trimmingCharacters(in: .whitespacesAndNewlines), model.personID)
     }
 
     var body: some View {

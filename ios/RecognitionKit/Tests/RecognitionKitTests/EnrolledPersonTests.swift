@@ -121,6 +121,27 @@ final class EnrolledPersonTests: XCTestCase {
         XCTAssertTrue(person.eyewearVariants.isEmpty, "a base-only person has no eyewear variants")
     }
 
+    func test_captureSets_basePlusVariant_reportsEverySetWithItsCount() {
+        // Feedback item 2: a base set plus an eyewear-variant pass must surface BOTH sets with their real
+        // counts (base 3 + reading glasses 2 = 5), not just the base — the bug Carl saw was a person showing
+        // only the base count after a glasses pass. Base always leads; variants follow in first-seen order.
+        let person = EnrolledPerson(name: "Test", captures: [
+            capture(variant: nil), capture(variant: nil), capture(variant: nil),       // base: 3
+            capture(variant: "reading glasses"), capture(variant: "reading glasses")   // reading glasses: 2
+        ])
+        let sets = person.captureSets
+        XCTAssertEqual(sets.map(\.variant), [nil, "reading glasses"], "base leads, then variants in first-seen order")
+        XCTAssertEqual(sets.map(\.count), [3, 2], "each set carries its own real count")
+        XCTAssertTrue(sets.first?.isBase == true, "the first set is the base (no variant name)")
+        XCTAssertEqual(person.captures.count, 5, "the total reflects every set, not just the base")
+    }
+
+    func test_captureSets_baseOnly_singleSet() {
+        let person = EnrolledPerson(name: "Test", captures: [capture(variant: nil), capture(variant: nil)])
+        XCTAssertEqual(person.captureSets.map(\.count), [2], "a base-only person is one set carrying its full count")
+        XCTAssertEqual(person.captureSets.count, 1, "no phantom variant sets")
+    }
+
     func test_embeddings_includeBaseAndVariantCaptures() {
         // The matcher reads `embeddings`; it must span the base set AND every eyewear variant so the variant
         // templates actually buy recall (the whole point of #92).

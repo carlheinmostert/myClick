@@ -33,6 +33,39 @@ public struct EnrolledPerson: Identifiable, Equatable, Codable, Sendable {
         return ordered
     }
 
+    /// One labelled set of captures the person carries: the mandatory no-glasses BASE set (`variant == nil`)
+    /// or a named eyewear variant. Drives the variant-aware count copy on the people list and person card
+    /// (a flat "N poses" understates a base + glasses person), and the review screen's set selector. A
+    /// display/UI aggregate — recognition reads `embeddings`, never this.
+    public struct CaptureSet: Equatable, Sendable, Identifiable {
+        /// `nil` for the base no-glasses set; the user-given name for an eyewear variant.
+        public let variant: String?
+        /// How many captures (one per filled grid cell) this set carries.
+        public let count: Int
+        /// Stable id for SwiftUI `ForEach`: the variant name, or a fixed token for the base set.
+        public var id: String { variant ?? "\u{0000}base" }
+        /// Whether this is the mandatory no-glasses base set.
+        public var isBase: Bool { variant == nil }
+        public init(variant: String?, count: Int) {
+            self.variant = variant
+            self.count = count
+        }
+    }
+
+    /// The person's captures grouped into labelled sets — the base set first (always, even if it is the only
+    /// one), then each named eyewear variant in first-seen order — with a per-set count. The single source of
+    /// truth for the variant-aware "20 captures — bare 10, reading glasses 10" copy. The base entry is always
+    /// present so the breakdown reads consistently for a base-only person ("bare N") and a base + variants one.
+    public var captureSets: [CaptureSet] {
+        var counts: [String?: Int] = [:]
+        var order: [String?] = [nil]   // base always leads, even when it has zero captures (defensive)
+        for capture in captures {
+            if counts[capture.variant] == nil && capture.variant != nil { order.append(capture.variant) }
+            counts[capture.variant, default: 0] += 1
+        }
+        return order.map { CaptureSet(variant: $0, count: counts[$0] ?? 0) }
+    }
+
     // MARK: - Correction budget (PROTOCOL §4.7, spec §16)
 
     /// The default hard cap on total captures per person. A correction grows the template set, and §4.4 is
