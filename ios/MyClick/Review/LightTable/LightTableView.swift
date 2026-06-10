@@ -440,6 +440,17 @@ struct LightTableView: View {
                 if isCurrent, scale > 1.1 { openInspect(frame) }
             })
             .onTapGesture(count: 2) { if isCurrent { openInspect(frame) } }
+            // INSTANT EXIT (the build-359 video fix — the "ghost"). A frame removed from the model must
+            // vanish THE SAME FRAME it leaves: SwiftUI's default exit is a ~half-second opacity fade during
+            // which the dying view keeps animating (finishCut un-hides the torn plate when it clears the
+            // shred state, the lift animates home, and restX recomputes against the post-commit
+            // currentIndex) — so the just-shredded negative reappeared as a ghost sliding to rest while
+            // fading, overlapping the arriving successor. Identity kills the exit fade for keep AND cut;
+            // the intended carriers of the motion remain the shred strips and the drying-line fly. The old
+            // slot model swapped contents instantly (views never exited), so this restores the approved
+            // behaviour. Entrances are instant too — take-back/new arrivals rely on matched geometry and
+            // off-screen mounting, not on a fade.
+            .transition(.identity)
     }
 
     // MARK: drag hint (item 8 — the verdict word that grows in as a vertical drag nears the threshold)
