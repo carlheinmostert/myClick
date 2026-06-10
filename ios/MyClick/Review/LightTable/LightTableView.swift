@@ -689,10 +689,13 @@ struct LightTableView: View {
     ///   2. Cross the boundary (|dy| > commitTravel): MOUNT the shred (plate hides via its shred gate) and
     ///      fire `Haptics.cutTear()` ONCE, then drive `shred.progress` DIRECTLY from the finger up to
     ///      `handTearCap` (~0.6) — the strips separate/lift with the hand; the final fly-off waits for release.
-    ///   3. Retreat below the boundary: the tear REVERSES with the finger (an un-tear preview); fully below,
-    ///      the shred UNMOUNTS and the plate reappears — released there, `springBackVertical` runs no shred.
-    /// Reversible until release. TUNING KNOB: make the tear committal-at-crossing instead by latching `shred`
-    /// once mounted (don't unmount on retreat) — left reversible per the "every gesture tracks the hand" rule.
+    ///   3. Retreat below the boundary: the tear REVERSES with the finger — progress is driven back down to 0
+    ///      (the film KNITS together under the hand) and the shred STAYS MOUNTED at 0 (pixel-identical to the
+    ///      intact plate) until the gesture ends. NEVER unmount mid-gesture: the unmount used to cross-fade
+    ///      half-faded strips with the reappearing plate, and two half-transparent copies of the same image
+    ///      over the bright backdrop dip to ~25% — the ghost flash Carl filmed on build 360. The swap happens
+    ///      at gesture end only (spring-back), after the knit has reached 0, where it is invisible.
+    /// Reversible until release; the boundary haptic re-arms below the boundary so a re-cross clicks again.
     private func updateHandTear(dy: CGFloat) {
         guard let f = current else { return }
         let up = -dy                                  // positive while dragging up
@@ -701,27 +704,20 @@ struct LightTableView: View {
             let render = wholePlateRender(of: f)
             tearSnapshot = TearSnapshot(id: f.id, render: render, strips: ShredStrips.columns(of: render, count: 16))
         }
-        guard up > commitTravel, let snap = tearSnapshot, snap.id == f.id else {
-            // Below the boundary: un-tear. In a continuous retreat the finger has already driven progress to
-            // ~0 (it scales off |dy| - commitTravel), so the strips sit reassembled and this swap is pixel-
-            // identical — but a fast flick can skip ticks and would pop from parted-strips straight to the
-            // plate. The short fade covers the flick; it is invisible in the continuous case.
-            if shred != nil { withAnimation(.easeOut(duration: 0.1)) { shred = nil } }
-            tearHapticFired = false
-            return
-        }
-        // Past the boundary: drive progress straight off the finger, capped so release still has a fly-off leg.
+        guard let snap = tearSnapshot, snap.id == f.id else { return }
+        // Hand progress, clamped to 0 below the boundary — the SAME expression drives the tear apart above
+        // the boundary and knits it back together on retreat. 1:1 with the finger, no animation, both ways.
         let span = max(verdictTravel - commitTravel, 1)
-        let handProgress = min(Double((up - commitTravel) / span), 1) * handTearCap
-        if shred == nil {
-            // First mount of THIS tear. Persist any prior deferred shred now (single undo slot — the old
+        let handProgress = min(max(Double((up - commitTravel) / span), 0), 1) * handTearCap
+        if up > commitTravel, shred == nil {
+            // First crossing of THIS tear. Persist any prior deferred shred now (single undo slot — the old
             // `startShred` did this before mounting; the hand-driven flow keeps the discipline at mount time).
             commitPendingShred()
             shred = ShredState(id: f.id, render: snap.render, strips: snap.strips, progress: handProgress)
             if !tearHapticFired { Haptics.cutTear(); tearHapticFired = true }
-        } else {
-            // Track the finger with NO animation — the strips follow the hand 1:1 (no canned self-play).
+        } else if shred != nil {
             shred?.progress = handProgress
+            if up <= commitTravel { tearHapticFired = false }   // re-arm for a re-cross
         }
     }
 
@@ -733,18 +729,31 @@ struct LightTableView: View {
     /// mounted (an up-drag that crossed then retreated below the boundary, or just short of it) drop it so the
     /// plate is intact again. Reduce Motion is an instant reset.
     private func springBackVertical() {
-        // Any in-flight hand-tear preview was a non-committed cut — unmount it and drop the snapshot.
-        shred = nil
-        tearSnapshot = nil
         tearHapticFired = false
-        if reduceMotion { drag = .zero; dragAxis = .none; return }
+        if reduceMotion { shred = nil; tearSnapshot = nil; drag = .zero; dragAxis = .none; return }
         let duration = 0.26
         withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: duration)) {
             drag = .zero
+            // A non-committed tear preview KNITS shut alongside the spring (released mid-retreat its progress
+            // can still be > 0). NEVER unmount here — strips-at-some-progress cross-fading with the
+            // reappearing plate is the build-360 ghost flash. The swap waits below, at progress 0, where the
+            // strips are pixel-identical to the plate and the unmount is invisible.
+            shred?.progress = 0
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
-            // Only release the axis if the user hasn't started a new drag in the meantime.
-            if drag == .zero { dragAxis = .none }
+            // Only release if the user hasn't started a new drag in the meantime (a fresh vertical drag
+            // re-drives the still-mounted shred; a fresh tear re-snapshots on its own pre-warm tick).
+            if drag == .zero {
+                dragAxis = .none
+                shred = nil
+                tearSnapshot = nil
+            } else if dragAxis != .vertical {
+                // A horizontal pan took over mid-spring: the knitted (progress-0) strips are pixel-identical
+                // to the plate and ride the same frame transforms, so the swap is invisible even in motion —
+                // and leaving them mounted would hide the plate from a later keep-fly.
+                shred = nil
+                tearSnapshot = nil
+            }
         }
     }
 
@@ -908,17 +917,27 @@ struct LightTableView: View {
         }
 
         // The tear is already mounted and hand-progressed. If the finger somehow released past the boundary
-        // without a mount (e.g. an extremely fast flick that skipped the pre-warm tick), mount it now at 0 so
-        // the completion still has a baseline to interpolate from.
+        // without a mount (e.g. an extremely fast flick whose few onChanged ticks skipped the pre-warm/
+        // crossing), mount it now at 0 — and CRITICALLY complete it on the NEXT runloop tick, never this one:
+        // mounting and animating in the same tick coalesces into a single body evaluation at progress 1, so
+        // the strips first paint already off-screen and the flick shows NO tear at all (the build-355 lesson;
+        // the RM branch above already two-ticks for the same reason).
         if shred?.id != id {
             commitPendingShred()
             let render = tearSnapshot?.render ?? wholePlateRender(of: f)
             let strips = tearSnapshot?.strips ?? ShredStrips.columns(of: render, count: 16)
             if !tearHapticFired { Haptics.cutTear(); tearHapticFired = true }
             shred = ShredState(id: id, render: render, strips: strips, progress: 0)
+            DispatchQueue.main.async { driveTearCompletion(id: id) }
+            return
         }
-        // COMPLETE the tear from its hand value -> 1 over the (slower) release leg. Driven on the already-
-        // present overlay, so the strips interpolate the rest of the way up and off the screen top.
+        driveTearCompletion(id: id)
+    }
+
+    /// The release leg of the cut: animate the mounted tear from its hand value -> 1 over the (slower)
+    /// `tearReleaseDuration`, then tear down. Factored out so the flick fallback can defer it one runloop
+    /// tick after a fresh mount (see `completeHandTear`).
+    private func driveTearCompletion(id: UUID) {
         withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: tearReleaseDuration)) {
             shred?.progress = 1
         }
