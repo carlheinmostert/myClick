@@ -69,9 +69,11 @@ struct LightTableView: View {
     /// never pair with any destination. That kills the unpaired-source mis-resolution: the old build made
     /// EVERY neighbour/successor an unconditional live source, so when a second cut's `commitPendingShred()`
     /// fired with prints hung on the line (live destinations), the matched-geometry graph snapped one of those
-    /// unpaired plates in from the upper-left anchor. Set on a keep just before the move transaction (so the
-    /// leaving plate is still a source on the tick it exits the window, which is what enables the fly) and on
-    /// a take-back's returning frame; cleared once the fly/rise completes. nil at rest — no live source exists.
+    /// unpaired plates in from the upper-left anchor. Set ONLY on a keep, just before the move transaction (so
+    /// the leaving plate is still a source on the tick it exits the window, which is what enables the fly), and
+    /// cleared once the fly completes. The take-back NEVER sets a live source: its rise is carried by the
+    /// `takeBackRiseOverlay` + `liveTakeBack` overlay path, not by matched geometry, so the returning frame
+    /// stays a `.parked` (unpaired-by-construction) source the whole way in. nil at rest — no live source.
     @State private var lineFlightID: UUID?
 
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
@@ -179,6 +181,15 @@ struct LightTableView: View {
     /// slot have slid one full page step right, vacating dead-centre for the returning print. The inverse of
     /// the keep/cut heal — `takeBackOpenShift` reads it. Reversible: dropping the finger drives it back to 0.
     @State private var takeBackOpen: CGFloat = 0
+
+    /// Bumped by `resetInFlightGestures()` to RE-MINT the `DryingLine` (it rides this in the line's `.id`).
+    /// A `DragGesture` that iOS CANCELS mid-flight (an incoming call, Control Center, the app switcher) does
+    /// NOT reliably deliver `.onEnded`, so the line's own internal lift state (`takeBackStreaming` /
+    /// `takeBackIndex` / `takeBackLift`) can strand a print lifted off the line — and a competing inspect
+    /// `MagnificationGesture` can likewise pre-empt the line pan's `onEnded`. Those are private `@State` inside
+    /// `DryingLine`, unreachable from here; changing this tick hands SwiftUI a fresh `DryingLine` with all of
+    /// it back at rest. Bumped only on the interruption paths (background / inspect entry), never per drag.
+    @State private var gestureResetTick = 0
 
     /// The plate's resting size. The plate stays ~320pt wide so the neighbours peek at the screen edges.
     private let plateSize = CGSize(width: 320, height: 444)
@@ -592,9 +603,10 @@ struct LightTableView: View {
                 fixtures
                     .opacity(roomLit ? 1 : 0)
 
-                // LASER CURTAIN (issue #153 item 4) — the trimmer's beam comb. A row of white dots idles at
-                // `beamYLocal` ALWAYS while the table is on (subtle at idle, brightening as the plate feeds
-                // up to it), with the beams running down from each dot. It shares the strip's centred frame
+                // LASER CURTAIN (issue #153 item 4) — the trimmer's beam comb. A row of RED laser dots (a
+                // white-hot core in a red bloom — the one sanctioned colour, descriptive of the object) idles at
+                // `beamYLocal` ALWAYS while the table is on (subtle at idle, brightening as the plate feeds up to
+                // it), with NO downward beam (items 7a/7b dropped it). It shares the strip's centred frame
                 // (`centreOffset`) so the cut geography (`beamYLocal`, the plate top edge) lines up. No hit
                 // testing (it never steals the pan). A ROOM FIXTURE: it warms in with beat 1 and dims out with
                 // beat 3, keyed to `roomLit` (lane C's room choreography) — the trimmer's beam comb is part of
@@ -654,9 +666,15 @@ struct LightTableView: View {
                 stripCentreOffset = centreOffset
             }
             // Persist a deferred (undo-window) shred before the app backgrounds — otherwise a quick kill
-            // loses the crypto-shred and the photo reappears on relaunch.
+            // loses the crypto-shred and the photo reappears on relaunch. Then clear any in-flight gesture:
+            // iOS CANCELS a live `DragGesture` on background WITHOUT a reliable `.onEnded`, so a take-back/cut
+            // caught mid-lift would strand its half-open gap + frozen overlay on return (the release-only
+            // handlers never run). `resetInFlightGestures()` covers that cancellation path.
             .onChange(of: scenePhase) { _, phase in
-                if phase != .active { commitPendingShred() }
+                if phase != .active {
+                    commitPendingShred()
+                    resetInFlightGestures()
+                }
             }
             // The light switch — icon only, pinned in the safe area at top-left. Anchored to the PINNED
             // (screen-width) surface above, so the over-wide filmstrip can no longer drag it off-screen.
@@ -703,6 +721,10 @@ struct LightTableView: View {
                                onTakeBackBegan: takeBackBegan,
                                onTakeBackProgress: takeBackProgress,
                                onTakeBackCancelled: takeBackCancelled)
+                        // Re-mint on an interruption (`resetInFlightGestures`) so a cancelled line drag can't
+                        // strand the line's private lift state lifted off the line. Stable per drag; only the
+                        // background / inspect-entry paths bump the tick.
+                        .id(gestureResetTick)
                         .opacity(roomLit ? 1 : 0)
                         .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
                 }
@@ -999,6 +1021,11 @@ struct LightTableView: View {
     }
 
     private func openInspect(_ frame: LightTableFrame) {
+        // Entering the loupe via the plate's `MagnificationGesture` can PRE-EMPT the strip pan's `.onEnded`
+        // (and the line pan's), so a cut/take-back caught mid-cut would otherwise re-render its stuck shred /
+        // half-open gap when the loupe closes. Clear the in-flight gesture state before the inspect surface
+        // takes over — same cancellation path as a background.
+        resetInFlightGestures()
         inspecting = frame
     }
 
@@ -1057,6 +1084,38 @@ struct LightTableView: View {
         guard let id = pendingUndo else { return }
         pendingUndo = nil
         try? session.confirmShred(id)
+    }
+
+    /// CLEAR EVERY IN-FLIGHT GESTURE / ANIMATION (the cancellation path the release-only handlers never cover).
+    /// The keep/cut/take-back/page handlers all complete on `.onEnded`, but iOS CANCELS an in-flight
+    /// `DragGesture` (an incoming call, Control Center, the app switcher) WITHOUT reliably delivering
+    /// `.onEnded`, and entering the loupe via a competing `MagnificationGesture` can pre-empt the strip pan's
+    /// `.onEnded` too. With no `.onEnded`, the live state strands a VISIBLE corruption: a half-open take-back
+    /// gap (`takeBackOpen` keeps `takeBackOpenShift` applying because `liveTakeBack != nil`) with a rise overlay
+    /// frozen mid-air, or a stuck shred re-rendering with the "Cut" hint still up (`dragActive` true) — and a
+    /// later page/keep/cut does NOT clear it (only a fresh take-back overwrites `liveTakeBack`), so the open
+    /// COMPOUNDS with normal paging into a wrecked layout. No model / biometric / obscuring state is ever wrong
+    /// here (unkeep/keep/requestShred are all release-gated, and `commitPendingShred()` owns the undo flow) —
+    /// this is purely the stuck VISUAL. Reset is harmless when nothing is in flight (every value is already at
+    /// rest), so both interruption sites call it unconditionally. Bumping `gestureResetTick` re-mints the
+    /// `DryingLine` so its own private lift state (unreachable from here) comes back at rest too.
+    private func resetInFlightGestures() {
+        // Live take-back (the wave-new surface, item 4): the open, the rise overlay, the snapshot/flight.
+        liveTakeBack = nil
+        takeBackFlight = nil
+        takeBackOpen = 0
+        takeBackRise = 0
+        // Live cut: the in-flight shred + its snapshot + the release-leg heal boost + the one-shot tear haptic.
+        shred = nil
+        tearSnapshot = nil
+        tearHealBoost = 0
+        tearHapticFired = false
+        // The strip drag itself + the verdict hint's "finger is down" flag.
+        drag = .zero
+        dragAxis = .none
+        dragActive = false
+        // Re-mint the DryingLine so a cancelled line drag can't strand its private lift off the line.
+        gestureResetTick &+= 1
     }
 
     // MARK: switch-off choreography (item 6) — beat 1 pluck, beat 2 peel, beat 3 dissolve
@@ -1406,7 +1465,17 @@ struct LightTableView: View {
         // hand-off, and hide the real plate the model move is about to insert.
         let render = liveTakeBack?.render
             ?? session.keptFrames.first(where: { $0.id == id })?.render
-        guard let render else { return }
+        // Unexpected-nil insurance (a race where the print already left the line): if there is no render to
+        // fly, the model move can't run — but we must NOT strand the live open. Close it down before bailing,
+        // or the strip keeps `takeBackOpenShift` applying (a half-open gap) the same way the cancellation path
+        // would have. Cheap belt-and-braces; never hits in the normal focused-print take-back.
+        guard let render else {
+            liveTakeBack = nil
+            takeBackFlight = nil
+            takeBackOpen = 0
+            takeBackRise = 0
+            return
+        }
         takeBackFlight = TakeBackFlight(id: id, render: render)
         // Complete the open + rise from the hand's fraction to 1, AND run the model move, in ONE transaction.
         // `unkeep` re-inserts the frame at the centre slot; `restX` then carries the (now full) open that

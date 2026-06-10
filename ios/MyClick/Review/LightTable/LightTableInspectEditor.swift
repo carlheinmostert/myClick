@@ -98,9 +98,11 @@ struct LightTableInspectEditor: View {
     /// Release a dismiss below this frame scale -> exit to the table; above it -> spring back to full frame.
     /// ~0.78 == "you pulled it most of the way closed" (iOS-Photos close-into-grid feel).
     private let frameDismissReleaseThreshold: CGFloat = 0.78
-    /// The frame scale the plate STARTS at on entry (its in-strip footprint relative to the full-screen
-    /// frame) — it grows from here to 1. ~0.42 reads as "the small negative on the table swelling up to fill
-    /// the screen". The exact in-strip size is host-owned; this is a faithful first-pass.
+    /// The frame scale the plate STARTS at on entry — it grows from here to 1. The overlay is NOT matched-
+    /// geometry-linked to the strip plate (no shared namespace), so there is no pixel-continuity contract to
+    /// honour; this is a faithful-FEELING first-pass, not the literal in-strip ratio. (The real plate is
+    /// ~320pt against a ~393pt screen, ~0.81 wide; 0.42 starts the grow-in smaller than that on purpose so the
+    /// "small negative swelling up to fill the screen" reads. Carl tunes the feel on device.)
     private let frameEntryScale: CGFloat = 0.42
 
     /// Loupe-slide: travel past this fraction of the screen width (1:1 with the finger) commits the page;

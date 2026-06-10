@@ -8,9 +8,10 @@ import SwiftUI
 /// graph mis-resolved one of those unpaired sources and snapped a stray plate in from the upper-left anchor.
 ///
 /// The fix gives the id TWO cases in ONE type, so the pairing is structural:
-///   - `.flight(id)` — the SINGLE frame currently transacting with the line (the keep-fly source, or a
-///     take-back-returning frame). Drying-line destinations ALWAYS use this case, so ONLY the in-flight frame
-///     can ever pair with a destination.
+///   - `.flight(id)` — the SINGLE frame currently transacting with the line (the keep-fly source). A take-back
+///     never uses this case — its returning print rises via the overlay path, not matched geometry — so the
+///     only live source is a keep in flight. Drying-line destinations ALWAYS use this case, so ONLY the
+///     in-flight frame can ever pair with a destination.
 ///   - `.parked(id)` — every OTHER strip plate. A stable, per-frame UNIQUE throwaway (carries the frame's id
 ///     so the modifier chain stays structurally identical and view identity never churns) that — being a
 ///     different enum case — can NEVER equal any destination's `.flight(id)`. An unpaired `.parked` source is
@@ -29,9 +30,13 @@ enum LineMatchID: Hashable {
 /// horizontal `ScrollView` any more (that ran the tail off the edge): the prints are positioned by their
 /// CENTRES across the measured width, and as the count grows past the comfortable pitch the centre-to-centre
 /// STRIDE compresses so neighbouring prints OVERLAP progressively — a fanned, stacked contact-sheet read,
-/// always bounded to the screen. The compression math is the repo's prior fit-to-width scrubber
-/// (`ScrubberLayout` in SwipeAction.swift), reused so it is unit-tested and consistent — but the Light Table
-/// LOOK (pegs, film-neutral, the cached render) wins over the old review visual.
+/// always bounded to the screen. The compression is MODELLED ON the repo's prior fit-to-width scrubber
+/// (`ScrubberLayout.stride` in SwipeAction.swift) but REIMPLEMENTED INLINE here (`compressedPitch`/`centreX`/
+/// `index`) for the fixed-thumb peg look — fixed `thumbSize.width` with no thumb-width subtraction from the
+/// span, `edgeInset = 40`, capped at `restingPitch = 74` — so it is NOT the same code path and NOT covered by
+/// `SwipeActionTests` (those exercise `ScrubberLayout`; permanent `DryingLine` layout tests land with #18).
+/// The math is numerically sound at 1/5/6/20 prints (no div-by-zero, run centred, bounded to width). The Light
+/// Table LOOK (pegs, film-neutral, the cached render) wins over the old review visual.
 ///
 /// SCRUBBING. Because compression hides prints under their neighbours, a horizontal drag along the line
 /// sweeps a FLOATING PREVIEW: the print under the finger lifts and enlarges (~2x) above the line, following
@@ -119,6 +124,20 @@ struct DryingLine: View {
     /// The peek's enlargement — the focused print grows to this multiple of its thumb size while scrubbing, so
     /// it reads clearly above the compressed run (~2x, per the spec).
     private let peekScale: CGFloat = 2.0
+
+    // GESTURE FEEL (issue #153 items 3/4). Named first-pass springs so every feel value in the wave is tunable
+    // by name on device, matching the LightTableView side (`growResponse`/`settleResponse`/…). Carl tunes.
+    /// The scrub-focus spring — the focused print snapping to the finger as it sweeps the compressed run.
+    private let scrubFocusResponse: Double = 0.22
+    private let scrubFocusDamping: Double = 0.8
+    /// The peek-drop spring — the floating preview settling back onto the line on a horizontal release.
+    private let peekSettleResponse: Double = 0.3
+    private let peekSettleDamping: Double = 0.78
+    /// The take-back spring-back — the lifted print returning to the line on a short (sub-threshold) release.
+    private let takeBackSpringResponse: Double = 0.3
+    private let takeBackSpringDamping: Double = 0.7
+    /// Reduce-Motion fallback for the take-back spring-back (no physics — a short ease instead).
+    private let takeBackReduceMotionDuration: Double = 0.18
 
     // SCRUB state — the index of the print currently under the finger (the peek target), and whether the
     // finger is down on a HORIZONTAL scrub. Both clear on release so the peek drops with no action.
@@ -286,7 +305,7 @@ struct DryingLine: View {
                     if reduceMotion {
                         scrubFocus = i                     // instant focus change, no lift physics
                     } else {
-                        withAnimation(.spring(response: 0.22, dampingFraction: 0.8)) { scrubFocus = i }
+                        withAnimation(.spring(response: scrubFocusResponse, dampingFraction: scrubFocusDamping)) { scrubFocus = i }
                     }
                 case .vertical:
                     // TAKE-BACK lift: clamp downward drag to 0 so the focused print rises, never sags.
@@ -319,7 +338,7 @@ struct DryingLine: View {
                     if reduceMotion {
                         scrubbing = false; scrubFocus = nil
                     } else {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                        withAnimation(.spring(response: peekSettleResponse, dampingFraction: peekSettleDamping)) {
                             scrubbing = false; scrubFocus = nil
                         }
                     }
@@ -339,8 +358,8 @@ struct DryingLine: View {
                         if wasStreaming, let i = latched, i >= 0, i < frames.count {
                             onTakeBackCancelled(frames[i].id)
                         }
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.18)
-                                                   : .spring(response: 0.3, dampingFraction: 0.7)) {
+                        withAnimation(reduceMotion ? .easeOut(duration: takeBackReduceMotionDuration)
+                                                   : .spring(response: takeBackSpringResponse, dampingFraction: takeBackSpringDamping)) {
                             takeBackLift = 0
                         }
                         takeBackIndex = nil
