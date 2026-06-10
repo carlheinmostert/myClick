@@ -27,7 +27,7 @@ import SwiftUI
 ///     matched-geometry destination interpolates the last leg); a soft thunk haptic lands it. Released
 ///     short, it springs back.
 ///   - CUT (up): the centred negative LIFTS up and floats ON TOP of the strip (out of its slot) tracking
-///     the finger, while the left+right neighbours slide toward each other to HEAL the gap (driven off
+///     the finger, while the successor's tail slides in beneath it to HEAL the gap (driven off
 ///     `cutProgress`). Release past the threshold tears it apart IN THE AIR above the strip and flies the
 ///     strips up OFF the screen top (ShredStrips no longer clips to the plate), then runs the unchanged
 ///     `requestShred` + 4s undo flow; a sharper haptic fires on the tear. Released short, it springs back
@@ -180,18 +180,30 @@ struct LightTableView: View {
         CGFloat(index - session.currentIndex) * pageStep + stripOffsetX
     }
 
-    /// The DRAG-TIME HEAL shift for the frame at absolute `index` (the convergence Carl likes — "heals behind
-    /// it beautifully"). During a vertical drag the centred negative is leaving, so the strip closes behind
-    /// it: frames to the RIGHT of centre slide LEFT and frames to the LEFT slide RIGHT, each by half a page
-    /// step at full `healProgress`. The centre frame itself (and any non-vertical drag) gets no heal. On
-    /// commit the model re-indexes and `restX` finishes this convergence into the new rest positions —
-    /// continuous by construction (the heal and the close are the same motion).
+    /// The DRAG-TIME HEAL shift for the frame at absolute `index` — DIRECTION-AWARE (the build-358 video
+    /// fix). A symmetric heal (both sides converging half a step) closed the gap with the JOINT off-centre,
+    /// geometrically FORCING a whole-strip recentre roll after the tear — Carl's "extra motion": the film
+    /// visibly healed shut, then the reel slid sideways anyway, and the non-successor neighbour that had
+    /// healed in slid back out. So the heal is now one-sided: ONLY the successor's side closes the gap — the
+    /// whole connected tail advances a FULL page step at full `healProgress` — and the other side NEVER
+    /// moves. At full heal the successor sits dead-centre under the lifted negative and the far neighbour is
+    /// already at its final rest, so the commit has nothing left to do but finish the successor's remaining
+    /// same-direction travel (the model re-index swaps `restX` for the collapsing heal inside one
+    /// `withAnimation`). The extra motion is geometrically impossible. The successor side mirrors the commit
+    /// rule: the right tail steps in unless the leaving frame is the LAST negative (then the left tail does —
+    /// the same edge `clampIndex` handles on commit).
     private func healShift(index: Int) -> CGFloat {
         guard dragAxis == .vertical, healProgress > 0 else { return 0 }
         let delta = index - session.currentIndex
         guard delta != 0 else { return 0 }
-        let dir: CGFloat = delta > 0 ? -1 : 1            // right neighbours move left, left neighbours move right
-        return dir * CGFloat(healProgress) * (pageStep / 2)
+        let successorIsRight = session.currentIndex < session.negativeFrames.count - 1
+        if successorIsRight {
+            guard delta > 0 else { return 0 }            // the left side holds still — it is already at rest
+            return -CGFloat(healProgress) * pageStep      // the right tail advances together, a full step
+        } else {
+            guard delta < 0 else { return 0 }            // last negative leaving: the LEFT tail steps in
+            return CGFloat(healProgress) * pageStep
+        }
     }
 
     /// The plates butt FLUSH — no inter-plate gap — so the three plates read as one continuous strip of
@@ -218,17 +230,17 @@ struct LightTableView: View {
 
     /// CUT progress (0 → 1) from the live UP-drag — the hand lifting the negative out of its slot. 0 at
     /// rest, 1 once the finger has travelled `verdictTravel` up. Drives BOTH the centred plate's lift (it
-    /// floats on top) and the neighbours sliding together to heal the gap it leaves.
+    /// floats on top) and the successor tail sliding in to heal the gap it leaves.
     private var cutProgress: Double {
         guard dragAxis == .vertical, drag.height < 0 else { return 0 }
         return min(Double(-drag.height / verdictTravel), 1)
     }
 
-    /// HEAL progress (0 → 1) — how far the neighbours have slid TOGETHER to close the gap behind the centred
-    /// plate as it leaves. The film is physical: whether the negative is going DOWN to the drying line (keep)
-    /// or UP off the top (cut), the strip CLOSES behind it the same way. So heal is the max of the two
-    /// verdict progresses — at most one is ever non-zero (a vertical drag is one direction), and unifying
-    /// them here is what makes keep and cut share the identical close (issue #153: one physical strip).
+    /// HEAL progress (0 → 1) — how far the successor's tail has slid IN to close the gap behind the centred
+    /// plate as it leaves (one-sided; see `healShift`). The film is physical: whether the negative is going
+    /// DOWN to the drying line (keep) or UP off the top (cut), the strip CLOSES behind it the same way. So
+    /// heal is the max of the two verdict progresses — at most one is ever non-zero (a vertical drag is one
+    /// direction), and unifying them is what makes keep and cut share the identical close (issue #153).
     private var healProgress: Double { max(keepProgress, cutProgress) }
 
     /// Cover-flow scale — DISABLED (Carl: the neighbours "shouldn't grow bigger"; a real strip doesn't do
@@ -770,9 +782,10 @@ struct LightTableView: View {
     ///     `lineNS` source — riding its persistent identity at its LAST dragged position/scale — interpolates
     ///     down to its drying-line thumbnail. The dead negative carries its own offset OUT with it.
     ///   - every REMAINING frame's `restX` recomputes: the successor (its array index just dropped toward
-    ///     centre) slides from its healed neighbour position to dead-centre, and the rest close behind. The
-    ///     successor is a DIFFERENT identity at its own computed x — it can inherit nothing from the dead
-    ///     negative (the whole point). The close IS the neighbours finishing their convergence.
+    ///     centre) slides from its healed position to dead-centre, its tail following rigidly behind; the
+    ///     far side is already at rest and never moves. The successor is a DIFFERENT identity at its own
+    ///     computed x — it can inherit nothing from the dead negative (the whole point). The close IS the
+    ///     heal finishing its travel.
     /// Reduce Motion is a quick cross-fade with no physics; either way the model move is identical.
     private func keepAndHang() {
         guard let f = current else { return }
