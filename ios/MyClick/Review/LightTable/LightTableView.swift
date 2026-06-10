@@ -515,28 +515,6 @@ struct LightTableView: View {
                         .offset(y: centreOffset)
                         .allowsHitTesting(false)
 
-                    // LASER CURTAIN (issue #153 item 4) — the trimmer's beam comb. A row of white dots idles at
-                    // `beamYLocal` ALWAYS while the table is on (subtle at idle, brightening as the plate feeds
-                    // up to it), with the beams running down from each dot. It shares the strip's centred frame
-                    // (`centreOffset`) so the cut geography (`beamYLocal`, the plate top edge) lines up. Above
-                    // the cut layer — the plate feeds UP through the beams; the sparkle rides the contact line.
-                    // No hit testing (it never steals the pan). A room fixture: it warms in with beat 1 and
-                    // dims out with beat 3, keyed to `roomLit` (lane C's room choreography) — the trimmer's
-                    // beam comb is part of the room, present the whole time the table is lit, independent of
-                    // whether the film has rolled in yet.
-                    LaserCurtain(beamYLocal: beamYLocal,
-                                 plateWidth: plateSize.width,
-                                 dotCount: laserDotCount,
-                                 dotRadius: laserDotRadius,
-                                 idleOpacity: laserIdleOpacity,
-                                 sparkleCount: sparkleCount,
-                                 feed: shred?.progress ?? 0,
-                                 reduceMotion: reduceMotion)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .offset(y: centreOffset)
-                        .opacity(roomLit ? 1 : 0)
-                        .allowsHitTesting(false)
-
                     // TAKE-BACK RISE (issue #153 item 2) — the print travelling up off the drying line INTO the
                     // gap the strip just opened. A snapshot of the returning print (the same pixels the real
                     // plate will show), positioned in the strip's centred frame and driven by `takeBackRise`
@@ -559,6 +537,33 @@ struct LightTableView: View {
                 // geometry + live feed), so `fixtures` is the generic seam for any FUTURE always-on layer.
                 fixtures
                     .opacity(roomLit ? 1 : 0)
+
+                // LASER CURTAIN (issue #153 item 4) — the trimmer's beam comb. A row of white dots idles at
+                // `beamYLocal` ALWAYS while the table is on (subtle at idle, brightening as the plate feeds
+                // up to it), with the beams running down from each dot. It shares the strip's centred frame
+                // (`centreOffset`) so the cut geography (`beamYLocal`, the plate top edge) lines up. No hit
+                // testing (it never steals the pan). A ROOM FIXTURE: it warms in with beat 1 and dims out with
+                // beat 3, keyed to `roomLit` (lane C's room choreography) — the trimmer's beam comb is part of
+                // the room, present the whole time the table is lit, INDEPENDENT of whether the film has
+                // rolled in yet (so it does not vanish when the strip empties — every negative kept/shredded).
+                // Its geometry (`beamYLocal`, `plateSize`) is constant-derived, not plate-derived, and `feed`
+                // is harmlessly 0 with no cut in flight, so idle rendering is correct with an empty strip.
+                // Hidden while the loupe is up (`inspecting == nil`) so it doesn't show through the inspect
+                // surface, matching the other room chrome. Mounted here, alongside `fixtures`, rather than
+                // inside the `current != nil` branch where it used to live — that wiring made the room's one
+                // permanent fixture disappear whenever there was no film.
+                LaserCurtain(beamYLocal: beamYLocal,
+                             plateWidth: plateSize.width,
+                             dotCount: laserDotCount,
+                             dotRadius: laserDotRadius,
+                             idleOpacity: laserIdleOpacity,
+                             sparkleCount: sparkleCount,
+                             feed: shred?.progress ?? 0,
+                             reduceMotion: reduceMotion)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .offset(y: centreOffset)
+                    .opacity(roomLit && inspecting == nil ? 1 : 0)
+                    .allowsHitTesting(false)
 
                 // Item 8 — the hand-driven verdict HINT. Only while the FINGER is down on a vertical drag: the
                 // word grows in as |drag.height| nears the commit threshold and VANISHES the instant the hand

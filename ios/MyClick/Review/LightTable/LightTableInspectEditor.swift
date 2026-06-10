@@ -173,7 +173,7 @@ struct LightTableInspectEditor: View {
             // double-tap is independent so it always resolves regardless of pinch/drag state.
             .contentShape(Rectangle())
             .highPriorityGesture(dragAndPinchGesture(in: geo.size))
-            .highPriorityGesture(doubleTapGesture)
+            .highPriorityGesture(doubleTapGesture(in: geo.size))
         }
         .ignoresSafeArea()
         .onAppear { seed() }
@@ -460,18 +460,34 @@ struct LightTableInspectEditor: View {
         return magnify.simultaneously(with: drag)
     }
 
-    /// DOUBLE-TAP GUARANTEED ESCAPE — unconditional, so no state can ever trap the user. Zoomed past
-    /// ~1.05 -> animate to fit; at fit -> exit to the strip. A separate high-priority gesture so it always
-    /// resolves regardless of the pinch/slide state.
-    private var doubleTapGesture: some Gesture {
-        TapGesture(count: 2)
-            .onEnded {
+    /// DOUBLE-TAP — the discrete zoom toggle, and the ONLY zoom-IN path under Reduce Motion (where the live
+    /// pinch is suppressed). Zoomed past ~1.05 -> animate back to fit; at fit -> zoom IN to `doubleTapZoom`,
+    /// anchored on the tap location so the spot you tapped grows under the finger (iOS-Photos double-tap
+    /// feel). Both legs route through `animateToZoom`, which has a working RM instant branch, so a
+    /// Reduce-Motion user can still zoom in and out — the loupe's whole reason to exist (close inspection /
+    /// manual face-fix on small faces) is reachable without a live pinch. `SpatialTapGesture` (not plain
+    /// `TapGesture`) reports the tap point so the zoom-in can anchor on it; the point is in the full-screen
+    /// container's space, mapped into the plate's anchor space exactly as the pinch anchor is. A separate
+    /// high-priority gesture so it always resolves regardless of the pinch/slide state. Close is NOT on this
+    /// gesture anymore (it used to exit at fit) — the always-present xmark button is the guaranteed escape, so
+    /// double-tap is free to be the zoom toggle on both axes.
+    private func doubleTapGesture(in size: CGSize) -> some Gesture {
+        SpatialTapGesture(count: 2)
+            .onEnded { value in
                 if zoom > doubleTapFitEpsilon {
                     animateToFit()
                 } else {
-                    close()
+                    let anchor = plateAnchor(fromScreen: unitPoint(of: value.location, in: size), in: size)
+                    animateToZoom(doubleTapZoom, anchor: anchor, in: size)
                 }
             }
+    }
+
+    /// Convert a tap location (points, full-screen container space) to a UnitPoint in that same space, so it
+    /// can be threaded into `plateAnchor(fromScreen:in:)` exactly like the pinch's `startAnchor`.
+    private func unitPoint(of location: CGPoint, in size: CGSize) -> UnitPoint {
+        guard size.width > 0, size.height > 0 else { return .center }
+        return UnitPoint(x: location.x / size.width, y: location.y / size.height)
     }
 
     // MARK: zoom / dismiss / slide mechanics
@@ -529,6 +545,28 @@ struct LightTableInspectEditor: View {
             zoom = fitZoom; pan = .zero
         }
         committedZoom = fitZoom; committedPan = .zero; pinchAnchor = .center
+    }
+
+    /// Animate the zoom IN to a target scale, anchored on a point (the symmetric counterpart of
+    /// `animateToFit`). Double-tap-from-fit uses it, and it is the loupe's only zoom-IN path under Reduce
+    /// Motion — so it carries the same RM instant branch `animateToFit` has: set `zoom`/`committedZoom`
+    /// directly (no spring), with the pan reset and clamped, so a Reduce-Motion user lands at the zoomed
+    /// scale instantly rather than getting no zoom at all. `pinchAnchor` is committed so the displayed
+    /// `scaleEffect` grows around the tapped spot, and so a subsequent pinch resumes from this scale/anchor.
+    private func animateToZoom(_ target: CGFloat, anchor: UnitPoint, in size: CGSize) {
+        let clamped = min(maxInspectZoom, max(fitZoom, target))
+        pinchAnchor = anchor
+        pan = .zero; committedPan = .zero
+        if reduceMotion {
+            zoom = clamped; committedZoom = clamped
+            clampPan(in: size)
+            return
+        }
+        withAnimation(.spring(response: settleResponse, dampingFraction: settleDamping)) {
+            zoom = clamped
+        }
+        committedZoom = clamped
+        clampPan(in: size)
     }
 
     /// Released a dismiss short of the exit threshold -> spring the plate back up to fit.
