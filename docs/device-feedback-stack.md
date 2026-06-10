@@ -78,6 +78,18 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ---
 
+### 4. Enrolment review — keep the constellation layout + tap-to-expand-with-retake (not grid + scroll)
+
+**Status:** stacked — design proposed.
+
+**Feedback (2026-06-09, device).** After capturing all the poses, the review shows a flat **grid** of the pictures, and you have to **scroll down** to find the glasses / sunglasses sets. It's clunky — the grid loses the spatial meaning the capture screen has, and stacking a grid per variant means scrolling to find anything.
+
+**Proposed UI.** Keep the **geometrically-spaced constellation** (the same spatial layout as capture) for the review, not a flat grid. Variants become a **selector at the top** (Bare · Reading · Sunglasses) that switches which set's constellation is shown — not a scroll-down. **Tap a pose's thumbnail → it expands inline (below the picture) with a larger view + a "Retake" button** for that one pose (that pose, in the currently-selected variant). The Retake is item 3's targeted recapture, surfaced exactly where you review.
+
+**Related — these three are one piece.** Items **2** (variant-aware count), **3** (targeted recapture), and **4** (constellation review + tap-to-retake) together describe a single **constellation-based, variant-aware enrolment review / people view**. Build as one coherent change. The same constellation + variant-selector + per-pose-retake serves both the in-session review and re-opening an enrolled person from the list.
+
+---
+
 ## Shipped
 
 _(none yet — items move here as the batch ships)_
