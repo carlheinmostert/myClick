@@ -52,19 +52,13 @@ struct LightTableView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
-    /// Shared matched-geometry namespace for the keep-and-hang fly: the centred plate's render is the
-    /// source, each drying-line thumbnail the destination. A keep moves the frame negatives -> kept in one
-    /// transaction and SwiftUI interpolates the shrink + fly from plate to clothesline slot.
+    /// Shared matched-geometry namespace for the keep-and-hang fly AND the take-back rise: each negative's
+    /// view is the source, each drying-line thumbnail the destination. A keep moves the frame negatives ->
+    /// kept in one transaction and SwiftUI interpolates the shrink + fly from plate to clothesline slot; a
+    /// take-back runs it in reverse (line -> centre). The source modifier rides each frame's PERSISTENT view
+    /// identity (`frameView`) at the same chain position as the shipped build-356 keep, so the approved keep
+    /// fly is byte-unchanged — only the slot-content swap that used to sit under it is gone.
     @Namespace private var lineNS
-
-    /// SEPARATE matched-geometry namespace for the SUCCESSOR BRIDGE (issue #153 — Carl: "a new picture
-    /// floats in from the top right" on release, contradicting the heal). DISTINCT from `lineNS` (which flies
-    /// the DISCARDED negative onto the drying line) so the two handoffs never collide. The successor that is
-    /// about to take centre renders with this id BOTH as a neighbour (during the drag, at its at-release
-    /// healed position) AND as the centred plate (after the model move re-indexes it). Sharing one identity
-    /// across the neighbour -> centre re-index lets SwiftUI interpolate ONE continuous slide from where the
-    /// heal left it to dead-centre — no jump-back-out, no separate full-pageStep float-in.
-    @Namespace private var successorNS
 
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
@@ -78,44 +72,28 @@ struct LightTableView: View {
 
     private enum DragAxis { case none, horizontal, vertical }
 
-    /// The matched-geometry id used in `successorNS`. While a vertical verdict bridges (`bridgingVerdict`),
-    /// the id FOLLOWS THE FRAME (`.frame`) so the successor's single identity interpolates neighbour ->
-    /// centre. Otherwise the id is ANCHORED TO THE SLOT (`.slot`, −1/0/+1 = left/centre/right) so paging and
-    /// take-back re-slot frames WITHOUT a frame-following bridge slide — the slot id stays put, only its
-    /// content changes. Always-present (one stable modifier, no conditional branch that would churn the
-    /// plate's view identity); only the id VALUE toggles.
-    private enum SuccessorBridgeID: Hashable {
-        case frame(UUID)
-        case slot(Int)
-    }
-    private func successorBridgeID(frameID: UUID, slot: Int) -> SuccessorBridgeID {
-        bridgingVerdict ? .frame(frameID) : .slot(slot)
-    }
-
     // Choreography state.
     @State private var activated = false            // beat 1: backlight + plate lift
     @State private var pageOffset: CGFloat = 0       // beat 4: paging slide
-    @State private var shred: ShredState?            // the cut tear-in-the-air, in flight (release → fly off top)
+    @State private var shred: ShredState?            // the cut tear, in flight (hand-driven; release → fly off top)
     @State private var switchingOff = false          // beat 5: reverse-then-dismiss guard
 
-    /// TAKE-BACK OPEN (Fix 4, issue #153 item: pulling a hung print up off the line must OPEN a gap in the
-    /// strip to receive it). 0 = flush (closed), 1 = fully parted (a full pageStep gap held open for the
-    /// inserting print). Driven ONLY by `takeBack(_:)` — NEVER gated on `dragAxis`/`drag`, and NEVER folded
-    /// into keep/cut/heal (that would corrupt the keep/cut CLOSE, which is correct and must stay untouched).
-    /// It is the true INVERSE of the heal: the neighbour flanking the insertion slot pushes AWAY from centre.
-    @State private var takeBackOpenProgress: Double = 0
-    /// Which side the take-back gap opens on: -1 = the print inserts from the LEFT (the LEFT neighbour parts),
-    /// +1 = inserts from the RIGHT (the RIGHT neighbour parts). 0 = no parting (degenerate / Reduce Motion).
-    /// Set by `takeBack(_:)` from the insertion side; consumed by `neighbourPlate(at:nominalX:)`.
-    @State private var takeBackOpenSide: CGFloat = 0
-
-    /// SUCCESSOR BRIDGE gate (Fix 2/3). True ONLY while a vertical verdict (keep/cut) is in play — from the
-    /// moment the drag locks vertical, held through the commit transaction, cleared once the successor has
-    /// landed. The `successorNS` matchedGeometryEffect is attached to the plates only when this is true, so it
-    /// establishes the successor's "from" geometry during the drag and interpolates neighbour -> centre on
-    /// commit, WITHOUT interfering with paging (an unanimated index swap) or take-back (which parts the strip
-    /// via its own `takeBackOpenProgress`, not this bridge).
-    @State private var bridgingVerdict = false
+    /// HAND-DRIVEN TEAR snapshot (issue #153 item 1, build-356 feedback). Pre-rasterised ONCE per up-drag —
+    /// the whole-plate render + the 16 column crops — before the finger reaches the commit boundary, so
+    /// crossing the boundary mounts the shred with no mid-drag render hitch. Captured lazily on the first
+    /// up-drag tick past a small threshold (well short of `commitTravel`); cleared whenever a vertical drag
+    /// ends without a committed cut (spring-back) or once the cut hands off to the undo flow. The plate is
+    /// rigid during the lift, so the snapshot taken early is identical to one taken at the boundary.
+    private struct TearSnapshot: Equatable {
+        let id: UUID
+        let render: CGImage
+        let strips: [CGImage?]
+    }
+    @State private var tearSnapshot: TearSnapshot?
+    /// True once `Haptics.cutTear()` has fired for the CURRENT up-drag (one shot at the boundary crossing),
+    /// so a finger that hovers across the boundary doesn't re-buzz every tick. Reset on gesture end / when
+    /// the finger fully retreats below the boundary (the tear un-mounts and can re-fire on the next crossing).
+    @State private var tearHapticFired = false
 
     /// The plate's resting size. The plate stays ~320pt wide so the neighbours peek at the screen edges.
     private let plateSize = CGSize(width: 320, height: 444)
@@ -142,11 +120,16 @@ struct LightTableView: View {
     /// it. The inverse of the keep close; slowed to match.
     private let takeBackInsertDuration: Double = 0.52
 
-    /// CUT SEQUENCE GAP (Fix 1 + Fix 2/3 sequencing). After the tear visibly plays (Fix 1), the model move +
-    /// continuous successor arrival happen — but only AFTER the shred has been seen. This is the dwell the
-    /// successor waits before sliding in, so the tear reads first and the arrival never pre-empts it. First
-    /// pass; Carl tunes on device.
-    private let shredDuration: Double = 0.62
+    // HAND-DRIVEN TEAR tuning (issue #153 item 1 — Carl, build 356: "it's only doing it once it gets
+    // released, not while it's swiping up… it does it very quickly… it can be slowed down").
+    /// How far the FINGER can drive the tear before release. The hand separates the strips up to this
+    /// fraction of full progress as it travels from `commitTravel` to `verdictTravel`; the final fly-off is
+    /// reserved for the release animation. 0.6 keeps a clearly-visible "release completes it" beat. Tunable.
+    private let handTearCap: Double = 0.6
+    /// The release leg: after the finger lets go past the boundary, the tear completes from its hand value
+    /// to 1 over this duration. SLOWER than the old 0.62 self-playing shred (Carl: too fast) so the fly-off
+    /// reads. Tunable on device.
+    private let tearReleaseDuration: Double = 0.75
     private let reduceMotionCrossfade: Double = 0.25
 
     /// An in-flight shred: the frame being torn, its render, the 16 precomputed column crops, and the
@@ -167,6 +150,48 @@ struct LightTableView: View {
         let f = session.negativeFrames
         guard index >= 0, index < f.count else { return nil }
         return f[index]
+    }
+
+    /// How many frames either side of centre actually render. Only `|i - currentIndex| <= 2` are mounted —
+    /// the centred plate, its immediate neighbours (peeking at the screen edges), and one more either side
+    /// as the off-screen reservoir a page/heal slides in from. Everything beyond is off-screen and unmounted.
+    private let windowRadius = 2
+
+    /// The window of (absolute index, frame) pairs the strip renders this layout pass. Position-driven: each
+    /// negative is ONE persistent view identity (keyed by `frame.id`) placed along the film by its index
+    /// relative to `currentIndex` — NOT a fixed slot whose CONTENT swaps on commit. This is the whole fix for
+    /// items 2/3/4: when a frame leaves the model its VIEW leaves (carrying its in-flight transform), so the
+    /// successor — a different identity at its own computed x — can inherit NOTHING from the dead negative.
+    private var windowedFrames: [(index: Int, frame: LightTableFrame)] {
+        let centre = session.currentIndex
+        let frames = session.negativeFrames
+        let lo = max(0, centre - windowRadius)
+        let hi = min(frames.count - 1, centre + windowRadius)
+        guard lo <= hi else { return [] }
+        return (lo...hi).map { (index: $0, frame: frames[$0]) }
+    }
+
+    /// The resting (no-drag) x-offset of the frame at absolute `index`: its slot distance from centre times
+    /// the page step, plus the live horizontal strip translation. A keep/cut shrinks `negativeFrames` under
+    /// `currentIndex` (the successor's index drops toward centre) and a take-back grows it (indices beyond the
+    /// insertion push out) — so this single expression, recomputed in the commit's `withAnimation`, IS the
+    /// strip closing or opening. No slot-content swap, no bridge.
+    private func restX(index: Int) -> CGFloat {
+        CGFloat(index - session.currentIndex) * pageStep + stripOffsetX
+    }
+
+    /// The DRAG-TIME HEAL shift for the frame at absolute `index` (the convergence Carl likes — "heals behind
+    /// it beautifully"). During a vertical drag the centred negative is leaving, so the strip closes behind
+    /// it: frames to the RIGHT of centre slide LEFT and frames to the LEFT slide RIGHT, each by half a page
+    /// step at full `healProgress`. The centre frame itself (and any non-vertical drag) gets no heal. On
+    /// commit the model re-indexes and `restX` finishes this convergence into the new rest positions —
+    /// continuous by construction (the heal and the close are the same motion).
+    private func healShift(index: Int) -> CGFloat {
+        guard dragAxis == .vertical, healProgress > 0 else { return 0 }
+        let delta = index - session.currentIndex
+        guard delta != 0 else { return 0 }
+        let dir: CGFloat = delta > 0 ? -1 : 1            // right neighbours move left, left neighbours move right
+        return dir * CGFloat(healProgress) * (pageStep / 2)
     }
 
     /// The plates butt FLUSH — no inter-plate gap — so the three plates read as one continuous strip of
@@ -208,10 +233,11 @@ struct LightTableView: View {
 
     /// Cover-flow scale — DISABLED (Carl: the neighbours "shouldn't grow bigger"; a real strip doesn't do
     /// that, and the shrunk neighbours left open-air gaps between the pictures instead of the black film
-    /// frame-line). Every plate now stays full size (1.0) so they butt FLUSH; the black gutter inside each
-    /// `NegativeTrimFrame` is what separates the pictures. Kept as a stub so the call sites are a clean
-    /// no-op rather than threading `nominalX` removal through the strip.
-    private func coverFlowScale(nominalX: CGFloat) -> CGFloat { 1.0 }
+    /// frame-line). Every plate stays full size (1.0) so they butt FLUSH; the black gutter inside each
+    /// `NegativeTrimFrame` is what separates the pictures. Kept as a stub — and still derived from the
+    /// frame's effective screen-x (`effectiveX`) so re-enabling the curve is a one-line change at the call
+    /// site rather than re-threading geometry through the position-driven strip.
+    private func coverFlowScale(effectiveX: CGFloat) -> CGFloat { 1.0 }
 
     var body: some View {
         // PIN the surface to the MEASURED screen size. The filmstrip is intentionally wider than the
@@ -239,6 +265,13 @@ struct LightTableView: View {
                                 // FORMS in place — a gentle fade + scale settle, with NO bottom-up slide.
                                 .scaleEffect(activated ? 1 : 0.92)
                                 .opacity(activated ? 1 : 0)
+                                // FULL-WIDTH HIT BAND: the pan must register anywhere along the strip's lane —
+                                // on a peeking neighbour AND on the empty backdrop past the reel's ends (the
+                                // plates' own hit areas follow their offsets, but the gaps between/beyond them
+                                // are dead without this). The band is the strip's height only, so the power
+                                // switch (above) and the drying line (below) keep their own touch real estate.
+                                .frame(maxWidth: .infinity)
+                                .contentShape(Rectangle())
                                 // HIGH PRIORITY (not `.gesture`): the centred plate's pinch + double-tap
                                 // (inspect) are DESCENDANT gestures and were winning the touch, starving this
                                 // pan of its `onChanged` — so the strip stayed frozen and only animated on the
@@ -312,131 +345,89 @@ struct LightTableView: View {
         }
     }
 
-    // MARK: the filmstrip (a continuous strip of negatives — prev / current / next peek at the edges)
+    // MARK: the filmstrip (position-driven: every negative is ONE persistent view identity along the reel)
 
-    /// The strip reads as ONE continuous reel of 35mm film: the centred plate plus its neighbours butted
-    /// FLUSH (no gap), so the black rebate bands and their full-width perforation rows run unbroken across
-    /// the plate boundaries and the edge of the prev/next negative peeks in at the screen margins (issue
-    /// #153). Three plates in an HStack offset by the horizontal paging drag; the centred plate alone
-    /// carries the vertical keep/shred drag, the shred animation, and the inspect tap. Paging recentres
-    /// quickly (`page(_:)`).
+    /// The strip reads as ONE continuous reel of 35mm film, but it is NO LONGER a fixed 3-slot HStack whose
+    /// slot CONTENTS swap on commit (the disease behind items 2/3/4 — the successor inherited the dead
+    /// negative's in-flight drag offset). It is now a ZStack `ForEach` over a WINDOW of negatives keyed by
+    /// `frame.id`: each negative is a PERSISTENT view placed along the film by its index relative to
+    /// `currentIndex` (`restX`), nudged by the drag-time heal (`healShift`). When a frame leaves the model its
+    /// VIEW leaves carrying its own transform; the successor is a different identity at its own computed x and
+    /// can inherit nothing. The vertical keep/cut transform attaches ONLY to the current frame's view; the
+    /// heal/close is every other frame's `restX` recomputing inside the commit's one `withAnimation`.
     @ViewBuilder
     private var filmstrip: some View {
-        let idx = session.currentIndex
-        // The slot offsets (relative to screen-centre) the three plates sit at: the centre plate's nominal
-        // x is the live `stripOffsetX`; its neighbours are one page-step either side. These drive the
-        // cover-flow scale (item 7) so the incoming neighbour grows as it nears centre.
-        let centreX = stripOffsetX
-        HStack(spacing: filmGap) {
-            neighbourPlate(at: idx - 1, nominalX: centreX - pageStep, slot: -1)
-            centeredPlate(centreNominalX: centreX)
-            neighbourPlate(at: idx + 1, nominalX: centreX + pageStep, slot: 1)
+        ZStack {
+            ForEach(windowedFrames, id: \.frame.id) { entry in
+                frameView(entry.frame, at: entry.index)
+            }
         }
-        // NO opaque background here. The plates supply their own black (the rebate bands), and the sprocket
-        // holes are punched clear THROUGH those bands (NegativeTrimFrame's destinationOut compositing) so
-        // the frosted viewfinder backdrop sitting behind the strip in the parent ZStack shows through them.
-        // A `.background(Color.black)` would sit between the holes and the backdrop and turn the holes black.
-        // Slide the whole reel by the committed page slide + the in-flight horizontal drag.
-        .offset(x: stripOffsetX)
-        // The strip is wider than the screen (neighbours hang off both edges); let them spill, don't clip.
+        // The strip occupies one plate's footprint at screen-centre; each frame's own x-offset fans the reel
+        // out from there. NO opaque background — the plates supply their own black (the rebate bands) and the
+        // sprocket holes are punched clear THROUGH those bands so the frosted backdrop behind the strip shows
+        // through them. A `.background(Color.black)` would sit between the holes and the backdrop, blackening
+        // them. The reel is wider than the screen (neighbours hang off both edges); the parent `Color.clear`
+        // host lets them spill without expanding the pinned surface.
+        .frame(width: plateSize.width, height: plateSize.height)
         .shadow(color: .black.opacity(activated ? 0.55 : 0), radius: 22, y: activated ? 18 : 0)
     }
 
-    /// The centred, fully-interactive plate — the one the hand drives. Only the vertical component of
-    /// `drag` reaches it (the horizontal component moves the whole strip), so a sideways swipe pages without
-    /// nudging it up/down. It carries every hand-driven transform, computed LIVE off the drag (nothing
-    /// snaps on its own):
-    ///   - PAGE: a gentle cover-flow scale (eases down a hair as it leaves centre toward a neighbour).
-    ///   - KEEP (down): follows the finger AND shrinks/descends proportionally to `keepProgress`, so it
-    ///     reads as one continuous motion toward the drying line; the matched-geometry source interpolates
-    ///     the last leg on release.
-    ///   - CUT (up): lifts with the finger and floats ON TOP (raised `zIndex`) out of its slot while the
-    ///     neighbours heal the gap; on release the tear plays in the air (ShredStrips, no plate clip).
+    /// ONE negative in the reel — a single persistent view identity (keyed by `frame.id` in the `ForEach`).
+    /// It positions itself along the film (`restX` + `healShift`) and, ONLY when it is the current frame under
+    /// a vertical drag, carries the hand-driven keep/cut transform. Because the identity is the FRAME (not a
+    /// slot), the centred frame's lift/descent/shrink ride THIS view; when it leaves the model the view leaves
+    /// with them, so the successor — a different identity at its own `restX` — inherits nothing (the items
+    /// 2/3/4 fix). The `lineNS` matched-geometry source rides this view at the same chain position as the
+    /// shipped keep, so the keep-and-hang fly is byte-unchanged; the take-back runs it in reverse.
     @ViewBuilder
-    private func centeredPlate(centreNominalX: CGFloat) -> some View {
-        if let frame = current {
-            // Continuous KEEP transform off the live down-drag: the plate eases smaller and sinks a little
-            // FURTHER than the finger, so it reads as already heading for the line before release.
-            let keep = keepProgress
-            let keepScale = 1.0 - 0.30 * keep                       // 1.0 → 0.70
-            let keepExtraDescent = CGFloat(keep) * 70               // extra sink on top of the finger follow
-            // Cover-flow scale (page), folded with the keep shrink so they compose rather than fight.
-            let pageScale = coverFlowScale(nominalX: centreNominalX)
-            // While CUT-lifting, the plate floats out of its slot on top of everything.
-            let lifting = cutProgress > 0
-            plate(frame, at: session.currentIndex)
-                .frame(width: plateSize.width, height: plateSize.height)
-                // The tear-in-the-air overlay; it is NOT clipped to the plate so the strips fly off-screen.
-                .overlay { shredOverlay(frame) }
-                // Source of the keep-and-hang fly: on a committed keep this frame moves negatives -> kept
-                // in one transaction and SwiftUI interpolates the last leg down to its drying-line slot.
-                .matchedGeometryEffect(id: frame.id, in: lineNS, isSource: true)
-                // Live hand-driven scale: page cover-flow × keep shrink. Anchored centre so the shrink
-                // pulls toward the middle as it heads for the line.
-                .scaleEffect(pageScale * keepScale, anchor: .center)
-                // Vertical drag only — horizontal lives in the strip offset. The finger-follow plus the
-                // extra keep descent; an up-drag carries the same `drag.height` (negative) as the lift.
-                .offset(y: (dragAxis == .vertical ? drag.height : 0) + keepExtraDescent)
-                // SUCCESSOR BRIDGE destination ("to"): while bridging, the id FOLLOWS THE FRAME, so the same
-                // id that was the successor NEIGHBOUR (pre-commit) is this centre render (post-re-index) and
-                // SwiftUI interpolates the ONE successor identity from its healed neighbour slot to dead-
-                // centre — the next negative arrives as one continuous slide (no separate full-pageStep
-                // float-in). When NOT bridging the id is slot-anchored (.slot(0)), so paging/take-back never
-                // trigger a frame-following slide here. Applied AFTER the keep/page transforms so the
-                // centre's geometry is its final resting frame.
-                .matchedGeometryEffect(id: successorBridgeID(frameID: frame.id, slot: 0),
-                                       in: successorNS, isSource: true)
-                // Float ON TOP while lifting so the cut reads as the negative coming OUT of the strip.
-                .zIndex(lifting ? 2 : 1)
-                .gesture(MagnificationGesture().onEnded { scale in
-                    if scale > 1.1 { openInspect(frame) }
-                })
-                .onTapGesture(count: 2) { openInspect(frame) }
-        } else {
-            Color.clear.frame(width: plateSize.width, height: plateSize.height)
-        }
-    }
+    private func frameView(_ frame: LightTableFrame, at index: Int) -> some View {
+        let isCurrent = (index == session.currentIndex)
+        // The vertical keep/cut transform reaches the CURRENT frame only, and only while the drag is vertical.
+        let verticalActive = isCurrent && dragAxis == .vertical
+        let keep = verticalActive ? keepProgress : 0
+        let keepScale = 1.0 - 0.30 * keep                       // 1.0 → 0.70 as the keep develops
+        let keepExtraDescent = CGFloat(keep) * 70               // extra sink on top of the finger follow
+        let lifting = verticalActive && cutProgress > 0         // CUT: float out of the slot, on top
+        // The finger-follow: only the current frame under a vertical drag moves up/down with the hand.
+        let dragY = verticalActive ? drag.height : 0
+        // Effective screen-x of this frame's centre — its rest position plus the drag-time heal. Drives the
+        // (currently no-op) cover-flow scale; recomputed live so re-enabling the curve needs no plumbing.
+        let effectiveX = restX(index: index) + healShift(index: index)
+        let pageScale = coverFlowScale(effectiveX: effectiveX)
 
-    /// A neighbour negative (prev/next) — a static plate, no gestures/overlays. It carries the live
-    /// cover-flow scale (item 7: grows toward full size as it approaches centre during a page drag) and the
-    /// verdict HEAL (slides toward centre to close the gap the leaving negative makes). The heal applies to
-    /// BOTH keep (down) and cut (up) — the film closes behind the negative whichever way it leaves (issue
-    /// #153). nil index (past an end) renders an empty slot so nothing peeks there (graceful end-handling,
-    /// no phantom frame).
-    @ViewBuilder
-    private func neighbourPlate(at index: Int, nominalX: CGFloat, slot: Int) -> some View {
-        if let frame = frame(at: index) {
-            // HEAL the verdict gap (keep/cut CLOSE): both neighbours slide toward screen-centre proportionally
-            // to `healProgress` (keep OR cut), closing over the slot the leaving negative vacates. The side is
-            // read from the slot's sign (left neighbour has negative nominalX → slides right/+, right
-            // neighbour slides left/−). This is the DRAG-TIME convergence; the successor (the neighbour that
-            // will take centre) carries the matched-geometry bridge below so its arrival at dead-centre is the
-            // CONTINUATION of this heal, not a second separate float-in.
-            let healShift = -CGFloat(healProgress) * (pageStep / 2) * (nominalX < 0 ? -1 : 1)
-            // TAKE-BACK OPEN (Fix 4) — the true INVERSE of the heal: the neighbour flanking the insertion slot
-            // pushes AWAY from centre to part the strip and receive the rising print. Only the side that
-            // matches `takeBackOpenSide` parts (left neighbour parts on a left insert, right on a right
-            // insert); the other neighbour stays flush. Away-from-centre is the SAME sign as the slot
-            // (nominalX < 0 → push further left/−; nominalX > 0 → push further right/+) — opposite of heal.
-            let isPartingSide = (nominalX < 0 && takeBackOpenSide < 0) || (nominalX > 0 && takeBackOpenSide > 0)
-            let openShift = isPartingSide
-                ? CGFloat(takeBackOpenProgress) * pageStep * (nominalX < 0 ? -1 : 1)
-                : 0
-            // SUCCESSOR BRIDGE ("from"): while bridging, the id FOLLOWS THE FRAME — the successor neighbour's
-            // id is the SAME id the centred plate renders after the re-index, so when the model move shifts
-            // that id neighbour -> centre, SwiftUI interpolates its single identity from this healed neighbour
-            // position to dead-centre (one continuous slide). When NOT bridging the id is slot-anchored, so
-            // paging/take-back re-slot frames without a frame-following slide. Applied AFTER the heal/open
-            // offsets so the reported geometry is the neighbour's CURRENT (healed) position.
-            plate(frame, at: index)
-                .frame(width: plateSize.width, height: plateSize.height)
-                .scaleEffect(coverFlowScale(nominalX: nominalX), anchor: .center)
-                .offset(x: healShift + openShift)
-                .matchedGeometryEffect(id: successorBridgeID(frameID: frame.id, slot: slot),
-                                       in: successorNS, isSource: true)
-        } else {
-            Color.clear.frame(width: plateSize.width, height: plateSize.height)
-        }
+        plate(frame, at: index)
+            .frame(width: plateSize.width, height: plateSize.height)
+            // The tear overlay (CUT) — NOT clipped to the plate, so the strips fly off the screen top.
+            .overlay { shredOverlay(frame) }
+            // Source of BOTH the keep-and-hang fly (negatives -> kept) and the take-back rise (kept ->
+            // negatives), riding the frame's PERSISTENT identity (the items 2/3/4 fix — the discarded
+            // negative carries its own view OUT; the successor is a different identity and inherits nothing).
+            // Placed at the SAME point in the chain as the shipped build-356 keep (before the scale/offset
+            // transforms), so the keep fly Carl already approved is byte-unchanged — only the slot-content
+            // swap underneath it is gone. The drag reset rides the commit transaction, so on release the fly
+            // and the neighbours' slide-close start together from their released/healed positions.
+            .matchedGeometryEffect(id: frame.id, in: lineNS, isSource: true)
+            // Live hand-driven scale: page cover-flow × keep shrink, anchored centre so the keep shrink pulls
+            // toward the middle as it heads for the line.
+            .scaleEffect(pageScale * keepScale, anchor: .center)
+            // Vertical finger-follow + extra keep descent (current frame only); a cut carries the same
+            // negative `drag.height` as the lift.
+            .offset(y: dragY + keepExtraDescent)
+            // Horizontal position along the reel: rest slot + drag-time heal. THIS is the open/close — on a
+            // keep/cut/take-back the model re-indexes and `restX` slides each persistent frame to its new rest
+            // inside the commit's `withAnimation`; the heal is the drag-time half of that same motion.
+            .offset(x: restX(index: index) + healShift(index: index))
+            // Lift the dragged/current frame above its neighbours (a CUT floats it out of the strip; a keep
+            // keeps it above the closing neighbours as it heads down).
+            .zIndex(lifting ? 3 : (isCurrent ? 2 : 1))
+            // Inspect gestures live on the CURRENT frame only (the neighbours are non-interactive). A pinch
+            // or double-tap enters the full-screen inspect + face-fix overlay. Guard the handlers on
+            // `isCurrent` rather than attach an optional gesture (SwiftUI's `.gesture` takes no nil), so the
+            // modifier set is structurally identical across frames and never churns view identity.
+            .gesture(MagnificationGesture().onEnded { scale in
+                if isCurrent, scale > 1.1 { openInspect(frame) }
+            })
+            .onTapGesture(count: 2) { if isCurrent { openInspect(frame) } }
     }
 
     // MARK: drag hint (item 8 — the verdict word that grows in as a vertical drag nears the threshold)
@@ -501,8 +492,8 @@ struct LightTableView: View {
     /// plate's resting size. The cut shred is cut from THIS so the torn strips carry the film frame, not just
     /// the bare photo: the ENTIRE negative disintegrates (issue #153 item 2 — "no intact fly-off, no leftover
     /// frame"). `isOpaque = false` preserves the transparent perforations so the strips keep their punched
-    /// holes as they fly off. Runs on the main actor (already there in `startShred`); a nil result falls back
-    /// to the bare photo render at the call site, which still tears — just without the frame, never blank.
+    /// holes as they fly off. Runs on the main actor (already there in the gesture handlers); a nil result
+    /// falls back to the bare photo render at the call site, which still tears — without the frame, never blank.
     @MainActor
     private func wholePlateRender(of frame: LightTableFrame) -> CGImage {
         let index = session.negativeFrames.firstIndex(where: { $0.id == frame.id }) ?? session.currentIndex
@@ -632,21 +623,16 @@ struct LightTableView: View {
                 // Lock the axis the first time the finger has moved enough to disambiguate.
                 if dragAxis == .none, abs(t.width) > 6 || abs(t.height) > 6 {
                     dragAxis = abs(t.width) > abs(t.height) ? .horizontal : .vertical
-                    // Arm the successor bridge the instant the drag locks vertical: the matched-geometry id
-                    // FOLLOWS THE FRAME from here through the commit, so the successor's "from" geometry is
-                    // established during the heal and interpolates neighbour -> centre on release. Disarmed
-                    // again once the verdict settles (commit completion / spring-back), so paging and
-                    // take-back never see a frame-following bridge.
-                    // Arm the successor bridge only when motion is allowed. Under Reduce Motion the ids stay
-                    // slot-anchored, so the successor index-swaps into centre with NO slide — the instant
-                    // recentre the removed `settleNextIntoCentre` used to provide via its `!reduceMotion` guard.
-                    if dragAxis == .vertical, !reduceMotion { bridgingVerdict = true }
                 }
                 switch dragAxis {
                 case .horizontal: drag = CGSize(width: t.width, height: 0)
                 case .vertical:   drag = CGSize(width: 0, height: t.height)
                 case .none:       drag = .zero
                 }
+                // HAND-DRIVEN TEAR (item 1): an UP drag drives the shred DIRECTLY with the finger, so the
+                // strips visibly separate WHILE swiping (not only on release). No-op under Reduce Motion (the
+                // RM path is a release-time cross-fade) and for down/horizontal drags.
+                if dragAxis == .vertical, !reduceMotion { updateHandTear(dy: drag.height) }
             }
             .onEnded { value in
                 let dx = value.translation.width, dy = value.translation.height
@@ -663,8 +649,8 @@ struct LightTableView: View {
                 case .vertical:
                     // Hand the verdict off WITHOUT first zeroing the drag, so the committed motion continues
                     // from the released position (the keep flies on from where the hand left it; the cut
-                    // tears from its lifted height). Each path resets `drag`/`dragAxis` itself.
-                    if dy < -commitTravel { startShred() }            // up past threshold → cut (tear in air)
+                    // completes the tear from its hand-driven progress). Each path resets `drag`/`dragAxis`.
+                    if dy < -commitTravel { completeHandTear() }      // up past threshold → finish the tear
                     else if dy > commitTravel { keepAndHang() }       // down past threshold → keep onto line
                     else { springBackVertical() }                    // short → spring the plate back to rest
                 case .none:
@@ -673,25 +659,69 @@ struct LightTableView: View {
             }
     }
 
-    /// Released a vertical drag short of the commit threshold: spring the centred plate (and, for a cut, the
-    /// healing neighbours) back to rest. We animate `drag.height` → 0 while KEEPING `dragAxis == .vertical`
-    /// so the plate offset/scale and the neighbour heal interpolate smoothly home (the un-keep / un-heal,
-    /// hand-driven the whole way out); `dragAxis` only flips to `.none` after the spring settles, otherwise
-    /// the transform would snap (the axis is an enum, not interpolatable). Reduce Motion is an instant reset.
+    /// HAND-DRIVEN TEAR — the live half (item 1, build-356 feedback: the tear must BEGIN at the boundary and
+    /// progress WITH the finger, not fire all at once on release). Called every up-drag tick. Stages:
+    ///   1. Pre-warm: on the first up tick past a small threshold (well short of `commitTravel`) rasterise the
+    ///      whole-plate snapshot + column crops ONCE, so crossing the boundary has no render hitch.
+    ///   2. Cross the boundary (|dy| > commitTravel): MOUNT the shred (plate hides via its shred gate) and
+    ///      fire `Haptics.cutTear()` ONCE, then drive `shred.progress` DIRECTLY from the finger up to
+    ///      `handTearCap` (~0.6) — the strips separate/lift with the hand; the final fly-off waits for release.
+    ///   3. Retreat below the boundary: the tear REVERSES with the finger (an un-tear preview); fully below,
+    ///      the shred UNMOUNTS and the plate reappears — released there, `springBackVertical` runs no shred.
+    /// Reversible until release. TUNING KNOB: make the tear committal-at-crossing instead by latching `shred`
+    /// once mounted (don't unmount on retreat) — left reversible per the "every gesture tracks the hand" rule.
+    private func updateHandTear(dy: CGFloat) {
+        guard let f = current else { return }
+        let up = -dy                                  // positive while dragging up
+        // Pre-warm the snapshot before the boundary so the mount is hitch-free. Cheap-guarded to once per drag.
+        if up > 20, tearSnapshot?.id != f.id {
+            let render = wholePlateRender(of: f)
+            tearSnapshot = TearSnapshot(id: f.id, render: render, strips: ShredStrips.columns(of: render, count: 16))
+        }
+        guard up > commitTravel, let snap = tearSnapshot, snap.id == f.id else {
+            // Below the boundary: un-tear. In a continuous retreat the finger has already driven progress to
+            // ~0 (it scales off |dy| - commitTravel), so the strips sit reassembled and this swap is pixel-
+            // identical — but a fast flick can skip ticks and would pop from parted-strips straight to the
+            // plate. The short fade covers the flick; it is invisible in the continuous case.
+            if shred != nil { withAnimation(.easeOut(duration: 0.1)) { shred = nil } }
+            tearHapticFired = false
+            return
+        }
+        // Past the boundary: drive progress straight off the finger, capped so release still has a fly-off leg.
+        let span = max(verdictTravel - commitTravel, 1)
+        let handProgress = min(Double((up - commitTravel) / span), 1) * handTearCap
+        if shred == nil {
+            // First mount of THIS tear. Persist any prior deferred shred now (single undo slot — the old
+            // `startShred` did this before mounting; the hand-driven flow keeps the discipline at mount time).
+            commitPendingShred()
+            shred = ShredState(id: f.id, render: snap.render, strips: snap.strips, progress: handProgress)
+            if !tearHapticFired { Haptics.cutTear(); tearHapticFired = true }
+        } else {
+            // Track the finger with NO animation — the strips follow the hand 1:1 (no canned self-play).
+            shred?.progress = handProgress
+        }
+    }
+
+    /// Released a vertical drag short of the commit threshold: spring the centred plate (and, via every other
+    /// frame's `healShift`, the neighbours) back to rest. We animate `drag.height` → 0 while KEEPING
+    /// `dragAxis == .vertical` so the plate offset/scale and the heal interpolate smoothly home (the un-keep /
+    /// un-heal, hand-driven the whole way out); `dragAxis` only flips to `.none` after the spring settles,
+    /// otherwise the transform would snap (the axis is an enum, not interpolatable). If the hand-tear had
+    /// mounted (an up-drag that crossed then retreated below the boundary, or just short of it) drop it so the
+    /// plate is intact again. Reduce Motion is an instant reset.
     private func springBackVertical() {
-        if reduceMotion { drag = .zero; dragAxis = .none; bridgingVerdict = false; return }
+        // Any in-flight hand-tear preview was a non-committed cut — unmount it and drop the snapshot.
+        shred = nil
+        tearSnapshot = nil
+        tearHapticFired = false
+        if reduceMotion { drag = .zero; dragAxis = .none; return }
         let duration = 0.26
         withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: duration)) {
             drag = .zero
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
             // Only release the axis if the user hasn't started a new drag in the meantime.
-            if drag == .zero {
-                dragAxis = .none
-                // No verdict committed — disarm the successor bridge (back to slot-anchored ids). Unanimated,
-                // so the id swap is invisible (nothing re-slotted; the plate is already back at rest).
-                bridgingVerdict = false
-            }
+            if drag == .zero { dragAxis = .none }
         }
     }
 
@@ -734,14 +764,15 @@ struct LightTableView: View {
     /// down-drag is always a KEEP — never an un-keep, so no toggle. The hand drove the descent live (the
     /// plate already shrank + sank under the finger via `keepProgress`); on release we FINISH the remaining
     /// travel into the line. We move the frame negatives -> kept AND reset `drag`/`dragAxis` to rest in ONE
-    /// animated transaction, and the SAME transaction drives BOTH handoffs at once (issue #153 — Carl: no
-    /// more "float-in from the top right"):
-    ///   - the DISCARDED negative flies to the drying line via `lineNS` (its plate at its LAST dragged
-    ///     position/scale interpolates down to the thumbnail), and
-    ///   - the SUCCESSOR slides neighbour -> centre via `successorNS` — ONE continuous travel that CONTINUES
-    ///     the drag-time heal from exactly where it left the neighbour to dead-centre. No second beat, no
-    ///     full-pageStep pre-displacement (`settleNextIntoCentre` is gone from this path); the matched
-    ///     geometry IS the close.
+    /// animated transaction, and that single transaction drives BOTH halves of the motion at once — with NO
+    /// bridge (issue #153 items 2/3, now structural via persistent identity, not a matched-geometry patch):
+    ///   - the KEPT negative's VIEW leaves the `ForEach` (it is no longer in `negativeFrames`), so its
+    ///     `lineNS` source — riding its persistent identity at its LAST dragged position/scale — interpolates
+    ///     down to its drying-line thumbnail. The dead negative carries its own offset OUT with it.
+    ///   - every REMAINING frame's `restX` recomputes: the successor (its array index just dropped toward
+    ///     centre) slides from its healed neighbour position to dead-centre, and the rest close behind. The
+    ///     successor is a DIFFERENT identity at its own computed x — it can inherit nothing from the dead
+    ///     negative (the whole point). The close IS the neighbours finishing their convergence.
     /// Reduce Motion is a quick cross-fade with no physics; either way the model move is identical.
     private func keepAndHang() {
         guard let f = current else { return }
@@ -750,152 +781,155 @@ struct LightTableView: View {
         let ease: Animation = reduceMotion ? .easeInOut(duration: duration)
                                            : .timingCurve(0.22, 0.61, 0.36, 1, duration: duration)
         // A keep that throws means the stamp didn't persist; the next load reconciles it, so a view-layer
-        // try? is acceptable here as elsewhere on this surface. Resetting drag in the SAME transaction is
-        // what makes BOTH the fly (from the released position) and the successor bridge (from the healed
-        // neighbour position) start from where the hand left them instead of snapping home first.
+        // try? is acceptable here as elsewhere on this surface. Resetting the drag in the SAME transaction is
+        // what makes the fly start from the released position and the remaining frames slide from their healed
+        // positions, all in one continuous settle — instead of snapping home first.
         withAnimation(ease) {
             try? session.keep(id)
             drag = .zero
             dragAxis = .none
         }
-        // Soft impact when the print lands on the line, timed to the end of the fly; disarm the bridge once
-        // the successor has landed at dead-centre (back to slot-anchored ids for the next page/take-back).
+        // Soft impact when the print lands on the line, timed to the end of the fly.
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
             Haptics.keepLanded()
-            bridgingVerdict = false
         }
     }
 
-    /// TAKE IT BACK — the INVERSE of the keep close (issue #153 item 3). A hung print is dragged up off the
-    /// line; the strip OPENS a gap (the neighbours slide APART to make room) and the print RISES off the line
-    /// and INSERTS into that gap, then the strip settles around it. The print's RISE is the matched-geometry
-    /// fly (the drying-line thumbnail interpolating up to the centred-plate source once `currentIndex` makes
-    /// the returned frame the centre). The strip OPEN is a lateral settle: we read which side the former
-    /// centre is pushed to, pre-displace the strip so the OLD layout shows, then spring `pageOffset` home so
-    /// the inserting frame glides into centre while its neighbour parts — no pop. An up-drag here NEVER shreds.
+    /// TAKE IT BACK — the INVERSE of the keep close (issue #153 item 4: "the up swipe does not work at all…
+    /// it's not making space, opening a gap"). A hung print is dragged up off the line; the strip OPENS a gap
+    /// to receive it and the print RISES off the line into that gap. With the position-driven layout this
+    /// FALLS OUT of one animated transaction — no open machinery, no bridge:
+    ///   - `session.unkeep` re-inserts the frame into `negativeFrames` and `currentIndex` moves to its slot,
+    ///     so the returned frame becomes a NEW persistent view in the `ForEach` whose `lineNS` source flies it
+    ///     from its drying-line thumbnail (the destination, now leaving `keptFrames`) UP to dead-centre.
+    ///   - every frame at/after the insertion point now has a larger array index → its `restX` recomputes
+    ///     OUTWARD by one page step. That outward slide of persistent identities IS the gap opening — the true
+    ///     inverse of the keep/cut heal — happening in the SAME transaction as the rise. An up-drag on a hung
+    ///     print NEVER shreds (this is the drying line's own gesture, not the strip's vertical verdict).
+    /// Reduce Motion: the same model move, a quick cross-fade, no physics. (If a single transaction is ever
+    /// seen to SNAP the opening instead of sliding — the matched-geometry insert coalescing with the restX
+    /// shift — split into the two-tick pattern `page(_:)` uses: pre-displace via `pageOffset`, then settle.)
     private func takeBack(_ id: UUID) {
-        // Where the centre sat before the return (index into the pre-unkeep negatives strip).
-        let oldCentre = session.currentIndex
-        let ease: Animation = reduceMotion ? .easeInOut(duration: 0.25)
+        let ease: Animation = reduceMotion ? .easeInOut(duration: reduceMotionCrossfade)
                                            : .timingCurve(0.22, 0.61, 0.36, 1, duration: takeBackInsertDuration)
-        // Move kept -> negatives and make the returned frame the new centre in ONE transaction (the
-        // matched-geometry fly from the line to centre rides this). The model move must happen before we can
-        // read the returned frame's slot.
-        var insertedAt = oldCentre
+        // FAR-JUMP PRE-ROLL. The open only ANIMATES if the frames that must part are already MOUNTED (inside
+        // the ±windowRadius render window). A print can be taken back while the strip is centred far from its
+        // home slot — its parting neighbours would then mount fresh at their new rest and POP instead of
+        // sliding apart. So when the insertion lands outside the window: first ROLL the reel to the insertion
+        // neighbourhood UNANIMATED (a hard cut that reads as "the film rolled to the print's home"), then run
+        // the open+rise on the NEXT runloop tick once those neighbours are mounted at their closed rest — the
+        // two-tick pattern `page(_:)` documents. The prospective slot derives from `createdAt` (both strip
+        // projections preserve the master capture order); the pre-roll target clamps into the PRE-insert strip.
+        if let kept = session.keptFrames.first(where: { $0.id == id }), !session.negativeFrames.isEmpty {
+            let prospective = session.negativeFrames.firstIndex { $0.createdAt > kept.createdAt }
+                ?? session.negativeFrames.count
+            if abs(prospective - session.currentIndex) > windowRadius {
+                session.currentIndex = min(prospective, session.negativeFrames.count - 1)
+                DispatchQueue.main.async { performTakeBack(id, ease: ease) }
+                return
+            }
+        }
+        performTakeBack(id, ease: ease)
+    }
+
+    /// The take-back transaction proper: move kept -> negatives and make the returned frame the new centre in
+    /// ONE animation. The rising print (matched-geometry, line -> centre) and the outward slide of the frames
+    /// beyond the insertion (their `restX` recomputing) both ride it — the gap opening and the rise together.
+    private func performTakeBack(_ id: UUID, ease: Animation) {
         withAnimation(ease) {
             try? session.unkeep(id)
             if let i = session.negativeFrames.firstIndex(where: { $0.id == id }) {
-                insertedAt = i
                 session.currentIndex = i
-            }
-        }
-        // Reduce Motion: no parting physics — the returned print just appears flush at centre.
-        guard !reduceMotion else { takeBackOpenSide = 0; takeBackOpenProgress = 0; return }
-        // OPEN the strip — the true INVERSE of the keep/cut heal (issue #153 item 3). Pick the side the print
-        // inserts from: if it slotted at/left of the old centre it enters from the LEFT (-1, the LEFT neighbour
-        // parts), else from the RIGHT (+1). `neighbourPlate` reads `takeBackOpenSide`/`takeBackOpenProgress`
-        // and pushes that flanking neighbour AWAY from centre (opposite sign to the heal) to part the gap.
-        takeBackOpenSide = insertedAt <= oldCentre ? -1 : 1
-        // Tick 1: hold the gap fully PARTED (the "from", no animation) so the rising print inserts into a real
-        // opening. Tick 2 (next runloop): spring it CLOSED so the neighbour settles flush around the inserted
-        // print — the two-tick split makes SwiftUI animate the close instead of coalescing both writes. Clear
-        // the side once flush so the next verdict starts clean. (The open is instant-then-close; the parting
-        // animation is a first-pass tuning knob — animate the open too if Carl flags a neighbour pop.)
-        takeBackOpenProgress = 1
-        DispatchQueue.main.async {
-            withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: takeBackInsertDuration)) {
-                takeBackOpenProgress = 0
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + takeBackInsertDuration) {
-                takeBackOpenSide = 0
             }
         }
     }
 
-    /// CUT — tear-in-the-air. The hand drove the negative UP and out of its slot (the centred plate is
-    /// floating on top, lifted by the live up-drag, while the neighbours healed the gap). On release we tear
-    /// THAT lifted negative apart IN THE AIR above the strip and fly the strips up OFF the screen top
-    /// (`ShredStrips` no longer clips to the plate), THEN run the existing undo-window flow exactly as
-    /// before so the 4s window / `confirmShred` / `cancelShred` behaviour is unchanged.
+    /// CUT — COMPLETE the hand-driven tear on release (item 1). The hand already drove the negative UP out of
+    /// its slot AND tore the strips part-way apart (`updateHandTear` mounted the shred and pushed `progress`
+    /// up to `handTearCap` ~0.6, tracking the finger). On release past the boundary we COMPLETE the remaining
+    /// progress to 1 over `tearReleaseDuration` (SLOWER than the old self-playing shred — Carl: too fast) so
+    /// the fly-off off the screen top reads, THEN run the existing undo-window flow byte-for-byte: the
+    /// deferred `requestShred` → 4s → `confirmShred`, the `pendingUndo`/`undoTask` wiring, `cancelShred` on
+    /// undo. The plate stays hidden behind the in-flight strips the whole time (the shred gate in `plate`).
     ///
-    /// The key to the continuity: we DON'T zero `drag`/`dragAxis` up front. The plate stays lifted (and the
-    /// neighbours stay healed) while the tear plays on top of it, so the cut reads as one motion — lift out,
-    /// then tear. Only after the tear completes and the frame has left the strip do we reset the drag, by
-    /// which point the torn frame has already flown away and the next negative slides into centre via the
-    /// SUCCESSOR BRIDGE (the same matched-geometry close a keep uses, NOT a second float-in). A sharper
-    /// impact fires the instant the tear begins.
+    /// Continuity: we DON'T zero `drag`/`dragAxis` up front — the plate (and thus the strips sitting on it)
+    /// hold their hand-driven lift while the tear finishes. Only AFTER the tear completes do we run the model
+    /// move + slide-close: `requestShred` removes the torn frame from `negativeFrames` so its VIEW leaves, and
+    /// every remaining frame's `restX` slides it closed — the SAME structural close a keep uses (no bridge,
+    /// no float-in; the successor is its own identity at its own x and inherits nothing).
     ///
-    /// FIX 1 — the tear must VISIBLY PLAY. `ShredStrips` has no `.transition`/`.animation(value:)`, so a
-    /// freshly-inserted overlay does not interpolate its internal progress-driven offset/opacity. If we set
-    /// `progress = 0` and `withAnimation { progress = 1 }` in the SAME runloop tick, SwiftUI coalesces both
-    /// @State writes and mounts the overlay already at progress~1 (strips off-screen, faded) — no tear is
-    /// ever seen. So we MOUNT at progress 0 on THIS tick (the visible/home keyframe), then drive 0 -> 1 with
-    /// `withAnimation` on the NEXT tick (`DispatchQueue.main.async`), after the progress-0 frame has painted,
-    /// so the strips animate from a real baseline. The teardown is scheduled relative to when the animation
-    /// actually STARTS (from inside that async tick), not the synchronous tick, so it can't fire a tick early.
-    private func startShred() {
-        guard let f = current, shred == nil else { return }
-        commitPendingShred()         // a previous deferred shred persists now (single undo slot)
+    /// REDUCE MOTION: `updateHandTear` is a no-op under RM, so no shred is mounted during the drag. On commit
+    /// we run the original RM path here — mount the snapshot at progress 0 (the two-tick mount discipline so
+    /// `ShredStrips`' progress-driven cross-fade interpolates from a painted baseline), cross-fade to 1, then
+    /// the identical teardown.
+    private func completeHandTear() {
+        guard let f = current else { return }
         let id = f.id
-        // Snapshot the WHOLE plate (film frame + perforations + image), not just the photo, so the shred
-        // tears the ENTIRE negative — there must be NOTHING left behind, no blank frame. `wholePlateRender`
-        // rasterises the centred plate exactly as it sits; the strips are cut from THAT, so each torn strip
-        // carries its slice of the rebate + sprockets, not bare picture.
-        let render = wholePlateRender(of: f)
 
-        // Reduce Motion: skip the strip physics, do a quick cross-fade then hand off.
-        let effectiveShredDuration = reduceMotion ? reduceMotionCrossfade : shredDuration
-
-        // Sharper haptic on the tear (distinct from the soft keep thunk).
-        Haptics.cutTear()
-
-        // Crop the 16 columns ONCE here; the in-flight ShredStrips reuses them every animation tick.
-        let strips = ShredStrips.columns(of: render, count: 16)
-        // TICK 1: mount the overlay at its HOME keyframe (progress 0) — the intact negative, visible. NOT
-        // animated. `drag`/`dragAxis` are intentionally left at the released (lifted) value so the plate —
-        // and thus the tear overlay sitting on it, and the healed neighbours — hold their hand-driven
-        // positions through the tear. They reset after the frame has left the strip (next async block).
-        shred = ShredState(id: id, render: render, strips: strips, progress: 0)
-        // TICK 2: now that the progress-0 frame has painted, drive the tear 0 -> 1. Because the driving value
-        // changes on an already-present view, the strips interpolate up and off-screen — the tear plays.
-        DispatchQueue.main.async {
-            withAnimation(reduceMotion ? .easeInOut(duration: effectiveShredDuration)
-                                       : .timingCurve(0.22, 0.61, 0.36, 1, duration: effectiveShredDuration)) {
-                shred?.progress = 1
-            }
-
-            // Schedule the teardown relative to when the tear ACTUALLY STARTED (here, the async tick), so the
-            // ~0.62s window doesn't elapse one tick early. After the tear plays, the frame leaves via the
-            // session and the SUCCESSOR slides into centre — read the entry side now (model still pre-shred).
-            DispatchQueue.main.asyncAfter(deadline: .now() + effectiveShredDuration) {
-                shred = nil
-                // The torn frame has flown off the top; now CLOSE the strip around the new centre the SAME way
-                // a keep does. The drag reset (heal → 0) and the membership move (`requestShred`) ride ONE
-                // animated transaction; the SUCCESSOR BRIDGE (`successorNS`, armed since the drag locked
-                // vertical) interpolates the successor neighbour -> dead-centre as one continuous slide — no
-                // separate full-pageStep float-in. Reduce Motion is the instant reset it always was.
-                let entryEase: Animation = reduceMotion ? .easeInOut(duration: 0.2)
-                                                        : .timingCurve(0.22, 0.61, 0.36, 1, duration: nextSlideDuration)
-                withAnimation(entryEase) {
-                    drag = .zero
-                    dragAxis = .none
-                    session.requestShred(id)
-                }
-                // Disarm the bridge once the successor has landed (back to slot-anchored ids).
-                DispatchQueue.main.asyncAfter(deadline: .now() + nextSlideDuration) {
-                    bridgingVerdict = false
-                }
-                pendingUndo = id
-                undoTask?.cancel()
-                undoTask = Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(4))
-                    guard !Task.isCancelled, pendingUndo == id else { return }
-                    // The window elapsed: make the crypto-shred permanent. A throw here would mean the shred
-                    // didn't land — reloading the strip on the next interaction reconciles it.
-                    try? session.confirmShred(id)
-                    pendingUndo = nil
+        if reduceMotion {
+            // RM: no hand-driven strips. Mount the snapshot now and cross-fade it out, then tear down. Mirrors
+            // the long-standing RM release path; two-tick mount so the progress-0 frame paints before 0 -> 1.
+            commitPendingShred()
+            let render = tearSnapshot?.render ?? wholePlateRender(of: f)
+            let strips = tearSnapshot?.strips ?? ShredStrips.columns(of: render, count: 16)
+            Haptics.cutTear()
+            shred = ShredState(id: id, render: render, strips: strips, progress: 0)
+            DispatchQueue.main.async {
+                withAnimation(.easeInOut(duration: reduceMotionCrossfade)) { shred?.progress = 1 }
+                DispatchQueue.main.asyncAfter(deadline: .now() + reduceMotionCrossfade) {
+                    finishCut(id: id, slideClose: false)
                 }
             }
+            return
+        }
+
+        // The tear is already mounted and hand-progressed. If the finger somehow released past the boundary
+        // without a mount (e.g. an extremely fast flick that skipped the pre-warm tick), mount it now at 0 so
+        // the completion still has a baseline to interpolate from.
+        if shred?.id != id {
+            commitPendingShred()
+            let render = tearSnapshot?.render ?? wholePlateRender(of: f)
+            let strips = tearSnapshot?.strips ?? ShredStrips.columns(of: render, count: 16)
+            if !tearHapticFired { Haptics.cutTear(); tearHapticFired = true }
+            shred = ShredState(id: id, render: render, strips: strips, progress: 0)
+        }
+        // COMPLETE the tear from its hand value -> 1 over the (slower) release leg. Driven on the already-
+        // present overlay, so the strips interpolate the rest of the way up and off the screen top.
+        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: tearReleaseDuration)) {
+            shred?.progress = 1
+        }
+        // Teardown scheduled relative to the completion animation's START, so it can't fire a tick early.
+        DispatchQueue.main.asyncAfter(deadline: .now() + tearReleaseDuration) {
+            finishCut(id: id, slideClose: true)
+        }
+    }
+
+    /// Shared CUT teardown — runs once the tear has flown off the top (hand-driven release OR Reduce Motion
+    /// cross-fade). Drops the shred overlay, then in ONE animated transaction removes the torn frame from the
+    /// strip (`requestShred`) and resets the drag so the remaining frames' `restX` slides the strip CLOSED
+    /// around the new centre (the same structural close a keep uses; instant under RM). Finally arms the
+    /// unchanged 4s undo window (`pendingUndo`/`undoTask` → `confirmShred`).
+    private func finishCut(id: UUID, slideClose: Bool) {
+        shred = nil
+        tearSnapshot = nil
+        tearHapticFired = false
+        let entryEase: Animation = slideClose
+            ? .timingCurve(0.22, 0.61, 0.36, 1, duration: nextSlideDuration)
+            : .easeInOut(duration: 0.2)
+        withAnimation(entryEase) {
+            drag = .zero
+            dragAxis = .none
+            session.requestShred(id)
+        }
+        pendingUndo = id
+        undoTask?.cancel()
+        undoTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, pendingUndo == id else { return }
+            // The window elapsed: make the crypto-shred permanent. A throw here would mean the shred didn't
+            // land — reloading the strip on the next interaction reconciles it.
+            try? session.confirmShred(id)
+            pendingUndo = nil
         }
     }
 
