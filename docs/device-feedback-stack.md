@@ -23,7 +23,7 @@
 
 ### 1. Enrolled-people list — a standing "enrol only close family" responsibility note
 
-**Status:** **APPROVED (Carl, 2026-06-09) — ready to build at roll-out.** Locked: wording **C** (the firmer steward framing); the acknowledgment gate fires at the **first enrol attempt** and again on any material wording change (versioned); the note **persists as the standing footer** afterward. (Build detail: the footer may show a one-line distillation of C, with the full C on the acknowledgment sheet + the "Why only family?" expansion.)
+**Status:** **SHIPPED — PR #199, on staging 2026-06-09 (awaiting device validation).** Locked: wording **C** (the firmer steward framing); the acknowledgment gate fires at the **first enrol attempt** and again on any material wording change (versioned); the note **persists as the standing footer** afterward. (Build detail: the footer may show a one-line distillation of C, with the full C on the acknowledgment sheet + the "Why only family?" expansion.)
 
 **Feedback (2026-06-09).** On the enrolled-people list / card view, show a note to the effect of *"you should only enrol close family and your own children."*
 
@@ -54,7 +54,7 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ### 2. People view — show the true capture count across variants (not just "10 looks")
 
-**Status:** stacked — design proposed.
+**Status:** **SHIPPED — PR #205, on staging 2026-06-09 (awaiting device validation).**
 
 **Feedback (2026-06-09, device).** After enrolling the base set (10 looks) plus a glasses-variant pass (another 10), the enrolled-people list still shows "10 looks on file" — it reports the grid size, not the actual number of captures, so a person with a glasses set is indistinguishable from one without.
 
@@ -66,7 +66,7 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ### 3. Targeted recapture — redo one set or one look, not the whole sequence
 
-**Status:** stacked — design proposed.
+**Status:** **SHIPPED — PR #205, on staging 2026-06-09 (awaiting device validation).**
 
 **Feedback (2026-06-09, device).** Recapture is all-or-nothing: re-enrolling redoes the entire sequence (every look, every set). You should be able to recapture just one thing — e.g. only the glasses set, or a single look within it.
 
@@ -80,7 +80,7 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ### 4. Enrolment review — keep the constellation layout + tap-to-expand-with-retake (not grid + scroll)
 
-**Status:** stacked — design proposed.
+**Status:** **SHIPPED — PR #205, on staging 2026-06-09 (awaiting device validation).**
 
 **Feedback (2026-06-09, device).** After capturing all the poses, the review shows a flat **grid** of the pictures, and you have to **scroll down** to find the glasses / sunglasses sets. It's clunky — the grid loses the spatial meaning the capture screen has, and stacking a grid per variant means scrolling to find anything.
 
@@ -92,4 +92,13 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ## Shipped
 
-_(none yet — items move here as the batch ships)_
+Batch 1 (2026-06-09) — all four shipped to `staging`, awaiting Carl's device validation:
+
+| # | Item | PR |
+|---|---|---|
+| 1 | Responsibility note + versioned acknowledgment gate (wording C) | [#199](https://github.com/carlheinmostert/myClick/pull/199) |
+| 2 | Variant-aware capture count + per-set breakdown | [#205](https://github.com/carlheinmostert/myClick/pull/205) |
+| 3 | Targeted recapture (one set / one look, preserve the rest) | [#205](https://github.com/carlheinmostert/myClick/pull/205) |
+| 4 | Constellation review + variant selector + tap-to-expand + per-pose Retake | [#205](https://github.com/carlheinmostert/myClick/pull/205) |
+
+(Item details remain above as the record of what was decided and built.)
