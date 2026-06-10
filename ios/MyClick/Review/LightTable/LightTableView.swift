@@ -36,13 +36,15 @@ import SwiftUI
 ///     |drag.height| approaches the commit threshold (`DragHint`). Text-driven, no colour-coding.
 ///
 /// PLATE vs INSPECT. At rest the plate renders a STATIC `Image`, so the SwiftUI 2-axis drag (page /
-/// keep / cut) owns the gesture cleanly — a full-screen `ZoomableImageView` (a `UIScrollView` with an
-/// always-on triage pan) would otherwise swallow those drags. A pinch or double-tap on the plate enters
-/// a full-screen INSPECT + manual face-fix overlay (`LightTableInspectEditor`) backed by the real
-/// `ZoomableImageView` — native pinch/pan/double-tap, the trim drop, AND interactive marker editing
-/// (add / select / move / resize / delete + reverse-detect-on-tap) re-obscured against the frame's
-/// decrypted original and persisted via `session.applyFaceFix` on close. A Done control returns to the
-/// table. This keeps both surfaces correct without the two gesture systems fighting.
+/// keep / cut) owns the gesture cleanly. A pinch or double-tap on the plate enters the full-screen LOUPE
+/// (`LightTableInspectEditor`) — a self-contained SwiftUI inspect + manual face-fix surface (issue #153
+/// loupe rebuild). The loupe owns EVERY touch (one continuous hand-driven zoom axis to 8x, a pinch-to-
+/// dismiss that flows into the photo shrinking back to plate size, a guaranteed double-tap escape, a 1:1
+/// loupe-slide to the neighbouring negatives) and renders a frosted live-viewfinder backdrop + a complete
+/// film negative; the face-fix model (interactive marker add / select / move / resize / delete + reverse-
+/// detect-on-tap) re-obscures against the frame's decrypted original and persists via `session.applyFaceFix`
+/// on close / page / dismiss. While `inspecting != nil` the table chrome — strip gesture, washing line,
+/// power switch, drag hints — is gated OFF so the loupe stands alone and nothing leaks to the reel beneath.
 struct LightTableView: View {
     @ObservedObject var session: LightTableSession
     let liveFrame: CGImage?                 // ViewfinderModel.displayImage, for the frosted backdrop
@@ -72,11 +74,41 @@ struct LightTableView: View {
 
     private enum DragAxis { case none, horizontal, vertical }
 
-    // Choreography state.
-    @State private var activated = false            // beat 1: backlight + plate lift
-    @State private var pageOffset: CGFloat = 0       // beat 4: paging slide
+    // Choreography state (issue #153 item 6 — the room open/close, rebuilt as discrete beats).
+    //
+    // The table is a ROOM that lights up empty, then the film rolls in; on the way out the prints pluck
+    // off the line, the film peels back out the side, and the room dissolves to the viewfinder. Two
+    // orthogonal flags drive it so the beats compose cleanly and reverse on error:
+    //   - `roomLit`  — the backlit glass, the always-on FIXTURES (washing line + placeholder + any lane
+    //     fixture layer), the power switch. ON for switch-on beat 1; OFF for switch-off beat 3 (dissolve).
+    //   - `filmIn`   — the negatives strip, parked off-screen right when false and rolled to rest when
+    //     true. ON for switch-on beat 2 (the reel slides in as one rigid film); OFF for switch-off beat 2
+    //     (the reel peels back out the side it came from). The film carries its own shadow off `filmIn`.
+    // The `.id(lightTableOpenCount)` remint in ViewfinderView gives a brand-new view per open, so both
+    // flags start false on every entry and `playActivation()` replays the warm-up from scratch.
+    @State private var roomLit = false               // beat 1 (on) / beat 3 (off): backlight + fixtures
+    @State private var filmIn = false                // beat 2 (on) / beat 2 (off): the reel rolled to rest
+    @State private var pageOffset: CGFloat = 0       // paging slide
     @State private var shred: ShredState?            // the cut tear, in flight (hand-driven; release → fly off top)
-    @State private var switchingOff = false          // beat 5: reverse-then-dismiss guard
+    @State private var switchingOff = false          // switch-off reverse-then-dismiss guard (also the pluck flag)
+
+    /// True only while the FINGER is down on a table drag (set on the first `onChanged` tick, cleared in
+    /// `onEnded`). The verdict HINT ("Cut"/"Keep") reads this rather than `drag != 0`, because the committed
+    /// release leg holds `drag` non-zero while the laser feeds the plate through and the strip closes — and
+    /// the hint must VANISH the instant the hand lets go, not linger across the destruction (issue #153 item
+    /// 1, build-361 feedback: "the Cut word stays up through the whole tear"). The hand has spoken; the word
+    /// goes with it.
+    @State private var dragActive = false
+
+    /// RELEASE-LEG HEAL BOOST (issue #153 item 1 — the cut must CLOSE the strip DURING the destruction, not as
+    /// a separate late beat). At rest 0; on a committed cut release it animates 0 → 1 over `tearHealCloseDur`
+    /// ALONGSIDE the laser feeding the plate through, so the successor's tail has fully slid to dead-centre by
+    /// the time `finishCut` re-indexes the model. Folded into `effectiveHeal` UNGATED by drag/dragAxis (the
+    /// frozen released drag value can't drive the heal home — the boost does). `finishCut` resets it to 0 in
+    /// the SAME transaction that re-indexes, so the full-heal end state is pixel-identical to the post-removal
+    /// `restX` and NOTHING moves after the destruction ends (the rig's "full pull shows zero post-tear motion"
+    /// calm, for every cut).
+    @State private var tearHealBoost: CGFloat = 0
 
     /// HAND-DRIVEN TEAR snapshot (issue #153 item 1, build-356 feedback). Pre-rasterised ONCE per up-drag —
     /// the whole-plate render + the 16 column crops — before the finger reaches the commit boundary, so
@@ -94,6 +126,28 @@ struct LightTableView: View {
     /// so a finger that hovers across the boundary doesn't re-buzz every tick. Reset on gesture end / when
     /// the finger fully retreats below the boundary (the tear un-mounts and can re-fire on the next crossing).
     @State private var tearHapticFired = false
+
+    /// TAKE-BACK in flight (issue #153 item 2 — the take-back must OPEN the strip visibly with the print
+    /// travelling into the gap, not mount instantly at dead-centre on top of the old centre). While set, the
+    /// returning frame's strip plate renders INVISIBLE (`frameView`'s opacity gates on it, the same discipline
+    /// as the shred gate) so the gap-open plays into an actually-vacant slot; a RISE OVERLAY snapshot of the
+    /// print flies from the drying-line slot up into that gap, then a pixel-aligned swap clears this id and
+    /// reveals the real plate. Holds the frame id AND a pre-rasterised render of the print so the overlay is
+    /// the same pixels the plate will show.
+    private struct TakeBackFlight: Equatable {
+        let id: UUID
+        let render: CGImage
+    }
+    @State private var takeBackFlight: TakeBackFlight?
+
+    /// The RISE OVERLAY's travel (0 → 1) for the in-flight take-back (issue #153 item 2). At 0 the snapshot
+    /// sits down at the drying-line slot (small); at 1 it is dead-centre at full plate size, exactly where the
+    /// real plate will be revealed. Animated 0 → 1 over `takeBackInsertDuration` once the gap has opened, so
+    /// the print is SEEN travelling up into the vacant slot rather than mounting on top of the old centre.
+    /// Mounted with the overlay (set to 0 in the same tick the snapshot mounts, then driven to 1 on the next
+    /// runloop tick — the two-tick mount discipline, so the rise starts from a painted baseline rather than
+    /// coalescing straight to 1 and showing no travel, the same lesson as the cut mount).
+    @State private var takeBackRise: CGFloat = 0
 
     /// The plate's resting size. The plate stays ~320pt wide so the neighbours peek at the screen edges.
     private let plateSize = CGSize(width: 320, height: 444)
@@ -120,25 +174,139 @@ struct LightTableView: View {
     /// it. The inverse of the keep close; slowed to match.
     private let takeBackInsertDuration: Double = 0.52
 
-    // HAND-DRIVEN TEAR tuning (issue #153 item 1 — Carl, build 356: "it's only doing it once it gets
-    // released, not while it's swiping up… it does it very quickly… it can be slowed down").
-    /// How far the FINGER can drive the tear before release. The hand separates the strips up to this
-    /// fraction of full progress as it travels from `commitTravel` to `verdictTravel`; the final fly-off is
-    /// reserved for the release animation. 0.6 keeps a clearly-visible "release completes it" beat. Tunable.
-    private let handTearCap: Double = 0.6
-    /// The release leg: after the finger lets go past the boundary, the tear completes from its hand value
-    /// to 1 over this duration. SLOWER than the old 0.62 self-playing shred (Carl: too fast) so the fly-off
-    /// reads. Tunable on device.
+    // TAKE-BACK RISE-OVERLAY geometry (issue #153 item 2). The overlay snapshot starts down at the drying-line
+    // slot and rises to dead-centre. The line is pinned at the screen bottom, so the rise START is BELOW the
+    // strip's centre by this much, in the strip's local (centred) frame. Derived from the measured screen so it
+    // tracks the real line position the way `beamYLocal` tracks the real beam; the constants below place it on
+    // the line and size the thumbnail.
+    /// How far above the very screen bottom the line's prints sit (the `DryingLine` lifts them clear of the home
+    /// indicator + the peg headroom). Matches the line's own bottom padding + thumb half-height so the overlay
+    /// launches from where the pegged print actually hangs. Tunable on device.
+    private let takeBackLineInset: CGFloat = 66
+    /// The overlay's starting scale — the print is a small pegged thumbnail on the line, growing to a full plate
+    /// (1.0) as it rises into the gap. ~0.2 reads as the line thumb's footprint against the plate. Tunable.
+    private let takeBackStartScale: CGFloat = 0.2
+
+    // HAND-DRIVEN CUT tuning (issue #153 items 1/4 — Carl, build 356: "it's only doing it once it gets
+    // released, not while it's swiping up… it does it very quickly… it can be slowed down"; build 361: the
+    // laser-curtain rework). The cut is now driven by GEOGRAPHY — `feedFraction`, the plate fed up through the
+    // beam — so there is no longer a hand-progress CAP: the strips separate exactly as far as the picture has
+    // fed through the laser, and the release leg feeds the remainder. The only canned beat left is that
+    // release leg.
+    /// The release leg: after the finger lets go with the plate top past the beam, the cut completes from its
+    /// hand-driven fed-through fraction to 1 over this duration (the rest of the plate feeds up and the strips
+    /// fly off the top). SLOWER than the old 0.62 self-playing shred (Carl: too fast) so the fly-off reads.
+    /// Tunable on device.
     private let tearReleaseDuration: Double = 0.75
+    /// The release-leg HEAL close (item 1): how long `tearHealBoost` takes to drive the strip shut (0 → 1)
+    /// once the cut commits. SHORTER than `tearReleaseDuration` so the successor is settled dead-centre
+    /// BENEATH the strips while they're still flying off the top — the close happens DURING the destruction,
+    /// not after it. First-pass; Carl tunes on device.
+    private let tearHealCloseDur: Double = 0.4
     private let reduceMotionCrossfade: Double = 0.25
+
+    // LASER-CURTAIN CUT tuning (issue #153 item 4 — Carl-specified: "the room has a laser trimmer"). The cut
+    // is no longer an in-the-air tear; the negative is FED UP through a horizontal row of white laser beams
+    // that slice the picture by GEOGRAPHY — above the beam it's vertical strips peeling off, below it's the
+    // intact plate. Cut progress IS the fed-through fraction (no mapping constant); these only style the
+    // beam row + the contact sparkle. All first-pass; Carl tunes the feel on device.
+    /// How many laser dots idle across the curtain. 5–6 reads as a trimmer's beam comb without clutter.
+    private let laserDotCount = 6
+    /// Idle dot radius (pt). The dots brighten as the plate approaches but never grow.
+    private let laserDotRadius: CGFloat = 2.5
+    /// Resting (no plate near) dot opacity — subtly present while the table is on, per the spec ("ALWAYS
+    /// visible … subtle at idle").
+    private let laserIdleOpacity: Double = 0.35
+    /// How many sparkle particles ride the contact line where the plate feeds through the beam. Cheap; a
+    /// `TimelineView`/`Canvas` scatters small white motes along the slice. None under Reduce Motion.
+    private let sparkleCount = 14
+
+    // ROOM OPEN/CLOSE CHOREOGRAPHY (issue #153 item 6 — Carl re-confirmed). The table is a darkroom that
+    // lights up empty, then the film rolls in; switching off reverses it. All FIRST-PASS NAMED constants —
+    // Carl tunes the feel on device.
+    /// Switch-on BEAT 1: the empty room warms up — the backlit glass + the always-on fixtures (washing
+    /// line, placeholder, lane fixture layers) fade into place. NO film yet.
+    private let warmUpDuration: Double = 0.45
+    /// Switch-on BEAT 2: the negatives roll in from off-screen right as ONE rigid film and settle to rest.
+    /// A spring so the reel arrives with a little momentum-settle rather than a hard stop.
+    private let rollInResponse: Double = 0.52
+    private let rollInDamping: Double = 0.82
+    /// How far off-screen right the reel parks before it rolls in (and peels back out to). One full screen
+    /// width past dead-centre clears the whole strip — the spill neighbours included — off the glass on any
+    /// device, so the warm-up (beat 1) shows NO film. Measured from `geo.size.width` at the call site.
+    /// Switch-off BEAT 2: the reel PEELS back out the side it rolled in from. Slightly quicker than the
+    /// roll-in (an exit ease, not a settle) so the room can dissolve promptly behind it.
+    private let peelOutDuration: Double = 0.34
+    /// Switch-off BEAT 3: the room DISSOLVES back to the viewfinder (backlight + fixtures fade), then the
+    /// existing `onPowerOff()` dismiss runs. Matches the old warm-down timing.
+    private let dissolveDuration: Double = 0.34
+    /// The gap between starting the pluck (beat 1) and beginning to peel/dissolve, so a little of the
+    /// left-to-right pluck ripple is seen before the film leaves. The develop runs across this window.
+    private let switchOffBeatGap: Double = 0.12
 
     /// An in-flight shred: the frame being torn, its render, the 16 precomputed column crops, and the
     /// animated progress (0 → 1). `strips` is cropped once when the shred starts, not per animation tick.
+    /// `progress` is the FED-THROUGH fraction (issue #153 item 4): 0 = plate fully below the beam, 1 = the
+    /// whole plate has fed up through the laser curtain and the strips have flown off the top. Hand-driven
+    /// while the finger feeds the plate up; the release leg animates it the rest of the way.
     private struct ShredState: Equatable {
         let id: UUID
         let render: CGImage
         let strips: [CGImage?]
         var progress: Double
+    }
+
+    // LASER-CURTAIN GEOMETRY (issue #153 item 4). The beam row sits at a fixed y in the STRIP's local frame
+    // (the centred ZStack the plates live in). It is "halfway between the resting plate's top edge and the
+    // screen top", so it needs the measured screen height and the strip's centre offset — both captured from
+    // the body's `GeometryReader` into state on layout, so the gesture handlers (which compute the fed-through
+    // fraction on every tick) can read them without a geo in scope.
+    @State private var screenHeight: CGFloat = 0
+    @State private var stripCentreOffset: CGFloat = 0
+
+    /// The laser curtain's y in the strip's LOCAL (centred) coordinate frame — where the plates and strips
+    /// are positioned. The resting plate's top edge is at `-plateSize.height/2`; the screen top, in that same
+    /// frame, is at `-screenHeight/2 - stripCentreOffset` (the strip is nudged down by `stripCentreOffset`).
+    /// The beam is the midpoint of the two. Falls back to a sensible fixed gap above the plate top before the
+    /// first layout measures the screen (so a cut that somehow fires pre-measure still has a real beam).
+    private var beamYLocal: CGFloat {
+        let plateTopRest = -plateSize.height / 2
+        guard screenHeight > 0 else { return plateTopRest - 90 }
+        let screenTopLocal = -screenHeight / 2 - stripCentreOffset
+        return (plateTopRest + screenTopLocal) / 2
+    }
+
+    /// The drying-line slot's y in the strip's LOCAL (centred) frame — where the take-back rise overlay
+    /// LAUNCHES from (issue #153 item 2). The line is pinned at the screen bottom, so this is the screen
+    /// bottom in that same centred frame (`+screenHeight/2 - stripCentreOffset`) lifted by `takeBackLineInset`
+    /// to land on the pegged print. Mirrors `beamYLocal`'s screen-top derivation, on the opposite edge. Falls
+    /// back to a sensible gap below the plate before the first layout measures the screen.
+    private var takeBackStartYLocal: CGFloat {
+        guard screenHeight > 0 else { return plateSize.height / 2 + 120 }
+        let screenBottomLocal = screenHeight / 2 - stripCentreOffset
+        return screenBottomLocal - takeBackLineInset
+    }
+
+    /// The plate's current TOP-edge y in the strip's local frame for the CURRENT frame under a vertical
+    /// up-drag: its centre follows the finger (`drag.height`, negative when up) so the top edge is
+    /// `drag.height - plateSize.height/2`. Used to derive the fed-through fraction by geography.
+    private func plateTopLocal(dragY: CGFloat) -> CGFloat { dragY - plateSize.height / 2 }
+
+    /// The FED-THROUGH fraction (issue #153 item 4) — cut progress BY GEOGRAPHY, no mapping constant. How much
+    /// of the plate has crossed up past the laser curtain: `(beamY - plateTopY) / plateHeight`, clamped 0…1.
+    /// 0 while the plate top is still below the beam (nothing fed); 1 once the whole plate has fed up past it.
+    /// Driven directly by the finger via `drag.height` while up-dragging; reverses naturally when pulled back
+    /// down (the strips rejoin below the beam). Only meaningful on a vertical up-drag.
+    private func feedFraction(dragY: CGFloat) -> Double {
+        let top = plateTopLocal(dragY: dragY)
+        let f = (beamYLocal - top) / plateSize.height
+        return min(max(Double(f), 0), 1)
+    }
+
+    /// The live fed-through fraction for the centred plate under the current up-drag (0 when not up-dragging).
+    private var liveFeedFraction: Double {
+        guard dragAxis == .vertical, drag.height < 0 else { return 0 }
+        return feedFraction(dragY: drag.height)
     }
 
     private var current: LightTableFrame? { frame(at: session.currentIndex) }
@@ -193,16 +361,23 @@ struct LightTableView: View {
     /// rule: the right tail steps in unless the leaving frame is the LAST negative (then the left tail does —
     /// the same edge `clampIndex` handles on commit).
     private func healShift(index: Int) -> CGFloat {
-        guard dragAxis == .vertical, healProgress > 0 else { return 0 }
+        // Gate on `effectiveHeal` (NOT `dragAxis`): the release-leg `tearHealBoost` must keep closing the
+        // strip AFTER the finger lets go (issue #153 item 1), and `effectiveHeal > 0` is precisely "a vertical
+        // verdict is in progress OR a cut is committing" — `tearHealBoost` is only ever non-zero during a
+        // committed cut release, and the live heal only during a vertical drag, so the old `dragAxis` guard is
+        // now redundant. During the release leg `dragAxis` is still `.vertical` anyway (we don't zero it until
+        // `finishCut`), so this is a strict superset of the old behaviour with the late-beat lurch removed.
+        let heal = effectiveHeal
+        guard heal > 0 else { return 0 }
         let delta = index - session.currentIndex
         guard delta != 0 else { return 0 }
         let successorIsRight = session.currentIndex < session.negativeFrames.count - 1
         if successorIsRight {
             guard delta > 0 else { return 0 }            // the left side holds still — it is already at rest
-            return -CGFloat(healProgress) * pageStep      // the right tail advances together, a full step
+            return -CGFloat(heal) * pageStep              // the right tail advances together, a full step
         } else {
             guard delta < 0 else { return 0 }            // last negative leaving: the LEFT tail steps in
-            return CGFloat(healProgress) * pageStep
+            return CGFloat(heal) * pageStep
         }
     }
 
@@ -219,6 +394,14 @@ struct LightTableView: View {
     private var stripOffsetX: CGFloat {
         pageOffset + (dragAxis == .horizontal ? drag.width : 0)
     }
+
+    /// The ROLL-IN offset of the WHOLE reel (issue #153 item 6, switch-on beat 2 / switch-off beat 2). The
+    /// film parks one overshoot off-screen right (`!filmIn`) and rests dead-centre (`filmIn`); animating
+    /// `filmIn` slides the entire rigid strip in (switch-on) or peels it back out the same side (switch-off).
+    /// Applied to the strip CONTAINER, so it composes with — and never disturbs — the per-frame paging math
+    /// (`restX`, `stripOffsetX`): those position frames WITHIN the reel; this moves the reel as one body.
+    /// `screenWidth` is `geo.size.width` (the off-screen park distance), passed from the body.
+    private func rollInOffsetX(screenWidth: CGFloat) -> CGFloat { filmIn ? 0 : screenWidth }
 
     /// KEEP progress (0 → 1) from the live DOWN-drag — the hand pulling the negative toward the line. 0 at
     /// rest, 1 once the finger has travelled `verdictTravel` down. Only non-zero on a vertical down-drag;
@@ -238,10 +421,19 @@ struct LightTableView: View {
 
     /// HEAL progress (0 → 1) — how far the successor's tail has slid IN to close the gap behind the centred
     /// plate as it leaves (one-sided; see `healShift`). The film is physical: whether the negative is going
-    /// DOWN to the drying line (keep) or UP off the top (cut), the strip CLOSES behind it the same way. So
-    /// heal is the max of the two verdict progresses — at most one is ever non-zero (a vertical drag is one
-    /// direction), and unifying them is what makes keep and cut share the identical close (issue #153).
-    private var healProgress: Double { max(keepProgress, cutProgress) }
+    /// DOWN to the drying line (keep) or UP through the laser curtain (cut), the strip CLOSES behind it the
+    /// same way. So heal is the max of the keep progress and — for the cut — the FED-THROUGH fraction
+    /// (`liveFeedFraction`), so the strip closes exactly as much of the picture has been consumed by the beam.
+    /// At most one is ever non-zero (a vertical drag is one direction); unifying them keeps keep and cut on
+    /// the identical close (issue #153).
+    private var healProgress: Double { max(keepProgress, liveFeedFraction) }
+
+    /// The EFFECTIVE heal that `healShift` reads: the live `healProgress` OR the release-leg `tearHealBoost`,
+    /// whichever is larger (issue #153 item 1). During the drag this is the live heal; on a committed cut
+    /// release the boost takes over and drives it to 1 ALONGSIDE the laser feeding the plate through, so the
+    /// successor is settled dead-centre beneath the strips by the time `finishCut` re-indexes — nothing moves
+    /// after the destruction ends.
+    private var effectiveHeal: Double { max(healProgress, Double(tearHealBoost)) }
 
     /// Cover-flow scale — DISABLED (Carl: the neighbours "shouldn't grow bigger"; a real strip doesn't do
     /// that, and the shrunk neighbours left open-air gaps between the pictures instead of the black film
@@ -260,12 +452,19 @@ struct LightTableView: View {
         // is EXACTLY the screen and the left-anchored chrome stays on-screen. (The simulator computed the
         // width differently and hid this; the device exposed it. `maxWidth: .infinity` was not enough.)
         GeometryReader { geo in
+            // The strip's centre nudge — half the safe-area asymmetry (the Dynamic Island top inset is larger
+            // than the bottom), so the film roll is balanced on the actual glass. Shared by the strip, the
+            // hint, AND the laser curtain so they all sit in the SAME centred local frame the cut geometry
+            // (`beamYLocal`) is computed in.
+            let centreOffset = (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2
             ZStack {
                 FrostedViewfinderBackdrop(frame: liveFrame)
-                    // Beat 1 + 5: the backlit glass ramps in first / dims on switch-off. A subtle warm bloom
-                    // (extra brightness as it forms, settling back) reads as the bulb coming up to temperature.
-                    .opacity(activated ? 1 : 0)
-                    .brightness(activated ? 0 : 0.12)
+                    // Switch-on beat 1 / switch-off beat 3: the backlit glass ramps in first (the empty room
+                    // warming up) and dims last (the room dissolving back to the viewfinder). A subtle warm
+                    // bloom (extra brightness as it forms, settling back) reads as the bulb coming up to
+                    // temperature. Keyed to `roomLit` — the film rolling in is a separate, later beat.
+                    .opacity(roomLit ? 1 : 0)
+                    .brightness(roomLit ? 0 : 0.12)
 
                 if current != nil {
                     // The filmstrip spills past both edges on purpose. Host it inside a `Color.clear` so the
@@ -273,10 +472,12 @@ struct LightTableView: View {
                     Color.clear
                         .overlay {
                             filmstrip
-                                // The outer cross-dissolve (ViewfinderView) IS the warm-up now; the strip just
-                                // FORMS in place — a gentle fade + scale settle, with NO bottom-up slide.
-                                .scaleEffect(activated ? 1 : 0.92)
-                                .opacity(activated ? 1 : 0)
+                                // ROLL-IN (issue #153 item 6, beat 2): the reel is a RIGID film parked
+                                // off-screen right in beat 1 and rolled to rest in beat 2 — it slides in as one
+                                // body, never fades or floats or staggers in. The whole strip is moved by a
+                                // single container offset (`rollInOffsetX`); the per-frame paging math is
+                                // untouched. On switch-off this same offset peels it back out the right side.
+                                .offset(x: rollInOffsetX(screenWidth: geo.size.width))
                                 // FULL-WIDTH HIT BAND: the pan must register anywhere along the strip's lane —
                                 // on a peeking neighbour AND on the empty backdrop past the reel's ends (the
                                 // plates' own hit areas follow their offsets, but the gaps between/beyond them
@@ -292,22 +493,84 @@ struct LightTableView: View {
                                 // A stationary double-tap still inspects (the pan's minimumDistance isn't met).
                                 .highPriorityGesture(dragGesture)
                         }
+                        // GESTURE EXCLUSIVITY while inspecting (issue #153 loupe rebuild): the loupe owns
+                        // every touch, so the strip — its pan AND its full-width hit band — must receive
+                        // nothing underneath the overlay. Dropping hit-testing here is the structural half of
+                        // the fix (the overlay's own full-screen high-priority gesture set is the other);
+                        // together no left/right swipe can leak through to page the reel behind the loupe.
+                        .allowsHitTesting(inspecting == nil)
                         // Dead-centre on the FULL SCREEN, not the safe content area. The surface is pinned to
                         // `geo.size` (safe-area-reduced), so a plain centre sits low because the Dynamic
                         // Island makes the top inset larger than the bottom. Nudge up by half that asymmetry
                         // so the film roll is balanced on the actual glass (Carl: "a hair low").
-                        .offset(y: (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
+                        .offset(y: centreOffset)
+
+                    // LASER CUT (issue #153 item 4) — the geographic split: below the beam the plate is intact,
+                    // above it the picture is 16 lifting strips. It is a SIBLING of the strip (not a plate
+                    // overlay) so it owns the feed geometry against the FIXED beam rather than inheriting the
+                    // plate's finger-follow offset. Behind the beam comb (the plate feeds UP through the
+                    // beams). Present only while a cut is mounted.
+                    cutLayer
+                        .frame(width: plateSize.width, height: plateSize.height)
+                        .offset(y: centreOffset)
+                        .allowsHitTesting(false)
+
+                    // LASER CURTAIN (issue #153 item 4) — the trimmer's beam comb. A row of white dots idles at
+                    // `beamYLocal` ALWAYS while the table is on (subtle at idle, brightening as the plate feeds
+                    // up to it), with the beams running down from each dot. It shares the strip's centred frame
+                    // (`centreOffset`) so the cut geography (`beamYLocal`, the plate top edge) lines up. Above
+                    // the cut layer — the plate feeds UP through the beams; the sparkle rides the contact line.
+                    // No hit testing (it never steals the pan). A room fixture: it warms in with beat 1 and
+                    // dims out with beat 3, keyed to `roomLit` (lane C's room choreography) — the trimmer's
+                    // beam comb is part of the room, present the whole time the table is lit, independent of
+                    // whether the film has rolled in yet.
+                    LaserCurtain(beamYLocal: beamYLocal,
+                                 plateWidth: plateSize.width,
+                                 dotCount: laserDotCount,
+                                 dotRadius: laserDotRadius,
+                                 idleOpacity: laserIdleOpacity,
+                                 sparkleCount: sparkleCount,
+                                 feed: shred?.progress ?? 0,
+                                 reduceMotion: reduceMotion)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .offset(y: centreOffset)
+                        .opacity(roomLit ? 1 : 0)
+                        .allowsHitTesting(false)
+
+                    // TAKE-BACK RISE (issue #153 item 2) — the print travelling up off the drying line INTO the
+                    // gap the strip just opened. A snapshot of the returning print (the same pixels the real
+                    // plate will show), positioned in the strip's centred frame and driven by `takeBackRise`
+                    // from the line slot (`takeBackStartYLocal`, small) up to dead-centre (full size). The real
+                    // plate is held invisible beneath it (the shred/take-back gate in `plate`) so the gap reads
+                    // as genuinely vacant; at the landing the overlay clears and the real plate is revealed in a
+                    // pixel-aligned swap. Above the strip so it floats over the parting neighbours.
+                    takeBackRiseOverlay
+                        .offset(y: centreOffset)
+                        .allowsHitTesting(false)
                 } else {
                     emptyState
                 }
 
-                // Item 8 — the hand-driven verdict HINT. Only while a vertical drag is live: the word grows
-                // in as |drag.height| nears the commit threshold and vanishes when the gesture ends (no
-                // self-animation — its `progress` is the live drag). Placed below the filmstrip so it sits
-                // over the surface, above the plate.
-                if dragAxis == .vertical, drag.height != 0 {
+                // ALWAYS-ON FIXTURES (issue #153 item 6). The table's permanent furniture — anything that is
+                // PART OF THE ROOM, not part of the film. It warms in with beat 1 and dims out with beat 3 via
+                // one shared opacity group, so a fixture layer composes here without its own choreography. The
+                // washing line is a fixture too but keeps its own bottom overlay (below) for its safe-area
+                // pinning; lane A's laser curtain is wired as its own sibling layer above (it needs the beam
+                // geometry + live feed), so `fixtures` is the generic seam for any FUTURE always-on layer.
+                fixtures
+                    .opacity(roomLit ? 1 : 0)
+
+                // Item 8 — the hand-driven verdict HINT. Only while the FINGER is down on a vertical drag: the
+                // word grows in as |drag.height| nears the commit threshold and VANISHES the instant the hand
+                // lets go — `dragActive`, not `drag != 0`, because the committed cut release holds `drag`
+                // non-zero while the laser feeds the plate through (issue #153 item 1: the word must not linger
+                // through the destruction). Suppressed while the loupe is up (`inspecting == nil`) — the
+                // strip's gesture is disabled then, so this can't fire, but gating it keeps the table chrome
+                // fully hidden behind the inspect surface. Placed below the filmstrip so it sits over the
+                // surface, above the plate.
+                if inspecting == nil, dragActive, dragAxis == .vertical, drag.height != 0 {
                     dragHint
-                        .offset(y: (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
+                        .offset(y: centreOffset)
                 }
 
                 if let id = pendingUndo { undoBar(id) }
@@ -318,8 +581,18 @@ struct LightTableView: View {
             // The hard pin: exactly the screen, never wider (the fix for the off-screen left-anchored chrome).
             .frame(width: geo.size.width, height: geo.size.height)
             .onAppear {
+                // Capture the laser-curtain geometry from the measured surface so the gesture handlers (which
+                // compute the fed-through fraction every tick, with no geo in scope) and `beamYLocal` agree
+                // with what the strip is laid out against.
+                screenHeight = geo.size.height
+                stripCentreOffset = centreOffset
                 try? session.load()
                 playActivation()
+            }
+            // Re-measure on a size change (rotation / split view) so the beam stays placed correctly.
+            .onChange(of: geo.size) { _, size in
+                screenHeight = size.height
+                stripCentreOffset = centreOffset
             }
             // Persist a deferred (undo-window) shred before the app backgrounds — otherwise a quick kill
             // loses the crypto-shred and the photo reappears on relaunch.
@@ -328,6 +601,9 @@ struct LightTableView: View {
             }
             // The light switch — icon only, pinned in the safe area at top-left. Anchored to the PINNED
             // (screen-width) surface above, so the over-wide filmstrip can no longer drag it off-screen.
+            // HIDDEN while the loupe is up (issue #153 loupe rebuild): the inspect surface stands alone with
+            // its own close control, so the power switch must not show through behind it. `allowsHitTesting`
+            // off too, so even at the fade edge it can't catch a stray touch meant for the loupe.
             .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
                 Button(action: switchOff) {
                     Image(systemName: "power")
@@ -339,18 +615,33 @@ struct LightTableView: View {
                 }
                 .padding(.leading, 18)
                 .padding(.top, 6)
-                .opacity(activated ? 1 : 0)
+                // A room fixture: warms in with beat 1, dims out with beat 3 (the switch is always reachable
+                // while the room is lit, even before the film has rolled in). HIDDEN while the loupe is up
+                // (issue #153 loupe rebuild) — the inspect surface stands alone with its own close control, so
+                // the power switch must not show through behind it; `allowsHitTesting` off too, so even at the
+                // fade edge it can't catch a stray touch meant for the loupe.
+                .opacity(roomLit && inspecting == nil ? 1 : 0)
+                .allowsHitTesting(inspecting == nil)
             }
-            // The drying line floats along the bottom, anchored to the pinned surface so its prints stay
-            // on-screen. Only present once a print has been kept; switch-off develops it and clears it. The
-            // kept thumbnails are the matched-geometry destinations for the keep-and-hang fly.
+            // The drying line is FURNITURE (issue #153 item 3): always present while the room is lit, not
+            // gated on prints existing. When empty it shows the dashed placeholder (the keep-and-hang drop
+            // target); a keep hangs a real print and retires the placeholder. It warms in with beat 1 (off
+            // `roomLit`) and on switch-off its prints PLUCK away left-to-right (beat 1, off `switchingOff`)
+            // before the room dissolves. The kept thumbnails are the matched-geometry destinations for the
+            // keep-and-hang fly. Anchored to the pinned surface so its prints stay on-screen. HIDDEN while
+            // the loupe is up (issue #153 loupe rebuild) — the washing line is table furniture, not part of
+            // the inspect surface — so the frosted loupe stands alone over the whole screen.
             .overlay(alignment: .bottom) {
-                if !session.keptFrames.isEmpty {
+                // Furniture (lane C): always mounted while the room is lit, NOT gated on prints existing — the
+                // empty line shows its dashed placeholder. Gated only on `inspecting == nil` (lane B): the loupe
+                // stands alone, so the whole line — placeholder included — is hidden behind it.
+                if inspecting == nil {
                     DryingLine(frames: session.keptFrames,
                                namespace: lineNS,
                                reduceMotion: reduceMotion,
+                               pluckingAway: switchingOff,
                                onTakeBack: takeBack)
-                        .opacity(activated ? 1 : 0)
+                        .opacity(roomLit ? 1 : 0)
                         .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
                 }
             }
@@ -381,7 +672,22 @@ struct LightTableView: View {
         // them. The reel is wider than the screen (neighbours hang off both edges); the parent `Color.clear`
         // host lets them spill without expanding the pinned surface.
         .frame(width: plateSize.width, height: plateSize.height)
-        .shadow(color: .black.opacity(activated ? 0.55 : 0), radius: 22, y: activated ? 18 : 0)
+        // The film carries its OWN shadow off `filmIn` — the empty room (beat 1) has no film and so no film
+        // shadow; the shadow arrives as the reel rolls in and leaves as it peels back out.
+        .shadow(color: .black.opacity(filmIn ? 0.55 : 0), radius: 22, y: filmIn ? 18 : 0)
+    }
+
+    // MARK: always-on fixtures (the room's furniture — composes lane fixture layers behind one opacity group)
+
+    /// The table's ALWAYS-ON FIXTURES — the parts of the ROOM that are not the film and not the drying line
+    /// (which keeps its own bottom overlay for safe-area pinning). This is a deliberately GENERIC opacity
+    /// group (the body wraps it in `.opacity(roomLit ? 1 : 0)`) so a new always-on fixture layer — e.g. lane
+    /// A's laser-dot row (issue #153 item 4) — composes here by adding to this builder, with no choreography
+    /// of its own: it simply warms in with beat 1 and dims out with beat 3. Empty today; the slot is the
+    /// point. `EmptyView` keeps the builder valid until a fixture lands.
+    @ViewBuilder
+    private var fixtures: some View {
+        EmptyView()
     }
 
     /// ONE negative in the reel — a single persistent view identity (keyed by `frame.id` in the `ForEach`).
@@ -409,8 +715,11 @@ struct LightTableView: View {
 
         plate(frame, at: index)
             .frame(width: plateSize.width, height: plateSize.height)
-            // The tear overlay (CUT) — NOT clipped to the plate, so the strips fly off the screen top.
-            .overlay { shredOverlay(frame) }
+            // The CUT is no longer a plate overlay (it inherited the plate's finger-follow `offset(y:)`, which
+            // double-counted against the laser's geographic feed). It renders as a SIBLING `cutLayer` in the
+            // body, positioned at the fixed beam in the strip frame and driven purely by the fed-through
+            // fraction — see `cutLayer` / `LaserCurtainCut` (issue #153 item 4). The plate stays HIDDEN here
+            // while its own cut is mounted (the shred gate in `plate`), so nothing intact is left behind.
             // Source of BOTH the keep-and-hang fly (negatives -> kept) and the take-back rise (kept ->
             // negatives), riding the frame's PERSISTENT identity (the items 2/3/4 fix — the discarded
             // negative carries its own view OUT; the successor is a different identity and inherits nothing).
@@ -506,8 +815,11 @@ struct LightTableView: View {
         // While THIS frame is shredding, hide the WHOLE plate — the rebate bands, the perforations, AND the
         // photo — because the shred snapshot (`wholePlateRender`) tears the entire negative and its strips
         // stand in for ALL of it. Hiding only the inner image (the old behaviour) left the empty film frame
-        // behind — exactly the "blank frame" bug (issue #153 item 2). Now nothing intact remains.
-        .opacity(shred?.id == frame.id ? 0 : 1)
+        // behind — exactly the "blank frame" bug (issue #153 item 2). Now nothing intact remains. The SAME
+        // gate hides the returning frame while a TAKE-BACK is in flight (issue #153 item 2): the gap must open
+        // into an actually-vacant slot while the `takeBackRiseOverlay` snapshot travels up into it, and the
+        // real plate only appears at the pixel-aligned swap when `takeBackFlight` clears.
+        .opacity(shred?.id == frame.id || takeBackFlight?.id == frame.id ? 0 : 1)
     }
 
     /// Rasterise the WHOLE centred plate — the `NegativeTrimFrame` (black rebate bands + punched sprocket
@@ -538,33 +850,71 @@ struct LightTableView: View {
         return frame.render
     }
 
-    /// Beat 2: the cut + shred layer, sized and clipped to the plate. Only present while this frame is
-    /// the one being torn.
+    /// The LASER CUT composition (issue #153 item 4) — a SIBLING of the strip, present only while a cut is
+    /// mounted. It renders the geographic split against the FIXED beam: the part of the plate that has fed UP
+    /// past the beam is 16 lifting strips, the part still below is the intact plate. Driven purely by the
+    /// fed-through fraction (`shred.progress`), so it does NOT inherit the plate's finger-follow offset (that
+    /// would double-count the upward motion). `beamYLocal` here is relative to the layer's centre (= the
+    /// strip's centre, both at `centreOffset`), which is exactly how `beamYLocal` is defined. The plate is
+    /// hidden beneath this the whole time (the shred gate in `plate`), so nothing intact is left behind.
     @ViewBuilder
-    private func shredOverlay(_ frame: LightTableFrame) -> some View {
-        if let shred, shred.id == frame.id {
-            ShredStrips(strips: shred.strips,
-                        image: shred.render,
-                        plateSize: plateSize,
-                        progress: shred.progress,
-                        reduceMotion: reduceMotion)
+    private var cutLayer: some View {
+        if let shred {
+            LaserCurtainCut(strips: shred.strips,
+                            render: shred.render,
+                            plateSize: plateSize,
+                            beamYLocal: beamYLocal,
+                            progress: shred.progress,
+                            reduceMotion: reduceMotion)
         }
     }
 
-    /// The full-screen INSPECT + manual face-fix overlay. Presents `LightTableInspectEditor`, which owns
-    /// the mutable working faces, the on-demand decrypt of the original, the per-edit re-obscure, the
-    /// interactive markers, and the persist-on-close via `session.applyFaceFix`. The Light Table view
-    /// stays the host for the gesture-system separation (plate drag vs scroll-view pan); the editor is a
-    /// self-contained subview so this file stays about the table.
+    /// The TAKE-BACK RISE OVERLAY (issue #153 item 2) — the returning print travelling up off the drying line
+    /// into the gap the strip just opened. Present only while a take-back is in flight (`takeBackFlight`). It is
+    /// a FULL plate — the `NegativeTrimFrame` wrapping the print's render with the returning frame's own labels
+    /// — so at `takeBackRise == 1` it is pixel-identical to the real plate the gate then reveals (the swap is
+    /// invisible). `takeBackRise` interpolates its position from the line slot (`takeBackStartYLocal`, scaled
+    /// down to `takeBackStartScale`) up to dead-centre at full size. The real plate is held invisible beneath it
+    /// (the take-back gate in `plate`) until the swap, so the gap reads as genuinely vacant during the rise.
+    /// Under Reduce Motion the rise is skipped entirely (the model move lands instantly and this never mounts).
+    @ViewBuilder
+    private var takeBackRiseOverlay: some View {
+        if let flight = takeBackFlight {
+            // Labels match the real plate at the returning frame's slot (now `currentIndex`) so the swap reveals
+            // the same "3B · NN" / "NN / total" the overlay was showing.
+            NegativeTrimFrame(frameNumber: positionTop(at: session.currentIndex),
+                              positionLabel: positionBottom(at: session.currentIndex)) {
+                Image(decorative: flight.render, scale: 1, orientation: .up)
+                    .resizable()
+                    .scaledToFill()
+            }
+            .frame(width: plateSize.width, height: plateSize.height)
+            // Grow from the line thumb's footprint to a full plate as it rises.
+            .scaleEffect(takeBackStartScale + (1 - takeBackStartScale) * takeBackRise, anchor: .center)
+            // Travel from the drying-line slot up to dead-centre (0). `(1 - rise)` so rise == 1 lands at centre.
+            .offset(y: takeBackStartYLocal * (1 - takeBackRise))
+            // Above the strip's plates (the parting neighbours read beneath the rising print).
+            .zIndex(4)
+        }
+    }
+
+    /// The full-screen LOUPE — inspect + manual face-fix. Presents `LightTableInspectEditor`, which owns
+    /// the hand-driven zoom/pan/dismiss/slide gestures AND the face-fix model (mutable working faces, the
+    /// on-demand decrypt of the original, the per-edit re-obscure, the interactive markers, persist-on-close
+    /// via `session.applyFaceFix`). The editor takes the live frame for its OWN frosted backdrop (the same
+    /// translucency the table floats over — never opaque black) and owns every touch while it is up, so the
+    /// host stops mounting the strip's gesture (`inspecting == nil` gating below) and nothing leaks to the
+    /// reel underneath. It is a self-contained subview so this file stays about the table.
     @ViewBuilder
     private func inspectOverlay(_ frame: LightTableFrame) -> some View {
-        // The editor can page between photos in focus mode (issue #153). It resolves the live frame from
-        // the session index itself; `frame` here is just the one it opens on. The label builders read
-        // `session.currentIndex` (which paging advances), so "3B · NN" / "NN / total" stay correct.
+        // The loupe pages between photos in focus mode (issue #153). It resolves the live frame from the
+        // session index itself; `frame` here is just the one it opens on. The label builders read
+        // `session.currentIndex` (which the loupe-slide advances), so "3B · NN" / "NN / total" stay correct.
         LightTableInspectEditor(session: session,
                                 initialFrame: frame,
                                 frameNumberFor: { positionTop($0) },
                                 positionLabelFor: { positionBottom($0) },
+                                liveFrame: liveFrame,
                                 onClose: { closeInspect() })
     }
 
@@ -576,24 +926,47 @@ struct LightTableView: View {
         inspecting = nil
     }
 
-    // MARK: beat 1 — activation (and beat 5 — switch-off reverse)
+    // MARK: switch-on choreography (item 6) — beat 1 warm-up empty, beat 2 the reel rolls in
 
-    /// Play the light-table setup: the backlit glass warms in and the plate forms in place (fade + scale
-    /// settle, no vertical slide — the outer cross-dissolve owns the warm-up). With Reduce Motion, a
-    /// single quick cross-fade stands in for the staggered form.
+    /// SWITCH ON, two beats (issue #153 item 6). The room lights up EMPTY, then the film rolls in:
+    ///   - BEAT 1 (`warmUpDuration`): the backlit glass + the always-on FIXTURES (washing line, placeholder,
+    ///     the fixture layer, the power switch) warm into place — `roomLit = true`. NO film visible: the reel
+    ///     is parked one screen-width off the right edge (`rollInOffsetX` with `filmIn == false`).
+    ///   - BEAT 2: the negatives ROLL IN from off-screen right as ONE rigid film and settle — `filmIn = true`
+    ///     on a momentum spring. The per-frame layout is already correct INSIDE the reel (the strip's own
+    ///     geometry); the roll is a single container offset, so the whole reel arrives rigid, not staggered.
+    /// The `.id(lightTableOpenCount)` remint hands us a fresh view with both flags false on every open, so
+    /// this replays cleanly each time — we rely on that, not on resetting stale state. With Reduce Motion the
+    /// two beats collapse into ONE quick cross-fade (room + film together), the model flow identical.
     private func playActivation() {
         // Belt-and-suspenders for the reopen-blank regression (the fresh `.id` in ViewfinderView is the
-        // primary fix): if this surface ever IS reused with stale state, clearing `switchingOff` here keeps
-        // the warm-up un-gated. Done before the `activated` guard so it runs on every entry to activation.
+        // primary fix): if this surface ever IS reused with stale state, clearing `switchingOff` keeps the
+        // warm-up un-gated. Done before the guard so it runs on every entry to activation.
         switchingOff = false
-        guard !activated else { return }
+        guard !roomLit else { return }   // already lit: don't replay the warm-up
+
         if reduceMotion {
-            withAnimation(.easeInOut(duration: 0.25)) { activated = true }
+            // RM: no staged beats — light the room and bring the film in together, one quick cross-fade.
+            withAnimation(.easeInOut(duration: reduceMotionCrossfade)) {
+                roomLit = true
+                filmIn = true
+            }
             return
         }
-        // Warm in over ~0.5s, eased like the mockup's cubic-bezier(.22,.61,.36,1).
-        let ease = Animation.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.48)
-        withAnimation(ease) { activated = true }
+
+        // BEAT 1 — warm the empty room up (backlight + fixtures), eased like the mockup's cubic-bezier.
+        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: warmUpDuration)) {
+            roomLit = true
+        }
+        // BEAT 2 — once the room is warm, roll the reel in from off-screen right as one rigid film. Scheduled
+        // after beat 1 so the warm-up reads on its own before the film arrives (the fresh-view remint means a
+        // late tick can't land on a stale surface).
+        DispatchQueue.main.asyncAfter(deadline: .now() + warmUpDuration) {
+            guard !switchingOff else { return }   // a fast switch-off mid-warm-up: don't roll the film in
+            withAnimation(.spring(response: rollInResponse, dampingFraction: rollInDamping)) {
+                filmIn = true
+            }
+        }
     }
 
     /// Commit a deferred (undo-window) shred now — called before a new shred, switch-off, develop, or the
@@ -606,31 +979,64 @@ struct LightTableView: View {
         try? session.confirmShred(id)
     }
 
-    /// Beat 5: switch off the light. This is now the ONLY commit — switching off FIRST dries the hung
-    /// prints into Apple Photos (`session.develop` === the store's commit), clears the line, THEN powers
-    /// down. Undecided negatives persist on the table. On a develop error we surface it and stay on the
-    /// table (do NOT power off) so the user can hit the switch again — the prints are still on the line.
-    /// The warm-down (activated = false) + the delay before `onPowerOff()` keep their original timing.
+    // MARK: switch-off choreography (item 6) — beat 1 pluck, beat 2 peel, beat 3 dissolve
+
+    /// SWITCH OFF, three beats (issue #153 item 6 — the reverse of the warm-up). This is still the ONLY
+    /// commit: switching off FIRST dries the hung prints into Apple Photos (`session.develop` === the
+    /// store's commit) and clears the line, THEN powers down; undecided negatives persist. The develop/
+    /// commit logic is SACRED — only the visuals around it change:
+    ///   - BEAT 1: the hung prints PLUCK off the line left-to-right (`switchingOff` drives the DryingLine's
+    ///     staggered lift+fade) AS the develop begins. `commitPendingShred()` runs first, unchanged.
+    ///   - BEAT 2: once develop SUCCEEDS, the reel PEELS back out the side it rolled in from (`filmIn = false`
+    ///     → `rollInOffsetX` slides the whole rigid strip off the right edge).
+    ///   - BEAT 3: the room DISSOLVES back to the viewfinder (`roomLit = false`, the backlight + fixtures
+    ///     fade), then the existing `onPowerOff()` dismiss runs.
+    /// ON DEVELOP ERROR we surface the message and STAY on the table — and because the peel is gated BEHIND
+    /// develop success, the strip was never dismantled (it is still rolled in). We only have to REVERSE THE
+    /// PLUCK: clearing `switchingOff` settles the prints back onto the line, and the room is whole again for
+    /// another try. With Reduce Motion the three beats collapse into one quick cross-fade.
     private func switchOff() {
         guard !switchingOff else { return }
-        switchingOff = true
+        switchingOff = true          // BEAT 1: the prints pluck off the line (DryingLine animates internally)
         commitPendingShred()         // persist a deferred shred before leaving the table
         Task { @MainActor in
             do {
                 try await session.develop(using: saver)
             } catch {
                 session.lastError = "Couldn't dry your prints into Photos. They're still on the line — try the switch again."
-                switchingOff = false
+                // Reverse the pluck — the strip never peeled (peel is success-only), so the room is whole.
+                withAnimation(reduceMotion ? .easeInOut(duration: reduceMotionCrossfade)
+                                           : .spring(response: 0.3, dampingFraction: 0.8)) {
+                    switchingOff = false
+                }
                 return
             }
-            // Prints filed, line cleared: now play the warm-down and dismiss (timings unchanged).
+
+            // Prints filed, line cleared. Now play the reverse-out and dismiss.
             if reduceMotion {
-                withAnimation(.easeInOut(duration: 0.2)) { activated = false }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { onPowerOff() }
+                // RM: one quick cross-fade — peel + dissolve together — then dismiss.
+                withAnimation(.easeInOut(duration: reduceMotionCrossfade)) {
+                    filmIn = false
+                    roomLit = false
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + reduceMotionCrossfade + 0.02) { onPowerOff() }
                 return
             }
-            withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.34)) { activated = false }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) { onPowerOff() }
+
+            // BEAT 2 — peel the reel back out the right side. A short gap after BEAT 1 lets a little of the
+            // left-to-right pluck ripple be seen before the film leaves.
+            DispatchQueue.main.asyncAfter(deadline: .now() + switchOffBeatGap) {
+                withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: peelOutDuration)) {
+                    filmIn = false
+                }
+                // BEAT 3 — once the film has peeled clear, dissolve the room (backlight + fixtures) and dismiss.
+                DispatchQueue.main.asyncAfter(deadline: .now() + peelOutDuration) {
+                    withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: dissolveDuration)) {
+                        roomLit = false
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + dissolveDuration + 0.02) { onPowerOff() }
+                }
+            }
         }
     }
 
@@ -642,6 +1048,7 @@ struct LightTableView: View {
     private var dragGesture: some Gesture {
         DragGesture()
             .onChanged { value in
+                dragActive = true            // the hand is on the table — the verdict hint may show
                 let t = value.translation
                 // Lock the axis the first time the finger has moved enough to disambiguate.
                 if dragAxis == .none, abs(t.width) > 6 || abs(t.height) > 6 {
@@ -652,12 +1059,13 @@ struct LightTableView: View {
                 case .vertical:   drag = CGSize(width: 0, height: t.height)
                 case .none:       drag = .zero
                 }
-                // HAND-DRIVEN TEAR (item 1): an UP drag drives the shred DIRECTLY with the finger, so the
-                // strips visibly separate WHILE swiping (not only on release). No-op under Reduce Motion (the
-                // RM path is a release-time cross-fade) and for down/horizontal drags.
+                // HAND-DRIVEN LASER CUT (item 4): an UP drag FEEDS the plate up through the laser curtain, so
+                // the picture is sliced into lifting strips above the beam WHILE swiping (not only on release).
+                // No-op under Reduce Motion (the RM path is a release-time cross-fade) and for down/horizontal.
                 if dragAxis == .vertical, !reduceMotion { updateHandTear(dy: drag.height) }
             }
             .onEnded { value in
+                dragActive = false           // the hand has let go — the hint vanishes immediately
                 let dx = value.translation.width, dy = value.translation.height
                 // Commit along the LOCKED axis only, so a near-diagonal release can't trip the wrong action.
                 switch dragAxis {
@@ -672,8 +1080,14 @@ struct LightTableView: View {
                 case .vertical:
                     // Hand the verdict off WITHOUT first zeroing the drag, so the committed motion continues
                     // from the released position (the keep flies on from where the hand left it; the cut
-                    // completes the tear from its hand-driven progress). Each path resets `drag`/`dragAxis`.
-                    if dy < -commitTravel { completeHandTear() }      // up past threshold → finish the tear
+                    // completes feeding the plate through from its hand-driven fraction). Each path resets
+                    // `drag`/`dragAxis`.
+                    //
+                    // CUT IS GEOGRAPHIC (item 4): release with the plate's top edge PAST the beam — ANY of it
+                    // fed through (`feedFraction > 0`) — is a cut; the release leg feeds the rest up. Released
+                    // before contact (or pulled back below the beam) springs back. KEEP (down) keeps its
+                    // unchanged `commitTravel` threshold.
+                    if dy < 0, feedFraction(dragY: dy) > 0 { completeHandTear() }
                     else if dy > commitTravel { keepAndHang() }       // down past threshold → keep onto line
                     else { springBackVertical() }                    // short → spring the plate back to rest
                 case .none:
@@ -682,42 +1096,44 @@ struct LightTableView: View {
             }
     }
 
-    /// HAND-DRIVEN TEAR — the live half (item 1, build-356 feedback: the tear must BEGIN at the boundary and
-    /// progress WITH the finger, not fire all at once on release). Called every up-drag tick. Stages:
-    ///   1. Pre-warm: on the first up tick past a small threshold (well short of `commitTravel`) rasterise the
-    ///      whole-plate snapshot + column crops ONCE, so crossing the boundary has no render hitch.
-    ///   2. Cross the boundary (|dy| > commitTravel): MOUNT the shred (plate hides via its shred gate) and
-    ///      fire `Haptics.cutTear()` ONCE, then drive `shred.progress` DIRECTLY from the finger up to
-    ///      `handTearCap` (~0.6) — the strips separate/lift with the hand; the final fly-off waits for release.
-    ///   3. Retreat below the boundary: the tear REVERSES with the finger — progress is driven back down to 0
-    ///      (the film KNITS together under the hand) and the shred STAYS MOUNTED at 0 (pixel-identical to the
-    ///      intact plate) until the gesture ends. NEVER unmount mid-gesture: the unmount used to cross-fade
-    ///      half-faded strips with the reappearing plate, and two half-transparent copies of the same image
-    ///      over the bright backdrop dip to ~25% — the ghost flash Carl filmed on build 360. The swap happens
-    ///      at gesture end only (spring-back), after the knit has reached 0, where it is invisible.
-    /// Reversible until release; the boundary haptic re-arms below the boundary so a re-cross clicks again.
+    /// HAND-DRIVEN LASER CUT — the live half (item 4, build-361: "the room has a laser trimmer"). Called every
+    /// up-drag tick. The plate is FED UP through the laser curtain; the cut progresses BY GEOGRAPHY, with NO
+    /// progress-mapping constant — `shred.progress` IS the fed-through fraction (`feedFraction`). Stages:
+    ///   1. Pre-warm: on the first up tick (well before the plate top reaches the beam) rasterise the
+    ///      whole-plate snapshot + column crops ONCE, so first beam contact has no render hitch.
+    ///   2. First beam contact (the plate top crosses up past `beamYLocal`, i.e. `feedFraction > 0`): MOUNT the
+    ///      shred (the plate hides via its shred gate; the composition then draws the intact part BELOW the
+    ///      beam + the lifting strips ABOVE it) and fire `Haptics.cutTear()` ONCE. Drive `shred.progress`
+    ///      DIRECTLY off the fed-through fraction — the strips separate/lift exactly in step with how much of
+    ///      the picture has passed through the beam; the final fly-off waits for release.
+    ///   3. Pull back below the beam: the cut REVERSES with the finger — `feedFraction` falls back to 0, the
+    ///      strips rejoin below the beam (magic-reversible), and the shred STAYS MOUNTED at 0 (pixel-identical
+    ///      to the intact plate) until the gesture ends. NEVER unmount mid-gesture: the unmount used to
+    ///      cross-fade half-faded strips with the reappearing plate, and two half-transparent copies of the
+    ///      same image over the bright backdrop dip to ~25% — the ghost flash Carl filmed on build 360. The
+    ///      swap happens at gesture end only (spring-back), at fraction 0, where it is invisible.
+    /// Reversible until release; the contact haptic re-arms below the beam so a re-cross clicks again.
     private func updateHandTear(dy: CGFloat) {
         guard let f = current else { return }
         let up = -dy                                  // positive while dragging up
-        // Pre-warm the snapshot before the boundary so the mount is hitch-free. Cheap-guarded to once per drag.
+        // Pre-warm the snapshot before the plate reaches the beam so the mount is hitch-free. Once per drag.
         if up > 20, tearSnapshot?.id != f.id {
             let render = wholePlateRender(of: f)
             tearSnapshot = TearSnapshot(id: f.id, render: render, strips: ShredStrips.columns(of: render, count: 16))
         }
         guard let snap = tearSnapshot, snap.id == f.id else { return }
-        // Hand progress, clamped to 0 below the boundary — the SAME expression drives the tear apart above
-        // the boundary and knits it back together on retreat. 1:1 with the finger, no animation, both ways.
-        let span = max(verdictTravel - commitTravel, 1)
-        let handProgress = min(max(Double((up - commitTravel) / span), 0), 1) * handTearCap
-        if up > commitTravel, shred == nil {
-            // First crossing of THIS tear. Persist any prior deferred shred now (single undo slot — the old
+        // The fed-through fraction — the SAME geographic expression drives the cut apart as the plate feeds up
+        // and rejoins it as the plate is pulled back below the beam. 1:1 with the finger, no animation, both ways.
+        let fed = feedFraction(dragY: dy)
+        if fed > 0, shred == nil {
+            // First beam contact for THIS cut. Persist any prior deferred shred now (single undo slot — the old
             // `startShred` did this before mounting; the hand-driven flow keeps the discipline at mount time).
             commitPendingShred()
-            shred = ShredState(id: f.id, render: snap.render, strips: snap.strips, progress: handProgress)
+            shred = ShredState(id: f.id, render: snap.render, strips: snap.strips, progress: fed)
             if !tearHapticFired { Haptics.cutTear(); tearHapticFired = true }
         } else if shred != nil {
-            shred?.progress = handProgress
-            if up <= commitTravel { tearHapticFired = false }   // re-arm for a re-cross
+            shred?.progress = fed
+            if fed <= 0 { tearHapticFired = false }   // back below the beam — re-arm for a re-cross
         }
     }
 
@@ -828,23 +1244,27 @@ struct LightTableView: View {
         }
     }
 
-    /// TAKE IT BACK — the INVERSE of the keep close (issue #153 item 4: "the up swipe does not work at all…
-    /// it's not making space, opening a gap"). A hung print is dragged up off the line; the strip OPENS a gap
-    /// to receive it and the print RISES off the line into that gap. With the position-driven layout this
-    /// FALLS OUT of one animated transaction — no open machinery, no bridge:
-    ///   - `session.unkeep` re-inserts the frame into `negativeFrames` and `currentIndex` moves to its slot,
-    ///     so the returned frame becomes a NEW persistent view in the `ForEach` whose `lineNS` source flies it
-    ///     from its drying-line thumbnail (the destination, now leaving `keptFrames`) UP to dead-centre.
-    ///   - every frame at/after the insertion point now has a larger array index → its `restX` recomputes
-    ///     OUTWARD by one page step. That outward slide of persistent identities IS the gap opening — the true
-    ///     inverse of the keep/cut heal — happening in the SAME transaction as the rise. An up-drag on a hung
-    ///     print NEVER shreds (this is the drying line's own gesture, not the strip's vertical verdict).
-    /// Reduce Motion: the same model move, a quick cross-fade, no physics. (If a single transaction is ever
-    /// seen to SNAP the opening instead of sliding — the matched-geometry insert coalescing with the restX
-    /// shift — split into the two-tick pattern `page(_:)` uses: pre-displace via `pageOffset`, then settle.)
+    /// TAKE IT BACK — the INVERSE of the keep close, now a deterministic THREE-BEAT (issue #153 item 2: the
+    /// take-back must OPEN the strip VISIBLY with the print travelling into the gap, not mount instantly at
+    /// dead-centre on top of the old centre). The earlier matched-geometry one-shot returned the frame INSTANTLY
+    /// at dead-centre via `.transition(.identity)`, so the neighbours' gap-open played invisibly UNDERNEATH it.
+    /// The three beats split that apart so the open is SEEN and the print is SEEN rising into it:
+    ///   (i)  MODEL MOVE, returning plate INVISIBLE — `unkeep` re-inserts the frame into `negativeFrames` and
+    ///        `currentIndex` moves to its slot, but `takeBackFlight` is set FIRST so the returned frame's real
+    ///        plate renders invisible (the take-back gate in `plate`, the same discipline as the shred gate).
+    ///   (ii) VISIBLE GAP-OPEN — every frame at/after the insertion now has a larger array index, so its `restX`
+    ///        recomputes OUTWARD by one page step. That outward slide of persistent identities IS the gap opening
+    ///        (the true inverse of the keep/cut heal) — and because the real plate is invisible it opens into an
+    ///        actually-vacant slot, not under an instantly-mounted print. The far-jump pre-roll below keeps the
+    ///        parting neighbours mounted so they slide rather than pop.
+    ///   (iii) RISE + SWAP — a `takeBackRiseOverlay` snapshot of the print flies from the drying-line slot up
+    ///        into the vacant gap (`performTakeBackRise`), then a pixel-aligned swap clears `takeBackFlight` and
+    ///        reveals the real plate. A soft haptic lands it. The `DryingLine` thumbnail leaves the line as the
+    ///        rise starts (its own removal on `unkeep`).
+    /// An up-drag on a hung print NEVER shreds (this is the drying line's own gesture, not the strip's vertical
+    /// verdict). Reduce Motion: the model move lands instantly with no overlay (`performTakeBack`, instant gate
+    /// clear) — every new animation path keeps an instant branch.
     private func takeBack(_ id: UUID) {
-        let ease: Animation = reduceMotion ? .easeInOut(duration: reduceMotionCrossfade)
-                                           : .timingCurve(0.22, 0.61, 0.36, 1, duration: takeBackInsertDuration)
         // FAR-JUMP PRE-ROLL. The open only ANIMATES if the frames that must part are already MOUNTED (inside
         // the ±windowRadius render window). A print can be taken back while the strip is centred far from its
         // home slot — its parting neighbours would then mount fresh at their new rest and POP instead of
@@ -858,38 +1278,84 @@ struct LightTableView: View {
                 ?? session.negativeFrames.count
             if abs(prospective - session.currentIndex) > windowRadius {
                 session.currentIndex = min(prospective, session.negativeFrames.count - 1)
-                DispatchQueue.main.async { performTakeBack(id, ease: ease) }
+                DispatchQueue.main.async { performTakeBack(id) }
                 return
             }
         }
-        performTakeBack(id, ease: ease)
+        performTakeBack(id)
     }
 
-    /// The take-back transaction proper: move kept -> negatives and make the returned frame the new centre in
-    /// ONE animation. The rising print (matched-geometry, line -> centre) and the outward slide of the frames
-    /// beyond the insertion (their `restX` recomputing) both ride it — the gap opening and the rise together.
-    private func performTakeBack(_ id: UUID, ease: Animation) {
-        withAnimation(ease) {
+    /// The take-back transaction proper (beats i + ii). Under Reduce Motion: an instant model move and instant
+    /// gate clear — no overlay, no rise (the RM branch every new animation path is required to keep). Otherwise:
+    /// snapshot the print, set `takeBackFlight` (hiding the real plate), `unkeep` + re-centre in ONE animation
+    /// so the gap opens VISIBLY into the now-vacant slot, then hand off to the rise overlay (beat iii).
+    private func performTakeBack(_ id: UUID) {
+        if reduceMotion {
+            withAnimation(.easeInOut(duration: reduceMotionCrossfade)) {
+                try? session.unkeep(id)
+                if let i = session.negativeFrames.firstIndex(where: { $0.id == id }) {
+                    session.currentIndex = i
+                }
+            }
+            // No overlay under RM — the gate stays clear, the real plate shows at once.
+            takeBackFlight = nil
+            takeBackRise = 0
+            return
+        }
+        // The snapshot the overlay flies up: the print's own render, the same pixels the real plate will show.
+        guard let kept = session.keptFrames.first(where: { $0.id == id }) else { return }
+        takeBackFlight = TakeBackFlight(id: id, render: kept.render)
+        takeBackRise = 0
+        // Beat (ii): open the gap. The real plate is now invisible (the gate keys on `takeBackFlight.id`), so
+        // the neighbours part into an actually-vacant centre slot. The model move re-indexes inside the same
+        // animation as the `restX` slide — the structural open, unchanged but now SEEN.
+        let openEase = Animation.timingCurve(0.22, 0.61, 0.36, 1, duration: takeBackInsertDuration)
+        withAnimation(openEase) {
             try? session.unkeep(id)
             if let i = session.negativeFrames.firstIndex(where: { $0.id == id }) {
                 session.currentIndex = i
             }
         }
+        // Beat (iii): drive the rise overlay up into the gap on the NEXT runloop tick (two-tick mount, so the
+        // overlay paints at `takeBackRise == 0` before the 0 → 1 animation — otherwise the mount + animate
+        // coalesce into one body eval at 1 and the print shows no travel, the same lesson as the cut mount).
+        DispatchQueue.main.async { performTakeBackRise(id) }
     }
 
-    /// CUT — COMPLETE the hand-driven tear on release (item 1). The hand already drove the negative UP out of
-    /// its slot AND tore the strips part-way apart (`updateHandTear` mounted the shred and pushed `progress`
-    /// up to `handTearCap` ~0.6, tracking the finger). On release past the boundary we COMPLETE the remaining
-    /// progress to 1 over `tearReleaseDuration` (SLOWER than the old self-playing shred — Carl: too fast) so
-    /// the fly-off off the screen top reads, THEN run the existing undo-window flow byte-for-byte: the
-    /// deferred `requestShred` → 4s → `confirmShred`, the `pendingUndo`/`undoTask` wiring, `cancelShred` on
-    /// undo. The plate stays hidden behind the in-flight strips the whole time (the shred gate in `plate`).
+    /// Beat (iii) of the take-back: fly the rise overlay from the drying-line slot up into the opened gap, then
+    /// swap to the real plate. Animates `takeBackRise` 0 → 1 over `takeBackInsertDuration` (the print travelling
+    /// up and growing to full size), then clears `takeBackFlight` at the landing — a PIXEL-ALIGNED swap, because
+    /// at `takeBackRise == 1` the overlay is the real plate's pixels at the real plate's position, so revealing
+    /// the (until-now invisible) plate beneath is invisible. A soft haptic lands the print. Guarded on the
+    /// flight id so a second take-back during the rise can't clear the wrong one.
+    private func performTakeBackRise(_ id: UUID) {
+        guard takeBackFlight?.id == id else { return }
+        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: takeBackInsertDuration)) {
+            takeBackRise = 1
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + takeBackInsertDuration) {
+            // Only swap if THIS flight is still the one in the air (a fresh take-back would have replaced it).
+            guard takeBackFlight?.id == id else { return }
+            takeBackFlight = nil      // reveal the real plate (pixel-aligned with the landed overlay)
+            takeBackRise = 0          // reset for the next take-back
+            Haptics.keepLanded()      // soft impact as the print settles into the strip
+        }
+    }
+
+    /// CUT — COMPLETE the hand-driven laser cut on release (items 1/4). The hand already fed the negative UP
+    /// through the laser curtain and sliced the picture part-way (`updateHandTear` mounted the shred at the
+    /// fed-through fraction, tracking the finger). On release with the plate top past the beam we FEED THE
+    /// REST through — complete the fraction to 1 over `tearReleaseDuration` (SLOWER than the old self-playing
+    /// shred — Carl: too fast) so the strips flying off the screen top read — WHILE the item-1 heal boost
+    /// closes the strip beneath (`driveTearCompletion`), THEN run the existing undo-window flow byte-for-byte:
+    /// the deferred `requestShred` → 4s → `confirmShred`, the `pendingUndo`/`undoTask` wiring, `cancelShred`
+    /// on undo. The plate stays hidden behind the in-flight strips the whole time (the shred gate in `plate`).
     ///
     /// Continuity: we DON'T zero `drag`/`dragAxis` up front — the plate (and thus the strips sitting on it)
-    /// hold their hand-driven lift while the tear finishes. Only AFTER the tear completes do we run the model
-    /// move + slide-close: `requestShred` removes the torn frame from `negativeFrames` so its VIEW leaves, and
-    /// every remaining frame's `restX` slides it closed — the SAME structural close a keep uses (no bridge,
-    /// no float-in; the successor is its own identity at its own x and inherits nothing).
+    /// hold their hand-driven feed while the cut finishes. Only AFTER it completes do we run the model move:
+    /// `requestShred` removes the torn frame from `negativeFrames` so its VIEW leaves; because the strip was
+    /// already closed by the heal boost, `finishCut`'s re-index is a pixel-equal no-op (the successor is its
+    /// own identity, already dead-centre, and inherits nothing).
     ///
     /// REDUCE MOTION: `updateHandTear` is a no-op under RM, so no shred is mounted during the drag. On commit
     /// we run the original RM path here — mount the snapshot at progress 0 (the two-tick mount discipline so
@@ -907,6 +1373,7 @@ struct LightTableView: View {
             let strips = tearSnapshot?.strips ?? ShredStrips.columns(of: render, count: 16)
             Haptics.cutTear()
             shred = ShredState(id: id, render: render, strips: strips, progress: 0)
+            startTearHealClose()         // close the strip alongside the cross-fade (item 1; RM snaps the boost)
             DispatchQueue.main.async {
                 withAnimation(.easeInOut(duration: reduceMotionCrossfade)) { shred?.progress = 1 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + reduceMotionCrossfade) {
@@ -934,16 +1401,32 @@ struct LightTableView: View {
         driveTearCompletion(id: id)
     }
 
-    /// The release leg of the cut: animate the mounted tear from its hand value -> 1 over the (slower)
-    /// `tearReleaseDuration`, then tear down. Factored out so the flick fallback can defer it one runloop
-    /// tick after a fresh mount (see `completeHandTear`).
+    /// The release leg of the cut: feed the rest of the plate up through the beam — animate the mounted cut
+    /// from its hand-driven fed-through fraction -> 1 over the (slower) `tearReleaseDuration` — AND close the
+    /// strip beneath it at the same time (the item-1 heal boost), then tear down. Factored out so the flick
+    /// fallback can defer it one runloop tick after a fresh mount (see `completeHandTear`).
     private func driveTearCompletion(id: UUID) {
+        // Close the strip DURING the destruction (issue #153 item 1): the heal boost drives the successor to
+        // dead-centre over the SHORTER `tearHealCloseDur`, so by the time the strips have flown off the top the
+        // gap is already gone and `finishCut`'s re-index has nothing left to move.
+        startTearHealClose()
         withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: tearReleaseDuration)) {
             shred?.progress = 1
         }
         // Teardown scheduled relative to the completion animation's START, so it can't fire a tick early.
         DispatchQueue.main.asyncAfter(deadline: .now() + tearReleaseDuration) {
             finishCut(id: id, slideClose: true)
+        }
+    }
+
+    /// Start the release-leg HEAL close (issue #153 item 1): animate `tearHealBoost` 0 -> 1 so `effectiveHeal`
+    /// drives the successor's tail to dead-centre WHILE the laser feeds the plate through. Reduce Motion snaps
+    /// it (no physics path during the cross-fade). `finishCut` resets it to 0 in the same transaction that
+    /// re-indexes the model, so the full-heal end state is pixel-identical to the post-removal `restX`.
+    private func startTearHealClose() {
+        if reduceMotion { tearHealBoost = 1; return }
+        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: tearHealCloseDur)) {
+            tearHealBoost = 1
         }
     }
 
@@ -956,12 +1439,20 @@ struct LightTableView: View {
         shred = nil
         tearSnapshot = nil
         tearHapticFired = false
+        // PIXEL-EQUAL SWAP (issue #153 item 1). By now `tearHealBoost == 1`, so the successor's tail sits dead-
+        // centre via `healShift` (a full `-pageStep`). Removing the torn frame (`requestShred`) drops the
+        // successor's array index by one, so its `restX` becomes dead-centre on its own — and resetting the
+        // boost to 0 IN THE SAME TRANSACTION cancels the heal shift by exactly that step. Pre- and post-state
+        // are pixel-identical, so NOTHING moves after the destruction: the strip is already closed. (With
+        // `slideClose` the same transaction is animated; under RM/cross-fade it's near-instant — either way the
+        // start and end positions match, so there is no late lurch.)
         let entryEase: Animation = slideClose
             ? .timingCurve(0.22, 0.61, 0.36, 1, duration: nextSlideDuration)
             : .easeInOut(duration: 0.2)
         withAnimation(entryEase) {
             drag = .zero
             dragAxis = .none
+            tearHealBoost = 0
             session.requestShred(id)
         }
         pendingUndo = id
@@ -1001,7 +1492,8 @@ struct LightTableView: View {
             Image(systemName: "checkmark.seal.fill").font(.largeTitle).foregroundStyle(.white.opacity(0.8))
             Text("Nothing left on the table").foregroundStyle(.white.opacity(0.8))
         }
-        .opacity(activated ? 1 : 0)
+        // Warms in with the room (beat 1): it stands in for the film when there are no negatives to roll in.
+        .opacity(roomLit ? 1 : 0)
     }
 
     // MARK: frame labels (mockup-style "3B · NN" / "NN / total")
