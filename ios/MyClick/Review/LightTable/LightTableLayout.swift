@@ -46,6 +46,37 @@ enum StripGeometry {
     }
 }
 
+// MARK: - room staging (the switch-on park / throw-in offset)
+
+/// The ROOM OPEN/CLOSE staging geometry — where the whole rigid reel sits as one body during the warm-up
+/// (parked off-screen, the film ABSENT) versus at rest (thrown in, dead-centre). Extracted from
+/// `LightTableView.rollInOffsetX` (issue #153 item 18 — the strip must be COMPLETELY ABSENT through the
+/// warm-up, including the outer cross-dissolve). The view delegates to this so the park distance is pinned:
+/// a future wave can prove the strip clears the glass without a running view.
+enum RoomStaging {
+    /// The roll-in x-offset of the WHOLE reel container. At rest (`filmIn`) the reel sits dead-centre (0); during
+    /// the warm-up (`!filmIn`) it parks fully off-screen right at `screenWidth + pageStep` — a full screen-width
+    /// past dead-centre PLUS one page step, so even the LEFT-spilling neighbour (centre at `-pageStep`) clears
+    /// the right edge of the glass. Mirrors `LightTableView.rollInOffsetX`.
+    static func rollInOffsetX(filmIn: Bool, screenWidth: CGFloat, pageStep: CGFloat) -> CGFloat {
+        filmIn ? 0 : screenWidth + pageStep
+    }
+
+    /// Is the parked reel COMPLETELY off the right edge of the glass (issue #153 item 18)? The reel is a band of
+    /// plates centred at `screenWidth/2`, offset by the park; the LEFT-MOST visible content during the park is
+    /// the left-spilling neighbour, whose centre sits one `pageStep` left of the reel centre and whose own left
+    /// edge is a further `plateWidth/2` left. The reel is absent iff that left-spilling neighbour's LEFT edge is
+    /// at or past the screen's right edge. With the park at `screenWidth + pageStep` this holds for any
+    /// `plateWidth <= screenWidth + pageStep` (always true — `pageStep == plateWidth + filmGap >= plateWidth`),
+    /// so the warm-up provably shows no film on any device. Pure predicate over the staged geometry.
+    static func isReelFullyOffScreen(screenWidth: CGFloat, pageStep: CGFloat, plateWidth: CGFloat) -> Bool {
+        let park = rollInOffsetX(filmIn: false, screenWidth: screenWidth, pageStep: pageStep)
+        let reelCentreX = screenWidth / 2 + park
+        let leftNeighbourLeftEdge = reelCentreX - pageStep - plateWidth / 2
+        return leftNeighbourLeftEdge >= screenWidth
+    }
+}
+
 // MARK: - the laser feed (geographic cut progress)
 
 /// The laser-curtain cut's GEOGRAPHY — how much of the plate has fed up past the beam, clamped 0…1. Extracted
@@ -160,6 +191,71 @@ enum InspectClamp {
         let overflowY = max(0, (aperture.height * zoom - aperture.height) / 2)
         return CGSize(width: min(overflowX, max(-overflowX, pan.width)),
                       height: min(overflowY, max(-overflowY, pan.height)))
+    }
+}
+
+// MARK: - the loupe projection chain (face-fix coordinates under zoom, issue #153 item 17)
+
+/// The loupe's FORWARD + INVERSE projection between IMAGE pixels and the on-screen APERTURE point, threaded
+/// through the EXACT live zoom/pan transform the picture is drawn with. This is the product's core-promise
+/// surface: a tap on a blur region while zoomed must un-project back to the same image pixel the region was
+/// projected from, or the face-fix tools miss (issue #153 item 17 — tapping a blur while zoomed wrongly added
+/// a new region on top and the three control buttons ignored touches). The view drew the photo with
+/// `aspectFit` inside the aperture, then `.scaleEffect(zoom, anchor:)`, then `.offset(pan)`; hit-testing has
+/// to invert that whole chain, not just the fit rect. Lifting it here gives a round-trip the suite pins at
+/// several zoom/pan/anchor combinations, so the projection can never silently drift off the faces again.
+///
+/// The transform the view applies to the aperture content (all in APERTURE-LOCAL points, origin top-left of
+/// the picture window):
+///   1. fit-space point `q` — image pixels mapped linearly into the aspect-fit rect `fit` (centred in the
+///      aperture). `q = fit.origin + (imgPt / imageSize) * fit.size`.
+///   2. displayed point `p` — `q` scaled about the pinch anchor `anchorPt` (= anchor·aperture) by `zoom`, then
+///      panned: `p = anchorPt + (q - anchorPt) * zoom + pan`.
+/// The inverse un-projects a displayed aperture point back to image pixels by reversing 2 then 1.
+enum LoupeProjection {
+    /// FORWARD: an image-pixel point -> the displayed APERTURE-local point, through the fit rect and the live
+    /// zoom/pan (anchored at `anchorPt`, in aperture points). Used to place markers/handles exactly where a tap
+    /// would land, so projection and un-projection share ONE transform (no drift).
+    static func displayPoint(fromImage imgPt: CGPoint, imageSize: CGSize, fit: CGRect,
+                             zoom: CGFloat, pan: CGSize, anchorPt: CGPoint) -> CGPoint {
+        guard imageSize.width > 0, imageSize.height > 0 else { return anchorPt }
+        // 1. image pixels -> fit-space aperture point.
+        let q = CGPoint(x: fit.minX + imgPt.x / imageSize.width * fit.width,
+                        y: fit.minY + imgPt.y / imageSize.height * fit.height)
+        // 2. fit-space -> displayed point (scale about anchor, then pan).
+        return CGPoint(x: anchorPt.x + (q.x - anchorPt.x) * zoom + pan.width,
+                       y: anchorPt.y + (q.y - anchorPt.y) * zoom + pan.height)
+    }
+
+    /// INVERSE: a displayed APERTURE-local point (a tap) -> the FIT-SPACE aperture point, reversing the live
+    /// zoom/pan (anchored at `anchorPt`). This is the un-projection the tap router runs before the fit rect maps
+    /// the point to image pixels. `zoom` is floored away from 0 so a degenerate zoom can't divide-by-zero.
+    static func fitPoint(fromDisplay p: CGPoint, zoom: CGFloat, pan: CGSize, anchorPt: CGPoint) -> CGPoint {
+        let z = max(zoom, 0.0001)
+        return CGPoint(x: anchorPt.x + (p.x - anchorPt.x - pan.width) / z,
+                       y: anchorPt.y + (p.y - anchorPt.y - pan.height) / z)
+    }
+
+    /// A fit-space aperture point -> IMAGE pixels through the aspect-fit rect (the second half of the inverse).
+    /// Returns nil if the point falls outside the picture (the letterbox margin), so the tap router can deselect
+    /// rather than add a face off the photo. Separated from `fitPoint` so the caller can decide on a miss.
+    /// The containment test is INCLUSIVE of the far (max) edges — `CGRect.contains` is half-open and would drop a
+    /// tap on the picture's right/bottom edge (e.g. a face touching the photo border maps to exactly `fit.maxX`/
+    /// `fit.maxY`), which is on the picture, not in the letterbox. The letterbox margin still misses.
+    static func imagePoint(fromFit q: CGPoint, fit: CGRect, imageSize: CGSize) -> CGPoint? {
+        guard fit.width > 0, fit.height > 0,
+              q.x >= fit.minX, q.x <= fit.maxX, q.y >= fit.minY, q.y <= fit.maxY else { return nil }
+        return CGPoint(x: (q.x - fit.minX) / fit.width * imageSize.width,
+                       y: (q.y - fit.minY) / fit.height * imageSize.height)
+    }
+
+    /// The full INVERSE in one call: a displayed aperture tap -> image pixels (or nil if it missed the picture).
+    /// The tap router uses this; it is exactly `imagePoint(fromFit: fitPoint(...))`, so the round-trip with
+    /// `displayPoint` is total over the picture region.
+    static func imagePoint(fromDisplay p: CGPoint, fit: CGRect, imageSize: CGSize,
+                           zoom: CGFloat, pan: CGSize, anchorPt: CGPoint) -> CGPoint? {
+        let q = fitPoint(fromDisplay: p, zoom: zoom, pan: pan, anchorPt: anchorPt)
+        return imagePoint(fromFit: q, fit: fit, imageSize: imageSize)
     }
 }
 

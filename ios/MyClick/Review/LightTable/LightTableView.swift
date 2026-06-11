@@ -320,19 +320,30 @@ struct LightTableView: View {
     /// in. Beat 2 is scheduled `+ warmUpDuration` (see `playActivation`), so the beats stay STRICTLY sequential
     /// — doubling this just lengthens the empty beat; it does not overlap the roll-in. First-pass; Carl tunes.
     private let warmUpDuration: Double = 1.40
-    /// Switch-on BEAT 2: the negatives roll in from off-screen right as ONE rigid film and settle to rest.
-    /// A spring so the reel arrives with a little momentum-settle rather than a hard stop.
-    private let rollInResponse: Double = 0.52
-    private let rollInDamping: Double = 0.82
-    /// Switch-off BEAT 2: the reel PEELS back out the side it rolled in from. Slightly quicker than the
-    /// roll-in (an exit ease, not a settle) so the room can dissolve promptly behind it.
+    /// Switch-on BEAT 2 — the dramatic THROW-IN (issue #153 item 18, Carl 2026-06-11: "the film strip being
+    /// thrown down from the right more dramatically"). The reel is FLUNG in from off-screen right as one rigid
+    /// film: a SNAPPIER spring than the old settle (lower response = faster arrival) with a STRONGER overshoot
+    /// (lower damping = the reel overshoots dead-centre and rocks back to rest, a thrown-object bounce rather
+    /// than a soft glide). Was `rollInResponse 0.52` / `rollInDamping 0.82` (a gentle settle — Carl wanted more
+    /// drama). First-pass; Carl tunes the throw on device.
+    private let throwInResponse: Double = 0.34
+    private let throwInDamping: Double = 0.62
+    /// Switch-off BEAT 1 — the reel is PULLED OFF FIRST (issue #153 item 19, Carl: the strip "is pulled off
+    /// first… exiting to the right, the reverse of how it was thrown in"). The reel peels back out the right
+    /// side it was thrown in from BEFORE the table de-glows. An exit ease (not a settle) so it leaves cleanly;
+    /// the de-glow waits for it to be fully gone.
     private let peelOutDuration: Double = 0.34
-    /// Switch-off BEAT 3: the room DISSOLVES back to the viewfinder (backlight + fixtures fade), then the
-    /// existing `onPowerOff()` dismiss runs. Matches the old warm-down timing.
-    private let dissolveDuration: Double = 0.34
-    /// The gap between starting the pluck (beat 1) and beginning to peel/dissolve, so a little of the
-    /// left-to-right pluck ripple is seen before the film leaves. The develop runs across this window.
-    private let switchOffBeatGap: Double = 0.12
+    /// Switch-off BEAT 2 — the slow DE-GLOW (issue #153 item 19, Carl: "only AFTER the film is gone does the
+    /// table slowly de-glow… the backlight dims, the frosted translucency clears, the viewfinder fades
+    /// through"). A SLOW dissolve (longer than the old 0.34 warm-down) so the room cools gradually rather than
+    /// snapping dark — it begins ONLY once the strip has fully peeled off the table. First-pass; Carl tunes.
+    private let deGlowDuration: Double = 0.70
+
+    /// THE UNDO CAPSULE's bottom inset (issue #153 item 21 — the dead-undo-button fix). The capsule floats this
+    /// far up from the bottom edge so it sits ABOVE the drying line's drag lane (the line band is ~192pt tall
+    /// plus its own 24pt bottom inset), clear of the line's full-width `.contentShape` + `lineDrag` territory
+    /// that used to eat its taps. First-pass; Carl tunes the height on device.
+    private let undoCapsuleBottomInset: CGFloat = 232
 
     /// An in-flight shred: the frame being torn, its render, the 16 precomputed column crops, and the
     /// animated progress (0 → 1). `strips` is cropped once when the shred starts, not per animation tick.
@@ -493,15 +504,23 @@ struct LightTableView: View {
         pageOffset + (dragAxis == .horizontal ? drag.width : 0)
     }
 
-    /// The ROLL-IN offset of the WHOLE reel (issue #153 item 6, switch-on beat 2 / switch-off beat 2). The
-    /// film parks one overshoot off-screen right (`!filmIn`) and rests dead-centre (`filmIn`); animating
-    /// `filmIn` slides the entire rigid strip in (switch-on) or peels it back out the same side (switch-off).
-    /// Applied to the strip CONTAINER, so it composes with — and never disturbs — the per-frame paging math
-    /// (`restX`, `stripOffsetX`): those position frames WITHIN the reel; this moves the reel as one body.
-    /// `screenWidth` is `geo.size.width`, passed from the body — the off-screen park distance. One full screen
-    /// width past dead-centre clears the whole strip (the spill neighbours included) off the glass on any
-    /// device, so the warm-up (beat 1) shows NO film.
-    private func rollInOffsetX(screenWidth: CGFloat) -> CGFloat { filmIn ? 0 : screenWidth }
+    /// The ROLL-IN offset of the WHOLE reel (issue #153 item 6, switch-on beat 2 / switch-off beat 1). The
+    /// film parks fully off-screen right (`!filmIn`) and rests dead-centre (`filmIn`); animating `filmIn`
+    /// throws the entire rigid strip in (switch-on) or peels it back out the same side (switch-off). Applied to
+    /// the strip CONTAINER, so it composes with — and never disturbs — the per-frame paging math (`restX`,
+    /// `stripOffsetX`): those position frames WITHIN the reel; this moves the reel as one body.
+    ///
+    /// COMPLETELY ABSENT THROUGH THE WARM-UP (issue #153 item 18, Carl 2026-06-11: "initially I should not see
+    /// [the strip] at all"). The park distance is `screenWidth + pageStep` — a full screen-width past
+    /// dead-centre PLUS one page step — so even the LEFT-spilling neighbour (its centre at `-pageStep`) clears
+    /// the right edge of the glass on any device. The strip is parked off-screen the WHOLE time the surface is
+    /// cross-dissolving in over the live feed (the outer 1.0s dissolve in ViewfinderView): a thing parked off
+    /// the right edge is invisible whether the surface is at 0% or 100% opacity, so the warm-up (beat 1) shows
+    /// NO film, and the only thing the dissolve can reveal is the empty glowing room. The throw-in (beat 2)
+    /// brings it from this park to dead-centre.
+    private func rollInOffsetX(screenWidth: CGFloat) -> CGFloat {
+        RoomStaging.rollInOffsetX(filmIn: filmIn, screenWidth: screenWidth, pageStep: pageStep)
+    }
 
     /// KEEP progress (0 → 1) from the live DOWN-drag — the hand pulling the negative toward the line. 0 at
     /// rest, 1 once the finger has travelled `verdictTravel` down. Only non-zero on a vertical down-drag;
@@ -683,7 +702,12 @@ struct LightTableView: View {
                         .offset(y: centreOffset)
                 }
 
-                if let id = pendingUndo { undoBar(id) }
+                // NOTE: the undo capsule (`undoBar`) is NOT mounted here in the ZStack any more (issue #153
+                // item 21 — the dead-undo-button fix). It used to sit at the bottom INSIDE this ZStack, which
+                // put it UNDERNEATH the always-on `DryingLine` (a `.overlay` on the GeometryReader, so it
+                // renders above everything in this ZStack) — and the line's full-band `.contentShape` +
+                // `.gesture(lineDrag)` swallowed every tap on the capsule, so it never fired. It is now a
+                // top-level overlay applied AFTER the line (above it in z) and positioned ABOVE the line's lane.
                 if let message = session.lastError { errorBanner(message) }
 
                 if let frame = inspecting { inspectOverlay(frame) }
@@ -767,6 +791,15 @@ struct LightTableView: View {
                         .opacity(roomLit ? 1 : 0)
                         .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
                 }
+            }
+            // THE UNDO CAPSULE (issue #153 item 21 — the dead-undo-button fix). Mounted as a TOP-LEVEL overlay
+            // applied AFTER the drying-line overlay above, so it renders ABOVE the line in z-order — and
+            // positioned ABOVE the line's drag lane, clear of the line band's full-width `.contentShape` +
+            // `.gesture(lineDrag)` territory that used to swallow its taps. Its own frame is the only thing in
+            // this overlay, so no sibling drag surface overlaps it; an explicit `zIndex` keeps it on top even if
+            // a future sibling overlay lands; and it is hit-testable only while it is actually shown.
+            .overlay(alignment: .bottom) {
+                if let id = pendingUndo { undoBar(id) }
             }
         }
     }
@@ -1111,12 +1144,14 @@ struct LightTableView: View {
         withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: warmUpDuration)) {
             roomLit = true
         }
-        // BEAT 2 — once the room is warm, roll the reel in from off-screen right as one rigid film. Scheduled
-        // after beat 1 so the warm-up reads on its own before the film arrives (the fresh-view remint means a
-        // late tick can't land on a stale surface).
+        // BEAT 2 — once the room is warm, THROW the reel in from off-screen right as one rigid film (issue #153
+        // item 18). Scheduled STRICTLY after beat 1 (the fresh-view remint means a late tick can't land on a
+        // stale surface), so the empty glowing room is its own readable moment and the strip is absent — parked
+        // a full screen-plus-plate off the right edge (`rollInOffsetX`) AND opacity-gated off `filmIn` — until
+        // this fires. The throw is the dramatic spring (snappier arrival, stronger overshoot-settle).
         DispatchQueue.main.asyncAfter(deadline: .now() + warmUpDuration) {
-            guard !switchingOff else { return }   // a fast switch-off mid-warm-up: don't roll the film in
-            withAnimation(.spring(response: rollInResponse, dampingFraction: rollInDamping)) {
+            guard !switchingOff else { return }   // a fast switch-off mid-warm-up: don't throw the film in
+            withAnimation(.spring(response: throwInResponse, dampingFraction: throwInDamping)) {
                 filmIn = true
             }
         }
@@ -1168,64 +1203,84 @@ struct LightTableView: View {
         gestureResetTick &+= 1
     }
 
-    // MARK: switch-off choreography (item 6) — beat 1 pluck, beat 2 peel, beat 3 dissolve
+    // MARK: switch-off choreography (item 6 / item 19) — beat 1 PULL THE STRIP OFF FIRST, beat 2 de-glow
 
-    /// SWITCH OFF, three beats (issue #153 item 6 — the reverse of the warm-up). This is still the ONLY
-    /// commit: switching off FIRST dries the hung prints into Apple Photos (`session.develop` === the
-    /// store's commit) and clears the line, THEN powers down; undecided negatives persist. The develop/
-    /// commit logic is SACRED — only the visuals around it change:
-    ///   - BEAT 1: the hung prints PLUCK off the line left-to-right (`switchingOff` drives the DryingLine's
-    ///     staggered lift+fade) AS the develop begins. `commitPendingShred()` runs first, unchanged.
-    ///   - BEAT 2: once develop SUCCEEDS, the reel PEELS back out the side it rolled in from (`filmIn = false`
-    ///     → `rollInOffsetX` slides the whole rigid strip off the right edge).
-    ///   - BEAT 3: the room DISSOLVES back to the viewfinder (`roomLit = false`, the backlight + fixtures
-    ///     fade), then the existing `onPowerOff()` dismiss runs.
-    /// ON DEVELOP ERROR we surface the message and STAY on the table — and because the peel is gated BEHIND
-    /// develop success, the strip was never dismantled (it is still rolled in). We only have to REVERSE THE
-    /// PLUCK: clearing `switchingOff` settles the prints back onto the line, and the room is whole again for
-    /// another try. With Reduce Motion the three beats collapse into one quick cross-fade.
+    /// SWITCH OFF, two visual beats (issue #153 item 19, Carl 2026-06-11 — the strict reverse of the throw-in).
+    /// This is still the ONLY commit: switching off dries the hung prints into Apple Photos (`session.develop`
+    /// === the store's commit) and clears the line, then powers down; undecided negatives persist. The
+    /// develop/commit logic is SACRED and BYTE-UNCHANGED — only the order and timing of the visuals change.
+    ///
+    /// The ORDER WAS INVERTED (Carl): the strip used to peel only AFTER the async develop succeeded, so the
+    /// room could begin cooling with the film still on the table. The correct sequence:
+    ///   - BEAT 1 — the FILM LEAVES FIRST. The prints PLUCK off the line left-to-right (`switchingOff` drives
+    ///     the DryingLine's staggered lift+fade) AND the reel is PULLED OFF, exiting to the RIGHT — the reverse
+    ///     of how it was thrown in (`filmIn = false` → `rollInOffsetX` slides the whole rigid strip off the
+    ///     right edge). Both fire IMMEDIATELY on the switch, NOT gated behind develop, so the film leaving is
+    ///     the user's switch-off action, not a consequence of an async commit landing.
+    ///   - BEAT 2 — only ONCE THE FILM IS GONE (after `peelOutDuration`) does the table slowly DE-GLOW: the
+    ///     backlit glass dims, the frosted translucency clears, the viewfinder fades through (`roomLit = false`
+    ///     over the slow `deGlowDuration`). The de-glow NEVER starts while the strip is still on the table — it
+    ///     is scheduled strictly after the peel completes.
+    /// The DISMISS waits for BOTH the develop to land AND the de-glow to finish (the whole choreography), so the
+    /// room has fully cooled before the surface tears down.
+    ///
+    /// ON DEVELOP ERROR — FULL ROOM RESTORE (issue #153 item 19). Because the film now leaves FIRST (not behind
+    /// develop), an error has to put the WHOLE room back, not just settle the prints: re-throw the strip back in
+    /// (`filmIn = true`), re-glow the table if the de-glow had begun (`roomLit = true`), and reverse the pluck
+    /// (`switchingOff = false`) so the prints settle onto the line — the room is whole again for another try.
+    /// With Reduce Motion the beats collapse into one quick cross-fade and the restore is the same one fade back.
     private func switchOff() {
         guard !switchingOff else { return }
-        switchingOff = true          // BEAT 1: the prints pluck off the line (DryingLine animates internally)
-        commitPendingShred()         // persist a deferred shred before leaving the table
+        commitPendingShred()         // persist a deferred shred before leaving the table (unchanged)
+
+        // BEAT 1 — the film leaves FIRST: the prints pluck off the line AND the reel is pulled off to the right.
+        // Fired immediately on the switch, independent of the async develop below.
+        if reduceMotion {
+            // RM: no staged beats — pluck, peel, and de-glow together in one quick cross-fade.
+            withAnimation(.easeInOut(duration: reduceMotionCrossfade)) {
+                switchingOff = true
+                filmIn = false
+                roomLit = false
+            }
+        } else {
+            withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: peelOutDuration)) {
+                switchingOff = true      // the prints pluck off the line (DryingLine animates internally)
+                filmIn = false           // the reel peels off to the right — the reverse of the throw-in
+            }
+            // BEAT 2 — once the film has peeled clear of the table, SLOWLY de-glow the room (backlight +
+            // fixtures + frosted translucency fade out, the viewfinder showing through). Scheduled strictly
+            // AFTER the peel so the dissolve never overlaps the strip still being on the table.
+            DispatchQueue.main.asyncAfter(deadline: .now() + peelOutDuration) {
+                guard self.switchingOff else { return }   // a develop error already restored the room
+                withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: self.deGlowDuration)) {
+                    self.roomLit = false
+                }
+            }
+        }
+
+        // The commit runs CONCURRENTLY with the visual choreography. On success we dismiss once BOTH the
+        // develop has landed and the de-glow has fully played; on error we restore the whole room.
         Task { @MainActor in
             do {
                 try await session.develop(using: saver)
             } catch {
                 session.lastError = "Couldn't dry your prints into Photos. They're still on the line — try the switch again."
-                // Reverse the pluck — the strip never peeled (peel is success-only), so the room is whole.
+                // FULL ROOM RESTORE: re-throw the strip back in, re-glow the table (the de-glow may have begun),
+                // and reverse the pluck. `switchingOff = false` also disarms the still-pending de-glow timer.
                 withAnimation(reduceMotion ? .easeInOut(duration: reduceMotionCrossfade)
-                                           : .spring(response: 0.3, dampingFraction: 0.8)) {
+                                           : .spring(response: throwInResponse, dampingFraction: throwInDamping)) {
                     switchingOff = false
+                    filmIn = true
+                    roomLit = true
                 }
                 return
             }
 
-            // Prints filed, line cleared. Now play the reverse-out and dismiss.
-            if reduceMotion {
-                // RM: one quick cross-fade — peel + dissolve together — then dismiss.
-                withAnimation(.easeInOut(duration: reduceMotionCrossfade)) {
-                    filmIn = false
-                    roomLit = false
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + reduceMotionCrossfade + 0.02) { onPowerOff() }
-                return
-            }
-
-            // BEAT 2 — peel the reel back out the right side. A short gap after BEAT 1 lets a little of the
-            // left-to-right pluck ripple be seen before the film leaves.
-            DispatchQueue.main.asyncAfter(deadline: .now() + switchOffBeatGap) {
-                withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: peelOutDuration)) {
-                    filmIn = false
-                }
-                // BEAT 3 — once the film has peeled clear, dissolve the room (backlight + fixtures) and dismiss.
-                DispatchQueue.main.asyncAfter(deadline: .now() + peelOutDuration) {
-                    withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: dissolveDuration)) {
-                        roomLit = false
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + dissolveDuration + 0.02) { onPowerOff() }
-                }
-            }
+            // Prints filed, line cleared. Hold for the visual choreography to finish (the peel, then the slow
+            // de-glow) so the room has fully cooled before the surface tears down, then dismiss.
+            let choreography = reduceMotion ? reduceMotionCrossfade : (peelOutDuration + deGlowDuration)
+            try? await Task.sleep(for: .seconds(choreography + 0.02))
+            onPowerOff()
         }
     }
 
@@ -1733,22 +1788,37 @@ struct LightTableView: View {
         }
     }
 
+    /// THE "shredded — undo" CAPSULE (issue #153 item 21 — the dead-undo-button fix). For the whole build life
+    /// of this surface the capsule ignored every tap: it was mounted at the bottom INSIDE the body's ZStack,
+    /// which placed it UNDERNEATH the always-on `DryingLine` (an `.overlay` on the GeometryReader renders above
+    /// the ZStack), and the line band's full-width `.contentShape(Rectangle())` + `.gesture(lineDrag)` swallowed
+    /// the touch before the button could see it. The flow underneath was always sound — `undoTask`/`pendingUndo`
+    /// → `cancelShred` restores the frame to the strip — only the button was dead.
+    ///
+    /// THE FIX is structural, not a redraw: the capsule is now a TOP-LEVEL `.overlay` mounted AFTER the line (so
+    /// it is ABOVE the line in z), it sits ABOVE the line's lane (`undoCapsuleBottomInset` clears the line
+    /// band), it carries an explicit high `zIndex` so it stays on top of any future sibling overlay, and its hit
+    /// region is exactly the capsule (`contentShape(Capsule())`) — no overlapping drag surface can reach it.
+    /// `cancelShred` is the unchanged restore. The accessibility id lets the SimRig tap it directly.
     private func undoBar(_ id: UUID) -> some View {
-        VStack {
-            Spacer()
-            Button {
-                undoTask?.cancel()
-                session.cancelShred(id)
-                pendingUndo = nil
-            } label: {
-                Label("shredded — undo", systemImage: "arrow.uturn.backward")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
-            }
-            .padding(.bottom, 90)
+        Button {
+            undoTask?.cancel()
+            session.cancelShred(id)      // unchanged restore: the torn frame returns to the strip
+            pendingUndo = nil
+        } label: {
+            Label("shredded — undo", systemImage: "arrow.uturn.backward")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: Capsule())
         }
         .foregroundStyle(.white)
+        // Exactly the capsule is hit-testable — nothing around it catches a stray touch, and the line band
+        // beneath can never reach it (the capsule is above the line in z and out of its lane).
+        .contentShape(Capsule())
+        .accessibilityIdentifier("lightTable.undoShred")
+        .padding(.bottom, undoCapsuleBottomInset)
+        // On top of any sibling overlay that might land in the same lane in a future wave.
+        .zIndex(100)
     }
 
     // MARK: empty state (nothing left to decide)

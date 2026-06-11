@@ -106,6 +106,41 @@ final class LightTableLayoutTests: XCTestCase {
                        pageStep + off, accuracy: 0.001)
     }
 
+    // MARK: - room staging (the switch-on park / throw-in offset, issue #153 item 18)
+
+    func test_rollIn_atRest_isDeadCentre() {
+        // Thrown in (`filmIn`): the whole reel sits at dead-centre (no container offset).
+        XCTAssertEqual(RoomStaging.rollInOffsetX(filmIn: true, screenWidth: 393, pageStep: pageStep),
+                       0, accuracy: 0.001)
+    }
+
+    func test_rollIn_duringWarmUp_parksOneScreenPlusStepOffRight() {
+        // During the warm-up (`!filmIn`): the reel parks a full screen-width past dead-centre PLUS one page step,
+        // so the left-spilling neighbour also clears the glass. This is the constant the throw-in animates FROM.
+        let w: CGFloat = 393
+        XCTAssertEqual(RoomStaging.rollInOffsetX(filmIn: false, screenWidth: w, pageStep: pageStep),
+                       w + pageStep, accuracy: 0.001)
+    }
+
+    func test_rollIn_parkedReelIsCompletelyOffScreen_acrossDeviceWidths() {
+        // The whole point of item 18: the parked reel — INCLUDING its left-spilling neighbour — is entirely off
+        // the right edge, so the warm-up shows NO film through the outer cross-dissolve, on any device width.
+        for w in [320, 375, 390, 393, 430, 440] as [CGFloat] {
+            XCTAssertTrue(RoomStaging.isReelFullyOffScreen(screenWidth: w, pageStep: pageStep, plateWidth: plateWidth),
+                          "parked reel must be fully off-screen at width \(w)")
+        }
+    }
+
+    func test_rollIn_parkIsBeyondThePlate_soNothingPeeks() {
+        // Direct geometry check: the parked reel centre is at least one screen-width to the right of the glass's
+        // own right edge, so even the centred plate's left edge is well past it (a stronger, simpler invariant
+        // than the neighbour check, kept as a guard against the park distance ever being trimmed).
+        let w: CGFloat = 393
+        let park = RoomStaging.rollInOffsetX(filmIn: false, screenWidth: w, pageStep: pageStep)
+        let centredPlateLeftEdge = w / 2 + park - plateWidth / 2
+        XCTAssertGreaterThanOrEqual(centredPlateLeftEdge, w, "the centred plate must itself be off the glass")
+    }
+
     // MARK: - laser feed fraction (geographic cut progress)
 
     func test_feedFraction_zeroWhilePlateTopBelowBeam() {
@@ -459,6 +494,95 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertFalse(TakeBackLift.shouldPivotToTakeBack(
             upTravel: 40, upVelocity: 400, horizontalVelocity: 10,
             travelThreshold: pivotTravel, upVelocityThreshold: pivotUpVel, horizontalCalm: pivotHCalm))
+    }
+
+    // MARK: - loupe projection round-trip (face-fix coordinates under zoom, issue #153 item 17)
+
+    // A representative loupe geometry: a landscape photo (4000x3000) aspect-fit inside an aperture roughly the
+    // size of the screen-shaped frame's picture window (381 x 760, the region inset by gutter 6 / rebate 26).
+    private var loupeImageSize: CGSize { CGSize(width: 4000, height: 3000) }
+    private var loupeAperture: CGSize { CGSize(width: 381, height: 760) }
+    private var loupeFit: CGRect { aspectFitRect(imageSize: loupeImageSize, in: loupeAperture) }
+
+    /// The core promise: an image point projected to the display and un-projected back must land on the SAME
+    /// image pixel, at fit AND at every zoom/pan/anchor the gesture can produce. If this round-trip drifts, a
+    /// tap on a blur region misses it — exactly the item-17 bug. Swept across a grid of zoom/pan/anchor combos.
+    func test_loupeProjection_roundTripsImagePoint_atEveryZoomPanAnchor() {
+        let img = loupeImageSize, fit = loupeFit
+        // Sample image points across the picture (corners + centre + an off-centre face).
+        let imagePts = [CGPoint(x: 0, y: 0), CGPoint(x: 4000, y: 3000),
+                        CGPoint(x: 2000, y: 1500), CGPoint(x: 800, y: 2200), CGPoint(x: 3600, y: 400)]
+        // A grid of live transforms: fit, 2x, 8x; several pans; anchors at centre, a corner, off-centre.
+        let zooms: [CGFloat] = [1, 2, 8]
+        let pans: [CGSize] = [.zero, CGSize(width: 40, height: -30), CGSize(width: -120, height: 90)]
+        let anchors: [CGPoint] = [CGPoint(x: loupeAperture.width / 2, y: loupeAperture.height / 2),
+                                  .zero,
+                                  CGPoint(x: loupeAperture.width * 0.8, y: loupeAperture.height * 0.2)]
+        for z in zooms {
+            for pan in pans {
+                for anchorPt in anchors {
+                    for p in imagePts {
+                        let disp = LoupeProjection.displayPoint(fromImage: p, imageSize: img, fit: fit,
+                                                                zoom: z, pan: pan, anchorPt: anchorPt)
+                        let back = LoupeProjection.fitPoint(fromDisplay: disp, zoom: z, pan: pan, anchorPt: anchorPt)
+                        let img2 = LoupeProjection.imagePoint(fromFit: back, fit: fit, imageSize: img)
+                        // The forward target is inside the picture (it came from an image point), so the inverse
+                        // must resolve and land back on the same pixel.
+                        XCTAssertNotNil(img2, "round-trip lost the picture (z=\(z) pan=\(pan) anchor=\(anchorPt))")
+                        if let img2 {
+                            XCTAssertEqual(img2.x, p.x, accuracy: 0.5, "x drift (z=\(z) pan=\(pan) anchor=\(anchorPt))")
+                            XCTAssertEqual(img2.y, p.y, accuracy: 0.5, "y drift (z=\(z) pan=\(pan) anchor=\(anchorPt))")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func test_loupeProjection_tapOnExistingRegion_hitsItAtZoom_notAMiss() {
+        // The product-critical case: a blur region in image space, projected to its on-screen rect at 8x, must
+        // be hit when the un-projection of a tap inside that rect lands back inside the region. (At fit a tap on
+        // the region trivially hits; the bug was that ZOOM broke the un-projection so the tap missed and added a
+        // new region.) We project the region's centre to the display at 8x, then un-project that display point
+        // and assert it falls inside the ORIGINAL region — the exact check `handlePhotoTap` runs.
+        let img = loupeImageSize, fit = loupeFit
+        let region = CGRect(x: 2600, y: 900, width: 300, height: 380)   // an existing blur, off-centre
+        let z: CGFloat = 8
+        let pan = CGSize(width: -200, height: 140)
+        let anchorPt = CGPoint(x: loupeAperture.width * 0.7, y: loupeAperture.height * 0.35)
+        let centre = CGPoint(x: region.midX, y: region.midY)
+        let disp = LoupeProjection.displayPoint(fromImage: centre, imageSize: img, fit: fit,
+                                                zoom: z, pan: pan, anchorPt: anchorPt)
+        let hit = LoupeProjection.imagePoint(fromDisplay: disp, fit: fit, imageSize: img,
+                                             zoom: z, pan: pan, anchorPt: anchorPt)
+        XCTAssertNotNil(hit)
+        if let hit { XCTAssertTrue(region.contains(hit), "tap on the region's centre un-projected OUTSIDE it at \(z)x — the item-17 miss") }
+    }
+
+    func test_loupeProjection_tapInLetterboxMargin_returnsNil_forDeselectNotAdd() {
+        // A tap in the letterbox margin (above the fit rect on a wide photo) un-projects to OUTSIDE the picture,
+        // so `imagePoint(fromDisplay:)` returns nil — the router deselects rather than adding a stray face there.
+        let img = loupeImageSize, fit = loupeFit
+        // A point well above the fit rect (the top letterbox band), at fit so the display == fit-space.
+        let aboveFit = CGPoint(x: loupeAperture.width / 2, y: max(0, fit.minY - 10))
+        // Only meaningful when there IS a top letterbox band (the photo is wider than the aperture aspect).
+        if fit.minY > 0 {
+            let hit = LoupeProjection.imagePoint(fromDisplay: aboveFit, fit: fit, imageSize: img,
+                                                 zoom: 1, pan: .zero,
+                                                 anchorPt: CGPoint(x: loupeAperture.width / 2, y: loupeAperture.height / 2))
+            XCTAssertNil(hit, "a tap in the letterbox margin must miss the picture (deselect, not add)")
+        }
+    }
+
+    func test_loupeProjection_atFit_isPlainFitMapping_identityZoom() {
+        // At fit (zoom 1, no pan, centre anchor) the projection collapses to the bare fit-rect mapping — the
+        // image centre lands at the fit-rect centre, with no zoom/pan terms left over.
+        let img = loupeImageSize, fit = loupeFit
+        let anchorPt = CGPoint(x: loupeAperture.width / 2, y: loupeAperture.height / 2)
+        let disp = LoupeProjection.displayPoint(fromImage: CGPoint(x: 2000, y: 1500), imageSize: img, fit: fit,
+                                                zoom: 1, pan: .zero, anchorPt: anchorPt)
+        XCTAssertEqual(disp.x, fit.midX, accuracy: 0.01)
+        XCTAssertEqual(disp.y, fit.midY, accuracy: 0.01)
     }
 
     // MARK: - LineMatchID structural guarantee (the artifact fix)
