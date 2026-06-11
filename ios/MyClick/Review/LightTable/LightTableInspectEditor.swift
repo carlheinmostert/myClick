@@ -295,6 +295,18 @@ struct LightTableInspectEditor: View {
             // The container is the TRUE glass (item 22), NOT `geo.size` — so the trailing-aligned exit disc lands
             // inside the real right edge instead of off it, and the reel/aperture centre on the real width.
             .frame(width: screen.width, height: screen.height)
+            // EXPLICIT CENTRING ON THE GEO CENTRE (item 22 robustness). When the nested reader inflates the width
+            // (device: `geo.size ~= 583.5` vs the real `screen ~= 402`), a bare `.frame(screen.width)` leaves
+            // SwiftUI to CENTRE the smaller container inside the larger reported `geo.size` — behaviour that is
+            // implicit and version-dependent, and the exact thing the review flagged as unverified. We pin it
+            // ourselves: position the true-glass container's CENTRE at the nested geo's centre. The diagnostic
+            // hypothesis is that only the width SCALAR is wrong — the geo centre still maps to the physical screen
+            // centre (height is near-honest) — so anchoring the centre lands the reel + chrome on the real glass
+            // deterministically, the SAME discipline the reel already uses internally (`region.midX`). On the sim,
+            // where `geo.size == screen`, this is a no-op centre-in-itself. `-LoupeDiagnostic` still confirms on
+            // the real glass that `photoLayerRect.midX == aperture midX`. `.position` expands to fill `geo`, so the
+            // named coordinate space below spans the full reader and the handle-rect routing stays self-consistent.
+            .position(x: geo.size.width / 2, y: geo.size.height / 2)
             // The loupe's own coordinate space — the handle frames (and the gesture start locations) are
             // resolved in THIS space, so the container drag can compare a drag-start point against the
             // selected handles' on-screen rects regardless of the zoom/pan transforms in between.
@@ -775,6 +787,12 @@ struct LightTableInspectEditor: View {
     /// Commit the selected face's CURRENT rect as the drag anchor — the cumulative translation applies to THIS
     /// every tick (continuous, no compounding). A guard against a stale selection: only arm if a manual face is
     /// actually selected.
+    ///
+    /// THE `sel.source == .manual` GUARD IS LOAD-BEARING — do not drop it. The handle rects (`moveHandleRect` /
+    /// `resizeHandleRect`) are reset to `.null` by `onPreferenceChange` when the selection clears and the handle
+    /// GeometryReaders unmount, but that reset is not guaranteed within the SAME runloop as a deselect. In the
+    /// brief window after a deselect a drag could still match a stale handle rect; this guard early-returns there
+    /// (falling through to pan/slide), so no item-14 handle drag ever fires against a cleared selection.
     private func beginHandleDrag(_ kind: MarkerHandleKind) {
         guard let sel = selectedFace, sel.source == .manual else { return }
         activeHandle = kind

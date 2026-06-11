@@ -753,6 +753,29 @@ final class LightTableLayoutTests: XCTestCase {
                              "against the inflated width the disc runs off the real right edge — the bug")
     }
 
+    func test_loupeWidthFix_trueGlassCentredOnGeoCentre_landsReelOnPhysicalCentre() {
+        // THE CENTRING CONTRACT (issue #153 item 22 robustness — the review's unverified-centring concern). The
+        // view pins the true-glass container's CENTRE at the nested reader's centre (`.position(geo/2)`) instead of
+        // trusting SwiftUI to implicitly centre a smaller `.frame` inside the inflated `geo.size`. The diagnostic
+        // hypothesis is that only the WIDTH scalar is inflated — the geo CENTRE still maps to the physical screen
+        // centre — so this lands the reel + chrome on the real glass deterministically. Pin the arithmetic that the
+        // `.position` enforces: the true-glass container's mid-x, placed at the geo mid-x, coincides with the geo
+        // centre; and the reel's own `region.midX` (its internal centre) equals the true-glass half-width, so the
+        // reel sits at the physical centre regardless of how wide the nested reader claimed to be.
+        let geo = CGSize(width: 583.5, height: 892)          // the inflated nested reading
+        let screen = LoupeFrame.loupeScreenSize(hostSize: CGSize(width: 402, height: 874), nestedSize: geo)
+        XCTAssertEqual(screen.width, 402, accuracy: 0.0001)
+
+        // `.position(geo/2)` places the true-glass container's centre at the geo centre. The reel centres on the
+        // true glass internally (`region.midX == screen.width/2`), so on screen the reel's centre == geo centre.
+        let region = LoupeFrame.region(screen: screen, safeTop: 62, safeBottom: 34, edgeMargin: loupeEdgeMargin)
+        XCTAssertEqual(region.midX, screen.width / 2, accuracy: 0.0001,
+                       "the reel centres on the true glass, not the inflated geo width")
+        let reelCentreInGeo = geo.width / 2 + (region.midX - screen.width / 2)   // container centre (geo/2) + reel offset (0)
+        XCTAssertEqual(reelCentreInGeo, geo.width / 2, accuracy: 0.0001,
+                       "the reel lands on the geo centre — the physical screen centre under the width-scalar hypothesis")
+    }
+
     // MARK: - the inter-frame divider reaches the perforations (issue #153 item 13)
 
     func test_interFrameBandInset_reachesPerforations_butStopsFlushAgainstHoles() {
@@ -1376,10 +1399,12 @@ final class LightTableLayoutTests: XCTestCase {
     // MARK: - the take-back HAND-CARRY (Carl item 27 — carry in both axes; gap opens on the hover side)
 
     // The shipped carry constants (LightTableView): the deadband of stillness around dead-centre below which a
-    // lift reads as a straight-up centre splice (byte-true), and the maximum horizontal reach of the rise
-    // overlay (one slot each way). Mirrors `carryDeadband` / `carryMaxStep`.
+    // lift reads as a straight-up centre splice (byte-true), the maximum horizontal reach of the rise overlay
+    // (one slot each way), and the width over which the gap-open crosses from the left to the right part as the
+    // carry passes the deadband (the SMOOTH swap). Mirrors `carryDeadband` / `carryMaxStep` / `carryTransition`.
     private let carryDeadband: CGFloat = 40
     private let carryMaxStep: CGFloat = 1
+    private let carryTransition: CGFloat = 60
 
     func test_carrySide_straightUp_isCentre_withinDeadband() throws {
         // Straight up (no horizontal drift) and a small wobble inside the deadband both read `.centre` — the
@@ -1499,10 +1524,9 @@ final class LightTableLayoutTests: XCTestCase {
 
     func test_carryCrossingCentre_swapsSideSmoothly_noSnap() throws {
         // THE CROSSING CASE (issue #153 item 27 — "crossing the centre line mid-carry SWAPS the gap side
-        // smoothly"). Sweep the carry from a left hover, through the deadband, to a right hover. The hover side
-        // progresses left -> centre -> right with NO skipped state, and the gap part on the held centre frame is
-        // continuous through the centre band: +open*pageStep while left/centre, 0 at the instant it is exactly
-        // mirrored... we assert the side sequence and that the part magnitude never exceeds one step (no jump).
+        // smoothly"). Sweep the carry from a left hover, through the deadband, to a right hover. The discrete
+        // splice side progresses left -> centre -> right with NO skipped state (it drives WHICH slot the print
+        // inserts into), and — the part that snapped — the gap-open shift on a FIXED frame crosses CONTINUOUSLY.
         let cur = 3, open: CGFloat = 0.5, step = pageStep
         let sweep: [CGFloat] = [-200, -120, -41, -40, 0, 40, 41, 120, 200]
         var sides: [TakeBackCarry.Side] = []
@@ -1512,12 +1536,14 @@ final class LightTableLayoutTests: XCTestCase {
             // The part on ANY frame is bounded by one step at this open — no carry position produces a jump
             // beyond a single page-step of parting (the smoothness ceiling).
             for idx in [1, 3, 5] {
-                let shift = abs(TakeBackCarry.gapOpenShift(index: idx, currentIndex: cur, side: side, open: open, pageStep: step))
+                let shift = abs(TakeBackCarry.gapOpenShift(index: idx, currentIndex: cur, carryX: x,
+                                                           deadband: carryDeadband, transition: carryTransition,
+                                                           open: open, pageStep: step))
                 XCTAssertLessThanOrEqual(shift, open * step + 0.001, "part magnitude jumped past one step at carryX \(x)")
             }
         }
-        // The side sequence crosses cleanly: it starts `.left`, passes through a `.centre` band, ends `.right`,
-        // and never jumps `.left` -> `.right` without a `.centre` between (the smooth swap, no snap).
+        // The discrete side sequence crosses cleanly: it starts `.left`, passes through a `.centre` band, ends
+        // `.right`, and never jumps `.left` -> `.right` without a `.centre` between (the splice-side decision).
         XCTAssertEqual(sides.first, .left)
         XCTAssertEqual(sides.last, .right)
         XCTAssertTrue(sides.contains(.centre), "the sweep must pass through a centre band, never snap side to side")
@@ -1525,6 +1551,67 @@ final class LightTableLayoutTests: XCTestCase {
             let prev = sides[i - 1], cur = sides[i]
             let jumped = (prev == .left && cur == .right) || (prev == .right && cur == .left)
             XCTAssertFalse(jumped, "the side flipped left<->right without a centre band — a snap")
+        }
+
+        // CROSS-BOUNDARY CONTINUITY (the fix for the review's snap). Sweep the carry in FINE steps straight across
+        // the deadband edge and assert that a SINGLE FIXED frame's gap-open shift changes by less than one full
+        // page-step between adjacent samples — i.e. it never teleports `2·open·step` as it crosses (the old hard
+        // side-flip did exactly that on the held centre frame). The held centre frame is the worst case: under the
+        // old switch it jumped from `+open·step` to `-open·step` in one tick.
+        let fine = stride(from: CGFloat(-120), through: 200, by: 4).map { $0 }
+        for idx in [1, 3, 5] {     // a left-tail frame, the held centre, a right-tail frame
+            var prevShift = TakeBackCarry.gapOpenShift(index: idx, currentIndex: cur, carryX: fine[0],
+                                                       deadband: carryDeadband, transition: carryTransition,
+                                                       open: open, pageStep: step)
+            for x in fine.dropFirst() {
+                let shift = TakeBackCarry.gapOpenShift(index: idx, currentIndex: cur, carryX: x,
+                                                       deadband: carryDeadband, transition: carryTransition,
+                                                       open: open, pageStep: step)
+                XCTAssertLessThan(abs(shift - prevShift), open * step,
+                                  "frame \(idx) jumped \(abs(shift - prevShift)) between adjacent carry samples near carryX \(x) — a snap")
+                prevShift = shift
+            }
+        }
+
+        // THE HELD CENTRE FRAME passes through 0 at the band midpoint — "0 at the instant it is exactly mirrored"
+        // (the test comment's own claim, now actually produced). At the deadband edge it is still the full left
+        // part; at the far edge it is the full right part; halfway it is zero.
+        let mid = carryDeadband + carryTransition / 2
+        XCTAssertEqual(TakeBackCarry.gapOpenShift(index: cur, currentIndex: cur, carryX: mid,
+                                                  deadband: carryDeadband, transition: carryTransition,
+                                                  open: open, pageStep: step),
+                       0, accuracy: 0.001, "the held centre frame must pass through 0 at the mirror midpoint")
+    }
+
+    func test_carryGapOpenShift_carryX_endpointsAreByteTrueToSideSwitch() throws {
+        // BYTE-TRUE GUARD for the continuous overload: left of (and through) the deadband it equals the
+        // `.centre`/`.left` part exactly (straight-up and left carries unchanged — the cases Carl PASSED); at and
+        // past the far transition edge it equals the `.right` part exactly. Only the in-between crossing is new.
+        let cur = 3, open: CGFloat = 0.6, step = pageStep
+        for idx in [1, 2, 3, 4, 5] {
+            // Deep left / straight-up / at the deadband edge: byte-true to the centre part.
+            for x in [CGFloat(-200), 0, carryDeadband] {
+                XCTAssertEqual(
+                    TakeBackCarry.gapOpenShift(index: idx, currentIndex: cur, carryX: x, deadband: carryDeadband,
+                                               transition: carryTransition, open: open, pageStep: step),
+                    TakeBackCarry.gapOpenShift(index: idx, currentIndex: cur, side: .centre, open: open, pageStep: step),
+                    accuracy: 0.001, "left/centre carry must be byte-true to the centre part at idx \(idx), carryX \(x)")
+            }
+            // At and past the far transition edge: byte-true to the right part.
+            for x in [carryDeadband + carryTransition, CGFloat(400)] {
+                XCTAssertEqual(
+                    TakeBackCarry.gapOpenShift(index: idx, currentIndex: cur, carryX: x, deadband: carryDeadband,
+                                               transition: carryTransition, open: open, pageStep: step),
+                    TakeBackCarry.gapOpenShift(index: idx, currentIndex: cur, side: .right, open: open, pageStep: step),
+                    accuracy: 0.001, "fully-right carry must be byte-true to the right part at idx \(idx), carryX \(x)")
+            }
+        }
+        // ITEM 9 PRESERVED on the continuous overload too: a closed / lowered open rests every frame.
+        for idx in [1, 3, 5] {
+            XCTAssertEqual(TakeBackCarry.gapOpenShift(index: idx, currentIndex: cur, carryX: 120,
+                                                      deadband: carryDeadband, transition: carryTransition,
+                                                      open: 0, pageStep: step),
+                           0, accuracy: 0.001, "closed open must rest frame \(idx) on the continuous overload")
         }
     }
 

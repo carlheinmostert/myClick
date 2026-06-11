@@ -606,6 +606,11 @@ enum TakeBackLift {
     ///     `currentIndex + 1` — so the print lands to the right of the old centre.
     /// The slot is floored at 0 (the head can't splice below the first negative). The returning print becomes
     /// the new centre by the host setting `currentIndex` to the print's resolved slot after `unkeepSplice`.
+    ///
+    /// RETAINED AS A REGRESSION BASELINE — no longer wired into the view. Production now resolves the splice slot
+    /// through `TakeBackCarry.spliceSlot` (the full hand-carry, item 27); this older single-axis version survives
+    /// only so the byte-true guard test can pin the new path's straight-up result against it. Keep it for that
+    /// cross-check; do not mistake it for a live code path.
     static func spliceSlot(currentIndex: Int, driftX: CGFloat, threshold: CGFloat) -> Int {
         let slot = driftX > threshold ? currentIndex + 1 : currentIndex
         return max(0, slot)
@@ -702,6 +707,39 @@ enum TakeBackCarry {
         case .right:
             return index <= currentIndex ? -open * pageStep : 0      // centre + left tail part left
         }
+    }
+
+    /// THE CONTINUOUS GAP-OPEN SHIFT across the centre line (issue #153 item 27 — "crossing the centre line
+    /// mid-carry SWAPS the gap side SMOOTHLY"). The `side:`-keyed `gapOpenShift` above is a hard three-way switch:
+    /// crossing the deadband edge flipped a held frame's shift from `+open*pageStep` to `-open*pageStep` in one
+    /// tick — a `2 * open * pageStep` TELEPORT of the strip beneath the carried print (the snap the review caught).
+    /// This carryX-keyed overload removes that discontinuity by BLENDING the left/centre pattern into the right
+    /// pattern across a `transition` band on the right approach, so a single fixed frame's shift moves continuously
+    /// as the finger crosses — no jump.
+    ///
+    /// THE BLEND. Left of (and through) the deadband the shift is byte-identical to the `.centre`/`.left` pattern
+    /// (so a straight-up lift and a left carry are unchanged — the byte-true cases Carl PASSED). Once `carryX`
+    /// passes `+deadband` it linearly crosses to the pure `.right` pattern over `transition` points, reaching it at
+    /// `carryX == deadband + transition`. Per frame, the live shift is `(1 - t)·leftPattern + t·rightPattern` with
+    /// `t = clamp((carryX - deadband) / transition, 0, 1)`:
+    ///   - `carryX <= deadband` (t == 0): the centre + its right tail part RIGHT — byte-true to `gapOpenShift(.left)`.
+    ///   - `carryX >= deadband + transition` (t == 1): the centre + its left tail part LEFT — byte-true to `(.right)`.
+    ///   - mid-band, the HELD CENTRE frame passes through 0 at the band midpoint — "0 at the instant it is exactly
+    ///     mirrored" — and EVERY frame moves by less than one step between any two carry positions (continuity).
+    /// The endpoints are pixel-identical to the `side:` switch, so the seamless full-open hand-off to `restX` and
+    /// every byte-true pin still hold; only the live crossing in between is now a continuous slide, not a snap.
+    /// `open <= 0` returns 0 everywhere — the reversible close (item 9) is preserved.
+    static func gapOpenShift(index: Int, currentIndex: Int, carryX: CGFloat,
+                             deadband: CGFloat, transition: CGFloat,
+                             open: CGFloat, pageStep: CGFloat) -> CGFloat {
+        guard open > 0 else { return 0 }
+        let leftPattern = index >= currentIndex ? open * pageStep : 0     // centre + right tail part right
+        let rightPattern = index <= currentIndex ? -open * pageStep : 0   // centre + left tail part left
+        // Below the deadband edge the carry is still left/centre — byte-true, no blend. The blend only spans the
+        // right approach, where the snap lived. `transition <= 0` collapses to the hard switch (t jumps 0->1).
+        guard carryX > deadband, transition > 0 else { return leftPattern }
+        let t = min(max((carryX - deadband) / transition, 0), 1)
+        return (1 - t) * leftPattern + t * rightPattern
     }
 
     /// THE RISE OVERLAY'S HORIZONTAL OFFSET — the carried print's x in the strip's centred frame, tracking the

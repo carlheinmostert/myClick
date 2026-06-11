@@ -209,8 +209,9 @@ struct LightTableView: View {
     /// center picture must open up"). The carried print's horizontal position relative to dead-centre, in the
     /// strip's centred frame — the finger's horizontal drift during the lift, fed straight in so the print is
     /// carried 1:1 with the hand. 0 == dead-centre (a straight-up lift, byte-true). The rise overlay tracks THIS
-    /// in x (via `TakeBackCarry.overlayX`) and the side it implies steers which way the strip parts (the gap-open
-    /// reads `takeBackCarrySide`). Driven to 0 at rest and as the commit lands the print at its new-centre slot.
+    /// in x (via `TakeBackCarry.overlayX`) and the gap-open reads it directly (via the carryX-keyed
+    /// `gapOpenShift`) so the part crosses the centre line smoothly with the carry — no snap at the deadband edge.
+    /// Driven to 0 at rest and as the commit lands the print at its new-centre slot.
     @State private var takeBackCarryX: CGFloat = 0
 
     /// SPLICE-WHERE-YOU-ARE (issue #153 items 1/27 — Carl: "it should be sensitive to where I am… right now it
@@ -229,6 +230,11 @@ struct LightTableView: View {
     /// The maximum horizontal reach of the rise overlay, in page steps each way (issue #153 item 27) — the
     /// carried print can travel up to one slot left or right of dead-centre, the normal splice reach.
     private let carryMaxStep: CGFloat = 1
+    /// The width (pt) over which the gap-open crosses from the left/centre part to the right part as the carry
+    /// passes the deadband (issue #153 item 27 — the SMOOTH swap). The strip's part blends continuously across
+    /// this band instead of teleporting `2·open·pageStep` at the deadband edge: the held centre frame slides
+    /// through 0 at the band midpoint. First-pass; Carl tunes on device alongside `carryDeadband`.
+    private let carryTransition: CGFloat = 60
 
     /// Bumped by `resetInFlightGestures()` to RE-MINT the `DryingLine` (it rides this in the line's `.id`).
     /// A `DragGesture` that iOS CANCELS mid-flight (an incoming call, Control Center, the app switcher) does
@@ -547,13 +553,6 @@ struct LightTableView: View {
                                        pageStep: pageStep, heal: effectiveHeal)
     }
 
-    /// The HOVER SIDE of the live carry (issue #153 item 27) — which way the carried print is leaning, derived
-    /// from `takeBackCarryX` with the `carryDeadband` of stillness so a near-straight lift reads `.centre`. The
-    /// gap-open and the rise overlay both read this so the part and the carry never disagree.
-    private var takeBackCarrySide: TakeBackCarry.Side {
-        TakeBackCarry.side(carryX: takeBackCarryX, deadband: carryDeadband)
-    }
-
     /// The LIVE take-back gap-open shift for the frame at absolute `index` (issue #153 items 1/4/27). The INVERSE
     /// of the heal: while a continuous take-back is in flight the strip must VACATE a slot on the HOVER side so
     /// the carried print can settle into it, MIRRORED about the centre line (item 27, Carl: "that side of the
@@ -563,10 +562,17 @@ struct LightTableView: View {
     /// sits exactly one step out — pixel-identical to where the post-`unkeepSplice` `restX` will place it once
     /// the print becomes the centre (the seamless swap, pinned in the carry hand-off tests). Gated on
     /// `liveTakeBack` so it is zero at rest and during a committed take-back, where `restX` already carries it.
+    ///
+    /// CONTINUOUS ACROSS THE CENTRE LINE (issue #153 item 27). It reads the carryX-keyed `gapOpenShift`, which
+    /// BLENDS the left/centre part into the right part across the `carryTransition` band rather than flipping at the
+    /// deadband edge — so crossing the centre mid-carry slides the strip smoothly instead of teleporting it
+    /// `2·open·pageStep` beneath the carried print (the snap the review caught). Left of the deadband it is
+    /// byte-true to the straight-up / left-carry open; at the band's far edge it is byte-true to the right part.
     private func takeBackOpenShift(index: Int) -> CGFloat {
         guard takeBackOpen > 0, liveTakeBack != nil else { return 0 }
         return TakeBackCarry.gapOpenShift(index: index, currentIndex: session.currentIndex,
-                                          side: takeBackCarrySide, open: takeBackOpen, pageStep: pageStep)
+                                          carryX: takeBackCarryX, deadband: carryDeadband,
+                                          transition: carryTransition, open: takeBackOpen, pageStep: pageStep)
     }
 
     /// The plates butt FLUSH — no inter-plate gap — so the three plates read as one continuous strip of
@@ -1175,6 +1181,16 @@ struct LightTableView: View {
             // physical print lifted off the line. The labels read the splice slot the carry resolves to. On
             // commit `takeBackCarryX` is driven to 0 (the new-centre landing) so the print settles dead-centre
             // — pixel-identical to where `restX` then holds it.
+            //
+            // THE LANDING IS A SETTLE, NOT A SNAP — AND SYMMETRIC. The commit drives `takeBackCarryX` to 0 INSIDE
+            // the insert `withAnimation` (see `takeBack`), so on EITHER direction the carried print slides home to
+            // the new screen-centre over the same `dur` the gap closes — never an instant jump. A LEFT carry
+            // splices at the centre slot and settles from its left hover to 0; a RIGHT carry splices one slot right,
+            // becomes the new centre, and settles from `+pageStep` to 0 as the reel re-centres around it. Whether a
+            // RIGHT carry should instead LEAVE the print seated one slot right (reel shifted by one step, the print
+            // landing under the finger rather than re-centring) is an open DEVICE-FEEL call for Carl on the .right
+            // direction specifically — it would re-choreograph the seamless full-open `restX` hand-off the carry
+            // hand-off tests pin, so it is not changed speculatively here.
             let slot = takeBackSpliceSlot ?? session.currentIndex
             let carryX = TakeBackCarry.overlayX(carryX: takeBackCarryX, pageStep: pageStep, maxStep: carryMaxStep)
             NegativeTrimFrame(frameNumber: positionTop(at: slot),
@@ -1432,6 +1448,12 @@ struct LightTableView: View {
                     filmIn = true
                     roomLit = true
                 }
+                // SYMMETRIC WITH THE CANCELLATION PATH (defensive). The switch tap and a line-drag carry are
+                // mutually-exclusive single-touch gestures, so a take-back can't be live when develop errors today
+                // — but this is the one room-restore path that did not also clear live carry state. Reset it so the
+                // error path matches the cancellation path: if a carry ever WERE in flight, its open gap + rise
+                // overlay never strand on a failed develop.
+                resetInFlightGestures()
                 return
             }
 
@@ -1696,15 +1718,16 @@ struct LightTableView: View {
     /// TAKE-BACK PROGRESS (issue #153 items 1/4/27) — the live, hand-driven half. Called every tick with the
     /// lift fraction 0…1 toward the commit threshold AND the finger's horizontal drift (the carry position).
     /// THE FULL HAND-CARRY (item 27): the print is CARRIED in x with the finger (`takeBackCarryX = driftX`), so
-    /// the rise overlay tracks the hand horizontally; the carry's HOVER SIDE steers which way the strip parts
-    /// (`takeBackOpenShift` reads `takeBackCarrySide`) and resolves the splice slot; and the gap parts
-    /// proportionally with the lift (`takeBackOpen`). Crossing the centre line mid-carry swaps the side smoothly
-    /// (the side is recomputed from `driftX` every tick — no snap). Set DIRECTLY (no `withAnimation`) so it all
-    /// tracks the finger 1:1; dropping the finger drives the fraction back down and the gap closes with the hand
-    /// (reversible — item 9 preserved). No-op if the live flight isn't set (RM, or a stale id).
+    /// the rise overlay tracks the hand horizontally; the carry position steers which way the strip parts
+    /// (`takeBackOpenShift` reads `takeBackCarryX` through the carryX-keyed `gapOpenShift`) and resolves the splice
+    /// slot; and the gap parts proportionally with the lift (`takeBackOpen`). Crossing the centre line mid-carry
+    /// swaps the part side SMOOTHLY — the gap blends continuously across the `carryTransition` band as `driftX`
+    /// crosses, so the strip never teleports beneath the print (no snap). Set DIRECTLY (no `withAnimation`) so it
+    /// all tracks the finger 1:1; dropping the finger drives the fraction back down and the gap closes with the
+    /// hand (reversible — item 9 preserved). No-op if the live flight isn't set (RM, or a stale id).
     private func takeBackProgress(_ id: UUID, _ fraction: CGFloat, _ driftX: CGFloat) {
         guard liveTakeBack?.id == id else { return }
-        // Carry the print with the finger; the hover side re-resolves the splice slot (the reel never moves).
+        // Carry the print with the finger; the carry position re-resolves the splice slot (the reel never moves).
         takeBackCarryX = driftX
         takeBackSpliceSlot = TakeBackCarry.spliceSlot(currentIndex: session.currentIndex, carryX: driftX,
                                                       deadband: carryDeadband)
