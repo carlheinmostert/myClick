@@ -20,11 +20,22 @@ import Foundation
 /// auto-inferred. The field is decoded leniently (absent -> `nil`) so pre-#92 rosters load as
 /// base captures with no migration.
 public struct QualityCapture: Codable, Equatable, Sendable {
+    /// Stable per-capture identity (ADR-0007 / PROTOCOL §4.8). The key the encrypted face-crop
+    /// sidecar is stored and crypto-shredded under, so the 1:1 capture<->sidecar lifecycle has a
+    /// durable handle. Minted at capture time; a pre-feature roster (no `id` key on disk) mints a
+    /// fresh id on decode — unique, and stable from the first re-save onward. Pre-feature captures
+    /// have no sidecars, so a decode-minted id can never orphan one.
+    public let id: UUID
     public let pose: String          // EnrolmentPose name, e.g. "straight"
     public let embedding: Embedding
     public let score: Double         // faceCaptureQuality 0...1; -1 when unknown/legacy
     public let yaw: Double
     public let pitch: Double
+    /// When this capture was committed — metadata, not biometric — so template staleness is visible
+    /// per capture (ADR-0007: children's faces change; a two-year-old capture must not read like
+    /// yesterday's). Decodes leniently: a pre-feature roster (no `capturedAt` key) loads with the
+    /// documented `unknownCapturedAt` sentinel, never a fabricated "now".
+    public let capturedAt: Date
     /// The eyewear variant this capture belongs to: `nil` for the mandatory no-glasses base set, or a
     /// user-named additive pass (e.g. "reading glasses", "sunglasses"). Never auto-detected.
     public let variant: String?
@@ -53,8 +64,19 @@ public struct QualityCapture: Codable, Equatable, Sendable {
     /// a correction can itself be bare or eyes-occluding, and the strictest applicable bar wins.
     public let isCorrection: Bool
 
-    public init(pose: String, embedding: Embedding, score: Double, yaw: Double, pitch: Double,
-                variant: String? = nil, occludesEyes: Bool = false, isCorrection: Bool = false) {
+    /// The documented "capture date unknown" sentinel: the Unix epoch. Carried by every capture whose
+    /// roster pre-dates the `capturedAt` field (lenient decode) and by legacy-bag migrations — the date
+    /// genuinely is not known, and the epoch can never be mistaken for a real myClick capture time.
+    /// UI renders it as "date not recorded", never as 1 January 1970.
+    public static let unknownCapturedAt = Date(timeIntervalSince1970: 0)
+
+    /// Whether `capturedAt` is a real measured time (false for the pre-feature/legacy sentinel).
+    public var hasKnownCaptureDate: Bool { capturedAt != Self.unknownCapturedAt }
+
+    public init(id: UUID = UUID(), pose: String, embedding: Embedding, score: Double, yaw: Double,
+                pitch: Double, variant: String? = nil, occludesEyes: Bool = false,
+                isCorrection: Bool = false, capturedAt: Date = Date()) {
+        self.id = id
         self.pose = pose
         self.embedding = embedding
         self.score = score
@@ -63,10 +85,11 @@ public struct QualityCapture: Codable, Equatable, Sendable {
         self.variant = variant
         self.occludesEyes = occludesEyes
         self.isCorrection = isCorrection
+        self.capturedAt = capturedAt
     }
 
     private enum CodingKeys: String, CodingKey {
-        case pose, embedding, score, yaw, pitch, variant, occludesEyes, isCorrection
+        case id, pose, embedding, score, yaw, pitch, variant, occludesEyes, isCorrection, capturedAt
     }
 
     /// Custom decode so a pre-#92 roster (no `variant` key) loads as a base capture (`nil`) with no
@@ -74,8 +97,13 @@ public struct QualityCapture: Codable, Equatable, Sendable {
     /// names, but an empty tag must read as "base", never as an unnamed variant). The `occludesEyes` bit
     /// (spec §13, the sunglasses trust tier) decodes leniently the same way: absent -> `false`, so a
     /// pre-tier roster loads with every capture on the normal (non-stricter) bar with no migration.
+    /// The 2026-06-11 sidecar wave's `id` and `capturedAt` decode leniently the same way: a pre-feature
+    /// roster (neither key on disk) loads with a freshly-minted id (unique; stable once re-saved) and the
+    /// `unknownCapturedAt` sentinel, with no migration.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        capturedAt = try c.decodeIfPresent(Date.self, forKey: .capturedAt) ?? Self.unknownCapturedAt
         pose = try c.decode(String.self, forKey: .pose)
         embedding = try c.decode(Embedding.self, forKey: .embedding)
         score = try c.decode(Double.self, forKey: .score)
@@ -95,8 +123,11 @@ public struct QualityCapture: Codable, Equatable, Sendable {
     /// Likewise `occludesEyes` and `isCorrection` are only written when `true`, so a base / non-occluding /
     /// sweep capture stays byte-identical to a pre-tier / pre-#164 roster (an absent key decodes back to
     /// `false`).
+    /// `id` and `capturedAt` are real per-capture data (not optional flags), so they are always written.
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(capturedAt, forKey: .capturedAt)
         try c.encode(pose, forKey: .pose)
         try c.encode(embedding, forKey: .embedding)
         try c.encode(score, forKey: .score)

@@ -1431,6 +1431,172 @@ final class EnrolmentModelTests: XCTestCase {
                        "exactly the one fresh sweep capture remains in the scoped set")
     }
 
+    // MARK: - Review set selector + cross-set retake (feedback item 4)
+
+    func test_retake_inActiveSet_isAPlainRecapture() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+        drainMain()
+        XCTAssertEqual(model.phase, .review)
+
+        model.retake(.straight, inSet: nil)   // the active (base) set
+        drainMain()
+        XCTAssertEqual(model.phase, .recapturing(.straight))
+        XCTAssertNil(model.thumbnails[.straight], "the redone slot's thumbnail is dropped")
+        XCTAssertNil(model.activeVariant, "no set swap happened — base stays active")
+    }
+
+    func test_retake_inBankedSet_swapsItActive_andScopesTheRedo() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)                       // base set -> review
+        model.beginVariant(named: "sunglasses", occludesEyes: true)
+        drainMain()
+        for pose in EnrolmentModel.allPoses {                       // sunglasses set -> review
+            captureSlot(model, clock, pipeline, pose: pose)
+        }
+        drainMain()
+        XCTAssertEqual(model.phase, .review)
+        XCTAssertEqual(model.activeVariant, "sunglasses")
+        XCTAssertEqual(model.reviewSets.count, 2, "the selector offers Bare + sunglasses")
+
+        // Retake a BASE look while the sunglasses set is active: the base set swaps back in as the
+        // active pass and the redo hunts just that one cell.
+        model.retake(.left, inSet: nil)
+        drainMain()
+        XCTAssertEqual(model.phase, .recapturing(.left))
+        XCTAssertNil(model.activeVariant, "the base set is the active pass again")
+        XCTAssertEqual(model.completedVariants, ["sunglasses"], "the sunglasses set is banked, intact")
+        XCTAssertNotNil(model.bankedReview(for: .straight, variant: "sunglasses"),
+                        "the banked sunglasses snapshots survive the swap")
+        XCTAssertNotNil(model.thumbnails[.straight], "the restored base thumbnails are live again")
+        XCTAssertNil(model.thumbnails[.left], "except the redone cell, which is hunting")
+
+        // The redo commits and returns to review (it started there); the person carries BOTH sets.
+        captureSlot(model, clock, pipeline, pose: .left)
+        drainMain()
+        XCTAssertEqual(model.phase, .review)
+        let captures = model.currentPerson()?.captures ?? []
+        XCTAssertEqual(captures.count, EnrolmentModel.allPoses.count * 2,
+                       "base + sunglasses both persist in full after a cross-set retake")
+        let freshLeft = captures.filter { $0.variant == nil && $0.pose == "left" }
+        XCTAssertEqual(freshLeft.count, 1, "exactly one (fresh) base left capture")
+        XCTAssertEqual(freshLeft.first?.occludesEyes, false,
+                       "the redone base capture carries the base set's eyes-visible context")
+        XCTAssertEqual(captures.filter { $0.variant == "sunglasses" }.count,
+                       EnrolmentModel.allPoses.count, "the sunglasses set is untouched")
+        XCTAssertTrue(captures.filter { $0.variant == "sunglasses" }.allSatisfy(\.occludesEyes))
+    }
+
+    func test_retake_backIntoTheBankedVariant_commitsWithItsTags() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+        model.beginVariant(named: "sunglasses", occludesEyes: true)
+        drainMain()
+        for pose in EnrolmentModel.allPoses {
+            captureSlot(model, clock, pipeline, pose: pose)
+        }
+        // Swap to base and back to sunglasses, redoing one sunglasses look.
+        model.retake(.up, inSet: nil)
+        drainMain()
+        captureSlot(model, clock, pipeline, pose: .up)   // base redo commits -> review
+        drainMain()
+        model.retake(.up, inSet: "sunglasses")
+        drainMain()
+        XCTAssertEqual(model.phase, .recapturing(.up))
+        XCTAssertEqual(model.activeVariant, "sunglasses", "the banked variant swapped back in")
+        captureSlot(model, clock, pipeline, pose: .up)
+        drainMain()
+        let captures = model.currentPerson()?.captures ?? []
+        let redone = captures.filter { $0.variant == "sunglasses" && $0.pose == "up" }
+        XCTAssertEqual(redone.count, 1)
+        XCTAssertEqual(redone.first?.occludesEyes, true,
+                       "the redone capture is tagged with the restored set's eyewear context")
+        XCTAssertEqual(captures.count, EnrolmentModel.allPoses.count * 2, "no set lost a capture")
+    }
+
+    func test_retake_unknownSet_orMidHarvest_isANoOp() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+        drainMain()
+        model.retake(.straight, inSet: "never recorded")
+        drainMain()
+        XCTAssertEqual(model.phase, .review, "a set this session never recorded cannot be retaken")
+
+        // Mid-harvest (fresh model): a cross-set retake is refused outright (review-only swap).
+        let (second, clock2) = makeModel(pipeline: pipeline)
+        arm(second)
+        captureSlot(second, clock2, pipeline, pose: .straight)
+        second.retake(.straight, inSet: "sunglasses")
+        drainMain()
+        XCTAssertEqual(second.phase, .harvesting, "no swap outside review")
+    }
+
+    func test_bankedReviewSnapshots_zeroedOnTeardown() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+        model.beginVariant(named: "reading glasses")
+        drainMain()
+        XCTAssertNotNil(model.bankedReview(for: .straight, variant: nil),
+                        "the banked base pass's snapshots are readable for the selector")
+        model.zeroAllSnapshots()
+        drainMain()
+        XCTAssertNil(model.bankedReview(for: .straight, variant: nil),
+                     "banked snapshots obey the same memory-only zeroing invariant (ADR-0004)")
+    }
+
+    // MARK: - Encrypted face-crop sidecar writes (ADR-0007)
+
+    /// Records `put` calls; everything else is inert. The store's own crypto/lifecycle is covered by
+    /// `CaptureSidecarStoreTests` — here we only pin WHEN the model writes and under WHICH key.
+    private final class RecordingSidecarStore: CaptureSidecarStoring {
+        private(set) var puts: [(id: UUID, bytes: Int)] = []
+        func put(_ jpegData: Data, forCaptureID id: UUID) throws {
+            puts.append((id, jpegData.count))
+        }
+        func loadImage(forCaptureID id: UUID) throws -> CGImage { throw StoreError.itemNotFound(id) }
+        func hasSidecar(forCaptureID id: UUID) -> Bool { puts.contains { $0.id == id } }
+        func shred(captureIDs: Set<UUID>) {}
+        func reconcile(liveCaptureIDs: Set<UUID>) {}
+        func loadImageForReEmbedding(forCaptureID id: UUID) throws -> CGImage {
+            throw StoreError.itemNotFound(id)
+        }
+        func stats() -> (count: Int, bytes: Int) { (puts.count, 0) }
+    }
+
+    func test_commitWindow_sealsTheMatcherCropSidecar_keyedByTheCaptureId() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let sidecars = RecordingSidecarStore()
+        let model = EnrolmentModel(pipeline: pipeline, sidecars: sidecars)
+        model.countdownTickSeconds = tinyTick
+        let clock = TestClock()
+        model.now = clock.read
+
+        arm(model)
+        captureSlot(model, clock, pipeline, pose: .straight)
+        drainMain()
+
+        XCTAssertEqual(sidecars.puts.count, 1, "one committed capture writes exactly one sidecar")
+        XCTAssertGreaterThan(sidecars.puts.first?.bytes ?? 0, 0, "the sidecar carries real JPEG bytes")
+        let committedID = model.currentPerson()?.captures.first?.id
+        XCTAssertEqual(sidecars.puts.first?.id, committedID,
+                       "the sidecar is keyed 1:1 by the committed capture's id")
+    }
+
+    func test_noSidecarStore_commitsStillWork() {
+        // nil sidecars (tests/previews): the capture path is unchanged — no write, no crash.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        captureSlot(model, clock, pipeline, pose: .straight)
+        drainMain()
+        XCTAssertEqual(model.currentPerson()?.captures.count, 1)
+    }
+
     // MARK: - Helpers
 
     /// A pipeline whose detection result is controlled per frame. `detectFaces` returns the configured

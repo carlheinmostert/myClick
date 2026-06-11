@@ -107,6 +107,13 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+
+                // Encrypted face-crop sidecar readout (ADR-0007). Sidecars are default-on with NO user
+                // toggle (Carl's call: the gallery IS the transparency story), so the only surface here
+                // is a passive count/size line for the developer. Reads the journal, decrypts nothing.
+                Text(sidecarReadout)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             } header: {
                 Text("Developer")
             } footer: {
@@ -129,6 +136,16 @@ struct SettingsView: View {
     }
 
     #if MYCLICK_DEVELOPER
+    /// The face-crop sidecar count/size line, e.g. "Face-crop sidecars: 20 crops, 96 KB on disk
+    /// (encrypted)". Counts journal records and ciphertext bytes only — nothing is decrypted to render
+    /// this. "none wired" appears only if a store was constructed without the sidecar integration.
+    private var sidecarReadout: String {
+        guard let sidecars = rosterStore.sidecars else { return "Face-crop sidecars: none wired" }
+        let (count, bytes) = sidecars.stats()
+        let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        return "Face-crop sidecars: \(count) crop\(count == 1 ? "" : "s"), \(size) on disk (encrypted)"
+    }
+
     /// Encode the live roster as pretty-printed `[EnrolledPerson]` JSON — the EXACT shape the test bench
     /// decodes from `fixtures/roster.json` — and write it to a temp file for sharing. Writes nowhere
     /// durable; fails loud into `exportError` rather than silently.

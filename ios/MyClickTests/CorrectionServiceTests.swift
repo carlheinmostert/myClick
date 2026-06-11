@@ -191,7 +191,7 @@ final class CorrectionServiceTests: XCTestCase {
         let svc = CorrectionService(
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
-            appendCorrection: { id, _ in capturedId = id })
+            appendCorrection: { id, _ in capturedId = id; return UUID() })
         let target = UUID()
         let outcome = svc.teach(personID: target, faceRect: faceRect, in: solid())
         XCTAssertEqual(outcome, .taught)
@@ -210,7 +210,7 @@ final class CorrectionServiceTests: XCTestCase {
         let svc = CorrectionService(
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: neighbour),
-            appendCorrection: { _, _ in XCTFail("the neighbour must NEVER be taught from this tap") })
+            appendCorrection: { _, _ in XCTFail("the neighbour must NEVER be taught from this tap"); return nil })
         XCTAssertEqual(svc.teach(personID: UUID(), faceRect: tapped, in: solid()), .faceNotConfirmed)
     }
 
@@ -223,7 +223,7 @@ final class CorrectionServiceTests: XCTestCase {
         let svc = CorrectionService(
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: jittered),
-            appendCorrection: { _, _ in taught = true })
+            appendCorrection: { _, _ in taught = true; return UUID() })
         XCTAssertEqual(svc.teach(personID: UUID(), faceRect: tapped, in: solid()), .taught)
         XCTAssertTrue(taught)
     }
@@ -233,7 +233,7 @@ final class CorrectionServiceTests: XCTestCase {
         // outcome, and nothing reaches the core.
         let svc = CorrectionService(
             pipeline: StubEmbedPipeline(), faceDetector: NoFaceDetector(),
-            appendCorrection: { _, _ in XCTFail("must not reach the core when re-detect fails") })
+            appendCorrection: { _, _ in XCTFail("must not reach the core when re-detect fails"); return nil })
         let outcome = svc.teach(personID: UUID(),
                                 faceRect: CGRect(x: 80, y: 80, width: 50, height: 50), in: solid())
         XCTAssertEqual(outcome, .faceNotConfirmed)
@@ -242,7 +242,7 @@ final class CorrectionServiceTests: XCTestCase {
     func test_teach_faceNotConfirmed_whenDetectorThrows() {
         let svc = CorrectionService(
             pipeline: StubEmbedPipeline(), faceDetector: ThrowingDetector(),
-            appendCorrection: { _, _ in XCTFail("must not reach the core on a detector throw") })
+            appendCorrection: { _, _ in XCTFail("must not reach the core on a detector throw"); return nil })
         XCTAssertEqual(svc.teach(personID: UUID(),
                                  faceRect: CGRect(x: 80, y: 80, width: 50, height: 50), in: solid()),
                        .faceNotConfirmed)
@@ -258,7 +258,7 @@ final class CorrectionServiceTests: XCTestCase {
         let svc = CorrectionService(
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
-            appendCorrection: { _, capture in captured = capture })
+            appendCorrection: { _, capture in captured = capture; return UUID() })
         XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .taught)
         XCTAssertEqual(captured?.occludesEyes, false, "eye alignment possible -> not occluded")
         XCTAssertNil(captured?.variant, "variant is never inferred from a correction")
@@ -272,7 +272,7 @@ final class CorrectionServiceTests: XCTestCase {
         let svc = CorrectionService(
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: landmarklessBox(atFullImage: faceRect, tapped: faceRect)),
-            appendCorrection: { _, capture in captured = capture })
+            appendCorrection: { _, capture in captured = capture; return UUID() })
         XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .taught)
         XCTAssertEqual(captured?.occludesEyes, true,
                        "eye alignment NOT possible -> conservatively stored eyes-occluded")
@@ -285,7 +285,7 @@ final class CorrectionServiceTests: XCTestCase {
         let svc = CorrectionService(
             pipeline: ThrowingEmbedPipeline(),
             faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
-            appendCorrection: { _, _ in XCTFail("must not reach the core when embed fails") })
+            appendCorrection: { _, _ in XCTFail("must not reach the core when embed fails"); return nil })
         XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .tooPoorToLearn)
     }
 
@@ -325,6 +325,62 @@ final class CorrectionServiceTests: XCTestCase {
         XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .storageFailed)
     }
 
+    // MARK: Sidecar on successful teach only (ADR-0007 / PROTOCOL §4.8)
+
+    func test_teach_persistsSidecar_onTaught_keyedBySurvivingCaptureId() {
+        let faceRect = CGRect(x: 80, y: 80, width: 50, height: 50)
+        let survivingID = UUID()
+        var sidecarID: UUID?
+        var sidecarBytes = 0
+        let svc = CorrectionService(
+            pipeline: StubEmbedPipeline(),
+            faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
+            appendCorrection: { _, _ in survivingID },
+            persistSidecar: { jpeg, id in sidecarID = id; sidecarBytes = jpeg.count })
+        XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .taught)
+        XCTAssertEqual(sidecarID, survivingID,
+                       "the sidecar is keyed by the id the core says actually landed")
+        XCTAssertGreaterThan(sidecarBytes, 0, "the sidecar carries the aligned crop's JPEG bytes")
+    }
+
+    func test_teach_doesNotPersistSidecar_whenBudgetEvictedTheCorrection() {
+        // The core returns nil: the correction cleared every gate but the §4.4 budget evicted it on the
+        // way in (its cell already holds a stronger capture). Nothing landed -> nothing is stored.
+        let faceRect = CGRect(x: 80, y: 80, width: 50, height: 50)
+        let svc = CorrectionService(
+            pipeline: StubEmbedPipeline(),
+            faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
+            appendCorrection: { _, _ in nil },
+            persistSidecar: { _, _ in XCTFail("an evicted correction must store no sidecar") })
+        XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .taught)
+    }
+
+    func test_teach_doesNotPersistSidecar_onRefusalOrFailure() {
+        let faceRect = CGRect(x: 80, y: 80, width: 50, height: 50)
+        struct Boom: Error {}
+        let failNote = "a refused/failed teach must store no sidecar"
+        // Quality refusal:
+        let refused = CorrectionService(
+            pipeline: StubEmbedPipeline(),
+            faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
+            appendCorrection: { _, _ in throw RosterStore.CorrectionQualityError(score: 0.1, gate: 0.5) },
+            persistSidecar: { _, _ in XCTFail(failNote) })
+        _ = refused.teach(personID: UUID(), faceRect: faceRect, in: solid())
+        // Storage failure:
+        let failed = CorrectionService(
+            pipeline: StubEmbedPipeline(),
+            faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
+            appendCorrection: { _, _ in throw Boom() },
+            persistSidecar: { _, _ in XCTFail(failNote) })
+        _ = failed.teach(personID: UUID(), faceRect: faceRect, in: solid())
+        // Unconfirmed face (never reaches the core at all):
+        let unconfirmed = CorrectionService(
+            pipeline: StubEmbedPipeline(), faceDetector: NoFaceDetector(),
+            appendCorrection: { _, _ in nil },
+            persistSidecar: { _, _ in XCTFail(failNote) })
+        _ = unconfirmed.teach(personID: UUID(), faceRect: faceRect, in: solid())
+    }
+
     // MARK: Roster-refresh hook (spec §14 / finding 9)
 
     func test_teach_firesOnTaughtHook_onSuccessOnly() {
@@ -333,7 +389,7 @@ final class CorrectionServiceTests: XCTestCase {
         let svc = CorrectionService(
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
-            appendCorrection: { _, _ in },
+            appendCorrection: { _, _ in UUID() },
             onTaught: { fired += 1 })
         XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .taught)
         XCTAssertEqual(fired, 1, "a successful teach fires the refresh hook exactly once")
@@ -360,7 +416,7 @@ final class CorrectionServiceTests: XCTestCase {
         // Unconfirmed face:
         let unconfirmed = CorrectionService(
             pipeline: StubEmbedPipeline(), faceDetector: NoFaceDetector(),
-            appendCorrection: { _, _ in },
+            appendCorrection: { _, _ in nil },
             onTaught: { fired += 1 })
         _ = unconfirmed.teach(personID: UUID(), faceRect: faceRect, in: solid())
         XCTAssertEqual(fired, 0, "the refresh hook fires only when the roster actually changed")

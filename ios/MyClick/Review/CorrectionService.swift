@@ -61,12 +61,23 @@ struct CorrectionService: FaceCorrecting {
     /// Image-derived capture-quality scorer (shared RecognitionKit type, so the app and the bench compute
     /// the identical composite). Scores the corrected crop's context exactly as enrolment scores a sweep frame.
     let scorer: CaptureQualityScorer
-    /// Folds the corrected capture into the named member's set (the d1 core). Existing-person-only; never mints.
-    let appendCorrection: (_ personID: UUID, _ capture: CorrectedCapture) throws -> Void
+    /// Folds the corrected capture into the named member's set (the d1 core). Existing-person-only; never
+    /// mints. Returns the new capture's id IF it survived the §4.4 budget (the key its face-crop sidecar is
+    /// persisted under, ADR-0007), or nil when the budget evicted it immediately — nothing landed, so no
+    /// sidecar may be written.
+    let appendCorrection: (_ personID: UUID, _ capture: CorrectedCapture) throws -> UUID?
+    /// Persists the taught capture's encrypted face-crop sidecar (ADR-0007 / PROTOCOL §4.8): the aligned
+    /// matcher crop's JPEG bytes, keyed by the surviving capture's id. Called ON SUCCESSFUL TEACH ONLY —
+    /// a refused/evicted/failed correction stores no image. nil disables sidecar persistence (tests).
+    let persistSidecar: ((_ jpegData: Data, _ captureID: UUID) -> Void)?
     /// Fired after a capture is successfully folded into the roster (the `.taught` path only). The owner
     /// hooks the live roster refresh here (spec §14 / finding 9): the viewfinder + capture pipeline must see
     /// the new template immediately, or the corrected child is re-obscured on the very next shot.
     let onTaught: () -> Void
+
+    /// JPEG quality for the persisted matcher-crop sidecar (ADR-0007). The crop is a 112x112 alignment
+    /// square, so ~0.8 keeps it audit-readable at a few KB.
+    static let sidecarJPEGQuality: Double = 0.8
 
     /// Everything the d1 core needs to fold ONE corrected capture into a member's set. A named seam type so
     /// the variant/occlusion fields can never silently fall off the wiring again (they did, as positional
@@ -101,12 +112,14 @@ struct CorrectionService: FaceCorrecting {
     init(pipeline: RecognitionPipeline,
          faceDetector: FaceDetecting = FaceDetector(),
          scorer: CaptureQualityScorer = CaptureQualityScorer(),
-         appendCorrection: @escaping (_ personID: UUID, _ capture: CorrectedCapture) throws -> Void,
+         appendCorrection: @escaping (_ personID: UUID, _ capture: CorrectedCapture) throws -> UUID?,
+         persistSidecar: ((_ jpegData: Data, _ captureID: UUID) -> Void)? = nil,
          onTaught: @escaping () -> Void = {}) {
         self.pipeline = pipeline
         self.faceDetector = faceDetector
         self.scorer = scorer
         self.appendCorrection = appendCorrection
+        self.persistSidecar = persistSidecar
         self.onTaught = onTaught
     }
 
@@ -167,14 +180,15 @@ struct CorrectionService: FaceCorrecting {
         // Align + embed exactly as enrolment/recognition do (one canonical space), REPORTING which path
         // produced the crop: if the eye-landmark path was not possible (no/degenerate eye landmarks), the
         // capture is stored eyes-occluded — conservative occlusion inference (spec §14), which only ever
-        // tightens its matching bar. The aligned crop is a LOCAL — it is never stored, never written, and
-        // goes out of scope the moment `embed` returns, so the crop pixels are released right after the
-        // embedding is out (Flow A, §4.7 step 3: "the crop is then zeroed").
+        // tightens its matching bar. The aligned crop is a LOCAL held in memory only — never written in
+        // the clear — and since ADR-0007 it lives until the teach outcome is known: on a SUCCESSFUL teach
+        // its JPEG is sealed into the capture's encrypted sidecar (the one persisted image, PROTOCOL
+        // §4.8), then the plaintext buffer is zeroed and the crop released; on every refusal it is
+        // released with nothing stored (§4.7 step 3's zeroing, deferred to the end of this method).
         guard let (aligned, eyesAligned) = FaceAlignment.alignedCropReportingEyeAlignment(original, box),
               let embedding = try? pipeline.embed(face: aligned) else {
             return .tooPoorToLearn
         }
-        // `aligned` is now dead; the embedding (+ the eyesAligned bit) is all we carry forward.
 
         // The SAME composite the enrolment harvest computes, scored against the nearest enrolment pose, in
         // the rear-camera (non-mirrored) transformed space — Mode A stills are rear-camera.
@@ -188,7 +202,18 @@ struct CorrectionService: FaceCorrecting {
                                        variant: nil,                  // never inferred from a correction
                                        occludesEyes: !eyesAligned)    // conservative: tighten-only
         do {
-            try appendCorrection(personID, capture)
+            let survivingID = try appendCorrection(personID, capture)
+            // Sidecar on SUCCESSFUL teach only (ADR-0007): the capture landed, so its aligned matcher
+            // crop — already in memory, the exact image the embedding came from — is sealed into the
+            // encrypted sidecar under the surviving capture's id. A budget-evicted correction (nil id)
+            // stored nothing on the roster, so it stores no image either. The JPEG plaintext buffer is
+            // zeroed the moment the sealed write returns. A sidecar write failure is logged loudly by
+            // the wiring; it never fails the teach (the capture itself landed).
+            if let survivingID, let persistSidecar,
+               var jpeg = try? ImageCodec.encodeJPEG(aligned, quality: Self.sidecarJPEGQuality) {
+                persistSidecar(jpeg, survivingID)
+                jpeg.resetBytes(in: 0..<jpeg.count)   // zero the local plaintext buffer
+            }
             onTaught()   // the roster changed: let the owner refresh the live snapshot (finding 9)
             return .taught
         } catch is RosterStore.CorrectionQualityError {

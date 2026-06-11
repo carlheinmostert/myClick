@@ -317,6 +317,14 @@ final class EnrolmentModel: NSObject, ObservableObject {
 
     let camera: CameraSession
     private let pipeline: RecognitionPipeline
+    /// The encrypted face-crop sidecar store (ADR-0007 / PROTOCOL §4.8), or nil to disable sidecar
+    /// persistence (tests). At each best-of-window COMMIT — the moment the aligned matcher crop exists in
+    /// memory and its embedding has just been extracted — the crop's JPEG is sealed into the sidecar under
+    /// the new capture's id, then the plaintext buffer is zeroed. The model itself NEVER shreds: captures
+    /// dropped in-session (a retake, reset, an abandoned sitting) reach the roster store as upsert diffs
+    /// (which shred 1:1) or are caught as orphans by the §4.8 launch reconciliation — shred-after-save
+    /// ordering lives in one place, `RosterStore`.
+    private let sidecars: CaptureSidecarStoring?
     /// Image-derived capture-quality scorer (shared RecognitionKit type, so the app and the bench compute
     /// the identical number). Scores the full captured frame; recognition is unaffected.
     private let scorer = CaptureQualityScorer()
@@ -585,9 +593,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
     ///   - existingID: pass an existing person's id to run enrolment in *recapture* mode — the finished
     ///     person keeps this id (and the supplied `name`) so the roster replaces their captures in place.
     ///   - name: a fixed starting name. nil mints a fresh "Member XXXX" default (new enrolment).
-    init(pipeline: RecognitionPipeline, existingID: UUID? = nil, name: String? = nil) {
+    ///   - sidecars: the encrypted face-crop sidecar store each committed capture's aligned matcher crop
+    ///     is sealed into (ADR-0007). nil disables sidecar persistence (tests).
+    init(pipeline: RecognitionPipeline, existingID: UUID? = nil, name: String? = nil,
+         sidecars: CaptureSidecarStoring? = nil) {
         self.pipeline = pipeline
         self.existingID = existingID
+        self.sidecars = sidecars
         self.camera = CameraSession(position: .front)   // selfie by default; flip for others
         super.init()
         camera.delegate = self
@@ -953,6 +965,25 @@ final class EnrolmentModel: NSObject, ObservableObject {
     func captureScore(for pose: EnrolmentPose) -> Double? {
         lock.lock(); let s = captures[pose]?.score; lock.unlock()
         return s
+    }
+
+    /// A BANKED pass's review snapshot for one slot (the review set selector, feedback item 4): the wider
+    /// context crop + matcher-rect + score retained when that pass finished, keyed by its variant (`nil` =
+    /// the base set). nil when that set/slot has no banked snapshot. Same privacy posture as `review(for:)`:
+    /// in-memory only, never written, zeroed on every teardown path.
+    func bankedReview(for pose: EnrolmentPose, variant: String?) -> SlotReview? {
+        lock.lock(); let r = completedReviews[variant]?[pose]; lock.unlock()
+        return r
+    }
+
+    /// The sets recorded THIS SESSION, for the review screen's set selector (feedback item 4): the base
+    /// set first (always), then each banked eyewear variant in recorded order, then the active variant if
+    /// it is not banked yet. Main-thread display aggregate (reads the @Published mirrors).
+    var reviewSets: [String?] {
+        var sets: [String?] = [nil]
+        for v in completedVariants where !sets.contains(v) { sets.append(v) }
+        if let active = activeVariant, !sets.contains(active) { sets.append(active) }
+        return sets
     }
 
     /// DEV-ONLY: the transient seed-vs-best stat (`WindowStat`) for a slot's committed best-of-window, for the
@@ -1341,6 +1372,82 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
     }
 
+    /// Redo one slot OF A CHOSEN SET from the review screen (the set selector, feedback item 4). For the
+    /// ACTIVE set this is exactly `recapture(pose)`. For a BANKED set it first swaps that set back in as
+    /// the active pass — banking the current pass in its place, the mirror image of `beginVariant`'s
+    /// banking step, using the same in-memory stores — and then runs the SAME single-slot recapture
+    /// machinery, so the redo returns to review when it commits (it always starts from review). No new
+    /// state machine: a swap is two moves over `captures`/`completedCaptures` and their snapshot mirrors,
+    /// and everything stays inside the existing session-memory-only privacy invariant (ADR-0004).
+    /// No-op unless the model is at review, or for a set this session never recorded.
+    func retake(_ pose: EnrolmentPose, inSet variant: String?) {
+        lock.lock()
+        let active = workingVariant
+        lock.unlock()
+        if variant != active {
+            guard activateBankedSet(variant) else { return }
+        }
+        recapture(pose)
+    }
+
+    /// Swap a BANKED set in as the active pass (the review set selector's cross-set retake). Banks the
+    /// current pass exactly as `beginVariant` does (captures into `completedCaptures`, snapshots into
+    /// `completedReviews`/`completedThumbnails`, the variant name into `completedVariants`), then restores
+    /// the chosen set's captures into the per-slot `captures` dict and its snapshots into
+    /// `reviews`/`thumbnails`, and points `workingVariant`/`workingOccludesEyes` at the restored set so a
+    /// subsequent recapture commits with the right tags. Returns false (touching nothing) unless at
+    /// review and the set was actually recorded this session.
+    private func activateBankedSet(_ variant: String?) -> Bool {
+        lock.lock()
+        guard workingPhase == .review,
+              completedReviews[variant] != nil
+                || completedCaptures.contains(where: { $0.variant == variant }) else {
+            lock.unlock()
+            return false
+        }
+        // 1. Bank the active pass (mirror of `beginVariant`'s banking step).
+        let finishingVariant = workingVariant
+        let banked = Self.allPoses.compactMap { captures[$0] }
+        completedCaptures.append(contentsOf: banked)
+        completedReviews[finishingVariant] = reviews
+        // 2. Restore the chosen set: pull its captures OUT of the banked pool into the per-slot dict
+        //    (first capture per slot wins; a banked pass holds at most one per slot by construction).
+        var restored: [EnrolmentPose: QualityCapture] = [:]
+        var remaining: [QualityCapture] = []
+        for capture in completedCaptures {
+            if capture.variant == variant,
+               let slot = EnrolmentPose.allCases.first(where: { $0.name == capture.pose }),
+               restored[slot] == nil {
+                restored[slot] = capture
+            } else {
+                remaining.append(capture)
+            }
+        }
+        completedCaptures = remaining
+        captures = restored
+        reviews = completedReviews.removeValue(forKey: variant) ?? [:]
+        windowStats.removeAll()   // dev display state belongs to the pass that recorded it; drop on swap
+        captureWindow = nil
+        workingVariant = variant
+        // The restored set's eyewear context rides along so the redo's commit is tagged identically
+        // (a sunglasses set stays eyes-occluded). The base set is always eyes-visible.
+        workingOccludesEyes = restored.values.first?.occludesEyes ?? false
+        lock.unlock()
+        DispatchQueue.main.async {
+            // The same dance on the published mirrors: the finishing pass's thumbnails bank under its
+            // variant; the restored set's banked thumbnails become the active ones.
+            self.completedThumbnails[finishingVariant] = self.thumbnails
+            self.thumbnails = self.completedThumbnails.removeValue(forKey: variant) ?? [:]
+            if let finishingVariant, !self.completedVariants.contains(finishingVariant) {
+                self.completedVariants.append(finishingVariant)
+            }
+            if let variant { self.completedVariants.removeAll { $0 == variant } }
+            self.activeVariant = variant
+            self.windowingPose = nil
+        }
+        return true
+    }
+
     /// The person to persist from WHATEVER is currently captured, for the auto-save commit path (leave,
     /// completion, Next). Built from the already-committed captures (embeddings extracted at capture time),
     /// in canonical pose order, carrying the stable `personID` and the current trimmed name. PARTIALS are
@@ -1618,6 +1725,25 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let capture = QualityCapture(pose: w.slot.name, embedding: embedding,
                                      score: w.bestScore, yaw: w.bestYaw, pitch: w.bestPitch,
                                      variant: variant, occludesEyes: occludesEyes)
+
+        // ENCRYPTED FACE-CROP SIDECAR (ADR-0007 / PROTOCOL §4.8): the aligned matcher crop — the exact
+        // image the embedding above was just computed from, and the ONLY image this product ever
+        // persists — is sealed into the sidecar store under the new capture's id, right here while the
+        // crop is in memory. JPEG-encode (the plaintext exists only in this local buffer), seal, then
+        // zero the buffer. Never the full frame, never the wider context snapshot (the protocol rule).
+        // A write failure is logged loudly and the capture still commits: the sidecar is the audit
+        // artefact, the embedding is the recognition artefact, and a missing sidecar shows honestly in
+        // the gallery as a dashed placeholder rather than silently failing the enrolment.
+        if let sidecars {
+            do {
+                var jpeg = try ImageCodec.encodeJPEG(crop, quality: CorrectionService.sidecarJPEGQuality)
+                try sidecars.put(jpeg, forCaptureID: capture.id)
+                jpeg.resetBytes(in: 0..<jpeg.count)   // zero the local plaintext buffer
+            } catch {
+                log.error("sidecar write failed for capture \(capture.id.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+
         // The WIDER review snapshot: context crop + matcher-rect (for the dashed marker) + score. Memory only.
         let snapshot = makeReviewSnapshot(frame: w.bestFrame, face: w.bestFace, score: w.bestScore)
         // DEV instrumentation: the seed-vs-best stat for this committed window. Transient display state only —

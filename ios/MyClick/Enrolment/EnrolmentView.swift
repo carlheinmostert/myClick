@@ -52,13 +52,28 @@ struct EnrolmentView: View {
     /// release via MYCLICK_DEVELOPER), so the dependency is inert in a public build.
     @EnvironmentObject private var settings: AppSettings
 
+    /// Which set the REVIEW grid is showing (the set selector, feedback item 4), as a set token:
+    /// nil = follow the ACTIVE pass (the default whenever review is entered), otherwise the token of an
+    /// explicitly chosen set (`Self.baseSetToken` for the bare base set, the variant name for an eyewear
+    /// set). A token rather than a bare `String?` so "no explicit choice" and "the base set" stay distinct.
+    @State private var selectedSetToken: String?
+    /// The slot expanded to a larger look on the review screen (tap-to-expand), or nil when none is.
+    /// The Retake action lives on this expanded view and applies to the SELECTED set.
+    @State private var expandedPose: EnrolmentPose?
+
+    /// The selector token for the bare base set (its variant is `nil`, which the token must not be).
+    private static let baseSetToken = "\u{0000}base"
+
     /// New-enrolment initialiser. The name starts as a "Member XXXX" default the user can rename inline.
     /// There is no Confirm step — the person is auto-saved on every trigger (see `commit()`); "Next" in the
     /// app bar saves the current person and begins a fresh one without leaving the screen.
+    /// `sidecars` is the encrypted face-crop sidecar store each committed capture's aligned matcher crop
+    /// is sealed into (ADR-0007); nil disables sidecar persistence (previews/tests).
     init(pipeline: RecognitionPipeline,
+         sidecars: CaptureSidecarStoring? = nil,
          isNameTaken: @escaping (String, UUID) -> Bool = { _, _ in false },
          onSave: @escaping (EnrolledPerson) -> Void) {
-        _model = StateObject(wrappedValue: EnrolmentModel(pipeline: pipeline))
+        _model = StateObject(wrappedValue: EnrolmentModel(pipeline: pipeline, sidecars: sidecars))
         self.isNameTaken = isNameTaken
         self.onSave = onSave
     }
@@ -73,8 +88,10 @@ struct EnrolmentView: View {
     init(pipeline: RecognitionPipeline,
          recapturing person: EnrolledPerson,
          scopedTo variant: String? = nil,
+         sidecars: CaptureSidecarStoring? = nil,
          onSave: @escaping (EnrolledPerson) -> Void) {
-        let m = EnrolmentModel(pipeline: pipeline, existingID: person.id, name: person.name)
+        let m = EnrolmentModel(pipeline: pipeline, existingID: person.id, name: person.name,
+                               sidecars: sidecars)
         // Scope the session to the chosen set before the camera arms: preserve the other sets aside and point
         // the fresh pass at this set's eyewear context so the replacements are tagged identically.
         m.scopeRecapture(existing: person.captures, variant: variant)
@@ -136,8 +153,12 @@ struct EnrolmentView: View {
         }
         // Auto-save trigger #1 (completion / retake-return): when the flow reaches review — all cells
         // filled, or a re-taken cell refilled — commit the person immediately. Idempotent upsert.
+        // Any phase change also resets the review set selector to follow the ACTIVE set and closes an
+        // expanded look, so review always opens on the set that just finished.
         .onChange(of: model.phase) { _, newPhase in
             if newPhase == .review { commit() }
+            selectedSetToken = nil
+            expandedPose = nil
         }
         // Auto-save trigger #2 (leave): the core fix. The back button AND the left-edge back-swipe both end
         // in .onDisappear; commit BEFORE model.stop() zeroes the snapshots, so leaving SAVES the captured
@@ -490,13 +511,28 @@ struct EnrolmentView: View {
             Text(reviewHeading)
                 .font(.footnote).foregroundStyle(.secondary)
 
+            // The set selector (feedback item 4): one chip per set recorded this session — "Bare" plus
+            // each eyewear variant — switching which set's grid is shown below. Hidden while the session
+            // has only one set (nothing to switch). Selection reads via fill/weight, never colour.
+            if model.reviewSets.count > 1 {
+                setSelectorRow
+            }
+
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
                       spacing: 14) {
                 ForEach(EnrolmentModel.allPoses) { pose in
                     ReviewThumb(pose: pose,
-                                review: model.review(for: pose),
-                                devStat: devWindowStat(for: pose)) { model.recapture(pose) }
+                                review: reviewSnapshot(for: pose),
+                                devStat: selectedSetIsActive ? devWindowStat(for: pose) : nil) {
+                        expandedPose = pose   // tap-to-expand; Retake lives on the expanded look
+                    }
                 }
+            }
+            // The expanded look: the chosen slot's wider snapshot, larger, with its score and the
+            // per-pose Retake for the SELECTED set (a non-active set's redo swaps that set active and
+            // re-enters capture scoped to it).
+            .sheet(item: $expandedPose) { pose in
+                expandedLookSheet(pose)
             }
 
             // Glasses-aware enrolment (Refs #92): after the base set, offer to ADD named eyewear variants —
@@ -526,13 +562,114 @@ struct EnrolmentView: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// The review-grid heading. For the base set it's the plain "tap to re-take"; for a named variant pass
-    /// it names the pass so the operator knows these six looks are the eyewear set they just recorded.
+    /// The review-grid heading, naming the SELECTED set when it isn't the plain bare one so the operator
+    /// always knows which set's looks the grid is showing.
     private var reviewHeading: String {
-        if let variant = model.activeVariant {
-            return "\(variant.capitalized) — tap a look to re-take it"
+        if let variant = selectedSetVariant {
+            return "\(variant.capitalized) — tap a look to see it up close"
         }
-        return "Tap a look to re-take it"
+        return "Tap a look to see it up close"
+    }
+
+    // MARK: - Review set selector (feedback item 4)
+
+    /// The variant of the set the review grid is showing: the explicit chip choice when one was made,
+    /// otherwise the ACTIVE pass (the default whenever review is entered). `nil` = the bare base set.
+    private var selectedSetVariant: String? {
+        guard let token = selectedSetToken else { return model.activeVariant }
+        return token == Self.baseSetToken ? nil : token
+    }
+
+    /// Whether the selected set IS the active pass (whose snapshots live in the model's live stores; a
+    /// banked set's snapshots come from the banked mirrors instead).
+    private var selectedSetIsActive: Bool { selectedSetVariant == model.activeVariant }
+
+    /// The selected set's review snapshot for one slot: the live store for the active pass, the banked
+    /// mirror for any other recorded set.
+    private func reviewSnapshot(for pose: EnrolmentPose) -> SlotReview? {
+        selectedSetIsActive ? model.review(for: pose)
+                            : model.bankedReview(for: pose, variant: selectedSetVariant)
+    }
+
+    /// The display name of a set: "Bare" for the base set, the user-given variant name (first letter
+    /// uppercased, the rest as typed) otherwise.
+    private static func setDisplayName(_ variant: String?) -> String {
+        guard let variant, let first = variant.first else { return "Bare" }
+        return first.uppercased() + variant.dropFirst()
+    }
+
+    /// One chip per set recorded this session. Selection reads via fill/weight (house rule: no
+    /// colour-coding); tapping switches the grid to that set.
+    private var setSelectorRow: some View {
+        HStack(spacing: 8) {
+            ForEach(model.reviewSets, id: \.self) { variant in
+                let isSelected = (variant == selectedSetVariant)
+                Button {
+                    Haptics.tap()
+                    selectedSetToken = variant ?? Self.baseSetToken
+                } label: {
+                    Text(Self.setDisplayName(variant))
+                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                        .padding(.vertical, 6).padding(.horizontal, 12)
+                        .background(Color(.secondarySystemBackground)
+                            .opacity(isSelected ? 1.0 : 0.5), in: Capsule())
+                        .overlay(
+                            Capsule().stroke(Color.primary.opacity(isSelected ? 0.6 : 0.15),
+                                             lineWidth: isSelected ? 1.5 : 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(Self.setDisplayName(variant)) set\(isSelected ? ", showing" : "")")
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// The expanded look (tap-to-expand on the review grid): the slot's wider context snapshot drawn
+    /// large, its score, and the per-pose Retake applying to the SELECTED set. Retaking a non-active
+    /// set's pose swaps that set back in as the active pass and re-enters capture scoped to it (the
+    /// model's existing recapture machinery); the selector then follows the active set again.
+    private func expandedLookSheet(_ pose: EnrolmentPose) -> some View {
+        let snapshot = reviewSnapshot(for: pose)
+        return VStack(spacing: 16) {
+            Text("\(Self.setDisplayName(selectedSetVariant)) — \(pose.label.lowercased())")
+                .font(.headline)
+                .padding(.top, 20)
+
+            if let snapshot {
+                Image(decorative: snapshot.image, scale: 1, orientation: .up)
+                    .resizable()
+                    .scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .padding(.horizontal, 24)
+                if snapshot.score >= 0 {
+                    Text("Quality \(Int((snapshot.score * 100).rounded()))")
+                        .font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+                }
+            } else {
+                Text("No snapshot for this look.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+
+            Button {
+                let variant = selectedSetVariant
+                expandedPose = nil
+                selectedSetToken = nil   // follow the active set into (and back out of) the redo
+                model.retake(pose, inSet: variant)
+            } label: {
+                Label("Re-take this look", systemImage: "arrow.triangle.2.circlepath.camera")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .padding(.horizontal, 24)
+
+            Button("Close") { expandedPose = nil }
+                .font(.footnote)
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 16)
+        }
+        .presentationDetents([.medium])
     }
 
     // MARK: - Eyewear variants (review screen, Refs #92)
@@ -819,25 +956,14 @@ private struct ConstellationOverlay: View {
     let activeRecaptureSlot: EnrolmentPose?
     let onTapFilled: (EnrolmentPose) -> Void
 
-    /// How far out the cardinal cells sit, as a fraction of the smaller half-extent of the constellation
-    /// area. Tuned so the ring clears a centred face but stays inside the preview. A pure layout knob.
-    private static let ringFraction: CGFloat = 0.74
-
     var body: some View {
-        GeometryReader { geo in
-            let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
-            // The ring radius is a fraction of the smaller half-extent so the constellation stays square and
-            // inside the preview on any aspect; each cell's unit offset scales by this radius.
-            let radius = min(geo.size.width, geo.size.height) / 2 * Self.ringFraction
-            ForEach(EnrolmentModel.allPoses) { pose in
-                let off = pose.unitOffset
-                ConstellationCell(pose: pose,
-                                  image: thumbnails[pose],
-                                  isPulsing: windowingPose == pose || activeRecaptureSlot == pose,
-                                  onTap: { onTapFilled(pose) })
-                    .position(x: center.x + off.x * radius,
-                              y: center.y + off.y * radius)
-            }
+        // The shared `PoseConstellationLayout` places each cell at its true angle (one geometry for this
+        // overlay AND the person screen's sidecar gallery); this overlay only decides what a cell shows.
+        PoseConstellationLayout { pose in
+            ConstellationCell(pose: pose,
+                              image: thumbnails[pose],
+                              isPulsing: windowingPose == pose || activeRecaptureSlot == pose,
+                              onTap: { onTapFilled(pose) })
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.7), value: thumbnails.count)
     }
