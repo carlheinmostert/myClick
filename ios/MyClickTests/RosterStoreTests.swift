@@ -227,8 +227,9 @@ final class RosterStoreTests: XCTestCase {
         XCTAssertEqual(s.all().first?.captures.count, 1, "an unscored crop is refused")
     }
 
-    func test_appendCorrection_prunesToBestPerCell() throws {
-        // Correcting the SAME (pose, variant) cell twice keeps only the higher-score capture (best-per-cell).
+    func test_appendCorrection_prunesToBestCorrectionPerCell() throws {
+        // Correcting the SAME (pose, variant) cell twice keeps only the higher-score correction — within
+        // the correction class the best composite score wins the cell's CORRECTION seat (PROTOCOL §4.7).
         let s = tempStore()
         let p = EnrolledPerson(name: "A", captures: [])  // start empty so the cell math is unambiguous
         try s.add(p)
@@ -241,6 +242,27 @@ final class RosterStoreTests: XCTestCase {
         XCTAssertEqual(stored.captures.count, 1, "two corrections of one cell collapse to the best")
         let keptScore = try XCTUnwrap(stored.captures.first?.score)
         XCTAssertEqual(keptScore, 0.9, accuracy: 1e-9, "the higher-score capture is kept")
+    }
+
+    func test_appendCorrection_weakerCorrectionSurvivesAlongsideTheCellsSweep() throws {
+        // THE CORE OF ITEM 8 at the store seam: the cell's sweep capture outscores the incoming
+        // correction on photo quality, yet the correction lands and BOTH survive — the §4.7 two-seat
+        // budget (best sweep + best correction) means the proven-unrepresentative photo-score proxy can
+        // no longer silently discard direct recognisability evidence.
+        let s = tempStore()
+        let strongSweep = QualityCapture(pose: "downLeft", embedding: embedding(70),
+                                         score: 0.95, yaw: -0.3, pitch: -0.2)
+        let p = EnrolledPerson(name: "A", captures: [strongSweep])
+        try s.add(p)
+        let landedID = try s.appendCorrection(toPersonID: p.id, embedding: embedding(71),
+                                              pose: "downLeft", score: 0.6, yaw: -0.3, pitch: -0.2,
+                                              variant: nil, occludesEyes: false)
+        XCTAssertNotNil(landedID, "the weaker-scored correction LANDS (it has its own seat)")
+        let stored = try XCTUnwrap(s.all().first)
+        XCTAssertEqual(stored.captures.count, 2, "the cell holds both seats: sweep AND correction")
+        XCTAssertTrue(stored.captures.contains { $0.id == strongSweep.id },
+                      "the sweep capture is untouched — a correction never evicts a sweep")
+        XCTAssertTrue(stored.captures.contains { $0.id == landedID && $0.isCorrection })
     }
 
     func test_appendCorrection_capNeverEvictsPerCellBests() throws {
@@ -351,6 +373,87 @@ final class RosterStoreTests: XCTestCase {
         XCTAssertThrowsError(
             try store.appendCorrection(toPersonID: p.id, embedding: embedding(9.0),
                                        pose: "left", score: 0.9, yaw: 0, pitch: 0, variant: nil, occludesEyes: false))
+        XCTAssertEqual(try Data(contentsOf: url), originalBytes, "the original bytes are intact after refusal")
+
+        let asideFiles = try FileManager.default
+            .contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains(".unreadable-") }
+        for f in asideFiles { try? FileManager.default.removeItem(at: f) }
+    }
+
+    // MARK: - Remove one capture (steward control; device-feedback item 8)
+
+    func test_removeCapture_removesExactlyThatCapture_andPersists() throws {
+        let url = tempURL()
+        let crypto = isolatedCryptoKey()
+        let s1 = RosterStore(fileURL: url, cryptoKey: crypto)
+        let keep = capture(0.1, pose: "straight")
+        let taught = QualityCapture(pose: "left", embedding: embedding(80), score: 0.7,
+                                    yaw: 0.3, pitch: 0, isCorrection: true)
+        let p = EnrolledPerson(name: "A", captures: [keep, taught])
+        try s1.add(p)
+
+        try s1.removeCapture(personID: p.id, captureID: taught.id)
+        XCTAssertEqual(s1.all().first?.captures.map(\.id), [keep.id],
+                       "exactly the targeted capture is removed; the other survives")
+
+        // A fresh instance over the same file + key reads the removal back (it was saved, not just cached).
+        let s2 = RosterStore(fileURL: url, cryptoKey: crypto)
+        XCTAssertEqual(s2.all().first?.captures.map(\.id), [keep.id], "the removal persisted")
+    }
+
+    func test_removeCapture_unknownPersonThrows_andTouchesNothing() throws {
+        let s = tempStore()
+        let p = person("A")
+        try s.add(p)
+        XCTAssertThrowsError(
+            try s.removeCapture(personID: UUID(), captureID: p.captures[0].id),
+            "an unknown person id must fail loud"
+        ) { error in
+            XCTAssertTrue(error is RosterStore.UnknownPersonError, "the error names the unknown person")
+        }
+        XCTAssertEqual(s.all().first?.captures.count, 1, "nothing was touched")
+    }
+
+    func test_removeCapture_unknownCaptureThrows_typed_andTouchesNothing() throws {
+        // The capture MUST exist: a removal that did not happen is never reported as success (the person
+        // card's Remove must never leave the user believing a biometric was deleted when nothing changed).
+        let s = tempStore()
+        let p = person("A")
+        try s.add(p)
+        XCTAssertThrowsError(
+            try s.removeCapture(personID: p.id, captureID: UUID()),
+            "a capture id the person does not carry must fail loud, not silently no-op"
+        ) { error in
+            XCTAssertTrue(error is RosterStore.UnknownCaptureError, "the error is typed: unknown capture")
+        }
+        XCTAssertEqual(s.all().first?.captures.count, 1, "nothing was touched")
+    }
+
+    func test_removeCapture_shredsTheRemovedCapturesSidecar_only() throws {
+        let fake = FakeSidecarStore()
+        let s = tempStore(sidecars: fake)
+        let keep = capture(0.1, pose: "straight")
+        let taught = QualityCapture(pose: "left", embedding: embedding(81), score: 0.7,
+                                    yaw: 0.3, pitch: 0, isCorrection: true)
+        let p = EnrolledPerson(name: "A", captures: [keep, taught])
+        try s.add(p)
+        try s.removeCapture(personID: p.id, captureID: taught.id)
+        XCTAssertEqual(fake.allShredded, [taught.id],
+                       "exactly the removed capture's sidecar is crypto-shredded; the kept one survives")
+    }
+
+    func test_removeCapture_refusesWhenLoadFailureIsSet_failLoud() throws {
+        // The fail-loud guard is preserved: an unreadable-but-present roster must never be clobbered.
+        let url = tempURL()
+        let writer = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
+        let p = person("Original")
+        try writer.add(p)
+        let originalBytes = try Data(contentsOf: url)
+
+        let store = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
+        XCTAssertTrue(store.hasUnreadableRoster)
+        XCTAssertThrowsError(try store.removeCapture(personID: p.id, captureID: p.captures[0].id))
         XCTAssertEqual(try Data(contentsOf: url), originalBytes, "the original bytes are intact after refusal")
 
         let asideFiles = try FileManager.default

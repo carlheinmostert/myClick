@@ -215,12 +215,15 @@ final class RosterStore {
     ///     poison the set (§4.7 step 2). A loud refusal, never a silent skip.
     ///   - **Provenance stamped.** The appended capture is re-stamped `isCorrection = true` regardless of the
     ///     passed value, so the Matcher holds it to the stricter corrected-contribution bar (§4.7 step 3).
-    ///   - **Budget applied.** After appending, the set is pruned to the best capture per `(pose, variant)`
-    ///     cell (legacy-sentinel captures exempt — they keep their own identity until a real sweep replaces
-    ///     them) and bounded by the CELL-PROTECTED cap (`EnrolledPerson.budgeted`: the cap never evicts the
-    ///     sole best capture of an occupied cell; it binds only on surplus), so the corrected set stays
-    ///     inside the same false-accept ceiling as a sweep-only set (§4.7). Base sweep captures and
-    ///     corrections live in one set and are budgeted together.
+    ///   - **Budget applied.** After appending, the set is bounded by the §4.7 TWO-SEAT budget
+    ///     (`EnrolledPerson.budgeted`): each `(pose, variant)` cell holds at most two captures, one per
+    ///     provenance class — the best sweep capture and the best deliberate correction. A correction never
+    ///     evicts a sweep capture and a sweep capture never evicts a correction; within the correction
+    ///     class the best composite score wins the seat, so re-teaching the same look replaces the previous
+    ///     correction rather than piling on (legacy-sentinel captures exempt — they keep their own identity
+    ///     until a real sweep replaces them). The SEAT-PROTECTED cap never evicts any seat-holder of an
+    ///     occupied cell; it binds only on surplus. The corrected set stays inside the same false-accept
+    ///     ceiling as a sweep-only set (§4.7).
     ///
     /// Takes an already-extracted `embedding` plus the capture's pose/angles/score and builds the
     /// `QualityCapture` here: this CORE never holds an image. Embedding extraction and crop zeroing are the
@@ -234,9 +237,10 @@ final class RosterStore {
     ///
     /// Returns the new capture's id IF it survived the §4.4 budget — the key the caller persists the
     /// correction's face-crop sidecar under (ADR-0007: sidecar on successful teach only) — or `nil`
-    /// when the budget evicted the correction immediately (its cell already holds a stronger capture),
-    /// in which case there is nothing on disk to sidecar. Captures the budget evicts on the way in
-    /// (including a weaker same-cell sweep capture) have their sidecars shredded here, 1:1.
+    /// when the budget evicted the correction immediately (its cell's CORRECTION seat already holds a
+    /// stronger correction; the sweep seat can never displace it), in which case there is nothing on
+    /// disk to sidecar. Captures the budget evicts on the way in (a weaker same-cell correction losing
+    /// its seat) have their sidecars shredded here, 1:1.
     ///
     /// - Note: TODO — when multi-account / Click sync lands, add the explicit own-or-dependent ownership
     ///   check from §3 (the key hierarchy). For now, local roster membership alone satisfies §4.7 because
@@ -274,6 +278,43 @@ final class RosterStore {
             shredRemovedSidecars(before: before, after: budgeted)
             let survived = budgeted.contains { $0.id == correction.id }
             return survived ? correction.id : nil
+        }
+    }
+
+    /// Raised when a capture removal targets a capture id the person does not carry. Removal is a
+    /// deliberate steward act on a SPECIFIC capture (the person card's "Remove" under a taught look), so
+    /// a stale or wrong id is a loud, typed error — never a silent no-op that leaves the user believing
+    /// a biometric was deleted when nothing changed.
+    struct UnknownCaptureError: Error {
+        let personID: UUID
+        let captureID: UUID
+    }
+
+    /// Remove ONE capture from an EXISTING person — the steward-control path behind the person card's
+    /// "Remove" on a taught look (device-feedback item 8): the capture's embedding leaves the roster and
+    /// its encrypted face-crop sidecar is crypto-shredded with it (ADR-0007's 1:1 lifecycle, via the same
+    /// shred-diff every capture-dropping mutation funnels through). Fail-loud, both ways:
+    ///
+    ///   - **Existing person only.** An unknown `personID` throws `UnknownPersonError` and touches nothing.
+    ///   - **Capture must exist.** A `captureID` the person does not carry throws `UnknownCaptureError`
+    ///     and touches nothing — a removal that did not happen is never reported as success.
+    ///
+    /// Persists via `save()` before shredding (shred-after-save, never before: a failed save must not
+    /// have already destroyed a sidecar whose capture is still on disk).
+    func removeCapture(personID: UUID, captureID: UUID) throws {
+        try queue.sync {
+            guard let i = people.firstIndex(where: { $0.id == personID }) else {
+                throw UnknownPersonError(id: personID)
+            }
+            let before = people[i].captures
+            guard before.contains(where: { $0.id == captureID }) else {
+                throw UnknownCaptureError(personID: personID, captureID: captureID)
+            }
+            let after = before.filter { $0.id != captureID }
+            people[i].captures = after
+            try save()
+            // Sidecar lifecycle (ADR-0007): the removed capture's crop is crypto-shredded with it.
+            shredRemovedSidecars(before: before, after: after)
         }
     }
 

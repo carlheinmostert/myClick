@@ -40,15 +40,21 @@ public struct EnrolledPerson: Identifiable, Equatable, Codable, Sendable {
     public struct CaptureSet: Equatable, Sendable, Identifiable {
         /// `nil` for the base no-glasses set; the user-given name for an eyewear variant.
         public let variant: String?
-        /// How many captures (one per filled grid cell) this set carries.
+        /// How many captures this set carries IN TOTAL — sweep captures and deliberate corrections alike
+        /// (a contested cell counts both its seats).
         public let count: Int
+        /// How many of this set's captures are SWEEP captures (enrolment-session provenance,
+        /// `isCorrection == false`). The breakdown copy reads this so a person's taught corrections are
+        /// counted once under "taught", never folded into a set's count.
+        public let sweepCount: Int
         /// Stable id for SwiftUI `ForEach`: the variant name, or a fixed token for the base set.
         public var id: String { variant ?? "\u{0000}base" }
         /// Whether this is the mandatory no-glasses base set.
         public var isBase: Bool { variant == nil }
-        public init(variant: String?, count: Int) {
+        public init(variant: String?, count: Int, sweepCount: Int) {
             self.variant = variant
             self.count = count
+            self.sweepCount = sweepCount
         }
     }
 
@@ -58,13 +64,22 @@ public struct EnrolledPerson: Identifiable, Equatable, Codable, Sendable {
     /// present so the breakdown reads consistently for a base-only person ("bare N") and a base + variants one.
     public var captureSets: [CaptureSet] {
         var counts: [String?: Int] = [:]
+        var sweepCounts: [String?: Int] = [:]
         var order: [String?] = [nil]   // base always leads, even when it has zero captures (defensive)
         for capture in captures {
             if counts[capture.variant] == nil && capture.variant != nil { order.append(capture.variant) }
             counts[capture.variant, default: 0] += 1
+            if !capture.isCorrection { sweepCounts[capture.variant, default: 0] += 1 }
         }
-        return order.map { CaptureSet(variant: $0, count: counts[$0] ?? 0) }
+        return order.map {
+            CaptureSet(variant: $0, count: counts[$0] ?? 0, sweepCount: sweepCounts[$0] ?? 0)
+        }
     }
+
+    /// How many of this person's captures are DELIBERATE CORRECTIONS (`isCorrection == true`), across
+    /// every set. Drives the "taught N" tail of the capture-breakdown copy (device-feedback item 8) —
+    /// shown only when nonzero. A display/UI aggregate — recognition reads `embeddings`, never this.
+    public var taughtCount: Int { captures.lazy.filter(\.isCorrection).count }
 
     // MARK: - Correction budget (PROTOCOL §4.7, spec §16)
 
@@ -77,12 +92,13 @@ public struct EnrolledPerson: Identifiable, Equatable, Codable, Sendable {
 
     /// The default bound on SURPLUS captures per person. A correction grows the template set, and §4.4 is
     /// explicit that more templates raise the aggregate false-accept rate, so the set is bounded — but the
-    /// cap binds ONLY on surplus beyond the per-cell bests (`budgeted` never evicts the sole best capture
-    /// of an occupied `(pose, variant)` cell; cell representation is protected, PROTOCOL §4.7). 30 is a
-    /// TUNABLE FIRST GUESS for that surplus bound. Note it is NOT "comfortably above" a full multi-variant
-    /// grid — 10 grid cells × 3 eyewear variants is 30 per-cell bests already — which is exactly why the
-    /// cap is a surplus bound and not a ceiling on cell representation: a fully-swept multi-variant person
-    /// is never trimmed by it, only uncollapsed extras (legacy-migrated captures) are.
+    /// cap binds ONLY on surplus beyond the per-seat bests (`budgeted` never evicts any SEAT-HOLDER of an
+    /// occupied `(pose, variant)` cell — neither its best sweep capture nor its best correction; seat
+    /// representation is protected, PROTOCOL §4.7). 30 is a TUNABLE FIRST GUESS for that surplus bound.
+    /// Note it is NOT "comfortably above" a full multi-variant grid — 10 grid cells × 3 eyewear variants
+    /// is 30 seated sweep captures already, before any correction seats — which is exactly why the cap is
+    /// a surplus bound and not a ceiling on seat representation: a fully-swept multi-variant person is
+    /// never trimmed by it, only uncollapsed extras (legacy-migrated captures) are.
     // TODO(tune-on-bench): max captures per person — calibrate the cap on the labelled bench set (spec §16).
     public static let defaultMaxCapturesPerPerson = 30
 
@@ -90,54 +106,65 @@ public struct EnrolledPerson: Identifiable, Equatable, Codable, Sendable {
     /// side-effect free so it is unit-testable without a roster store, keychain, or disk. Two bounds, in
     /// order (both normative in PROTOCOL §4.7):
     ///
-    ///   1. **Prune to the best capture per angle cell.** A cell is a `(pose, variant)` pair: the same look
-    ///      under the same eyewear context. For each cell, only the highest-`score` capture is kept, so a
-    ///      correction REPLACES rather than piles onto the existing capture for that angle, and the set does
-    ///      not grow without bound as the same look is corrected repeatedly. Base sweep captures and
-    ///      corrections live in the same set and prune together (a stronger correction can evict a weaker
-    ///      sweep capture of the same cell, and vice versa). Ties (equal score) keep the first occurrence,
-    ///      so a later equal-score correction does not needlessly churn the set.
+    ///   1. **Two seats per (pose, variant) cell.** A cell is a `(pose, variant)` pair: the same look
+    ///      under the same eyewear context. Each cell holds at most TWO captures, one per provenance
+    ///      class: the best SWEEP capture (enrolment-session provenance, `isCorrection == false`) and the
+    ///      best DELIBERATE CORRECTION (correction provenance, `isCorrection == true`). Within each
+    ///      provenance class the best composite `score` wins its seat, so a new correction replaces the
+    ///      previous correction for that cell rather than piling onto it, and the set stays bounded at
+    ///      <= 2 captures per cell. A correction NEVER evicts a sweep capture, and a sweep capture NEVER
+    ///      evicts a correction — the seats are separate. The separation is the point: at teach time,
+    ///      every stored capture has just FAILED to clear the matching bar against the corrected face, so
+    ///      a deliberate correction is direct recognisability evidence that the photo-quality score — a
+    ///      proxy — must not silently discard. The second seat changes only the budget, not the matching
+    ///      composition: a seated correction still carries the stricter corrected contribution bar
+    ///      (PROTOCOL §7.1's tier mechanism, unchanged). Ties (equal score) keep the first occurrence,
+    ///      so a later equal-score capture does not needlessly churn its seat.
     ///      **Legacy exemption:** captures carrying the `legacyPoseSentinel` pose are exempt from this
-    ///      collapse — each keeps its own identity. They all share one sentinel cell only because their real
-    ///      poses were never measured; collapsing them to one would throw away N-1 genuinely distinct looks
-    ///      the first time a migrated person is corrected. They stay until a real sweep replaces them.
-    ///   2. **Cell-protected hard cap.** If still over `maxCaptures`, evict the lowest-`score` captures —
-    ///      but NEVER the sole best capture of an occupied `(pose, variant)` cell. Cell representation is
-    ///      protected: the cap binds only on SURPLUS beyond the per-cell bests (with the legacy exemption,
-    ///      surplus means extra legacy captures beyond the sentinel cell's best). If the per-cell bests
-    ///      alone exceed `maxCaptures`, nothing is evicted — coverage wins over the cap.
+    ///      collapse — each keeps its own identity. They all share one sentinel cell only because their
+    ///      real poses were never measured; collapsing them by a pose they never measured would discard
+    ///      coverage blindly. They stay until a real sweep replaces them.
+    ///   2. **Seat-protected hard cap.** If still over `maxCaptures`, evict the lowest-`score` captures —
+    ///      but NEVER any seat-holder of an occupied `(pose, variant)` cell, neither its best sweep
+    ///      capture nor its best correction. Seat representation is protected: the cap binds only on
+    ///      SURPLUS beyond the seated captures (with the legacy exemption, surplus means extra legacy
+    ///      captures beyond the sentinel cell's seats), so capacity pressure can never silently erase an
+    ///      angle or variant the set had covered. If the seated captures alone exceed `maxCaptures`,
+    ///      nothing is evicted — coverage wins over the cap.
     ///
     /// The `-1` unknown-score sentinel (legacy / unscored captures) sorts LOWEST, so among the surplus an
     /// unscored capture is evicted before any scored one — correct, since we cannot vouch for its quality.
     /// Capture ORDER among the survivors is preserved (stable), so the on-disk shape stays predictable.
     public static func budgeted(_ captures: [QualityCapture],
                                 maxCaptures: Int = defaultMaxCapturesPerPerson) -> [QualityCapture] {
-        struct Cell: Hashable { let pose: String; let variant: String? }
+        /// One seat: a `(pose, variant)` cell split by provenance class, so a cell's sweep seat and its
+        /// correction seat are tracked (and protected) independently (PROTOCOL §4.7's two-seat budget).
+        struct Seat: Hashable { let pose: String; let variant: String?; let isCorrection: Bool }
 
-        // 1. Per-cell collapse. Track the best capture of EVERY occupied cell (legacy cells included —
+        // 1. Per-seat collapse. Track the best capture of EVERY occupied seat (legacy seats included —
         //    their best is the cap-protected representative below), but only non-legacy captures collapse:
         //    every legacy capture survives this step on its own.
-        var bestIndexForCell: [Cell: Int] = [:]
+        var bestIndexForSeat: [Seat: Int] = [:]
         for (i, c) in captures.enumerated() {
-            let cell = Cell(pose: c.pose, variant: c.variant)
-            if let j = bestIndexForCell[cell] {
+            let seat = Seat(pose: c.pose, variant: c.variant, isCorrection: c.isCorrection)
+            if let j = bestIndexForSeat[seat] {
                 // Strictly-greater replaces, so equal scores keep the earlier capture (no needless churn).
-                if c.score > captures[j].score { bestIndexForCell[cell] = i }
+                if c.score > captures[j].score { bestIndexForSeat[seat] = i }
             } else {
-                bestIndexForCell[cell] = i
+                bestIndexForSeat[seat] = i
             }
         }
         // Re-emit step-1 survivors in original (stable) order: every legacy capture survives (exempt from
-        // collapse); a non-legacy capture survives only as the best of its cell.
-        let cellBests = Set(bestIndexForCell.values)
+        // collapse); a non-legacy capture survives only as the holder of its seat.
+        let seatHolders = Set(bestIndexForSeat.values)
         let pruned = captures.indices.filter { i in
-            captures[i].pose == legacyPoseSentinel || cellBests.contains(i)
+            captures[i].pose == legacyPoseSentinel || seatHolders.contains(i)
         }
 
-        // 2. Cell-protected hard cap: evict lowest-score SURPLUS only. The best capture of every occupied
+        // 2. Seat-protected hard cap: evict lowest-score SURPLUS only. Every seat-holder of every occupied
         //    cell is protected; if the protected set alone exceeds the cap, nothing is evicted.
         guard pruned.count > maxCaptures, maxCaptures >= 0 else { return pruned.map { captures[$0] } }
-        let surplus = pruned.filter { !cellBests.contains($0) }
+        let surplus = pruned.filter { !seatHolders.contains($0) }
         let overflow = pruned.count - maxCaptures
         let evicted = Set(
             surplus

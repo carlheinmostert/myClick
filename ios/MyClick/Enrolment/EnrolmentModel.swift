@@ -620,8 +620,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// replace. The scoped set's old SWEEP captures are dropped — the fresh pass replaces them — but the
     /// scoped set's deliberate CORRECTIONS (`isCorrection`; PROTOCOL §4.7) always SURVIVE (review finding 8):
     /// a correction is an explicit user act, not a sweep artefact, so a bare-set redo must not silently
-    /// destroy it. Surviving corrections then compete per-cell against the fresh captures as normal. The
-    /// contract the people card promises is: replace this set's sweep, keep everything else.
+    /// destroy it. Surviving corrections then compete for their CORRECTION seats as normal (the §4.7
+    /// two-seat budget: a cell holds the best sweep capture AND the best correction; the fresh sweep can
+    /// never displace a seated correction). The contract the people card promises is: replace this set's
+    /// sweep, keep everything else.
     ///
     /// - Parameters:
     ///   - existing: the existing person's full capture set (every set), read once to split.
