@@ -16,7 +16,8 @@ Visual companions live alongside this document. The mermaid source is in [docs/d
 6. [Commercial entities (D3)](#6-commercial-entities-d3)
 7. [RPC surface (D4)](#7-rpc-surface-d4)
 8. [Access control (D5)](#8-access-control-d5)
-9. [Open and parked decisions](#9-open-and-parked-decisions)
+9. [On-device persistence: the pocket journal](#9-on-device-persistence-the-pocket-journal)
+10. [Open and parked decisions](#10-open-and-parked-decisions)
 
 ---
 
@@ -314,25 +315,35 @@ v1 authentication is Supabase email magic link only. There are no federated logi
 
 The login path is separate from the platform cryptography. Login is email; the crypto is the Secure Enclave plus iCloud Keychain (PROTOCOL.md §3, §9). The two share no secret. An email compromise therefore exposes metadata and membership — the social and institutional graph the server already concedes it can see (PROTOCOL.md §5.3) — but never a biometric, because the keys that decrypt embeddings are not reachable through the login.
 
-## 9. Open and parked decisions
+## 9. On-device persistence: the pocket journal
+
+Everything above lives on the server. One persistent store lives only on the device: the encrypted pocket journal, the record of captures sitting in the pocket awaiting Light Table review. Its encryption posture and lifecycle are governed elsewhere (ADR-0005 and the protocol's capture-posture section); this section documents only app-domain fields that ride inside it.
+
+### 9.1 `displayOrder` (2026-06-10, issue #153)
+
+Each pocket item carries a `displayOrder`: a sortable `Double` in createdAt-timestamp space. It is assigned at capture as append-at-end (the new item lands after every existing key), and rewritten when a take-back splices a frame back into the strip — the splice writes the midpoint between the two neighbours' keys. The effect is that the strip order a user curates on the Light Table is the order the strip reopens in after an app relaunch.
+
+`displayOrder` is privacy-inert review-UX metadata. It is stored inside the encrypted pocket journal alongside the item it orders; it carries no biometric material, changes no key, lane, or capture state, and nothing about it is server-visible. That is why this field is documented here and PROTOCOL.md is unchanged: the protocol's section-2 canonical-model boundary scopes it to cryptographic constructs and server-visible data flows, and `displayOrder` crosses neither line.
+
+## 10. Open and parked decisions
 
 These are the edges of what is designed, recorded so an auditor sees them.
 
-### 9.1 Protocol touch-ups to fold into PROTOCOL.md
+### 10.1 Protocol touch-ups to fold into PROTOCOL.md
 
 - **§3 — content-key indirection is uniform.** The text reads as though a child's embedding exists as two full ciphertext copies. The storage model stores one embedding ciphertext plus small content-key wraps (see [section 4.1](#41-the-wrap-chain)). §3 should be tightened to match.
 - **§1.2 — name the lock-screen-camera surface.** The conceded surfaces should explicitly name the lock-screen camera flow (described in PROTOCOL.md §7.5).
 - **§5.5 — clarify the per-person figure.** The roughly 12 KB per person is the *plaintext* size of the six-template set; ciphertext is modestly larger. The text should say so.
 
-### 9.2 Billing channels (business and Apple-policy decision, pending)
+### 10.2 Billing channels (business and Apple-policy decision, pending)
 
 The likely shape is hybrid: individuals via Apple IAP, schools via web or invoice. This is a business and Apple-policy decision, not an engineering one, and it is not yet locked. The data model is already provider-agnostic (`Subscription.provider`), so the model is not blocked on this decision.
 
-### 9.3 Auth doc updates pending
+### 10.3 Auth doc updates pending
 
 v1 is email magic link only. Several documents still describe a different posture and should be updated to email-primary: the founding brief, the UX spec (§3.1 currently reads "Sign in with Apple (or email fallback)"), and `CLAUDE.md`.
 
-### 9.4 v2 deferrals carried from the protocol
+### 10.4 v2 deferrals carried from the protocol
 
 - **Metadata-hiding.** Sealed-sender-style protection that would blind the server to the social graph and timing (PROTOCOL.md §10).
 - **Premises-encryption.** Hiding premises locations from the server; deferred alongside the rest of metadata-hiding (PROTOCOL.md §5.5, §10).
