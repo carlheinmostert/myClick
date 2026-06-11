@@ -19,6 +19,11 @@ let package = Package(
                 .product(name: "RecognitionKit", package: "RecognitionKit")
             ],
             path: "Sources/TestBenchRunner"
+        ),
+        .testTarget(
+            name: "TestBenchRunnerTests",
+            dependencies: ["TestBenchRunner"],
+            path: "Tests/TestBenchRunnerTests"
         )
     ]
 )

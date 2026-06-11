@@ -185,6 +185,98 @@ final class MatcherTests: XCTestCase {
                              "the occluded bar must be strictly stricter than the base bar")
     }
 
+    // MARK: - Qualifying-rank (review finding 6): rank and report by the best QUALIFYING score
+    //
+    // A capture that FAILED its own stricter bar must neither pick the winner nor inflate the reported
+    // similarity. Persons are ranked by their best QUALIFYING cosine (max among captures that cleared
+    // their own bar), and `similarity` reports that qualifying score for the winner. The raw
+    // bar-ignoring max stays telemetry-only (`bestPerson`/`bestScore`).
+
+    func test_subBarOccludedCapture_doesNotSteerWinner_norInflateSimilarity() {
+        // The finding's worked example. Person A: sunglasses at 0.54 — below its own 0.55 occluded bar
+        // (NOT qualifying) — plus a bare 0.41 that qualifies at the base 0.40. Person B: a bare 0.50,
+        // qualifying. Ranking by raw best would crown A at 0.54; ranking by QUALIFYING best must crown
+        // B at 0.50 (A's qualifying best is only 0.41).
+        let a = EnrolledPerson(name: "A", captures: [capCosine(0.54, occludesEyes: true),
+                                                     capCosine(0.41, occludesEyes: false)])
+        let b = EnrolledPerson(name: "B", captures: [capCosine(0.50, occludesEyes: false)])
+        // Order A first so a raw-best ranking would wrongly pick A.
+        let r = defaultTiers().match(probeE0(), against: [a, b])
+
+        XCTAssertTrue(r.isMatch)
+        XCTAssertEqual(r.person?.name, "B",
+                       "the winner is ranked by QUALIFYING best (B 0.50 > A 0.41), not raw best (A 0.54)")
+        XCTAssertEqual(r.similarity, 0.50, accuracy: 1e-5,
+                       "similarity reports the winner's qualifying score, never a sub-bar cosine")
+        // Telemetry is unchanged: A's raw 0.54 is still the unconditional best.
+        XCTAssertEqual(r.bestPerson?.name, "A", "telemetry: A is still the top RAW scorer")
+        XCTAssertEqual(r.bestScore, 0.54, accuracy: 1e-5, "telemetry: the bar-ignoring raw max")
+    }
+
+    func test_similarityIsBestQualifying_notRawBest_forTheMatchedPerson() {
+        // Sole candidate A: a sub-bar sunglasses 0.54 (below the 0.55 occluded bar) plus a qualifying
+        // bare 0.41. A matches — via the bare capture — and the reported similarity must be the
+        // QUALIFYING 0.41, not the failed capture's 0.54.
+        let a = EnrolledPerson(name: "A", captures: [capCosine(0.54, occludesEyes: true),
+                                                     capCosine(0.41, occludesEyes: false)])
+        let r = defaultTiers().match(probeE0(), against: [a])
+        XCTAssertTrue(r.isMatch)
+        XCTAssertEqual(r.person?.name, "A")
+        XCTAssertEqual(r.similarity, 0.41, accuracy: 1e-5,
+                       "similarity == best QUALIFYING score; the sub-bar 0.54 must not inflate it")
+        XCTAssertEqual(r.bestScore, 0.54, accuracy: 1e-5,
+                       "rawBest remains pure telemetry on bestScore")
+    }
+
+    func test_decide_replaysMatchExactly_overClassBests() {
+        // The bench threshold sweep replays the decision via `classBests` + `decide`. Pin that the
+        // replay agrees with `match` on winner identity, both when the tier changes the winner and
+        // when nobody qualifies.
+        let a = EnrolledPerson(name: "A", captures: [capCosine(0.54, occludesEyes: true),
+                                                     capCosine(0.41, occludesEyes: false)])
+        let b = EnrolledPerson(name: "B", captures: [capCosine(0.50, occludesEyes: false)])
+        let roster = [a, b]
+        let m = defaultTiers()
+        let probe = probeE0()
+
+        let viaMatch = m.match(probe, against: roster)
+        let bests = roster.map { Matcher.classBests(of: probe, for: $0) }
+        let viaDecide = m.decide(bests)
+        XCTAssertEqual(viaDecide?.index, 1, "decide picks B, same as match")
+        XCTAssertEqual(roster[viaDecide!.index].name, viaMatch.person?.name)
+        XCTAssertEqual(viaDecide!.qualifyingBest, viaMatch.similarity, accuracy: 1e-9,
+                       "the replayed qualifying score IS the reported similarity")
+
+        // Raise the base bar past everyone: both folds must agree on "no match".
+        let strict = Matcher(threshold: 0.60)
+        XCTAssertFalse(strict.match(probe, against: roster).isMatch)
+        XCTAssertNil(strict.decide(roster.map { Matcher.classBests(of: probe, for: $0) }))
+    }
+
+    func test_classBests_bucketsByFlagCombination() {
+        // Each capture lands in exactly one of the four (occludesEyes, isCorrection) buckets, max per
+        // bucket, and rawBest is the overall bar-ignoring max.
+        let person = EnrolledPerson(name: "A", captures: [
+            capCorrection(0.20, isCorrection: false),                       // bare
+            capCorrection(0.30, isCorrection: false),                       // bare (max wins)
+            capCorrection(0.45, isCorrection: false, occludesEyes: true),   // occluded
+            capCorrection(0.50, isCorrection: true),                        // corrected
+            capCorrection(0.60, isCorrection: true, occludesEyes: true),    // occluded+corrected
+        ])
+        let bests = Matcher.classBests(of: probeE0(), for: person)
+        XCTAssertEqual(bests.bare ?? -1, 0.30, accuracy: 1e-5)
+        XCTAssertEqual(bests.occluded ?? -1, 0.45, accuracy: 1e-5)
+        XCTAssertEqual(bests.corrected ?? -1, 0.50, accuracy: 1e-5)
+        XCTAssertEqual(bests.occludedCorrected ?? -1, 0.60, accuracy: 1e-5)
+        XCTAssertEqual(bests.rawBest ?? -1, 0.60, accuracy: 1e-5)
+
+        // A class with no captures stays nil (distinct from a -1 cosine).
+        let bareOnly = Matcher.classBests(of: probeE0(), for: EnrolledPerson(name: "B", captures: [cap(0.5)]))
+        XCTAssertNil(bareOnly.occluded)
+        XCTAssertNil(bareOnly.corrected)
+        XCTAssertNil(bareOnly.occludedCorrected)
+    }
+
     // MARK: - Correction trust tier (isCorrection; PROTOCOL §4.7 / slice d1)
     //
     // A CORRECTED capture is held to the STRICTER `correctedThreshold` (0.50), not the base 0.40. A

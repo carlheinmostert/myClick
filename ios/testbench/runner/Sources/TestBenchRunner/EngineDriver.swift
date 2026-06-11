@@ -17,8 +17,11 @@ import RecognitionKit
 // the same value the app's `RecognitionConfig.matchThreshold` derives from — so the per-photo
 // sidecar decision matches exactly what the phone app produces. (It was previously hardcoded to
 // 0.7; the app now ships 0.30, and the bench must track the app, not a stale constant.) The
-// threshold SWEEP is independent of this single value: it re-classifies each ground-truth face at a
-// range of thresholds using the per-face best score/person, which are threshold-independent.
+// threshold SWEEP is independent of this single value: it re-DECIDES each ground-truth face at a
+// range of base thresholds using the per-face tier sufficient statistics (`Matcher.ClassBests` per
+// roster person, recorded below via `TierRecordingPipeline`), which are threshold-independent —
+// the per-capture occluded/corrected bars are applied at sweep time by the production
+// `Matcher.decide`, so the sweep describes the shipped tier-aware matcher exactly.
 
 let RECOGNITION_THRESHOLD: Double = Matcher.defaultThreshold
 
@@ -29,10 +32,13 @@ enum PipelineError: Error {
     case cannotLoadImage(URL)
 }
 
-/// Builds the recognition engine for a run. One per photo is fine — the heavy
-/// state (the CoreML embedder) is a shared singleton inside FaceEmbedder.
-private func makeEngine() -> RecognitionEngine {
-    RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: RECOGNITION_THRESHOLD))
+/// Builds the recognition engine for a run, with the bench's tier-telemetry recorder wrapped around
+/// the production pipeline (recognition behaviour unchanged — every call delegates). One per photo
+/// is fine — the heavy state (the CoreML embedder) is a shared singleton inside FaceEmbedder.
+private func makeEngine(recorder: MatchTierRecorder) -> RecognitionEngine {
+    RecognitionEngine(pipeline: TierRecordingPipeline(
+        inner: DefaultRecognitionPipeline(threshold: RECOGNITION_THRESHOLD),
+        recorder: recorder))
 }
 
 /// Loads the recognition roster for a run.
@@ -76,14 +82,17 @@ func runViewfinderPipeline(
 ) throws -> [FaceResult] {
     guard let raw = loadRawCGImage(imageURL) else { throw PipelineError.cannotLoadImage(imageURL) }
     let orientation = exifOrientation(of: imageURL)
-    let engine = makeEngine()
+    let recorder = MatchTierRecorder()
+    let engine = makeEngine(recorder: recorder)
     guard let faces = engine.recognizeLive(in: raw, orientation: orientation,
                                            against: roster) else {
         // nil = detector failed (fail-closed). Surface it as a thrown error so the
         // caller skips the photo, matching the previous behaviour.
         throw PipelineError.cannotLoadImage(imageURL)
     }
-    return facesInStableOrder(faces.map { faceResult($0, in: raw, orientation: orientation) })
+    return facesInStableOrder(attachTierScores(faces, recorder: recorder).map {
+        faceResult($0.face, tierScores: $0.tiers, in: raw, orientation: orientation)
+    })
 }
 
 /// THOROUGH path: `RecognitionEngine.recognizeStill`. Mirrors the post-shutter still.
@@ -93,12 +102,31 @@ func runPostShutterPipeline(
 ) throws -> [FaceResult] {
     guard let raw = loadRawCGImage(imageURL) else { throw PipelineError.cannotLoadImage(imageURL) }
     let orientation = exifOrientation(of: imageURL)
-    let engine = makeEngine()
+    let recorder = MatchTierRecorder()
+    let engine = makeEngine(recorder: recorder)
     guard let faces = engine.recognizeStill(in: raw, orientation: orientation,
                                             against: roster) else {
         throw PipelineError.cannotLoadImage(imageURL)
     }
-    return facesInStableOrder(faces.map { faceResult($0, in: raw, orientation: orientation) })
+    return facesInStableOrder(attachTierScores(faces, recorder: recorder).map {
+        faceResult($0.face, tierScores: $0.tiers, in: raw, orientation: orientation)
+    })
+}
+
+/// Re-joins the recorded per-probe tier statistics to the engine's returned faces. The engine calls
+/// `match()` once per face that embedded successfully, in face order; an embed-failed face never
+/// reaches `match()` and gets `nil` here (it is a fail-closed stranger at EVERY threshold, which the
+/// sweep already honours via its `-1` bestScore / missing tier stats).
+private func attachTierScores(_ faces: [RecognizedFace],
+                              recorder: MatchTierRecorder)
+    -> [(face: RecognizedFace, tiers: [PersonTierScores]?)] {
+    var next = 0
+    return faces.map { face in
+        if face.embedFailed { return (face, nil) }
+        guard next < recorder.calls.count else { return (face, nil) }   // defensive; should not happen
+        defer { next += 1 }
+        return (face, recorder.calls[next])
+    }
 }
 
 /// Maps a `RecognizedFace` (PIXEL rect, top-left origin, in the UPRIGHT image) to
@@ -108,6 +136,7 @@ func runPostShutterPipeline(
 /// width/height swapped when the EXIF orientation is a quarter turn. We derive it
 /// from the raw image + orientation so we never have to re-render the upright pixels.
 private func faceResult(_ face: RecognizedFace,
+                        tierScores: [PersonTierScores]?,
                         in raw: CGImage,
                         orientation: CGImagePropertyOrientation) -> FaceResult {
     let (uw, uh) = uprightSize(rawWidth: raw.width, rawHeight: raw.height, orientation: orientation)
@@ -124,7 +153,8 @@ private func faceResult(_ face: RecognizedFace,
                       score: face.similarity,
                       name: face.personName,
                       bestPerson: face.bestPersonName,
-                      bestScore: face.bestScore)
+                      bestScore: face.bestScore,
+                      tierScores: tierScores)
 }
 
 /// Orders detected faces by position so a face's array index is a STABLE identity
