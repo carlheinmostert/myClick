@@ -135,6 +135,21 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ---
 
+### 8. Corrections vs occupied cells — evidence must beat the photo-score proxy
+
+**Status:** **stacked — needs a decision (options below).**
+
+**Origin (2026-06-11, Carl's design probe).** The correction feature exists for faces that were NOT recognised — but if the failing look's grid cell is already occupied, the correction must beat the incumbent on the photo-quality composite to survive prune-best-per-cell. A posed sweep capture often outscores a candid real-life correction on photo quality, so the correction can be silently discarded in exactly the case where the incumbent is proven unrepresentative. Key observation: at teach time, every stored capture — including the cell incumbent — has just failed to clear the matching bar against the corrected face (that is why it was blurred). The correction is direct recognisability evidence; the photo score is only a proxy. Empty-cell corrections (the common, self-targeting case) are unaffected — they only need the 0.5 quality gate.
+
+**Options:**
+- **A — evidence wins:** a taught correction always replaces its cell's incumbent. Clean, bounded as today; risk: an edge-of-cell miss can evict an incumbent that still covers the cell centre.
+- **B — contested cells hold both (recommended):** a cell may hold one sweep capture AND one best correction. Max-over-captures means recall only improves; bounded at <= 2 per cell; corrections keep the stricter 0.50 bar; nothing proven-useful evaporates. Requires a small protocol §4.7 budget amendment (prune-best-per-cell -> per-cell {best sweep + best correction}), shipped with the change per the triggering-feature rule.
+- **C — status quo:** keep best-per-cell on photo score; revisit after the bench representativeness work (#87).
+
+**Related:** spec §25 open dial "window selection / embedding-agreement check"; issue #87; the bench's photo-quality-vs-recognisability regression (spec §3).
+
+---
+
 ## Shipped
 
 Batch 1 (2026-06-09) — all four shipped to `staging`, awaiting Carl's device validation:
