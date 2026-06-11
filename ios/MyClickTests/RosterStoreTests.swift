@@ -1,4 +1,5 @@
 import XCTest
+import CoreGraphics
 import RecognitionKit
 @testable import MyClick
 
@@ -580,5 +581,141 @@ final class RosterStoreTests: XCTestCase {
         wait(for: [writer, reader], timeout: 30)
         // If we got here without an EXC_BAD_ACCESS the serialisation held; the roster ends consistent.
         XCTAssertTrue(s.all().isEmpty, "every added person was also deleted, leaving an empty roster")
+    }
+
+    // MARK: - Sidecar shred lifecycle (ADR-0007 / PROTOCOL §4.8: 1:1, no orphans)
+
+    /// Observes the shred/reconcile calls the roster store makes, in the protocol+fake test style. No
+    /// crypto, no disk — the store's own behaviour is covered by `CaptureSidecarStoreTests`.
+    private final class FakeSidecarStore: CaptureSidecarStoring {
+        private(set) var shredded: [Set<UUID>] = []
+        private(set) var reconciledWith: [Set<UUID>] = []
+        var allShredded: Set<UUID> { shredded.reduce(into: Set<UUID>()) { $0.formUnion($1) } }
+        func put(_ jpegData: Data, forCaptureID id: UUID) throws {}
+        func loadImage(forCaptureID id: UUID) throws -> CGImage { throw StoreError.itemNotFound(id) }
+        func hasSidecar(forCaptureID id: UUID) -> Bool { false }
+        func shred(captureIDs: Set<UUID>) { shredded.append(captureIDs) }
+        func reconcile(liveCaptureIDs: Set<UUID>) { reconciledWith.append(liveCaptureIDs) }
+        func loadImageForReEmbedding(forCaptureID id: UUID) throws -> CGImage {
+            throw StoreError.itemNotFound(id)
+        }
+        func stats() -> (count: Int, bytes: Int) { (0, 0) }
+    }
+
+    private func tempStore(sidecars: CaptureSidecarStoring) -> RosterStore {
+        RosterStore(fileURL: tempURL(), cryptoKey: isolatedCryptoKey(), sidecars: sidecars)
+    }
+
+    func test_upsert_replacingCaptures_shredsTheReplacedIds_only() throws {
+        let fake = FakeSidecarStore()
+        let s = tempStore(sidecars: fake)
+        let old1 = capture(0.1, pose: "straight")
+        let old2 = capture(0.2, pose: "left")
+        let p = EnrolledPerson(name: "A", captures: [old1, old2])
+        try s.upsert(p)
+        XCTAssertTrue(fake.allShredded.isEmpty, "a first upsert drops nothing")
+
+        // Replace one capture, keep the other (the scoped-recapture shape: kept set + fresh sweep).
+        let fresh = capture(0.3, pose: "straight")
+        try s.upsert(EnrolledPerson(id: p.id, name: "A", captures: [old2, fresh]))
+        XCTAssertEqual(fake.allShredded, [old1.id],
+                       "exactly the replaced capture's sidecar is shredded; the kept one survives")
+    }
+
+    func test_replaceTemplates_shredsAllOldIds() throws {
+        let fake = FakeSidecarStore()
+        let s = tempStore(sidecars: fake)
+        let olds = [capture(0.1, pose: "straight"), capture(0.2, pose: "left")]
+        let p = EnrolledPerson(name: "A", captures: olds)
+        try s.add(p)
+        try s.replaceTemplates(p.id, with: [capture(0.5, pose: "straight")])
+        XCTAssertEqual(fake.allShredded, Set(olds.map(\.id)),
+                       "a wholesale recapture shreds every replaced capture's sidecar")
+    }
+
+    func test_delete_shredsEveryCaptureOfThePerson() throws {
+        let fake = FakeSidecarStore()
+        let s = tempStore(sidecars: fake)
+        let captures = [capture(0.1, pose: "straight"), capture(0.2, pose: "left"),
+                        capture(0.3, pose: "right")]
+        let p = EnrolledPerson(name: "A", captures: captures)
+        try s.add(p)
+        try s.delete(p.id)
+        XCTAssertEqual(fake.allShredded, Set(captures.map(\.id)),
+                       "a person delete shreds all of their sidecars")
+    }
+
+    func test_appendCorrection_budgetEviction_shredsTheEvictedId_andReturnsSurvivorId() throws {
+        let fake = FakeSidecarStore()
+        let s = tempStore(sidecars: fake)
+        // An existing weaker capture in the same (pose, variant) cell as the incoming correction.
+        let weaker = QualityCapture(pose: "straight", embedding: Embedding(values: unit()),
+                                    score: 0.6, yaw: 0, pitch: 0, isCorrection: true)
+        let p = EnrolledPerson(name: "A", captures: [weaker])
+        try s.add(p)
+
+        // A stronger correction of the same cell evicts the weaker one (per-cell best wins).
+        let survivor = try s.appendCorrection(toPersonID: p.id, embedding: Embedding(values: unit()),
+                                              pose: "straight", score: 0.9, yaw: 0, pitch: 0,
+                                              variant: nil, occludesEyes: false)
+        XCTAssertNotNil(survivor, "the stronger correction landed; its id comes back for the sidecar")
+        XCTAssertEqual(fake.allShredded, [weaker.id],
+                       "the evicted same-cell capture's sidecar is shredded")
+        XCTAssertEqual(s.all().first?.captures.map(\.id), survivor.map { [$0] },
+                       "the survivor is the correction itself")
+    }
+
+    func test_appendCorrection_immediatelyEvicted_returnsNil_andShredsNothingNew() throws {
+        let fake = FakeSidecarStore()
+        let s = tempStore(sidecars: fake)
+        // An existing STRONGER capture in the cell: the incoming (weaker but gate-clearing) correction
+        // is evicted on the way in by the per-cell-best rule.
+        let stronger = QualityCapture(pose: "straight", embedding: Embedding(values: unit()),
+                                      score: 0.95, yaw: 0, pitch: 0, isCorrection: true)
+        let p = EnrolledPerson(name: "A", captures: [stronger])
+        try s.add(p)
+
+        let survivor = try s.appendCorrection(toPersonID: p.id, embedding: Embedding(values: unit()),
+                                              pose: "straight", score: 0.7, yaw: 0, pitch: 0,
+                                              variant: nil, occludesEyes: false)
+        XCTAssertNil(survivor, "an immediately-evicted correction reports nil: nothing to sidecar")
+        XCTAssertTrue(fake.allShredded.isEmpty,
+                      "the standing capture survived, so nothing is shredded")
+        XCTAssertEqual(s.all().first?.captures.map(\.id), [stronger.id])
+    }
+
+    func test_init_reconcilesSidecarsAgainstTheLiveRoster() throws {
+        let url = tempURL()
+        let crypto = isolatedCryptoKey()
+        let liveCapture = capture(0.4, pose: "straight")
+        let seeded = RosterStore(fileURL: url, cryptoKey: crypto)
+        try seeded.add(EnrolledPerson(name: "A", captures: [liveCapture]))
+
+        // A fresh launch over the same roster: init must reconcile against the live capture ids.
+        let fake = FakeSidecarStore()
+        _ = RosterStore(fileURL: url, cryptoKey: crypto, sidecars: fake)
+        XCTAssertEqual(fake.reconciledWith, [[liveCapture.id]],
+                       "launch reconciliation runs once, with the live roster's capture ids")
+    }
+
+    func test_init_unreadableRoster_doesNotReconcile() throws {
+        // An unreadable-but-present roster: the people list is empty only because it cannot be READ.
+        // Reconciling against that emptiness would shred every sidecar of a possibly-recoverable
+        // roster — so reconciliation must be skipped entirely.
+        let url = tempURL()
+        try Data((0..<128).map { _ in UInt8.random(in: 0...255) }).write(to: url)
+        let fake = FakeSidecarStore()
+        let s = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey(), sidecars: fake)
+        XCTAssertTrue(s.hasUnreadableRoster)
+        XCTAssertTrue(fake.reconciledWith.isEmpty,
+                      "no reconciliation against a roster we merely failed to read")
+        XCTAssertTrue(fake.allShredded.isEmpty)
+    }
+
+    /// A 512-dim unit vector for correction embeddings (the gate only reads `score`, but the embedding
+    /// must be well-formed).
+    private func unit() -> [Float] {
+        var v = [Float](repeating: 0, count: 512); v[0] = 1
+        return v
     }
 }
