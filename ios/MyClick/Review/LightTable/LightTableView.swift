@@ -136,6 +136,13 @@ struct LightTableView: View {
         let strips: [CGImage?]
     }
     @State private var tearSnapshot: TearSnapshot?
+
+    /// True only on the CUT'S RELEASE LEG — set the moment the finger lets go on a committed cut (or the RM
+    /// cross-fade begins) and the cut starts feeding the remainder up on its own; cleared in `finishCut`/on
+    /// spring-back. The empty-band cutoff in `LaserCurtainCut` reads this so the pictureless rebate sliver is
+    /// dropped ONLY during the release leg — during the live hand-driven drag the below-beam render stays
+    /// byte-identical to before (the hand-driven law; issue #153 item 2).
+    @State private var cutReleasing = false
     /// True once `Haptics.cutTear()` has fired for the CURRENT up-drag (one shot at the boundary crossing),
     /// so a finger that hovers across the boundary doesn't re-buzz every tick. Reset on gesture end / when
     /// the finger fully retreats below the boundary (the tear un-mounts and can re-fire on the next crossing).
@@ -164,8 +171,9 @@ struct LightTableView: View {
     @State private var takeBackRise: CGFloat = 0
 
     /// CONTINUOUS (hand-driven) TAKE-BACK in flight (issue #153 item 4 — Carl: "it must continuously work, not
-    /// just when I release it"). Set on the FIRST upward tick of a drag off the drying line (after any far-jump
-    /// pre-roll), holding the returning print's id + a pre-rasterised render for the rise overlay. While set,
+    /// just when I release it"). Set on the FIRST upward tick of a drag off the drying line, holding the
+    /// returning print's id + a pre-rasterised render for the rise overlay. The reel does NOT reposition (item
+    /// 1, splice-where-you-are): the print splices adjacent to the current centre. While set,
     /// the strip parts LIVE with the finger (`takeBackOpen`) and the rise overlay flies up with it
     /// (`takeBackRise`), all UN-COMMITTED — the model `unkeep` runs only on release (`takeBack`), which then
     /// COMPLETES the open from wherever the hand left it (no restart, no second beat). nil at rest and under
@@ -177,10 +185,24 @@ struct LightTableView: View {
     @State private var liveTakeBack: LiveTakeBack?
 
     /// How far the strip's gap has parted for the live take-back (0…1), driven directly by the lift fraction
-    /// every tick (issue #153 item 4). At 0 the strip is closed; at 1 the frames at/after the centre insertion
-    /// slot have slid one full page step right, vacating dead-centre for the returning print. The inverse of
-    /// the keep/cut heal — `takeBackOpenShift` reads it. Reversible: dropping the finger drives it back to 0.
+    /// every tick (issue #153 item 4). At 0 the strip is closed; at 1 the frames at/after the SPLICE slot have
+    /// slid one full page step right, vacating that slot for the returning print. The inverse of the keep/cut
+    /// heal — `takeBackOpenShift` reads it. Reversible: dropping the finger drives it back to 0.
     @State private var takeBackOpen: CGFloat = 0
+
+    /// SPLICE-WHERE-YOU-ARE (issue #153 item 1 — Carl: "it should be sensitive to where I am… right now it
+    /// resets the filmstrip to some predetermined point which is weird"). The absolute insertion slot in
+    /// `negativeFrames` the live take-back is parting open. The reel NEVER repositions on a take-back any more
+    /// (the far-jump pre-roll is gone): the returning print splices ADJACENT to the current centre, steered by
+    /// the finger's horizontal drift during the lift — straight-up / left-drift inserts BEFORE the centre (the
+    /// print becomes the new centre, the old centre steps right); right-drift past the threshold inserts AFTER
+    /// it. `takeBackOpenShift` parts the strip at THIS slot and the rise overlay rises into it. nil at rest.
+    @State private var takeBackSpliceSlot: Int?
+
+    /// The horizontal travel (pt) during a take-back lift past which the splice steers to the RIGHT of the
+    /// current centre (issue #153 item 1). Below it (straight up, or a left drift) the print splices before the
+    /// centre and becomes the new centre. First-pass; Carl tunes on device.
+    private let spliceSteerThreshold: CGFloat = 40
 
     /// Bumped by `resetInFlightGestures()` to RE-MINT the `DryingLine` (it rides this in the line's `.id`).
     /// A `DragGesture` that iOS CANCELS mid-flight (an incoming call, Control Center, the app switcher) does
@@ -193,6 +215,10 @@ struct LightTableView: View {
 
     /// The plate's resting size. The plate stays ~320pt wide so the neighbours peek at the screen edges.
     private let plateSize = CGSize(width: 320, height: 444)
+    /// The film rebate band height (top AND bottom) of a plate — mirrors `NegativeTrimFrame.rebate` (which is
+    /// private to that view). Threaded into the laser cut so it knows where the picture aperture ends and the
+    /// bare black sprocket band begins, for the empty-band cutoff (issue #153 item 2). A geometry constant.
+    private let plateRebate: CGFloat = 26
 
     /// Vertical travel (pt) over which a keep/cut drag reaches full progress (0 → 1). The plate is fully
     /// transformed-toward-verdict by this distance; the commit THRESHOLD (`commitTravel`) is shorter, so a
@@ -254,14 +280,31 @@ struct LightTableView: View {
     // beam row + the contact sparkle. All first-pass; Carl tunes the feel on device.
     /// How many laser dots idle across the curtain. 5–6 reads as a trimmer's beam comb without clutter.
     private let laserDotCount = 6
-    /// Idle dot radius (pt). The dots brighten as the plate approaches but never grow.
-    private let laserDotRadius: CGFloat = 2.5
+    /// Idle dot radius (pt). The dots brighten as the plate approaches but never grow. DOUBLED (issue #153 item
+    /// 7a, Carl 2026-06-10: "twice the current size") from the old 2.5 so the trimmer's beam comb reads more
+    /// boldly at idle. One constant — the dress-up is a single value change here.
+    private let laserDotRadius: CGFloat = 5.0
     /// Resting (no plate near) dot opacity — subtly present while the table is on, per the spec ("ALWAYS
     /// visible … subtle at idle").
     private let laserIdleOpacity: Double = 0.35
     /// How many sparkle particles ride the contact line where the plate feeds through the beam. Cheap; a
     /// `TimelineView`/`Canvas` scatters small white motes along the slice. None under Reduce Motion.
     private let sparkleCount = 14
+
+    // SPARK SHOWERS (issue #153 item 7c, Carl 2026-06-10: "the dots themselves throw spark showers" while the
+    // film feeds). Discrete spark particles fly OFF each dot — a cutting-tool's spray — DISTINCT from and
+    // ADDITIONAL to the contact-line `sparkle`. Drawn by a `TimelineView`/`Canvas` in `LaserCurtain`; only
+    // while `feed > 0`; none under Reduce Motion. All FIRST-PASS named constants — Carl tunes the feel on device.
+    /// How many sparks each dot emits at once. A small fan reads as a shower without choking the Canvas.
+    private let sparkShowerPerDot = 5
+    /// A spark's launch speed (pt per second). Sets how far the spray throws before its life runs out.
+    private let sparkShowerSpeed: CGFloat = 130
+    /// A spark's lifetime (seconds) — born at the dot, it flies its arc and fades out over this long, then the
+    /// deterministic time-phase respawns it (a continuous shower, no per-frame RNG).
+    private let sparkShowerLife: Double = 0.42
+    /// Downward pull (pt per second^2) bending each spark's arc back down — the cutting-tool fall-off that makes
+    /// the spray read as sparks, not a starburst.
+    private let sparkShowerGravity: CGFloat = 320
 
     // ROOM OPEN/CLOSE CHOREOGRAPHY (issue #153 item 6 — Carl re-confirmed). The table is a darkroom that
     // lights up empty, then the film rolls in; switching off reverses it. All FIRST-PASS NAMED constants —
@@ -420,18 +463,19 @@ struct LightTableView: View {
                                        pageStep: pageStep, heal: effectiveHeal)
     }
 
-    /// The LIVE take-back gap-open shift for the frame at absolute `index` (issue #153 item 4). The INVERSE of
-    /// the heal: while a continuous take-back is in flight the centre slot must VACATE so the returning print
-    /// can rise into it, so every frame at or after the insertion slot (`session.currentIndex`, which the
-    /// pre-roll has parked at the print's home slot) slides one page step RIGHT, proportional to `takeBackOpen`.
-    /// At `takeBackOpen == 1` the tail sits exactly one step out — pixel-identical to where the post-`unkeep`
-    /// `restX` will place it — so the release-time model move is a no-op slide and nothing jumps. Gated on
-    /// `liveTakeBack` so it is zero at rest and during a committed (post-`unkeep`) take-back, where `restX`
-    /// already carries the open.
+    /// The LIVE take-back gap-open shift for the frame at absolute `index` (issue #153 items 1/4). The INVERSE
+    /// of the heal: while a continuous take-back is in flight the SPLICE slot must VACATE so the returning print
+    /// can rise into it, so every frame at or after the splice slot (`takeBackSpliceSlot` — at or one past the
+    /// current centre, steered by the finger's drift; NO far-jump pre-roll) slides one page step RIGHT,
+    /// proportional to `takeBackOpen`. At `takeBackOpen == 1` the tail sits exactly one step out — pixel-
+    /// identical to where the post-`unkeepSplice` `restX` will place it once the print becomes the centre — so
+    /// the release-time model move is a no-op slide and nothing jumps. Gated on `liveTakeBack` so it is zero at
+    /// rest and during a committed take-back, where `restX` already carries the open.
     private func takeBackOpenShift(index: Int) -> CGFloat {
         guard takeBackOpen > 0, liveTakeBack != nil else { return 0 }
-        // Only the centre slot and everything to its right part outward; the left tail is already at rest.
-        guard index - session.currentIndex >= 0 else { return 0 }
+        let slot = takeBackSpliceSlot ?? session.currentIndex
+        // Only the splice slot and everything to its right part outward; the left tail is already at rest.
+        guard index - slot >= 0 else { return 0 }
         return takeBackOpen * pageStep
     }
 
@@ -615,6 +659,10 @@ struct LightTableView: View {
                              dotRadius: laserDotRadius,
                              idleOpacity: laserIdleOpacity,
                              sparkleCount: sparkleCount,
+                             sparkShowerPerDot: sparkShowerPerDot,
+                             sparkShowerSpeed: sparkShowerSpeed,
+                             sparkShowerLife: sparkShowerLife,
+                             sparkShowerGravity: sparkShowerGravity,
                              feed: shred?.progress ?? 0,
                              reduceMotion: reduceMotion)
                     .frame(width: geo.size.width, height: geo.size.height)
@@ -953,6 +1001,8 @@ struct LightTableView: View {
                             plateSize: plateSize,
                             beamYLocal: beamYLocal,
                             progress: shred.progress,
+                            rebate: plateRebate,
+                            releasing: cutReleasing,
                             reduceMotion: reduceMotion)
         }
     }
@@ -973,10 +1023,13 @@ struct LightTableView: View {
         // item 4), or from the committed `takeBackFlight` once released — the same pixels either way, so the
         // hand-off across release shows no swap. Present whenever a take-back (live or committed) is in flight.
         if let render = liveTakeBack?.render ?? takeBackFlight?.render {
-            // Labels match the real plate at the returning frame's slot (now `currentIndex`) so the swap reveals
-            // the same "3B · NN" / "NN / total" the overlay was showing.
-            NegativeTrimFrame(frameNumber: positionTop(at: session.currentIndex),
-                              positionLabel: positionBottom(at: session.currentIndex)) {
+            // The print rises into the SPLICE slot (issue #153 item 1), which may be the current centre (a
+            // left/straight-up splice) or one slot to its right (a right drift). The horizontal offset places
+            // the rising overlay at that slot relative to centre; the labels read the slot's position.
+            let slot = takeBackSpliceSlot ?? session.currentIndex
+            let slotX = CGFloat(slot - session.currentIndex) * pageStep
+            NegativeTrimFrame(frameNumber: positionTop(at: slot),
+                              positionLabel: positionBottom(at: slot)) {
                 Image(decorative: render, scale: 1, orientation: .up)
                     .resizable()
                     .scaledToFill()
@@ -984,8 +1037,10 @@ struct LightTableView: View {
             .frame(width: plateSize.width, height: plateSize.height)
             // Grow from the line thumb's footprint to a full plate as it rises.
             .scaleEffect(takeBackStartScale + (1 - takeBackStartScale) * takeBackRise, anchor: .center)
-            // Travel from the drying-line slot up to dead-centre (0). `(1 - rise)` so rise == 1 lands at centre.
-            .offset(y: takeBackStartYLocal * (1 - takeBackRise))
+            // Travel from the drying-line slot up to the splice slot. `(1 - rise)` so rise == 1 lands on slot;
+            // the horizontal `slotX` lands it at the parted slot (centre for a left splice, one step right for
+            // a right splice).
+            .offset(x: slotX, y: takeBackStartYLocal * (1 - takeBackRise))
             // Above the strip's plates (the parting neighbours read beneath the rising print).
             .zIndex(4)
         }
@@ -1091,15 +1146,19 @@ struct LightTableView: View {
     /// rest), so both interruption sites call it unconditionally. Bumping `gestureResetTick` re-mints the
     /// `DryingLine` so its own private lift state (unreachable from here) comes back at rest too.
     private func resetInFlightGestures() {
-        // Live take-back (the wave-new surface, item 4): the open, the rise overlay, the snapshot/flight.
+        // Live take-back (the wave-new surface, item 4): the open, the rise overlay, the snapshot/flight, the
+        // splice slot (item 1).
         liveTakeBack = nil
         takeBackFlight = nil
+        takeBackSpliceSlot = nil
         takeBackOpen = 0
         takeBackRise = 0
-        // Live cut: the in-flight shred + its snapshot + the release-leg heal boost + the one-shot tear haptic.
+        // Live cut: the in-flight shred + its snapshot + the release-leg heal boost + the empty-band cutoff arm
+        // + the one-shot tear haptic.
         shred = nil
         tearSnapshot = nil
         tearHealBoost = 0
+        cutReleasing = false
         tearHapticFired = false
         // The strip drag itself + the verdict hint's "finger is down" flag.
         drag = .zero
@@ -1368,6 +1427,16 @@ struct LightTableView: View {
         // try? is acceptable here as elsewhere on this surface. Resetting the drag in the SAME transaction is
         // what makes the fly start from the released position and the remaining frames slide from their healed
         // positions, all in one continuous settle — instead of snapping home first.
+        //
+        // KEPT AS ONE ANIMATED TRANSACTION (issue #153 item 1, the flying-plate fix trace). A keep DOES shrink
+        // `negativeFrames` like a cut, so it CAN pull a reservoir frame into the window — but UNLIKE `finishCut`
+        // the keep's destruction IS a matched-geometry fly: the kept plate's `.flight` source (its view leaving
+        // the strip here) must interpolate down to its drying-line thumbnail, and that fly is driven by the
+        // DESTINATION (the line thumbnail) appearing in THIS animated transaction. Splitting the model move into
+        // a `disablesAnimations` transaction (as `finishCut` safely does, because the cut has no fly) would make
+        // the thumbnail appear un-animated and KILL the approved keep fly — the very thing the trace must not
+        // break. So `session.keep` stays inside `withAnimation` and the keep fly is byte-unchanged; the cut's
+        // animation-free swap is the one place the flying-plate fix lands (where it is provably fly-free).
         withAnimation(ease) {
             try? session.keep(id)
             drag = .zero
@@ -1382,16 +1451,13 @@ struct LightTableView: View {
         }
     }
 
-    /// TAKE-BACK BEGAN (issue #153 item 4 — Carl: "it must continuously work, not just when I release it"). The
-    /// FIRST upward tick of a drag off the drying line. We set the gesture up so the rest of the drag can OPEN
-    /// the strip with the hand:
-    ///   - FAR-JUMP PRE-ROLL, AT DRAG START (not at release). The gap only PARTS visibly if the frames that
-    ///     must move are already MOUNTED (inside the ±windowRadius window). A print taken back while the strip
-    ///     is centred far from its home slot would otherwise pop. So we roll the reel to the print's home
-    ///     neighbourhood UNANIMATED here, on the first tick, BEFORE the gap starts opening — so by the time the
-    ///     finger lifts, the parting neighbours are mounted at their closed rest. The prospective slot derives
-    ///     from `createdAt` (both strip projections preserve master capture order); the target clamps into the
-    ///     PRE-insert strip and BECOMES the centre insertion slot (`currentIndex`), so the gap opens dead-centre.
+    /// TAKE-BACK BEGAN (issue #153 items 1/4 — Carl: "it must continuously work, not just when I release it";
+    /// and "it should be sensitive to where I am… right now it resets the filmstrip to some predetermined point
+    /// which is weird"). The FIRST upward tick of a drag off the drying line. We set the gesture up so the rest
+    /// of the drag can OPEN the strip with the hand — SPLICING WHERE YOU ARE, never repositioning the reel:
+    ///   - NO FAR-JUMP PRE-ROLL. The reel stays exactly where it is; the returning print splices adjacent to
+    ///     the CURRENT centre. The splice slot defaults to the current centre (insert before it — the print
+    ///     becomes the new centre) and `takeBackProgress` re-steers it left/right by the finger's drift.
     ///   - SET UP THE LIVE FLIGHT — snapshot the print's render (the same pixels the real plate will show) into
     ///     `liveTakeBack`, and zero `takeBackOpen`/`takeBackRise`. Nothing moves yet; `takeBackProgress` drives
     ///     it from here. Under Reduce Motion we do NOTHING (no live state) — the RM fallback is the release-only
@@ -1401,26 +1467,27 @@ struct LightTableView: View {
     private func takeBackBegan(_ id: UUID) {
         guard !reduceMotion else { return }          // RM: no live phase — the release does the whole move
         guard let kept = session.keptFrames.first(where: { $0.id == id }) else { return }
-        // Pre-roll the reel to the print's home neighbourhood, unanimated, so the parting neighbours are mounted
-        // before the gap opens. The clamped prospective slot becomes the centre insertion slot.
-        if !session.negativeFrames.isEmpty {
-            let prospective = session.negativeFrames.firstIndex { $0.createdAt > kept.createdAt }
-                ?? session.negativeFrames.count
-            session.currentIndex = min(prospective, session.negativeFrames.count - 1)
-        }
         liveTakeBack = LiveTakeBack(id: id, render: kept.render)
+        // Splice at the current view — default to inserting BEFORE the centre (print becomes the new centre).
+        // The reel does not move; the drift in `takeBackProgress` steers this left/right.
+        takeBackSpliceSlot = TakeBackLift.spliceSlot(currentIndex: session.currentIndex, driftX: 0,
+                                                     threshold: spliceSteerThreshold)
         takeBackOpen = 0
         takeBackRise = 0
     }
 
-    /// TAKE-BACK PROGRESS (issue #153 item 4) — the live, hand-driven half. Called every tick with the lift
-    /// fraction 0…1 toward the commit threshold. The strip's gap parts proportionally (`takeBackOpen`) — the
-    /// centre slot and its right tail slide outward via `takeBackOpenShift` — and the rising print travels up
-    /// into that vacant slot in lock-step (`takeBackRise`). Set DIRECTLY (no `withAnimation`) so it tracks the
-    /// finger 1:1; dropping the finger drives the fraction back down and the gap closes with the hand
-    /// (reversible). No-op if the live flight isn't set (RM, or a stale id).
-    private func takeBackProgress(_ id: UUID, _ fraction: CGFloat) {
+    /// TAKE-BACK PROGRESS (issue #153 items 1/4) — the live, hand-driven half. Called every tick with the lift
+    /// fraction 0…1 toward the commit threshold AND the finger's horizontal drift (issue #153 item 1). The drift
+    /// re-steers the SPLICE slot left/right of the current centre, then the strip's gap parts proportionally at
+    /// that slot (`takeBackOpen`) — the slot and its right tail slide outward via `takeBackOpenShift` — and the
+    /// rising print travels up into that vacant slot in lock-step (`takeBackRise`). Set DIRECTLY (no
+    /// `withAnimation`) so it tracks the finger 1:1; dropping the finger drives the fraction back down and the
+    /// gap closes with the hand (reversible). No-op if the live flight isn't set (RM, or a stale id).
+    private func takeBackProgress(_ id: UUID, _ fraction: CGFloat, _ driftX: CGFloat) {
         guard liveTakeBack?.id == id else { return }
+        // Re-steer the splice side with the drift (the reel never moves).
+        takeBackSpliceSlot = TakeBackLift.spliceSlot(currentIndex: session.currentIndex, driftX: driftX,
+                                                     threshold: spliceSteerThreshold)
         let f = min(max(fraction, 0), 1)
         takeBackOpen = f
         takeBackRise = f
@@ -1436,18 +1503,23 @@ struct LightTableView: View {
     ///     as `restX` picks it up is a seamless swap. `takeBackFlight` is set so the freshly-inserted real plate
     ///     stays invisible behind the rising overlay until the landing.
     ///   - at the landing, the pixel-aligned swap reveals the real plate and a soft haptic lands it.
-    /// Reduce Motion (no live phase ran): the original instant model move — `unkeep` + re-centre with no overlay.
+    /// Reduce Motion (no live phase ran): the instant model move — `unkeepSplice` at the current centre + a
+    /// re-centre, no overlay.
     private func takeBack(_ id: UUID) {
+        // The splice slot the hand parted (live phase), or the current centre (RM / belt-and-braces). This is
+        // the insertion slot in the PRE-insert `negativeFrames`; its neighbours give the spliced order.
+        let slot = takeBackSpliceSlot ?? session.currentIndex
+        let spliceOrder = spliceOrder(forSlot: slot)
         if reduceMotion {
             withAnimation(.easeInOut(duration: reduceMotionCrossfade)) {
-                try? session.unkeep(id)
-                if let i = session.negativeFrames.firstIndex(where: { $0.id == id }) {
-                    session.currentIndex = i
+                if let landed = try? session.unkeepSplice(id, order: spliceOrder) {
+                    session.currentIndex = landed     // the spliced print becomes the centre
                 }
             }
             // No overlay under RM — the gate stays clear, the real plate shows at once.
             liveTakeBack = nil
             takeBackFlight = nil
+            takeBackSpliceSlot = nil
             takeBackOpen = 0
             takeBackRise = 0
             return
@@ -1463,23 +1535,25 @@ struct LightTableView: View {
         guard let render else {
             liveTakeBack = nil
             takeBackFlight = nil
+            takeBackSpliceSlot = nil
             takeBackOpen = 0
             takeBackRise = 0
             return
         }
         takeBackFlight = TakeBackFlight(id: id, render: render)
         // Complete the open + rise from the hand's fraction to 1, AND run the model move, in ONE transaction.
-        // `unkeep` re-inserts the frame at the centre slot; `restX` then carries the (now full) open that
-        // `takeBackOpenShift` was carrying. Clearing the live flight in the same transaction hands the open from
-        // `takeBackOpenShift` to `restX` with no jump (both place the tail one step out at full open).
+        // `unkeepSplice` re-inserts the frame at the SPLICE slot and returns the slot it landed in, which
+        // becomes the new centre; `restX` then carries the (now full) open that `takeBackOpenShift` was
+        // carrying. Clearing the live flight in the same transaction hands the open from `takeBackOpenShift` to
+        // `restX` with no jump (both place the tail one step out at full open).
         let remaining = Double(1 - takeBackOpen)
         let dur = max(takeBackInsertDuration * remaining, 0.12)   // finish proportional to what's left, with a floor
         withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: dur)) {
-            try? session.unkeep(id)
-            if let i = session.negativeFrames.firstIndex(where: { $0.id == id }) {
-                session.currentIndex = i
+            if let landed = try? session.unkeepSplice(id, order: spliceOrder) {
+                session.currentIndex = landed
             }
             liveTakeBack = nil       // hand the open over to restX (pixel-identical at full open)
+            takeBackSpliceSlot = nil // the model now holds the splice position; the live slot is done
             takeBackOpen = 0         // restX now carries it; this drops the live shift in the same beat
             takeBackRise = 1         // the overlay completes its rise to dead-centre / full size
         }
@@ -1490,6 +1564,16 @@ struct LightTableView: View {
             takeBackRise = 0         // reset for the next take-back
             Haptics.keepLanded()     // soft impact as the print settles into the strip
         }
+    }
+
+    /// The spliced `displayOrder` for a returning print inserted at `slot` in the PRE-insert `negativeFrames`
+    /// (issue #153 item 1). Reads the two negatives whose strip-order keys straddle the slot and takes the
+    /// midpoint (or steps off the present side at an end), so the print lands between them and the curated
+    /// order persists.
+    private func spliceOrder(forSlot slot: Int) -> Double {
+        let (lower, upper) = session.spliceNeighbourOrders(at: slot)
+        return PocketOrder.spliceOrder(between: lower, and: upper,
+                                       fallback: lower ?? upper ?? Date().timeIntervalSince1970)
     }
 
     /// TAKE-BACK CANCELLED (issue #153 item 4) — released SHORT of the threshold. Close the opened gap back down
@@ -1503,6 +1587,7 @@ struct LightTableView: View {
             takeBackOpen = 0
             takeBackRise = 0
         }
+        takeBackSpliceSlot = nil
         // Drop the live flight once the close settles, so the overlay unmounts at the line (rise 0), where it is
         // the line-thumb's footprint and the unmount is invisible. Guard on the id so a fresh take-back wins.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.26 + dur) {
@@ -1541,6 +1626,7 @@ struct LightTableView: View {
             let strips = tearSnapshot?.strips ?? ShredStrips.columns(of: render, count: 16)
             Haptics.cutTear()
             shred = ShredState(id: id, render: render, strips: strips, progress: 0)
+            cutReleasing = true          // release leg (RM): arm the empty-band cutoff (issue #153 item 2)
             startTearHealClose()         // close the strip alongside the cross-fade (item 1; RM snaps the boost)
             DispatchQueue.main.async {
                 withAnimation(.easeInOut(duration: reduceMotionCrossfade)) { shred?.progress = 1 }
@@ -1574,6 +1660,10 @@ struct LightTableView: View {
     /// strip beneath it at the same time (the item-1 heal boost), then tear down. Factored out so the flick
     /// fallback can defer it one runloop tick after a fresh mount (see `completeHandTear`).
     private func driveTearCompletion(id: UUID) {
+        // The release leg has begun: arm the empty-band cutoff so the pictureless rebate sliver clears once the
+        // aperture feeds past the beam (issue #153 item 2). Only the release leg sets this; the live drag never
+        // does, so the below-beam render stays byte-identical while the hand is feeding the plate up.
+        cutReleasing = true
         // Close the strip DURING the destruction (issue #153 item 1): the heal boost drives the successor to
         // dead-centre over the SHORTER `tearHealCloseDur`, so by the time the strips have flown off the top the
         // gap is already gone and `finishCut`'s re-index has nothing left to move.
@@ -1599,25 +1689,33 @@ struct LightTableView: View {
     }
 
     /// Shared CUT teardown — runs once the tear has flown off the top (hand-driven release OR Reduce Motion
-    /// cross-fade). Drops the shred overlay, then in ONE animated transaction removes the torn frame from the
-    /// strip (`requestShred`) and resets the drag so the remaining frames' `restX` slides the strip CLOSED
-    /// around the new centre (the same structural close a keep uses; instant under RM). Finally arms the
-    /// unchanged 4s undo window (`pendingUndo`/`undoTask` → `confirmShred`).
+    /// cross-fade). Drops the shred overlay, then removes the torn frame from the strip (`requestShred`) and
+    /// resets the drag/heal. By tear end the strip is ALREADY closed (`tearHealBoost == 1`), so this teardown
+    /// has no motion left to play — it is a pixel-equal STATE swap, run animation-free (see below). Finally
+    /// arms the unchanged 4s undo window (`pendingUndo`/`undoTask` → `confirmShred`).
     private func finishCut(id: UUID, slideClose: Bool) {
         shred = nil
         tearSnapshot = nil
         tearHapticFired = false
-        // PIXEL-EQUAL SWAP (issue #153 item 1). By now `tearHealBoost == 1`, so the successor's tail sits dead-
-        // centre via `healShift` (a full `-pageStep`). Removing the torn frame (`requestShred`) drops the
-        // successor's array index by one, so its `restX` becomes dead-centre on its own — and resetting the
-        // boost to 0 IN THE SAME TRANSACTION cancels the heal shift by exactly that step. Pre- and post-state
-        // are pixel-identical, so NOTHING moves after the destruction: the strip is already closed. (With
-        // `slideClose` the same transaction is animated; under RM/cross-fade it's near-instant — either way the
-        // start and end positions match, so there is no late lurch.)
-        let entryEase: Animation = slideClose
-            ? .timingCurve(0.22, 0.61, 0.36, 1, duration: nextSlideDuration)
-            : .easeInOut(duration: 0.2)
-        withAnimation(entryEase) {
+        cutReleasing = false             // the release leg is over — disarm the empty-band cutoff
+        // ANIMATION-FREE MODEL SWAP (issue #153 item 1, the flying-plate fix). By now `tearHealBoost == 1`, so
+        // every MOUNTED frame already sits at its final position: the successor's tail is dead-centre via
+        // `healShift` (a full `-pageStep`), and removing the torn frame (`requestShred`) drops the successor's
+        // array index by one so its `restX` becomes dead-centre on its own — resetting the boost to 0 in the
+        // SAME transaction cancels the heal shift by exactly that step. The strip is geometry-neutral across the
+        // swap. The HAZARD the old `withAnimation` introduced: `requestShred` shrinks `negativeFrames`, which
+        // pulls a RESERVOIR frame (old `currentIndex+3`, outside the ±windowRadius window and so UNMOUNTED) INTO
+        // the window. Mounted while the transaction is live, that fresh view's `.offset(x:)`/`.offset(y:)`
+        // animate from SwiftUI's default ZStack baseline (the top-left corner) into its rest slot — a diagonal
+        // fly-in (`.transition(.identity)` kills only the FADE, never entry-geometry interpolation). Running the
+        // swap inside a `Transaction` with `disablesAnimations = true` makes that freshly-windowed frame mount
+        // STATICALLY at its final `restX`, and the already-mounted frames (already at rest) don't move either —
+        // so NOTHING flies in and nothing lurches. `slideClose` no longer maps to an animation (the close already
+        // happened during the tear); it is kept in the signature for call-site clarity (RM vs hand-driven).
+        _ = slideClose
+        var swap = Transaction()
+        swap.disablesAnimations = true
+        withTransaction(swap) {
             drag = .zero
             dragAxis = .none
             tearHealBoost = 0

@@ -26,10 +26,12 @@ final class LightTableFrameTests: XCTestCase {
         let item = PocketItem(id: id, render: img, state: .stamped,
                               createdAt: Date(timeIntervalSince1970: 0),
                               faces: [FaceRecord(rect: .zero, isMatch: false, isHidden: true,
-                                                 source: "detected", shape: "rect")])
+                                                 source: "detected", shape: "rect")],
+                              displayOrder: 42)
         let frame = LightTableFrame(item)
         XCTAssertEqual(frame.id, id)
         XCTAssertTrue(frame.isKept)             // stamped
         XCTAssertEqual(frame.faces.count, 1)
+        XCTAssertEqual(frame.displayOrder, 42)  // the strip-order key carries through (issue #153 item 2)
     }
 }

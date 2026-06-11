@@ -20,21 +20,23 @@ final class LightTableSession: ObservableObject {
     var visibleFrames: [LightTableFrame] { frames.filter { !pendingShred.contains($0.id) } }
     var keeperCount: Int { visibleFrames.filter { $0.isKept }.count }
 
-    /// The NEGATIVES strip: undecided frames only (mirroring `visibleFrames`'s pendingShred exclusion).
-    /// `currentIndex` pages THIS array — a kept print has left the strip, so it can't be the centred
-    /// negative. Shrinks on a keep, grows on a take-back; `clampIndex()` keeps the index in range.
+    /// The NEGATIVES strip: undecided frames only (mirroring `visibleFrames`'s pendingShred exclusion), IN
+    /// STRIP ORDER. `currentIndex` pages THIS array — a kept print has left the strip, so it can't be the
+    /// centred negative. Shrinks on a keep, grows on a take-back; `clampIndex()` keeps the index in range. The
+    /// order is `frames`' order, which `load`/`appendPersisted`/`unkeepSplice` keep sorted by `displayOrder`
+    /// (issue #153 item 2), so the strip reads the same after a reopen.
     var negativeFrames: [LightTableFrame] {
         frames.filter { $0.state == .undecided && !pendingShred.contains($0.id) }
     }
 
-    /// The DRYING LINE: kept (stamped) frames, hanging as pegged prints (again excluding pendingShred).
-    /// The clothesline scrubs through these; switch-off develops them and clears the line.
+    /// The DRYING LINE: kept (stamped) frames, hanging as pegged prints (again excluding pendingShred), in the
+    /// same strip order. The clothesline scrubs through these; switch-off develops them and clears the line.
     var keptFrames: [LightTableFrame] {
         frames.filter { $0.state == .stamped && !pendingShred.contains($0.id) }
     }
 
     func load() throws {
-        frames = try store.loadAll().map(LightTableFrame.init)
+        frames = try store.loadAll().map(LightTableFrame.init).sorted { $0.displayOrder < $1.displayOrder }
         clampIndex()
     }
 
@@ -48,10 +50,20 @@ final class LightTableSession: ObservableObject {
     /// real `load()` it reconciles to the store's exact value, so a best-effort capture-time stamp is
     /// acceptable here. `state` is `.undecided` for a fresh capture (it lands in the negatives strip).
     /// Re-clamps `currentIndex` against the grown strip. @MainActor: it mutates the @Published `frames`.
+    ///
+    /// `displayOrder` (issue #153 item 2) lands the new frame at the END of the strip order. When the caller
+    /// knows the store-assigned value it passes it; otherwise (the default) we mint an end-of-order key one
+    /// stride past the current in-memory maximum so the append lands last in the strip, exactly as the store's
+    /// own end-of-order assignment will on the next real `load()` (which reconciles to the store's exact value).
     func appendPersisted(id: UUID, render: CGImage, state: PocketState = .undecided,
-                         createdAt: Date = Date(), faces: [FaceRecord] = []) {
-        let item = PocketItem(id: id, render: render, state: state, createdAt: createdAt, faces: faces)
+                         createdAt: Date = Date(), faces: [FaceRecord] = [],
+                         displayOrder: Double? = nil) {
+        let order = displayOrder
+            ?? PocketOrder.appendOrder(after: frames.map(\.displayOrder), now: createdAt.timeIntervalSince1970)
+        let item = PocketItem(id: id, render: render, state: state, createdAt: createdAt,
+                              faces: faces, displayOrder: order)
         frames.append(LightTableFrame(item))
+        frames.sort { $0.displayOrder < $1.displayOrder }
         clampIndex()
     }
 
@@ -74,6 +86,39 @@ final class LightTableSession: ObservableObject {
         // The taken-back frame re-entered the negatives strip, so it grew — re-clamp (the caller then
         // sets `currentIndex` to the returned frame's slot to fly it back to centre).
         clampIndex()
+    }
+
+    /// SPLICE-WHERE-YOU-ARE take-back (issue #153 item 1): bring the kept print back into the negatives strip
+    /// at a CHOSEN strip position rather than its original capture slot. The returning frame is spliced between
+    /// the two negatives whose strip-order keys straddle `order` — so it lands adjacent to wherever the user is
+    /// viewing — and that new `displayOrder` is PERSISTED (in memory + on disk via the store) so the curated
+    /// order survives a reopen. `order` is computed by the caller from the surrounding negatives' keys
+    /// (`PocketOrder.spliceOrder`). Returns the index the spliced frame now occupies in `negativeFrames`, so
+    /// the host can fly it to centre.
+    @discardableResult
+    func unkeepSplice(_ id: UUID, order: Double) throws -> Int? {
+        try store.unstamp(id)
+        try store.setOrder(id, order)
+        if let i = frames.firstIndex(where: { $0.id == id }) {
+            frames[i].state = .undecided
+            frames[i].displayOrder = order
+        }
+        // Re-sort so the spliced frame sits at its new strip position; the negatives projection follows.
+        frames.sort { $0.displayOrder < $1.displayOrder }
+        clampIndex()
+        return negativeFrames.firstIndex(where: { $0.id == id })
+    }
+
+    /// The strip-order keys of the two negatives that would straddle a splice at `targetIndex` in the CURRENT
+    /// `negativeFrames` (before the returning print joins): the key just below and just above the slot. The
+    /// take-back uses these to compute the spliced `displayOrder` (issue #153 item 1) so the returning print
+    /// lands between them. `targetIndex` is clamped to `[0, count]` — `count` means "after the last negative".
+    func spliceNeighbourOrders(at targetIndex: Int) -> (lower: Double?, upper: Double?) {
+        let negs = negativeFrames
+        let i = min(max(0, targetIndex), negs.count)
+        let lower = i > 0 ? negs[i - 1].displayOrder : nil
+        let upper = i < negs.count ? negs[i].displayOrder : nil
+        return (lower, upper)
     }
 
     /// Start the undo window: the frame leaves the strip but is not yet shredded.

@@ -147,6 +147,39 @@ final class LightTableLayoutTests: XCTestCase {
                        0, accuracy: 0.0001)
     }
 
+    // MARK: - aperture-passed cutoff (the empty-band fix, issue #153 item 2)
+
+    // The shipped plate rebate band (NegativeTrimFrame.rebate, mirrored in LightTableView.plateRebate): a 26pt
+    // black sprocket band top AND bottom, with the picture aperture between them.
+    private let rebate: CGFloat = 26
+
+    func test_aperturePassed_isJustShyOfOne_byTheRebateFraction() {
+        // The picture aperture's bottom edge clears the beam at progress 1 - rebate/height — i.e. once all but
+        // the bottom rebate band has fed through. Past this point the below-beam render is a pictureless black
+        // sprocket band (the empty film band the rig caught), so the cut stops drawing it on the release leg.
+        let expected = Double((plateHeight - rebate) / plateHeight)   // 1 - 26/444 ≈ 0.9414
+        XCTAssertEqual(LaserFeed.aperturePassedFraction(plateHeight: plateHeight, rebate: rebate),
+                       expected, accuracy: 0.0001)
+        // It is strictly LESS THAN 1 (the cutoff fires before the very end) and strictly GREATER THAN the bulk
+        // of the feed (we don't clear the picture early — only the trailing rebate sliver).
+        XCTAssertLessThan(LaserFeed.aperturePassedFraction(plateHeight: plateHeight, rebate: rebate), 1)
+        XCTAssertGreaterThan(LaserFeed.aperturePassedFraction(plateHeight: plateHeight, rebate: rebate), 0.9)
+    }
+
+    func test_aperturePassed_zeroRebate_isOne_noEarlyCutoff() {
+        // A frameless plate (no rebate) has picture all the way to the bottom edge, so there is no pictureless
+        // sliver to clear — the cutoff sits at 1 (it never fires early). The guard keeps it in [0,1].
+        XCTAssertEqual(LaserFeed.aperturePassedFraction(plateHeight: plateHeight, rebate: 0),
+                       1, accuracy: 0.0001)
+    }
+
+    func test_aperturePassed_degeneratePlate_clampsToOne_noCrash() {
+        // A zero/negative plate height (never real, but the guard must hold) returns 1 — the below-beam sliver
+        // is simply never cleared early, and there is no div-by-zero.
+        XCTAssertEqual(LaserFeed.aperturePassedFraction(plateHeight: 0, rebate: rebate), 1, accuracy: 0.0001)
+        XCTAssertEqual(LaserFeed.aperturePassedFraction(plateHeight: -10, rebate: rebate), 1, accuracy: 0.0001)
+    }
+
     // MARK: - drying line fit-to-width (the scrubber)
 
     // The shipped DryingLine constants (issue #153 item 3): the print is a fixed 64pt-wide thumb; the run is
@@ -314,6 +347,118 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertFalse(TakeBackLift.shouldCommit(translationHeight: -40, threshold: takeBackThreshold))
         XCTAssertFalse(TakeBackLift.shouldCommit(translationHeight: -50, threshold: takeBackThreshold))   // at the line -> spring back
         XCTAssertFalse(TakeBackLift.shouldCommit(translationHeight: 80, threshold: takeBackThreshold))    // a downward drag never commits
+    }
+
+    // MARK: - persistent strip order arithmetic (issue #153 item 2)
+
+    func test_appendOrder_landsPastTheLatest() throws {
+        // An append lands one stride past the largest effective order present, so a fresh capture is last.
+        XCTAssertEqual(PocketOrder.appendOrder(after: [10, 30, 20], now: 5), 30 + PocketOrder.appendStride, accuracy: 0.0001)
+        // Empty pocket: the first capture sits at `now` plus the stride (in the shared timestamp space).
+        XCTAssertEqual(PocketOrder.appendOrder(after: [], now: 1_000), 1_000 + PocketOrder.appendStride, accuracy: 0.0001)
+    }
+
+    func test_spliceOrder_midpointBetweenNeighbours() throws {
+        // A splice between two neighbours lands at their midpoint — strictly between, so it sorts in order.
+        let o = PocketOrder.spliceOrder(between: 10, and: 20, fallback: 0)
+        XCTAssertEqual(o, 15, accuracy: 0.0001)
+        XCTAssertGreaterThan(o, 10)
+        XCTAssertLessThan(o, 20)
+    }
+
+    func test_spliceOrder_openEnds_stepOffThePresentSide() throws {
+        // Only a lower neighbour (splice after the last): a full stride past it.
+        XCTAssertEqual(PocketOrder.spliceOrder(between: 40, and: nil, fallback: 0),
+                       40 + PocketOrder.appendStride, accuracy: 0.0001)
+        // Only an upper neighbour (splice before the first): a full stride below it.
+        XCTAssertEqual(PocketOrder.spliceOrder(between: nil, and: 40, fallback: 0),
+                       40 - PocketOrder.appendStride, accuracy: 0.0001)
+        // No neighbours at all (empty strip): the fallback (the centre's own order).
+        XCTAssertEqual(PocketOrder.spliceOrder(between: nil, and: nil, fallback: 7), 7, accuracy: 0.0001)
+    }
+
+    func test_effectiveOrder_keyedUsesKey_legacyFallsBackToCreatedAt() throws {
+        // A keyed record sorts by its displayOrder; a legacy (nil) record falls back to its createdAt timestamp
+        // — and because new keys are minted in that same timestamp space, the two compare with no seam.
+        let keyed = PocketRecord(id: UUID(), state: .undecided, createdAt: Date(timeIntervalSince1970: 999),
+                                 decidedAt: nil, savedToPhotos: false, wrappedContentKey: Data(),
+                                 originalBlob: "o", renderBlob: "r", faces: [], displayOrder: 123)
+        XCTAssertEqual(keyed.effectiveOrder, 123, accuracy: 0.0001)             // uses the key
+        let legacy = PocketRecord(id: UUID(), state: .undecided, createdAt: Date(timeIntervalSince1970: 456),
+                                  decidedAt: nil, savedToPhotos: false, wrappedContentKey: Data(),
+                                  originalBlob: "o", renderBlob: "r", faces: [], displayOrder: nil)
+        XCTAssertEqual(legacy.effectiveOrder, 456, accuracy: 0.0001)            // falls back to createdAt
+    }
+
+    // MARK: - take-back splice side-steer (issue #153 item 1)
+
+    // The shipped splice-steer threshold (LightTableView): horizontal drift past this many points during the
+    // lift steers the splice to that side of the current centre.
+    private let spliceSteerThreshold: CGFloat = 40
+
+    func test_spliceSteer_centredByDefault_insertsBeforeCentre() throws {
+        // Straight up (no horizontal drift): the print splices just before the current centre and becomes the
+        // new centre — so the returning print lands dead-centre and the old centre becomes its right neighbour.
+        XCTAssertEqual(TakeBackLift.spliceSlot(currentIndex: 3, driftX: 0, threshold: spliceSteerThreshold), 3)
+        XCTAssertEqual(TakeBackLift.spliceSlot(currentIndex: 3, driftX: -10, threshold: spliceSteerThreshold), 3)
+        XCTAssertEqual(TakeBackLift.spliceSlot(currentIndex: 3, driftX: 25, threshold: spliceSteerThreshold), 3)
+    }
+
+    func test_spliceSteer_driftLeftSplicesLeftOfCentre() throws {
+        // Drifting toward the LEFT peeking plate past the threshold splices left-of-centre (the print becomes
+        // centre, the old centre slides right) — the insertion slot is the centre's own index.
+        XCTAssertEqual(TakeBackLift.spliceSlot(currentIndex: 3, driftX: -60, threshold: spliceSteerThreshold), 3)
+    }
+
+    func test_spliceSteer_driftRightSplicesRightOfCentre() throws {
+        // Drifting RIGHT past the threshold splices right-of-centre: the insertion slot is one past the centre,
+        // so the print lands to the right of the old centre.
+        XCTAssertEqual(TakeBackLift.spliceSlot(currentIndex: 3, driftX: 60, threshold: spliceSteerThreshold), 4)
+    }
+
+    func test_spliceSteer_clampsAtZero_forLeftDriftAtHead() throws {
+        // At the head of the strip a left drift can't go below 0 (no slot to the left of the first).
+        XCTAssertEqual(TakeBackLift.spliceSlot(currentIndex: 0, driftX: -100, threshold: spliceSteerThreshold), 0)
+    }
+
+    // MARK: - scrub-to-fetch pivot (issue #153 item 3)
+
+    // The shipped pivot hysteresis (DryingLine): 26pt sustained up-travel, 240 pt/s up-velocity, horizontal
+    // velocity calm below 180 pt/s. All three must hold or a wobbly scrub never lifts.
+    private let pivotTravel: CGFloat = 26
+    private let pivotUpVel: CGFloat = 240
+    private let pivotHCalm: CGFloat = 180
+
+    func test_pivot_firesOnDeliberateUpwardFlick() throws {
+        // A genuine fetch: lifted well past the travel threshold, fast up, horizontally calm -> pivot.
+        XCTAssertTrue(TakeBackLift.shouldPivotToTakeBack(
+            upTravel: -40, upVelocity: -400, horizontalVelocity: 20,
+            travelThreshold: pivotTravel, upVelocityThreshold: pivotUpVel, horizontalCalm: pivotHCalm))
+    }
+
+    func test_pivot_doesNotFire_whileStillSweepingSideways() throws {
+        // Fast up but the finger is STILL sliding sideways (a scrub in progress) -> no pivot, keep scrubbing.
+        XCTAssertFalse(TakeBackLift.shouldPivotToTakeBack(
+            upTravel: -40, upVelocity: -400, horizontalVelocity: 500,
+            travelThreshold: pivotTravel, upVelocityThreshold: pivotUpVel, horizontalCalm: pivotHCalm))
+    }
+
+    func test_pivot_doesNotFire_onSlowOrShallowLift() throws {
+        // Calm and a touch up, but too SLOW (below the velocity gate) -> no pivot (wobble protection).
+        XCTAssertFalse(TakeBackLift.shouldPivotToTakeBack(
+            upTravel: -40, upVelocity: -100, horizontalVelocity: 10,
+            travelThreshold: pivotTravel, upVelocityThreshold: pivotUpVel, horizontalCalm: pivotHCalm))
+        // Fast and calm, but hasn't TRAVELLED far enough up yet -> no pivot.
+        XCTAssertFalse(TakeBackLift.shouldPivotToTakeBack(
+            upTravel: -10, upVelocity: -400, horizontalVelocity: 10,
+            travelThreshold: pivotTravel, upVelocityThreshold: pivotUpVel, horizontalCalm: pivotHCalm))
+    }
+
+    func test_pivot_doesNotFire_onDownwardMotion() throws {
+        // A downward drift never pivots (the finger is sinking, not lifting), even if horizontally calm.
+        XCTAssertFalse(TakeBackLift.shouldPivotToTakeBack(
+            upTravel: 40, upVelocity: 400, horizontalVelocity: 10,
+            travelThreshold: pivotTravel, upVelocityThreshold: pivotUpVel, horizontalCalm: pivotHCalm))
     }
 
     // MARK: - LineMatchID structural guarantee (the artifact fix)

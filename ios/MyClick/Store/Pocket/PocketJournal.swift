@@ -14,6 +14,15 @@ struct FaceRecord: Codable, Equatable {
 
 /// One pocket item's metadata. Holds the wrapped content key — removing the record
 /// is the crypto-shred (the key is gone, the blobs become unrecoverable).
+///
+/// `displayOrder` is the persistent STRIP ORDER (issue #153 item 2 — Carl: "users curate by splicing; order
+/// must survive reopen"). It is privacy-inert review-UX metadata that rides INSIDE this already-encrypted
+/// journal — no biometric, no key, no lane, no state; it crosses no device boundary and changes nothing the
+/// server can see (the protocol-first step confirmed it is out of scope for PROTOCOL.md and belongs in the
+/// app-domain data model). It is OPTIONAL so legacy journals written before this key decode cleanly: a nil
+/// `displayOrder` is a legacy item, sorted by `createdAt` and assigned a key lazily on its first order write.
+/// The order space IS the `createdAt` timestamp space — appends land just after the latest, splices at the
+/// midpoint between neighbours — so keyed (new) and unkeyed (legacy) records compare in one total order.
 struct PocketRecord: Codable, Equatable, Identifiable {
     let id: UUID
     var state: PocketState
@@ -24,6 +33,12 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     let originalBlob: String
     let renderBlob: String
     var faces: [FaceRecord]
+    var displayOrder: Double? = nil
+
+    /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
+    /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
+    /// (`PocketOrder`), keyed and unkeyed records sort in one consistent order with no misordering at the seam.
+    var effectiveOrder: Double { displayOrder ?? createdAt.timeIntervalSince1970 }
 }
 
 enum PocketState: String, Codable { case undecided, stamped }
@@ -61,5 +76,37 @@ struct PocketJournal {
 
     func remove(_ id: UUID) throws {
         try save(try load().filter { $0.id != id })
+    }
+}
+
+/// The strip-order arithmetic (issue #153 item 2). The order space is the `createdAt` TIMESTAMP space, so legacy
+/// unkeyed records (sorted by `createdAt`) and new keyed records compare in one total order with no seam. Pure
+/// math — no I/O — so the store delegates to it and the layout tests pin it.
+enum PocketOrder {
+    /// The gap left after the latest existing order when APPENDING a fresh capture, in the timestamp space.
+    /// One second is wide relative to any midpoint-splice resolution we need within a single review session.
+    static let appendStride: Double = 1.0
+
+    /// The order for a new END-OF-STRIP append: just past the largest effective order present (or, on an empty
+    /// pocket, the supplied `now` so a first capture sits at "now" in the shared timestamp space). `existing`
+    /// is every current record's effective order.
+    static func appendOrder(after existing: [Double], now: Double) -> Double {
+        (existing.max() ?? now) + appendStride
+    }
+
+    /// The order that SPLICES strictly between `lower` and `upper` (the midpoint). Used when a take-back inserts
+    /// a returning print between two neighbours in the strip. When there is no neighbour on a side the caller
+    /// passes `nil`, and we step a full stride off the present one so the splice lands just outside it:
+    ///   - both nil (empty strip)  -> `fallback` (the centre's own order, or `now`)
+    ///   - only `lower`            -> `lower + appendStride`  (splice after the last item)
+    ///   - only `upper`            -> `upper - appendStride`  (splice before the first item)
+    ///   - both present            -> `(lower + upper) / 2`   (dead between the neighbours)
+    static func spliceOrder(between lower: Double?, and upper: Double?, fallback: Double) -> Double {
+        switch (lower, upper) {
+        case let (l?, u?): return (l + u) / 2
+        case let (l?, nil): return l + appendStride
+        case let (nil, u?): return u - appendStride
+        case (nil, nil): return fallback
+        }
     }
 }

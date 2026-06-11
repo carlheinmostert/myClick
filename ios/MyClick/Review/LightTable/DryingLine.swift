@@ -51,13 +51,14 @@ enum LineMatchID: Hashable {
 ///
 /// CONTINUOUS TAKE-BACK (issue #153 item 4 — Carl: "it must continuously work, not just when I release it";
 /// the standing law: nothing moves except under the hand or settling from it). The vertical up-drag STREAMS:
-///   - `onTakeBackBegan(id)` fires once on the FIRST upward tick, so the host can pre-roll the reel to the
-///     print's home slot (unanimated) BEFORE the gap starts opening — a far-jump print's parting neighbours
-///     are mounted by the time the open begins.
-///   - `onTakeBackProgress(id, liftFraction)` fires every vertical `onChanged` tick with the lift normalised
-///     0…1 toward the commit threshold, so the host can OPEN the strip's gap proportionally as the print lifts
-///     and fly the rising print into it. Dropping back below threshold drives the fraction down and the gap
-///     closes with the hand (reversible).
+///   - `onTakeBackBegan(id)` fires once on the FIRST upward tick, so the host can set up the live flight BEFORE
+///     the gap starts opening. The reel does NOT reposition (issue #153 item 1, splice-where-you-are): the
+///     returning print splices adjacent to the CURRENT centre, not its original capture slot.
+///   - `onTakeBackProgress(id, liftFraction, driftX)` fires every vertical `onChanged` tick with the lift
+///     normalised 0…1 toward the commit threshold AND the finger's horizontal drift, so the host OPENS the
+///     strip's gap proportionally at the splice slot (steered left/right of centre by the drift) and flies the
+///     rising print into it. Dropping back below threshold drives the fraction down and the gap closes with the
+///     hand (reversible).
 ///   - `onTakeBack(id)` (release past threshold) COMPLETES the open + rise from wherever the hand left it; or,
 ///     released short, `onTakeBackCancelled(id)` closes the gap back down. The print's own `takeBackLift`
 ///     still springs back on a short release so the thumbnail settles onto the line.
@@ -87,18 +88,19 @@ struct DryingLine: View {
     /// On a COMPRESSED line the stagger keys on the print's left-to-right ORDER (its array index, which the
     /// fit-to-width layout preserves), so the pluck still ripples across the visible positions in order.
     var pluckStagger: Double = 0.08
-    /// Take the print back to the negatives strip as undecided (the host wires this to `session.unkeep`
-    /// + recentre). Fired only on a sufficient upward drag release on the FOCUSED print — it COMPLETES the
-    /// hand-driven open.
+    /// Take the print back to the negatives strip as undecided (the host wires this to `session.unkeepSplice`
+    /// + recentre — splice-where-you-are, item 1). Fired only on a sufficient upward drag release on the
+    /// FOCUSED print — it COMPLETES the hand-driven open.
     let onTakeBack: (UUID) -> Void
     /// The upward take-back drag STARTED (issue #153 item 4). Fired once on the first upward tick so the host
-    /// can run the far-jump pre-roll unanimated before the gap opens. Default no-op for any caller that only
-    /// wants the release behaviour.
+    /// can set up the live flight before the gap opens (the reel does not move — splice-where-you-are, item 1).
+    /// Default no-op for any caller that only wants the release behaviour.
     var onTakeBackBegan: (UUID) -> Void = { _ in }
-    /// The live take-back lift, normalised 0…1 toward the commit threshold (issue #153 item 4). Streamed every
-    /// vertical `onChanged` tick so the host opens the strip's gap proportionally and flies the rising print
-    /// into it.
-    var onTakeBackProgress: (UUID, CGFloat) -> Void = { _, _ in }
+    /// The live take-back lift, normalised 0…1 toward the commit threshold, AND the finger's horizontal drift
+    /// (pt) during the lift (issue #153 items 4/1). Streamed every vertical `onChanged` tick so the host opens
+    /// the strip's gap proportionally, flies the rising print into it, and STEERS the splice side (left/right of
+    /// the current centre) by the drift.
+    var onTakeBackProgress: (UUID, CGFloat, CGFloat) -> Void = { _, _, _ in }
     /// The take-back was RELEASED SHORT of the threshold (issue #153 item 4): the host closes the opened gap
     /// back down (reversible). Distinct from `onTakeBack`, which completes it.
     var onTakeBackCancelled: (UUID) -> Void = { _ in }
@@ -124,6 +126,20 @@ struct DryingLine: View {
     /// The peek's enlargement — the focused print grows to this multiple of its thumb size while scrubbing, so
     /// it reads clearly above the compressed run (~2x, per the spec).
     private let peekScale: CGFloat = 2.0
+
+    // SCRUB-TO-FETCH (issue #153 item 3 — Carl: "when you want to select something from the scrub, there needs
+    // to be an action… swipe up to put it back"). The hysteresis that lets a scrub PIVOT into a take-back of the
+    // previewed print without wobbly scrubbing ever lifting. All three must hold (`TakeBackLift.shouldPivot…`):
+    /// Sustained upward travel (pt) past the scrub's pivot anchor before a pivot is even considered.
+    private let pivotTravelThreshold: CGFloat = 26
+    /// Upward velocity (pt/s) the finger must exceed for the pivot — a deliberate flick up, not a slow drift.
+    private let pivotUpVelocity: CGFloat = 240
+    /// The horizontal velocity (pt/s) below which the finger counts as "calm" — so a still-sweeping scrub never
+    /// pivots; only a finger that has STOPPED sliding sideways and lifts can fetch.
+    private let pivotHorizontalCalm: CGFloat = 180
+    /// How long the focused print LINGERS focused after a horizontal scrub release (issue #153 item 3), so a
+    /// plain up-swipe landing on it within the window takes it back. Clears if no take-back drag starts.
+    private let scrubLingerWindow: Double = 1.2
 
     // GESTURE FEEL (issue #153 items 3/4). Named first-pass springs so every feel value in the wave is tunable
     // by name on device, matching the LightTableView side (`growResponse`/`settleResponse`/…). Carl tunes.
@@ -156,6 +172,20 @@ struct DryingLine: View {
     /// once, on the first genuine UPWARD tick — not merely on the vertical axis lock, since a downward vertical
     /// drag must not pre-roll the host's reel). Reset on release.
     @State private var takeBackStreaming = false
+
+    /// SCRUB-TO-FETCH (issue #153 item 3). When a scrub PIVOTS into a take-back mid-gesture, the vertical lift
+    /// must be measured from the PIVOT point, not the drag's origin (the scrub already moved the finger). This
+    /// holds the drag's `translation.height` captured at the pivot, subtracted from later ticks so the lift
+    /// starts at zero where the finger pivoted. nil unless a pivot has happened this drag.
+    @State private var pivotLiftBaseline: CGFloat? = nil
+    /// The SCREEN-LOWEST point (largest y) the finger reached while scrubbing — the anchor the pivot's upward
+    /// travel is measured against, so only a genuine lift off the scrub fires the fetch. Reset per drag.
+    @State private var scrubAnchorY: CGFloat? = nil
+    /// SCRUB LINGER (issue #153 item 3): a monotonic token so a stale linger-clear (scheduled on a horizontal
+    /// release) doesn't wipe a focus a NEWER scrub set. Bumped each time the linger window opens; the deferred
+    /// clear only fires if the token still matches. The lingering focus itself rides `scrubFocus` (kept set past
+    /// release so a fresh up-swipe latches onto it, and the z-raise keeps the print readable).
+    @State private var lingerToken = 0
 
     private enum LineAxis { case none, horizontal, vertical }
 
@@ -263,15 +293,21 @@ struct DryingLine: View {
 
     /// One axis-locked drag for the whole line. Horizontal scrubs the floating peek across the compressed run;
     /// a vertical up-drag (on the focused print) is a take-back. Mirrors the main strip's axis lock so the two
-    /// never fight. On release: horizontal DROPS the peek (no action); vertical fires `onTakeBack` past the
-    /// threshold, else springs the lifted print back. Reduce Motion swaps the spring for a quick ease and the
-    /// focus change is instant (no peek lift physics — the focus index still tracks so the right print reads).
+    /// never fight. On release: horizontal DROPS the peek (no action, but the focus LINGERS — item 3); vertical
+    /// fires `onTakeBack` past the threshold, else springs the lifted print back. Reduce Motion swaps the spring
+    /// for a quick ease and the focus change is instant (no peek lift physics — the focus index still tracks so
+    /// the right print reads).
     ///
     /// The vertical path STREAMS the take-back to the host (issue #153 item 4): the first genuine upward tick
-    /// fires `onTakeBackBegan` (far-jump pre-roll), every tick streams `onTakeBackProgress` (lift fraction so
-    /// the strip's gap opens with the hand), release past threshold fires `onTakeBack` (complete the open) and
-    /// a short release fires `onTakeBackCancelled` (close the gap back down). Under Reduce Motion the host
-    /// ignores the live stream and treats the release as the whole gesture.
+    /// fires `onTakeBackBegan`, every tick streams `onTakeBackProgress` (lift fraction + splice drift so the
+    /// strip's gap opens with the hand at the splice side), release past threshold fires `onTakeBack` (complete
+    /// the open) and a short release fires `onTakeBackCancelled` (close the gap back down). Under Reduce Motion
+    /// the host ignores the live stream and treats the release as the whole gesture.
+    ///
+    /// SCRUB-TO-FETCH (issue #153 item 3): a horizontal scrub can PIVOT mid-gesture into a take-back of the
+    /// PREVIEWED print — a deliberate upward flick while the finger has stopped sliding sideways re-locks the
+    /// axis to vertical and hands the floating preview off into the lift. And the focus LINGERS past a scrub
+    /// release, so a plain up-swipe landing on it within the window latches the take-back onto it.
     private func lineDrag(count: Int, pitch: CGFloat, width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { value in
@@ -282,8 +318,10 @@ struct DryingLine: View {
                     if abs(t.width) > 6 || abs(t.height) > 6 {
                         lineAxis = abs(t.width) > abs(t.height) ? .horizontal : .vertical
                         if lineAxis == .vertical {
-                            // Latch the take-back onto the print under the finger at lock time.
-                            takeBackIndex = index(forX: value.location.x, count: count, pitch: pitch, width: width)
+                            // Latch onto the LINGERING focus from a just-released scrub if there is one (item 3:
+                            // an up-swipe on the focused print takes it back), else the print under the finger.
+                            takeBackIndex = scrubFocus
+                                ?? index(forX: value.location.x, count: count, pitch: pitch, width: width)
                             scrubbing = false
                         }
                     }
@@ -298,50 +336,71 @@ struct DryingLine: View {
                     } else {
                         withAnimation(.spring(response: scrubFocusResponse, dampingFraction: scrubFocusDamping)) { scrubFocus = i }
                     }
-                case .vertical:
-                    // TAKE-BACK lift: clamp downward drag to 0 so the focused print rises, never sags.
-                    takeBackLift = min(0, value.translation.height)
-                    // STREAM the live take-back to the host (issue #153 item 4). The first GENUINE upward tick
-                    // (`takeBackLift < 0`) fires `began` so the host can far-jump pre-roll BEFORE the gap opens
-                    // — gated on real lift so a downward vertical drag never pre-rolls the reel. Every tick then
-                    // streams the lift fraction (0…1 toward the threshold) so the host opens the strip's gap
-                    // with the hand and flies the print into it. Released short, the host closes it (reversible).
-                    if let idx = takeBackIndex, idx >= 0, idx < frames.count {
-                        let id = frames[idx].id
-                        if takeBackLift < 0, !takeBackStreaming {
-                            takeBackStreaming = true
-                            onTakeBackBegan(id)
-                        }
-                        if takeBackStreaming {
-                            let fraction = TakeBackLift.liftFraction(lift: takeBackLift, threshold: takeBackThreshold)
-                            onTakeBackProgress(id, fraction)
-                        }
+                    // SCRUB-TO-FETCH PIVOT (item 3). Anchor on the SCREEN-LOWEST point the finger reached (the
+                    // largest y, since y grows downward); upward travel is how far ABOVE that anchor the finger
+                    // now sits (negative when risen). Once it lifts off that anchor deliberately (sustained
+                    // up-travel + upward velocity, with the horizontal velocity calm), re-lock to vertical and
+                    // hand the preview into a take-back of THIS print.
+                    let y = value.location.y
+                    let anchorY = max(scrubAnchorY ?? y, y)   // the lowest-on-screen point reached so far
+                    scrubAnchorY = anchorY
+                    let upTravel = y - anchorY                // <= 0; negative once the finger rises off the anchor
+                    if TakeBackLift.shouldPivotToTakeBack(
+                            upTravel: upTravel,
+                            upVelocity: value.velocity.height,
+                            horizontalVelocity: value.velocity.width,
+                            travelThreshold: pivotTravelThreshold,
+                            upVelocityThreshold: pivotUpVelocity,
+                            horizontalCalm: pivotHorizontalCalm) {
+                        // PIVOT: the previewed print becomes the take-back target. Measure the lift from HERE so
+                        // it starts at zero where the finger pivoted (the scrub already moved the finger).
+                        lineAxis = .vertical
+                        takeBackIndex = i
+                        scrubbing = false
+                        pivotLiftBaseline = value.translation.height
+                        // Stream the baseline-relative lift (zero at the pivot instant); `began` fires on the
+                        // next genuine upward tick, the same discipline as a fresh vertical drag.
+                        takeBackLift = 0
+                        streamTakeBack(translationHeight: 0, driftX: value.translation.width)
                     }
+                case .vertical:
+                    // TAKE-BACK lift, measured from the pivot baseline if a scrub pivoted into this (item 3),
+                    // else from the drag origin. Clamp downward drag to 0 so the focused print rises, never sags.
+                    let lift = value.translation.height - (pivotLiftBaseline ?? 0)
+                    takeBackLift = min(0, lift)
+                    streamTakeBack(translationHeight: lift, driftX: value.translation.width)
                 case .none:
                     break
                 }
             }
             .onEnded { value in
-                defer { lineAxis = .none }
+                defer { resetDragLocals() }
                 switch lineAxis {
                 case .horizontal:
-                    // Drop the peek — pure find-by-scrub, no action. The print settles back onto the line.
+                    // Drop the peek — pure find-by-scrub, no action — but the focus LINGERS (item 3) so a plain
+                    // up-swipe on it within the window takes it back. Only the LIFT physics settle here;
+                    // `scrubFocus` is left set and cleared by a deferred, token-guarded clear.
                     if reduceMotion {
-                        scrubbing = false; scrubFocus = nil
+                        scrubbing = false
                     } else {
                         withAnimation(.spring(response: peekSettleResponse, dampingFraction: peekSettleDamping)) {
-                            scrubbing = false; scrubFocus = nil
+                            scrubbing = false
                         }
                     }
+                    openLingerWindow()
                 case .vertical:
                     let latched = takeBackIndex
                     let wasStreaming = takeBackStreaming
                     takeBackStreaming = false
-                    if TakeBackLift.shouldCommit(translationHeight: value.translation.height, threshold: takeBackThreshold),
+                    // Commit on the lift measured from the pivot baseline (item 3) so a scrub-pivot take-back
+                    // commits on its OWN upward travel, not the scrub's prior horizontal distance.
+                    let lift = value.translation.height - (pivotLiftBaseline ?? 0)
+                    if TakeBackLift.shouldCommit(translationHeight: lift, threshold: takeBackThreshold),
                        let i = latched, i >= 0, i < frames.count {
                         let id = frames[i].id
                         takeBackIndex = nil
                         takeBackLift = 0
+                        scrubFocus = nil                   // the print is leaving the line; drop any linger
                         onTakeBack(id)                     // enough upward travel: host COMPLETES the open + rise
                     } else {
                         // Not far enough — the host closes the opened gap back down (only if a live stream had
@@ -354,11 +413,52 @@ struct DryingLine: View {
                             takeBackLift = 0
                         }
                         takeBackIndex = nil
+                        scrubFocus = nil
                     }
                 case .none:
                     break
                 }
             }
+    }
+
+    /// Stream one live take-back tick to the host (issue #153 items 1/4). The first GENUINE upward tick
+    /// (`translationHeight < 0`) fires `onTakeBackBegan`; every tick thereafter streams the lift fraction
+    /// (0…1 toward the threshold) and the horizontal `driftX` so the host opens the strip's gap with the hand
+    /// AND steers the splice side. Factored out so the normal vertical drag and the scrub-pivot share it.
+    private func streamTakeBack(translationHeight: CGFloat, driftX: CGFloat) {
+        guard let idx = takeBackIndex, idx >= 0, idx < frames.count else { return }
+        let id = frames[idx].id
+        if translationHeight < 0, !takeBackStreaming {
+            takeBackStreaming = true
+            onTakeBackBegan(id)
+        }
+        if takeBackStreaming {
+            let fraction = TakeBackLift.liftFraction(lift: min(0, translationHeight), threshold: takeBackThreshold)
+            onTakeBackProgress(id, fraction, driftX)
+        }
+    }
+
+    /// Open the scrub-LINGER window (issue #153 item 3): leave `scrubFocus` set and schedule a token-guarded
+    /// clear after `scrubLingerWindow`, so a plain up-swipe landing on the focused print within the window takes
+    /// it back. A newer scrub bumps the token, so a stale clear can't wipe a focus the newer scrub set.
+    private func openLingerWindow() {
+        lingerToken &+= 1
+        let token = lingerToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + scrubLingerWindow) {
+            // Only clear if no newer scrub opened a window AND no take-back drag is using the focus right now.
+            if lingerToken == token, lineAxis == .none, !scrubbing {
+                if reduceMotion { scrubFocus = nil }
+                else { withAnimation(.easeOut(duration: 0.2)) { scrubFocus = nil } }
+            }
+        }
+    }
+
+    /// Reset the per-drag locals at the end of every line drag (the axis, the pivot baseline, the scrub anchor).
+    /// `scrubFocus` is deliberately NOT reset here — the linger window owns it.
+    private func resetDragLocals() {
+        lineAxis = .none
+        pivotLiftBaseline = nil
+        scrubAnchorY = nil
     }
 }
 

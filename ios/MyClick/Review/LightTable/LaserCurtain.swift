@@ -18,9 +18,18 @@ import SwiftUI
 /// There is NO downward beam (removed — dots only), and each dot is ALIVE: a cheap `TimelineView`-driven
 /// shimmer of tiny red micro-glints flickers AROUND it, like a laser point scattering in the air. The dots
 /// themselves never grow (Carl: the furniture stays put) — only their glow firms up and the glints twinkle.
+/// The idle dot RADIUS was DOUBLED (issue #153 item 7a, Carl 2026-06-10) — that constant lives in
+/// `LightTableView` and is passed in as `dotRadius`.
 ///
-/// REDUCE MOTION: the dots still show (static furniture, not motion), but BOTH per-frame particle animations —
-/// the around-the-dot shimmer AND the contact sparkle — are suppressed; the dots render as plain static points.
+/// SPARK SHOWERS (issue #153 item 7c, Carl 2026-06-10: "the dots themselves throw spark showers"): while the
+/// film is FEEDING (`feed > 0`), each dot continuously throws a small fan of discrete sparks that fly off, arc
+/// down under gravity, and fade — a cutting-tool's spray, white-hot at the tip cooling to laser red. This is
+/// DISTINCT FROM and ADDITIONAL TO the contact-line `sparkle`: the sparkle scatters motes along the whole slice;
+/// the showers launch off each DOT. At idle (no feed) there are no showers — just the calm glinting dots.
+///
+/// REDUCE MOTION: the dots still show (static furniture, not motion), but ALL three per-frame particle layers —
+/// the around-the-dot shimmer, the contact sparkle, AND the spark showers — are suppressed; the dots render as
+/// plain static points.
 struct LaserCurtain: View {
     /// The beam row's y in the centred local frame the curtain shares with the strip (both offset by the
     /// parent's `centreOffset`). The dots sit on this line.
@@ -32,6 +41,13 @@ struct LaserCurtain: View {
     /// Resting (no plate near) dot opacity — present but subtle.
     let idleOpacity: Double
     let sparkleCount: Int
+    /// SPARK SHOWER tunables (issue #153 item 7c) — passed in from `LightTableView` (where Carl tunes them).
+    /// How many sparks each dot throws, their launch speed (pt/s), their lifetime (s), and the downward pull
+    /// (pt/s^2) that bends the arc. Drive the cutting-tool spray off each dot while the film feeds.
+    let sparkShowerPerDot: Int
+    let sparkShowerSpeed: CGFloat
+    let sparkShowerLife: Double
+    let sparkShowerGravity: CGFloat
     /// 0…1 — how much of a plate is currently fed through the beam (`shred.progress`). Brightens the dots and
     /// drives the contact sparkle; 0 at idle.
     let feed: Double
@@ -55,6 +71,10 @@ struct LaserCurtain: View {
             beamComb
             if !reduceMotion { glints }
             if !reduceMotion, feed > 0 { sparkle }
+            // SPARK SHOWERS (issue #153 item 7c) — the dots throw a cutting-tool spray while the film feeds.
+            // ADDITIONAL to the contact-line `sparkle`, off each DOT rather than along the slice. None under
+            // Reduce Motion (the dots stay calm static points).
+            if !reduceMotion, feed > 0 { sparkShowers }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -159,6 +179,63 @@ struct LaserCurtain: View {
                                       width: r * 2, height: r * 2)
                     ctx.fill(Path(ellipseIn: rect),
                              with: .color(laserRed.opacity(cycle * intensity)))
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    // MARK: the spark showers — discrete sparks flying off EACH dot while the film feeds (issue #153 item 7c)
+
+    /// The cutting-tool spray: each dot continuously throws a small fan of discrete sparks that fly off, arc
+    /// down under gravity, and fade out — born white-hot at the tip and cooling to laser red as they go. This
+    /// is DISTINCT from `sparkle` (which scatters motes along the whole contact LINE); these launch from each
+    /// DOT'S position, like a trimmer biting metal. Intensity tracks `feed`. None under Reduce Motion (gated at
+    /// the call site).
+    ///
+    /// DETERMINISTIC, no per-frame RNG: the Canvas re-renders every animation tick, so each spark's launch
+    /// angle and speed are STABLE functions of its (dot, spark) index, and its age is a sawtooth of wall-clock
+    /// time offset by a per-spark phase — so sparks are born and die continuously (a steady shower) rather than
+    /// jittering randomly each frame. Position integrates the launch velocity + gravity over the age; opacity
+    /// fades over the life; the hot white tip shows early in the age and gives way to red.
+    private var sparkShowers: some View {
+        TimelineView(.animation) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            Canvas { ctx, size in
+                let cx = size.width / 2
+                let cy = size.height / 2 + beamYLocal
+                let intensity = min(max(feed, 0), 1)
+                let centres = dotCentres(cx: cx)
+                let per = max(sparkShowerPerDot, 0)
+                let life = max(sparkShowerLife, 0.0001)
+                for (d, x) in centres.enumerated() {
+                    for s in 0..<per {
+                        // Stable launch direction + speed + a lifecycle phase, all per-(dot, spark). The fan
+                        // spreads upward-and-out (a trimmer throws sparks up off the cut), each spark its own
+                        // angle within the spread and its own speed jitter — deterministic, never random.
+                        let seed = Double(d) * 1.37 + Double(s) * 0.61
+                        let spread = (Double(s) / Double(max(per - 1, 1))) - 0.5     // -0.5…0.5 across the fan
+                        let angle = -.pi / 2 + spread * 1.1                          // up, fanned ~±31°
+                        let speed = sparkShowerSpeed * CGFloat(0.7 + 0.3 * sin(seed * 2.3))
+                        // Sawtooth age 0…life, offset per spark so the shower is staggered, not synchronised.
+                        let phase = seed.truncatingRemainder(dividingBy: life)
+                        let age = (t + phase).truncatingRemainder(dividingBy: life)
+                        let a = CGFloat(age)
+                        // Integrate the launch velocity + gravity: x drifts at constant vx, y rises then falls.
+                        let vx = speed * CGFloat(cos(angle))
+                        let vy = speed * CGFloat(sin(angle))                         // negative = up
+                        let px = x + vx * a
+                        let py = cy + vy * a + 0.5 * sparkShowerGravity * a * a
+                        // Fade over the life; the tip is white-hot for the first third of the age, then red.
+                        let ageFraction = age / life
+                        let fade = CGFloat(1 - ageFraction)
+                        let alpha = fade * CGFloat(intensity)
+                        let r: CGFloat = 1.4 * fade + 0.4                            // sparks shrink as they cool
+                        let rect = CGRect(x: px - r, y: py - r, width: r * 2, height: r * 2)
+                        let hot = ageFraction < 0.33
+                        ctx.fill(Path(ellipseIn: rect),
+                                 with: .color((hot ? Color.white : laserRed).opacity(Double(alpha))))
+                    }
                 }
             }
         }

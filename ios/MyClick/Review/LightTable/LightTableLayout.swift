@@ -65,6 +65,24 @@ enum LaserFeed {
         let f = (beamYLocal - top) / plateHeight
         return min(max(Double(f), 0), 1)
     }
+
+    /// The APERTURE-PASSED CUTOFF (issue #153 item 2 — the empty-band fix). The plate is a film frame: a black
+    /// rebate band of height `rebate` top AND bottom, with the PICTURE aperture between them. As the plate feeds
+    /// up through the beam, the picture passes first; below the beam the remainder shrinks to JUST the bottom
+    /// rebate band — a pictureless black sprocket sliver that the cut composition keeps drawing for the rest of
+    /// the release leg (the rig's "empty film band" parked at strip height for ~0.7s).
+    ///
+    /// This returns the feed fraction at which the picture aperture's BOTTOM edge has fully crossed up past the
+    /// beam, so past it the below-beam render is pure rebate and must clear. Geometry: with the plate centre at
+    /// `beam + height/2 - progress*height`, the plate bottom edge is `progress*height` below that-plus-half, and
+    /// the aperture bottom sits `rebate` above the plate bottom. Setting the aperture bottom == beam gives
+    /// `progress == (height - rebate) / height == 1 - rebate/height`. Independent of the beam y (it cancels), so
+    /// it is a pure function of the plate geometry. Clamped to [0,1] for degenerate insets.
+    static func aperturePassedFraction(plateHeight: CGFloat, rebate: CGFloat) -> Double {
+        guard plateHeight > 0 else { return 1 }
+        let f = (plateHeight - rebate) / plateHeight
+        return min(max(Double(f), 0), 1)
+    }
 }
 
 // MARK: - the fit-to-width drying line (the scrubber)
@@ -163,5 +181,37 @@ enum TakeBackLift {
     /// drag's vertical translation (negative when up). Mirrors `value.translation.height < -takeBackThreshold`.
     static func shouldCommit(translationHeight: CGFloat, threshold: CGFloat) -> Bool {
         translationHeight < -threshold
+    }
+
+    /// SPLICE-WHERE-YOU-ARE (issue #153 item 1) — the insertion slot in the PRE-insert `negativeFrames` for a
+    /// returning take-back print, steered by the finger's horizontal drift during the lift. The reel never
+    /// repositions: the print splices ADJACENT to the current centre and becomes the new centre.
+    ///   - straight up, or drift toward the LEFT peeking plate (`driftX <= threshold`): insert BEFORE the
+    ///     current centre — slot == `currentIndex` — so the print lands dead-centre and the old centre steps to
+    ///     its right.
+    ///   - drift RIGHT past the threshold (`driftX > threshold`): insert AFTER the current centre — slot ==
+    ///     `currentIndex + 1` — so the print lands to the right of the old centre.
+    /// The slot is floored at 0 (the head can't splice below the first negative). The returning print becomes
+    /// the new centre by the host setting `currentIndex` to the print's resolved slot after `unkeepSplice`.
+    static func spliceSlot(currentIndex: Int, driftX: CGFloat, threshold: CGFloat) -> Int {
+        let slot = driftX > threshold ? currentIndex + 1 : currentIndex
+        return max(0, slot)
+    }
+
+    /// SCRUB-TO-FETCH PIVOT (issue #153 item 3 — Carl: "when you want to select something from the scrub, there
+    /// needs to be an action… swipe up to put it back"). While a scrub's floating preview is up, decide whether
+    /// the SAME drag has pivoted into an upward take-back of the previewed print. The hysteresis is deliberate
+    /// so wobbly scrubbing never lifts: ALL of —
+    ///   - sustained upward travel since the pivot anchor past `travelThreshold` (`upTravel <= -travelThreshold`,
+    ///     `upTravel` negative when up),
+    ///   - an upward velocity past `upVelocityThreshold` (`upVelocity <= -upVelocityThreshold`),
+    ///   - a CALM horizontal velocity below `horizontalCalm` (`abs(horizontalVelocity) < horizontalCalm`),
+    /// — must hold. Any one failing leaves the gesture scrubbing.
+    static func shouldPivotToTakeBack(upTravel: CGFloat, upVelocity: CGFloat, horizontalVelocity: CGFloat,
+                                      travelThreshold: CGFloat, upVelocityThreshold: CGFloat,
+                                      horizontalCalm: CGFloat) -> Bool {
+        upTravel <= -travelThreshold
+            && upVelocity <= -upVelocityThreshold
+            && abs(horizontalVelocity) < horizontalCalm
     }
 }

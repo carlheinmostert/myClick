@@ -191,4 +191,69 @@ final class LightTableSessionTests: XCTestCase {
         let session = LightTableSession(store: s); try session.load()
         XCTAssertEqual(try session.original(of: id).width, 16)
     }
+
+    // MARK: - persistent strip order (issue #153 item 2)
+
+    func test_load_sortsNegativesByDisplayOrder() throws {
+        // Three captures load into the strip in displayOrder (= capture order here), and the keys ascend.
+        let s = try store()
+        let a = try s.putUndecided(original: img(), render: img(), faces: [])
+        let b = try s.putUndecided(original: img(), render: img(), faces: [])
+        let c = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        XCTAssertEqual(session.negativeFrames.map(\.id), [a, b, c])
+        let orders = session.negativeFrames.map(\.displayOrder)
+        XCTAssertEqual(orders, orders.sorted())                         // ascending
+    }
+
+    func test_appendPersisted_landsAtEndOfStripOrder() throws {
+        // An appended (in-memory) frame takes an end-of-order key past the existing max, so it sits last.
+        let s = try store()
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        let firstOrder = session.negativeFrames[0].displayOrder
+
+        let appended = UUID()
+        session.appendPersisted(id: appended, render: img(), faces: [])
+        XCTAssertEqual(session.negativeFrames.last?.id, appended)       // lands last
+        XCTAssertGreaterThan(session.negativeFrames.last!.displayOrder, firstOrder)
+    }
+
+    func test_unkeepSplice_insertsAtChosenSlot_andReturnsItsIndex() throws {
+        // Three negatives [a, b, c]; keep `a`, then splice it back BETWEEN b and c. It lands at index 1 of the
+        // negatives [b, a, c] and the returned index points at it.
+        let s = try store()
+        let a = try s.putUndecided(original: img(), render: img(), faces: [])
+        let b = try s.putUndecided(original: img(), render: img(), faces: [])
+        let c = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        try session.keep(a)
+        XCTAssertEqual(session.negativeFrames.map(\.id), [b, c])
+
+        // Splice between the two remaining negatives (slot index 1 = "between b and c").
+        let (lower, upper) = session.spliceNeighbourOrders(at: 1)
+        let order = PocketOrder.spliceOrder(between: lower, and: upper, fallback: lower ?? 0)
+        let landed = try session.unkeepSplice(a, order: order)
+        XCTAssertEqual(session.negativeFrames.map(\.id), [b, a, c])     // spliced between b and c
+        XCTAssertEqual(landed, 1)                                       // returned its slot
+    }
+
+    func test_unkeepSplice_persistsAcrossReload() throws {
+        // The spliced order survives a fresh session over the same store (the curated order outlives reopen).
+        let key2 = InMemoryStoreKeyProvider()
+        let s = try EncryptedPocketStore(directory: dir, keyProvider: key2)
+        let a = try s.putUndecided(original: img(), render: img(), faces: [])
+        let b = try s.putUndecided(original: img(), render: img(), faces: [])
+        let c = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        try session.keep(c)                                            // c off to the line
+        let (lower, upper) = session.spliceNeighbourOrders(at: 1)      // between a and b
+        let order = PocketOrder.spliceOrder(between: lower, and: upper, fallback: lower ?? 0)
+        try session.unkeepSplice(c, order: order)
+        XCTAssertEqual(session.negativeFrames.map(\.id), [a, c, b])
+
+        // A fresh session reloads the same spliced strip order from disk.
+        let again = LightTableSession(store: s); try again.load()
+        XCTAssertEqual(again.negativeFrames.map(\.id), [a, c, b])
+    }
 }

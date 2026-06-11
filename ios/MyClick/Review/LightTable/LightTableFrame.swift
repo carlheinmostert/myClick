@@ -5,16 +5,19 @@ import CoreGraphics
 /// plus the metadata needed to inspect / face-fix. The original is fetched on demand.
 struct LightTableFrame: Identifiable {
     let id: UUID
-    // `render`, `state`, and `faces` are `var` so a single frame can be patched in place after a
-    // store mutation — no full reload + AES-decrypt + JPEG-decode of the whole table per gesture.
+    // `render`, `state`, `faces`, and `displayOrder` are `var` so a single frame can be patched in place after
+    // a store mutation — no full reload + AES-decrypt + JPEG-decode of the whole table per gesture.
     var render: CGImage
     var state: PocketState
     let createdAt: Date
     var faces: [FaceRecord]
+    /// The persistent STRIP ORDER (issue #153 item 2). The session sorts the strip by this and a take-back
+    /// splice rewrites it (in memory here + on disk via the store) so the curated order survives a reopen.
+    var displayOrder: Double
 
     init(_ item: PocketItem) {
         id = item.id; render = item.render; state = item.state
-        createdAt = item.createdAt; faces = item.faces
+        createdAt = item.createdAt; faces = item.faces; displayOrder = item.displayOrder
     }
 
     var isKept: Bool { state == .stamped }

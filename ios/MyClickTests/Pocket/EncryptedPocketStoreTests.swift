@@ -68,4 +68,81 @@ final class EncryptedPocketStoreTests: XCTestCase {
         XCTAssertEqual(original.width, 20)
         XCTAssertEqual(original.height, 20)
     }
+
+    // MARK: - persistent strip order (issue #153 item 2)
+
+    func test_putUndecided_assignsAscendingOrder_andLoadAllReturnsInOrder() throws {
+        // Three captures append at the end of the strip order; loadAll returns them sorted by displayOrder,
+        // which here is capture order (each new one lands past the last).
+        let store = try makeStore()
+        let a = try store.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
+        let b = try store.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
+        let c = try store.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
+        let items = try store.loadAll()
+        XCTAssertEqual(items.map(\.id), [a, b, c])                       // ordered
+        let orders = items.map(\.displayOrder)
+        XCTAssertLessThan(orders[0], orders[1])                          // strictly ascending
+        XCTAssertLessThan(orders[1], orders[2])
+    }
+
+    func test_setOrder_splicesItemBetweenNeighbours_andSurvivesReload() throws {
+        // Splice the third capture between the first two by writing a midpoint order; a fresh store instance
+        // over the same key sees the curated order (it survives a reopen).
+        let key = InMemoryStoreKeyProvider()
+        let a = try EncryptedPocketStore(directory: dir, keyProvider: key)
+        let id1 = try a.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
+        let id2 = try a.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
+        let id3 = try a.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
+        let items = try a.loadAll()
+        let o1 = items.first { $0.id == id1 }!.displayOrder
+        let o2 = items.first { $0.id == id2 }!.displayOrder
+        try a.setOrder(id3, PocketOrder.spliceOrder(between: o1, and: o2, fallback: o1))
+
+        let b = try EncryptedPocketStore(directory: dir, keyProvider: key)
+        XCTAssertEqual(try b.loadAll().map(\.id), [id1, id3, id2])       // id3 spliced between id1 and id2
+    }
+
+    func test_legacyRecordWithoutOrder_sortsByCreatedAt_andMigratesOnFirstWrite() throws {
+        // A journal written before displayOrder existed (records with nil order) must load by createdAt, then
+        // get a concrete key lazily on its first order write. We simulate the legacy state by writing records
+        // with nil displayOrder straight to the journal, then verifying load order and migration.
+        let key = InMemoryStoreKeyProvider()
+        let store = try EncryptedPocketStore(directory: dir, keyProvider: key)
+        // Two real items so blobs exist (loadAll decrypts the render blob).
+        let older = try store.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
+        let newer = try store.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
+
+        // Strip BOTH order keys on disk (legacy state) and back-date `older` so createdAt orders them.
+        let journalURL = dir.appendingPathComponent("journal.enc")
+        let journal = PocketJournal(url: journalURL, storeKey: try key.storeKey())
+        var records = try journal.load()
+        for i in records.indices {
+            records[i].displayOrder = nil
+        }
+        if let oi = records.firstIndex(where: { $0.id == older }) {
+            records[oi] = backdated(records[oi], to: Date(timeIntervalSince1970: 1))
+        }
+        if let ni = records.firstIndex(where: { $0.id == newer }) {
+            records[ni] = backdated(records[ni], to: Date(timeIntervalSince1970: 2))
+        }
+        try journal.save(records)
+
+        // Legacy load sorts by createdAt.
+        XCTAssertEqual(try store.loadAll().map(\.id), [older, newer])
+
+        // First order write migrates: `newer` spliced before `older` now persists ahead of it.
+        try store.setOrder(newer, 0.5)   // below `older`'s createdAt fallback (1.0)
+        XCTAssertEqual(try store.loadAll().map(\.id), [newer, older])
+        // And the migrated record now carries a concrete key on disk.
+        let migrated = try journal.load().first { $0.id == newer }!
+        XCTAssertEqual(migrated.displayOrder, 0.5)
+    }
+
+    /// Rebuild a record with a different createdAt (createdAt is `let`, so we round-trip the fields).
+    private func backdated(_ r: PocketRecord, to date: Date) -> PocketRecord {
+        PocketRecord(id: r.id, state: r.state, createdAt: date, decidedAt: r.decidedAt,
+                     savedToPhotos: r.savedToPhotos, wrappedContentKey: r.wrappedContentKey,
+                     originalBlob: r.originalBlob, renderBlob: r.renderBlob, faces: r.faces,
+                     displayOrder: r.displayOrder)
+    }
 }

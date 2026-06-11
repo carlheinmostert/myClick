@@ -35,6 +35,14 @@ struct LaserCurtainCut: View {
     /// strips have flown off. Hand-driven during the drag (the geometric `feedFraction`); animated to 1 on
     /// release.
     let progress: Double
+    /// The film rebate band height (top AND bottom) of the plate (`NegativeTrimFrame.rebate`), passed in so the
+    /// cut knows where the PICTURE aperture ends and the bare black sprocket band begins. Drives the empty-band
+    /// cutoff (issue #153 item 2). Constant-derived; the view owns the value.
+    let rebate: CGFloat
+    /// True only on the RELEASE LEG — after the finger has let go and the cut is feeding the remainder up on its
+    /// own (issue #153 item 2). The empty-band cutoff applies ONLY here: during the LIVE drag the below-beam
+    /// render must behave byte-identically to before (the hand-driven law), so the cutoff is gated on this.
+    let releasing: Bool
     let reduceMotion: Bool
 
     private let stripCount = 16
@@ -44,6 +52,23 @@ struct LaserCurtainCut: View {
     private let extraLift: CGFloat = 520
 
     private var stripWidth: CGFloat { plateSize.width / CGFloat(stripCount) }
+
+    /// The feed fraction at which the picture aperture's bottom edge has fully crossed up past the beam — past
+    /// it the below-beam remainder is pure rebate (issue #153 item 2). A pure function of the plate geometry
+    /// (`LaserFeed.aperturePassedFraction`); independent of the beam y.
+    private var aperturePassed: Double {
+        LaserFeed.aperturePassedFraction(plateHeight: plateSize.height, rebate: rebate)
+    }
+
+    /// Whether the intact-below-beam sliver should still render. During the LIVE drag (`!releasing`) it ALWAYS
+    /// renders — byte-identical to before, so pulling the plate back down rejoins the strips as today. On the
+    /// RELEASE LEG it clears the instant the picture aperture has fully fed past the beam: past `aperturePassed`
+    /// only the bare bottom rebate band would show (the empty film band the rig caught parked at strip height),
+    /// so we stop drawing it rather than leave a pictureless sprocket sliver hanging.
+    private var showsIntactBelowBeam: Bool {
+        guard releasing else { return true }
+        return progress < aperturePassed
+    }
 
     /// The plate's centre y as it feeds UP through the fixed beam. At `progress == 0` the plate TOP edge sits
     /// on the beam (`centre = beam + height/2`); at `progress == 1` the plate BOTTOM edge sits on the beam
@@ -64,7 +89,10 @@ struct LaserCurtainCut: View {
                 .allowsHitTesting(false)
         } else {
             ZStack {
-                intactBelowBeam
+                // The intact-below-beam plate, until the picture aperture has fed clear of the beam on the
+                // release leg — past which only a pictureless rebate band would show (issue #153 item 2, the
+                // empty-band fix). The strips above the beam carry the rest of the destruction to completion.
+                if showsIntactBelowBeam { intactBelowBeam }
                 stripsAboveBeam
             }
             // NOT clipped to the plate — the strips fly up and OFF the screen top, above the beam. The layer is

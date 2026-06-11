@@ -18,7 +18,9 @@ final class EncryptedPocketStore {
             url: directory.appendingPathComponent("journal.enc"), storeKey: storeKey)
     }
 
-    /// Persist a captured frame as an undecided pocket item. Returns its id.
+    /// Persist a captured frame as an undecided pocket item. Returns its id. The new capture lands at the END
+    /// of the strip order (`displayOrder`, issue #153 item 2) — just past the latest item present — so a fresh
+    /// shot always appends, and a reopen restores the same order the user curated.
     @discardableResult
     func putUndecided(original: CGImage, render: CGImage, faces: [FaceRecord]) throws -> UUID {
         let id = UUID()
@@ -29,23 +31,45 @@ final class EncryptedPocketStore {
                         name: originalName)
         try blobs.write(try BlobCrypto.seal(ImageCodec.encodeJPEG(render), with: contentKey),
                         name: renderName)
+        let now = Date()
+        let order = PocketOrder.appendOrder(
+            after: (try journal.load()).map(\.effectiveOrder), now: now.timeIntervalSince1970)
         let record = PocketRecord(
-            id: id, state: .undecided, createdAt: Date(), decidedAt: nil, savedToPhotos: false,
+            id: id, state: .undecided, createdAt: now, decidedAt: nil, savedToPhotos: false,
             wrappedContentKey: try BlobCrypto.wrap(contentKey, under: storeKey),
-            originalBlob: originalName, renderBlob: renderName, faces: faces)
+            originalBlob: originalName, renderBlob: renderName, faces: faces, displayOrder: order)
         try journal.upsert(record)
         return id
     }
 
-    /// Every item, decrypting only the (cheap) render for display.
+    /// Every item, decrypting only the (cheap) render for display, RETURNED IN STRIP ORDER (issue #153 item 2):
+    /// sorted by `effectiveOrder` (the persisted `displayOrder`, or `createdAt` for legacy unkeyed records) so
+    /// the surface mounts the strip exactly as the user last curated it. The resolved order is surfaced on each
+    /// `PocketItem` so the session can splice without re-reading the disk. Read-only — legacy items keep their
+    /// nil key on disk until their FIRST order write (`setOrder`) migrates them lazily.
     func loadAll() throws -> [PocketItem] {
-        try journal.load().map { record in
-            let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
-            let render = try ImageCodec.decode(
-                try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
-            return PocketItem(id: record.id, render: render, state: record.state,
-                              createdAt: record.createdAt, faces: record.faces)
+        try journal.load()
+            .sorted { $0.effectiveOrder < $1.effectiveOrder }
+            .map { record in
+                let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+                let render = try ImageCodec.decode(
+                    try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
+                return PocketItem(id: record.id, render: render, state: record.state,
+                                  createdAt: record.createdAt, faces: record.faces,
+                                  displayOrder: record.effectiveOrder)
+            }
+    }
+
+    /// Persist a new strip-order key for an item (issue #153 item 2) — the take-back splice write. This is the
+    /// lazy-migration point too: a legacy record whose `displayOrder` was nil gets a concrete key here, on its
+    /// first order mutation. Privacy-inert: only the ordering metadata changes; the blobs and content key are
+    /// untouched.
+    func setOrder(_ id: UUID, _ order: Double) throws {
+        guard var record = try journal.load().first(where: { $0.id == id }) else {
+            throw StoreError.itemNotFound(id)
         }
+        record.displayOrder = order
+        try journal.upsert(record)
     }
 
     func stamp(_ id: UUID) throws { try setState(id, .stamped, decidedAt: Date()) }
@@ -147,10 +171,13 @@ final class EncryptedPocketStore {
 
 /// A pocket item as the UI consumes it: the decrypted render for display, plus the
 /// metadata needed to re-review. The original is decrypted on demand, never eagerly.
+/// `displayOrder` is the resolved strip-order key (issue #153 item 2) — the persisted value or the legacy
+/// `createdAt` fallback — so the session sorts and splices without re-reading the journal.
 struct PocketItem: Identifiable {
     let id: UUID
     let render: CGImage
     let state: PocketState
     let createdAt: Date
     let faces: [FaceRecord]
+    var displayOrder: Double
 }
