@@ -80,13 +80,58 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ### 4. Enrolment review — keep the constellation layout + tap-to-expand-with-retake (not grid + scroll)
 
-**Status:** **SHIPPED — PR #205, on staging 2026-06-09 (awaiting device validation).**
+**Status:** **SHIPPED — PR #205, on staging 2026-06-09 (awaiting device validation).** Code-review note (2026-06-11): the in-session variant set selector portion of this item did not actually land — the model banks per-set snapshots (`completedReviews`/`completedThumbnails`) but no view reads them, so after starting a variant pass the earlier sets are unviewable and unretakeable in-session. Carried into the next batch (see item 5 note and #164 trail); status stays SHIPPED for the parts that landed.
 
 **Feedback (2026-06-09, device).** After capturing all the poses, the review shows a flat **grid** of the pictures, and you have to **scroll down** to find the glasses / sunglasses sets. It's clunky — the grid loses the spatial meaning the capture screen has, and stacking a grid per variant means scrolling to find anything.
 
 **Proposed UI.** Keep the **geometrically-spaced constellation** (the same spatial layout as capture) for the review, not a flat grid. Variants become a **selector at the top** (Bare · Reading · Sunglasses) that switches which set's constellation is shown — not a scroll-down. **Tap a pose's thumbnail → it expands inline (below the picture) with a larger view + a "Retake" button** for that one pose (that pose, in the currently-selected variant). The Retake is item 3's targeted recapture, surfaced exactly where you review.
 
 **Related — these three are one piece.** Items **2** (variant-aware count), **3** (targeted recapture), and **4** (constellation review + tap-to-retake) together describe a single **constellation-based, variant-aware enrolment review / people view**. Build as one coherent change. The same constellation + variant-selector + per-pose-retake serves both the in-session review and re-opening an enrolled person from the list.
+
+---
+
+### 5. Enrolment trigger — subject lock + clear-winner + dominance floor
+
+**Status:** **approved (design agreed in session, 2026-06-11) — awaiting "go".**
+
+**Origin (2026-06-11, code review batch 2 + design discussion).** The wave's subject-only gating picks "the subject" fresh every frame by prominence ("biggest face wins", 1.6x margin). It has no frame-to-frame memory, so a child stepping close to the lens mid-window *becomes* the subject by the pipeline's own rule and can be embedded and banked into the enrollee's profile (code-review finding 1). Segmentation/blur cannot fix this — they follow the same per-frame pick.
+
+**Agreed design.** The capture trigger fires only when ALL THREE hold:
+1. **Subject lock (new — the identity rule).** The face chosen when the harvest arms is tracked geometrically frame-to-frame (box continuity — a face cannot teleport at 30fps). Lock lost (occlusion, photobomber) -> any open window cancels and the trigger goes quiet until the locked subject is back as the clear subject. Geometry only: bystanders are still never embedded, not even to be rejected.
+2. **Clear winner (built — the ambiguity rule).** The existing 1.6x relative dominance gate from slice b1; ambiguous frames keep failing closed.
+3. **Dominance floor (new — the framing rule, Carl's proposal).** The subject must fill at least X% of the frame (person mask once b2's segmentation exists; face-box fraction until then). Makes background faces structurally ineligible and strengthens embeddings. X is a device-tuned dial ("80" is the conversational placeholder, not the calibrated value).
+
+**Scope note for b2.** When the preview blur (b2, #193) lands, the same subject mask must also be applied to the review-snapshot crops — code-review finding 12 (bystander pixels in the wide context snapshots). Recorded here so b2's scope cannot miss it.
+
+---
+
+### 6. Review correction — proximity guard on the tapped face
+
+**Status:** **stacked (proposed).**
+
+**Origin (2026-06-11, code review batch 2).** In the "Who is this?" flow, if the tapped face fails Vision re-detection but another face sits inside the context crop, the service silently teaches the *nearest other face* to the chosen member (code-review finding 2) — the second path by which a bystander's biometric can be persisted.
+
+**Proposed.** The re-detected face box must substantially overlap the face box the user actually tapped (IoU/containment threshold); otherwise refuse honestly — un-blur nothing, teach nothing, and say so ("Couldn't read that face — nothing was added to <name>'s profile."). Small, surgical; prerequisite (with item 5) for item 7.
+
+---
+
+### 7. Encrypted face-crop sidecar — see what's enrolled
+
+**Status:** **stacked — needs three decisions (below).**
+
+**Feedback (2026-06-11, Carl).** Now that we have an internal encrypted store, save a JPG of each face sample so the growing collection can be reviewed and bad or stale captures retaken.
+
+**Why it matters.** You can't audit an embedding: today the roster is unreviewable, so a wrong or stale capture is invisible forever. Stored crops make the biometric set inspectable ("these are the 30 faces we hold for Lauren"), make staleness visible as kids grow, let the app re-embed on a future embedding-model upgrade instead of forcing full re-enrolment, and turn the person-card constellation into real pictures. It is also the recovery path for anything that ever slips the item 5/6 gates.
+
+**Proposed design.** One encrypted JPG sidecar per `QualityCapture` — the tight aligned matcher crop only (~10-30 KB; the gallery shows exactly what the recognition system sees, nothing more). AES-GCM with a per-file key wrapped by the Secure Enclave; `NSFileProtectionComplete`; excluded from backup; never exported, never synced, never leaves the device; crypto-shredded the moment its capture is pruned, evicted, retaken, or the person deleted (1:1 lifecycle — no orphaned pictures). This deliberately revises "embeddings only, never raw": the PROTOCOL.md section, an ADR, and the brand-copy ("what we store") updates ship WITH this feature, per the triggering-feature-owns-its-updates rule. `QualityCapture` also gains `capturedAt` (needed for staleness regardless).
+
+**Decisions for Carl:**
+- (a) Confirm the principle revision ("embeddings only" -> "embeddings + your own enrolment crops, encrypted, on-device, user-visible").
+- (b) Default-on (gallery as the transparency feature) or opt-in.
+- (c) Crop scope: aligned matcher crop (recommended) vs wider context crop.
+- (d) Is re-embedding stored crops on a model upgrade an allowed use, named in the protocol?
+
+**Gate:** items 5 and 6 land first — we do not start persisting pictures while either bystander path is open.
 
 ---
 
