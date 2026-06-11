@@ -418,7 +418,10 @@ struct EnrolmentView: View {
     private var capturePanel: some View {
         VStack(spacing: 14) {
             // A single, calm hint — or a blank line to keep the layout height stable so the screen is quiet.
-            Text(model.nudge ?? " ")
+            // While the subject lock is lost past its grace (the trigger is silent until the sustained
+            // re-acquisition streak), the line asks for the subject back by name — text only, no colour
+            // (house rule: motion/shape/text carry state), taking precedence over any pose nudge.
+            Text(model.subjectLockLost ? "Find \(model.name) again…" : (model.nudge ?? " "))
                 .font(.title3.weight(.semibold))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.primary)
