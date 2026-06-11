@@ -269,6 +269,14 @@ Enrol in a noisy place — a school gate, a party — without a parade of strang
 
 **Technical note.** Standard person-segmentation (`VNGeneratePersonSegmentationRequest`) keeps *all* people sharp — it would leave bystanders visible. We specifically want **subject-only**: identify the dominant face (the one the harvester is locked onto — largest / most central), keep a region around that person, and blur everything outside it, so other people are blurred *because* they are not the subject. This is "isolate one person," not "people vs background."
 
+**The capture-trigger contract (2026-06-11).** Subject-only is enforced across *time*, not just per frame. A harvest capture may commit only while all three hold:
+
+1. **Subject lock** — the capture subject is the same physical face that was selected when the harvest armed, tracked by **geometric continuity only**: face-box overlap across consecutive frames (a face cannot teleport between frames). Losing the lock cancels any open capture window and silences the trigger until the locked subject is re-established as the clear dominant subject. Tracking never uses embeddings — bystanders are never embedded, not even to be rejected.
+2. **Clear winner** — the existing relative dominance margin (currently 1.6×): clearly larger and more central than any other face.
+3. **Dominance floor** — the subject must occupy at least a device-calibrated fraction of the frame (face-box fraction until person segmentation lands, person-mask fraction after), so background faces are structurally ineligible no matter how relatively dominant they are. (The percentage is an open dial, §25.)
+
+And when the preview blur ships, the **same subject mask is applied to any retained review snapshot**, not only the live preview — no kept image may show a bystander's face the live preview would have blurred. Normative form: `myclick-protocol/PROTOCOL.md` §4.1.
+
 ---
 
 ## 11. How matching works, and why coverage helps
@@ -368,8 +376,11 @@ It has a lovely self-targeting property: the faces that get wrongly blurred are,
 **Guardrails (non-negotiable):**
 
 - **Correction, never new enrolment.** The tap can only say "this is *someone already in your roster*," never "remember this new face." The moment it could mint a profile for an unknown face, it breaks *no persistent biometric for unconsented faces* — a load-bearing promise. Correcting among consented members is fine; remembering strangers is the line.
+- **Proximity guard (2026-06-11).** A correction may only learn a face whose re-detected box **substantially overlaps the face the user tapped**. If reverse-detection cannot confirm the indicated face, the correction is refused with nothing learned — and the refusal says so honestly. A tap can never silently teach the system a different face than the one under the finger.
+- **Occlusion inferred conservatively (2026-06-11).** Corrections carry occlusion state: if eye landmarks cannot be found on the corrected crop, the capture is stored **eyes-occluded** — which only ever *tightens* its matching bar (the sunglasses tier, §13). A mis-inference can over-restrict a capture; it can never loosen one.
+- **Honest failure (2026-06-11).** A storage or persistence failure surfaces as a **storage failure**, never as a quality refusal — a failed write is not dressed up as a poor crop.
 - **Quality-gated.** The same `CaptureQualityScorer` that runs the harvester gates the correction, so a blurry/ambiguous capture can't poison the profile (and, via max-matching, can't become a stranger-magnet).
-- **Capped and pruned.** Best-per-cell, bounded template count.
+- **Capped and pruned.** Best-per-cell, bounded template count — with the cell-protecting refinements: the cap never evicts the sole best capture of an occupied (pose, variant) cell (it binds only on surplus); legacy-migrated captures (sentinel pose) are exempt from per-cell collapse until a real sweep replaces them; and a scoped re-capture of one variant set replaces only that set's *sweep* captures — deliberate corrections survive and then compete per-cell as normal.
 
 The mechanism reuses the review screen's existing pinch-zoom + tap-to-reverse-detect manual face capture; progressive enrolment is that capture wired back into the owning person's roster.
 
@@ -394,31 +405,34 @@ Every capture is **labelled** — we know which look it is, how good it was, and
 EnrolledPerson { id: UUID, name: String, captures: [QualityCapture] }
 
 QualityCapture {
-  pose:      Pose        // Straight | Left | Right | Up | Down | Smile | diagonal cells
-  variant:   Variant     // bare | readingGlasses | sunglasses        (this spec)
-  embedding: Embedding   // 512-d, L2-normalised (2048-byte blob) — the only biometric persisted
-  score:     Double      // pose-aware composite (poseQuality * imageQuality), 0..1, at capture time
-  yaw:       Double       // radians, at capture time
-  pitch:     Double       // radians, at capture time
-  source:    Source       // enrolledInSession | correctedFromReview  (this spec — provenance)
+  pose:       Pose        // Straight | Left | Right | Up | Down | Smile | diagonal cells
+  variant:    Variant     // bare | readingGlasses | sunglasses        (this spec)
+  embedding:  Embedding   // 512-d, L2-normalised (2048-byte blob) — the only biometric used for matching
+  score:      Double      // pose-aware composite (poseQuality * imageQuality), 0..1, at capture time
+  yaw:        Double      // radians, at capture time
+  pitch:      Double      // radians, at capture time
+  source:     Source      // enrolledInSession | correctedFromReview  (this spec — provenance)
+  capturedAt: Date        // metadata, not biometric — staleness visible per capture   (2026-06-11)
+  sidecar:    SidecarRef? // the capture's encrypted aligned matcher crop on disk, 1:1  (ADR-0007)
 }
 ```
 
-**No images, ever** — only the labels, the embedding, the score and the two angles. This is the durable on-device answer to "how well is this person enrolled?" and the data the bench correlates against real recognition outcomes. The `variant` and `source` fields are this spec's additions (the rest shipped with the capture-quality work); the roster migration is cheap now while rosters are throwaway test data.
+**One image per capture, encrypted, on-device** — alongside the labels, the embedding, the score and the two angles, each owned capture may carry exactly one stored image: the tight aligned matcher crop it was embedded from, sealed in the encrypted sidecar (§17, [ADR-0007](../../adr/0007-encrypted-face-crop-sidecar.md)). This is the durable on-device answer to "how well is this person enrolled?" — now auditable by eye, not just by score — and the data the bench correlates against real recognition outcomes. The `variant` and `source` fields are this spec's additions; `capturedAt` and `sidecar` are the 2026-06-11 wave's; the roster migration is cheap now while rosters are throwaway test data.
 
 ---
 
 ## 17. The privacy posture
 
-Enrolment writes **no images to disk, in any build**.
+Transient enrolment frames still never persist — and **the only stored image is the per-capture encrypted matcher-crop sidecar** (revised 2026-06-11; [ADR-0007](../../adr/0007-encrypted-face-crop-sidecar.md)).
 
 - Captured frames (the best-of-window winner, and any held for review/redo) live in **session memory only**, for the duration of the sitting, so the operator can tap any cell to review and redo it.
-- All retained frames are **zeroed at the session boundary**: on save, on auto-save when leaving enrolment, on starting the next person, on leaving the screen, and on a per-cell retake.
-- The **only persisted biometric artefact is the embedding** inside the `QualityCapture` record. The frames are transient.
-- There is **no debug escape hatch that persists frames** — not in release, not in debug. Image-vs-score calibration that genuinely needs pictures happens on the **test bench**, against a corpus where photos legitimately exist.
+- All retained frames are **zeroed at the session boundary**: on save, on auto-save when leaving enrolment, on starting the next person, on leaving the screen, and on a per-cell retake. No raw frame is ever written to disk, and no image is ever written in the clear.
+- **The sidecar is the one persisted image.** Each confirmed capture stores its **tight aligned matcher crop** — the exact image the embedding was computed from; never the full frame, never a wider context crop — encrypted AES-GCM under a per-file content key wrapped by a Secure-Enclave-protected key, `NSFileProtectionComplete`, excluded from all backups, never exported, synced, or transmitted. It is decrypted only for (a) on-screen display to the capture's owner in the roster/enrolment UI and (b) local re-embedding when the embedding model is upgraded (a named use). It is **crypto-shredded** the moment its capture is pruned, evicted, retaken, or its person deleted — 1:1 lifecycle, no orphans, with launch-time reconciliation. Owned biometrics only; default-on.
+- The persisted biometric artefacts are therefore the **embedding** (the only biometric used for matching, and the only one that ever leaves the device — E2EE) and its **encrypted sidecar crop** (device-only). The frames remain transient.
+- There is **no debug escape hatch that persists frames** — not in release, not in debug. Image-vs-score calibration that genuinely needs full pictures happens on the **test bench**, against a corpus where photos legitimately exist.
 - **Auto-save on leaving** (back-swipe) persists captured cells without an explicit Save; a **partial** enrolment (one or more cells) is saved — the house rule is never to make the operator save manually.
 
-The formal lifecycle record is [ADR-0004](../../adr/0004-transient-in-memory-capture-quality-snapshot.md) (the wider session-memory retention window was approved there); this section is the self-contained summary — you don't need to open the ADR to build from this spec.
+The formal lifecycle records are [ADR-0004](../../adr/0004-transient-in-memory-capture-quality-snapshot.md) (transient session-memory frames) and [ADR-0007](../../adr/0007-encrypted-face-crop-sidecar.md) (the encrypted sidecar; normative protocol form `myclick-protocol/PROTOCOL.md` §4.8); this section is the self-contained summary — you don't need to open the ADRs to build from this spec.
 
 ---
 
@@ -483,7 +497,7 @@ The continuous-harvest machinery, the `CaptureQualityScorer`, the `QualityCaptur
 3. **Capture** lands in the right cell (best-of-window auto-commit, with the manual shutter as fallback).
 4. **Review/redo any cell** by tapping its thumbnail, any time in the sitting.
 5. **Auto-save on leaving** persists captured cells, including a **partial** enrolment.
-6. **No frame on disk** — check Photos and app storage; only embeddings + scores exist.
+6. **No cleartext image on disk** — check Photos and app storage; only embeddings, scores, and the encrypted sidecar blobs (§17) exist — no raw frame, no cleartext crop.
 7. **Developer readout** toggles the sub-signal breakdown + set-level summary on/off.
 8. **Subject-only** — a bystander in frame is blurred and never appears as a second captured face.
 9. End-to-end: a completed enrolment lands in the roster and a Mode A capture recognises the person (no regression to the capture pipeline, [#42](https://github.com/carlheinmostert/myClick/issues/42)).
@@ -513,7 +527,7 @@ Carried forward and merged from the folded specs, newest context last.
 - **Instrument first, gate later.** Don't guess thresholds; measure, surface, let the operator decide, then calibrate gates from real numbers. (Born from a mis-set auto-advance gate.)
 - **Pose-aware composite headline, not Apple's `faceCaptureQuality`.** Apple's metric is frontality-biased and can't tell a correct angled pose from a wrong frontal one; demoted to a debug reference.
 - **Persist a labelled record (`QualityCapture`).** Durable on-device audit of enrolment quality; fuel for the bench's correlations; kills the unlabelled embedding bag.
-- **Session-memory snapshots, never to disk, zeroed at the boundary; no debug escape hatch.** ([ADR-0004](../../adr/0004-transient-in-memory-capture-quality-snapshot.md).)
+- **Session-memory snapshots, never to disk in the clear, zeroed at the boundary; no debug escape hatch.** ([ADR-0004](../../adr/0004-transient-in-memory-capture-quality-snapshot.md); since 2026-06-11 the confirmed matcher crop persists only as the encrypted sidecar, [ADR-0007](../../adr/0007-encrypted-face-crop-sidecar.md).)
 - **Auto-save partial enrolments.** House rule: never make the operator save manually.
 - **One scorer in RecognitionKit.** App and bench compute the identical number, or the bench is meaningless.
 - **Best-of-window over first-fit/manual** for the default capture, with a manual fallback retained.
@@ -524,6 +538,8 @@ Carried forward and merged from the folded specs, newest context last.
 - **Progressive enrolment via review-screen correction, for owned biometrics only, quality-gated, capped.** (this spec)
 - **Threshold stays `0.40`; never lowered to chase a profile.** Corrects the stale `0.70` in #92. (this spec)
 - **No TrueDepth/LiDAR.** 2D Vision pose throughout; depth would change the use case, not just the pipeline. (this spec)
+- **Capture-trigger trio: subject lock + clear winner + dominance floor.** Lock by geometric continuity only (never embeddings — bystanders are never embedded, not even for rejection); loss of lock cancels the window and silences the trigger; the 1.6× margin stays; a device-calibrated floor makes background faces structurally ineligible. Preview subject mask extends to any retained review snapshot. (2026-06-11)
+- **Encrypted face-crop sidecar, default-on.** Each owned capture stores its tight aligned matcher crop — AES-GCM, SE-wrapped per-file key, no backup, never leaves the device, crypto-shredded 1:1 with its capture; owner display and re-embed-on-model-upgrade are the only decrypt uses. Revises "embeddings are the only persisted biometric artefact." Plus `capturedAt` on every capture. ([ADR-0007](../../adr/0007-encrypted-face-crop-sidecar.md).) (2026-06-11)
 
 ---
 
@@ -536,6 +552,8 @@ Carried forward and merged from the folded specs, newest context last.
 - **Grid density** — how fine the angular lattice is (six points → ring with diagonals → finer). Set on-device.
 - **Sunglasses bar** — the exact stricter threshold (or low-confidence treatment) — calibrate on the bench.
 - **Window selection** — keep best-photo-per-cell, top-N-per-cell, or add an embedding-agreement check at commit.
+- **Dominance-floor percentage** — the device-calibrated minimum fraction of the frame the subject must occupy (face-box fraction until person segmentation lands, person-mask fraction after) — calibrate per device class on the bench.
+- **Per-person cap size** — exact value from the bench; whatever the number, the cap never evicts the sole best capture of an occupied (pose, variant) cell — it binds only on surplus (§14).
 - **Smile cell's fate** — earns its slot or yields to another angle; decided from bench data.
 - **Roster migration shape** — migrate old unlabelled rosters vs discard (acceptable to discard test data).
 - **Cross-account learning** — one member's correction nudging another adult's device. Deferred (E2EE boundary).
