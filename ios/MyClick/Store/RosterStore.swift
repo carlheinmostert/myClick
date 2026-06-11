@@ -172,13 +172,21 @@ final class RosterStore {
     ///   - **Provenance stamped.** The appended capture is re-stamped `isCorrection = true` regardless of the
     ///     passed value, so the Matcher holds it to the stricter corrected-contribution bar (§4.7 step 3).
     ///   - **Budget applied.** After appending, the set is pruned to the best capture per `(pose, variant)`
-    ///     cell and hard-capped at `maxCaptures` (lowest-score evicted), so the corrected set stays inside
-    ///     the same false-accept ceiling as a sweep-only set (§4.7). Base sweep captures and corrections live
-    ///     in one set and are budgeted together.
+    ///     cell (legacy-sentinel captures exempt — they keep their own identity until a real sweep replaces
+    ///     them) and bounded by the CELL-PROTECTED cap (`EnrolledPerson.budgeted`: the cap never evicts the
+    ///     sole best capture of an occupied cell; it binds only on surplus), so the corrected set stays
+    ///     inside the same false-accept ceiling as a sweep-only set (§4.7). Base sweep captures and
+    ///     corrections live in one set and are budgeted together.
     ///
     /// Takes an already-extracted `embedding` plus the capture's pose/angles/score and builds the
     /// `QualityCapture` here: this CORE never holds an image. Embedding extraction and crop zeroing are the
     /// UI layer's job (slice d2) — by the time the core is called the crop is already gone.
+    ///
+    /// `variant` and `occludesEyes` are REQUIRED (no defaults, deliberately): the teach seam must carry them
+    /// end-to-end so they can never silently fall off the wiring again (review finding 5). At teach time the
+    /// caller passes `variant: nil` (eyewear variants are user-declared at enrolment, never inferred from a
+    /// correction) and the CONSERVATIVELY inferred `occludesEyes` (true when eye-landmark alignment was not
+    /// possible on the corrected crop — which only ever tightens the capture's matching bar, spec §14).
     ///
     /// - Note: TODO — when multi-account / Click sync lands, add the explicit own-or-dependent ownership
     ///   check from §3 (the key hierarchy). For now, local roster membership alone satisfies §4.7 because
@@ -189,8 +197,8 @@ final class RosterStore {
                           score: Double,
                           yaw: Double,
                           pitch: Double,
-                          variant: String? = nil,
-                          occludesEyes: Bool = false,
+                          variant: String?,
+                          occludesEyes: Bool,
                           maxCaptures: Int = EnrolledPerson.defaultMaxCapturesPerPerson) throws {
         // Quality gate first (cheap, no lock needed): refuse a poor crop loudly before touching the roster.
         guard score >= Self.correctionQualityGate else {
@@ -351,7 +359,11 @@ final class RosterStore {
         if let legacy = try? decoder.decode([LegacyPerson].self, from: data), !legacy.isEmpty {
             people = legacy.map { p in
                 let captures = p.templates.map {
-                    QualityCapture(pose: "legacy", embedding: $0, score: -1, yaw: 0, pitch: 0)
+                    // The sentinel pose marks these as unlabelled migrations: exempt from per-cell collapse
+                    // in `EnrolledPerson.budgeted` (each keeps its own identity until a real sweep replaces
+                    // them), so a first correction can never collapse N migrated templates to 1.
+                    QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
+                                   embedding: $0, score: -1, yaw: 0, pitch: 0)
                 }
                 return EnrolledPerson(id: p.id, name: p.name, captures: captures)
             }

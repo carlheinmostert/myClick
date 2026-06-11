@@ -148,29 +148,41 @@ final class ReviewQueue: ObservableObject {
     /// correction collaborator is wired.
     func rosterMembers() -> [(id: UUID, name: String)] { rosterMembersProvider() }
 
-    /// The result of identifying a wrongly-obscured face as a roster member. The face is ALWAYS un-blurred in
-    /// THIS photo (identity is the user's assertion — §4.7: a human looked at a specific face and chose to
-    /// act); this reports only whether the member's PROFILE was also taught, and if not, why — so the view can
-    /// show a quiet, honest note rather than silently swallowing a quality refusal.
+    /// The result of identifying a wrongly-obscured face as a roster member. For every CONFIRMED-face
+    /// outcome the face is un-blurred in THIS photo (identity is the user's assertion — §4.7: a human looked
+    /// at a specific face and chose to act); the one exception is `.notConfirmed` (proximity guard, spec
+    /// §14): reverse-detection could not confirm the face under the finger, so nothing is taught AND nothing
+    /// is un-blurred (fail-closed — "Show anyway" remains the explicit reveal path). Every refusal carries
+    /// its honest reason so the view never shows a misleading note.
     enum IdentifyOutcome: Equatable {
         /// Un-blurred AND the member's profile learned this capture (cleared the quality gate).
         case taughtAndUnblurred
-        /// Un-blurred, but the crop was too poor to fold into the profile (gate refused, or re-detect/embed
+        /// Un-blurred, but the crop was too poor to fold into the profile (gate refused, or align/embed
         /// failed). The note tells the user honestly. Carries the member's name for the copy.
         case unblurredOnly(name: String)
+        /// NOT un-blurred and nothing taught: reverse-detection could not confirm the tapped face (none
+        /// found, or only a non-overlapping neighbour — proximity guard, spec §14). Carries the member's
+        /// name for the honest refusal copy.
+        case notConfirmed(name: String)
+        /// Un-blurred, but the profile WRITE failed (storage, not quality — spec §14: honest failure).
+        /// Carries the member's name for the copy.
+        case storageFailed(name: String)
         /// Nothing happened: no current card, the face id wasn't found, or no correction collaborator wired.
         case noop
     }
 
-    /// Identify the obscured face `faceID` on the current card as roster member `personID`: un-blur it in this
-    /// photo (re-label it a recognised member) and, best-effort + quality-gated, teach that member's profile
-    /// from the in-memory crop (PROTOCOL §4.7, via the d1 core `appendCorrection`).
+    /// Identify the obscured face `faceID` on the current card as roster member `personID`: teach that
+    /// member's profile from the in-memory crop (best-effort + quality-gated, PROTOCOL §4.7 via the d1 core
+    /// `appendCorrection`) and un-blur it in this photo (re-label it a recognised member).
     ///
-    /// The un-blur is UNCONDITIONAL — it flips the face to `isMatch = true`, `isHidden = false`, and stamps
-    /// the member's name so the review caption reads it (and the obscure re-runs with this face no longer in
-    /// the blur set). The teach is the best-effort extra: a poor crop un-blurs here but does NOT improve the
-    /// profile, and that split is reported in the outcome (never silently swallowed). Only a `.ready` card has
-    /// a held original to correct against; a placeholder/failed card is a guarded no-op.
+    /// The TEACH runs first because its outcome gates the un-blur: when reverse-detection cannot CONFIRM the
+    /// tapped face (`.faceNotConfirmed`, proximity guard spec §14) the face stays blurred — we will not
+    /// reveal (or teach) a face we could not confirm is the one under the finger. Every other outcome
+    /// un-blurs: it flips the face to `isMatch = true`, `isHidden = false`, and stamps the member's name so
+    /// the review caption reads it (and the obscure re-runs with this face no longer in the blur set); a
+    /// poor crop or a failed write un-blurs here but does NOT improve the profile, and that split is
+    /// reported in the outcome (never silently swallowed). Only a `.ready` card has a held original to
+    /// correct against; a placeholder/failed card is a guarded no-op.
     @discardableResult
     func identify(faceID: UUID, asPersonID personID: UUID) -> IdentifyOutcome {
         guard let correction,
@@ -182,23 +194,35 @@ final class ReviewQueue: ObservableObject {
         let name = rosterMembersProvider().first(where: { $0.id == personID })?.name ?? ""
         let faceRect = items[currentIndex].faces[faceIndex].rect
 
-        // UN-BLUR FIRST, unconditionally: re-label the face as the named recognised member. The obscure render
-        // (driven by `blurRects` = hidden faces) drops it on the next render, and the caption picks up the name.
+        // TEACH FIRST: hand the in-memory original + face rect to the correction service, which crops ->
+        // confirms the tapped face -> scores -> aligns -> embeds -> zeroes the crop -> calls the d1 core.
+        let outcome = correction.teach(personID: personID, faceRect: faceRect, in: original)
+
+        // The proximity guard refused: the face under the finger could not be confirmed, so it stays
+        // blurred and nothing was learned. The view surfaces the honest line (spec §14).
+        if outcome == .faceNotConfirmed { return .notConfirmed(name: name) }
+
+        // UN-BLUR (every confirmed-face outcome): re-label the face as the named recognised member. The
+        // obscure render (driven by `blurRects` = hidden faces) drops it on the next render, and the caption
+        // picks up the name.
         items[currentIndex].faces[faceIndex].isMatch = true
         items[currentIndex].faces[faceIndex].isHidden = false
         items[currentIndex].faces[faceIndex].name = name
 
-        // TEACH (best-effort, quality-gated): hand the in-memory original + face rect to the correction service,
-        // which crops -> scores -> aligns -> embeds -> zeroes the crop -> calls the d1 core. The un-blur above
-        // stands regardless of the outcome.
-        switch correction.teach(personID: personID, faceRect: faceRect, in: original) {
+        switch outcome {
         case .taught:
             return .taughtAndUnblurred
+        case .storageFailed:
+            // The capture was good — the WRITE failed. Honest split: un-blurred here, profile not updated,
+            // and the note says storage, not "too blurry" (spec §14).
+            return .storageFailed(name: name)
         case .tooPoorToLearn, .unknownPerson:
             // `.unknownPerson` should never occur (the picker only offers existing members), but if it does we
             // still un-blurred and we report it the same honest way rather than crashing (fail-loud, no silent
             // swallow). Either way the profile was not improved this time.
             return .unblurredOnly(name: name)
+        case .faceNotConfirmed:
+            return .notConfirmed(name: name)   // unreachable (handled above); keeps the switch exhaustive
         }
     }
 

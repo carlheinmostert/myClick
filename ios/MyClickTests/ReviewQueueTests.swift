@@ -505,6 +505,42 @@ final class ReviewQueueTests: XCTestCase {
         XCTAssertFalse(q.current!.faces.first!.isHidden)
     }
 
+    func test_identify_notConfirmed_keepsBlur_teachesNothing() {
+        // PROXIMITY GUARD (spec §14): when reverse-detection cannot confirm the face under the finger,
+        // NOTHING is taught and NOTHING is un-blurred — a tap can never silently reveal (or teach) a
+        // different face than the one the user indicated. The honest refusal carries the name for the copy.
+        let correction = FakeCorrection(.faceNotConfirmed)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueue(strangerItem())
+        let faceId = q.current!.faces.first!.id
+
+        let outcome = q.identify(faceID: faceId, asPersonID: alice.id)
+
+        XCTAssertEqual(outcome, .notConfirmed(name: "Alice"))
+        let face = q.current!.faces.first!
+        XCTAssertTrue(face.isHidden, "an unconfirmed face STAYS blurred (fail-closed)")
+        XCTAssertFalse(face.isMatch, "it was not re-labelled as a recognised member")
+        XCTAssertEqual(face.name, "", "no name is stamped on a face we could not confirm")
+        XCTAssertEqual(q.current?.hiddenCount, 1, "the face never left the blur set")
+    }
+
+    func test_identify_storageFailed_stillUnblurs_reportsStorageNotQuality() {
+        // HONEST FAILURE (spec §14): a write failure un-blurs here (identity is the user's assertion) but
+        // surfaces as a STORAGE failure — never dressed up as a quality refusal.
+        let correction = FakeCorrection(.storageFailed)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueue(strangerItem())
+        let faceId = q.current!.faces.first!.id
+
+        let outcome = q.identify(faceID: faceId, asPersonID: alice.id)
+
+        XCTAssertEqual(outcome, .storageFailed(name: "Alice"), "storage is reported as storage")
+        XCTAssertFalse(q.current!.faces.first!.isHidden, "the un-blur stands — the photo is the user's call")
+        XCTAssertTrue(q.current!.faces.first!.isMatch)
+    }
+
     func test_identify_noop_whenNoCorrectionWired() {
         // No correction collaborator: identify does nothing and the face stays obscured (the default
         // construction site is unchanged).

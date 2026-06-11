@@ -259,18 +259,86 @@ final class EnrolledPersonTests: XCTestCase {
         XCTAssertEqual(result.count, 3, "each distinct (pose, variant) cell is its own slot")
     }
 
-    func test_budgeted_capEvictsTheWeakest() {
-        // Five distinct cells, cap of 3: the two lowest-score captures are evicted.
+    func test_budgeted_capNeverEvictsPerCellBests() {
+        // CELL-PROTECTED CAP (PROTOCOL §4.7): five distinct cells, cap of 3 — every capture is the sole
+        // best of an occupied (pose, variant) cell, so NOTHING is evicted. Cell representation wins over
+        // the cap; the cap binds only on surplus beyond the per-cell bests.
         let captures = [
-            scored(pose: "a", score: 0.2),  // evicted (weakest)
+            scored(pose: "a", score: 0.2),
             scored(pose: "b", score: 0.9),
-            scored(pose: "c", score: 0.3),  // evicted (2nd weakest)
+            scored(pose: "c", score: 0.3),
             scored(pose: "d", score: 0.8),
             scored(pose: "e", score: 0.7),
         ]
         let result = EnrolledPerson.budgeted(captures, maxCaptures: 3)
-        XCTAssertEqual(result.count, 3, "the set is capped at maxCaptures")
-        XCTAssertEqual(Set(result.map(\.score)), [0.9, 0.8, 0.7], "the three highest-score captures survive")
+        XCTAssertEqual(result.count, 5, "the cap never evicts the sole best capture of an occupied cell")
+        XCTAssertEqual(result.map(\.pose), ["a", "b", "c", "d", "e"], "all cells stay represented, in order")
+    }
+
+    func test_budgeted_fortyDistinctCellsPlusCorrection_evictsNothing() {
+        // The spec's canonical cell-protection case: 40 distinct cells (10 poses x 4 variants) plus a
+        // correction in a fresh cell, default cap 30. Every capture is its cell's sole best -> protected ->
+        // nothing evicted, even though the count is far over the cap.
+        var captures = (0..<40).map { i in
+            scored(pose: "pose\(i % 10)", variant: "variant\(i / 10)", score: 0.6)
+        }
+        captures.append(QualityCapture(
+            pose: "pose0", embedding: Embedding(values: [Float](repeating: 1, count: 512)),
+            score: 0.9, yaw: 0, pitch: 0, variant: "newVariant", isCorrection: true))
+        let result = EnrolledPerson.budgeted(captures)   // default cap (30) — well below 41 cells
+        XCTAssertEqual(result.count, 41, "41 occupied cells, 41 per-cell bests, zero evictions")
+    }
+
+    func test_budgeted_capBoundsSurplus() {
+        // The cap still binds — on SURPLUS. Six legacy captures (exempt from collapse, all sharing the
+        // sentinel cell) + two scored cells, cap 4. Protected: the legacy cell's best (the FIRST legacy —
+        // equal -1 scores tie-keep-first) + the two scored cells. Surplus: the other five legacy captures;
+        // the overflow (4) is evicted from them, later indices first on the score tie.
+        let legacy = (0..<6).map { i in
+            QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
+                           embedding: Embedding(values: [Float(i)] + [Float](repeating: 0, count: 511)),
+                           score: -1, yaw: 0, pitch: 0)
+        }
+        let captures = legacy + [scored(pose: "a", score: 0.5), scored(pose: "b", score: 0.6)]
+        let result = EnrolledPerson.budgeted(captures, maxCaptures: 4)
+        XCTAssertEqual(result.count, 4, "surplus is evicted down to the cap")
+        XCTAssertEqual(result.filter { $0.pose == "a" }.count, 1, "every scored cell best survives")
+        XCTAssertEqual(result.filter { $0.pose == "b" }.count, 1)
+        let legacySurvivors = result.filter { $0.pose == EnrolledPerson.legacyPoseSentinel }
+        XCTAssertEqual(legacySurvivors.count, 2, "the protected legacy best + earliest surplus survive")
+        XCTAssertEqual(legacySurvivors.map(\.embedding), [legacy[0].embedding, legacy[1].embedding],
+                       "evictions take the LATER equal-score surplus first (deterministic, keep-earlier)")
+    }
+
+    func test_budgeted_legacyCapturesExemptFromCellCollapse() {
+        // LEGACY EXEMPTION (PROTOCOL §4.7): N migrated templates all share the sentinel ("legacy", nil)
+        // cell, but each keeps its own identity — the first correction on a migrated person must NOT
+        // collapse N legacy templates to 1.
+        let legacy = (0..<5).map { i in
+            QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
+                           embedding: Embedding(values: [Float(i)] + [Float](repeating: 0, count: 511)),
+                           score: -1, yaw: 0, pitch: 0)
+        }
+        let correction = QualityCapture(
+            pose: "left", embedding: Embedding(values: [Float](repeating: 1, count: 512)),
+            score: 0.8, yaw: 0.3, pitch: 0, isCorrection: true)
+        let result = EnrolledPerson.budgeted(legacy + [correction])
+        XCTAssertEqual(result.count, 6, "all 5 legacy captures AND the correction survive")
+        XCTAssertEqual(result.filter { $0.pose == EnrolledPerson.legacyPoseSentinel }.count, 5,
+                       "no per-cell collapse among legacy captures")
+    }
+
+    func test_budgeted_nonLegacyStillCollapsesAlongsideLegacy() {
+        // The exemption is ONLY for the sentinel pose: two same-cell scored captures still collapse to the
+        // best even when legacy captures are present in the same set.
+        let legacy = QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
+                                    embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                                    score: -1, yaw: 0, pitch: 0)
+        let weak = scored(pose: "straight", score: 0.4)
+        let strong = scored(pose: "straight", score: 0.9)
+        let result = EnrolledPerson.budgeted([legacy, weak, strong])
+        XCTAssertEqual(result.count, 2, "legacy survives; the straight cell collapses to its best")
+        XCTAssertEqual(result.last?.score, 0.9)
     }
 
     func test_budgeted_underCapIsUnchangedAndStable() {

@@ -162,7 +162,7 @@ final class RosterStoreTests: XCTestCase {
         let p = person("A")  // one base capture
         try s.add(p)
         try s.appendCorrection(toPersonID: p.id, embedding: embedding(1.0),
-                               pose: "left", score: 0.8, yaw: 0.3, pitch: 0)
+                               pose: "left", score: 0.8, yaw: 0.3, pitch: 0, variant: nil, occludesEyes: false)
         let stored = try XCTUnwrap(s.all().first)
         XCTAssertEqual(stored.captures.count, 2, "the correction is appended to the existing capture set")
         let correction = try XCTUnwrap(stored.captures.first { $0.pose == "left" })
@@ -177,7 +177,7 @@ final class RosterStoreTests: XCTestCase {
         let p = person("A")
         try s.add(p)
         try s.appendCorrection(toPersonID: p.id, embedding: embedding(2.0),
-                               pose: "right", score: 0.9, yaw: 0, pitch: 0)
+                               pose: "right", score: 0.9, yaw: 0, pitch: 0, variant: nil, occludesEyes: false)
         let correction = try XCTUnwrap(s.all().first?.captures.first { $0.pose == "right" })
         XCTAssertTrue(correction.isCorrection)
     }
@@ -189,7 +189,7 @@ final class RosterStoreTests: XCTestCase {
         let countBefore = s.all().count
         XCTAssertThrowsError(
             try s.appendCorrection(toPersonID: UUID(), embedding: embedding(3.0),
-                                   pose: "straight", score: 0.9, yaw: 0, pitch: 0),
+                                   pose: "straight", score: 0.9, yaw: 0, pitch: 0, variant: nil, occludesEyes: false),
             "a correction targeting an unknown person id must throw, never create a person"
         ) { error in
             XCTAssertTrue(error is RosterStore.UnknownPersonError, "the error names the no-mint invariant")
@@ -206,7 +206,7 @@ final class RosterStoreTests: XCTestCase {
         let poorScore = RosterStore.correctionQualityGate - 0.01
         XCTAssertThrowsError(
             try s.appendCorrection(toPersonID: p.id, embedding: embedding(4.0),
-                                   pose: "left", score: poorScore, yaw: 0, pitch: 0),
+                                   pose: "left", score: poorScore, yaw: 0, pitch: 0, variant: nil, occludesEyes: false),
             "a sub-gate crop must be refused, not silently skipped"
         ) { error in
             XCTAssertTrue(error is RosterStore.CorrectionQualityError, "the refusal names the quality gate")
@@ -222,7 +222,7 @@ final class RosterStoreTests: XCTestCase {
         try s.add(p)
         XCTAssertThrowsError(
             try s.appendCorrection(toPersonID: p.id, embedding: embedding(5.0),
-                                   pose: "left", score: -1, yaw: 0, pitch: 0))
+                                   pose: "left", score: -1, yaw: 0, pitch: 0, variant: nil, occludesEyes: false))
         XCTAssertEqual(s.all().first?.captures.count, 1, "an unscored crop is refused")
     }
 
@@ -232,19 +232,21 @@ final class RosterStoreTests: XCTestCase {
         let p = EnrolledPerson(name: "A", captures: [])  // start empty so the cell math is unambiguous
         try s.add(p)
         try s.appendCorrection(toPersonID: p.id, embedding: embedding(6.0),
-                               pose: "down", score: 0.6, yaw: 0, pitch: -0.3)
+                               pose: "down", score: 0.6, yaw: 0, pitch: -0.3, variant: nil, occludesEyes: false)
         try s.appendCorrection(toPersonID: p.id, embedding: embedding(7.0),
-                               pose: "down", score: 0.9, yaw: 0, pitch: -0.3)  // same cell, higher score
+                               pose: "down", score: 0.9, yaw: 0, pitch: -0.3,
+                               variant: nil, occludesEyes: false)  // same cell, higher score
         let stored = try XCTUnwrap(s.all().first)
         XCTAssertEqual(stored.captures.count, 1, "two corrections of one cell collapse to the best")
         let keptScore = try XCTUnwrap(stored.captures.first?.score)
         XCTAssertEqual(keptScore, 0.9, accuracy: 1e-9, "the higher-score capture is kept")
     }
 
-    func test_appendCorrection_capEvictsTheWeakest() throws {
-        // With a small cap, appending a stronger correction once full evicts the weakest existing capture.
+    func test_appendCorrection_capNeverEvictsPerCellBests() throws {
+        // CELL-PROTECTED CAP (PROTOCOL §4.7): three distinct cells at cap 3 — appending a 4th-cell
+        // correction evicts NOTHING. Every capture is its cell's sole best, so cell representation wins
+        // over the cap; the cap binds only on surplus beyond the per-cell bests.
         let s = tempStore()
-        // Three distinct strong cells already enrolled, scored ascending.
         let captures = [
             QualityCapture(pose: "a", embedding: embedding(10), score: 0.5, yaw: 0, pitch: 0),
             QualityCapture(pose: "b", embedding: embedding(11), score: 0.6, yaw: 0, pitch: 0),
@@ -252,14 +254,71 @@ final class RosterStoreTests: XCTestCase {
         ]
         let p = EnrolledPerson(name: "A", captures: captures)
         try s.add(p)
-        // Cap of 3: appending a 4th (distinct cell) stronger than the weakest evicts the 0.5 capture.
         try s.appendCorrection(toPersonID: p.id, embedding: embedding(13),
-                               pose: "d", score: 0.8, yaw: 0, pitch: 0, maxCaptures: 3)
+                               pose: "d", score: 0.8, yaw: 0, pitch: 0,
+                               variant: nil, occludesEyes: false, maxCaptures: 3)
         let stored = try XCTUnwrap(s.all().first)
-        XCTAssertEqual(stored.captures.count, 3, "the set stays capped at maxCaptures")
-        XCTAssertEqual(Set(stored.captures.map(\.score)), [0.6, 0.7, 0.8],
-                       "the weakest (0.5) was evicted; the three strongest survive")
-        XCTAssertFalse(stored.captures.contains { $0.pose == "a" }, "the evicted cell is gone")
+        XCTAssertEqual(stored.captures.count, 4, "no per-cell best is ever evicted by the cap")
+        XCTAssertEqual(Set(stored.captures.map(\.pose)), ["a", "b", "c", "d"],
+                       "all four cells stay represented")
+    }
+
+    func test_appendCorrection_capBoundsLegacySurplus() throws {
+        // The cap still binds — on SURPLUS. A migrated person with 4 legacy captures (collapse-exempt, all
+        // sharing the sentinel cell) corrected at cap 4: the protected legacy best (the first — equal -1
+        // scores tie-keep-first) and the correction survive; one surplus legacy (the latest) is evicted.
+        let s = tempStore()
+        let legacy = (0..<4).map { i in
+            QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
+                           embedding: embedding(Float(20 + i)), score: -1, yaw: 0, pitch: 0)
+        }
+        let p = EnrolledPerson(name: "Migrated", captures: legacy)
+        try s.add(p)
+        try s.appendCorrection(toPersonID: p.id, embedding: embedding(30),
+                               pose: "left", score: 0.8, yaw: 0.3, pitch: 0,
+                               variant: nil, occludesEyes: false, maxCaptures: 4)
+        let stored = try XCTUnwrap(s.all().first)
+        XCTAssertEqual(stored.captures.count, 4, "the surplus is evicted down to the cap")
+        let legacySurvivors = stored.captures.filter { $0.pose == EnrolledPerson.legacyPoseSentinel }
+        XCTAssertEqual(legacySurvivors.map(\.embedding), [legacy[0], legacy[1], legacy[2]].map(\.embedding),
+                       "the LATEST equal-score surplus legacy capture is evicted first; the rest survive")
+        XCTAssertTrue(stored.captures.contains { $0.pose == "left" }, "the correction itself survives")
+    }
+
+    func test_appendCorrection_legacyExemption_firstCorrectionDoesNotCollapseMigratedTemplates() throws {
+        // LEGACY EXEMPTION (PROTOCOL §4.7 / spec §14): a migrated person's N legacy-sentinel templates all
+        // share one (pose, variant) cell, but each keeps its own identity — the FIRST correction must not
+        // collapse N templates to 1 (they are N distinct looks we merely failed to label).
+        let s = tempStore()
+        let legacy = (0..<4).map { i in
+            QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
+                           embedding: embedding(Float(40 + i)), score: -1, yaw: 0, pitch: 0)
+        }
+        let p = EnrolledPerson(name: "Migrated", captures: legacy)
+        try s.add(p)
+        try s.appendCorrection(toPersonID: p.id, embedding: embedding(50),
+                               pose: "right", score: 0.9, yaw: -0.3, pitch: 0,
+                               variant: nil, occludesEyes: false)
+        let stored = try XCTUnwrap(s.all().first)
+        XCTAssertEqual(stored.captures.count, 5, "all 4 legacy templates AND the correction survive")
+        XCTAssertEqual(stored.captures.filter { $0.pose == EnrolledPerson.legacyPoseSentinel }.count, 4,
+                       "no per-cell collapse among the migrated templates")
+    }
+
+    func test_appendCorrection_threadsVariantAndOcclusionThroughToTheStoredCapture() throws {
+        // SEAM THREADING (review finding 5): the variant/occludesEyes params are LIVE end-to-end — what the
+        // caller passes is what the stored capture carries (occlusion drives the Matcher's stricter
+        // sunglasses-tier bar, so silently dropping it would loosen matching).
+        let s = tempStore()
+        let p = person("A")
+        try s.add(p)
+        try s.appendCorrection(toPersonID: p.id, embedding: embedding(60),
+                               pose: "up", score: 0.8, yaw: 0, pitch: 0.3,
+                               variant: nil, occludesEyes: true)
+        let stored = try XCTUnwrap(s.all().first?.captures.first { $0.pose == "up" })
+        XCTAssertTrue(stored.occludesEyes, "the conservatively-inferred occlusion bit is persisted")
+        XCTAssertNil(stored.variant, "a teach-time correction carries no variant")
+        XCTAssertTrue(stored.isCorrection)
     }
 
     func test_appendCorrection_persistsAcrossInstances() throws {
@@ -269,7 +328,7 @@ final class RosterStoreTests: XCTestCase {
         let p = person("A")
         try s1.add(p)
         try s1.appendCorrection(toPersonID: p.id, embedding: embedding(8.0),
-                                pose: "left", score: 0.8, yaw: 0, pitch: 0)
+                                pose: "left", score: 0.8, yaw: 0, pitch: 0, variant: nil, occludesEyes: false)
         // A fresh instance over the same file + key reads the correction back, still tagged.
         let s2 = RosterStore(fileURL: url, cryptoKey: crypto)
         let correction = try XCTUnwrap(s2.all().first?.captures.first { $0.pose == "left" })
@@ -290,7 +349,7 @@ final class RosterStoreTests: XCTestCase {
         // id to prove the SAVE guard fails loud. Either way nothing is written.
         XCTAssertThrowsError(
             try store.appendCorrection(toPersonID: p.id, embedding: embedding(9.0),
-                                       pose: "left", score: 0.9, yaw: 0, pitch: 0))
+                                       pose: "left", score: 0.9, yaw: 0, pitch: 0, variant: nil, occludesEyes: false))
         XCTAssertEqual(try Data(contentsOf: url), originalBytes, "the original bytes are intact after refusal")
 
         let asideFiles = try FileManager.default
