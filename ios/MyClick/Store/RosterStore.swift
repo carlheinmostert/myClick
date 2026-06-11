@@ -38,6 +38,22 @@ final class RosterStore {
     private let key: SymmetricKey
     private var people: [EnrolledPerson]
 
+    /// The encrypted face-crop sidecar store this roster keeps in 1:1 lifecycle lock-step (ADR-0007 /
+    /// PROTOCOL §4.8). The roster store is the shred chokepoint: EVERY mutation that drops a capture —
+    /// a recapture's wholesale replacement (`upsert`/`replaceTemplates`), a correction's budget
+    /// eviction (`appendCorrection`), a person delete — diffs the capture ids before/after and shreds
+    /// the removed ids' sidecars, and `init` reconciles orphans against the live roster at launch.
+    /// `nil` disables the sidecar integration entirely (unit tests that exercise pure roster logic);
+    /// production always wires the real store via `production()`.
+    let sidecars: CaptureSidecarStoring?
+
+    /// The production roster store: the default on-disk roster plus the real encrypted sidecar store,
+    /// already reconciled (init runs the §4.8 launch reconciliation). The app root constructs exactly
+    /// one of these (via ViewfinderModel) and every surface shares it.
+    static func production() -> RosterStore {
+        RosterStore(sidecars: CaptureSidecarStore.production())
+    }
+
     /// Serialises every access to `people`, `loadFailure`, and `save()`. See the type doc above.
     private let queue = DispatchQueue(label: "app.myclick.rosterstore")
 
@@ -60,7 +76,9 @@ final class RosterStore {
         let preservedAt: URL
     }
 
-    init(fileURL: URL? = nil, cryptoKey: RosterCryptoKey = RosterCryptoKey()) {
+    init(fileURL: URL? = nil, cryptoKey: RosterCryptoKey = RosterCryptoKey(),
+         sidecars: CaptureSidecarStoring? = nil) {
+        self.sidecars = sidecars
         self.fileURL = fileURL ?? FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("roster.json")
@@ -94,6 +112,27 @@ final class RosterStore {
             self.people = []
             self._loadFailure = UnreadableRosterError(preservedAt: preservedAt)
         }
+
+        // §4.8 LAUNCH RECONCILIATION: shred any sidecar with no matching live capture id (an orphan from
+        // an abandoned enrolment session or an interrupted shred). Runs AFTER load + migration so the
+        // live-id set is final. Deliberately SKIPPED when the roster file exists but is unreadable —
+        // `people` is empty only because we cannot read it, and reconciling against that emptiness would
+        // crypto-shred every sidecar of a roster that may yet be recovered. The store logs loudly on any
+        // repair (no silent fallback).
+        if _loadFailure == nil {
+            sidecars?.reconcile(liveCaptureIDs: Set(people.flatMap { $0.captures.map(\.id) }))
+        }
+    }
+
+    /// Crypto-shred the sidecars of every capture id present in `before` but absent from `after` — the
+    /// single diff every capture-dropping mutation funnels through (ADR-0007's 1:1 lifecycle). Called
+    /// AFTER a successful `save()`, never before: shredding first and then failing the save would
+    /// destroy sidecars whose captures are still on disk (irreversible); the reverse order merely
+    /// leaves orphans for the launch reconciliation to catch. PRECONDITION: caller holds `queue`.
+    private func shredRemovedSidecars(before: [QualityCapture], after: [QualityCapture]) {
+        guard let sidecars else { return }
+        let removed = Set(before.map(\.id)).subtracting(after.map(\.id))
+        if !removed.isEmpty { sidecars.shred(captureIDs: removed) }
     }
 
     func all() -> [EnrolledPerson] { queue.sync { people } }
@@ -115,12 +154,17 @@ final class RosterStore {
     func upsert(_ person: EnrolledPerson) throws {
         try queue.sync {
             if let i = people.firstIndex(where: { $0.id == person.id }) {
+                let before = people[i].captures
                 people[i].captures = person.captures
                 people[i].name = person.name
+                try save()
+                // Sidecar lifecycle (ADR-0007): captures replaced out of the record — e.g. a scoped
+                // recapture's replaced sweep captures — lose their sidecars the moment they are gone.
+                shredRemovedSidecars(before: before, after: person.captures)
             } else {
                 people.append(person)
+                try save()
             }
-            try save()
         }
     }
 
@@ -172,26 +216,41 @@ final class RosterStore {
     ///   - **Provenance stamped.** The appended capture is re-stamped `isCorrection = true` regardless of the
     ///     passed value, so the Matcher holds it to the stricter corrected-contribution bar (§4.7 step 3).
     ///   - **Budget applied.** After appending, the set is pruned to the best capture per `(pose, variant)`
-    ///     cell and hard-capped at `maxCaptures` (lowest-score evicted), so the corrected set stays inside
-    ///     the same false-accept ceiling as a sweep-only set (§4.7). Base sweep captures and corrections live
-    ///     in one set and are budgeted together.
+    ///     cell (legacy-sentinel captures exempt — they keep their own identity until a real sweep replaces
+    ///     them) and bounded by the CELL-PROTECTED cap (`EnrolledPerson.budgeted`: the cap never evicts the
+    ///     sole best capture of an occupied cell; it binds only on surplus), so the corrected set stays
+    ///     inside the same false-accept ceiling as a sweep-only set (§4.7). Base sweep captures and
+    ///     corrections live in one set and are budgeted together.
     ///
     /// Takes an already-extracted `embedding` plus the capture's pose/angles/score and builds the
     /// `QualityCapture` here: this CORE never holds an image. Embedding extraction and crop zeroing are the
     /// UI layer's job (slice d2) — by the time the core is called the crop is already gone.
     ///
+    /// `variant` and `occludesEyes` are REQUIRED (no defaults, deliberately): the teach seam must carry them
+    /// end-to-end so they can never silently fall off the wiring again (review finding 5). At teach time the
+    /// caller passes `variant: nil` (eyewear variants are user-declared at enrolment, never inferred from a
+    /// correction) and the CONSERVATIVELY inferred `occludesEyes` (true when eye-landmark alignment was not
+    /// possible on the corrected crop — which only ever tightens the capture's matching bar, spec §14).
+    ///
+    /// Returns the new capture's id IF it survived the §4.4 budget — the key the caller persists the
+    /// correction's face-crop sidecar under (ADR-0007: sidecar on successful teach only) — or `nil`
+    /// when the budget evicted the correction immediately (its cell already holds a stronger capture),
+    /// in which case there is nothing on disk to sidecar. Captures the budget evicts on the way in
+    /// (including a weaker same-cell sweep capture) have their sidecars shredded here, 1:1.
+    ///
     /// - Note: TODO — when multi-account / Click sync lands, add the explicit own-or-dependent ownership
     ///   check from §3 (the key hierarchy). For now, local roster membership alone satisfies §4.7 because
     ///   every local roster member is the user's own enrolment.
+    @discardableResult
     func appendCorrection(toPersonID personID: UUID,
                           embedding: Embedding,
                           pose: String,
                           score: Double,
                           yaw: Double,
                           pitch: Double,
-                          variant: String? = nil,
-                          occludesEyes: Bool = false,
-                          maxCaptures: Int = EnrolledPerson.defaultMaxCapturesPerPerson) throws {
+                          variant: String?,
+                          occludesEyes: Bool,
+                          maxCaptures: Int = EnrolledPerson.defaultMaxCapturesPerPerson) throws -> UUID? {
         // Quality gate first (cheap, no lock needed): refuse a poor crop loudly before touching the roster.
         guard score >= Self.correctionQualityGate else {
             throw CorrectionQualityError(score: score, gate: Self.correctionQualityGate)
@@ -199,14 +258,22 @@ final class RosterStore {
         let correction = QualityCapture(pose: pose, embedding: embedding, score: score,
                                         yaw: yaw, pitch: pitch, variant: variant,
                                         occludesEyes: occludesEyes, isCorrection: true)
-        try queue.sync {
+        return try queue.sync {
             // Existing-person-only: never mint. If the id is unknown, throw and touch nothing.
             guard let i = people.firstIndex(where: { $0.id == personID }) else {
                 throw UnknownPersonError(id: personID)
             }
-            let appended = people[i].captures + [correction]
-            people[i].captures = EnrolledPerson.budgeted(appended, maxCaptures: maxCaptures)
+            let before = people[i].captures
+            let appended = before + [correction]
+            let budgeted = EnrolledPerson.budgeted(appended, maxCaptures: maxCaptures)
+            people[i].captures = budgeted
             try save()
+            // Sidecar lifecycle (ADR-0007): whatever the budget evicted — an older same-cell capture,
+            // or surplus past the cap — loses its sidecar now. Diffed against the PRE-append set so the
+            // brand-new correction (which has no sidecar yet) never shows up as "removed".
+            shredRemovedSidecars(before: before, after: budgeted)
+            let survived = budgeted.contains { $0.id == correction.id }
+            return survived ? correction.id : nil
         }
     }
 
@@ -217,15 +284,21 @@ final class RosterStore {
     func replaceTemplates(_ id: UUID, with captures: [QualityCapture]) throws {
         try queue.sync {
             guard let i = people.firstIndex(where: { $0.id == id }) else { return }
+            let before = people[i].captures
             people[i].captures = captures
             try save()
+            // Sidecar lifecycle (ADR-0007): the replaced captures' sidecars are shredded with them.
+            shredRemovedSidecars(before: before, after: captures)
         }
     }
 
     func delete(_ id: UUID) throws {
         try queue.sync {
+            let before = people.first { $0.id == id }?.captures ?? []
             people.removeAll { $0.id == id }
             try save()
+            // Sidecar lifecycle (ADR-0007): a person delete shreds EVERY sidecar the person carried.
+            shredRemovedSidecars(before: before, after: [])
         }
     }
 
@@ -351,7 +424,15 @@ final class RosterStore {
         if let legacy = try? decoder.decode([LegacyPerson].self, from: data), !legacy.isEmpty {
             people = legacy.map { p in
                 let captures = p.templates.map {
-                    QualityCapture(pose: "legacy", embedding: $0, score: -1, yaw: 0, pitch: 0)
+                    // The sentinel pose marks these as unlabelled migrations: exempt from per-cell collapse
+                    // in `EnrolledPerson.budgeted` (each keeps its own identity until a real sweep replaces
+                    // them), so a first correction can never collapse N migrated templates to 1.
+                    // capturedAt is genuinely unknown for a migrated legacy template — stamp the
+                    // documented sentinel, never a fabricated "now" (the migration moment is not the
+                    // capture moment).
+                    QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
+                                   embedding: $0, score: -1, yaw: 0, pitch: 0,
+                                   capturedAt: QualityCapture.unknownCapturedAt)
                 }
                 return EnrolledPerson(id: p.id, name: p.name, captures: captures)
             }

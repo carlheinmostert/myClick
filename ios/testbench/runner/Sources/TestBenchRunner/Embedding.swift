@@ -6,7 +6,9 @@ import RecognitionKit
 struct DevEmbedding {
     /// The dev account's enrolled face as RecognitionKit Embeddings (512-d,
     /// L2-normalised) — ONE per enrolment pose. A detected face is matched
-    /// against the MAX similarity over these, exactly like the app's `Matcher`.
+    /// against the MAX similarity over these, exactly like the app's `Matcher`
+    /// (these wrap as bare, untiered captures, so the base bar applies to all
+    /// of them and max-over-templates IS the full production rule).
     ///
     /// fixtures/embedding.json is a JSON array-of-arrays (`[[Float]]`, one
     /// 512-float array per pose). A bare single array (`[Float]`) is still

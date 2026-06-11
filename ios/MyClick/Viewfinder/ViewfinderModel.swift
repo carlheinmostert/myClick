@@ -111,7 +111,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     private let fallbackDt: CGFloat = 1.0 / 15.0
 
     @MainActor
-    init(threshold: Double = RecognitionConfig.default.matchThreshold, store: RosterStore = RosterStore()) {
+    init(threshold: Double = RecognitionConfig.default.matchThreshold,
+         store: RosterStore = RosterStore.production()) {
         self.store = store
         (self.processor, self.capturePipeline) = Self.buildPipelines(threshold: threshold,
                                                                      minFaceRatio: Self.currentMinFaceRatio())
@@ -119,15 +120,38 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // with ellipse then rectangle fallbacks built in. The "Who is this?" correction (slice d2) reuses a
         // DefaultRecognitionPipeline for the embed — threshold is irrelevant to `embed` (it only gates the
         // matcher), so a default-threshold pipeline is correct — and folds corrected captures into the
-        // existing roster via the d1 core `appendCorrection`. `rosterMembers` snapshots the roster live so a
-        // just-finished enrolment shows in the picker; only existing people are ever offered (never-mint, §4.7).
+        // existing roster via the d1 core `appendCorrection`, carrying the FULL seam descriptor (variant +
+        // conservatively-inferred occludesEyes — review finding 5: the params are live end-to-end, nothing
+        // falls off the wiring). `rosterMembers` snapshots the roster live so a just-finished enrolment
+        // shows in the picker; only existing people are ever offered (never-mint, §4.7). After a successful
+        // teach, `onTaught` fires the relay so the LIVE roster snapshot refreshes immediately (finding 9) —
+        // otherwise the corrected child is re-obscured on the very next shot. The relay is late-bound
+        // because this closure is built before `self` is fully initialised; the handler attaches right
+        // after `super.init()`.
         let correctionPipeline = DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)
+        let teachRelay = CorrectionTeachRelay()
         let correction = CorrectionService(
             pipeline: correctionPipeline,
-            appendCorrection: { personID, embedding, pose, score, yaw, pitch in
-                try store.appendCorrection(toPersonID: personID, embedding: embedding, pose: pose,
-                                           score: score, yaw: yaw, pitch: pitch)
-            })
+            appendCorrection: { personID, capture in
+                // Returns the surviving capture id (or nil if the budget evicted the correction on the
+                // way in) so the service can persist the sidecar for captures that actually landed.
+                try store.appendCorrection(toPersonID: personID, embedding: capture.embedding,
+                                           pose: capture.pose, score: capture.score,
+                                           yaw: capture.yaw, pitch: capture.pitch,
+                                           variant: capture.variant, occludesEyes: capture.occludesEyes)
+            },
+            // The taught capture's encrypted face-crop sidecar (ADR-0007): sealed under the surviving
+            // capture's id on successful teach only. Fails loud in the logs, never fails the teach.
+            persistSidecar: store.sidecars.map { sidecars in
+                { jpegData, captureID in
+                    do { try sidecars.put(jpegData, forCaptureID: captureID) }
+                    catch {
+                        Logger(subsystem: "camera.myclick", category: "sidecar")
+                            .error("correction sidecar write failed for \(captureID.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    }
+                }
+            },
+            onTaught: { teachRelay.fire() })
         self.reviewQueue = ReviewQueue(
             obscurer: SegmentationObscurer(), saver: PhotoLibrarySaver(),
             correction: correction,
@@ -150,6 +174,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
         self.lightTable = openedStore.map { LightTableSession(store: $0) }
         self.pocketWriter = openedStore.map { PocketWriter(store: $0) }
         super.init()
+        // The teach -> live-roster-refresh hook (finding 9): the viewfinder + capture pipeline must see a
+        // corrected template on the very next frame/shot. `refreshRoster()` is lock-guarded, so firing it
+        // from the main-actor identify path is safe alongside the camera queue's readers.
+        teachRelay.handler = { [weak self] in self?.refreshRoster() }
         camera.delegate = self
         // Mirror the camera's switching flag into our @Published so the flip button can disable while a
         // switch is in flight (issue #4). The callback is delivered on the main thread by CameraSession.
@@ -556,4 +584,14 @@ private actor PocketWriter {
             return nil
         }
     }
+}
+
+/// Late-binding relay for the teach -> roster-refresh hook (spec §14 / finding 9). The correction
+/// service's `onTaught` closure must be constructed inside `ViewfinderModel.init` BEFORE `self` is fully
+/// initialised (Swift forbids capturing `self` there), so the closure captures this small box instead and
+/// the real handler — `{ [weak self] in self?.refreshRoster() }` — attaches right after `super.init()`.
+/// The closure holds the relay strongly; the relay holds the model weakly, so there is no cycle.
+private final class CorrectionTeachRelay {
+    var handler: () -> Void = {}
+    func fire() { handler() }
 }

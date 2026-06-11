@@ -82,8 +82,8 @@ final class BatchRunner {
 
         var manifestEntries: [ManifestEntry] = []
         // Per-test-case pipeline results, kept so the threshold sweep can join them against ground
-        // truth after the batch loop. Detection + embedding run ONCE here; the sweep is pure
-        // arithmetic over the recorded per-face best scores.
+        // truth after the batch loop. Detection + embedding run ONCE here; the sweep replays the
+        // production decision (`Matcher.decide`) over the recorded per-face tier statistics.
         var resultsByCase: [Int: (viewfinder: [FaceResult], postshutter: [FaceResult])] = [:]
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -204,8 +204,9 @@ final class BatchRunner {
         // Update the run index so the HTML harness can discover this run.
         updateRunIndex(testbenchRoot: testbenchRoot, timestamp: timestamp)
 
-        // Threshold sweep (precision / recall / F1 vs ground truth). Pure arithmetic over the
-        // per-face best scores already computed above — no second engine pass.
+        // Threshold sweep (precision / recall / F1 vs ground truth). Replays the production
+        // tier-aware decision over the per-face statistics already computed above — no second
+        // engine pass.
         emitThresholdSweep(runDir: runDir, resultsByCase: resultsByCase, encoder: encoder)
 
         print("[TestBench] Done. Output: \(runDir.path)")
@@ -241,6 +242,7 @@ final class BatchRunner {
                         index: expected.index,
                         bestScore: f.bestScore,
                         bestPerson: f.bestPerson,
+                        tierScores: f.tierScores,
                         expectedDecision: expected.expectedDecision,
                         expectedPerson: expected.expectedPerson))
                 }
