@@ -461,7 +461,7 @@ struct LightTableInspectEditor: View {
                     // anchor is in the CONTAINER's unit space; map it into the APERTURE's unit space.
                     frameScale = frameFitScale
                     pinchAnchor = apertureAnchor(fromScreen: value.startAnchor, in: size, aperture: aperture)
-                    zoom = min(maxPhotoZoom, raw)
+                    zoom = InspectClamp.clampedZoom(raw, fitZoom: fitZoom, maxZoom: maxPhotoZoom)
                     clampPan(aperture: aperture)
                 } else {
                     // BELOW FIT — the whole FRAME dismisses. Map the residual pinch (raw < 1) onto the frame
@@ -469,18 +469,18 @@ struct LightTableInspectEditor: View {
                     // the dismiss shrinks toward centre (where the small in-strip plate lives).
                     zoom = fitZoom
                     pinchAnchor = .center
-                    frameScale = max(frameDismissFloor, min(frameFitScale, raw))
+                    frameScale = InspectClamp.dismissFrameScale(raw, floor: frameDismissFloor, fitScale: frameFitScale)
                 }
             }
             .onEnded { value in
                 if reduceMotion { return }
                 let raw = committedZoom * value.magnification
                 if raw >= fitZoom {
-                    committedZoom = min(maxPhotoZoom, raw)
+                    committedZoom = InspectClamp.clampedZoom(raw, fitZoom: fitZoom, maxZoom: maxPhotoZoom)
                     zoom = committedZoom
                     frameScale = frameFitScale
                     clampPan(aperture: aperture)
-                } else if raw < frameDismissReleaseThreshold {
+                } else if InspectClamp.dismissShouldExit(raw, releaseThreshold: frameDismissReleaseThreshold) {
                     exitFromDismiss()           // pulled most of the way closed -> exit to the table
                 } else {
                     springToFullFrame()         // released short of the dismiss threshold -> back to full
@@ -635,7 +635,7 @@ struct LightTableInspectEditor: View {
     /// scale instantly rather than getting no zoom at all. `pinchAnchor` is committed so the displayed
     /// `scaleEffect` grows around the tapped spot, and so a subsequent pinch resumes from this scale/anchor.
     private func animateToZoom(_ target: CGFloat, anchor: UnitPoint, aperture: CGSize) {
-        let clamped = min(maxPhotoZoom, max(fitZoom, target))
+        let clamped = InspectClamp.clampedZoom(target, fitZoom: fitZoom, maxZoom: maxPhotoZoom)
         pinchAnchor = anchor
         pan = .zero; committedPan = .zero
         if reduceMotion {
@@ -708,10 +708,7 @@ struct LightTableInspectEditor: View {
     /// stays under the finger without floating away.
     private func clampPan(aperture: CGSize) {
         guard zoom > fitZoom + 0.001 else { pan = .zero; committedPan = .zero; return }
-        let overflowX = max(0, (aperture.width * zoom - aperture.width) / 2)
-        let overflowY = max(0, (aperture.height * zoom - aperture.height) / 2)
-        pan.width = min(overflowX, max(-overflowX, pan.width))
-        pan.height = min(overflowY, max(-overflowY, pan.height))
+        pan = InspectClamp.clampedPan(pan, aperture: aperture, zoom: zoom, fitZoom: fitZoom)
     }
 
     // MARK: face-fix editing (mirrors ReviewQueue's surface, against editFaces)

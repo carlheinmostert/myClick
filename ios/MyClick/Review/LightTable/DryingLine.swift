@@ -233,30 +233,21 @@ struct DryingLine: View {
     /// the even-span division shrinks it below `thumbSize.width`, so prints OVERLAP into a fanned stack — and
     /// because the span itself is bounded by `width`, the whole run is always on screen.
     private func compressedPitch(count: Int, width: CGFloat) -> CGFloat {
-        guard count > 1 else { return restingPitch }
-        let span = width - 2 * edgeInset                 // first-centre … last-centre distance
-        let even = max(0, span) / CGFloat(count - 1)
-        return min(restingPitch, even)
+        DryingLineLayout.compressedPitch(count: count, width: width,
+                                         edgeInset: edgeInset, restingPitch: restingPitch)
     }
 
     /// The x of the CENTRE of print `i`. The run is CENTRED in the line: total run width is `(count-1)*pitch`,
     /// so the first centre sits at `(width - run)/2` and each subsequent centre steps by `pitch`. Centring (vs
     /// left-anchoring) keeps a short line balanced and a long compressed line symmetric on the glass.
     private func centreX(_ i: Int, count: Int, pitch: CGFloat, width: CGFloat) -> CGFloat {
-        let run = CGFloat(max(0, count - 1)) * pitch
-        let first = (width - run) / 2
-        return first + pitch * CGFloat(i)
+        DryingLineLayout.centreX(i, count: count, pitch: pitch, width: width)
     }
 
     /// Map a horizontal touch x to the nearest print index by rounding to the nearest centre with the same
     /// pitch the layout uses, so the focused print is exactly the one the finger is over, edge to edge.
     private func index(forX x: CGFloat, count: Int, pitch: CGFloat, width: CGFloat) -> Int {
-        guard count > 0 else { return 0 }
-        guard pitch > 0 else { return 0 }
-        let run = CGFloat(max(0, count - 1)) * pitch
-        let first = (width - run) / 2
-        let i = Int(((x - first) / pitch).rounded())
-        return min(max(0, i), count - 1)
+        DryingLineLayout.index(forX: x, count: count, pitch: pitch, width: width)
     }
 
     /// z-order: the peek/take-back-dragged print floats highest; otherwise later prints stack ABOVE earlier
@@ -322,7 +313,7 @@ struct DryingLine: View {
                             onTakeBackBegan(id)
                         }
                         if takeBackStreaming {
-                            let fraction = min(-takeBackLift / takeBackThreshold, 1)
+                            let fraction = TakeBackLift.liftFraction(lift: takeBackLift, threshold: takeBackThreshold)
                             onTakeBackProgress(id, fraction)
                         }
                     }
@@ -346,7 +337,7 @@ struct DryingLine: View {
                     let latched = takeBackIndex
                     let wasStreaming = takeBackStreaming
                     takeBackStreaming = false
-                    if value.translation.height < -takeBackThreshold,
+                    if TakeBackLift.shouldCommit(translationHeight: value.translation.height, threshold: takeBackThreshold),
                        let i = latched, i >= 0, i < frames.count {
                         let id = frames[i].id
                         takeBackIndex = nil

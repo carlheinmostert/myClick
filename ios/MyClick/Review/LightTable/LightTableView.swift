@@ -337,7 +337,9 @@ struct LightTableView: View {
     /// The plate's current TOP-edge y in the strip's local frame for the CURRENT frame under a vertical
     /// up-drag: its centre follows the finger (`drag.height`, negative when up) so the top edge is
     /// `drag.height - plateSize.height/2`. Used to derive the fed-through fraction by geography.
-    private func plateTopLocal(dragY: CGFloat) -> CGFloat { dragY - plateSize.height / 2 }
+    private func plateTopLocal(dragY: CGFloat) -> CGFloat {
+        LaserFeed.plateTopLocal(dragY: dragY, plateHeight: plateSize.height)
+    }
 
     /// The FED-THROUGH fraction (issue #153 item 4) — cut progress BY GEOGRAPHY, no mapping constant. How much
     /// of the plate has crossed up past the laser curtain: `(beamY - plateTopY) / plateHeight`, clamped 0…1.
@@ -345,9 +347,7 @@ struct LightTableView: View {
     /// Driven directly by the finger via `drag.height` while up-dragging; reverses naturally when pulled back
     /// down (the strips rejoin below the beam). Only meaningful on a vertical up-drag.
     private func feedFraction(dragY: CGFloat) -> Double {
-        let top = plateTopLocal(dragY: dragY)
-        let f = (beamYLocal - top) / plateSize.height
-        return min(max(Double(f), 0), 1)
+        LaserFeed.feedFraction(dragY: dragY, beamYLocal: beamYLocal, plateHeight: plateSize.height)
     }
 
     /// The live fed-through fraction for the centred plate under the current up-drag (0 when not up-dragging).
@@ -392,7 +392,8 @@ struct LightTableView: View {
     /// insertion push out) — so this single expression, recomputed in the commit's `withAnimation`, IS the
     /// strip closing or opening. No slot-content swap, no bridge.
     private func restX(index: Int) -> CGFloat {
-        CGFloat(index - session.currentIndex) * pageStep + stripOffsetX
+        StripGeometry.restX(index: index, currentIndex: session.currentIndex,
+                            pageStep: pageStep, stripOffsetX: stripOffsetX)
     }
 
     /// The DRAG-TIME HEAL shift for the frame at absolute `index` — DIRECTION-AWARE (the build-358 video
@@ -414,18 +415,9 @@ struct LightTableView: View {
         // committed cut release, and the live heal only during a vertical drag, so the old `dragAxis` guard is
         // now redundant. During the release leg `dragAxis` is still `.vertical` anyway (we don't zero it until
         // `finishCut`), so this is a strict superset of the old behaviour with the late-beat lurch removed.
-        let heal = effectiveHeal
-        guard heal > 0 else { return 0 }
-        let delta = index - session.currentIndex
-        guard delta != 0 else { return 0 }
-        let successorIsRight = session.currentIndex < session.negativeFrames.count - 1
-        if successorIsRight {
-            guard delta > 0 else { return 0 }            // the left side holds still — it is already at rest
-            return -CGFloat(heal) * pageStep              // the right tail advances together, a full step
-        } else {
-            guard delta < 0 else { return 0 }            // last negative leaving: the LEFT tail steps in
-            return CGFloat(heal) * pageStep
-        }
+        return StripGeometry.healShift(index: index, currentIndex: session.currentIndex,
+                                       frameCount: session.negativeFrames.count,
+                                       pageStep: pageStep, heal: effectiveHeal)
     }
 
     /// The LIVE take-back gap-open shift for the frame at absolute `index` (issue #153 item 4). The INVERSE of

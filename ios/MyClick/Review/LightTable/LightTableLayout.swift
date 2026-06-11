@@ -1,0 +1,167 @@
+import CoreGraphics
+
+/// PURE LAYOUT MATH for the Light Table — the sim-testable seams of the darkroom surface, lifted OUT of the
+/// SwiftUI view bodies into stateless namespaces so a future wave regression-checks the geometry for free.
+///
+/// Every function here is byte-identical to the expression the view used to inline; the views now delegate to
+/// these (a one-line forward each), so nothing user-visible moves. The split is purely so the law of the strip,
+/// the laser feed, the fit-to-width line, the loupe clamps, and the take-back lift can be exercised without a
+/// running view — the same discipline as `ScrollTransform` / `ScrubberLayout` elsewhere in the review surface.
+///
+/// These mirror the constants and arithmetic in `LightTableView` and `LightTableInspectEditor` and
+/// `DryingLine`; the constants live with the views (where Carl tunes them) and are PASSED IN, so this file
+/// holds no tunables of its own — it is the math, not the feel.
+
+// MARK: - the law of the strip (heal geometry + rest position)
+
+/// The position-driven strip's geometry: where each negative rests, and the DIRECTION-AWARE one-sided heal that
+/// closes the gap behind a leaving frame. Extracted from `LightTableView.restX` / `healShift` (issue #18 — the
+/// permanent gate for the build-358 one-sided-heal fix).
+enum StripGeometry {
+    /// The resting (no-drag) x-offset of the frame at absolute `index`: its slot distance from centre times the
+    /// page step, plus the live horizontal strip translation. Mirrors `LightTableView.restX`. Negative indices
+    /// (frames left of centre) and a non-zero `stripOffsetX` (paging) flow through the same expression.
+    static func restX(index: Int, currentIndex: Int, pageStep: CGFloat, stripOffsetX: CGFloat) -> CGFloat {
+        CGFloat(index - currentIndex) * pageStep + stripOffsetX
+    }
+
+    /// The DRAG-TIME HEAL shift for the frame at absolute `index` — direction-aware and ONE-SIDED (the build-358
+    /// fix). Mirrors `LightTableView.healShift`. The successor side (the right tail, unless the LAST negative is
+    /// leaving — then the left tail) advances a FULL `pageStep` at `heal == 1`; the non-successor side never
+    /// moves; the centre (`delta == 0`) never moves; and the whole tail on the moving side shifts identically
+    /// (rigidity). `frameCount` is `session.negativeFrames.count` (so "is the leaver the last negative?" is
+    /// `currentIndex == frameCount - 1`); `heal` is the effective heal (live heal OR the release-leg boost).
+    static func healShift(index: Int, currentIndex: Int, frameCount: Int, pageStep: CGFloat, heal: Double) -> CGFloat {
+        guard heal > 0 else { return 0 }
+        let delta = index - currentIndex
+        guard delta != 0 else { return 0 }
+        let successorIsRight = currentIndex < frameCount - 1
+        if successorIsRight {
+            guard delta > 0 else { return 0 }            // the left side holds still — already at rest
+            return -CGFloat(heal) * pageStep              // the right tail advances together, a full step
+        } else {
+            guard delta < 0 else { return 0 }            // last negative leaving: the LEFT tail steps in
+            return CGFloat(heal) * pageStep
+        }
+    }
+}
+
+// MARK: - the laser feed (geographic cut progress)
+
+/// The laser-curtain cut's GEOGRAPHY — how much of the plate has fed up past the beam, clamped 0…1. Extracted
+/// from `LightTableView.feedFraction` so the geographic-cut clamp is pinned (issue #18 — laser-curtain item 4).
+enum LaserFeed {
+    /// The plate's TOP-edge y in the strip's local frame for a centre that follows the finger by `dragY`
+    /// (negative when up): `dragY - plateHeight/2`. Mirrors `LightTableView.plateTopLocal`.
+    static func plateTopLocal(dragY: CGFloat, plateHeight: CGFloat) -> CGFloat {
+        dragY - plateHeight / 2
+    }
+
+    /// The FED-THROUGH fraction — cut progress BY GEOGRAPHY, no mapping constant: `(beamY - plateTopY) /
+    /// plateHeight`, clamped 0…1. 0 while the plate top is still below the beam; 1 once the whole plate has fed
+    /// up past it. Mirrors `LightTableView.feedFraction`.
+    static func feedFraction(dragY: CGFloat, beamYLocal: CGFloat, plateHeight: CGFloat) -> Double {
+        let top = plateTopLocal(dragY: dragY, plateHeight: plateHeight)
+        let f = (beamYLocal - top) / plateHeight
+        return min(max(Double(f), 0), 1)
+    }
+}
+
+// MARK: - the fit-to-width drying line (the scrubber)
+
+/// The drying line's FIT-TO-WIDTH scrubber layout — the compressed centre-to-centre pitch, the centred run, and
+/// the x->index focus mapping. Extracted from `DryingLine.compressedPitch` / `centreX` / `index` (issue #18 —
+/// item 3). Reimplemented INLINE in `DryingLine` for the fixed-thumb peg look, so it is NOT `ScrubberLayout`
+/// (which subtracts the thumb width and clamps differently); this namespace holds exactly the line's own math.
+enum DryingLineLayout {
+    /// The compressed centre-to-centre pitch: the even-span division (first-centre … last-centre divided by the
+    /// gaps), capped at `restingPitch` so a few prints don't fan to the edges. Below the thumb width it overlaps.
+    /// `count <= 1` returns `restingPitch` (no div-by-zero). Mirrors `DryingLine.compressedPitch`.
+    static func compressedPitch(count: Int, width: CGFloat, edgeInset: CGFloat, restingPitch: CGFloat) -> CGFloat {
+        guard count > 1 else { return restingPitch }
+        let span = width - 2 * edgeInset                 // first-centre … last-centre distance
+        let even = max(0, span) / CGFloat(count - 1)
+        return min(restingPitch, even)
+    }
+
+    /// The x of the CENTRE of print `i`. The run is CENTRED: total run width is `(count-1)*pitch`, the first
+    /// centre at `(width - run)/2`, each subsequent centre stepping by `pitch`. Mirrors `DryingLine.centreX`.
+    static func centreX(_ i: Int, count: Int, pitch: CGFloat, width: CGFloat) -> CGFloat {
+        let run = CGFloat(max(0, count - 1)) * pitch
+        let first = (width - run) / 2
+        return first + pitch * CGFloat(i)
+    }
+
+    /// Map a horizontal touch x to the nearest print index by rounding to the nearest centre with the SAME pitch
+    /// the layout uses. Clamped to `[0, count-1]`; `count == 0` or `pitch <= 0` returns 0. Mirrors
+    /// `DryingLine.index(forX:…)`.
+    static func index(forX x: CGFloat, count: Int, pitch: CGFloat, width: CGFloat) -> Int {
+        guard count > 0 else { return 0 }
+        guard pitch > 0 else { return 0 }
+        let run = CGFloat(max(0, count - 1)) * pitch
+        let first = (width - run) / 2
+        let i = Int(((x - first) / pitch).rounded())
+        return min(max(0, i), count - 1)
+    }
+}
+
+// MARK: - the loupe (inspect zoom / dismiss / pan clamps)
+
+/// The full-screen loupe's PURE clamps — the photo-zoom clamp (fit…max), the below-fit dismiss mapping, the
+/// release-threshold verdict, and the pan clamp at a given zoom. Extracted from `LightTableInspectEditor`'s
+/// gesture handlers (issue #18 — loupe rebuild). The handlers mutate `@State`; these are the math underneath,
+/// so the clamps are exercised without a running pinch.
+enum InspectClamp {
+    /// Clamp a raw photo zoom (committed × gesture magnification) to `[fit, maxZoom]`. Mirrors the
+    /// `zoom = min(maxPhotoZoom, raw)` / `animateToZoom`'s `min(maxPhotoZoom, max(fitZoom, target))` clamp.
+    static func clampedZoom(_ raw: CGFloat, fitZoom: CGFloat, maxZoom: CGFloat) -> CGFloat {
+        min(maxZoom, max(fitZoom, raw))
+    }
+
+    /// BELOW FIT the whole frame dismisses: map the residual pinch (`raw < fit`) onto the frame scale, floored
+    /// so the frame can't vanish under the finger and capped at the full-frame fit. Mirrors the
+    /// `frameScale = max(frameDismissFloor, min(frameFitScale, raw))` mapping. (Only meaningful for `raw < fit`;
+    /// at/above fit the photo zooms instead and the frame stays at fit.)
+    static func dismissFrameScale(_ raw: CGFloat, floor: CGFloat, fitScale: CGFloat) -> CGFloat {
+        max(floor, min(fitScale, raw))
+    }
+
+    /// The release verdict for a below-fit dismiss: released BELOW `releaseThreshold` exits to the table; at/above
+    /// it springs back to the full frame. Mirrors the `raw < frameDismissReleaseThreshold` branch.
+    static func dismissShouldExit(_ raw: CGFloat, releaseThreshold: CGFloat) -> Bool {
+        raw < releaseThreshold
+    }
+
+    /// Clamp the pan so the zoomed photo can't be dragged off its own edges. At fit (or below) the pan is always
+    /// zero. The overflow each axis is half the grown-minus-aperture extent; the pan is clamped to `±overflow`.
+    /// Mirrors `LightTableInspectEditor.clampPan`. Returned rather than mutated in place (the view writes the
+    /// result into its `pan` state), so the clamp is pure.
+    static func clampedPan(_ pan: CGSize, aperture: CGSize, zoom: CGFloat, fitZoom: CGFloat) -> CGSize {
+        guard zoom > fitZoom + 0.001 else { return .zero }
+        let overflowX = max(0, (aperture.width * zoom - aperture.width) / 2)
+        let overflowY = max(0, (aperture.height * zoom - aperture.height) / 2)
+        return CGSize(width: min(overflowX, max(-overflowX, pan.width)),
+                      height: min(overflowY, max(-overflowY, pan.height)))
+    }
+}
+
+// MARK: - the take-back lift mapping
+
+/// The drying-line take-back's LIFT NORMALISATION — the upward drag mapped to a 0…1 fraction toward the commit
+/// threshold (driving the strip's gap-open), and the commit verdict on release. Extracted from `DryingLine`'s
+/// `lineDrag` (issue #18 — item 4 continuous take-back).
+enum TakeBackLift {
+    /// The live lift normalised 0…1 toward the commit threshold. The lift is clamped non-positive in the gesture
+    /// (an up-drag, `lift <= 0`), so `-lift` is the upward travel; this divides by the threshold and clamps to 1.
+    /// Mirrors `let fraction = min(-takeBackLift / takeBackThreshold, 1)`. Reverses as the finger drops back down.
+    static func liftFraction(lift: CGFloat, threshold: CGFloat) -> CGFloat {
+        min(-lift / threshold, 1)
+    }
+
+    /// The release verdict: a release with upward travel past the threshold COMMITS the take-back (the host
+    /// completes the open); short of it the lift springs back and the gap closes. `translationHeight` is the
+    /// drag's vertical translation (negative when up). Mirrors `value.translation.height < -takeBackThreshold`.
+    static func shouldCommit(translationHeight: CGFloat, threshold: CGFloat) -> Bool {
+        translationHeight < -threshold
+    }
+}
