@@ -88,7 +88,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     private let fallbackDt: CGFloat = 1.0 / 15.0
 
     @MainActor
-    init(threshold: Double = RecognitionConfig.default.matchThreshold, store: RosterStore = RosterStore()) {
+    init(threshold: Double = RecognitionConfig.default.matchThreshold,
+         store: RosterStore = RosterStore.production()) {
         self.store = store
         (self.processor, self.capturePipeline) = Self.buildPipelines(threshold: threshold,
                                                                      minFaceRatio: Self.currentMinFaceRatio())
@@ -109,10 +110,23 @@ final class ViewfinderModel: NSObject, ObservableObject {
         let correction = CorrectionService(
             pipeline: correctionPipeline,
             appendCorrection: { personID, capture in
+                // Returns the surviving capture id (or nil if the budget evicted the correction on the
+                // way in) so the service can persist the sidecar for captures that actually landed.
                 try store.appendCorrection(toPersonID: personID, embedding: capture.embedding,
                                            pose: capture.pose, score: capture.score,
                                            yaw: capture.yaw, pitch: capture.pitch,
                                            variant: capture.variant, occludesEyes: capture.occludesEyes)
+            },
+            // The taught capture's encrypted face-crop sidecar (ADR-0007): sealed under the surviving
+            // capture's id on successful teach only. Fails loud in the logs, never fails the teach.
+            persistSidecar: store.sidecars.map { sidecars in
+                { jpegData, captureID in
+                    do { try sidecars.put(jpegData, forCaptureID: captureID) }
+                    catch {
+                        Logger(subsystem: "camera.myclick", category: "sidecar")
+                            .error("correction sidecar write failed for \(captureID.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    }
+                }
             },
             onTaught: { teachRelay.fire() })
         self.reviewQueue = ReviewQueue(
