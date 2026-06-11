@@ -511,6 +511,13 @@ final class LightTableLayoutTests: XCTestCase {
     // The bottom rebate (and its holes) must land STRICTLY inside the screen, not clipped at the glass edge.
     private let loupeRebate: CGFloat = 26
     private let loupeHoleHeight: CGFloat = 14
+    // The loupe's left/right picture gutter (LightTableInspectEditor.frameGutter): the aperture is the region
+    // inset by this on each side, so the aperture width is `region.width - 2 * gutter`.
+    private let loupeGutter: CGFloat = 6
+    // The top-right corner chrome geometry (LightTableInspectEditor.chromeControlSize / chromeCornerInset): the
+    // exit disc is a `chromeControlSize`-pt circle sitting `chromeCornerInset` in from the trailing glass edge.
+    private let loupeChromeControlSize: CGFloat = 46
+    private let loupeChromeCornerInset: CGFloat = 18
 
     func test_loupeRegion_clearsRealInsets_soBothRebateBandsAreFullyOnScreen() {
         // The rig sim insets that DEFEATED the old (nested-GeometryReader) loupe: the table's top-level reader
@@ -564,6 +571,124 @@ final class LightTableLayoutTests: XCTestCase {
                                        safeTop: 200, safeBottom: 200, edgeMargin: loupeEdgeMargin)
         XCTAssertEqual(region.height, 0, accuracy: 0.0001)
         XCTAssertEqual(region.width, 390, accuracy: 0.0001)
+    }
+
+    // MARK: - the loupe safe-area preference (issue #153 items 12 + 14 — device-zero insets)
+
+    func test_loupeSafeArea_prefersHostInsets_whenHostHasRealTop() {
+        // On a real device the nested reader is zero but the host captured the true insets at the viewfinder root;
+        // the loupe must inset by the HOST values (top 59 / bottom 34), not the device-zero nested reader — the
+        // fix for the invisible exit / chip / collapsed handle region (the chrome under the Dynamic Island).
+        let chosen = LoupeFrame.loupeSafeArea(hostTop: 59, hostBottom: 34, nestedTop: 0, nestedBottom: 0)
+        XCTAssertEqual(chosen.top, 59, accuracy: 0.0001)
+        XCTAssertEqual(chosen.bottom, 34, accuracy: 0.0001)
+    }
+
+    func test_loupeSafeArea_fallsBackToNested_whenHostPassedNothing() {
+        // The sim path (and any non-host caller / preview): the host passed `.zero`, so fall back to the nested
+        // reader, which on the SIM reports the real insets — so the sim keeps rendering the loupe correctly.
+        let chosen = LoupeFrame.loupeSafeArea(hostTop: 0, hostBottom: 0, nestedTop: 62, nestedBottom: 34)
+        XCTAssertEqual(chosen.top, 62, accuracy: 0.0001)
+        XCTAssertEqual(chosen.bottom, 34, accuracy: 0.0001)
+    }
+
+    func test_loupeSafeArea_chromeClearsTheStatusBar_onlyWithTheHostInsets() {
+        // The load-bearing consequence: the loupe chrome pads its 46pt exit disc from `safeTop + edgeMargin`. With
+        // the device-zero nested top the disc top sits at 4pt — UNDER the Dynamic Island (Carl's invisible exit).
+        // With the host's real top the whole 46pt hit area clears the status-bar band. This pins WHY the
+        // preference order matters, in the same terms as the device repro.
+        let edgeMargin: CGFloat = 4
+        let discHeight: CGFloat = 46
+        let statusBarApproxBottom: CGFloat = 59      // iPhone 17 Pro status-bar / Island band, ~59pt
+        let deviceZero = LoupeFrame.loupeSafeArea(hostTop: 0, hostBottom: 0, nestedTop: 0, nestedBottom: 0)
+        let withHost = LoupeFrame.loupeSafeArea(hostTop: 59, hostBottom: 34, nestedTop: 0, nestedBottom: 0)
+        XCTAssertLessThan(deviceZero.top + edgeMargin, statusBarApproxBottom,
+                          "device-zero: the disc top falls inside the status-bar band — invisible (the bug)")
+        XCTAssertGreaterThanOrEqual(withHost.top + edgeMargin + discHeight, statusBarApproxBottom,
+                                    "host insets: the whole 46pt disc clears the status-bar band — visible (the fix)")
+    }
+
+    // MARK: - the loupe TRUE-SCREEN-SIZE preference + the width fix (issue #153 item 22 — device overflow)
+
+    func test_loupeScreenSize_prefersHostSize_whenItDisagreesWithNested() {
+        // DEVICE TRUTH (build-394 `-LoupeDiagnostic` dump, iPhone 17 Pro): the loupe's own nested GeometryReader
+        // reported the screen as 583.5 x 892, where the REAL glass the host captured at the viewfinder root is
+        // ~402 x 874 — width inflated ~45%. The loupe must lay out against the HOST size; the nested reader is
+        // lying. (The 181.5pt width divergence clears any sane agreement tolerance by a mile.)
+        let host = CGSize(width: 402, height: 874)
+        let nested = CGSize(width: 583.5, height: 892)
+        let chosen = LoupeFrame.loupeScreenSize(hostSize: host, nestedSize: nested)
+        XCTAssertEqual(chosen.width, 402, accuracy: 0.0001)
+        XCTAssertEqual(chosen.height, 874, accuracy: 0.0001)
+    }
+
+    func test_loupeScreenSize_fallsBackToNested_whenHostPassedZero() {
+        // The sim path (and any non-host caller / preview / repro harness): the host passed `.zero`, so the loupe
+        // falls back to its own nested reader — which on the SIM reports the real glass, so the sim renders
+        // correctly. A zero host is never positively sized, so it can never win.
+        let chosen = LoupeFrame.loupeScreenSize(hostSize: .zero, nestedSize: CGSize(width: 390, height: 844))
+        XCTAssertEqual(chosen.width, 390, accuracy: 0.0001)
+        XCTAssertEqual(chosen.height, 844, accuracy: 0.0001)
+    }
+
+    func test_loupeScreenSize_keepsNested_whenHostAgreesWithinTolerance() {
+        // On a device where the two readers AGREE (a sub-point float wobble between two honest readers of the same
+        // glass), the host must NOT be preferred over a rounding difference — otherwise a future device that
+        // reports honestly through both paths would flip-flop. Within `agreeTolerance` the nested reader stands.
+        let host = CGSize(width: 402.4, height: 874.2)
+        let nested = CGSize(width: 402, height: 874)
+        let chosen = LoupeFrame.loupeScreenSize(hostSize: host, nestedSize: nested, agreeTolerance: 1)
+        XCTAssertEqual(chosen.width, 402, accuracy: 0.0001)     // the nested reader stands within tolerance
+        XCTAssertEqual(chosen.height, 874, accuracy: 0.0001)
+    }
+
+    func test_loupeWidthFix_chosenGeometry_centresPhotoAndSeatsExitDiscInsideTheTrueGlass() {
+        // THE WHOLE WIDTH FIX, end to end, in the device's measured numbers (issue #153 item 22). Host 402 x 874
+        // with safe insets top 62 / bottom 34; the nested reader's lie is 583.5 x 892 with zero insets. The loupe
+        // resolves the TRUE size (host, since it disagrees) and lays the region/aperture/fit/chrome out against it.
+        let host = CGSize(width: 402, height: 874)
+        let nested = CGSize(width: 583.5, height: 892)
+        let hostSafeTop: CGFloat = 62
+        let hostSafeBottom: CGFloat = 34
+
+        let screen = LoupeFrame.loupeScreenSize(hostSize: host, nestedSize: nested)
+        XCTAssertEqual(screen.width, 402, accuracy: 0.0001, "the loupe must lay out against the TRUE width")
+
+        // The film region is full TRUE width; the aperture is the region inset by the gutter each side.
+        let region = LoupeFrame.region(screen: screen, safeTop: hostSafeTop, safeBottom: hostSafeBottom,
+                                       edgeMargin: loupeEdgeMargin)
+        let apertureWidth = region.width - loupeGutter * 2
+        let apertureMidX = region.minX + loupeGutter + apertureWidth / 2
+
+        // CENTRING (item 22): `aspectFitRect` centres the photo inside the aperture, so the drawn photo's midX is
+        // the aperture midX exactly. The acceptance bar is |photoMid - apertureMid| < 0.5.
+        let portrait = CGSize(width: 3024, height: 4032)        // a real portrait capture — width-limited fit here
+        let fit = aspectFitRect(imageSize: portrait, in: CGSize(width: apertureWidth, height: region.height))
+        let photoMidXInAperture = fit.midX                      // fit is in aperture-local space, centred
+        let photoMidXOnScreen = region.minX + loupeGutter + photoMidXInAperture
+        XCTAssertLessThan(abs(photoMidXOnScreen - apertureMidX), 0.5,
+                          "the photo must be centred on the real glass, not 43pt left (the overflow)")
+
+        // EXIT DISC SEATED INSIDE THE TRUE GLASS (item 22 + 12): the trailing-aligned disc's right edge sits
+        // `chromeCornerInset` in from the TRUE right edge, its left a further `chromeControlSize` in; both inside.
+        let discRight = screen.width - loupeChromeCornerInset
+        let discLeft = discRight - loupeChromeControlSize
+        let discTop = hostSafeTop + loupeEdgeMargin              // the chrome pads from the host safe top + margin
+        XCTAssertLessThan(discRight, screen.width, "the exit disc's right edge is inside the true glass")
+        XCTAssertGreaterThan(discLeft, 0, "the whole disc is on the glass, not clipped at the left")
+        XCTAssertGreaterThanOrEqual(discTop, hostSafeTop, "the disc top sits below the safe top (below the Island)")
+    }
+
+    func test_loupeWidthFix_nestedLie_wouldRunTheExitDiscOffTheRightEdge_provingTheFixMatters() {
+        // THE DEFEATED PATH, pinned as a negative (issue #153 item 22). Had the loupe kept laying out against its
+        // nested reader's inflated 583.5pt width, the trailing exit disc would sit at right-edge 565.5 — 163.5pt
+        // PAST the real 402pt glass edge, off-screen (the device symptom: exit disc x 562…608). This documents WHY
+        // the true size must be threaded: against the lie the disc is unreachable.
+        let lieWidth: CGFloat = 583.5
+        let trueWidth: CGFloat = 402
+        let discRightAgainstLie = lieWidth - loupeChromeCornerInset
+        XCTAssertGreaterThan(discRightAgainstLie, trueWidth,
+                             "against the inflated width the disc runs off the real right edge — the bug")
     }
 
     // MARK: - the inter-frame divider reaches the perforations (issue #153 item 13)

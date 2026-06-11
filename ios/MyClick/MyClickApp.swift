@@ -26,6 +26,8 @@ struct MyClickApp: App {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-LoupeShapeRepro") {
                 LoupeShapeReproHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-LoupeChromeRepro") {
+                LoupeChromeReproHarness()
             } else {
                 mainScene
             }

@@ -49,6 +49,21 @@ struct LightTableView: View {
     @ObservedObject var session: LightTableSession
     let liveFrame: CGImage?                 // ViewfinderModel.displayImage, for the frosted backdrop
     let saver: PhotoSaving
+    /// THE DEVICE-TRUE SAFE-AREA INSETS, captured by the host (`ViewfinderView`) at the viewfinder ROOT where they
+    /// are still real (issue #153 items 12 + 14). The table is presented as a safe-area-respecting `.overlay`, so
+    /// this view's OWN body GeometryReader reports `safeAreaInsets == .zero` ON DEVICE (the parent already consumed
+    /// the safe area) — the sim reports the real insets, which is the device-vs-sim divergence that hid the loupe
+    /// chrome bug. The loupe insets its film + chrome by THIS (preferred over the device-zero nested reader), so
+    /// the exit xmark + frame chip clear the Dynamic Island on a real device. Defaults to `.zero` so non-host
+    /// callers (e.g. previews) fall back to the nested reader. See `effectiveSafeArea(_:)`.
+    var deviceSafeArea: EdgeInsets = EdgeInsets()
+    /// THE DEVICE-TRUE SCREEN SIZE, captured by the host at the same viewfinder root as `deviceSafeArea` (issue
+    /// #153 item 22 — the loupe horizontal-overflow device bug). The loupe's own nested GeometryReader inflates
+    /// the width ~45% on device (`-LoupeDiagnostic` caught 583.5 vs the real ~402), so the photo mis-centred and
+    /// the exit disc ran off the right edge. The loupe lays out against THIS (preferred over its nested reader
+    /// when they disagree — `LoupeFrame.loupeScreenSize`), so the film + photo centre on the real glass. Defaults
+    /// to `.zero` so non-host callers (previews) fall back to the nested reader, exactly like `deviceSafeArea`.
+    var deviceScreenSize: CGSize = .zero
     var onPowerOff: () -> Void              // the light switch: dismiss; the table persists
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -758,7 +773,7 @@ struct LightTableView: View {
                 // top-level overlay applied AFTER the line (above it in z) and positioned ABOVE the line's lane.
                 if let message = session.lastError { errorBanner(message) }
 
-                if let frame = inspecting { inspectOverlay(frame, safeArea: geo.safeAreaInsets) }
+                if let frame = inspecting { inspectOverlay(frame, safeArea: effectiveSafeArea(geo.safeAreaInsets)) }
             }
             // The hard pin: exactly the screen, never wider (the fix for the off-screen left-anchored chrome).
             .frame(width: geo.size.width, height: geo.size.height)
@@ -770,6 +785,22 @@ struct LightTableView: View {
                 stripCentreOffset = centreOffset
                 try? session.load()
                 playActivation()
+                #if DEBUG
+                // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Under `-LoupeDiagnostic`, auto-open the loupe
+                // on the FIRST real pocket frame so the diagnostic runs over Carl's real photo + real device
+                // geometry with no manual navigation. Launch-arg gated (NOT a sim check — this MUST run on
+                // device); after the warm-up settles so the strip + frame have laid out. No-op in normal runs.
+                if LoupeDiagnostic.enabled {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        if let first = session.negativeFrames.first {
+                            session.currentIndex = 0
+                            openInspect(first)
+                        } else {
+                            print("[LoupeDiagnostic] auto-open skipped — pocket has no negative frames")
+                        }
+                    }
+                }
+                #endif
             }
             // Re-measure on a size change (rotation / split view) so the beam stays placed correctly.
             .onChange(of: geo.size) { _, size in
@@ -1152,6 +1183,21 @@ struct LightTableView: View {
     /// translucency the table floats over — never opaque black) and owns every touch while it is up, so the
     /// host stops mounting the strip's gesture (`inspecting == nil` gating below) and nothing leaks to the
     /// reel underneath. It is a self-contained subview so this file stays about the table.
+    /// The safe-area insets the loupe should inset by (issue #153 items 12 + 14). Prefers the host-captured
+    /// device-true `deviceSafeArea`; only when the host passed nothing (`.zero` — a preview / non-host caller)
+    /// does it fall back to the nested reader's insets. On device the nested reader is zero, so without the
+    /// threaded value the loupe chrome collapsed under the Dynamic Island; on the sim the nested reader is real,
+    /// so the fallback still renders correctly there. "Has a real top inset" is the test (any device with a
+    /// notch/Island has `top > 0`); a genuinely zero-inset context (none in the supported fleet) harmlessly
+    /// falls back. Pure, so a future change can prove the preference order.
+    private func effectiveSafeArea(_ nested: EdgeInsets) -> EdgeInsets {
+        let chosen = LoupeFrame.loupeSafeArea(hostTop: deviceSafeArea.top, hostBottom: deviceSafeArea.bottom,
+                                              nestedTop: nested.top, nestedBottom: nested.bottom)
+        // Leading/trailing are not load-bearing for the loupe (its film is full-width); preserve the nested
+        // values so any horizontal inset still flows through unchanged.
+        return EdgeInsets(top: chosen.top, leading: nested.leading, bottom: chosen.bottom, trailing: nested.trailing)
+    }
+
     @ViewBuilder
     private func inspectOverlay(_ frame: LightTableFrame, safeArea: EdgeInsets) -> some View {
         // The loupe pages between photos in focus mode (issue #153). It resolves the live frame from the
@@ -1163,12 +1209,18 @@ struct LightTableView: View {
         // the loupe can't read the real insets itself — we pass in the MEASURED insets from the body's top-level
         // GeometryReader (the same `geo.safeAreaInsets` `centreOffset` is derived from), and the loupe insets its
         // film + chrome by THESE, so both perforation rows and the exit xmark clear the device safe edges.
+        //
+        // SIZE THREADING (item 22 — the horizontal-overflow fix). The same nested-reader lie that zeroes the safe
+        // area on device ALSO inflates the width ~45%, so we ALSO pass the host-captured `deviceScreenSize`; the
+        // loupe lays out against it (preferred over its own nested reader when they disagree) so the film + photo
+        // centre on the real glass and the exit disc seats inside the real right edge.
         LightTableInspectEditor(session: session,
                                 initialFrame: frame,
                                 frameNumberFor: { positionTop($0) },
                                 positionLabelFor: { positionBottom($0) },
                                 liveFrame: liveFrame,
                                 safeArea: safeArea,
+                                trueScreenSize: deviceScreenSize,
                                 onClose: { closeInspect() })
     }
 

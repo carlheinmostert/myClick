@@ -309,6 +309,48 @@ enum LoupeFrame {
         return CGRect(x: 0, y: top, width: screen.width, height: height)
     }
 
+    /// THE SAFE-AREA PREFERENCE for the loupe (issue #153 items 12 + 14 — the device-only invisible-chrome /
+    /// collapsed-region bug). The loupe is mounted inside a safe-area-RESPECTING `.overlay`; the table's own body
+    /// GeometryReader (and the loupe one level below it) reports `top == 0` ON DEVICE (the parent consumed the
+    /// safe area), while the SIMULATOR reports the real insets — the divergence that hid the bug. The host
+    /// captures the DEVICE-TRUE insets at the viewfinder root and threads them in; this picks the host value
+    /// whenever it carries a real top inset (any notch/Island device has `hostTop > 0`), else falls back to the
+    /// nested reader (the sim path, and any non-host caller that passed nothing). Pure tuple-in/tuple-out so the
+    /// preference order is regression-checkable without a running view; the view forwards to it one-line.
+    /// Returns the chosen (top, bottom) pair.
+    static func loupeSafeArea(hostTop: CGFloat, hostBottom: CGFloat,
+                              nestedTop: CGFloat, nestedBottom: CGFloat) -> (top: CGFloat, bottom: CGFloat) {
+        hostTop > 0 ? (hostTop, hostBottom) : (nestedTop, nestedBottom)
+    }
+
+    /// THE TRUE-SCREEN-SIZE PREFERENCE for the loupe (issue #153 item 22 — the horizontal-overflow root cause,
+    /// build-394 device truth). The companion to `loupeSafeArea`: the loupe must lay out against the REAL glass
+    /// size, not the size its OWN nested GeometryReader reports. The `-LoupeDiagnostic` dump caught the device
+    /// lie cold — on Carl's iPhone 17 Pro the nested reader reported the screen as `583.5 x 892` where the real
+    /// glass is `~402 x 874`: the WIDTH was inflated ~45% (height near-honest), so the film region, the aperture,
+    /// the aspect-fit, AND the chrome all computed against a phantom width. Measured consequence: the photo's midX
+    /// sat ~43pt left of the aperture centre (the "overflow"), and the top-right exit disc ran off past the 402pt
+    /// edge (x 562…608). The host captures the device-TRUE size at the viewfinder root (the same root that
+    /// captures `deviceSafeArea`, where the size is still real) and threads it in; this picks the HOST size
+    /// whenever it is a real positive size that DISAGREES with the nested reader (the device path), else falls
+    /// back to the nested reader (the sim path, where the nested size IS the real glass, and any non-host caller
+    /// that passed `.zero`). Pure size-in/size-out so the preference order is regression-checkable without a
+    /// running view; the view forwards to it one-line.
+    ///
+    /// "DISAGREES" is a tolerance, not exact equality: a sub-point float difference between two readers of the
+    /// same real glass must NOT trip the host path (that would make the sim, where host is `.zero`, prefer the
+    /// zero and collapse). The host is only chosen when it is positively sized AND differs from the nested width
+    /// or height by more than `agreeTolerance` — the 181.5pt device divergence clears it by a mile; a rounding
+    /// wobble does not. When the host is `.zero` (non-host caller / preview) it is never positively sized, so the
+    /// nested reader always wins there.
+    static func loupeScreenSize(hostSize: CGSize, nestedSize: CGSize,
+                                agreeTolerance: CGFloat = 1) -> CGSize {
+        guard hostSize.width > 0, hostSize.height > 0 else { return nestedSize }
+        let disagrees = abs(hostSize.width - nestedSize.width) > agreeTolerance
+            || abs(hostSize.height - nestedSize.height) > agreeTolerance
+        return disagrees ? hostSize : nestedSize
+    }
+
     /// The INTER-FRAME BLACK BAND's vertical inset from a frame's top/bottom edge (issue #153 item 13 — the
     /// divider-to-the-perforations fix). The perforation row is centred in the `rebate` band, so its INNER edge
     /// (nearest the picture) sits `(rebate + holeHeight) / 2` from the frame's outer edge. The loupe's

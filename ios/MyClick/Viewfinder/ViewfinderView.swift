@@ -58,6 +58,27 @@ struct ViewfinderView: View {
     /// guarantees `onAppear` → `playActivation()` re-warms it every time.
     @State private var lightTableOpenCount = 0
 
+    /// THE DEVICE-TRUE SAFE-AREA INSETS, captured at the viewfinder ROOT where they are still real (issue #153
+    /// items 12 + 14 — the loupe-chrome-invisible / handle-misplaced device bug). The Light Table is presented
+    /// as a `.overlay` on this view, and that overlay RESPECTS the safe area; a GeometryReader nested INSIDE the
+    /// overlay (the table's own body reader, and the loupe one level below that) reports `safeAreaInsets == .zero`
+    /// ON DEVICE (the parent already consumed the safe area) — while the SIMULATOR's reader reports the real
+    /// insets, which is why every sim rig showed the loupe chrome correctly and the device hid it. We read the
+    /// insets HERE, at the root, via a background GeometryReader that `.ignoresSafeArea()`s (so the reader expands
+    /// to the full glass and reports the TRUE insets on device too), and thread them down into `LightTableView` →
+    /// the loupe, so the loupe's exit xmark + frame chip + film region inset by the REAL safe edges on a real
+    /// device instead of collapsing under the Dynamic Island.
+    @State private var deviceSafeArea: EdgeInsets = EdgeInsets()
+
+    /// THE DEVICE-TRUE SCREEN SIZE, captured at the same viewfinder ROOT as `deviceSafeArea` (issue #153 item 22
+    /// — the loupe horizontal-overflow device bug). The loupe's own nested GeometryReader doesn't only lie about
+    /// the safe area on device — it inflates the WIDTH ~45% (`-LoupeDiagnostic` caught `583.5` where the glass is
+    /// `~402`), so the photo mis-centred and the exit disc ran off the right edge. The root reader (which
+    /// `.ignoresSafeArea()`s) reports the TRUE glass size on device too, so we stash it here and thread it into
+    /// the loupe alongside the insets; the loupe lays out against THIS, not its inflated nested reader. Defaults
+    /// to `.zero` so non-host callers fall back to the nested reader (the sim path).
+    @State private var deviceScreenSize: CGSize = .zero
+
     /// The shutter button — identical internals in both layouts. Factored out so the portrait bottom
     /// bar and the landscape trailing bar share it.
     @ViewBuilder private var shutterButton: some View {
@@ -132,6 +153,22 @@ struct ViewfinderView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+                // CAPTURE THE DEVICE-TRUE SAFE AREA + SIZE (issue #153 items 12 + 14 + 22). This backdrop
+                // `.ignoresSafeArea()`s, so a GeometryReader behind it spans the full glass and reports the REAL
+                // insets AND the REAL size on device — the one place above the safe-area-respecting Light Table
+                // overlay where both survive. The loupe's own nested reader lies about BOTH on device (zero
+                // insets + ~45% inflated width), so we stash the truth here (`deviceSafeArea` / `deviceScreenSize`)
+                // and thread it into the loupe: its chrome clears the Dynamic Island (12/14) and its film + photo
+                // centre on the real width instead of overflowing (22).
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { deviceSafeArea = proxy.safeAreaInsets; deviceScreenSize = proxy.size }
+                            .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new }
+                            .onChange(of: proxy.size) { _, new in deviceScreenSize = new }
+                    }
+                    .ignoresSafeArea()
+                )
             if let img = model.displayImage {
                 Image(decorative: img, scale: 1, orientation: .up)
                     .resizable()
@@ -275,6 +312,12 @@ struct ViewfinderView: View {
                         LightTableView(session: lightTable,
                                        liveFrame: model.displayImage,
                                        saver: PhotoLibrarySaver(),
+                                       // The DEVICE-TRUE safe area + size captured at the viewfinder root (items
+                                       // 12 + 14 + 22): the table's own GeometryReader reports zeros AND an
+                                       // inflated width at this overlay depth on device, so the loupe must inset
+                                       // by THIS safe area and lay out against THIS size, not the nested lies.
+                                       deviceSafeArea: deviceSafeArea,
+                                       deviceScreenSize: deviceScreenSize,
                                        onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { model.showReview = false } })
                             // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new
                             // `LightTableView` with `activated == false` every reopen, so `onAppear` →
@@ -291,7 +334,21 @@ struct ViewfinderView: View {
                 .transition(.opacity)
             }
         }
-        .onAppear { model.start() }
+        .onAppear {
+            model.start()
+            #if DEBUG
+            // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Under `-LoupeDiagnostic`, auto-enter the Light
+            // Table review on launch (the same open path the review pill takes), so the loupe can then auto-open
+            // on the first real pocket frame and write the geometry dump with no manual taps. Launch-arg gated
+            // (MUST run on device); a short delay lets the pocket store finish reconciling first. No-op normally.
+            if LoupeDiagnostic.enabled {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    lightTableOpenCount += 1
+                    model.showReview = true
+                }
+            }
+            #endif
+        }
         .onDisappear { model.stop() }
         .onChange(of: model.lastError) { _, newValue in showError = (newValue != nil) }
         .alert("Capture failed", isPresented: $showError) {
