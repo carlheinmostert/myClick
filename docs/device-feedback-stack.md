@@ -80,7 +80,7 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ### 4. Enrolment review — keep the constellation layout + tap-to-expand-with-retake (not grid + scroll)
 
-**Status:** **SHIPPED — PR #205, on staging 2026-06-09 (awaiting device validation).** Code-review note (2026-06-11): the in-session variant set selector portion of this item did not actually land — the model banks per-set snapshots (`completedReviews`/`completedThumbnails`) but no view reads them, so after starting a variant pass the earlier sets are unviewable and unretakeable in-session. Carried into the next batch (see item 5 note and #164 trail); status stays SHIPPED for the parts that landed.
+**Status:** **SHIPPED — PR #205, on staging 2026-06-09 (awaiting device validation).** Code-review note (2026-06-11): the in-session variant set selector portion of this item did not actually land — the model banks per-set snapshots (`completedReviews`/`completedThumbnails`) but no view reads them, so after starting a variant pass the earlier sets are unviewable and unretakeable in-session. Carried into the next batch (see item 5 note and #164 trail); status stays SHIPPED for the parts that landed. The selector shipped in PR #217 (2026-06-11).
 
 **Feedback (2026-06-09, device).** After capturing all the poses, the review shows a flat **grid** of the pictures, and you have to **scroll down** to find the glasses / sunglasses sets. It's clunky — the grid loses the spatial meaning the capture screen has, and stacking a grid per variant means scrolling to find anything.
 
@@ -92,7 +92,7 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ### 5. Enrolment trigger — subject lock + clear-winner + dominance floor
 
-**Status:** **approved (design agreed in session, 2026-06-11) — awaiting "go".**
+**Status:** **SHIPPED — PR [#215](https://github.com/carlheinmostert/myClick/pull/215), on staging 2026-06-11 (awaiting device validation).** Dials as built: dominanceFloor 0.12, subjectTrackIoU 0.3, grace 1.5s, reacquire streak 6 — all TODO(tune-on-device).
 
 **Origin (2026-06-11, code review batch 2 + design discussion).** The wave's subject-only gating picks "the subject" fresh every frame by prominence ("biggest face wins", 1.6x margin). It has no frame-to-frame memory, so a child stepping close to the lens mid-window *becomes* the subject by the pipeline's own rule and can be embedded and banked into the enrollee's profile (code-review finding 1). Segmentation/blur cannot fix this — they follow the same per-frame pick.
 
@@ -107,7 +107,7 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ### 6. Review correction — proximity guard on the tapped face
 
-**Status:** **stacked (proposed).**
+**Status:** **SHIPPED — PR [#214](https://github.com/carlheinmostert/myClick/pull/214), on staging 2026-06-11 (awaiting device validation).** Shipped alongside: occlusion inference + seam threading, rear-camera yaw-sign fix, honest storage-failure outcomes, live roster refresh after teach, legacy-prune exemption, cell-protected capture cap (code-review findings 2/3/4/5/7/9/14).
 
 **Origin (2026-06-11, code review batch 2).** In the "Who is this?" flow, if the tapped face fails Vision re-detection but another face sits inside the context crop, the service silently teaches the *nearest other face* to the chosen member (code-review finding 2) — the second path by which a bystander's biometric can be persisted.
 
@@ -117,7 +117,7 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ### 7. Encrypted face-crop sidecar — see what's enrolled
 
-**Status:** **approved (Carl, 2026-06-11) — awaiting "go" with the batch.** Decisions: (a) principle revision CONFIRMED — "embeddings only, never raw" becomes "embeddings + your own enrolment crops, encrypted, on-device, user-visible"; (b) **default-on**; (c) aligned matcher crop (as recommended); (d) re-embedding stored crops on a model upgrade is an **allowed use, to be named in the protocol**.
+**Status:** **approved (Carl, 2026-06-11) — awaiting "go" with the batch.** Decisions: (a) principle revision CONFIRMED — "embeddings only, never raw" becomes "embeddings + your own enrolment crops, encrypted, on-device, user-visible"; (b) **default-on**; (c) aligned matcher crop (as recommended); (d) re-embedding stored crops on a model upgrade is an **allowed use, to be named in the protocol**. **SHIPPED — PR [#217](https://github.com/carlheinmostert/myClick/pull/217), on staging 2026-06-11 (awaiting device validation).** Includes the item-4 in-session review set selector.
 
 **Feedback (2026-06-11, Carl).** Now that we have an internal encrypted store, save a JPG of each face sample so the growing collection can be reviewed and bad or stale captures retaken.
 
@@ -145,5 +145,14 @@ Batch 1 (2026-06-09) — all four shipped to `staging`, awaiting Carl's device v
 | 2 | Variant-aware capture count + per-set breakdown | [#205](https://github.com/carlheinmostert/myClick/pull/205) |
 | 3 | Targeted recapture (one set / one look, preserve the rest) | [#205](https://github.com/carlheinmostert/myClick/pull/205) |
 | 4 | Constellation review + variant selector + tap-to-expand + per-pose Retake | [#205](https://github.com/carlheinmostert/myClick/pull/205) |
+
+Batch 2 (2026-06-11) — shipped to `staging`, awaiting Carl's device validation. All merged on a local CI-equivalent gate (401-test integration run + 418-test sidecar run, 0 failures) — GitHub macOS runners were billing-blocked; CI re-validates on next push. Protocol PR myclick-protocol#4 and ADR-0007 landed first (spec-first).
+
+| # | Item | PR |
+|---|---|---|
+| 5 | Subject lock + dominance floor + recapture guards | [#215](https://github.com/carlheinmostert/myClick/pull/215) |
+| 6 | Correction integrity + budget protection | [#214](https://github.com/carlheinmostert/myClick/pull/214) |
+| 7 (+4 gap) | Encrypted face-crop sidecar + review set selector | [#217](https://github.com/carlheinmostert/myClick/pull/217) |
+| — | Matcher qualifying-rank + tier-aware bench sweep (review findings 6/15) | [#213](https://github.com/carlheinmostert/myClick/pull/213) |
 
 (Item details remain above as the record of what was decided and built.)
