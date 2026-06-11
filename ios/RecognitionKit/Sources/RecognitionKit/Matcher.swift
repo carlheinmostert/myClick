@@ -1,5 +1,8 @@
-/// Scores each person as the MAX cosine similarity over their captures; a person QUALIFIES when at
-/// least one of its captures clears that capture's OWN bar, and the best-qualifying person wins.
+/// Scores each person over their captures; a person QUALIFIES when at least one of its captures clears
+/// that capture's OWN bar, and the person with the highest QUALIFYING score wins. Ranking and the
+/// reported `similarity` use only QUALIFYING scores — a capture that failed its own (stricter) bar can
+/// neither steer which person wins nor inflate the reported similarity. The raw bar-ignoring max is
+/// kept as pure telemetry (`bestPerson`/`bestScore`), never as a decision input.
 ///
 /// Most captures use the base `threshold`. Two tiers can RAISE the bar for an individual capture, never
 /// lower it; the bar a capture must clear is the STRICTEST applicable one:
@@ -64,31 +67,78 @@ public struct Matcher {
         self.correctedThreshold = correctedThreshold
     }
 
+    // MARK: - Sufficient statistics (per-person, per tier-class best cosines)
+
+    /// One person's best cosine per TIER CLASS against one probe — the matcher's sufficient statistics.
+    /// Every capture in a class shares the same effective bar (the bar depends only on the
+    /// `occludesEyes` / `isCorrection` flags, never on which capture carries them), so only the class
+    /// MAX can ever decide anything: these four numbers replay the matcher's decision EXACTLY at any
+    /// base threshold. That replay is what makes the bench threshold sweep tier-aware — it records
+    /// `ClassBests` once per face (threshold-independent) and re-runs `decide` at every swept
+    /// threshold, no re-embedding and no second rule implementation.
+    public struct ClassBests: Codable, Equatable, Sendable {
+        /// Best cosine among captures with NEITHER flag (bare face / clear-reading-glasses sweep
+        /// captures — the base bar). `nil` when the person has no capture in this class.
+        public let bare: Double?
+        /// Best cosine among eyes-occluded, non-corrected captures (the occluded bar). `nil` when none.
+        public let occluded: Double?
+        /// Best cosine among corrected, non-occluding captures (the corrected bar). `nil` when none.
+        public let corrected: Double?
+        /// Best cosine among captures BOTH corrected and eyes-occluding (the strictest bar,
+        /// `max(occluded, corrected)`). `nil` when none.
+        public let occludedCorrected: Double?
+
+        public init(bare: Double? = nil, occluded: Double? = nil,
+                    corrected: Double? = nil, occludedCorrected: Double? = nil) {
+            self.bare = bare
+            self.occluded = occluded
+            self.corrected = corrected
+            self.occludedCorrected = occludedCorrected
+        }
+
+        /// The raw max cosine over every capture, IGNORING bars. PURE TELEMETRY — feeds
+        /// `MatchResult.bestPerson`/`.bestScore` only; no decision and no reported match similarity
+        /// ever reads it. `nil` for a capture-less person.
+        public var rawBest: Double? {
+            [bare, occluded, corrected, occludedCorrected].compactMap { $0 }.max()
+        }
+    }
+
+    /// Computes one person's `ClassBests` against a probe: every capture's cosine, bucketed by the
+    /// capture's `(occludesEyes, isCorrection)` flags, max per bucket.
+    public static func classBests(of embedding: Embedding, for person: EnrolledPerson) -> ClassBests {
+        var bare: Double?, occluded: Double?, corrected: Double?, both: Double?
+        for capture in person.captures {
+            let cos = embedding.cosineSimilarity(to: capture.embedding)
+            switch (capture.occludesEyes, capture.isCorrection) {
+            case (false, false): bare = max(bare ?? cos, cos)
+            case (true, false):  occluded = max(occluded ?? cos, cos)
+            case (false, true):  corrected = max(corrected ?? cos, cos)
+            case (true, true):   both = max(both ?? cos, cos)
+            }
+        }
+        return ClassBests(bare: bare, occluded: occluded, corrected: corrected, occludedCorrected: both)
+    }
+
+    // MARK: - Matching
+
     public func match(_ embedding: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
-        // For each person we need two numbers:
-        //   rawBest    — the MAX cosine over its captures, IGNORING bars (pure telemetry).
-        //   qualifies  — true iff ANY capture clears its OWN bar (occluded captures use the stricter bar).
-        // `bestPerson`/`bestScore` track the highest rawBest overall (regardless of qualifying); the
-        // matched `person` is the highest-rawBest person AMONG those that qualify. These can differ when
-        // the top raw scorer is an unqualified eyes-occluded near-miss (spec §13's worked example).
-        var bestOverall: (person: EnrolledPerson, rawBest: Double)?       // highest rawBest, any person
-        var bestQualifying: (person: EnrolledPerson, rawBest: Double)?    // highest rawBest among qualifiers
+        // Per person, two numbers fall out of the sufficient statistics:
+        //   rawBest        — the MAX cosine over its captures, IGNORING bars (pure telemetry).
+        //   qualifyingBest — the MAX cosine among captures that cleared their OWN bar; nil when none did.
+        // The matched `person` is the person with the highest qualifyingBest (the `decide` fold) and the
+        // reported `similarity` is that qualifying score — a capture that failed its own stricter
+        // occluded/corrected bar can neither pick the winner nor inflate the reported similarity.
+        // `bestPerson`/`bestScore` track the highest rawBest overall (qualifying or not); they can name a
+        // DIFFERENT person than the match when the top raw scorer is an unqualified eyes-occluded
+        // near-miss (spec §13's worked example).
+        let perPerson = roster.map { Self.classBests(of: embedding, for: $0) }
 
-        for person in roster {
-            var rawBest = -1.0
-            var qualifies = false
-            for capture in person.captures {
-                let cos = embedding.cosineSimilarity(to: capture.embedding)
-                if cos > rawBest { rawBest = cos }
-                if cos >= effectiveBar(for: capture) { qualifies = true }
-            }
-
-            if bestOverall == nil || rawBest > bestOverall!.rawBest {
-                bestOverall = (person, rawBest)
-            }
-            if qualifies, bestQualifying == nil || rawBest > bestQualifying!.rawBest {
-                bestQualifying = (person, rawBest)
-            }
+        // Telemetry fold: highest RAW best over the whole roster, bars ignored.
+        var bestOverall: (index: Int, rawBest: Double)?
+        for (i, bests) in perPerson.enumerated() {
+            let raw = bests.rawBest ?? -1   // a capture-less person keeps the legacy -1 sentinel
+            if bestOverall == nil || raw > bestOverall!.rawBest { bestOverall = (i, raw) }
         }
 
         guard let overall = bestOverall else {
@@ -96,19 +146,58 @@ public struct Matcher {
             return MatchResult(person: nil, similarity: -1, isMatch: false, bestPerson: nil, bestScore: -1)
         }
 
-        // `bestPerson`/`bestScore` are UNCONDITIONAL telemetry: the highest rawBest over the whole roster,
-        // qualifying or not (semantics unchanged from the pre-tier matcher). `person`/`isMatch` are the
-        // production decision: a person only matches when at least one of its captures cleared its own bar.
-        let isMatch = bestQualifying != nil
-        // `similarity` keeps its field meaning: the matched person's rawBest when we matched, else the
-        // overall best rawBest considered (telemetry for the no-match case).
-        let similarity = bestQualifying?.rawBest ?? overall.rawBest
-        return MatchResult(person: bestQualifying?.person, similarity: similarity, isMatch: isMatch,
-                           bestPerson: overall.person, bestScore: overall.rawBest)
+        // Decision fold: the production rule, shared verbatim with the bench sweep via `decide`.
+        let winner = decide(perPerson)
+
+        // `bestPerson`/`bestScore` are UNCONDITIONAL telemetry (semantics unchanged from the pre-tier
+        // matcher). `person`/`isMatch` are the production decision. `similarity` is the winner's best
+        // QUALIFYING score when we matched — never a sub-bar cosine — else the overall best rawBest
+        // considered (telemetry for the no-match case).
+        let similarity = winner?.qualifyingBest ?? overall.rawBest
+        return MatchResult(person: winner.map { roster[$0.index] },
+                           similarity: similarity,
+                           isMatch: winner != nil,
+                           bestPerson: roster[overall.index],
+                           bestScore: overall.rawBest)
     }
 
-    /// The STRICTEST applicable bar a capture must clear to count toward a match. Each tier may only ever
-    /// RAISE the bar above the base `threshold`, never lower it, so the bar is the `max` of:
+    /// The decision fold: given each person's sufficient statistics (roster order), returns the index of
+    /// the person with the highest QUALIFYING score and that score, or `nil` when nobody qualifies. Ties
+    /// keep the earlier (first-in-roster) person, matching the strictly-greater replacement rule.
+    ///
+    /// This is THE production decision — `match(_:against:)` calls it — exposed over the statistics so
+    /// calibration tooling (the bench threshold sweep) can replay the decision at any candidate base
+    /// threshold without re-embedding and without a second, drift-prone rule implementation.
+    public func decide(_ perPerson: [ClassBests]) -> (index: Int, qualifyingBest: Double)? {
+        var winner: (index: Int, qualifyingBest: Double)?
+        for (i, bests) in perPerson.enumerated() {
+            guard let q = qualifyingBest(bests) else { continue }
+            if winner == nil || q > winner!.qualifyingBest { winner = (i, q) }
+        }
+        return winner
+    }
+
+    /// One person's best QUALIFYING score: the max class best among classes whose best clears that
+    /// class's own effective bar. `nil` when no capture cleared its bar (the person does not qualify).
+    /// This is the score a person is RANKED by and the `similarity` a match REPORTS — a sub-bar cosine
+    /// (e.g. a sunglasses near-miss under the occluded bar) never leaks into either.
+    public func qualifyingBest(_ bests: ClassBests) -> Double? {
+        var best: Double?
+        func consider(_ score: Double?, occludesEyes: Bool, isCorrection: Bool) {
+            guard let s = score,
+                  s >= effectiveBar(occludesEyes: occludesEyes, isCorrection: isCorrection) else { return }
+            if best == nil || s > best! { best = s }
+        }
+        consider(bests.bare, occludesEyes: false, isCorrection: false)
+        consider(bests.occluded, occludesEyes: true, isCorrection: false)
+        consider(bests.corrected, occludesEyes: false, isCorrection: true)
+        consider(bests.occludedCorrected, occludesEyes: true, isCorrection: true)
+        return best
+    }
+
+    /// The STRICTEST applicable bar a capture with these flags must clear to count toward a match. Each
+    /// tier may only ever RAISE the bar above the base `threshold`, never lower it, so the bar is the
+    /// `max` of:
     ///   - the base bar (always);
     ///   - the occluded bar, if `occludesEyes` (spec §13, the sunglasses trust tier);
     ///   - the corrected bar, if `isCorrection` (PROTOCOL §4.7, the stricter match contribution).
@@ -116,10 +205,15 @@ public struct Matcher {
     /// at the corrected bar; a corrected sunglasses capture at `max(occluded, corrected)`. Because every term
     /// is taken under `max` and the base term is always present, a tier can never lower a bar — bare / sweep
     /// matching is identical to the pre-tier matcher.
-    func effectiveBar(for capture: QualityCapture) -> Double {
+    public func effectiveBar(occludesEyes: Bool, isCorrection: Bool) -> Double {
         var bar = threshold
-        if capture.occludesEyes { bar = max(bar, occludedThreshold) }
-        if capture.isCorrection { bar = max(bar, correctedThreshold) }
+        if occludesEyes { bar = max(bar, occludedThreshold) }
+        if isCorrection { bar = max(bar, correctedThreshold) }
         return bar
+    }
+
+    /// `effectiveBar(occludesEyes:isCorrection:)` for a concrete capture.
+    func effectiveBar(for capture: QualityCapture) -> Double {
+        effectiveBar(occludesEyes: capture.occludesEyes, isCorrection: capture.isCorrection)
     }
 }

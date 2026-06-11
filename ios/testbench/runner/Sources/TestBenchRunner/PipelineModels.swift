@@ -19,21 +19,30 @@ struct FaceResult: Codable {
     let bestPerson: String?
     /// Best cosine similarity over the whole roster, regardless of threshold (`-1` when none).
     let bestScore: Double
+    /// TIER sufficient statistics: each roster person's best cosine per capture flag-class
+    /// (`Matcher.ClassBests`), in roster order. The threshold sweep re-DECIDES this face at every
+    /// candidate base threshold with the production tier bars via `Matcher.decide` — the flat
+    /// `bestScore` above ignores the per-capture occluded/corrected bars and stays telemetry-only.
+    /// `nil` for an embed-failed face (no probe to score) and for sidecars written before this
+    /// field existed.
+    let tierScores: [PersonTierScores]?
 
     init(box: [Double], decision: String, score: Double, name: String?,
-         bestPerson: String? = nil, bestScore: Double = -1) {
+         bestPerson: String? = nil, bestScore: Double = -1,
+         tierScores: [PersonTierScores]? = nil) {
         self.box = box
         self.decision = decision
         self.score = score
         self.name = name
         self.bestPerson = bestPerson
         self.bestScore = bestScore
+        self.tierScores = tierScores
     }
 
-    // Custom decoding so sidecars written before bestPerson/bestScore existed still parse
+    // Custom decoding so sidecars written before bestPerson/bestScore/tierScores existed still parse
     // (the VerdictServer re-reads old run sidecars to rebuild its hash index).
     enum CodingKeys: String, CodingKey {
-        case box, decision, score, name, bestPerson, bestScore
+        case box, decision, score, name, bestPerson, bestScore, tierScores
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -43,6 +52,7 @@ struct FaceResult: Codable {
         name = try c.decodeIfPresent(String.self, forKey: .name)
         bestPerson = try c.decodeIfPresent(String.self, forKey: .bestPerson)
         bestScore = try c.decodeIfPresent(Double.self, forKey: .bestScore) ?? -1
+        tierScores = try c.decodeIfPresent([PersonTierScores].self, forKey: .tierScores)
     }
 }
 
