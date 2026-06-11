@@ -137,7 +137,7 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ### 8. Corrections vs occupied cells — evidence must beat the photo-score proxy
 
-**Status:** **stacked — needs a decision (options below).**
+**Status:** **approved (Carl, 2026-06-11) — awaiting "go".** Option **B** locked: a contested cell holds the best sweep capture AND the best taught correction (max-matching means recall only improves; bounded at <= 2 per cell; corrections keep the 0.50 bar). Requires the protocol §4.7 budget amendment (prune-best-per-cell -> per-cell {best sweep + best correction}), which ships with this build.
 
 **Origin (2026-06-11, Carl's design probe).** The correction feature exists for faces that were NOT recognised — but if the failing look's grid cell is already occupied, the correction must beat the incumbent on the photo-quality composite to survive prune-best-per-cell. A posed sweep capture often outscores a candid real-life correction on photo quality, so the correction can be silently discarded in exactly the case where the incumbent is proven unrepresentative. Key observation: at teach time, every stored capture — including the cell incumbent — has just failed to clear the matching bar against the corrected face (that is why it was blurred). The correction is direct recognisability evidence; the photo score is only a proxy. Empty-cell corrections (the common, self-targeting case) are unaffected — they only need the 0.5 quality gate.
 
@@ -147,6 +147,13 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 - **C — status quo:** keep best-per-cell on photo score; revisit after the bench representativeness work (#87).
 
 **Related:** spec §25 open dial "window selection / embedding-agreement check"; issue #87; the bench's photo-quality-vs-recognisability regression (spec §3).
+
+**Approved UI (2026-06-11).** One face per constellation position, depth only where it exists:
+- The **front card is always the enrolled sweep capture**; a taught correction in the same cell **peeks out behind it** (offset card edge — shape first; the single accent colour means 'taught' and nothing else).
+- **Tap the stack -> expanded two-up view**: both pictures with provenance and dates ('Enrolled · 8 June' / 'Taught · 11 June'), per-picture actions — **Re-take** (re-records the pose into the sweep slot via targeted recapture) and **Remove** (discards the taught capture and crypto-shreds its sidecar; steward control).
+- Corrections that filled an **empty** cell sit alone and look like any cell; their 'Taught' provenance shows on expand.
+- The person-card breakdown line gains the taught count: 'bare 10 · reading glasses 10 · taught 3'.
+- **Card-chips unification (Carl, 2026-06-11):** PersonDetailView's stacked one-section-per-set layout is replaced by the same variant **chip selector** used on the capture and in-session review screens — one constellation, chip-switched, with the targeted-Recapture affordance contextual to the selected chip. One gesture everywhere. (Note: taught cards all live on the Bare chip — corrections carry no variant name.)
 
 ---
 
