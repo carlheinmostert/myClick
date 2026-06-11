@@ -196,6 +196,16 @@ struct WindowStat {
 /// only pixel buffer the window holds; it is replaced as better frames arrive and zeroed the instant the
 /// window commits or is cleared.
 ///
+/// Capture is additionally SUBJECT-LOCKED (spec §10's capture-trigger contract; PROTOCOL §4.1). When the
+/// harvest arms, the first face that is the clear dominance winner AND stands over the dominance floor
+/// becomes the LOCKED subject, tracked frame-to-frame by geometric continuity ONLY (face-box IoU against the
+/// last track box — never embeddings; bystanders are never embedded, not even to be rejected). A frame with
+/// no overlapping clear subject is a lock loss: any open best-of-window is CANCELLED (discard, no commit, no
+/// haptic) and the trigger goes silent. The track survives brief detection dropouts for a short grace —
+/// within it, a face overlapping the last track box re-attaches instantly. Once the grace lapses the lock is
+/// dead, and re-acquisition requires a SUSTAINED clear streak (the parent re-aiming at their kid) before any
+/// face can become the new locked subject.
+///
 /// In-memory only: every frame, crop, snapshot, and the in-flight best window frame lives only in this
 /// object's lock-guarded state and is zeroed on confirm, reset, stop (leave), recapture (per slot), and via
 /// `zeroAllSnapshots()` on teardown. No frame/crop/snapshot is ever written to disk (the load-bearing
@@ -253,6 +263,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// camera settling on a look before the thumbnail pops in at window-end. Set on the camera queue when a
     /// window opens/commits/clears and mirrored to main here; display-only.
     @Published private(set) var windowingPose: EnrolmentPose?
+
+    /// True while the SUBJECT LOCK has been lost past its grace and not yet re-acquired (the trigger is
+    /// silent; re-acquisition needs the sustained clear streak). The view shows a plain-text "Find <name>
+    /// again..." line off this — text only, no colour (house rule: motion/shape/text carry state). False at
+    /// fresh arm (never-locked is not "lost" — no message into an empty room) and whenever the lock holds.
+    /// Mirrored to main from the camera queue; display-only, never part of the capture decision.
+    @Published private(set) var subjectLockLost: Bool = false
 
     /// When recapturing an existing person, the id and name are fixed up front and the finished person
     /// reuses this id so the roster overwrites in place rather than creating a duplicate. nil for a
@@ -390,6 +407,35 @@ final class EnrolmentModel: NSObject, ObservableObject {
     // TODO(tune-on-device): prominence centrality modulation; strict size-led by default per Carl.
     static let prominenceCentralityWeight: CGFloat = 0.25
 
+    /// DOMINANCE FLOOR (spec §10 rule 3). The minimum face-box height, as a fraction of the FRAME height, a
+    /// face must stand before it is a subject candidate AT ALL — below it there is no window, no streak, no
+    /// lock, no matter how relatively dominant the face is. This makes background faces structurally
+    /// ineligible. 0.12 is a deliberately PERMISSIVE first guess so the 1-2m rear-camera parent-orbit still
+    /// banks; it will be tuned UP on device. Intent: this becomes a person-MASK fraction once the b2 person
+    /// segmentation lands (face-box fraction is the stand-in until then).
+    // TODO(tune-on-device): dominance floor; tune UP with Carl on device.
+    static let dominanceFloor: CGFloat = 0.12
+
+    /// SUBJECT-TRACK continuity gate (spec §10 rule 1). The minimum IoU between this frame's candidate
+    /// subject box and the LAST track box for the candidate to read as the same physical face — a face
+    /// cannot teleport between frames. Tracking is GEOMETRY ONLY: bystanders are never embedded, not even to
+    /// be rejected.
+    // TODO(tune-on-device): subject-track IoU overlap.
+    static let subjectTrackIoU: CGFloat = 0.3
+
+    /// How long the subject TRACK survives without an accepted frame (brief detection dropouts, a hand
+    /// passing the lens). Within this grace a face overlapping the last track box re-attaches instantly;
+    /// once it lapses the lock is dead — anyone could be standing in that box now — and re-acquisition
+    /// requires the sustained clear streak below, even for an overlapping face.
+    // TODO(tune-on-device): subject-track grace duration.
+    static let subjectTrackGraceSeconds: Double = 1.5
+
+    /// After the grace lapses, how many CONSECUTIVE frames a face must be the clear winner AND over the
+    /// floor before it becomes the NEW locked subject (in practice: the parent re-aiming at their kid).
+    /// Any frame without such a face resets the count — the streak must be unbroken.
+    // TODO(tune-on-device): re-acquisition streak length.
+    static let subjectReacquireStreak: Int = 6
+
     /// How far (each side) the face box is expanded to make the WIDER review snapshot, as a fraction of
     /// the box size, before clamping to the frame. ~0.9 gives real context around the face so the shot is
     /// judgeable. Does NOT affect the embedding (that is the unchanged `FaceAlignment.alignedCrop`).
@@ -507,6 +553,29 @@ final class EnrolmentModel: NSObject, ObservableObject {
     }
     private var captureWindow: CaptureWindow?
 
+    // MARK: Subject-lock state (spec §10 capture-trigger contract; guarded by `lock`)
+
+    /// The locked subject's last accepted face box, in frame pixel coordinates, or nil when no subject is
+    /// locked (fresh arm, or lost past grace). GEOMETRY ONLY — the track never carries an embedding, so a
+    /// bystander is never biometrically represented anywhere in the lock machinery.
+    private var subjectTrackBox: CGRect?
+    /// When (per the injected monotonic `now`) the track box was last updated by an accepted frame. The
+    /// track survives until `subjectTrackGraceSeconds` past this instant.
+    private var subjectLastSeenAt: Double = 0
+    /// True once a lock has been LOST past its grace: the next lock must be re-EARNED via the sustained
+    /// clear streak. False at fresh arm — initial acquisition is instant (first clear face over the floor).
+    private var subjectReacquisitionRequired = false
+    /// The running count of consecutive clear-winner-over-floor frames toward re-acquisition. Reset by any
+    /// frame without such a face (the streak must be unbroken).
+    private var subjectReacquisitionCount = 0
+    /// The last `subjectLockLost` value pushed to main, so the per-frame lock maintenance only hops to main
+    /// on a real change. Guarded by `lock` like the rest of the subject state.
+    private var lastPublishedLockLost = false
+    /// Whether the in-flight targeted recapture was started FROM the review screen (review finding 10).
+    /// Decides where its commit returns to: review-born recaptures return to review; any other origin
+    /// resumes harvesting while cells remain unfilled. Only meaningful while `workingPhase == .recapturing`.
+    private var recaptureCameFromReview = false
+
     /// The in-flight one-time get-ready countdown, or nil when none is running. Stored so every teardown
     /// (`stop()`, `reset()`, `beginNextPerson()`, `start()` re-entry) can CANCEL it, guaranteeing a count
     /// that was abandoned mid-flight can never later flip `isCapturing` true after the user has left.
@@ -536,8 +605,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// set untouched. Call once, before arming, on a recapture model. It preserves the person's other-set
     /// captures aside (`preservedCaptures`) so they survive into the saved person, and points the fresh pass
     /// at the scoped set's eyewear context so the re-recorded captures are tagged identically to the ones they
-    /// replace. The scoped set's old captures are dropped — the fresh pass replaces them, the same
-    /// replace-this-set-keep-the-rest contract the people card promises.
+    /// replace. The scoped set's old SWEEP captures are dropped — the fresh pass replaces them — but the
+    /// scoped set's deliberate CORRECTIONS (`isCorrection`; PROTOCOL §4.7) always SURVIVE (review finding 8):
+    /// a correction is an explicit user act, not a sweep artefact, so a bare-set redo must not silently
+    /// destroy it. Surviving corrections then compete per-cell against the fresh captures as normal. The
+    /// contract the people card promises is: replace this set's sweep, keep everything else.
     ///
     /// - Parameters:
     ///   - existing: the existing person's full capture set (every set), read once to split.
@@ -545,9 +617,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
     ///     eyewear variant. A variant not present on the person re-records an EMPTY scoped set (it simply
     ///     adds that named set), which is harmless; the people card only ever offers sets the person has.
     func scopeRecapture(existing: [QualityCapture], variant: String?) {
-        // Everything that is NOT the scoped set survives untouched. The scoped set's old captures are dropped
+        // Everything that is NOT the scoped set survives untouched, and so does every deliberate correction
+        // — even inside the scoped set (corrections always carry variant=nil, so a bare-set recapture would
+        // otherwise silently destroy them all; finding 8). Only the scoped set's sweep captures are dropped,
         // because the fresh pass re-records them.
-        let preserved = existing.filter { $0.variant != variant }
+        let preserved = existing.filter { $0.variant != variant || $0.isCorrection }
         // The eyes-occluded bit of the set being re-recorded, taken from one of its captures so the fresh
         // pass stamps the replacement captures the same way (a sunglasses set stays eyes-occluded). The base
         // set is always eyes-visible. Defaults false when the set has no captures yet.
@@ -565,12 +639,15 @@ final class EnrolmentModel: NSObject, ObservableObject {
         workingPhase = .harvesting
         qualityStreak = 0
         framesSinceProgress = 0
+        clearSubjectLockStateLocked()   // scoped recapture re-arms: a fresh subject acquisition (spec §10)
+        recaptureCameFromReview = false
         lock.unlock()
         DispatchQueue.main.async {
             self.activeVariant = variant
             self.completedVariants = []
             self.thumbnails = [:]
             self.completedThumbnails = [:]   // mirror the snapshot store: no banked-pass thumbnails to start
+            self.subjectLockLost = false
         }
     }
 
@@ -698,9 +775,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
                               .sorted { $0.prominence > $1.prominence }
             guard let top = scored.first else { return nil }
             let runnerUp = scored[1]
-            // Strict lead required, else ambiguous -> skip. (A zero-prominence runner-up — both boxes empty —
-            // can't be cleared by any finite margin, so this also fails closed on degenerate boxes.)
-            guard top.prominence >= dominanceMargin * runnerUp.prominence else { return nil }
+            // Strict lead required, else ambiguous -> skip. The margin test alone does NOT fail closed on
+            // degenerate geometry (review finding 19): `0 >= margin * 0` is TRUE, so a frame of zero-area
+            // boxes would elect a "subject". Require a real, positive top prominence before any margin test.
+            guard top.prominence > 0,
+                  top.prominence >= dominanceMargin * runnerUp.prominence else { return nil }
             return top.face
         }
     }
@@ -727,6 +806,137 @@ final class EnrolmentModel: NSObject, ObservableObject {
             : 0
 
         return size * (1 + prominenceCentralityWeight * centrality)
+    }
+
+    /// Whether a face clears the DOMINANCE FLOOR (spec §10 rule 3): face-box height as a fraction of the
+    /// frame height must stand at least `floor`. A sub-floor face is not a subject candidate at all — no
+    /// window, no streak, no lock. Fails closed on a degenerate frame height. Pure geometry.
+    static func clearsDominanceFloor(_ face: FaceBox, frameSize: CGSize,
+                                     floor: CGFloat = dominanceFloor) -> Bool {
+        guard frameSize.height > 0 else { return false }
+        return face.rect.height / frameSize.height >= floor
+    }
+
+    /// Intersection-over-union of two boxes, for the subject track's geometric-continuity test. 0 when the
+    /// boxes don't overlap or either is degenerate. Pure geometry — never reads pixels or embeddings.
+    static func iou(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        let inter = a.intersection(b)
+        guard !inter.isNull, !inter.isEmpty else { return 0 }
+        let interArea = inter.width * inter.height
+        let unionArea = a.width * a.height + b.width * b.height - interArea
+        guard unionArea > 0 else { return 0 }
+        return interArea / unionArea
+    }
+
+    // MARK: - Subject lock (spec §10 capture-trigger contract)
+
+    /// Per-frame subject-lock maintenance, on the camera queue. Feed it this frame's candidate subject (the
+    /// clear dominance winner that also clears the floor, or nil when the frame has none) and it returns the
+    /// face the harvest may process this frame — the LOCKED subject — or nil when the trigger must stay
+    /// silent. Tracking is geometric continuity ONLY (IoU against the last track box); no embedding is ever
+    /// computed here, so a bystander is never biometrically represented even transiently in lock state.
+    ///
+    /// State machine:
+    /// - No lock + fresh arm -> the first candidate locks instantly (the operator framed their subject).
+    /// - Locked + overlapping candidate within grace -> accept; the track box and timestamp update.
+    /// - Locked + NON-overlapping candidate (a swap), or no candidate -> lock loss this frame: any open
+    ///   best-of-window is CANCELLED (discard, no commit, no haptic) and nothing is accepted. Within grace
+    ///   the track survives, so the real subject re-attaches instantly when it overlaps again.
+    /// - Grace lapsed -> the track is dropped (anyone could be standing in that box now) and re-acquisition
+    ///   requires `subjectReacquireStreak` CONSECUTIVE clear-winner-over-floor frames; until the streak
+    ///   completes the trigger stays silent.
+    private func trackSubject(_ candidate: FaceBox?, at time: Double) -> FaceBox? {
+        lock.lock()
+        var accepted: FaceBox?
+        var lockLostThisFrame = false
+
+        if let c = candidate {
+            if let trackBox = subjectTrackBox {
+                if time - subjectLastSeenAt > Self.subjectTrackGraceSeconds {
+                    // The track outlived its grace: geometric continuity is broken, so even a perfectly
+                    // overlapping face must re-earn the lock. This frame is the first of that streak.
+                    subjectTrackBox = nil
+                    subjectReacquisitionRequired = true
+                    subjectReacquisitionCount = 1
+                    lockLostThisFrame = true
+                } else if Self.iou(c.rect, trackBox) >= Self.subjectTrackIoU {
+                    // Continuity holds: this is the locked subject. Update the track.
+                    subjectTrackBox = c.rect
+                    subjectLastSeenAt = time
+                    accepted = c
+                } else {
+                    // A clear subject that does NOT overlap the track is a DIFFERENT face (a swap). The
+                    // trigger goes silent; the track survives within grace so the real subject can re-attach.
+                    lockLostThisFrame = true
+                }
+            } else if subjectReacquisitionRequired {
+                // Post-grace: only a sustained clear streak re-establishes the lock.
+                subjectReacquisitionCount += 1
+                if subjectReacquisitionCount >= Self.subjectReacquireStreak {
+                    subjectTrackBox = c.rect
+                    subjectLastSeenAt = time
+                    subjectReacquisitionRequired = false
+                    subjectReacquisitionCount = 0
+                    accepted = c
+                }
+            } else {
+                // Fresh arm: the first clear-winner face over the floor becomes the locked subject.
+                subjectTrackBox = c.rect
+                subjectLastSeenAt = time
+                accepted = c
+            }
+        } else {
+            // No clear subject candidate this frame (no face, ambiguous pair, or sub-floor only).
+            subjectReacquisitionCount = 0   // a re-acquisition streak must be consecutive
+            if subjectTrackBox != nil {
+                lockLostThisFrame = true
+                if time - subjectLastSeenAt > Self.subjectTrackGraceSeconds {
+                    subjectTrackBox = nil
+                    subjectReacquisitionRequired = true
+                }
+            }
+        }
+
+        // Lock loss cancels any open best-of-window: discard, no commit, no haptic (spec §10 rule 1).
+        var cancelledSlot: EnrolmentPose?
+        if lockLostThisFrame, let w = captureWindow {
+            captureWindow = nil
+            cancelledSlot = w.slot
+            qualityStreak = 0
+        }
+        let lostForUI = subjectReacquisitionRequired
+        let publishLost = (lastPublishedLockLost != lostForUI)
+        if publishLost { lastPublishedLockLost = lostForUI }
+        lock.unlock()
+
+        if let slot = cancelledSlot {
+            DispatchQueue.main.async { if self.windowingPose == slot { self.windowingPose = nil } }
+        }
+        if publishLost {
+            DispatchQueue.main.async { self.subjectLockLost = lostForUI }
+        }
+        return accepted
+    }
+
+    /// Re-arm the subject lock for a fresh acquisition: the next clear-winner face over the floor locks
+    /// instantly (no streak). Called wherever the harvest (re-)arms — Start's countdown completing,
+    /// beginVariant, beginNextPerson, scopeRecapture — and on teardown (stop/reset). Must NOT be called
+    /// while `lock` is held (NSLock is not reentrant); the in-lock paths clear the same fields inline.
+    private func rearmSubjectLock() {
+        lock.lock()
+        clearSubjectLockStateLocked()
+        lock.unlock()
+        DispatchQueue.main.async { if self.subjectLockLost { self.subjectLockLost = false } }
+    }
+
+    /// Clear the subject-lock fields. MUST be called with `lock` already held (the re-arm paths that are
+    /// already inside a critical section use this directly; their main-dispatch blocks clear the published
+    /// `subjectLockLost` mirror themselves).
+    private func clearSubjectLockStateLocked() {
+        subjectTrackBox = nil
+        subjectReacquisitionRequired = false
+        subjectReacquisitionCount = 0
+        lastPublishedLockLost = false
     }
 
     // MARK: - Snapshot accessors + zeroing
@@ -832,7 +1042,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
                 current -= 1
                 self.countdown = current > 0 ? current : nil
             }
-            // Reached zero without cancellation: clear the task handle and ONLY NOW arm biometric processing.
+            // Reached zero without cancellation: clear the task handle, re-arm the subject lock for a
+            // fresh acquisition (the first clear face over the floor will lock; spec §10), and ONLY NOW
+            // arm biometric processing.
+            self.rearmSubjectLock()
             self.countdownTask = nil
             self.isCapturing = true
         }
@@ -857,6 +1070,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // snapshot in memory. Confirmation is an explicit action on the review screen; an un-confirmed
         // session is dropped here.
         zeroAllSnapshots()   // also clears any open best-of-window (the in-flight best frame)
+        rearmSubjectLock()   // drop the subject track: a later session acquires fresh (geometry-only state)
         DispatchQueue.main.async {
             self.nudge = nil
             self.liveScore = nil
@@ -900,6 +1114,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
         workingPhase = .harvesting
         qualityStreak = 0
         framesSinceProgress = 0
+        clearSubjectLockStateLocked()   // a fresh start acquires a fresh subject (spec §10)
+        recaptureCameFromReview = false
         lock.unlock()
         DispatchQueue.main.async {
             self.thumbnails = [:]
@@ -912,6 +1128,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.isCapturing = false
             self.activeVariant = nil
             self.completedVariants = []
+            self.subjectLockLost = false
             if !self.isRecapture { self.name = Self.defaultName() }
         }
     }
@@ -940,6 +1157,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
         workingPhase = .harvesting
         qualityStreak = 0
         framesSinceProgress = 0
+        clearSubjectLockStateLocked()   // "Next" re-arms: the NEW person is a fresh subject acquisition
+        recaptureCameFromReview = false
         lock.unlock()
         DispatchQueue.main.async {
             self.thumbnails = [:]
@@ -951,6 +1170,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.wasSaved = false
             self.activeVariant = nil
             self.completedVariants = []
+            self.subjectLockLost = false
             self.newPersonID = UUID()          // a fresh record for the next person
             self.name = Self.defaultName()
             // isCapturing deliberately stays true: capture remains armed for the next person.
@@ -1025,6 +1245,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
         workingPhase = .harvesting
         qualityStreak = 0
         framesSinceProgress = 0
+        clearSubjectLockStateLocked()   // a variant pass re-arms: acquire the subject fresh (spec §10)
+        recaptureCameFromReview = false
         lock.unlock()
         DispatchQueue.main.async {
             // The just-banked pass, if it was itself an eyewear variant, joins the recorded list (the base
@@ -1040,6 +1262,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.liveScore = nil
             self.windowingPose = nil
             self.phase = .harvesting
+            self.subjectLockLost = false
             // isCapturing stays true: the variant pass harvests with no re-Start.
         }
     }
@@ -1060,11 +1283,48 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
     }
 
+    /// Return a finished recapture to OPEN HARVESTING (review finding 10): cells remain unfilled and the
+    /// redo did not come from review, so the sweep continues hunting the empties instead of forcing review
+    /// (and the auto-commit of a partial person that used to come with it).
+    private func resumeHarvesting() {
+        lock.lock()
+        workingPhase = .harvesting
+        recaptureCameFromReview = false
+        qualityStreak = 0
+        framesSinceProgress = 0
+        lock.unlock()
+        DispatchQueue.main.async {
+            self.nudge = nil
+            self.phase = .harvesting
+        }
+    }
+
     /// Redo exactly one slot: drop its capture + snapshot and hunt for ONLY that look, ignoring all other
-    /// angles, then return to review when it refills. Privacy invariant: the redone slot's crop/snapshot
-    /// is zeroed immediately (its old frame is invalidated); the other five are untouched.
+    /// angles. Privacy invariant: the redone slot's crop/snapshot is zeroed immediately (its old frame is
+    /// invalidated); the other slots are untouched.
+    ///
+    /// GUARD (review finding 10): a recapture is honoured only from REVIEW, while RETARGETING an in-flight
+    /// recapture (the existing tap-another-cell behaviour), or when the grid is complete. A stray tap on a
+    /// filled constellation cell MID-HARVEST is a NO-OP — it can no longer abort the sweep and auto-commit
+    /// a partial person. Where the recapture came from is recorded so its commit returns there: a
+    /// review-born recapture returns to review; any other origin resumes harvesting while cells remain
+    /// (see `captureSlot`).
     func recapture(_ pose: EnrolmentPose) {
         lock.lock()
+        let phaseNow = workingPhase
+        let gridComplete = Self.isComplete(filledCount: captures.count)
+        let allowed: Bool = {
+            switch phaseNow {
+            case .review: return true
+            case .recapturing: return true   // retarget an in-flight redo
+            case .harvesting: return gridComplete
+            }
+        }()
+        guard allowed else {
+            lock.unlock()
+            return   // mid-harvest tap: NO-OP (finding 10)
+        }
+        recaptureCameFromReview = (phaseNow == .review)
         captures[pose] = nil
         reviews[pose] = nil
         windowStats[pose] = nil   // dev display state: drop just this slot's stat (the others stand)
@@ -1138,15 +1398,24 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let nowTime = now()
 
         // STEP 1 — window-elapsed check, EVERY frame (even no-face frames), so an open window always closes
-        // on time. If the active window has run its course, commit the stored best and return.
+        // on time. If the active window has run its course, commit the stored best and return — but ONLY
+        // while the subject lock still holds at commit time (spec §10's capture-trigger contract). If the
+        // feed stalled long enough for the track's grace to lapse, the stored best is stale (anyone could be
+        // standing in that box now) and the window is DISCARDED: no commit, no haptic.
         lock.lock()
         let elapsedWindow: CaptureWindow? = {
             if let w = captureWindow, nowTime - w.startedAt >= Self.captureWindow { return w }
             return nil
         }()
+        let lockHoldsAtCommit = subjectTrackBox != nil
+            && nowTime - subjectLastSeenAt <= Self.subjectTrackGraceSeconds
         lock.unlock()
         if let w = elapsedWindow {
-            commitWindow(w)
+            if lockHoldsAtCommit {
+                commitWindow(w)
+            } else {
+                discardWindow(forSlot: w.slot)
+            }
             return
         }
 
@@ -1162,13 +1431,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
             return
         }
 
-        // Subject isolation (PROTOCOL.md §4.1). A frame with multiple faces is allowed only when ONE face is
-        // clearly dominant — larger and more central than every other by a strict margin; that single subject
-        // is the only face ever scored or embedded, so a bystander's biometric is never computed. No face,
-        // an ambiguous pair (no face clears the margin), or no pose -> skip silently and reset the streak
-        // (fail-closed, never fabricate a template). An OPEN window is NOT cancelled here: a dropped frame
-        // mid-window simply contributes no candidate; the window still commits its best when it elapses (the
-        // elapsed check above runs first, regardless of this frame having a usable subject).
+        // Subject isolation (PROTOCOL.md §4.1) + the capture-trigger contract (spec §10). A frame may only
+        // contribute when ONE face is the clear dominance winner (rule 2), that face stands over the
+        // dominance floor (rule 3), AND it is the geometrically-continuous LOCKED subject (rule 1). The
+        // chosen subject is the only face ever scored or embedded, so a bystander's biometric is never
+        // computed. A frame with NO overlapping clear subject is a lock loss: `trackSubject` CANCELS any
+        // open best-of-window (discard, no commit, no haptic) and the trigger goes silent — fail-closed,
+        // never fabricate a template.
         let faces: [FaceBox]
         do {
             faces = try pipeline.detectFaces(in: frame)
@@ -1176,15 +1445,28 @@ final class EnrolmentModel: NSObject, ObservableObject {
             // Engine failure (model load, memory pressure, device quirk) — fail loud in the logs instead of
             // collapsing to "no clean face this frame", which would hang enrolment showing the normal pose UI.
             log.error("enrolment face detection failed: \(error.localizedDescription, privacy: .public)")
+            // No subject could be established this frame: run lock maintenance with no candidate so an open
+            // window cancels (fail-closed) and the grace clock governs the track, exactly like a dropout.
+            _ = trackSubject(nil, at: nowTime)
             publishLiveScore(nil)
-            if activeWindow == nil { resetStreak() }
+            resetStreak()
             return
         }
         let frameSize = CGSize(width: frame.width, height: frame.height)
-        guard let face = Self.subjectFace(among: faces, frameSize: frameSize),
+        // The candidate subject this frame: the clear winner (rule 2) that also clears the floor (rule 3).
+        // A face below the floor is not a subject candidate AT ALL — no window, no streak, no lock.
+        let candidate: FaceBox? = {
+            guard let f = Self.subjectFace(among: faces, frameSize: frameSize),
+                  Self.clearsDominanceFloor(f, frameSize: frameSize) else { return nil }
+            return f
+        }()
+        // Subject lock (rule 1): geometric continuity against the armed-time subject. A frame whose
+        // candidate is rejected (or absent) banks nothing; a tracked subject without a readable pose still
+        // maintains the track but contributes no capture candidate this frame.
+        guard let face = trackSubject(candidate, at: nowTime),
               let yaw = face.yaw, let pitch = face.pitch else {
             publishLiveScore(nil)
-            if activeWindow == nil { resetStreak() }
+            resetStreak()
             return
         }
 
@@ -1306,20 +1588,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// empty so the loop resumes hunting it — we never fabricate a template.
     private func commitWindow(_ w: CaptureWindow) {
         // THE matcher crop (eye-aligned 112x112, or square-margin fallback) — unchanged, so enrolment and
-        // recognition share one embedding space. Embedding runs for the WINNER only, here.
-        // Fail-closed recovery shared by both failure paths below: discard the window, resume hunting this slot
-        // (slot stays empty). Don't fabricate a template.
-        func discardWindow() {
-            lock.lock()
-            if captureWindow?.slot == w.slot { captureWindow = nil }
-            qualityStreak = 0
-            lock.unlock()
-            DispatchQueue.main.async { if self.windowingPose == w.slot { self.windowingPose = nil } }
-        }
-
+        // recognition share one embedding space. Embedding runs for the WINNER only, here. Both failure
+        // paths below share the fail-closed recovery in `discardWindow(forSlot:)`: discard the window,
+        // resume hunting this slot (slot stays empty). Don't fabricate a template.
         guard let crop = FaceAlignment.alignedCrop(w.bestFrame, w.bestFace) else {
             // Alignment couldn't place the matcher crop (no throw — just no usable crop). Fail-closed, quietly.
-            discardWindow()
+            discardWindow(forSlot: w.slot)
             return
         }
         let embedding: Embedding
@@ -1329,7 +1603,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
             // Embedding the winner threw (model unavailable, request failure). Fail loud in the logs so a
             // window that scores fine but never commits is diagnosable as an engine fault, not a UX miss.
             log.error("enrolment embedding failed: \(error.localizedDescription, privacy: .public)")
-            discardWindow()
+            discardWindow(forSlot: w.slot)
             return
         }
 
@@ -1368,6 +1642,17 @@ final class EnrolmentModel: NSObject, ObservableObject {
         captureSlot(capture: capture, snapshot: snapshot, stat: stat, into: w.slot)
     }
 
+    /// Discard an open best-of-window for `slot` with NO commit and NO haptic: release the in-flight best
+    /// frame, reset the quality streak, and clear the locking-in cue. The fail-closed exit shared by the
+    /// commit-time failures (alignment/embed) and a subject-lock lapse at commit time (spec §10 rule 1).
+    private func discardWindow(forSlot slot: EnrolmentPose) {
+        lock.lock()
+        if captureWindow?.slot == slot { captureWindow = nil }
+        qualityStreak = 0
+        lock.unlock()
+        DispatchQueue.main.async { if self.windowingPose == slot { self.windowingPose = nil } }
+    }
+
     /// Commit a capture + its review snapshot into a slot, surface its thumbnail with a haptic, and
     /// advance the phase if the set is now complete or the single recapture is done. `stat` is the DEV-ONLY
     /// seed-vs-best window instrumentation, stored alongside the review (display state only; never persisted).
@@ -1381,6 +1666,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         framesSinceProgress = 0
         let filledNow = Set(captures.keys)
         let wasRecapturing: Bool = { if case .recapturing = workingPhase { return true } else { return false } }()
+        let returnToReview = recaptureCameFromReview
         lock.unlock()
 
         DispatchQueue.main.async {
@@ -1388,9 +1674,14 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.nudge = nil
             self.haptic.notificationOccurred(.success)   // light buzz: this slot was captured
         }
-        // All cells filled -> review. A single-cell redo grabbed its one frame -> back to review.
-        if Self.isComplete(filledCount: filledNow.count) || wasRecapturing {
+        // Where a commit goes next (review finding 10): all cells filled -> review, always. A finished redo
+        // returns to WHERE IT CAME FROM — review when it was started there, otherwise back to open
+        // harvesting while cells remain, so a redo can never force review (and the partial auto-commit that
+        // came with it) over a half-filled grid.
+        if Self.isComplete(filledCount: filledNow.count) || (wasRecapturing && returnToReview) {
             enterReview()
+        } else if wasRecapturing {
+            resumeHarvesting()
         }
     }
 

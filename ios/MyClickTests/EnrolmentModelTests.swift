@@ -505,9 +505,10 @@ final class EnrolmentModelTests: XCTestCase {
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
         arm(model)
-        // Open the window with a smaller (lower-scoring) straight face. 40px on a 200px frame is well below
-        // the scorer's face-fraction saturation point (80px), so its composite is strictly lower.
-        for _ in 0..<3 { pushFrame(model, pipeline, face: straightFace(side: 40)) }
+        // Open the window with a smaller (lower-scoring) straight face. 60px on a 200px frame is below the
+        // scorer's face-fraction saturation point (80px), so its composite is strictly lower — and the
+        // 60->80 co-origin boxes overlap at IoU 0.56, over the subject-track gate, so the lock holds.
+        for _ in 0..<3 { pushFrame(model, pipeline, face: straightFace(side: 60)) }
         drainMain()
         let openingScore = model.liveScore ?? -1
         // A bigger straight face during the window scores higher and becomes the kept best.
@@ -530,7 +531,7 @@ final class EnrolmentModelTests: XCTestCase {
         for _ in 0..<3 { pushFrame(model, pipeline, face: straightFace(side: 80)) }    // high best (saturated)
         drainMain()
         let high = model.liveScore ?? -1
-        pushFrame(model, pipeline, face: straightFace(side: 40))                       // lower: ignored
+        pushFrame(model, pipeline, face: straightFace(side: 60))                       // lower: ignored
         clock.advance(by: EnrolmentModel.captureWindow + 0.01)
         pushFrame(model, pipeline, face: straightFace(side: 80))
         drainMain()
@@ -674,7 +675,7 @@ final class EnrolmentModelTests: XCTestCase {
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
         arm(model)
-        for _ in 0..<3 { pushFrame(model, pipeline, face: straightFace(side: 40)) }   // open: seed = small
+        for _ in 0..<3 { pushFrame(model, pipeline, face: straightFace(side: 60)) }   // open: seed = small
         drainMain()
         pushFrame(model, pipeline, face: straightFace(side: 80))                       // better: new best
         clock.advance(by: EnrolmentModel.captureWindow + 0.01)
@@ -699,7 +700,7 @@ final class EnrolmentModelTests: XCTestCase {
         let (model, clock) = makeModel(pipeline: pipeline)
         arm(model)
         for _ in 0..<3 { pushFrame(model, pipeline, face: straightFace(side: 80)) }   // seed = high best
-        pushFrame(model, pipeline, face: straightFace(side: 40))                       // lower: ignored
+        pushFrame(model, pipeline, face: straightFace(side: 60))                       // lower: ignored
         clock.advance(by: EnrolmentModel.captureWindow + 0.01)
         pushFrame(model, pipeline, face: straightFace(side: 80))                       // commit
         drainMain()
@@ -1189,6 +1190,247 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertTrue(model.isRecordingBaseSet, "the next person records the base set first")
     }
 
+    // MARK: - Subject lock (spec §10 capture-trigger contract; PROTOCOL §4.1)
+
+    /// Lock acquisition at arm: the FIRST clear face over the floor becomes the locked subject, and from
+    /// then on only geometric continuity (IoU against the track) admits a face. A second clear,
+    /// straight-pose face standing elsewhere in frame (zero overlap with the track) is never the subject:
+    /// it opens no window and banks nothing, no matter how long it persists within the grace.
+    func test_subjectLock_acquiresAtArm_nonOverlappingFaceNeverBanks() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        let subject = FaceBox(rect: CGRect(x: 40, y: 40, width: 100, height: 100), yaw: 0, pitch: 0, roll: 0)
+        pushFrame(model, pipeline, face: subject)   // the first clear face over the floor LOCKS
+        // A clear face elsewhere in frame — over the floor, perfect straight pose, but ZERO track overlap.
+        let elsewhere = FaceBox(rect: CGRect(x: 150, y: 150, width: 45, height: 45), yaw: 0, pitch: 0, roll: 0)
+        for _ in 0..<4 { pushFrame(model, pipeline, face: elsewhere) }
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: elsewhere)
+        drainMain()
+        XCTAssertTrue(model.thumbnails.isEmpty, "a non-overlapping face is not the subject: nothing banks")
+        XCTAssertNil(model.windowingPose, "no window ever opens for a non-subject face")
+        XCTAssertEqual(pipeline.embedCount, 0, "a non-subject face is never embedded (geometry only)")
+    }
+
+    /// Mid-window subject swap: the subject ducks out and a different clear face (now the frame's most
+    /// prominent) stands elsewhere while a best-of-window is open. Lock loss -> the window is CANCELLED:
+    /// discarded, nothing committed, no embedding ever runs.
+    func test_subjectLock_midWindowSwap_cancelsWindowAndBanksNothing() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: .straight)) }   // opens the window
+        drainMain()
+        XCTAssertEqual(model.windowingPose, .straight, "a window is open for the locked subject")
+
+        let intruder = FaceBox(rect: CGRect(x: 145, y: 145, width: 50, height: 50), yaw: 0, pitch: 0, roll: 0)
+        pushFrame(model, pipeline, face: intruder)   // clear winner this frame, zero overlap with the track
+        drainMain()
+        XCTAssertNil(model.windowingPose, "lock loss CANCELS the open best-of-window")
+
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: intruder)   // the elapsed check must find nothing to commit
+        drainMain()
+        XCTAssertNil(model.thumbnails[.straight], "a cancelled window banks NOTHING")
+        XCTAssertEqual(pipeline.embedCount, 0, "no embedding runs for a cancelled window")
+    }
+
+    /// Grace re-attach: the track survives a brief detection dropout, and within the grace a face
+    /// overlapping the last track box re-attaches INSTANTLY — captures resume with no sustained streak.
+    func test_subjectLock_graceReattach_capturesWithoutSustainedStreak() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        pushFrame(model, pipeline, face: face(for: .straight))   // locks
+        pushFrame(model, pipeline, face: nil)                    // dropout: the track survives
+        drainMain()
+        XCTAssertFalse(model.subjectLockLost, "a dropout within grace is not a published lost state")
+
+        clock.advance(by: 1.0)   // still inside the 1.5s grace
+        captureSlot(model, clock, pipeline, pose: .straight)     // 3 frames + commit — no 6-frame streak
+        XCTAssertNotNil(model.thumbnails[.straight],
+                        "within grace the overlapping subject re-attaches instantly and captures resume")
+    }
+
+    /// Post-grace re-acquisition: once the grace lapses the track is dead — even a perfectly OVERLAPPING
+    /// face must re-earn the lock with a sustained clear streak (6 consecutive clear frames). Until the
+    /// streak completes the trigger is silent and the lost state is published for the guidance line.
+    func test_subjectLock_postGraceReacquisition_needsSustainedStreak() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        pushFrame(model, pipeline, face: face(for: .straight))   // locks
+        clock.advance(by: EnrolmentModel.subjectTrackGraceSeconds + 0.1)   // the grace lapses
+
+        // Re-acquisition frames 1-5: short of the 6-frame streak — silent, no window, nothing banks.
+        for _ in 0..<4 { pushFrame(model, pipeline, face: face(for: .straight)) }
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: face(for: .straight))
+        drainMain()
+        XCTAssertNil(model.windowingPose, "no window opens before the sustained streak completes")
+        XCTAssertNil(model.thumbnails[.straight], "nothing banks before the sustained streak completes")
+        XCTAssertEqual(pipeline.embedCount, 0)
+        XCTAssertTrue(model.subjectLockLost, "the lost lock is published for the guidance line")
+
+        // Frame 6 completes the streak: the face is the NEW locked subject; harvesting captures again.
+        pushFrame(model, pipeline, face: face(for: .straight))
+        drainMain()
+        XCTAssertFalse(model.subjectLockLost, "re-acquisition clears the published lost state")
+        captureSlot(model, clock, pipeline, pose: .straight)
+        XCTAssertNotNil(model.thumbnails[.straight], "after re-acquisition the harvest captures again")
+    }
+
+    /// Commit-time lock check: if the feed stalls past the grace while a window is open, the elapsed
+    /// window must be DISCARDED when frames resume — the stored best is stale (anyone could be standing
+    /// in that box now), so committing it would violate the capture-trigger contract.
+    func test_subjectLock_stalledFeed_discardsElapsedWindowInsteadOfCommitting() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: .straight)) }   // opens the window
+        drainMain()
+        XCTAssertEqual(model.windowingPose, .straight)
+
+        clock.advance(by: EnrolmentModel.subjectTrackGraceSeconds + 0.2)   // stall: grace AND window elapse
+        pushFrame(model, pipeline, face: face(for: .straight))
+        drainMain()
+        XCTAssertNil(model.windowingPose, "the stale window is discarded when the feed resumes")
+        XCTAssertNil(model.thumbnails[.straight], "a stale lock at commit time means NO commit")
+        XCTAssertEqual(pipeline.embedCount, 0, "the discarded window never embeds")
+    }
+
+    // MARK: - Dominance floor (spec §10 rule 3)
+
+    /// A face under the floor is not a subject candidate AT ALL: no lock, no streak, no window — and no
+    /// live score either (it is structurally ineligible, not merely soft). 20px on the 200px frame is 0.10
+    /// of the frame height, under the 0.12 floor.
+    func test_dominanceFloor_subFloorFaceOpensNothing() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        let subFloor = FaceBox(rect: CGRect(x: 90, y: 90, width: 20, height: 20), yaw: 0, pitch: 0, roll: 0)
+        for _ in 0..<5 { pushFrame(model, pipeline, face: subFloor) }
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: subFloor)
+        drainMain()
+        XCTAssertTrue(model.thumbnails.isEmpty, "a sub-floor face fills nothing")
+        XCTAssertNil(model.windowingPose, "a sub-floor face opens no window")
+        XCTAssertEqual(pipeline.embedCount, 0, "a sub-floor face is never embedded")
+        XCTAssertNil(model.liveScore, "a sub-floor face is never even scored (floor gates before scoring)")
+        XCTAssertFalse(model.subjectLockLost, "never-locked is not 'lost' — no guidance into an empty room")
+    }
+
+    /// The floor predicate honours the dial exactly: at the floor is eligible (>=), just under is not.
+    func test_dominanceFloor_boundaryHonoursTheDial() {
+        let frame = CGSize(width: 1000, height: 1000)
+        let floorPx = EnrolmentModel.dominanceFloor * 1000
+        let atFloor = isoFace(CGRect(x: 0, y: 0, width: floorPx, height: floorPx))
+        let below   = isoFace(CGRect(x: 0, y: 0, width: floorPx - 1, height: floorPx - 1))
+        XCTAssertTrue(EnrolmentModel.clearsDominanceFloor(atFloor, frameSize: frame),
+                      "exactly at the floor is eligible (>=)")
+        XCTAssertFalse(EnrolmentModel.clearsDominanceFloor(below, frameSize: frame),
+                       "just under the floor is structurally ineligible")
+    }
+
+    /// Review finding 19: `0 >= margin * 0` is TRUE, so without the explicit positive-prominence guard a
+    /// frame of degenerate zero-area boxes would elect a "subject". It must fail closed to nil instead.
+    func test_subjectFace_zeroProminence_failsClosed() {
+        let a = isoFace(CGRect(x: 100, y: 100, width: 0, height: 0))
+        let b = isoFace(CGRect(x: 600, y: 600, width: 0, height: 0))
+        XCTAssertNil(EnrolmentModel.subjectFace(among: [a, b], frameSize: isoFrame),
+                     "two zero-prominence faces can never establish dominance (fail-closed)")
+    }
+
+    // MARK: - Recapture guards (review finding 10)
+
+    /// A stray tap on a filled constellation cell MID-HARVEST is a NO-OP: the slot keeps its capture and
+    /// snapshot, the phase stays harvesting, and the sweep continues — it can no longer abort the sweep
+    /// and auto-commit a partial person.
+    func test_recapture_isNoOpMidHarvest() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        captureSlot(model, clock, pipeline, pose: .straight)   // 1 of 10 filled: mid-harvest
+
+        model.recapture(.straight)
+        drainMain()
+        XCTAssertEqual(model.phase, .harvesting, "a mid-harvest tap on a filled cell is a NO-OP")
+        XCTAssertNotNil(model.thumbnails[.straight], "the no-op does not clear the slot")
+        XCTAssertNotNil(model.review(for: .straight), "the slot's review snapshot stands")
+
+        // The sweep continues unharmed: the next look banks and we are still NOT bounced into review.
+        captureSlot(model, clock, pipeline, pose: .left)
+        XCTAssertEqual(model.phase, .harvesting, "no auto-jump to review over a half-filled grid")
+        XCTAssertNotNil(model.thumbnails[.left])
+    }
+
+    /// A recapture's commit returns to WHERE IT CAME FROM. Retargeting an in-flight redo (tapping a second
+    /// filled cell while already recapturing) means the new redo did NOT come from review — so its commit
+    /// RESUMES HARVESTING while cells remain, and review only returns once the grid is complete again.
+    /// (The plain from-review redo returning to review is covered by
+    /// `test_recapture_dropsOneSlotAndRefillsOnlyThatOne`.)
+    func test_recapture_retargetedRedoResumesHarvestingThenReviewWhenComplete() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+        XCTAssertEqual(model.phase, .review)
+
+        model.recapture(.left)    // from review
+        drainMain()
+        model.recapture(.right)   // retarget mid-redo: this one came from the redo, not review
+        drainMain()
+        XCTAssertEqual(model.phase, .recapturing(.right))
+        XCTAssertNil(model.thumbnails[.left])
+        XCTAssertNil(model.thumbnails[.right])
+
+        captureSlot(model, clock, pipeline, pose: .right)
+        XCTAssertEqual(model.phase, .harvesting,
+                       "cells remain (.left): the commit RESUMES harvesting instead of forcing review")
+        captureSlot(model, clock, pipeline, pose: .left)
+        XCTAssertEqual(model.phase, .review, "the grid is complete again -> review")
+        XCTAssertNotNil(model.finishedPerson(), "the re-completed grid makes a finished person")
+    }
+
+    // MARK: - Scoped recapture preserves corrections (review finding 8)
+
+    /// Corrections always carry variant=nil, so the old `$0.variant != variant` survival rule silently
+    /// destroyed every deliberate correction on a bare-set recapture. The rule is now "different set OR a
+    /// correction": the scoped set's SWEEP captures are replaced; corrections always survive (and then
+    /// compete per-cell as normal).
+    func test_scopeRecapture_keepsCorrectionsAndReplacesScopedSweep() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline, existingID: UUID(), name: "Annie")
+        model.countdownTickSeconds = tinyTick
+        let clock = TestClock()
+        model.now = clock.read
+
+        func capture(pose: String, variant: String?, isCorrection: Bool = false) -> QualityCapture {
+            var v = [Float](repeating: 0, count: 512); v[0] = 1
+            return QualityCapture(pose: pose, embedding: Embedding(values: v), score: 0.9, yaw: 0, pitch: 0,
+                                  variant: variant, occludesEyes: false, isCorrection: isCorrection)
+        }
+        let existing = [
+            capture(pose: "straight", variant: nil),                        // bare-set sweep: REPLACED
+            capture(pose: "left", variant: nil),                            // bare-set sweep: REPLACED
+            capture(pose: "straight", variant: nil, isCorrection: true),    // deliberate correction: SURVIVES
+            capture(pose: "straight", variant: "sunglasses")                // other set: untouched
+        ]
+        model.scopeRecapture(existing: existing, variant: nil)   // redo the bare base set
+        arm(model)
+        captureSlot(model, clock, pipeline, pose: .straight)     // one fresh bare-set sweep capture
+
+        let captures = model.currentPerson()?.captures ?? []
+        XCTAssertTrue(captures.contains { $0.isCorrection },
+                      "deliberate corrections survive a bare-set recapture (finding 8)")
+        XCTAssertTrue(captures.contains { $0.variant == "sunglasses" },
+                      "the other (sunglasses) set survives untouched")
+        XCTAssertFalse(captures.contains { $0.variant == nil && !$0.isCorrection && $0.pose == "left" },
+                       "the scoped set's old sweep captures are dropped (the fresh pass replaces them)")
+        XCTAssertEqual(captures.filter { $0.variant == nil && !$0.isCorrection }.count, 1,
+                       "exactly the one fresh sweep capture remains in the scoped set")
+    }
+
     // MARK: - Helpers
 
     /// A pipeline whose detection result is controlled per frame. `detectFaces` returns the configured
@@ -1355,6 +1597,9 @@ final class EnrolmentModelTests: XCTestCase {
     /// A straight (frontal) face of a given pixel side on the 200px test frame. Its face fraction (side/200)
     /// drives `imageQuality` below the scorer's `faceFracRef` (0.40, i.e. 80px), so a SMALLER side yields a
     /// strictly LOWER composite — the lever the within-window "best" tests use to make some frames win.
+    /// Sides used together in one test must stay geometrically continuous: co-origin squares overlap at
+    /// IoU (small/large)^2, which must clear `subjectTrackIoU` (0.3) or the subject lock reads the size jump
+    /// as a different face — 60 vs 80 (0.56) holds the lock; 40 vs 80 (0.25) would break it.
     private func straightFace(side: CGFloat) -> FaceBox {
         FaceBox(rect: CGRect(x: 10, y: 10, width: side, height: side), yaw: 0, pitch: 0, roll: 0)
     }
