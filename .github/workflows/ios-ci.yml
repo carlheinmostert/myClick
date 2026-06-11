@@ -15,18 +15,19 @@ concurrency:
 jobs:
   build-test:
     name: Build & test (iOS simulator)
-    runs-on: macos-14
+    # Self-hosted runner (chm-mac-mini): GitHub-hosted macOS minutes bill at 10x and
+    # exhausted the account allowance (2026-06-11). The Mac mini runs the default
+    # Xcode toolchain; no xcode-select needed (exactly one Xcode installed).
+    runs-on: [self-hosted, macOS]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select Xcode and show version
-        run: |
-          ls /Applications | grep -i xcode || true
-          sudo xcode-select -s /Applications/Xcode_16.2.app
-          xcodebuild -version
+      - name: Show Xcode version
+        run: xcodebuild -version
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Ensure XcodeGen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
 
       - name: Generate Xcode project
         working-directory: ios
@@ -46,7 +47,7 @@ jobs:
           xcodebuild test \
             -project MyClick.xcodeproj \
             -scheme MyClick \
-            -destination 'platform=iOS Simulator,name=iPhone 15 Pro,OS=17.5' \
+            -destination 'platform=iOS Simulator,name=iPhone 17' \
             -resultBundlePath TestResults.xcresult \
             -skip-testing:MyClickTests/CaptureProcessorTests/test_headFallback_bodyWithNoFace_addsHiddenHeadBox \
             -skip-testing:MyClickTests/CaptureProcessorTests/test_headFallback_isOpaqueToTemporalUnion_stillFailSoftDefault \
