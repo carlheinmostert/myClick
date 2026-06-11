@@ -23,6 +23,20 @@ struct MyClickApp: App {
 
     var body: some Scene {
         WindowGroup {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-LoupeShapeRepro") {
+                LoupeShapeReproHarness()
+            } else {
+                mainScene
+            }
+            #else
+            mainScene
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private var mainScene: some View {
             NavigationStack {
                 ViewfinderView(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
                     // No coral anywhere (issue #135). The top-right People / Clicks / Settings glyphs
@@ -105,6 +119,5 @@ struct MyClickApp: App {
             // Inject app settings into the whole navigation stack so destinations pushed from the toolbar
             // (People -> Enroll) can read the gated developer readout flag via @EnvironmentObject.
             .environmentObject(settings)
-        }
     }
 }

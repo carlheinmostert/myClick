@@ -363,7 +363,7 @@ struct LightTableInspectEditor: View {
         // disagree about the photo's dimensions.
         let shown = displayedImage
         NegativeTrimFrame(frameNumber: frameNumber, positionLabel: positionLabel,
-                          chipAlignment: .topLeading, chipTopInset: loupeChipTopInset) {
+                          chipAlignment: .topTrailing, chipTopInset: loupeChipTopInset) {
             // The picture aperture — the image well between the rebates and inside the gutter. The photo
             // zooms/pans WITHIN this, clipped to it: the frame stays put, only the picture moves.
             GeometryReader { ap in
@@ -372,11 +372,25 @@ struct LightTableInspectEditor: View {
                 let fit = aspectFitRect(imageSize: displayedImageSize, in: ap.size)
                 ZStack {
                     // ASPECT-FIT (not fill): the whole photo must be inspectable, and the marker basis is
-                    // `aspectFitRect`, so the displayed geometry MUST match it — a `scaledToFill` would crop
-                    // and the markers would drift off their faces. The aperture letterboxes the photo.
+                    // `aspectFitRect`, so the displayed geometry MUST match it.
+                    //
+                    // DRAW AT THE EXPLICIT FIT RECT, NOT `.scaledToFit()` ALONE (issue #153 item 22 — the
+                    // horizontal-fit / fill-crop root cause, build-393 device feedback). A bare
+                    // `.scaledToFit()` Image fits correctly ON ITS OWN, but here it shares a ZStack with the
+                    // fixed-size `markerLayer` (`.frame(fit.width × fit.height)`), and the whole ZStack is then
+                    // given a definite `.frame(ap.size)`. In that composition SwiftUI draws the flexible
+                    // `.scaledToFit()` image at the OUTER frame's HEIGHT — a FILL-by-height — even though
+                    // `aspectFitRect` (and so every marker, the pan clamp, the projection, and the tap router)
+                    // measured a width-limited FIT. The image and the markers then disagree about the photo's
+                    // on-screen extent: on a portrait capture in this portrait aperture that is a ~1.5x
+                    // height-fill that crops the left/right flanks and drifts the markers (exactly Carl's
+                    // device repro; the wave-5 rig's near-aperture-aspect seed masked it because fit≈fill there).
+                    // Forcing the image to the SAME `fit` frame the markers use makes the drawn geometry equal
+                    // the marker basis by construction — one honest extent for the picture AND its markers.
                     Image(decorative: shown, scale: 1, orientation: .up)
                         .resizable()
                         .scaledToFit()
+                        .frame(width: fit.width, height: fit.height)
                     // The SwiftUI marker layer, in the photo's display space. Interactive only once the
                     // original is in hand (fail-loud on decrypt — no fake editor).
                     markerLayer(fit: fit)
@@ -408,7 +422,7 @@ struct LightTableInspectEditor: View {
     @ViewBuilder
     private func staticFrame(_ f: LightTableFrame, in size: CGSize) -> some View {
         NegativeTrimFrame(frameNumber: frameNumberFor(f), positionLabel: positionLabelFor(f),
-                          chipAlignment: .topLeading, chipTopInset: loupeChipTopInset) {
+                          chipAlignment: .topTrailing, chipTopInset: loupeChipTopInset) {
             GeometryReader { ap in
                 Image(decorative: f.render, scale: 1, orientation: .up)
                     .resizable()
@@ -905,14 +919,15 @@ struct LightTableInspectEditor: View {
     /// `(frameRebate + frameHoleHeight) / 2` from the frame's outer edge. Item 13 extends the inter-frame
     /// black band up to that inner edge — matching the external strip, where the black runs to the perforations.
     private let frameHoleHeight: CGFloat = 14
-    /// THE LOUPE FRAME-NUMBER CHIP placement (issue #153, rig S1 — the chip was occluded by the top-right exit
-    /// disc, only "05" peeking out). In the loupe the chip rides TOP-LEADING (the strip keeps its Carl-passed
-    /// top-trailing default), and it drops below the 46pt top chrome ROW so it clears BOTH chrome controls: the
-    /// always-present exit disc (top-trailing) AND the zoom-only reset-to-fit disc (top-leading, which would
-    /// otherwise sit on a bare leading chip while zoomed). Geometry: the chrome row's top == the frame region's
-    /// top, but the picture (where the chip's 6pt margin starts) is `frameRebate` (26pt) below that; the chrome
-    /// disc is `chromeControlSize` (46pt) tall, so its bottom sits `46 - 26 = 20`pt below the picture top. The
-    /// chip's TOP must clear that plus a small breathing gap, so the extra top inset is `46 - frameRebate + gap`.
+    /// THE LOUPE FRAME-NUMBER CHIP top inset (issue #153, rig S1 + item 25). The chip rides TOP-TRAILING in the
+    /// loupe just as it does in the strip (Carl item 25: "the photo number is top right in the strip mode" — the
+    /// loupe must match), so the only loupe-specific adjustment is to DROP it below the 46pt top chrome ROW so it
+    /// clears the always-present top-right exit disc that it would otherwise sit directly under. Geometry: the
+    /// chrome row's top == the frame region's top, but the picture (where the chip's 6pt margin starts) is
+    /// `frameRebate` (26pt) below that; the chrome disc is `chromeControlSize` (46pt) tall, so its bottom sits
+    /// `46 - 26 = 20`pt below the picture top. The chip's TOP must clear that plus a small breathing gap, so the
+    /// extra top inset is `46 - frameRebate + gap` — with `gap` 8pt that seats the chip 14pt below the disc's
+    /// bottom (chip top at `frameRebate + 6 + inset` = 60pt vs the disc's 46pt bottom, both from the region top).
     private let chromeControlSize: CGFloat = 46
     private let loupeChipGap: CGFloat = 8
     private var loupeChipTopInset: CGFloat { chromeControlSize - frameRebate + loupeChipGap }

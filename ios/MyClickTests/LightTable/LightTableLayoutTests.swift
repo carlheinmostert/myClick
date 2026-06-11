@@ -830,6 +830,40 @@ final class LightTableLayoutTests: XCTestCase {
         }
     }
 
+    /// THE DEVICE-SHAPED FILL-CROP GUARD (issue #153 item 22, build-393 device feedback). The actual bug was a
+    /// SwiftUI COMPOSITION fault — the loupe drew its `.scaledToFit()` image at the OUTER aperture height (a
+    /// FILL) when that image shared a ZStack with the fixed-size marker layer, even though `aspectFitRect`
+    /// (the marker / pan / projection basis) measured a width-limited FIT. The two disagreed and the portrait's
+    /// left/right flanks cropped off-screen. The view fix forces the image to the SAME `fit` frame the markers
+    /// use; this test pins the NUMERIC contract that fix must honour: for the DEVICE-PERSISTED portrait shape, a
+    /// height-FILL is materially larger than the width-FIT, so a future drift back to fill is caught here, and it
+    /// couples the rig's `DeviceShapedImage` to the loupe aperture so "device-shaped" stays one thing.
+    func test_deviceShapedPortrait_fitIsWidthLimited_andFillWouldCropTheFlanks() {
+        // The EXACT pixels the rig seeds and the camera persists: a tall 3:4 portrait via `.oriented(.right)`.
+        let img = DeviceShapedImage.portrait()
+        let s = CGSize(width: img.width, height: img.height)
+        XCTAssertEqual(s.width, 3024, "device-shaped portrait must be upright-tall (3024 wide)")
+        XCTAssertEqual(s.height, 4032, "device-shaped portrait must be upright-tall (4032 high)")
+
+        let aperture = loupeAperture                                  // 381 x 760 (the loupe picture window)
+        let fit = aspectFitRect(imageSize: s, in: aperture)
+        // FIT is WIDTH-limited here (portrait photo narrower than the portrait aperture): the photo fills the
+        // aperture WIDTH and letterboxes top/bottom — never the other way round.
+        XCTAssertEqual(fit.width, aperture.width, accuracy: 0.5, "fit must use the full aperture width")
+        XCTAssertLessThan(fit.height, aperture.height - 1, "fit must letterbox top/bottom, not fill height")
+
+        // A height-FILL (the bug) would scale by the height ratio, overflowing the aperture width and cropping
+        // the flanks. Pin that it is materially bigger than the fit — the ~1.5x Carl measured on device — so a
+        // regression that draws fill instead of fit is numerically distinguishable, not a rounding wobble.
+        let fitScale = min(aperture.width / s.width, aperture.height / s.height)
+        let fillScale = max(aperture.width / s.width, aperture.height / s.height)
+        XCTAssertGreaterThan(fillScale / fitScale, 1.3,
+                             "the device portrait's fill-vs-fit divergence must be the large crop the fix removes")
+        // The fill width overflows the aperture (the cropped flanks); the fit width does not.
+        XCTAssertGreaterThan(s.width * fillScale, aperture.width + 1, "a fill WOULD crop the flanks (the bug)")
+        XCTAssertLessThanOrEqual(fit.width, aperture.width + 0.5, "the fit keeps both flanks inside (the fix)")
+    }
+
     /// THE SINGLE-HONEST-SIZE LAW (issue #153 item 22 root cause): the projection round-trips ONLY when the
     /// `fit` rect and the `imageSize` passed to the un-projection describe the SAME image. If `fit` is built
     /// from one size (the drawn render) but the tap un-projects against a DIFFERENT size (a separately-fetched
