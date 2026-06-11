@@ -566,6 +566,41 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertEqual(region.width, 390, accuracy: 0.0001)
     }
 
+    // MARK: - the loupe safe-area preference (issue #153 items 12 + 14 — device-zero insets)
+
+    func test_loupeSafeArea_prefersHostInsets_whenHostHasRealTop() {
+        // On a real device the nested reader is zero but the host captured the true insets at the viewfinder root;
+        // the loupe must inset by the HOST values (top 59 / bottom 34), not the device-zero nested reader — the
+        // fix for the invisible exit / chip / collapsed handle region (the chrome under the Dynamic Island).
+        let chosen = LoupeFrame.loupeSafeArea(hostTop: 59, hostBottom: 34, nestedTop: 0, nestedBottom: 0)
+        XCTAssertEqual(chosen.top, 59, accuracy: 0.0001)
+        XCTAssertEqual(chosen.bottom, 34, accuracy: 0.0001)
+    }
+
+    func test_loupeSafeArea_fallsBackToNested_whenHostPassedNothing() {
+        // The sim path (and any non-host caller / preview): the host passed `.zero`, so fall back to the nested
+        // reader, which on the SIM reports the real insets — so the sim keeps rendering the loupe correctly.
+        let chosen = LoupeFrame.loupeSafeArea(hostTop: 0, hostBottom: 0, nestedTop: 62, nestedBottom: 34)
+        XCTAssertEqual(chosen.top, 62, accuracy: 0.0001)
+        XCTAssertEqual(chosen.bottom, 34, accuracy: 0.0001)
+    }
+
+    func test_loupeSafeArea_chromeClearsTheStatusBar_onlyWithTheHostInsets() {
+        // The load-bearing consequence: the loupe chrome pads its 46pt exit disc from `safeTop + edgeMargin`. With
+        // the device-zero nested top the disc top sits at 4pt — UNDER the Dynamic Island (Carl's invisible exit).
+        // With the host's real top the whole 46pt hit area clears the status-bar band. This pins WHY the
+        // preference order matters, in the same terms as the device repro.
+        let edgeMargin: CGFloat = 4
+        let discHeight: CGFloat = 46
+        let statusBarApproxBottom: CGFloat = 59      // iPhone 17 Pro status-bar / Island band, ~59pt
+        let deviceZero = LoupeFrame.loupeSafeArea(hostTop: 0, hostBottom: 0, nestedTop: 0, nestedBottom: 0)
+        let withHost = LoupeFrame.loupeSafeArea(hostTop: 59, hostBottom: 34, nestedTop: 0, nestedBottom: 0)
+        XCTAssertLessThan(deviceZero.top + edgeMargin, statusBarApproxBottom,
+                          "device-zero: the disc top falls inside the status-bar band — invisible (the bug)")
+        XCTAssertGreaterThanOrEqual(withHost.top + edgeMargin + discHeight, statusBarApproxBottom,
+                                    "host insets: the whole 46pt disc clears the status-bar band — visible (the fix)")
+    }
+
     // MARK: - the inter-frame divider reaches the perforations (issue #153 item 13)
 
     func test_interFrameBandInset_reachesPerforations_butStopsFlushAgainstHoles() {

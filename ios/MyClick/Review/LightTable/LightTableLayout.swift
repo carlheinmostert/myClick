@@ -309,6 +309,20 @@ enum LoupeFrame {
         return CGRect(x: 0, y: top, width: screen.width, height: height)
     }
 
+    /// THE SAFE-AREA PREFERENCE for the loupe (issue #153 items 12 + 14 — the device-only invisible-chrome /
+    /// collapsed-region bug). The loupe is mounted inside a safe-area-RESPECTING `.overlay`; the table's own body
+    /// GeometryReader (and the loupe one level below it) reports `top == 0` ON DEVICE (the parent consumed the
+    /// safe area), while the SIMULATOR reports the real insets — the divergence that hid the bug. The host
+    /// captures the DEVICE-TRUE insets at the viewfinder root and threads them in; this picks the host value
+    /// whenever it carries a real top inset (any notch/Island device has `hostTop > 0`), else falls back to the
+    /// nested reader (the sim path, and any non-host caller that passed nothing). Pure tuple-in/tuple-out so the
+    /// preference order is regression-checkable without a running view; the view forwards to it one-line.
+    /// Returns the chosen (top, bottom) pair.
+    static func loupeSafeArea(hostTop: CGFloat, hostBottom: CGFloat,
+                              nestedTop: CGFloat, nestedBottom: CGFloat) -> (top: CGFloat, bottom: CGFloat) {
+        hostTop > 0 ? (hostTop, hostBottom) : (nestedTop, nestedBottom)
+    }
+
     /// The INTER-FRAME BLACK BAND's vertical inset from a frame's top/bottom edge (issue #153 item 13 — the
     /// divider-to-the-perforations fix). The perforation row is centred in the `rebate` band, so its INNER edge
     /// (nearest the picture) sits `(rebate + holeHeight) / 2` from the frame's outer edge. The loupe's

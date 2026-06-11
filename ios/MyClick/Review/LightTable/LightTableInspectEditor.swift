@@ -1035,11 +1035,25 @@ struct LightTableInspectEditor: View {
     // (item 14 — `applyHandleDrag` through `MarkerDrag`), not by per-handle gestures that the container drag
     // starved. The old `moveSelected` / `resizeSelected` button-nudge methods were removed with that change.
 
+    /// Delete the selected manual blur (issue #153 item 14 — the device-only delete crash). The mutation is
+    /// DEFERRED to the next runloop turn, not run inline in the trash button's tap callback. WHY: the trash
+    /// `.onTapGesture` lives inside `MarkerHandles`, which is mounted ONLY while a manual face is selected; this
+    /// method clears `selectedFaceId`, which UN-MOUNTS `MarkerHandles` — including the two `frameReporter`
+    /// GeometryReaders that publish `HandleFramePreference` into the loupe's named coordinate space — the
+    /// instant it runs. Doing that SYNCHRONOUSLY inside the tap callback tears the gesture's own host (and its
+    /// preference reporters in the active `.coordinateSpace`/`.onPreferenceChange` cycle) out from under the
+    /// in-flight touch delivery: harmless on the simulator, but on device it closes the app (no app crash
+    /// report — the signature of a gesture/preference re-entrancy fault, not a Swift trap). Hopping one turn
+    /// lets the tap fully resolve and the gesture machinery settle BEFORE the view tree changes, so the unmount
+    /// happens on a clean turn. Idempotent: a stale double-fire after the id already cleared no-ops at the guard.
     private func deleteSelected() {
-        guard let id = selectedFaceId else { return }
-        editFaces.removeAll { $0.id == id }
-        selectedFaceId = nil
-        refreshDisplay()
+        guard selectedFaceId != nil else { return }
+        DispatchQueue.main.async {
+            guard let id = selectedFaceId else { return }
+            editFaces.removeAll { $0.id == id }
+            selectedFaceId = nil
+            refreshDisplay()
+        }
     }
 
     // MARK: lifecycle (decrypt, re-obscure, persist — preserved)

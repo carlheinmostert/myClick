@@ -58,6 +58,18 @@ struct ViewfinderView: View {
     /// guarantees `onAppear` → `playActivation()` re-warms it every time.
     @State private var lightTableOpenCount = 0
 
+    /// THE DEVICE-TRUE SAFE-AREA INSETS, captured at the viewfinder ROOT where they are still real (issue #153
+    /// items 12 + 14 — the loupe-chrome-invisible / handle-misplaced device bug). The Light Table is presented
+    /// as a `.overlay` on this view, and that overlay RESPECTS the safe area; a GeometryReader nested INSIDE the
+    /// overlay (the table's own body reader, and the loupe one level below that) reports `safeAreaInsets == .zero`
+    /// ON DEVICE (the parent already consumed the safe area) — while the SIMULATOR's reader reports the real
+    /// insets, which is why every sim rig showed the loupe chrome correctly and the device hid it. We read the
+    /// insets HERE, at the root, via a background GeometryReader that `.ignoresSafeArea()`s (so the reader expands
+    /// to the full glass and reports the TRUE insets on device too), and thread them down into `LightTableView` →
+    /// the loupe, so the loupe's exit xmark + frame chip + film region inset by the REAL safe edges on a real
+    /// device instead of collapsing under the Dynamic Island.
+    @State private var deviceSafeArea: EdgeInsets = EdgeInsets()
+
     /// The shutter button — identical internals in both layouts. Factored out so the portrait bottom
     /// bar and the landscape trailing bar share it.
     @ViewBuilder private var shutterButton: some View {
@@ -132,6 +144,19 @@ struct ViewfinderView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+                // CAPTURE THE DEVICE-TRUE SAFE AREA (issue #153 items 12 + 14). This backdrop `.ignoresSafeArea()`s,
+                // so a GeometryReader behind it spans the full glass and reports the REAL insets on device — the
+                // one place above the safe-area-respecting Light Table overlay where the true insets survive. The
+                // value is stashed in `deviceSafeArea` and threaded into the loupe so its chrome clears the
+                // Dynamic Island instead of collapsing under it (the device-only invisible-exit / dead-handle bug).
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { deviceSafeArea = proxy.safeAreaInsets }
+                            .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new }
+                    }
+                    .ignoresSafeArea()
+                )
             if let img = model.displayImage {
                 Image(decorative: img, scale: 1, orientation: .up)
                     .resizable()
@@ -275,6 +300,10 @@ struct ViewfinderView: View {
                         LightTableView(session: lightTable,
                                        liveFrame: model.displayImage,
                                        saver: PhotoLibrarySaver(),
+                                       // The DEVICE-TRUE safe area captured at the viewfinder root (items 12 + 14):
+                                       // the table's own GeometryReader reports zeros at this overlay depth on
+                                       // device, so the loupe must inset by THIS, not by the nested zeros.
+                                       deviceSafeArea: deviceSafeArea,
                                        onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { model.showReview = false } })
                             // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new
                             // `LightTableView` with `activated == false` every reopen, so `onAppear` →
