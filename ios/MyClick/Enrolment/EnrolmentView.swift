@@ -592,37 +592,19 @@ struct EnrolmentView: View {
     }
 
     /// The display name of a set: "Bare" for the base set, the user-given variant name (first letter
-    /// uppercased, the rest as typed) otherwise.
+    /// uppercased, the rest as typed) otherwise. Delegates to the SHARED chip component so the wording
+    /// can never drift between the review selector and the person card (item 8's unification).
     private static func setDisplayName(_ variant: String?) -> String {
-        guard let variant, let first = variant.first else { return "Bare" }
-        return first.uppercased() + variant.dropFirst()
+        SetChipRow.displayName(variant)
     }
 
-    /// One chip per set recorded this session. Selection reads via fill/weight (house rule: no
-    /// colour-coding); tapping switches the grid to that set.
+    /// One chip per set recorded this session — the SHARED `SetChipRow` (also the person card's set
+    /// switcher). Selection reads via fill/weight (house rule: no colour-coding); tapping switches the
+    /// grid to that set.
     private var setSelectorRow: some View {
-        HStack(spacing: 8) {
-            ForEach(model.reviewSets, id: \.self) { variant in
-                let isSelected = (variant == selectedSetVariant)
-                Button {
-                    Haptics.tap()
-                    selectedSetToken = variant ?? Self.baseSetToken
-                } label: {
-                    Text(Self.setDisplayName(variant))
-                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                        .padding(.vertical, 6).padding(.horizontal, 12)
-                        .background(Color(.secondarySystemBackground)
-                            .opacity(isSelected ? 1.0 : 0.5), in: Capsule())
-                        .overlay(
-                            Capsule().stroke(Color.primary.opacity(isSelected ? 0.6 : 0.15),
-                                             lineWidth: isSelected ? 1.5 : 1)
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(Self.setDisplayName(variant)) set\(isSelected ? ", showing" : "")")
-            }
+        SetChipRow(variants: model.reviewSets, selected: selectedSetVariant) { variant in
+            selectedSetToken = variant ?? Self.baseSetToken
         }
-        .frame(maxWidth: .infinity)
     }
 
     /// The expanded look (tap-to-expand on the review grid): the slot's wider context snapshot drawn

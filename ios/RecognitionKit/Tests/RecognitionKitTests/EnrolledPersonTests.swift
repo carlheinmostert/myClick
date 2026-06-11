@@ -357,14 +357,121 @@ final class EnrolledPersonTests: XCTestCase {
         XCTAssertEqual(result.first?.embedding, first.embedding, "a tie keeps the earlier capture")
     }
 
-    func test_budgeted_correctionCanEvictWeakerSweepOfSameCell() {
-        // A correction and a sweep capture share a cell; the higher score wins regardless of provenance.
+    // MARK: - Two-seat cells (PROTOCOL §4.7 amendment; device-feedback item 8)
+
+    private func correction(pose: String, variant: String? = nil, score: Double,
+                            seed: Float = 1) -> QualityCapture {
+        QualityCapture(pose: pose, embedding: Embedding(values: [Float](repeating: seed, count: 512)),
+                       score: score, yaw: 0, pitch: 0, variant: variant, isCorrection: true)
+    }
+
+    func test_budgeted_weakerCorrectionSurvivesAlongsideStrongerSweep() {
+        // THE CORE OF ITEM 8: a posed sweep capture often outscores a candid correction on photo
+        // quality, but the correction is direct recognisability evidence (the sweep capture just FAILED
+        // to match the corrected face) — it holds its own seat and must NOT be silently discarded.
+        let strongSweep = scored(pose: "downLeft", score: 0.9)
+        let weakerCorrection = correction(pose: "downLeft", score: 0.6)
+        let result = EnrolledPerson.budgeted([strongSweep, weakerCorrection])
+        XCTAssertEqual(result.count, 2, "the cell holds BOTH seats: best sweep AND best correction")
+        XCTAssertTrue(result.contains { !$0.isCorrection && $0.score == 0.9 }, "the sweep keeps its seat")
+        XCTAssertTrue(result.contains { $0.isCorrection && $0.score == 0.6 },
+                      "the lower-scoring correction SURVIVES alongside the sweep (never evicted by it)")
+    }
+
+    func test_budgeted_strongerCorrectionNeverEvictsWeakerSweep() {
+        // The seats are separate in BOTH directions: a strong correction must not displace the cell's
+        // sweep capture either (an edge-of-cell miss must not evict a capture that covers the centre).
         let weakSweep = scored(pose: "straight", score: 0.4)
-        let strongCorrection = QualityCapture(
-            pose: "straight", embedding: Embedding(values: [Float](repeating: 1, count: 512)),
-            score: 0.8, yaw: 0, pitch: 0, isCorrection: true)
+        let strongCorrection = correction(pose: "straight", score: 0.8)
         let result = EnrolledPerson.budgeted([weakSweep, strongCorrection])
-        XCTAssertEqual(result.count, 1, "sweep and correction of the same cell prune together")
-        XCTAssertTrue(result.first?.isCorrection == true, "the higher-score capture wins, here the correction")
+        XCTAssertEqual(result.count, 2, "a correction never evicts a sweep capture, and vice versa")
+        XCTAssertTrue(result.contains { !$0.isCorrection && $0.score == 0.4 })
+        XCTAssertTrue(result.contains { $0.isCorrection && $0.score == 0.8 })
+    }
+
+    func test_budgeted_betterCorrectionReplacesWorseCorrectionOnly() {
+        // Within the correction class the best composite score wins the seat — re-teaching the same look
+        // replaces the previous correction rather than piling on. The sweep seat is untouched.
+        let sweep = scored(pose: "left", score: 0.7)
+        let worse = correction(pose: "left", score: 0.6, seed: 1)
+        let better = correction(pose: "left", score: 0.8, seed: 2)
+        let result = EnrolledPerson.budgeted([sweep, worse, better])
+        XCTAssertEqual(result.count, 2, "two seats: the sweep plus exactly ONE correction")
+        let seatedCorrection = result.first { $0.isCorrection }
+        XCTAssertEqual(seatedCorrection?.score ?? -1, 0.8, accuracy: 1e-9,
+                       "the better correction takes the correction seat")
+        XCTAssertTrue(result.contains { !$0.isCorrection && $0.score == 0.7 }, "the sweep seat is untouched")
+    }
+
+    func test_budgeted_sweepReplacementUnaffectedByTheSecondSeat() {
+        // Within the sweep class nothing changed: the best sweep capture still wins its seat, even with a
+        // correction seated in the same cell.
+        let weakSweep = scored(pose: "right", score: 0.5)
+        let strongSweep = scored(pose: "right", score: 0.9)
+        let seated = correction(pose: "right", score: 0.6)
+        let result = EnrolledPerson.budgeted([weakSweep, strongSweep, seated])
+        XCTAssertEqual(result.count, 2, "one sweep seat + one correction seat")
+        let sweepSeat = result.first { !$0.isCorrection }
+        XCTAssertEqual(sweepSeat?.score ?? -1, 0.9, accuracy: 1e-9, "the best sweep wins the sweep seat")
+        XCTAssertTrue(result.contains { $0.isCorrection }, "the correction's seat is unaffected")
+    }
+
+    func test_budgeted_capNeverEvictsSeatHolders_ofContestedCells() {
+        // The hard cap protects ALL seat-holders: three contested cells (sweep + correction each) = six
+        // seated captures at cap 4 — nothing is evicted, because the cap binds only on surplus and after
+        // the prune there is none.
+        let captures = [
+            scored(pose: "a", score: 0.5), correction(pose: "a", score: 0.6),
+            scored(pose: "b", score: 0.7), correction(pose: "b", score: 0.8),
+            scored(pose: "c", score: 0.9), correction(pose: "c", score: 0.55),
+        ]
+        let result = EnrolledPerson.budgeted(captures, maxCaptures: 4)
+        XCTAssertEqual(result.count, 6, "the cap never evicts any seat-holder of an occupied cell")
+        XCTAssertEqual(result.filter(\.isCorrection).count, 3, "every correction seat survives the cap")
+    }
+
+    func test_budgeted_legacyExemptionUnchangedByTheSecondSeat() {
+        // Legacy-sentinel captures stay exempt from per-cell collapse exactly as before — a correction
+        // landing on a migrated person still leaves every legacy capture in place.
+        let legacy = (0..<3).map { i in
+            QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
+                           embedding: Embedding(values: [Float(i)] + [Float](repeating: 0, count: 511)),
+                           score: -1, yaw: 0, pitch: 0)
+        }
+        let taught = correction(pose: "down", score: 0.8)
+        let result = EnrolledPerson.budgeted(legacy + [taught])
+        XCTAssertEqual(result.count, 4, "all legacy captures AND the correction survive")
+        XCTAssertEqual(result.filter { $0.pose == EnrolledPerson.legacyPoseSentinel }.count, 3,
+                       "the legacy exemption is unchanged")
+    }
+
+    // MARK: - Taught counts (sweepCount / taughtCount; device-feedback item 8)
+
+    func test_taughtCount_countsCorrectionsAcrossSets() {
+        let person = EnrolledPerson(name: "Test", captures: [
+            capture(variant: nil), capture(variant: "sunglasses"),
+            correction(pose: "left", score: 0.7, seed: 1),
+            correction(pose: "right", score: 0.8, seed: 2),
+        ])
+        XCTAssertEqual(person.taughtCount, 2, "taughtCount is the isCorrection captures, across sets")
+    }
+
+    func test_taughtCount_zeroWhenSweepOnly() {
+        let person = EnrolledPerson(name: "Test", captures: [capture(variant: nil)])
+        XCTAssertEqual(person.taughtCount, 0)
+    }
+
+    func test_captureSets_sweepCountExcludesCorrections_countIncludesThem() {
+        // Corrections carry variant=nil, so they land in the BASE set's total count — but the breakdown
+        // copy reads sweepCount, where they are excluded (they are counted once, under "taught").
+        let person = EnrolledPerson(name: "Test", captures: [
+            capture(variant: nil), capture(variant: nil),            // base sweeps: 2
+            correction(pose: "left", score: 0.7),                    // a taught look (variant nil)
+            capture(variant: "reading glasses"),                     // variant sweep: 1
+        ])
+        let sets = person.captureSets
+        XCTAssertEqual(sets.map(\.variant), [nil, "reading glasses"])
+        XCTAssertEqual(sets.map(\.count), [3, 1], "count is the set's full total, corrections included")
+        XCTAssertEqual(sets.map(\.sweepCount), [2, 1], "sweepCount excludes corrections")
     }
 }
