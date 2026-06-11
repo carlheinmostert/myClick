@@ -286,15 +286,11 @@
           "title": "Original handover",
           "desc": "The first session handover. Superseded by the founding brief.",
           "badge": "deprecated"
-        }
-      ]
-    },
-    {
-      "name": "Handoffs",
-      "docs": [
+        },
         {
+          "file": "docs/HANDOFF_2026-06-11_light-table-feel-waves.md",
           "title": "Handoff 2026-06-11 — Light Table feel waves",
-          "path": "../HANDOFF_2026-06-11_light-table-feel-waves.md"
+          "desc": "Session handoff: builds 355 to 369 in one day — laser-curtain cut, splice-where-you-are, persistent strip order, the fly-in post-mortems, wave-4 harvest instructions, and Carl's numbered test list."
         }
       ]
     }
