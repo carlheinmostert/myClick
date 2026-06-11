@@ -112,6 +112,12 @@
           "file": "docs/explainer-diagrams.md",
           "title": "Bench vs app — what's shared",
           "desc": "Diagrams of what the test bench and the app actually share."
+        },
+        {
+          "file": "docs/research/2026-06-11-wwdc26-face-ml-impact.md",
+          "title": "WWDC 2026 — face-ML impact",
+          "desc": "Research (2026-06-11, post-keynote): what WWDC 2026 means for the face pipeline. No Apple face-embedding API (we keep owning the model), current CoreML MobileFaceNet safe on iOS 27, Core AI as the likely runtime for a future embedder, one new segmentation tool, no new face-tracking primitives.",
+          "badge": "research"
         }
       ]
     },
