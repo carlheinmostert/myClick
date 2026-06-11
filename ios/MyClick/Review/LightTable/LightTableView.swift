@@ -383,9 +383,14 @@ struct LightTableView: View {
     /// showing behind the washing line area, so it's not very helpful. It should be between the film strip and
     /// the washing line, so a little bit higher"). The keep ("save") hint floats this far up from the bottom
     /// edge so it sits in the CLEAR BAND between the strip's bottom edge and the line's top edge — fully ABOVE
-    /// the line's territory (the line band is ~192pt + a 24pt inset; the undo capsule already clears it at 232pt)
-    /// and below the strip, so it is never occluded by the line, its pegs, or hung prints. First-pass; Carl tunes.
-    private let keepHintBottomInset: CGFloat = 256
+    /// the line's territory and below the strip, so it is never occluded by the line, its pegs, or hung prints.
+    ///
+    /// RIG-MEASURED BAND (S6, iPhone 17 Pro, 844pt screen): at rest the focused strip plate spans pt[269..679]
+    /// and the washing-line territory (pegs/prints, including prints hung) begins at pt ~731 — so the truly
+    /// clear gap is pt[679..731] (centre ~705). The OLD 256 put the hint at pt ~588, INSIDE the strip plate;
+    /// 135 lands the word's ~20pt block centred in the [679..731] gap (≈pt 689..709), clearing BOTH the plate
+    /// above and the line/pegs/prints below.
+    private let keepHintBottomInset: CGFloat = 135
 
     /// An in-flight shred: the frame being torn, its render, the 16 precomputed column crops, and the
     /// animated progress (0 → 1). `strips` is cropped once when the shred starts, not per animation tick.

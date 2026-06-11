@@ -29,6 +29,15 @@ struct NegativeTrimFrame<Content: View>: View {
     let frameNumber: String
     let positionLabel: String
     var trimHidden: Bool = false
+    /// Where the frame-number chip rides on the picture. Defaults to TOP-TRAILING — the strip's external look,
+    /// which is Carl-passed and must not move. The full-screen loupe overrides this to `.topLeading` (and adds a
+    /// `chipTopInset`) so the chip clears the loupe's persistent top-right exit disc — a placement that only
+    /// exists in the loupe presentation and never touches the strip (issue #153, rig S1).
+    var chipAlignment: Alignment = .topTrailing
+    /// Extra inset between the chip and the picture's top edge, ON TOP OF the chip's own 6pt margin. 0 in the
+    /// strip (no change). The loupe passes a positive value so the leading chip drops below the loupe's 46pt
+    /// top chrome row (the persistent exit and the zoom-only reset-to-fit control), never colliding with either.
+    var chipTopInset: CGFloat = 0
     @ViewBuilder var content: () -> Content
 
     /// Height of each black rebate band (top + bottom). The perforation row lives inside it.
@@ -60,7 +69,7 @@ struct NegativeTrimFrame<Content: View>: View {
                 // The negative image: inset vertically (between the rebates) AND horizontally (the gutter =
                 // the black frame-line between pictures). Its frame number rides the photo's TOP-RIGHT corner.
                 content()
-                    .overlay(alignment: .topTrailing) { numberChip }
+                    .overlay(alignment: chipAlignment) { numberChip }
                     .padding(.vertical, rebate)
                     .padding(.horizontal, gutter)
                 // The two black rebate bands with their punched-through perforations.
@@ -75,16 +84,20 @@ struct NegativeTrimFrame<Content: View>: View {
         }
     }
 
-    /// The frame number on the photo's TOP-RIGHT corner (Carl: off the film top, onto the picture). Small
-    /// light monospaced text on a dark translucent chip so it stays legible over any photo. UI-only — a
-    /// display label derived from the frame's strip position; it is never written to the encrypted pocket.
+    /// The frame number on the photo's top corner — TOP-RIGHT on the strip (Carl: off the film top, onto the
+    /// picture), TOP-LEFT in the loupe (clearing the persistent exit disc; see `chipAlignment`). Small light
+    /// monospaced text on a dark translucent chip so it stays legible over any photo. UI-only — a display label
+    /// derived from the frame's strip position; it is never written to the encrypted pocket.
     private var numberChip: some View {
         Text(frameNumber)
             .font(.system(size: 9, weight: .semibold, design: .monospaced))
             .foregroundStyle(.white)
             .padding(.horizontal, 5).padding(.vertical, 2)
             .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-            .padding(6)
+            // 6pt margin off the picture corner everywhere; the loupe adds `chipTopInset` to the TOP so the
+            // leading chip drops clear of the loupe's top chrome row (the strip passes 0, so it is unchanged).
+            .padding(.top, 6 + chipTopInset)
+            .padding([.leading, .trailing, .bottom], 6)
     }
 
     /// A single black rebate band: a continuous, full-width row of TRANSPARENT sprocket holes punched out

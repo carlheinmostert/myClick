@@ -362,7 +362,8 @@ struct LightTableInspectEditor: View {
         // feed the fit rect ALSO defines the marker projection and the tap un-projection, so they can never
         // disagree about the photo's dimensions.
         let shown = displayedImage
-        NegativeTrimFrame(frameNumber: frameNumber, positionLabel: positionLabel) {
+        NegativeTrimFrame(frameNumber: frameNumber, positionLabel: positionLabel,
+                          chipAlignment: .topLeading, chipTopInset: loupeChipTopInset) {
             // The picture aperture — the image well between the rebates and inside the gutter. The photo
             // zooms/pans WITHIN this, clipped to it: the frame stays put, only the picture moves.
             GeometryReader { ap in
@@ -406,7 +407,8 @@ struct LightTableInspectEditor: View {
     /// decrypt (it shows the persisted render, exactly as it hangs in the strip).
     @ViewBuilder
     private func staticFrame(_ f: LightTableFrame, in size: CGSize) -> some View {
-        NegativeTrimFrame(frameNumber: frameNumberFor(f), positionLabel: positionLabelFor(f)) {
+        NegativeTrimFrame(frameNumber: frameNumberFor(f), positionLabel: positionLabelFor(f),
+                          chipAlignment: .topLeading, chipTopInset: loupeChipTopInset) {
             GeometryReader { ap in
                 Image(decorative: f.render, scale: 1, orientation: .up)
                     .resizable()
@@ -903,6 +905,17 @@ struct LightTableInspectEditor: View {
     /// `(frameRebate + frameHoleHeight) / 2` from the frame's outer edge. Item 13 extends the inter-frame
     /// black band up to that inner edge — matching the external strip, where the black runs to the perforations.
     private let frameHoleHeight: CGFloat = 14
+    /// THE LOUPE FRAME-NUMBER CHIP placement (issue #153, rig S1 — the chip was occluded by the top-right exit
+    /// disc, only "05" peeking out). In the loupe the chip rides TOP-LEADING (the strip keeps its Carl-passed
+    /// top-trailing default), and it drops below the 46pt top chrome ROW so it clears BOTH chrome controls: the
+    /// always-present exit disc (top-trailing) AND the zoom-only reset-to-fit disc (top-leading, which would
+    /// otherwise sit on a bare leading chip while zoomed). Geometry: the chrome row's top == the frame region's
+    /// top, but the picture (where the chip's 6pt margin starts) is `frameRebate` (26pt) below that; the chrome
+    /// disc is `chromeControlSize` (46pt) tall, so its bottom sits `46 - 26 = 20`pt below the picture top. The
+    /// chip's TOP must clear that plus a small breathing gap, so the extra top inset is `46 - frameRebate + gap`.
+    private let chromeControlSize: CGFloat = 46
+    private let loupeChipGap: CGFloat = 8
+    private var loupeChipTopInset: CGFloat { chromeControlSize - frameRebate + loupeChipGap }
     /// The inset from the frame's top/bottom edge to the perforation row's INNER edge: how deep the inter-frame
     /// black band reaches INTO each rebate (stopping flush against the holes, never behind them — the holes must
     /// still reveal the backdrop). 20pt for the production 26/14 geometry. Pure math in `LoupeFrame`.
