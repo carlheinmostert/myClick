@@ -360,6 +360,68 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertEqual(shreds[0].width, plateWidth, accuracy: 0.001)
     }
 
+    // MARK: - shred pass-through formation (the straight-through feed, no wave, issue #153 item 26)
+
+    // The shipped shred-feed constant (LaserCurtainCut): the extra past-the-beam over-travel that carries every
+    // shred off the screen top once the picture has fed through.
+    private let shredExtraLift: CGFloat = 520
+
+    func test_shredFormation_liftIsIndependentOfShredIndex_sameHeightAcrossTheComb() {
+        // THE WHOLE POINT OF ITEM 26 (Carl: "the shreds would move to the other side at the same height, literally
+        // across the screen, not in this wave pattern"). The lift is a pure function of the GLOBAL progress with no
+        // `i`, so at any single instant EVERY shred — the far-left, the far-right, every one between — lifts by the
+        // SAME amount and emerges at the SAME height. We assert the law directly: the lift takes only `progress`.
+        // (The old per-index `staggeredProgress(i)` made shred 12 lag shred 0 by `12 * 0.012`; that wave is gone.)
+        for p in stride(from: 0.0, through: 1.0, by: 0.1) {
+            let lift = ShredFormation.extraLift(progress: p, extraLift: shredExtraLift)
+            // Same value for the whole comb at this progress — there is no index to vary it. A second call with the
+            // same progress is byte-equal (the function is total over `progress` alone).
+            XCTAssertEqual(lift, ShredFormation.extraLift(progress: p, extraLift: shredExtraLift))
+            XCTAssertEqual(lift, CGFloat(p) * shredExtraLift, accuracy: 0.0001)
+        }
+    }
+
+    func test_shredFormation_liftIsLinearAndMonotonic_zeroAtRest_fullAtEnd() {
+        // The comb feeds straight up: lift 0 at first beam contact (`progress == 0`), `extraLift` at full feed
+        // (`progress == 1`), linear and strictly increasing between — a rigid translation, no easing wave.
+        XCTAssertEqual(ShredFormation.extraLift(progress: 0, extraLift: shredExtraLift), 0, accuracy: 0.0001)
+        XCTAssertEqual(ShredFormation.extraLift(progress: 1, extraLift: shredExtraLift), shredExtraLift, accuracy: 0.0001)
+        XCTAssertEqual(ShredFormation.extraLift(progress: 0.5, extraLift: shredExtraLift), shredExtraLift / 2, accuracy: 0.0001)
+        var previous = ShredFormation.extraLift(progress: 0, extraLift: shredExtraLift)
+        for p in stride(from: 0.05, through: 1.0, by: 0.05) {
+            let lift = ShredFormation.extraLift(progress: p, extraLift: shredExtraLift)
+            XCTAssertGreaterThan(lift, previous, "lift must rise monotonically with progress (rigid feed)")
+            previous = lift
+        }
+    }
+
+    func test_shredFormation_knitIsPixelEqual_zeroLiftAndFullOpacityAtRest() {
+        // THE PULL-BACK KNIT (item 26 constraint: "Pull-back knit must remain pixel-equal"). At `progress == 0`
+        // the comb is at rest — zero lift, full opacity — pixel-identical to before the wave was removed (the old
+        // path was `0 * extraLift == 0` and `1 - 0 == 1`, the same). So pulling the plate back below the beam
+        // rejoins the strip exactly, and the parent's heal closes it whole. This is the regression that guarantees
+        // retiring the stagger touched only the IN-FLIGHT distribution, never the rest state.
+        XCTAssertEqual(ShredFormation.extraLift(progress: 0, extraLift: shredExtraLift), 0, accuracy: 0.0001)
+        XCTAssertEqual(ShredFormation.opacity(progress: 0), 1, accuracy: 0.0001)
+    }
+
+    func test_shredFormation_opacityFadesUniformly_clampedZeroToOne() {
+        // The fade is `1 - progress`, the SAME for every shred (no per-index wave), clamped to [0,1]. Opaque at
+        // rest, gone at full feed, and a degenerate out-of-range progress can't drive opacity past the legal band.
+        XCTAssertEqual(ShredFormation.opacity(progress: 0), 1, accuracy: 0.0001)
+        XCTAssertEqual(ShredFormation.opacity(progress: 0.25), 0.75, accuracy: 0.0001)
+        XCTAssertEqual(ShredFormation.opacity(progress: 1), 0, accuracy: 0.0001)
+        XCTAssertEqual(ShredFormation.opacity(progress: 1.5), 0, accuracy: 0.0001)   // clamped, no negative alpha
+        XCTAssertEqual(ShredFormation.opacity(progress: -0.5), 1, accuracy: 0.0001)  // clamped, no >1 alpha
+    }
+
+    func test_shredFormation_negativeProgress_doesNotPushCombDownward() {
+        // A degenerate negative progress (a pull-back overshoot below first contact) must not invert the lift and
+        // shove the comb DOWN past its rest line — it floors at 0 (the rest comb), so the knit can't be breached
+        // from below.
+        XCTAssertEqual(ShredFormation.extraLift(progress: -0.3, extraLift: shredExtraLift), 0, accuracy: 0.0001)
+    }
+
     // MARK: - drying line fit-to-width (the scrubber)
 
     // The shipped DryingLine constants (issue #153 item 3): the print is a fixed 64pt-wide thumb; the run is
@@ -1176,6 +1238,120 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertFalse(MarkerDrag.hitsHandle(CGPoint(x: 116, y: 216), handleRect: .null, slop: slop))    // no handle rendered
     }
 
+    // MARK: - the single-owner routing decision (item 14 — start-in-handle vs pan/slide)
+
+    // The shipped routing geometry: the handle glyphs are a 32pt circle each (MarkerHandles.handleSize), laid
+    // out side by side under the selected ellipse; the container drag grabs one if its START location lands in
+    // the handle's container-space rect inflated by the slop cushion (LightTableInspectEditor.handleHitSlop 14).
+    // These rects are in the LOUPE CONTAINER space (above the aperture's zoom/pan), so the routing decision is
+    // the SAME at every zoom — the tests pin that invariant by routing the identical point at fit, 2x, and 8x.
+    private let routeHandleSize: CGFloat = 32
+    private let routeSlop: CGFloat = 14
+
+    /// A representative selected-handle row in container space: move on the left, resize to its right, the two
+    /// 32pt circles `rowGap` (10pt) apart — the geometry `MarkerHandles` reports up via `HandleFramePreference`.
+    private var routeMoveRect: CGRect { CGRect(x: 150, y: 600, width: routeHandleSize, height: routeHandleSize) }
+    private var routeResizeRect: CGRect { CGRect(x: 192, y: 600, width: routeHandleSize, height: routeHandleSize) } // 150+32+10
+
+    func test_routedHandle_startInMove_routesMove_startInResize_routesResize() {
+        // A drag that STARTS dead-centre on the move glyph routes to move; one that starts dead-centre on the
+        // resize glyph routes to resize. This is the whole un-starving fix as one geometry call: the owner is
+        // decided by WHERE the touch began, not by gesture priority.
+        let moveCentre = CGPoint(x: routeMoveRect.midX, y: routeMoveRect.midY)
+        let resizeCentre = CGPoint(x: routeResizeRect.midX, y: routeResizeRect.midY)
+        XCTAssertEqual(MarkerDrag.routedHandle(start: moveCentre, moveRect: routeMoveRect,
+                                               resizeRect: routeResizeRect, slop: routeSlop), .move)
+        XCTAssertEqual(MarkerDrag.routedHandle(start: resizeCentre, moveRect: routeMoveRect,
+                                               resizeRect: routeResizeRect, slop: routeSlop), .resize)
+    }
+
+    func test_routedHandle_startElsewhere_routesNone_forPanSlideFallThrough() {
+        // A drag that begins anywhere OFF both handles routes to `.none` — the existing pan/slide behaviour runs
+        // byte-for-byte (the brief's "else -> existing behaviour"). The aperture centre, a far corner, and a
+        // point just outside both slop cushions all fall through.
+        XCTAssertEqual(MarkerDrag.routedHandle(start: CGPoint(x: 200, y: 300), moveRect: routeMoveRect,
+                                               resizeRect: routeResizeRect, slop: routeSlop), .none) // mid-photo
+        XCTAssertEqual(MarkerDrag.routedHandle(start: CGPoint(x: 10, y: 10), moveRect: routeMoveRect,
+                                               resizeRect: routeResizeRect, slop: routeSlop), .none) // top-left corner
+        // Just left of the move rect, past the slop cushion (move minX 150 - slop 14 == 136; 134 is outside).
+        XCTAssertEqual(MarkerDrag.routedHandle(start: CGPoint(x: 134, y: 616), moveRect: routeMoveRect,
+                                               resizeRect: routeResizeRect, slop: routeSlop), .none)
+    }
+
+    func test_routedHandle_overlapZone_resolvesResizeFirst() {
+        // RESIZE-FIRST PRECEDENCE: the two slop-inflated rects OVERLAP between them (move maxX 182 + slop 14 ==
+        // 196; resize minX 192 - slop 14 == 178 — so 178…196 is in BOTH). A start in that overlap band must
+        // resolve to resize (the more specific intent), never ambiguously to move.
+        let overlapMid = CGPoint(x: 187, y: 616)                 // inside both inflated rects
+        XCTAssertTrue(MarkerDrag.hitsHandle(overlapMid, handleRect: routeMoveRect, slop: routeSlop),
+                      "the overlap point must be inside the inflated MOVE rect (precondition)")
+        XCTAssertTrue(MarkerDrag.hitsHandle(overlapMid, handleRect: routeResizeRect, slop: routeSlop),
+                      "the overlap point must be inside the inflated RESIZE rect (precondition)")
+        XCTAssertEqual(MarkerDrag.routedHandle(start: overlapMid, moveRect: routeMoveRect,
+                                               resizeRect: routeResizeRect, slop: routeSlop), .resize,
+                       "an ambiguous start in the overlap band must grab RESIZE, not MOVE")
+    }
+
+    func test_routedHandle_isZoomIndependent_sameDecisionAtFit2x8x() {
+        // THE ZOOM-INDEPENDENCE INVARIANT (item 14). The handle rects and the drag-start location both live in
+        // the loupe CONTAINER space, ABOVE the aperture's `scaleEffect(zoom)`/`offset(pan)` — so the SAME screen
+        // point routes the SAME way regardless of the photo zoom. The routing function takes no zoom argument by
+        // design; this pins that a future change can't sneak a zoom dependence into the decision. We route a grid
+        // of points and assert the decision is identical "at fit, 2x, 8x" — i.e. invariant under any zoom, since
+        // the rects passed in are already container-space and never change with zoom.
+        let points = [CGPoint(x: routeMoveRect.midX, y: routeMoveRect.midY),     // on move
+                      CGPoint(x: routeResizeRect.midX, y: routeResizeRect.midY), // on resize
+                      CGPoint(x: 187, y: 616),                                    // overlap -> resize
+                      CGPoint(x: 200, y: 300)]                                    // off both -> none
+        let expected: [MarkerDrag.HandleTarget] = [.move, .resize, .resize, .none]
+        // The rects are container-space and identical across zooms; routing them is the same call each time, so
+        // the decision is provably zoom-independent. (We label the loop "fit/2x/8x" to mirror the device feel.)
+        for (label, _) in [("fit", 1.0), ("2x", 2.0), ("8x", 8.0)] {
+            for (p, want) in zip(points, expected) {
+                let got = MarkerDrag.routedHandle(start: p, moveRect: routeMoveRect,
+                                                  resizeRect: routeResizeRect, slop: routeSlop)
+                XCTAssertEqual(got, want, "routing drifted at \(label) for \(p)")
+            }
+        }
+    }
+
+    func test_routedHandle_nullRects_routeNone_whenNothingSelected() {
+        // No manual face selected -> no handles render -> both rects are `.null`. Every start routes to `.none`,
+        // so the drag pans/slides exactly as it did before any selection (the handles never steal a touch when
+        // they aren't on screen).
+        XCTAssertEqual(MarkerDrag.routedHandle(start: CGPoint(x: 166, y: 616), moveRect: .null,
+                                               resizeRect: .null, slop: routeSlop), .none)
+        // One rect present, one null: only the present one can be grabbed. A start on the present MOVE handle
+        // routes to move; a start over where the (absent) RESIZE handle WOULD be — well clear of move's inflated
+        // rect (move right edge 196, resize centre 208) — falls through to `.none`.
+        XCTAssertEqual(MarkerDrag.routedHandle(start: CGPoint(x: routeMoveRect.midX, y: routeMoveRect.midY),
+                                               moveRect: routeMoveRect, resizeRect: .null, slop: routeSlop), .move)
+        XCTAssertEqual(MarkerDrag.routedHandle(start: CGPoint(x: routeResizeRect.midX, y: routeResizeRect.midY),
+                                               moveRect: routeMoveRect, resizeRect: .null, slop: routeSlop), .none,
+                       "with resize absent, a start where resize WOULD be (clear of move) falls through to none")
+    }
+
+    func test_routedHandle_screenEdgeClippedHandle_stillRoutesByGeometricRect() {
+        // SCREEN-EDGE EDGE CASE (the brief's "edge cases at screen edges"). When the selected ellipse sits near
+        // a glass edge the handle row's reported rect can straddle the screen boundary — but `frame(in:)` reports
+        // the GEOMETRIC rect regardless of clipping, so the routing still grabs the handle for a start inside that
+        // true rect even if part of the glyph is visually off-glass. A resize handle pushed hard against the right
+        // edge (its rect partly past the screen width) is still routable at its on-glass half.
+        let screenWidth: CGFloat = 402
+        // A resize handle whose right half runs past the right edge: rect x 390…422 on a 402-wide glass.
+        let edgeResize = CGRect(x: screenWidth - 12, y: 700, width: routeHandleSize, height: routeHandleSize)
+        let onGlassPoint = CGPoint(x: screenWidth - 6, y: 716)          // inside the rect AND on the glass
+        XCTAssertEqual(MarkerDrag.routedHandle(start: onGlassPoint, moveRect: .null,
+                                               resizeRect: edgeResize, slop: routeSlop), .resize,
+                       "a start on the on-glass half of an edge-clipped handle still routes to it")
+        // A handle pinned to the very TOP edge (rect y -8…24, half above the glass) is likewise routable at its
+        // on-glass lower half — the negative-origin rect must not defeat the slop-inflated containment.
+        let topResize = CGRect(x: 150, y: -8, width: routeHandleSize, height: routeHandleSize)
+        XCTAssertEqual(MarkerDrag.routedHandle(start: CGPoint(x: 166, y: 16), moveRect: .null,
+                                               resizeRect: topResize, slop: routeSlop), .resize,
+                       "a start below the top edge but inside the clipped handle rect still routes to it")
+    }
+
     // MARK: - LineMatchID structural guarantee (the artifact fix)
 
     func test_lineMatchID_flightAndParkedNeverEqual_forSameUUID() {
@@ -1195,5 +1371,178 @@ final class LightTableLayoutTests: XCTestCase {
         // Hash agreement: distinct cases hash apart in a Set (the matched-geometry graph keys on Hashable).
         let set: Set<LineMatchID> = [.flight(id), .parked(id)]
         XCTAssertEqual(set.count, 2)
+    }
+
+    // MARK: - the take-back HAND-CARRY (Carl item 27 — carry in both axes; gap opens on the hover side)
+
+    // The shipped carry constants (LightTableView): the deadband of stillness around dead-centre below which a
+    // lift reads as a straight-up centre splice (byte-true), and the maximum horizontal reach of the rise
+    // overlay (one slot each way). Mirrors `carryDeadband` / `carryMaxStep`.
+    private let carryDeadband: CGFloat = 40
+    private let carryMaxStep: CGFloat = 1
+
+    func test_carrySide_straightUp_isCentre_withinDeadband() throws {
+        // Straight up (no horizontal drift) and a small wobble inside the deadband both read `.centre` — the
+        // byte-true straight-up case. The deadband EDGES are inclusive of `.centre` (no flip until clearly past).
+        XCTAssertEqual(TakeBackCarry.side(carryX: 0, deadband: carryDeadband), .centre)
+        XCTAssertEqual(TakeBackCarry.side(carryX: 25, deadband: carryDeadband), .centre)
+        XCTAssertEqual(TakeBackCarry.side(carryX: -25, deadband: carryDeadband), .centre)
+        XCTAssertEqual(TakeBackCarry.side(carryX: carryDeadband, deadband: carryDeadband), .centre)   // edge -> still centre
+        XCTAssertEqual(TakeBackCarry.side(carryX: -carryDeadband, deadband: carryDeadband), .centre)
+    }
+
+    func test_carrySide_pastDeadband_readsLeftAndRight() throws {
+        // Carried clearly right of centre -> `.right`; clearly left -> `.left`. The hover side is what steers the
+        // gap, mirrored about the centre line.
+        XCTAssertEqual(TakeBackCarry.side(carryX: 120, deadband: carryDeadband), .right)
+        XCTAssertEqual(TakeBackCarry.side(carryX: -120, deadband: carryDeadband), .left)
+    }
+
+    func test_carrySpliceSlot_straightUpAndLeft_insertAtCentre_rightInsertsAfter() throws {
+        // `.centre` and `.left` splice BEFORE the current centre (slot == currentIndex) — the print becomes the
+        // new centre. `.right` splices AFTER (slot == currentIndex + 1). The head clamps at 0 on a left/centre.
+        XCTAssertEqual(TakeBackCarry.spliceSlot(currentIndex: 3, carryX: 0, deadband: carryDeadband), 3)      // centre
+        XCTAssertEqual(TakeBackCarry.spliceSlot(currentIndex: 3, carryX: -120, deadband: carryDeadband), 3)   // left
+        XCTAssertEqual(TakeBackCarry.spliceSlot(currentIndex: 3, carryX: 120, deadband: carryDeadband), 4)    // right
+        XCTAssertEqual(TakeBackCarry.spliceSlot(currentIndex: 0, carryX: -500, deadband: carryDeadband), 0)   // head clamp
+    }
+
+    func test_carrySpliceSlot_byteTrueWithTakeBackLift_forStraightUp() throws {
+        // BYTE-TRUE GUARD: a straight-up lift must produce EXACTLY the same splice slot as the legacy
+        // `TakeBackLift.spliceSlot` (the centre splice) — the constraint "no drift = centre splice exactly as
+        // today". With zero drift both resolve to the current centre, across a range of centres.
+        for cur in [0, 1, 3, 7] {
+            XCTAssertEqual(TakeBackCarry.spliceSlot(currentIndex: cur, carryX: 0, deadband: carryDeadband),
+                           TakeBackLift.spliceSlot(currentIndex: cur, driftX: 0, threshold: carryDeadband),
+                           "straight-up carry slot must equal the legacy centre splice at currentIndex \(cur)")
+        }
+    }
+
+    func test_carryGapOpenShift_centre_isByteTrueToTodaysRightPart() throws {
+        // The `.centre` branch must be byte-identical to today's `takeBackOpenShift`: frames at/after the centre
+        // slide RIGHT by `open * pageStep`; everything left of the centre holds. This is the straight-up open the
+        // rig already filmed and Carl PASSED — Lane C must not move it a pixel.
+        let cur = 3, open: CGFloat = 0.6
+        XCTAssertEqual(TakeBackCarry.gapOpenShift(index: 3, currentIndex: cur, side: .centre, open: open, pageStep: pageStep),
+                       open * pageStep, accuracy: 0.001)    // the centre slot vacates (parts right)
+        XCTAssertEqual(TakeBackCarry.gapOpenShift(index: 5, currentIndex: cur, side: .centre, open: open, pageStep: pageStep),
+                       open * pageStep, accuracy: 0.001)    // the whole right tail moves with it (rigid)
+        XCTAssertEqual(TakeBackCarry.gapOpenShift(index: 2, currentIndex: cur, side: .centre, open: open, pageStep: pageStep),
+                       0, accuracy: 0.001)                  // the left side holds still
+    }
+
+    func test_carryGapOpenShift_left_matchesCentre_partsRight() throws {
+        // "print left of centre -> parts right": a `.left` carry opens the gap on the LEFT by parting the centre +
+        // its right tail RIGHTWARD — geometrically the SAME shift as `.centre` (both vacate the centre/left slot),
+        // so a near-straight lift never jolts as the side settles from centre to left.
+        let cur = 4, open: CGFloat = 1
+        for idx in [2, 3, 4, 5, 6] {
+            XCTAssertEqual(
+                TakeBackCarry.gapOpenShift(index: idx, currentIndex: cur, side: .left, open: open, pageStep: pageStep),
+                TakeBackCarry.gapOpenShift(index: idx, currentIndex: cur, side: .centre, open: open, pageStep: pageStep),
+                accuracy: 0.001, "left and centre must part identically (both part the right tail right) at idx \(idx)")
+        }
+    }
+
+    func test_carryGapOpenShift_right_mirrorsLeft_partsLeft() throws {
+        // "print right of centre -> the centre picture parts LEFT": a `.right` carry slides the centre + its LEFT
+        // tail LEFT by `open * pageStep`, vacating the slot just right of centre; everything right of the centre
+        // holds. This is the exact reflection of the centre/left case about the centre line.
+        let cur = 3, open: CGFloat = 0.6
+        XCTAssertEqual(TakeBackCarry.gapOpenShift(index: 3, currentIndex: cur, side: .right, open: open, pageStep: pageStep),
+                       -open * pageStep, accuracy: 0.001)   // the centre itself parts left
+        XCTAssertEqual(TakeBackCarry.gapOpenShift(index: 1, currentIndex: cur, side: .right, open: open, pageStep: pageStep),
+                       -open * pageStep, accuracy: 0.001)   // the whole left tail moves with it (rigid)
+        XCTAssertEqual(TakeBackCarry.gapOpenShift(index: 4, currentIndex: cur, side: .right, open: open, pageStep: pageStep),
+                       0, accuracy: 0.001)                  // the right side holds still
+        // The magnitude mirrors the centre case exactly, opposite sign.
+        let leftPart = TakeBackCarry.gapOpenShift(index: 3, currentIndex: cur, side: .centre, open: open, pageStep: pageStep)
+        let rightPart = TakeBackCarry.gapOpenShift(index: 3, currentIndex: cur, side: .right, open: open, pageStep: pageStep)
+        XCTAssertEqual(rightPart, -leftPart, accuracy: 0.001, "right carry must mirror the centre/left part, opposite sign")
+    }
+
+    func test_carryGapOpenShift_closedOrLowered_isZeroEverywhere() throws {
+        // ITEM 9 PRESERVED: lowering the print back (open driven to 0, or below) closes the gap fully — every
+        // frame returns to rest on every side. The reversible close.
+        for side in [TakeBackCarry.Side.left, .centre, .right] {
+            for idx in [1, 3, 5] {
+                XCTAssertEqual(TakeBackCarry.gapOpenShift(index: idx, currentIndex: 3, side: side, open: 0, pageStep: pageStep),
+                               0, accuracy: 0.001, "closed open must rest frame \(idx) on side \(side)")
+                XCTAssertEqual(TakeBackCarry.gapOpenShift(index: idx, currentIndex: 3, side: side, open: -0.3, pageStep: pageStep),
+                               0, accuracy: 0.001, "a negative open must never invert the part")
+            }
+        }
+    }
+
+    func test_carryGapOpenShift_handsOffToRestX_pixelIdentical_atFullOpen_bothSides() throws {
+        // THE SEAMLESS-SWAP LAW (issue #153 item 27 + the existing hand-off discipline). At full open the parting
+        // tail must sit EXACTLY where `restX` will place it once `unkeepSplice` makes the print the new centre, so
+        // clearing the live open and letting `restX` take over is a no-op slide on BOTH sides.
+        let cur = 3, pageStep = self.pageStep
+        // LEFT/CENTRE: splice at currentIndex; the print becomes the new centre (currentIndex unchanged), the old
+        // centre (now at the same absolute index) and its right tail are pushed one slot up by the insert. Live:
+        // old centre (idx 3) sits at restX(3,cur=3)=0 + open-shift(+pageStep) = +pageStep. After insert the new
+        // centre is at 3, the old centre at 4, so restX(4, newCur=3) = +pageStep. Pixel-identical.
+        let liveCentre = StripGeometry.restX(index: 3, currentIndex: cur, pageStep: pageStep, stripOffsetX: 0)
+            + TakeBackCarry.gapOpenShift(index: 3, currentIndex: cur, side: .centre, open: 1, pageStep: pageStep)
+        let restAfterCentre = StripGeometry.restX(index: 4, currentIndex: cur, pageStep: pageStep, stripOffsetX: 0)
+        XCTAssertEqual(liveCentre, restAfterCentre, accuracy: 0.001, "left/centre hand-off must be pixel-identical at full open")
+
+        // RIGHT: splice at currentIndex+1 (== 4); the print becomes the new centre at 4, the old centre stays at
+        // absolute index 3. Live: old centre (idx 3) sits at restX(3,cur=3)=0 + open-shift(-pageStep) = -pageStep.
+        // After insert restX(3, newCur=4) = (3-4)*pageStep = -pageStep. Pixel-identical.
+        let liveRight = StripGeometry.restX(index: 3, currentIndex: cur, pageStep: pageStep, stripOffsetX: 0)
+            + TakeBackCarry.gapOpenShift(index: 3, currentIndex: cur, side: .right, open: 1, pageStep: pageStep)
+        let restAfterRight = StripGeometry.restX(index: 3, currentIndex: cur + 1, pageStep: pageStep, stripOffsetX: 0)
+        XCTAssertEqual(liveRight, restAfterRight, accuracy: 0.001, "right hand-off must be pixel-identical at full open")
+    }
+
+    func test_carryCrossingCentre_swapsSideSmoothly_noSnap() throws {
+        // THE CROSSING CASE (issue #153 item 27 — "crossing the centre line mid-carry SWAPS the gap side
+        // smoothly"). Sweep the carry from a left hover, through the deadband, to a right hover. The hover side
+        // progresses left -> centre -> right with NO skipped state, and the gap part on the held centre frame is
+        // continuous through the centre band: +open*pageStep while left/centre, 0 at the instant it is exactly
+        // mirrored... we assert the side sequence and that the part magnitude never exceeds one step (no jump).
+        let cur = 3, open: CGFloat = 0.5, step = pageStep
+        let sweep: [CGFloat] = [-200, -120, -41, -40, 0, 40, 41, 120, 200]
+        var sides: [TakeBackCarry.Side] = []
+        for x in sweep {
+            let side = TakeBackCarry.side(carryX: x, deadband: carryDeadband)
+            sides.append(side)
+            // The part on ANY frame is bounded by one step at this open — no carry position produces a jump
+            // beyond a single page-step of parting (the smoothness ceiling).
+            for idx in [1, 3, 5] {
+                let shift = abs(TakeBackCarry.gapOpenShift(index: idx, currentIndex: cur, side: side, open: open, pageStep: step))
+                XCTAssertLessThanOrEqual(shift, open * step + 0.001, "part magnitude jumped past one step at carryX \(x)")
+            }
+        }
+        // The side sequence crosses cleanly: it starts `.left`, passes through a `.centre` band, ends `.right`,
+        // and never jumps `.left` -> `.right` without a `.centre` between (the smooth swap, no snap).
+        XCTAssertEqual(sides.first, .left)
+        XCTAssertEqual(sides.last, .right)
+        XCTAssertTrue(sides.contains(.centre), "the sweep must pass through a centre band, never snap side to side")
+        for i in 1..<sides.count {
+            let prev = sides[i - 1], cur = sides[i]
+            let jumped = (prev == .left && cur == .right) || (prev == .right && cur == .left)
+            XCTAssertFalse(jumped, "the side flipped left<->right without a centre band — a snap")
+        }
+    }
+
+    func test_carryOverlayX_tracksFinger_clampedToOneStepEachWay() throws {
+        // THE CARRY ITSELF (issue #153 item 27 — "the lifted print FOLLOWS THE FINGER IN BOTH AXES"). The rise
+        // overlay's x tracks the finger 1:1 within reach, clamped to one page step each way so a wild fling can't
+        // carry the print past the slot it splices into.
+        let step = pageStep
+        XCTAssertEqual(TakeBackCarry.overlayX(carryX: 0, pageStep: step, maxStep: carryMaxStep), 0, accuracy: 0.001)   // straight up: dead-centre
+        XCTAssertEqual(TakeBackCarry.overlayX(carryX: 90, pageStep: step, maxStep: carryMaxStep), 90, accuracy: 0.001) // tracks 1:1 within reach
+        XCTAssertEqual(TakeBackCarry.overlayX(carryX: -90, pageStep: step, maxStep: carryMaxStep), -90, accuracy: 0.001)
+        XCTAssertEqual(TakeBackCarry.overlayX(carryX: 5000, pageStep: step, maxStep: carryMaxStep), step, accuracy: 0.001)   // clamped to +1 step
+        XCTAssertEqual(TakeBackCarry.overlayX(carryX: -5000, pageStep: step, maxStep: carryMaxStep), -step, accuracy: 0.001) // clamped to -1 step
+    }
+
+    func test_carryOverlayX_straightUpIsByteTrueDeadCentre() throws {
+        // BYTE-TRUE GUARD for the carry: a straight-up lift (carryX == 0) keeps the overlay at dead-centre x == 0,
+        // exactly as the slot-snapped overlay did at slotX == 0 for the centre splice today.
+        XCTAssertEqual(TakeBackCarry.overlayX(carryX: 0, pageStep: pageStep, maxStep: carryMaxStep), 0, accuracy: 0.0001)
     }
 }

@@ -96,10 +96,11 @@ struct DryingLine: View {
     /// can set up the live flight before the gap opens (the reel does not move — splice-where-you-are, item 1).
     /// Default no-op for any caller that only wants the release behaviour.
     var onTakeBackBegan: (UUID) -> Void = { _ in }
-    /// The live take-back lift, normalised 0…1 toward the commit threshold, AND the finger's horizontal drift
-    /// (pt) during the lift (issue #153 items 4/1). Streamed every vertical `onChanged` tick so the host opens
-    /// the strip's gap proportionally, flies the rising print into it, and STEERS the splice side (left/right of
-    /// the current centre) by the drift.
+    /// The live take-back lift, normalised 0…1 toward the commit threshold, AND the finger's horizontal CARRY
+    /// (pt) during the lift (issue #153 items 4/1/27). Streamed every vertical `onChanged` tick so the host opens
+    /// the strip's gap proportionally, CARRIES the rising print in x with the finger, and parts the centre on the
+    /// HOVER side the carry implies (left/right of the current centre — the hand-carry, item 27). The carry is
+    /// measured from the pivot baseline when a scrub pivoted into the take-back, else from the drag origin.
     var onTakeBackProgress: (UUID, CGFloat, CGFloat) -> Void = { _, _, _ in }
     /// The take-back was RELEASED SHORT of the threshold (issue #153 item 4): the host closes the opened gap
     /// back down (reversible). Distinct from `onTakeBack`, which completes it.
@@ -178,6 +179,13 @@ struct DryingLine: View {
     /// holds the drag's `translation.height` captured at the pivot, subtracted from later ticks so the lift
     /// starts at zero where the finger pivoted. nil unless a pivot has happened this drag.
     @State private var pivotLiftBaseline: CGFloat? = nil
+    /// THE HORIZONTAL companion of `pivotLiftBaseline` (issue #153 item 27 — the hand-carry). When a scrub pivots
+    /// into a take-back the finger has ALREADY swept sideways, so the carry's `driftX` must be measured from the
+    /// pivot point, not the drag origin — else the print would jump to one edge the instant the lift begins. This
+    /// holds the drag's `translation.width` at the pivot, subtracted from later ticks so the carry starts at zero
+    /// where the finger pivoted. nil for a normal vertical drag (the carry is then measured from the origin,
+    /// which for a vertically-locked drag is already near the lift start).
+    @State private var pivotDriftBaseline: CGFloat? = nil
     /// The SCREEN-LOWEST point (largest y) the finger reached while scrubbing — the anchor the pivot's upward
     /// travel is measured against, so only a genuine lift off the scrub fires the fetch. Reset per drag.
     @State private var scrubAnchorY: CGFloat? = nil
@@ -358,17 +366,22 @@ struct DryingLine: View {
                         takeBackIndex = i
                         scrubbing = false
                         pivotLiftBaseline = value.translation.height
+                        pivotDriftBaseline = value.translation.width   // the carry starts at zero where it pivots (item 27)
                         // Stream the baseline-relative lift (zero at the pivot instant); `began` fires on the
-                        // next genuine upward tick, the same discipline as a fresh vertical drag.
+                        // next genuine upward tick, the same discipline as a fresh vertical drag. The carry x is
+                        // likewise zero at the pivot (driftX measured from the pivot baseline).
                         takeBackLift = 0
-                        streamTakeBack(translationHeight: 0, driftX: value.translation.width)
+                        streamTakeBack(translationHeight: 0, driftX: 0)
                     }
                 case .vertical:
                     // TAKE-BACK lift, measured from the pivot baseline if a scrub pivoted into this (item 3),
                     // else from the drag origin. Clamp downward drag to 0 so the focused print rises, never sags.
                     let lift = value.translation.height - (pivotLiftBaseline ?? 0)
                     takeBackLift = min(0, lift)
-                    streamTakeBack(translationHeight: lift, driftX: value.translation.width)
+                    // THE HAND-CARRY (item 27): the horizontal drift the print is carried by — from the pivot
+                    // baseline if a scrub pivoted in, else the drag origin — so the print follows the finger in x.
+                    let carryX = value.translation.width - (pivotDriftBaseline ?? 0)
+                    streamTakeBack(translationHeight: lift, driftX: carryX)
                 case .none:
                     break
                 }
@@ -453,11 +466,12 @@ struct DryingLine: View {
         }
     }
 
-    /// Reset the per-drag locals at the end of every line drag (the axis, the pivot baseline, the scrub anchor).
-    /// `scrubFocus` is deliberately NOT reset here — the linger window owns it.
+    /// Reset the per-drag locals at the end of every line drag (the axis, the pivot lift + drift baselines, the
+    /// scrub anchor). `scrubFocus` is deliberately NOT reset here — the linger window owns it.
     private func resetDragLocals() {
         lineAxis = .none
         pivotLiftBaseline = nil
+        pivotDriftBaseline = nil
         scrubAnchorY = nil
     }
 }

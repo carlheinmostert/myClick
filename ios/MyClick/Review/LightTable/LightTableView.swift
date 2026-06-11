@@ -200,24 +200,35 @@ struct LightTableView: View {
     @State private var liveTakeBack: LiveTakeBack?
 
     /// How far the strip's gap has parted for the live take-back (0…1), driven directly by the lift fraction
-    /// every tick (issue #153 item 4). At 0 the strip is closed; at 1 the frames at/after the SPLICE slot have
-    /// slid one full page step right, vacating that slot for the returning print. The inverse of the keep/cut
-    /// heal — `takeBackOpenShift` reads it. Reversible: dropping the finger drives it back to 0.
+    /// every tick (issue #153 item 4). At 0 the strip is closed; at 1 the frames the open vacates have slid one
+    /// full page step out on the HOVER side, vacating that slot for the returning print. The inverse of the
+    /// keep/cut heal — `takeBackOpenShift` reads it. Reversible: dropping the finger drives it back to 0.
     @State private var takeBackOpen: CGFloat = 0
 
-    /// SPLICE-WHERE-YOU-ARE (issue #153 item 1 — Carl: "it should be sensitive to where I am… right now it
+    /// THE LIVE HAND-CARRY POSITION (issue #153 item 27, Carl: "move it horizontally, and then that side of the
+    /// center picture must open up"). The carried print's horizontal position relative to dead-centre, in the
+    /// strip's centred frame — the finger's horizontal drift during the lift, fed straight in so the print is
+    /// carried 1:1 with the hand. 0 == dead-centre (a straight-up lift, byte-true). The rise overlay tracks THIS
+    /// in x (via `TakeBackCarry.overlayX`) and the side it implies steers which way the strip parts (the gap-open
+    /// reads `takeBackCarrySide`). Driven to 0 at rest and as the commit lands the print at its new-centre slot.
+    @State private var takeBackCarryX: CGFloat = 0
+
+    /// SPLICE-WHERE-YOU-ARE (issue #153 items 1/27 — Carl: "it should be sensitive to where I am… right now it
     /// resets the filmstrip to some predetermined point which is weird"). The absolute insertion slot in
-    /// `negativeFrames` the live take-back is parting open. The reel NEVER repositions on a take-back any more
-    /// (the far-jump pre-roll is gone): the returning print splices ADJACENT to the current centre, steered by
-    /// the finger's horizontal drift during the lift — straight-up / left-drift inserts BEFORE the centre (the
-    /// print becomes the new centre, the old centre steps right); right-drift past the threshold inserts AFTER
-    /// it. `takeBackOpenShift` parts the strip at THIS slot and the rise overlay rises into it. nil at rest.
+    /// `negativeFrames` the live take-back is parting open. The reel NEVER repositions on a take-back (the
+    /// far-jump pre-roll is gone): the returning print splices ADJACENT to the current centre, resolved from the
+    /// carry's HOVER side — straight-up / left hover inserts BEFORE the centre (the print becomes the new centre,
+    /// the old centre steps right); a right hover inserts AFTER it. `takeBackOpenShift` parts the strip on the
+    /// hover side and the rise overlay is carried into it. nil at rest.
     @State private var takeBackSpliceSlot: Int?
 
-    /// The horizontal travel (pt) during a take-back lift past which the splice steers to the RIGHT of the
-    /// current centre (issue #153 item 1). Below it (straight up, or a left drift) the print splices before the
-    /// centre and becomes the new centre. First-pass; Carl tunes on device.
-    private let spliceSteerThreshold: CGFloat = 40
+    /// The deadband of stillness around dead-centre (pt) — within it the carry reads as a straight-up `.centre`
+    /// splice (byte-true to today), past it the strip parts left or right with the hand (issue #153 item 27).
+    /// First-pass; Carl tunes on device.
+    private let carryDeadband: CGFloat = 40
+    /// The maximum horizontal reach of the rise overlay, in page steps each way (issue #153 item 27) — the
+    /// carried print can travel up to one slot left or right of dead-centre, the normal splice reach.
+    private let carryMaxStep: CGFloat = 1
 
     /// Bumped by `resetInFlightGestures()` to RE-MINT the `DryingLine` (it rides this in the line's `.id`).
     /// A `DragGesture` that iOS CANCELS mid-flight (an incoming call, Control Center, the app switcher) does
@@ -536,20 +547,26 @@ struct LightTableView: View {
                                        pageStep: pageStep, heal: effectiveHeal)
     }
 
-    /// The LIVE take-back gap-open shift for the frame at absolute `index` (issue #153 items 1/4). The INVERSE
-    /// of the heal: while a continuous take-back is in flight the SPLICE slot must VACATE so the returning print
-    /// can rise into it, so every frame at or after the splice slot (`takeBackSpliceSlot` — at or one past the
-    /// current centre, steered by the finger's drift; NO far-jump pre-roll) slides one page step RIGHT,
-    /// proportional to `takeBackOpen`. At `takeBackOpen == 1` the tail sits exactly one step out — pixel-
-    /// identical to where the post-`unkeepSplice` `restX` will place it once the print becomes the centre — so
-    /// the release-time model move is a no-op slide and nothing jumps. Gated on `liveTakeBack` so it is zero at
-    /// rest and during a committed take-back, where `restX` already carries the open.
+    /// The HOVER SIDE of the live carry (issue #153 item 27) — which way the carried print is leaning, derived
+    /// from `takeBackCarryX` with the `carryDeadband` of stillness so a near-straight lift reads `.centre`. The
+    /// gap-open and the rise overlay both read this so the part and the carry never disagree.
+    private var takeBackCarrySide: TakeBackCarry.Side {
+        TakeBackCarry.side(carryX: takeBackCarryX, deadband: carryDeadband)
+    }
+
+    /// The LIVE take-back gap-open shift for the frame at absolute `index` (issue #153 items 1/4/27). The INVERSE
+    /// of the heal: while a continuous take-back is in flight the strip must VACATE a slot on the HOVER side so
+    /// the carried print can settle into it, MIRRORED about the centre line (item 27, Carl: "that side of the
+    /// center picture must open up"). A `.centre`/`.left` hover parts the centre + its right tail RIGHT (the
+    /// byte-true straight-up open — room opens on the left); a `.right` hover parts the centre + its left tail
+    /// LEFT (room opens on the right). Proportional to `takeBackOpen`; at `takeBackOpen == 1` the parting tail
+    /// sits exactly one step out — pixel-identical to where the post-`unkeepSplice` `restX` will place it once
+    /// the print becomes the centre (the seamless swap, pinned in the carry hand-off tests). Gated on
+    /// `liveTakeBack` so it is zero at rest and during a committed take-back, where `restX` already carries it.
     private func takeBackOpenShift(index: Int) -> CGFloat {
         guard takeBackOpen > 0, liveTakeBack != nil else { return 0 }
-        let slot = takeBackSpliceSlot ?? session.currentIndex
-        // Only the splice slot and everything to its right part outward; the left tail is already at rest.
-        guard index - slot >= 0 else { return 0 }
-        return takeBackOpen * pageStep
+        return TakeBackCarry.gapOpenShift(index: index, currentIndex: session.currentIndex,
+                                          side: takeBackCarrySide, open: takeBackOpen, pageStep: pageStep)
     }
 
     /// The plates butt FLUSH — no inter-plate gap — so the three plates read as one continuous strip of
@@ -1153,11 +1170,13 @@ struct LightTableView: View {
         // item 4), or from the committed `takeBackFlight` once released — the same pixels either way, so the
         // hand-off across release shows no swap. Present whenever a take-back (live or committed) is in flight.
         if let render = liveTakeBack?.render ?? takeBackFlight?.render {
-            // The print rises into the SPLICE slot (issue #153 item 1), which may be the current centre (a
-            // left/straight-up splice) or one slot to its right (a right drift). The horizontal offset places
-            // the rising overlay at that slot relative to centre; the labels read the slot's position.
+            // THE HAND-CARRY (issue #153 item 27). The print is CARRIED — it tracks the finger in x (the live
+            // `takeBackCarryX`, clamped to one slot each way) as well as y (the lift-driven rise), like a
+            // physical print lifted off the line. The labels read the splice slot the carry resolves to. On
+            // commit `takeBackCarryX` is driven to 0 (the new-centre landing) so the print settles dead-centre
+            // — pixel-identical to where `restX` then holds it.
             let slot = takeBackSpliceSlot ?? session.currentIndex
-            let slotX = CGFloat(slot - session.currentIndex) * pageStep
+            let carryX = TakeBackCarry.overlayX(carryX: takeBackCarryX, pageStep: pageStep, maxStep: carryMaxStep)
             NegativeTrimFrame(frameNumber: positionTop(at: slot),
                               positionLabel: positionBottom(at: slot)) {
                 Image(decorative: render, scale: 1, orientation: .up)
@@ -1167,10 +1186,10 @@ struct LightTableView: View {
             .frame(width: plateSize.width, height: plateSize.height)
             // Grow from the line thumb's footprint to a full plate as it rises.
             .scaleEffect(takeBackStartScale + (1 - takeBackStartScale) * takeBackRise, anchor: .center)
-            // Travel from the drying-line slot up to the splice slot. `(1 - rise)` so rise == 1 lands on slot;
-            // the horizontal `slotX` lands it at the parted slot (centre for a left splice, one step right for
-            // a right splice).
-            .offset(x: slotX, y: takeBackStartYLocal * (1 - takeBackRise))
+            // Carry the print in BOTH axes: x tracks the finger (`carryX`), y rises from the drying-line slot
+            // (`(1 - rise)` so rise == 1 lands at the strip row). At rise/carry settled the print sits where the
+            // real plate will be revealed (the pixel-aligned swap).
+            .offset(x: carryX, y: takeBackStartYLocal * (1 - takeBackRise))
             // Above the strip's plates (the parting neighbours read beneath the rising print).
             .zIndex(4)
         }
@@ -1314,13 +1333,14 @@ struct LightTableView: View {
     /// rest), so both interruption sites call it unconditionally. Bumping `gestureResetTick` re-mints the
     /// `DryingLine` so its own private lift state (unreachable from here) comes back at rest too.
     private func resetInFlightGestures() {
-        // Live take-back (the wave-new surface, item 4): the open, the rise overlay, the snapshot/flight, the
-        // splice slot (item 1).
+        // Live take-back (the wave-new surface, items 4/27): the open, the rise overlay, the snapshot/flight, the
+        // splice slot (item 1), the hand-carry x (item 27).
         liveTakeBack = nil
         takeBackFlight = nil
         takeBackSpliceSlot = nil
         takeBackOpen = 0
         takeBackRise = 0
+        takeBackCarryX = 0
         // Live cut: the in-flight shred + its snapshot + the release-leg heal boost + the empty-band cutoff arm
         // + the one-shot tear haptic.
         shred = nil
@@ -1664,26 +1684,30 @@ struct LightTableView: View {
         guard !reduceMotion else { return }          // RM: no live phase — the release does the whole move
         guard let kept = session.keptFrames.first(where: { $0.id == id }) else { return }
         liveTakeBack = LiveTakeBack(id: id, render: kept.render)
-        // Splice at the current view — default to inserting BEFORE the centre (print becomes the new centre).
-        // The reel does not move; the drift in `takeBackProgress` steers this left/right.
-        takeBackSpliceSlot = TakeBackLift.spliceSlot(currentIndex: session.currentIndex, driftX: 0,
-                                                     threshold: spliceSteerThreshold)
+        // The carry starts dead-centre (a straight-up lift); `takeBackProgress` carries it left/right with the
+        // finger (issue #153 item 27). The reel does not move — splice-where-you-are.
+        takeBackCarryX = 0
+        takeBackSpliceSlot = TakeBackCarry.spliceSlot(currentIndex: session.currentIndex, carryX: 0,
+                                                      deadband: carryDeadband)
         takeBackOpen = 0
         takeBackRise = 0
     }
 
-    /// TAKE-BACK PROGRESS (issue #153 items 1/4) — the live, hand-driven half. Called every tick with the lift
-    /// fraction 0…1 toward the commit threshold AND the finger's horizontal drift (issue #153 item 1). The drift
-    /// re-steers the SPLICE slot left/right of the current centre, then the strip's gap parts proportionally at
-    /// that slot (`takeBackOpen`) — the slot and its right tail slide outward via `takeBackOpenShift` — and the
-    /// rising print travels up into that vacant slot in lock-step (`takeBackRise`). Set DIRECTLY (no
-    /// `withAnimation`) so it tracks the finger 1:1; dropping the finger drives the fraction back down and the
-    /// gap closes with the hand (reversible). No-op if the live flight isn't set (RM, or a stale id).
+    /// TAKE-BACK PROGRESS (issue #153 items 1/4/27) — the live, hand-driven half. Called every tick with the
+    /// lift fraction 0…1 toward the commit threshold AND the finger's horizontal drift (the carry position).
+    /// THE FULL HAND-CARRY (item 27): the print is CARRIED in x with the finger (`takeBackCarryX = driftX`), so
+    /// the rise overlay tracks the hand horizontally; the carry's HOVER SIDE steers which way the strip parts
+    /// (`takeBackOpenShift` reads `takeBackCarrySide`) and resolves the splice slot; and the gap parts
+    /// proportionally with the lift (`takeBackOpen`). Crossing the centre line mid-carry swaps the side smoothly
+    /// (the side is recomputed from `driftX` every tick — no snap). Set DIRECTLY (no `withAnimation`) so it all
+    /// tracks the finger 1:1; dropping the finger drives the fraction back down and the gap closes with the hand
+    /// (reversible — item 9 preserved). No-op if the live flight isn't set (RM, or a stale id).
     private func takeBackProgress(_ id: UUID, _ fraction: CGFloat, _ driftX: CGFloat) {
         guard liveTakeBack?.id == id else { return }
-        // Re-steer the splice side with the drift (the reel never moves).
-        takeBackSpliceSlot = TakeBackLift.spliceSlot(currentIndex: session.currentIndex, driftX: driftX,
-                                                     threshold: spliceSteerThreshold)
+        // Carry the print with the finger; the hover side re-resolves the splice slot (the reel never moves).
+        takeBackCarryX = driftX
+        takeBackSpliceSlot = TakeBackCarry.spliceSlot(currentIndex: session.currentIndex, carryX: driftX,
+                                                      deadband: carryDeadband)
         let f = min(max(fraction, 0), 1)
         takeBackOpen = f
         takeBackRise = f
@@ -1718,6 +1742,7 @@ struct LightTableView: View {
             takeBackSpliceSlot = nil
             takeBackOpen = 0
             takeBackRise = 0
+            takeBackCarryX = 0
             return
         }
         // The hand-driven open is in flight. Hold the print render so the overlay keeps its pixels across the
@@ -1734,6 +1759,7 @@ struct LightTableView: View {
             takeBackSpliceSlot = nil
             takeBackOpen = 0
             takeBackRise = 0
+            takeBackCarryX = 0
             return
         }
         takeBackFlight = TakeBackFlight(id: id, render: render)
@@ -1752,6 +1778,7 @@ struct LightTableView: View {
             takeBackSpliceSlot = nil // the model now holds the splice position; the live slot is done
             takeBackOpen = 0         // restX now carries it; this drops the live shift in the same beat
             takeBackRise = 1         // the overlay completes its rise to dead-centre / full size
+            takeBackCarryX = 0       // the carried print slides home to the new centre (carry hands to restX 0)
         }
         // Landing: pixel-aligned swap to the real plate + soft haptic, scheduled to the completion.
         DispatchQueue.main.asyncAfter(deadline: .now() + dur) {
@@ -1782,6 +1809,7 @@ struct LightTableView: View {
         withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.26)) {
             takeBackOpen = 0
             takeBackRise = 0
+            takeBackCarryX = 0       // the carried print drifts back to dead-centre as the gap closes (item 27)
         }
         takeBackSpliceSlot = nil
         // Drop the live flight once the close settles, so the overlay unmounts at the line (rise 0), where it is

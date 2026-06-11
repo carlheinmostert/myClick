@@ -760,11 +760,16 @@ struct LightTableInspectEditor: View {
     /// Which selected handle (if any) a drag-start point grabs — RESIZE is checked first because the two handle
     /// rects can overlap under the slop cushion and resize is the more specific intent. nil falls through to the
     /// pan/slide branches. Only meaningful while a manual face is selected and editable (no handles render
-    /// otherwise, so both rects are `.null` and never match).
+    /// otherwise, so both rects are `.null` and never match). One-line forward to the pure `MarkerDrag.routedHandle`
+    /// so the single-owner routing DECISION (resize-first, then move, else fall-through) is the regression-checked
+    /// seam, not a view-body detail — and the pure result maps back to the view's `MarkerHandleKind`.
     private func handleHit(at point: CGPoint) -> MarkerHandleKind? {
-        if MarkerDrag.hitsHandle(point, handleRect: resizeHandleRect, slop: handleHitSlop) { return .resize }
-        if MarkerDrag.hitsHandle(point, handleRect: moveHandleRect, slop: handleHitSlop) { return .move }
-        return nil
+        switch MarkerDrag.routedHandle(start: point, moveRect: moveHandleRect,
+                                       resizeRect: resizeHandleRect, slop: handleHitSlop) {
+        case .resize: return .resize
+        case .move:   return .move
+        case .none:   return nil
+        }
     }
 
     /// Commit the selected face's CURRENT rect as the drag anchor — the cumulative translation applies to THIS

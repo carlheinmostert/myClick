@@ -206,6 +206,52 @@ enum Kerf {
     }
 }
 
+// MARK: - the shred pass-through formation (item 26 — straight-through, no wave stagger)
+
+/// THE SHRED FEED FORMATION (issue #153 item 26, Carl 2026-06-11). Once the kerf (`Kerf`, item 24) has decided
+/// WHERE the 13 shreds are, this decides HOW they leave — and the answer is: in rigid formation, all together.
+///
+/// Carl, verbatim: "when the shredder hits, currently there's a wave distribution of the shreds through the
+/// lasers, which is not actually aligned to physics. If this was a real-world example, the shreds would move to
+/// the other side at the same height, literally across the screen, not in this wave pattern."
+///
+/// WHAT WAS WRONG. The cut used to apply a PER-SHRED stagger: each shred's effective progress was the global
+/// progress MINUS a per-index delay (`delay(i) == i * staggerStep`), so shred 0 led, shred 12 trailed, and the
+/// extra lift `staggered(i) * extraLift` differed across the comb — the shreds fanned up in a diagonal WAVE,
+/// higher on one side than the other at the same instant. That is not how a strip of film fed straight up
+/// through a horizontal laser row behaves: the whole strip is rigid, so every shred crosses the beam line at
+/// the same moment and rises by the same amount. The stagger was a borrowed paper-shredder flourish, not the
+/// physics of this room.
+///
+/// WHAT IT IS NOW. There is NO per-shred phase. Every shred shares the SAME global feed progress, so they all
+/// lift by the SAME amount and emerge on the far side AT THE SAME HEIGHT — a rigid comb that translates straight
+/// up, separated only by the kerf channels (`Kerf`, item 24, unchanged: same channels, widths, sparks). The
+/// only horizontal structure is the kerf; the vertical motion is uniform. This namespace is the (tiny but
+/// load-bearing) law that the lift is a pure function of the GLOBAL progress and is INDEPENDENT of the shred
+/// index — pinned so a future wave can never silently reintroduce a per-index phase.
+///
+/// THE KNIT IS PRESERVED BY CONSTRUCTION. At `progress == 0` the extra lift is `0` for every shred (it always
+/// was — `0 * extraLift == 0`), so the rest comb is pixel-identical to before; the parent's pull-back heal still
+/// closes the strip whole. Retiring the stagger only changes the IN-FLIGHT distribution, never the rest state.
+enum ShredFormation {
+    /// The EXTRA upward lift (past the feed itself) of EVERY shred at the given global feed `progress` — a single
+    /// value for the whole comb, INDEPENDENT of the shred index (item 26: rigid formation, same height). Linear in
+    /// progress and floored at 0 (a degenerate negative progress can't push the comb downward). `progress` is the
+    /// fed-through fraction (0 at first beam contact, 1 once the whole plate has passed); `extraLift` is the past-
+    /// the-beam over-travel that carries the shreds off the screen top. Because there is no `i`, two shreds at the
+    /// same progress lift identically — the regression the test pins against the old per-index `staggeredProgress`.
+    static func extraLift(progress: Double, extraLift: CGFloat) -> CGFloat {
+        max(0, CGFloat(progress)) * extraLift
+    }
+
+    /// The shred FADE at the given global feed `progress` — `1 - progress`, clamped to [0, 1], the SAME for every
+    /// shred (item 26: the comb fades as one body, not in a per-index wave). At `progress == 0` the comb is fully
+    /// opaque (the knit/rest state); at `progress == 1` it has faded out as it clears the screen top.
+    static func opacity(progress: Double) -> Double {
+        min(max(1 - progress, 0), 1)
+    }
+}
+
 // MARK: - the fit-to-width drying line (the scrubber)
 
 /// The drying line's FIT-TO-WIDTH scrubber layout — the compressed centre-to-centre pitch, the centred run, and
@@ -501,6 +547,33 @@ enum MarkerDrag {
         guard handleRect.width > 0, handleRect.height > 0 else { return false }
         return handleRect.insetBy(dx: -slop, dy: -slop).contains(point)
     }
+
+    /// Which handle a container drag's START location grabs — the SINGLE-OWNER ROUTING DECISION (item 14). The
+    /// container owns the gesture, so a drag that begins inside a visible handle's screen rect is dispatched to
+    /// move/resize; a drag that begins anywhere else (`.none`) falls through to the existing pan/slide behaviour
+    /// byte-for-byte. This is the whole un-starving fix expressed as one pure predicate: the routing is decided
+    /// by GEOMETRY at the drag start, never by gesture priority, so a descendant handle drag can never be starved.
+    ///
+    /// RESIZE IS CHECKED FIRST. The move and resize glyphs sit side by side in the handle row and their slop-
+    /// inflated rects can OVERLAP; in the overlap zone the more specific intent (resize) wins, so a drag that
+    /// could be either always grows the region rather than ambiguously moving it. A `.null` rect (no handle
+    /// rendered — nothing selected) never matches, so the decision is `.none` and the drag pans/slides as before.
+    ///
+    /// ZOOM-INDEPENDENT BY CONSTRUCTION. Both the handle rects and the drag-start location are resolved in the
+    /// loupe's CONTAINER coordinate space (`frame(in: .named(loupeSpace))` / a `.named(loupeSpace)` drag), which
+    /// sits ABOVE the aperture's `scaleEffect(zoom)`/`offset(pan)` — so the same screen point routes the same way
+    /// at fit, 2x, or 8x. The decision takes no zoom argument precisely because it must not depend on one; the
+    /// pixels-per-point mapping that DOES depend on zoom happens later, in `imageDelta`, once the handle is owned.
+    enum HandleTarget: Hashable { case move, resize, none }
+
+    /// Resolve the routing decision for a drag-start `point` against the selected face's MOVE and RESIZE handle
+    /// rects (each in container space; `.null` when no handle is rendered). Resize is tested first (see above), so
+    /// an overlapping start grabs resize; then move; else `.none` (fall through to pan/slide). Pure over `hitsHandle`.
+    static func routedHandle(start point: CGPoint, moveRect: CGRect, resizeRect: CGRect, slop: CGFloat) -> HandleTarget {
+        if hitsHandle(point, handleRect: resizeRect, slop: slop) { return .resize }
+        if hitsHandle(point, handleRect: moveRect, slop: slop) { return .move }
+        return .none
+    }
 }
 
 // MARK: - the take-back lift mapping
@@ -553,5 +626,92 @@ enum TakeBackLift {
         upTravel <= -travelThreshold
             && upVelocity <= -upVelocityThreshold
             && abs(horizontalVelocity) < horizontalCalm
+    }
+}
+
+// MARK: - the take-back HAND-CARRY (Carl item 27 — carry the print in BOTH axes; the gap opens on the hover side)
+
+/// THE TAKE-BACK HAND-CARRY (issue #153 item 27, Carl: "We need to be able to move it off [the washing line] and
+/// move it horizontally, and then that side of the center picture must open up"). Today the lifted print rises
+/// STRAIGHT UP into a slot-snapped x and a horizontal drift only flips an invisible binary splice-side toggle —
+/// so a left carry never moves the print left (the asymmetry Carl found). This namespace is the pure law of the
+/// FULL carry: the print follows the finger in x as well as y, the strip parts LIVE on whichever side of the
+/// centre frame the print currently hovers, crossing the centre line mid-carry SWAPS the gap side smoothly, and
+/// a straight-up lift (no horizontal drift) stays BYTE-TRUE to today's centre splice.
+///
+/// COORDINATES. `carryX` is the print's horizontal position relative to dead-centre, in the strip's centred
+/// frame (0 == dead-centre, positive == right of centre). The view feeds the finger's horizontal drift during
+/// the lift straight in as `carryX` (the print is carried 1:1 with the hand). `pageStep` is the centre-to-centre
+/// plate stride; one slot to the right of centre sits at `+pageStep`, one to the left at `-pageStep`.
+///
+/// THE SIDE. A small `deadband` around dead-centre keeps a near-straight lift reading as `.centre` — and the
+/// `.centre` geometry is byte-identical to today (the centre + its right tail part right, vacating the centre
+/// slot, the print splices at the current centre). Past the deadband the carry reads `.left` or `.right`, and
+/// the gap MIRRORS Carl's law (item 27): a RIGHT carry parts the centre LEFT (its left tail slides left,
+/// vacating the slot just right of centre — room opens on the right, where the print is); a LEFT carry parts
+/// the centre RIGHT (its right tail slides right, vacating the slot just left of centre — room opens on the
+/// left). The two directions are exact reflections about the centre line, and `.left` shares the byte-true
+/// `.centre` geometry (both part the right tail right) so a near-straight lift never jolts as it settles.
+enum TakeBackCarry {
+    /// Which side of the centre frame the carried print is hovering over.
+    enum Side: Equatable { case left, centre, right }
+
+    /// The hover side from the carry position, with a `deadband` of stillness around dead-centre so a
+    /// near-straight lift reads `.centre` (and so splices byte-true to today). Past `+deadband` it is `.right`;
+    /// past `-deadband` it is `.left`. Exactly at the deadband edges it is still `.centre` (inclusive), so the
+    /// side only flips once the finger has clearly committed to a direction — no jitter at the boundary.
+    static func side(carryX: CGFloat, deadband: CGFloat) -> Side {
+        if carryX > deadband { return .right }
+        if carryX < -deadband { return .left }
+        return .centre
+    }
+
+    /// The insertion slot in the PRE-insert `negativeFrames` for the returning print, resolved from the hover
+    /// side. `.centre` and `.left` insert BEFORE the current centre (slot == `currentIndex`) — the returning
+    /// print becomes the new centre and the old centre steps to its right; `.right` inserts AFTER the current
+    /// centre (slot == `currentIndex + 1`) — the print lands one slot right and becomes the new centre, the old
+    /// centre to its left. Floored at 0 (the head can't splice below the first negative). This is the SAME slot
+    /// semantics the byte-true straight-up path uses today; the difference Lane C adds is that a `.right` carry
+    /// now carries the print right (via `overlayX`) and parts the centre LEFT (via `gapOpenShift`), where the
+    /// asymmetric old path moved the print a full step but a `.left` carry moved it nowhere — the asymmetry fix.
+    static func spliceSlot(currentIndex: Int, carryX: CGFloat, deadband: CGFloat) -> Int {
+        let slot = side(carryX: carryX, deadband: deadband) == .right ? currentIndex + 1 : currentIndex
+        return max(0, slot)
+    }
+
+    /// THE SIGNED GAP-OPEN SHIFT for the frame at absolute `index` (issue #153 item 27). The strip parts to make
+    /// room on the HOVER side, proportional to `open` (0…1, the lift fraction), MIRRORED about the centre line:
+    ///   - `.centre` / `.left`: the centre + its RIGHT tail slide RIGHT — frames at `index >= currentIndex` move
+    ///     `+open * pageStep`, vacating the slot at (and left of) the centre. The print splices at `currentIndex`
+    ///     and becomes the new centre. This branch is byte-identical to today's `takeBackOpenShift` (frames
+    ///     at/after the centre part right), so a straight-up lift is unchanged and a left carry opens the gap on
+    ///     the LEFT exactly as Carl asked ("print left of centre -> parts right").
+    ///   - `.right`: the centre + its LEFT tail slide LEFT — frames at `index <= currentIndex` move
+    ///     `-open * pageStep`, vacating the slot just right of centre. The print splices at `currentIndex + 1`.
+    ///     The exact reflection of the centre case — "print right of centre -> the centre picture parts LEFT".
+    /// At `open == 1` the parting tail sits exactly one full step out on its side, pixel-identical to where the
+    /// post-`unkeepSplice` `restX` places it once the print becomes the centre (proven in the hand-off tests),
+    /// so the release hand-off is a no-op slide. `open <= 0` (closed / lowered back) returns 0 on every frame —
+    /// the reversible close that preserves item 9 (lowering without release reverses everything, streamed).
+    static func gapOpenShift(index: Int, currentIndex: Int, side: Side,
+                             open: CGFloat, pageStep: CGFloat) -> CGFloat {
+        guard open > 0 else { return 0 }
+        switch side {
+        case .centre, .left:
+            return index >= currentIndex ? open * pageStep : 0       // centre + right tail part right
+        case .right:
+            return index <= currentIndex ? -open * pageStep : 0      // centre + left tail part left
+        }
+    }
+
+    /// THE RISE OVERLAY'S HORIZONTAL OFFSET — the carried print's x in the strip's centred frame, tracking the
+    /// finger (`carryX`) so the print follows the hand in x as well as y (issue #153 item 27 — "carried like a
+    /// physical print"). Clamped to `±maxStep * pageStep` so a wild horizontal fling can't carry the print past
+    /// the slot it would splice into (it can travel up to `maxStep` slots out — one step each way is the normal
+    /// reach). At `carryX == 0` this is 0 (dead-centre) — the straight-up rise is byte-true. The vertical half of
+    /// the carry stays the lift-driven rise the view already computes; this is purely the horizontal track.
+    static func overlayX(carryX: CGFloat, pageStep: CGFloat, maxStep: CGFloat) -> CGFloat {
+        let limit = maxStep * pageStep
+        return min(limit, max(-limit, carryX))
     }
 }

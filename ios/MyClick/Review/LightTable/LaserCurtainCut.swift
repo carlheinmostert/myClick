@@ -56,12 +56,12 @@ struct LaserCurtainCut: View {
     let releasing: Bool
     let reduceMotion: Bool
 
-    /// How many shreds there are this cut (== `shredRects.count`, the 13 kerf shreds). Drives the per-shred
-    /// stagger so the slices don't all leave at once and the last still completes by `progress == 1`.
+    /// How many shreds there are this cut (== `shredRects.count`, the 13 kerf shreds). They all feed through the
+    /// beam together (issue #153 item 26 — rigid formation, no per-shred phase), so this only sizes the loop.
     private var shredCount: Int { shredRects.count }
-    /// Extra per-shred lift past the feed itself, so the shreds accelerate up and clear the screen as they
-    /// finish. Sized to leave the visible area from the beam; the shreds fade as they go, so over-travel is
-    /// invisible. Tunable on device.
+    /// Extra lift past the feed itself — the SAME for every shred (issue #153 item 26), so the comb accelerates
+    /// up and clears the screen in rigid formation. Sized to leave the visible area from the beam; the shreds
+    /// fade as they go, so over-travel is invisible. Tunable on device.
     private let extraLift: CGFloat = 520
 
     /// The feed fraction at which the picture aperture's bottom edge has fully crossed up past the beam — past
@@ -129,13 +129,14 @@ struct LaserCurtainCut: View {
 
     // MARK: above the beam — the lifting kerf shreds
 
-    /// The kerf SHREDS at the plate's feed position, masked to show only what is ABOVE the beam, each lifting
-    /// off with a deterministic per-shred rotation/stagger and fading as it leaves. Each shred is positioned at
-    /// its REAL kerf rect (issue #153 item 24) so the vaporised channels sit between them and the slices are
-    /// physically narrower than a clean split. The mask is what makes the shreds appear to PEEL off the picture
-    /// exactly at the beam line: only the fed-through portion shows here, the rest is still the intact plate
-    /// below. Positioned absolutely (a ZStack with per-shred `position`) rather than an HStack, because the kerf
-    /// gaps mean the slices no longer butt edge-to-edge.
+    /// The kerf SHREDS at the plate's feed position, masked to show only what is ABOVE the beam, all lifting off
+    /// TOGETHER in rigid formation — same lift, same height, same fade (issue #153 item 26 — the film feeds
+    /// straight through; there is no per-shred wave stagger). Each shred is positioned at its REAL kerf rect
+    /// (issue #153 item 24) so the vaporised channels sit between them and the slices are physically narrower
+    /// than a clean split. The mask is what makes the shreds appear to PEEL off the picture exactly at the beam
+    /// line: only the fed-through portion shows here, the rest is still the intact plate below. Positioned
+    /// absolutely (a ZStack with per-shred `position`) rather than an HStack, because the kerf gaps mean the
+    /// slices no longer butt edge-to-edge.
     private var stripsAboveBeam: some View {
         ZStack(alignment: .topLeading) {
             ForEach(0..<shredCount, id: \.self) { i in
@@ -150,22 +151,20 @@ struct LaserCurtainCut: View {
     @ViewBuilder
     private func stripView(_ i: Int) -> some View {
         let rect = shredRects[i]
-        let staggered = staggeredProgress(i)
-        // Lift off PAST the feed itself (the feed already raised them with the plate); accelerate and fade.
-        let lift = -staggered * extraLift
-        let rot = rotation(i) * staggered
         if i < strips.count, let shred = strips[i] {
-            // The per-shred transforms (rotation about the shred's OWN centre, the lift, the fade) apply to the
-            // SIZED shred FIRST; `.position` then anchors the transformed shred at its kerf-rect x within the
-            // plate frame, so the vaporised channels sit as gaps between the slices (issue #153 item 24). Order
-            // matters: positioning before transforming would rotate about the whole plate's centre, not the
-            // shred's — the slices would fan around the plate instead of each tumbling on its own axis.
+            // RIGID FORMATION (issue #153 item 26). The lift and the fade are a pure function of the GLOBAL feed
+            // `progress` (`ShredFormation`), the SAME for every shred — no per-index delay, no per-index rotation
+            // tumble — so the whole comb crosses the beam together and emerges on the far side AT THE SAME HEIGHT,
+            // like a strip of film fed straight up. The only horizontal structure is the kerf: `.frame` sizes the
+            // shred to its kerf width and `.position` anchors it at its kerf-rect centre within the plate frame,
+            // so the vaporised channels (item 24, unchanged) sit as gaps between the slices. The previous code
+            // rotated each shred about its OWN centre by a staggered amount; with no rotation the position/frame
+            // order no longer carries that subtlety, and the comb stays rigid.
             Image(decorative: shred, scale: 1, orientation: .up)
                 .resizable()
                 .frame(width: rect.width, height: plateSize.height)
-                .rotationEffect(.degrees(rot), anchor: .center)
-                .offset(y: lift)
-                .opacity(1 - staggered)
+                .offset(y: -ShredFormation.extraLift(progress: progress, extraLift: extraLift))
+                .opacity(ShredFormation.opacity(progress: progress))
                 // Anchor the shred at its kerf rect's centre within the plate frame.
                 .position(x: rect.midX, y: plateSize.height / 2)
         }
@@ -186,20 +185,17 @@ struct LaserCurtainCut: View {
             .offset(y: below ? beamYLocal + bigHeight / 2 : beamYLocal - bigHeight / 2)
     }
 
-    /// Per-strip rotation — DETERMINISTIC by index (a stable hash), NOT a fresh RNG: SwiftUI re-inits this view
-    /// on every animated frame (progress drives the redraw), so a random roll would jitter the strips each
-    /// tick. Mirrors `ShredStrips.rotation(_:)`.
-    private func rotation(_ i: Int) -> Double {
-        let h = (Double((i &* 2654435761) % 1000) / 1000.0)   // 0..<1, stable per i
-        return (h * 8) - 4
-    }
-    private func delay(_ i: Int) -> Double { Double(i) * 0.012 }
-
-    /// Per-strip stagger applied to the global progress, clamped 0…1, so the strips don't all leave at once
-    /// and the last still completes by `progress == 1`.
-    private func staggeredProgress(_ i: Int) -> Double {
-        let span = 1.0 - 0.18
-        let p = (progress - delay(i)) / span
-        return min(max(p, 0), 1)
-    }
+    // THE WAVE STAGGER IS RETIRED (issue #153 item 26, Carl 2026-06-11). This view used to carry three per-index
+    // helpers that fanned the shreds into a diagonal wave:
+    //   - `rotation(i)`   — a deterministic per-shred roll (±4°) so each slice tumbled on its own axis;
+    //   - `delay(i)`      — a per-index departure delay of `i * 0.012`, so shred 0 led and shred 12 trailed;
+    //   - `staggeredProgress(i)` — `(progress - delay(i)) / 0.82`, the per-shred phase that the lift/fade/rotation
+    //                       all read, producing the wave.
+    // The two feel constants that MADE the wave — the `0.012` per-index delay step and the `0.18` lead/trail span
+    // (the `1.0 - 0.18` divisor) — are GONE, deliberately. The physics: a strip of film fed straight up through a
+    // horizontal laser row is rigid; every shred crosses the beam at the same instant and rises by the same
+    // amount, emerging on the far side at the SAME HEIGHT. A per-index phase would diagonalise that — not natural.
+    // The lift and fade now come from `ShredFormation`, a pure function of the GLOBAL progress with no `i`, so the
+    // comb stays rigid; the only horizontal structure left is the kerf (item 24, untouched). Nothing replaces the
+    // rotation — a rigid comb does not tumble.
 }
