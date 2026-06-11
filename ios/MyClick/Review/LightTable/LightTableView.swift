@@ -798,8 +798,21 @@ struct LightTableView: View {
             // `.gesture(lineDrag)` territory that used to swallow its taps. Its own frame is the only thing in
             // this overlay, so no sibling drag surface overlaps it; an explicit `zIndex` keeps it on top even if
             // a future sibling overlay lands; and it is hit-testable only while it is actually shown.
+            //
+            // GATED on `inspecting == nil`, exactly like the DryingLine and every other table fixture: because
+            // this overlay now renders ABOVE `inspectOverlay` (unlike the old in-ZStack mount, which sat below
+            // it), an ungated capsule would float over the loupe's lower third — the inspect surface must STAND
+            // ALONE. The gate is also a state fence: tapping the capsule runs `cancelShred`, re-inserting the
+            // torn frame into `negativeFrames`, which the live loupe resolves its frame from — re-inserting under
+            // an open loupe could shift which photo it shows. `openInspect` already calls `commitPendingShred()`
+            // (the pending shred is finalized as the loupe takes over), so the capsule has nothing to show while
+            // inspecting; the gate makes that structural rather than incidental.
             .overlay(alignment: .bottom) {
-                if let id = pendingUndo { undoBar(id) }
+                // The visibility rule is the pure `RoomStaging.undoCapsuleVisible` predicate (regression-pinned in
+                // LightTableLayoutTests) — forwarded here so the body and the test can never drift apart.
+                if let id = pendingUndo, RoomStaging.undoCapsuleVisible(hasPendingUndo: true, inspecting: inspecting != nil) {
+                    undoBar(id)
+                }
             }
         }
     }
@@ -1105,6 +1118,13 @@ struct LightTableView: View {
         // half-open gap when the loupe closes. Clear the in-flight gesture state before the inspect surface
         // takes over — same cancellation path as a background.
         resetInFlightGestures()
+        // Finalize any deferred (undo-window) shred BEFORE the loupe takes over — same discipline as switch-off,
+        // develop, and a new shred. Without this, a `pendingUndo` armed within the 4s window would survive into
+        // inspect: the gated capsule (above) keeps it hidden, but `cancelShred` would still be re-insertable into
+        // `negativeFrames` — which the live loupe resolves its frame from — the instant the loupe closed. Closing
+        // it here means the torn frame is gone by the time the loupe is up, so the inspect surface stands over a
+        // settled model.
+        commitPendingShred()
         inspecting = frame
     }
 
@@ -1147,7 +1167,8 @@ struct LightTableView: View {
         // BEAT 2 — once the room is warm, THROW the reel in from off-screen right as one rigid film (issue #153
         // item 18). Scheduled STRICTLY after beat 1 (the fresh-view remint means a late tick can't land on a
         // stale surface), so the empty glowing room is its own readable moment and the strip is absent — parked
-        // a full screen-plus-plate off the right edge (`rollInOffsetX`) AND opacity-gated off `filmIn` — until
+        // a full screen-plus-plate off the right edge by `rollInOffsetX` alone (the offset is the whole absence;
+        // the only `filmIn`-gated opacity is the film's own shadow, which has nothing to cast in beat 1) — until
         // this fires. The throw is the dramatic spring (snappier arrival, stronger overshoot-settle).
         DispatchQueue.main.asyncAfter(deadline: .now() + warmUpDuration) {
             guard !switchingOff else { return }   // a fast switch-off mid-warm-up: don't throw the film in

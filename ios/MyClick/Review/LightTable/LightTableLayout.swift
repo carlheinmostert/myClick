@@ -69,11 +69,28 @@ enum RoomStaging {
     /// at or past the screen's right edge. With the park at `screenWidth + pageStep` this holds for any
     /// `plateWidth <= screenWidth + pageStep` (always true — `pageStep == plateWidth + filmGap >= plateWidth`),
     /// so the warm-up provably shows no film on any device. Pure predicate over the staged geometry.
+    ///
+    /// BOUNDARY NOTE (issue #153 item 18): the supported fleet clears with MARGIN, not merely flush. Production
+    /// `plateWidth` is 320 and the min supported screen width is 375 (iPhone 12+), so the left neighbour's left
+    /// edge sits a comfortable `screenWidth - plateWidth` past the right edge. Only at `screenWidth == plateWidth`
+    /// (the untargeted 320pt case) does the predicate sit exactly on its `>=` boundary — flush, zero margin. A
+    /// future plate-width bump that pushed `plateWidth` past the min supported screen width would cross that
+    /// boundary and silently re-expose the reel during warm-up; keep `plateWidth <= 375`.
     static func isReelFullyOffScreen(screenWidth: CGFloat, pageStep: CGFloat, plateWidth: CGFloat) -> Bool {
         let park = rollInOffsetX(filmIn: false, screenWidth: screenWidth, pageStep: pageStep)
         let reelCentreX = screenWidth / 2 + park
         let leftNeighbourLeftEdge = reelCentreX - pageStep - plateWidth / 2
         return leftNeighbourLeftEdge >= screenWidth
+    }
+
+    /// Is the "shredded — undo" capsule shown (issue #153 item 21)? It shows ONLY when a shred is pending AND the
+    /// loupe is closed. The `inspecting == nil` half is the load-bearing fence: the capsule's top-level overlay
+    /// renders ABOVE the inspect surface, so an ungated capsule would float over the loupe (breaking "the loupe
+    /// stands alone") and, tapped, would `cancelShred` a frame back into the reel the live loupe reads from. The
+    /// view's overlay condition forwards to this so the gate is one regression-checkable predicate, not a body
+    /// detail. Mirrors `LightTableView`'s `if inspecting == nil, let id = pendingUndo` overlay.
+    static func undoCapsuleVisible(hasPendingUndo: Bool, inspecting: Bool) -> Bool {
+        hasPendingUndo && !inspecting
     }
 }
 

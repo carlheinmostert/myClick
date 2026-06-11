@@ -141,6 +141,29 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(centredPlateLeftEdge, w, "the centred plate must itself be off the glass")
     }
 
+    // MARK: - undo capsule visibility (the loupe-stands-alone gate, issue #153 item 21)
+
+    func test_undoCapsule_shownOnlyWhenPendingAndLoupeClosed() {
+        // The capsule shows iff a shred is pending AND the loupe is closed — the steady state where the undo
+        // window is live on the table.
+        XCTAssertTrue(RoomStaging.undoCapsuleVisible(hasPendingUndo: true, inspecting: false),
+                      "a pending shred with the loupe closed must show the capsule")
+    }
+
+    func test_undoCapsule_absentWhileInspecting_evenWithPendingShred() {
+        // THE REGRESSION GUARD (issue #153 item 21): even with a shred pending, the capsule must be ABSENT while
+        // the loupe is up — the inspect surface stands alone, and an `inspecting`-gateless overlay would float the
+        // capsule over the loupe AND leave its `cancelShred` reachable into the reel the loupe reads from.
+        XCTAssertFalse(RoomStaging.undoCapsuleVisible(hasPendingUndo: true, inspecting: true),
+                       "a pending shred must NOT show the capsule while the loupe is up")
+    }
+
+    func test_undoCapsule_absentWithNoPendingShred_loupeOpenOrClosed() {
+        // No pending shred: nothing to undo, so the capsule is absent regardless of the loupe.
+        XCTAssertFalse(RoomStaging.undoCapsuleVisible(hasPendingUndo: false, inspecting: false))
+        XCTAssertFalse(RoomStaging.undoCapsuleVisible(hasPendingUndo: false, inspecting: true))
+    }
+
     // MARK: - laser feed fraction (geographic cut progress)
 
     func test_feedFraction_zeroWhilePlateTopBelowBeam() {
