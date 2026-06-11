@@ -68,18 +68,27 @@ public struct EnrolledPerson: Identifiable, Equatable, Codable, Sendable {
 
     // MARK: - Correction budget (PROTOCOL §4.7, spec §16)
 
-    /// The default hard cap on total captures per person. A correction grows the template set, and §4.4 is
-    /// explicit that more templates raise the aggregate false-accept rate, so the set is bounded: once the
-    /// cap is reached, a new correction evicts the WEAKEST capture (lowest `score`) rather than piling on.
-    /// 30 is a TUNABLE FIRST GUESS — comfortably above the sweep's 10 grid cells (× a few eyewear variants)
-    /// so corrections have headroom, but bounded so the per-frame match cost and the false-accept budget stay
-    /// in hand. The exact cap is calibrated on the bench against real faces (PROTOCOL §4.7).
+    /// The sentinel `pose` carried by captures migrated from the pre-instrumentation unlabelled
+    /// `templates` bag (and by bench fixtures that carry only the math). A legacy capture has no measured
+    /// pose or score (`score == -1`), so it is EXEMPT from per-cell collapse in `budgeted` — N migrated
+    /// templates are N distinct looks we merely failed to label, not N shots of one look — until a real
+    /// sweep replaces them wholesale (`replaceTemplates`). Normative in PROTOCOL §4.7.
+    public static let legacyPoseSentinel = "legacy"
+
+    /// The default bound on SURPLUS captures per person. A correction grows the template set, and §4.4 is
+    /// explicit that more templates raise the aggregate false-accept rate, so the set is bounded — but the
+    /// cap binds ONLY on surplus beyond the per-cell bests (`budgeted` never evicts the sole best capture
+    /// of an occupied `(pose, variant)` cell; cell representation is protected, PROTOCOL §4.7). 30 is a
+    /// TUNABLE FIRST GUESS for that surplus bound. Note it is NOT "comfortably above" a full multi-variant
+    /// grid — 10 grid cells × 3 eyewear variants is 30 per-cell bests already — which is exactly why the
+    /// cap is a surplus bound and not a ceiling on cell representation: a fully-swept multi-variant person
+    /// is never trimmed by it, only uncollapsed extras (legacy-migrated captures) are.
     // TODO(tune-on-bench): max captures per person — calibrate the cap on the labelled bench set (spec §16).
     public static let defaultMaxCapturesPerPerson = 30
 
     /// Apply the §4.7 correction budget to a capture set and return the bounded result. Pure and
     /// side-effect free so it is unit-testable without a roster store, keychain, or disk. Two bounds, in
-    /// order:
+    /// order (both normative in PROTOCOL §4.7):
     ///
     ///   1. **Prune to the best capture per angle cell.** A cell is a `(pose, variant)` pair: the same look
     ///      under the same eyewear context. For each cell, only the highest-`score` capture is kept, so a
@@ -88,17 +97,27 @@ public struct EnrolledPerson: Identifiable, Equatable, Codable, Sendable {
     ///      corrections live in the same set and prune together (a stronger correction can evict a weaker
     ///      sweep capture of the same cell, and vice versa). Ties (equal score) keep the first occurrence,
     ///      so a later equal-score correction does not needlessly churn the set.
-    ///   2. **Hard cap.** If still over `maxCaptures`, evict the lowest-`score` captures until at the cap.
+    ///      **Legacy exemption:** captures carrying the `legacyPoseSentinel` pose are exempt from this
+    ///      collapse — each keeps its own identity. They all share one sentinel cell only because their real
+    ///      poses were never measured; collapsing them to one would throw away N-1 genuinely distinct looks
+    ///      the first time a migrated person is corrected. They stay until a real sweep replaces them.
+    ///   2. **Cell-protected hard cap.** If still over `maxCaptures`, evict the lowest-`score` captures —
+    ///      but NEVER the sole best capture of an occupied `(pose, variant)` cell. Cell representation is
+    ///      protected: the cap binds only on SURPLUS beyond the per-cell bests (with the legacy exemption,
+    ///      surplus means extra legacy captures beyond the sentinel cell's best). If the per-cell bests
+    ///      alone exceed `maxCaptures`, nothing is evicted — coverage wins over the cap.
     ///
-    /// The `-1` unknown-score sentinel (legacy / unscored captures) sorts LOWEST, so an unscored capture is
-    /// pruned before any scored one — correct, since we cannot vouch for its quality. Capture ORDER among the
-    /// survivors is otherwise preserved (stable), so the on-disk shape stays predictable.
+    /// The `-1` unknown-score sentinel (legacy / unscored captures) sorts LOWEST, so among the surplus an
+    /// unscored capture is evicted before any scored one — correct, since we cannot vouch for its quality.
+    /// Capture ORDER among the survivors is preserved (stable), so the on-disk shape stays predictable.
     public static func budgeted(_ captures: [QualityCapture],
                                 maxCaptures: Int = defaultMaxCapturesPerPerson) -> [QualityCapture] {
-        // 1. Prune to best-per-(pose,variant) cell, preserving first-seen order of the surviving cells.
         struct Cell: Hashable { let pose: String; let variant: String? }
+
+        // 1. Per-cell collapse. Track the best capture of EVERY occupied cell (legacy cells included —
+        //    their best is the cap-protected representative below), but only non-legacy captures collapse:
+        //    every legacy capture survives this step on its own.
         var bestIndexForCell: [Cell: Int] = [:]
-        var order: [Cell] = []
         for (i, c) in captures.enumerated() {
             let cell = Cell(pose: c.pose, variant: c.variant)
             if let j = bestIndexForCell[cell] {
@@ -106,25 +125,30 @@ public struct EnrolledPerson: Identifiable, Equatable, Codable, Sendable {
                 if c.score > captures[j].score { bestIndexForCell[cell] = i }
             } else {
                 bestIndexForCell[cell] = i
-                order.append(cell)
             }
         }
-        var pruned = order.map { captures[bestIndexForCell[$0]!] }
+        // Re-emit step-1 survivors in original (stable) order: every legacy capture survives (exempt from
+        // collapse); a non-legacy capture survives only as the best of its cell.
+        let cellBests = Set(bestIndexForCell.values)
+        let pruned = captures.indices.filter { i in
+            captures[i].pose == legacyPoseSentinel || cellBests.contains(i)
+        }
 
-        // 2. Hard cap: if still over, evict the lowest-score captures. Sort a copy by score to find the
-        //    survivors, then re-emit them in their original (stable) order so the on-disk shape is stable.
-        guard pruned.count > maxCaptures, maxCaptures >= 0 else { return pruned }
-        let survivorIndices = Set(
-            pruned.enumerated()
+        // 2. Cell-protected hard cap: evict lowest-score SURPLUS only. The best capture of every occupied
+        //    cell is protected; if the protected set alone exceeds the cap, nothing is evicted.
+        guard pruned.count > maxCaptures, maxCaptures >= 0 else { return pruned.map { captures[$0] } }
+        let surplus = pruned.filter { !cellBests.contains($0) }
+        let overflow = pruned.count - maxCaptures
+        let evicted = Set(
+            surplus
                 .sorted { a, b in
-                    // Higher score survives; break ties by original index so the choice is deterministic.
-                    a.element.score != b.element.score ? a.element.score > b.element.score : a.offset < b.offset
+                    // Lower score is evicted first; break ties by evicting the LATER index, so the earlier
+                    // capture survives (deterministic, matches the prune step's keep-first tie rule).
+                    captures[a].score != captures[b].score ? captures[a].score < captures[b].score : a > b
                 }
-                .prefix(maxCaptures)
-                .map(\.offset)
+                .prefix(min(overflow, surplus.count))
         )
-        pruned = pruned.enumerated().filter { survivorIndices.contains($0.offset) }.map(\.element)
-        return pruned
+        return pruned.filter { !evicted.contains($0) }.map { captures[$0] }
     }
 
     /// The mean composite capture score (0...1) across this person's *scored* captures, or `nil` when

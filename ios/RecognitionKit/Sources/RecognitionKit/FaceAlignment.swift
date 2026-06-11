@@ -41,11 +41,21 @@ public enum FaceAlignment {
     /// Returns nil only if neither alignment nor the fallback crop can be rendered (the caller then
     /// treats the face as undecidable and fails closed).
     public static func alignedCrop(_ upright: CGImage, _ box: FaceBox) -> CGImage? {
+        alignedCropReportingEyeAlignment(upright, box)?.crop
+    }
+
+    /// Like `alignedCrop`, but also reports WHICH path produced the crop: `eyesAligned == true` for the
+    /// landmark (eye) alignment path, `false` for the square-margin fallback. Callers that infer eye
+    /// occlusion conservatively from alignment feasibility (the §4.7 correction path: "eye landmarks could
+    /// not be placed" -> store the capture eyes-occluded, which only ever TIGHTENS its matching bar) need
+    /// the path, not just the pixels.
+    public static func alignedCropReportingEyeAlignment(_ upright: CGImage,
+                                                        _ box: FaceBox) -> (crop: CGImage, eyesAligned: Bool)? {
         if let left = box.leftEye, let right = box.rightEye,
            let aligned = alignByEyes(upright, leftEye: left, rightEye: right) {
-            return aligned
+            return (aligned, true)
         }
-        return squareMarginCrop(upright, rect: box.rect)
+        return squareMarginCrop(upright, rect: box.rect).map { ($0, false) }
     }
 
     // MARK: - Landmark alignment

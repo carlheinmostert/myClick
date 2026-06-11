@@ -133,10 +133,12 @@ struct ReviewView: View {
     @State private var toastTask: Task<Void, Never>? = nil  // auto-dismiss timer
     @State private var showSaveError = false        // drives the save-failure alert (FIX 6)
     // "Who is this?" correction (slice d2). The obscured face the user tapped to identify (nil = no sheet),
-    // and a quiet, honest note shown when a correction un-blurs the face here but the crop was too poor to
-    // teach the member's profile (PROTOCOL §4.7 — the gate-refusal split, never silently swallowed).
+    // and a quiet, honest note (title + line) shown when a correction did not fully land: the crop was too
+    // poor to teach, the tapped face could not be confirmed (proximity guard, spec §14 — then the face also
+    // stays blurred), or the profile write failed (storage, named as such — never dressed up as a quality
+    // refusal). PROTOCOL §4.7 — refusals are surfaced, never silently swallowed.
     @State private var whoIsThisFaceId: UUID?
-    @State private var correctionNote: String?
+    @State private var correctionNote: (title: String, message: String)?
     @State private var cardSize: CGSize = UIScreen.main.bounds.size  // captured from the card's GeometryReader
     @State private var reviewedCount = 0          // controls fade once the user is fluent
     @State private var rootSize: CGSize = UIScreen.main.bounds.size  // ZStack size, for screen-centre math
@@ -448,20 +450,22 @@ struct ReviewView: View {
         } message: {
             Text("Identify this person to keep them in the photo.")
         }
-        // Quiet, honest note when a correction un-blurred the face but the crop was too poor to teach the
-        // member's profile (§4.7 — never silently swallowed).
-        .alert("Added to this photo",
+        // Quiet, honest note when a correction did not fully land (§4.7 / spec §14 — never silently
+        // swallowed): too poor to teach, face not confirmed (then it also stayed blurred), or a storage
+        // failure (named as exactly that — fail loud, house rule).
+        .alert(correctionNote?.title ?? "",
                isPresented: Binding(get: { correctionNote != nil },
                                     set: { if !$0 { correctionNote = nil } })) {
             Button("OK") { correctionNote = nil }
         } message: {
-            Text(correctionNote ?? "")
+            Text(correctionNote?.message ?? "")
         }
     }
 
-    /// Run the "Who is this?" correction for the sheet-selected face + member (slice d2). Un-blurs the face in
-    /// this photo unconditionally and teaches the member's profile when the crop clears the quality gate;
-    /// surfaces a quiet note when it doesn't. Clears the sheet either way.
+    /// Run the "Who is this?" correction for the sheet-selected face + member (slice d2). Un-blurs the face
+    /// in this photo for every confirmed-face outcome and teaches the member's profile when the crop clears
+    /// the quality gate; when reverse-detection cannot confirm the tapped face (proximity guard, spec §14)
+    /// the face stays blurred and the refusal is surfaced honestly. Clears the sheet either way.
     private func identify(faceId: UUID?, asPersonID personID: UUID) {
         defer { whoIsThisFaceId = nil }
         guard let faceId else { return }
@@ -472,7 +476,20 @@ struct ReviewView: View {
             // Honest about the limit: the face is kept in this photo, but it was too blurry to improve the
             // saved profile. No colour-coding, no emoji — a plain sentence.
             let who = name.isEmpty ? "this person's" : "\(name)'s"
-            correctionNote = "Kept in this photo — too blurry to add to \(who) profile."
+            correctionNote = (title: "Added to this photo",
+                              message: "Kept in this photo — too blurry to add to \(who) profile.")
+        case .notConfirmed(let name):
+            // The proximity guard refused (spec §14): we couldn't confirm the face under the finger, so
+            // nothing was taught AND it stays blurred ("Show anyway" remains the explicit reveal path).
+            // The approved stack item 6 wording — this line is the contract.
+            let who = name.isEmpty ? "this person's" : "\(name)'s"
+            correctionNote = (title: "Couldn't read that face",
+                              message: "Couldn't read that face — nothing was added to \(who) profile.")
+        case .storageFailed(let name):
+            // A storage failure is a storage failure — never dressed up as "too blurry" (fail loud).
+            let who = name.isEmpty ? "this person's" : "\(name)'s"
+            correctionNote = (title: "Added to this photo",
+                              message: "Kept in this photo — couldn't save it to \(who) profile. Nothing was learned this time.")
         }
     }
 
