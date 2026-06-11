@@ -137,7 +137,7 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ### 8. Corrections vs occupied cells — evidence must beat the photo-score proxy
 
-**Status:** **approved (Carl, 2026-06-11) — awaiting "go".** Option **B** locked: a contested cell holds the best sweep capture AND the best taught correction (max-matching means recall only improves; bounded at <= 2 per cell; corrections keep the 0.50 bar). Requires the protocol §4.7 budget amendment (prune-best-per-cell -> per-cell {best sweep + best correction}), which ships with this build.
+**Status:** **SHIPPED — PR [#219](https://github.com/carlheinmostert/myClick/pull/219), on staging 2026-06-11 (awaiting device validation).** Option **B** locked: a contested cell holds the best sweep capture AND the best taught correction (max-matching means recall only improves; bounded at <= 2 per cell; corrections keep the 0.50 bar). Requires the protocol §4.7 budget amendment (prune-best-per-cell -> per-cell {best sweep + best correction}), which ships with this build.
 
 **Origin (2026-06-11, Carl's design probe).** The correction feature exists for faces that were NOT recognised — but if the failing look's grid cell is already occupied, the correction must beat the incumbent on the photo-quality composite to survive prune-best-per-cell. A posed sweep capture often outscores a candid real-life correction on photo quality, so the correction can be silently discarded in exactly the case where the incumbent is proven unrepresentative. Key observation: at teach time, every stored capture — including the cell incumbent — has just failed to clear the matching bar against the corrected face (that is why it was blurred). The correction is direct recognisability evidence; the photo score is only a proxy. Empty-cell corrections (the common, self-targeting case) are unaffected — they only need the 0.5 quality gate.
 
@@ -155,6 +155,8 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 - The person-card breakdown line gains the taught count: 'bare 10 · reading glasses 10 · taught 3'.
 - **Card-chips unification (Carl, 2026-06-11):** PersonDetailView's stacked one-section-per-set layout is replaced by the same variant **chip selector** used on the capture and in-session review screens — one constellation, chip-switched, with the targeted-Recapture affordance contextual to the selected chip. One gesture everywhere. (Note: taught cards all live on the Bare chip — corrections carry no variant name.)
 
+Build note: the expanded view's Re-take uses the per-set scoped recapture (the single-pose pre-target collides with the mid-harvest recapture guard by design).
+
 ---
 
 ## Shipped
@@ -168,7 +170,7 @@ Batch 1 (2026-06-09) — all four shipped to `staging`, awaiting Carl's device v
 | 3 | Targeted recapture (one set / one look, preserve the rest) | [#205](https://github.com/carlheinmostert/myClick/pull/205) |
 | 4 | Constellation review + variant selector + tap-to-expand + per-pose Retake | [#205](https://github.com/carlheinmostert/myClick/pull/205) |
 
-Batch 2 (2026-06-11) — shipped to `staging`, awaiting Carl's device validation. All merged on a local CI-equivalent gate (401-test integration run + 418-test sidecar run, 0 failures) — GitHub macOS runners were billing-blocked; CI re-validates on next push. Protocol PR myclick-protocol#4 and ADR-0007 landed first (spec-first).
+Batch 2 (2026-06-11) — shipped to `staging`, awaiting Carl's device validation. All merged on a local CI-equivalent gate (401-test integration run + 418-test sidecar run, 0 failures) — GitHub macOS runners were billing-blocked; CI re-validates on next push. Protocol PR myclick-protocol#4 and ADR-0007 landed first (spec-first). Item 8 merged through the now-hard CI gate (self-hosted runner, branch protection active); protocol myclick-protocol#5 landed first.
 
 | # | Item | PR |
 |---|---|---|
@@ -176,5 +178,6 @@ Batch 2 (2026-06-11) — shipped to `staging`, awaiting Carl's device validation
 | 6 | Correction integrity + budget protection | [#214](https://github.com/carlheinmostert/myClick/pull/214) |
 | 7 (+4 gap) | Encrypted face-crop sidecar + review set selector | [#217](https://github.com/carlheinmostert/myClick/pull/217) |
 | — | Matcher qualifying-rank + tier-aware bench sweep (review findings 6/15) | [#213](https://github.com/carlheinmostert/myClick/pull/213) |
+| 8 | Contested cells (two-seat budget) + stacked-peek gallery + card chips | [#219](https://github.com/carlheinmostert/myClick/pull/219) |
 
 (Item details remain above as the record of what was decided and built.)
