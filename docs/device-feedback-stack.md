@@ -117,7 +117,7 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 ### 7. Encrypted face-crop sidecar — see what's enrolled
 
-**Status:** **stacked — needs three decisions (below).**
+**Status:** **approved (Carl, 2026-06-11) — awaiting "go" with the batch.** Decisions: (a) principle revision CONFIRMED — "embeddings only, never raw" becomes "embeddings + your own enrolment crops, encrypted, on-device, user-visible"; (b) **default-on**; (c) aligned matcher crop (as recommended); (d) re-embedding stored crops on a model upgrade is an **allowed use, to be named in the protocol**.
 
 **Feedback (2026-06-11, Carl).** Now that we have an internal encrypted store, save a JPG of each face sample so the growing collection can be reviewed and bad or stale captures retaken.
 
