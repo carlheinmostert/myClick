@@ -211,6 +211,32 @@ enum InspectClamp {
     }
 }
 
+// MARK: - the loupe film-frame region (the overscan fix, issue #153 item 13)
+
+/// The full-screen loupe's FILM-FRAME REGION — the screen-shaped negative laid out INSIDE the safe area so BOTH
+/// perforation rows are fully visible, pinned just inside the top/bottom safe edges. Extracted from
+/// `LightTableInspectEditor.frameRegion` (wave-4 item 13 / Carl test item 11 — the bottom-perforation overscan).
+///
+/// THE BUG THIS PINS. The loupe is mounted as `LightTableView`'s `inspectOverlay`, one level below the top-level
+/// surface inside the table's ZStack. A GeometryReader nested THERE reports `safeAreaInsets == .zero` (the parent
+/// already consumed the safe area), so the old `frameRegion` — which read the loupe's OWN nested GeometryReader —
+/// inset by only `safeEdgeMargin`, filled almost the whole screen, and clipped the BOTTOM sprocket-hole row at the
+/// glass edge. The fix threads `LightTableView`'s MEASURED insets (top 101 / bottom 34 on the rig sim) down into
+/// the editor and feeds them here, so the region clears the real insets on every device. Pure so the suite proves
+/// the full rebate band (and its hole row) stays strictly inside the screen with real insets, without a view.
+enum LoupeFrame {
+    /// The film-frame region on screen: full screen WIDTH (the 35mm strip runs edge to edge; the rebate's holes
+    /// tile across the width), inset vertically by the REAL safe insets plus a small `safeEdgeMargin` so the
+    /// perforation rows clear the Dynamic Island / home indicator rather than tucking under them. Returned as a
+    /// rect (origin + size) so the reel is positioned at its centre. Mirrors `LightTableInspectEditor.frameRegion`.
+    static func region(screen: CGSize, safeTop: CGFloat, safeBottom: CGFloat, edgeMargin: CGFloat) -> CGRect {
+        let top = safeTop + edgeMargin
+        let bottom = safeBottom + edgeMargin
+        let height = max(0, screen.height - top - bottom)
+        return CGRect(x: 0, y: top, width: screen.width, height: height)
+    }
+}
+
 // MARK: - the loupe projection chain (face-fix coordinates under zoom, issue #153 item 17)
 
 /// The loupe's FORWARD + INVERSE projection between IMAGE pixels and the on-screen APERTURE point, threaded

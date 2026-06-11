@@ -379,6 +379,71 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertEqual(inside.height, 30, accuracy: 0.001)
     }
 
+    // MARK: - the loupe film-frame region (the overscan fix, wave-4 item 13 / Carl test item 11)
+
+    // The loupe's safe-edge margin (LightTableInspectEditor.safeEdgeMargin): the perforation rows clear the
+    // Dynamic Island / home indicator by this much beyond the raw safe insets.
+    private let loupeEdgeMargin: CGFloat = 4
+    // The film rebate band + its punched sprocket-hole row (NegativeTrimFrame.rebate / holeSize.height): each
+    // rebate is a 26pt black band, with a 14pt-tall hole row centred in it (so the holes span band-local 6…20pt).
+    // The bottom rebate (and its holes) must land STRICTLY inside the screen, not clipped at the glass edge.
+    private let loupeRebate: CGFloat = 26
+    private let loupeHoleHeight: CGFloat = 14
+
+    func test_loupeRegion_clearsRealInsets_soBothRebateBandsAreFullyOnScreen() {
+        // The rig sim insets that DEFEATED the old (nested-GeometryReader) loupe: the table's top-level reader
+        // measures top 101 / bottom 34 on an 862pt screen, but the loupe's nested reader reported (0, 0), so the
+        // film inset by only the 4pt margin and the bottom hole row clipped at the glass. With the MEASURED insets
+        // threaded in, the region must clear them entirely.
+        let screen = CGSize(width: 390, height: 862)
+        let safeTop: CGFloat = 101
+        let safeBottom: CGFloat = 34
+        let region = LoupeFrame.region(screen: screen, safeTop: safeTop, safeBottom: safeBottom, edgeMargin: loupeEdgeMargin)
+
+        // The region is full width and inset top/bottom by the real insets + the margin (NOT by the margin alone).
+        XCTAssertEqual(region.minX, 0, accuracy: 0.0001)
+        XCTAssertEqual(region.width, screen.width, accuracy: 0.0001)
+        XCTAssertEqual(region.minY, safeTop + loupeEdgeMargin, accuracy: 0.0001)      // 105, not 4
+        XCTAssertEqual(region.maxY, screen.height - safeBottom - loupeEdgeMargin, accuracy: 0.0001)  // 824, not 858
+
+        // THE BUG GATE. The full BOTTOM rebate band — and the bottom edge of its hole row — must sit strictly
+        // inside the screen with margin to the glass edge. The holes are centred in the band, so the row's bottom
+        // edge is `region.maxY - (rebate - holeHeight)/2`. Both clear the screen height (the old region's maxY was
+        // 858 on a 862pt screen — a 4pt sliver — so the 26pt band ran off; here maxY is 824 with a full 38pt below).
+        XCTAssertLessThan(region.maxY, screen.height)
+        let bottomRebateTop = region.maxY - loupeRebate
+        XCTAssertGreaterThan(bottomRebateTop, safeBottom)                              // band starts above the home indicator
+        let holeRowBottom = region.maxY - (loupeRebate - loupeHoleHeight) / 2
+        XCTAssertLessThan(holeRowBottom, screen.height - safeBottom)                   // the punched holes clear the safe edge
+
+        // And symmetrically at the top: the top rebate band + its hole row clear the Dynamic Island inset.
+        XCTAssertGreaterThan(region.minY, safeTop)
+        let topRebateBottom = region.minY + loupeRebate
+        let topHoleRowTop = region.minY + (loupeRebate - loupeHoleHeight) / 2
+        XCTAssertGreaterThan(topHoleRowTop, safeTop)                                   // top holes clear the island
+        XCTAssertLessThan(topRebateBottom, screen.height - safeBottom)
+    }
+
+    func test_loupeRegion_nestedZeroInsets_wouldOverscan_provingTheThreadingMatters() {
+        // The DEFEATED path, pinned as a negative: had the loupe kept reading its nested GeometryReader's zeros,
+        // the region would inset by only the 4pt margin and the 26pt bottom rebate (maxY 858 on 862pt) would
+        // overrun the safe bottom — the exact overscan Carl reported. This documents WHY the insets must be
+        // threaded: with (0, 0) the bottom rebate band crosses into the home-indicator zone.
+        let screen = CGSize(width: 390, height: 862)
+        let safeBottom: CGFloat = 34
+        let zeroRegion = LoupeFrame.region(screen: screen, safeTop: 0, safeBottom: 0, edgeMargin: loupeEdgeMargin)
+        let bottomRebateTop = zeroRegion.maxY - loupeRebate
+        XCTAssertGreaterThan(bottomRebateTop, screen.height - safeBottom)              // band intrudes into the safe bottom — the bug
+    }
+
+    func test_loupeRegion_degenerateInsets_clampHeightNonNegative() {
+        // Pathological insets larger than the screen must not yield a negative height (no crash / inverted rect).
+        let region = LoupeFrame.region(screen: CGSize(width: 390, height: 100),
+                                       safeTop: 200, safeBottom: 200, edgeMargin: loupeEdgeMargin)
+        XCTAssertEqual(region.height, 0, accuracy: 0.0001)
+        XCTAssertEqual(region.width, 390, accuracy: 0.0001)
+    }
+
     // MARK: - take-back lift mapping
 
     // The shipped DryingLine take-back threshold (issue #153 item 4): 50pt of upward travel commits.

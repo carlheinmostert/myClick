@@ -710,7 +710,7 @@ struct LightTableView: View {
                 // top-level overlay applied AFTER the line (above it in z) and positioned ABOVE the line's lane.
                 if let message = session.lastError { errorBanner(message) }
 
-                if let frame = inspecting { inspectOverlay(frame) }
+                if let frame = inspecting { inspectOverlay(frame, safeArea: geo.safeAreaInsets) }
             }
             // The hard pin: exactly the screen, never wider (the fix for the off-screen left-anchored chrome).
             .frame(width: geo.size.width, height: geo.size.height)
@@ -1100,15 +1100,22 @@ struct LightTableView: View {
     /// host stops mounting the strip's gesture (`inspecting == nil` gating below) and nothing leaks to the
     /// reel underneath. It is a self-contained subview so this file stays about the table.
     @ViewBuilder
-    private func inspectOverlay(_ frame: LightTableFrame) -> some View {
+    private func inspectOverlay(_ frame: LightTableFrame, safeArea: EdgeInsets) -> some View {
         // The loupe pages between photos in focus mode (issue #153). It resolves the live frame from the
         // session index itself; `frame` here is just the one it opens on. The label builders read
         // `session.currentIndex` (which the loupe-slide advances), so "3B · NN" / "NN / total" stay correct.
+        //
+        // SAFE-AREA THREADING (wave-4 item 13 — the overscan fix). The loupe is mounted HERE, one level below the
+        // top surface inside this ZStack; a GeometryReader nested inside it reports `safeAreaInsets == .zero`. So
+        // the loupe can't read the real insets itself — we pass in the MEASURED insets from the body's top-level
+        // GeometryReader (the same `geo.safeAreaInsets` `centreOffset` is derived from), and the loupe insets its
+        // film + chrome by THESE, so both perforation rows and the exit xmark clear the device safe edges.
         LightTableInspectEditor(session: session,
                                 initialFrame: frame,
                                 frameNumberFor: { positionTop($0) },
                                 positionLabelFor: { positionBottom($0) },
                                 liveFrame: liveFrame,
+                                safeArea: safeArea,
                                 onClose: { closeInspect() })
     }
 

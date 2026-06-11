@@ -62,6 +62,13 @@ struct LightTableInspectEditor: View {
     /// so the loupe's translucency matches the surface it rose from. nil falls back to plain black inside
     /// `FrostedViewfinderBackdrop` (which still beats the old opaque `Color.black`).
     let liveFrame: CGImage?
+    /// The TABLE's measured safe-area insets, threaded down from `LightTableView`'s top-level GeometryReader
+    /// (wave-4 item 13 — the overscan fix). The loupe is mounted as the table's `inspectOverlay`, one level below
+    /// the top surface; a GeometryReader nested there reports `safeAreaInsets == .zero` (the parent already
+    /// consumed the safe area), so the loupe CANNOT read the real insets from its own geometry. The host reads
+    /// them once and passes them in here; `frameRegion` insets the film by THESE, not by the nested zeros, so the
+    /// bottom perforation row clears the home indicator instead of clipping at the glass edge.
+    let safeArea: EdgeInsets
     var onClose: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -189,10 +196,17 @@ struct LightTableInspectEditor: View {
             // THE FILM FRAME REGION (issue #153 item 13 — the overscan fix). The film frame is laid out AT
             // SCREEN SHAPE but INSIDE the safe area, so BOTH perforation rows are fully visible, pinned just
             // inside the top and bottom safe edges — never scaled past the screen until the rows run off. The
-            // backdrop still fills edge-to-edge behind it; only the FRAME is inset. `geo.safeAreaInsets` is
-            // reported even under `.ignoresSafeArea()` (the same pattern `LightTableView` uses), so this reads
-            // the real device insets. The reel + every neighbour lay out in THIS region, centred on screen.
-            let region = frameRegion(in: geo.size, safeArea: geo.safeAreaInsets)
+            // backdrop still fills edge-to-edge behind it; only the FRAME is inset.
+            //
+            // We must NOT read `geo.safeAreaInsets` here. This nested GeometryReader is mounted as the table's
+            // `inspectOverlay`, ONE LEVEL BELOW the top-level surface inside `LightTableView`'s ZStack — and at
+            // that depth the parent has already consumed the safe area, so this nested reader reports
+            // `safeAreaInsets == .zero` (rig-captured: top 0 / bottom 0). Inset by those zeros, the frame filled
+            // 854 of 862pt and the bottom sprocket row clipped at the glass edge (Carl's overscan). Instead we use
+            // `safeArea` — the table's OWN top-level GeometryReader insets (top 101 / bottom 34 on the rig sim),
+            // threaded in by the host — so the region clears the real insets on every device. The reel + every
+            // neighbour lay out in THIS region, centred on screen.
+            let region = frameRegion(in: geo.size)
             ZStack {
                 // FROSTED BACKDROP — never opaque black. Edge-to-edge behind the inset frame; it shows AROUND
                 // the frame (the safe-edge margins + during the entry grow / exit / dismiss), dimming toward
@@ -469,7 +483,14 @@ struct LightTableInspectEditor: View {
                 .accessibilityLabel("Close")
             }
             .padding(.horizontal, 18)
-            .padding(.top, 6)
+            // THE CHROME RIDES THE SAME INSETS AS THE FILM (wave-4 item 13 / rig S2 caveat). The chrome `VStack`
+            // sits in the loupe's container, which `.ignoresSafeArea()` — so a raw `.padding(.top, 6)` put the
+            // xmark's upper half UNDER the system status bar (a tap at the glyph centre hit the battery/wifi
+            // cluster). Pad from the REAL safe top (the same `safeArea.top` the film's top rebate now clears),
+            // plus the film's `safeEdgeMargin`, so the WHOLE 46pt hit area lands below the status bar, sitting just
+            // inside the film's top rebate region. Visual spec otherwise unchanged: the quiet-white glyph still
+            // reads as part of the top rebate, the close path is the same.
+            .padding(.top, safeArea.top + safeEdgeMargin)
             Spacer()
         }
     }
@@ -725,12 +746,13 @@ struct LightTableInspectEditor: View {
     /// the perforation rows clear the Dynamic Island / home indicator rather than tucking under them. Returned
     /// as a rect (origin + size) so the reel is `position`ed at its centre and the gestures can map a
     /// screen-space touch into the region's aperture.
+    ///
+    /// The insets come from the threaded `safeArea` (the table's measured top-level insets), NOT this view's own
+    /// nested GeometryReader — which reports zeros at the inspectOverlay mount depth (see `body`). Pure math lives
+    /// in `LoupeFrame.region`; this is the one-line forward.
     private let safeEdgeMargin: CGFloat = 4
-    private func frameRegion(in screen: CGSize, safeArea: EdgeInsets) -> CGRect {
-        let top = safeArea.top + safeEdgeMargin
-        let bottom = safeArea.bottom + safeEdgeMargin
-        let height = max(0, screen.height - top - bottom)
-        return CGRect(x: 0, y: top, width: screen.width, height: height)
+    private func frameRegion(in screen: CGSize) -> CGRect {
+        LoupeFrame.region(screen: screen, safeTop: safeArea.top, safeBottom: safeArea.bottom, edgeMargin: safeEdgeMargin)
     }
 
     /// The picture aperture's size inside the frame REGION — the region inset by the rebate bands (top/bottom)
