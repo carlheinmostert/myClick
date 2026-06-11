@@ -291,7 +291,21 @@ struct ViewfinderView: View {
                 .transition(.opacity)
             }
         }
-        .onAppear { model.start() }
+        .onAppear {
+            model.start()
+            #if DEBUG
+            // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Under `-LoupeDiagnostic`, auto-enter the Light
+            // Table review on launch (the same open path the review pill takes), so the loupe can then auto-open
+            // on the first real pocket frame and write the geometry dump with no manual taps. Launch-arg gated
+            // (MUST run on device); a short delay lets the pocket store finish reconciling first. No-op normally.
+            if LoupeDiagnostic.enabled {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    lightTableOpenCount += 1
+                    model.showReview = true
+                }
+            }
+            #endif
+        }
         .onDisappear { model.stop() }
         .onChange(of: model.lastError) { _, newValue in showError = (newValue != nil) }
         .alert("Capture failed", isPresented: $showError) {

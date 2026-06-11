@@ -178,6 +178,21 @@ struct LightTableInspectEditor: View {
     /// `.null` until the selected face renders its handle row.
     @State private var moveHandleRect: CGRect = .null
     @State private var resizeHandleRect: CGRect = .null
+
+    #if DEBUG
+    // MARK: device-truth diagnostic state (issue #153 items 22 / 12 / 25 — launch-arg gated, DEBUG only)
+
+    /// The chrome frames (exit disc, frame chip, photo layer) the loupe's elements report into the named loupe
+    /// space, collected for the diagnostic dump. `.null` for any element that never rendered a frame — the smoking
+    /// gun for item 12 (the exit disc that "never renders visibly" on device). Empty when the diagnostic is off.
+    @State private var diagChromeFrames: [LoupeChromeElement: CGRect] = [:]
+    /// The loupe's OWN nested GeometryReader safe-area reading — captured to compare against the threaded
+    /// `safeArea` the host passes in (the core hypothesis: the two diverge on device).
+    @State private var diagNestedSafeArea: EdgeInsets = EdgeInsets()
+    /// One-shot guard so the dump writes exactly once per loupe open (after decrypt + first layout), not on
+    /// every layout pass.
+    @State private var diagWritten = false
+    #endif
     /// Which handle (if any) the in-flight container drag grabbed at its start, and the selected face's rect at
     /// that instant. The drag applies its CUMULATIVE translation to this committed anchor every tick, so the
     /// region follows the finger continuously with no per-tick compounding. nil == the drag is panning/sliding.
@@ -266,6 +281,24 @@ struct LightTableInspectEditor: View {
                 moveHandleRect = frames[.move] ?? .null
                 resizeHandleRect = frames[.resize] ?? .null
             }
+            #if DEBUG
+            // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Capture this nested GeometryReader's OWN
+            // safe-area reading (the hypothesis: it diverges from the threaded `safeArea` on device), collect the
+            // chrome element frames the loupe reports, and write the one-shot JSON dump after the original
+            // decrypts + the first layout settles. All gated on the launch arg inside the helpers — no-op in
+            // normal builds.
+            .onAppear { if LoupeDiagnostic.enabled { diagNestedSafeArea = geo.safeAreaInsets } }
+            .onChange(of: geo.safeAreaInsets) { _, new in if LoupeDiagnostic.enabled { diagNestedSafeArea = new } }
+            .onPreferenceChange(LoupeChromeFramePreference.self) { frames in
+                if LoupeDiagnostic.enabled {
+                    diagChromeFrames = frames
+                    writeDiagnosticIfReady(geo: geo, region: region)
+                }
+            }
+            .onChange(of: original != nil) { _, _ in
+                if LoupeDiagnostic.enabled { writeDiagnosticIfReady(geo: geo, region: region) }
+            }
+            #endif
             // GESTURE EXCLUSIVITY. A full-screen hit shape under a high-priority gesture set means the
             // overlay owns EVERY touch — nothing leaks to the strip's pan/hit-band underneath while the
             // loupe is up. The host also stops mounting the strip's gesture while `inspecting != nil`, so
@@ -391,6 +424,10 @@ struct LightTableInspectEditor: View {
                         .resizable()
                         .scaledToFit()
                         .frame(width: fit.width, height: fit.height)
+                        // DEVICE-TRUTH DUMP (issue #153 item 22). Report the photo layer's ACTUAL on-screen extent
+                        // so the dump can compare what the picture really occupies against what `aspectFitRect`
+                        // predicts — the horizontal-overflow lie made concrete. No-op in normal builds.
+                        .modifier(LoupePhotoFrameReporter())
                     // The SwiftUI marker layer, in the photo's display space. Interactive only once the
                     // original is in hand (fail-loud on decrypt — no fake editor).
                     markerLayer(fit: fit)
@@ -545,6 +582,9 @@ struct LightTableInspectEditor: View {
                         .contentShape(Circle())
                 }
                 .accessibilityLabel("Close")
+                // DEVICE-TRUTH DUMP (issue #153 item 12). Report the exit disc's resolved on-screen frame so the
+                // dump records whether it rendered at all and where. No-op in normal builds.
+                .modifier(LoupeExitFrameReporter())
             }
             .padding(.horizontal, 18)
             // THE CHROME RIDES THE SAME INSETS AS THE FILM (wave-4 item 13 / rig S2 caveat). The chrome `VStack`
@@ -1102,6 +1142,87 @@ struct LightTableInspectEditor: View {
         } catch {
             print("[LightTable] inspect: applyFaceFix failed for \(target.id): \(error). Face-fix NOT persisted.")
         }
+    }
+
+    #if DEBUG
+    // MARK: device-truth diagnostic dump (issue #153 items 22 / 12 / 25 — launch-arg gated, DEBUG only)
+
+    /// Assemble + write the one-shot device-truth dump once the loupe has laid out and the original has been
+    /// decided (decrypted, or confirmed view-only). Re-entrant guard via `diagWritten`; collects EVERY geometry
+    /// value the loupe seams read — both safe-area readings, the region, the aperture, the displayed image's pixel
+    /// dimensions (labelled by source), the aspect-fit rect, the rest-state transforms, and the resolved chrome
+    /// frames — into one JSON file. NUMBERS ONLY (never image content). Called from the body's preference / appear
+    /// hooks; all gated on `LoupeDiagnostic.enabled` at the call sites.
+    private func writeDiagnosticIfReady(geo: GeometryProxy, region: CGRect) {
+        guard !diagWritten else { return }
+        // Wait until the photo layer has reported a frame (proof the picture has laid out) so the dump captures a
+        // settled geometry, not a pre-layout zero state.
+        guard diagChromeFrames[.photo] != nil else { return }
+        diagWritten = true
+
+        let aperture = apertureSize(in: region.size)
+        let fit = aspectFitRect(imageSize: displayedImageSize, in: aperture)
+        let isoFmt = ISO8601DateFormatter()
+
+        let snapshot = LoupeDiagnostic.Snapshot(
+            capturedAt: isoFmt.string(from: Date()),
+            screen: LoupeDiagnostic.s(geo.size),
+            threadedSafeArea: LoupeDiagnostic.i(safeArea),
+            nestedSafeArea: LoupeDiagnostic.i(diagNestedSafeArea),
+            frameRegion: LoupeDiagnostic.r(region),
+            aperture: LoupeDiagnostic.s(aperture),
+            displayedImageSource: (display != nil ? "original-reobscured" : "persisted-render"),
+            displayedImagePixels: LoupeDiagnostic.s(displayedImageSize),
+            originalPixels: original.map { LoupeDiagnostic.s(CGSize(width: $0.width, height: $0.height)) },
+            persistedRenderPixels: LoupeDiagnostic.s(CGSize(width: frame.render.width, height: frame.render.height)),
+            aspectFitRect: LoupeDiagnostic.r(fit),
+            fitZoom: Double(fitZoom),
+            zoom: Double(zoom),
+            frameScale: Double(frameScale),
+            exitButtonRect: LoupeDiagnostic.r(diagChromeFrames[.exit] ?? .null),
+            frameChipRect: LoupeDiagnostic.r(diagChromeFrames[.chip] ?? .null),
+            photoLayerRect: LoupeDiagnostic.r(diagChromeFrames[.photo] ?? .null),
+            frameNumber: frameNumber,
+            positionLabel: positionLabel,
+            negativeCount: session.negativeFrames.count,
+            currentIndex: session.currentIndex,
+            constants: [
+                "frameRebate": Double(frameRebate),
+                "frameGutter": Double(frameGutter),
+                "frameHoleHeight": Double(frameHoleHeight),
+                "safeEdgeMargin": Double(safeEdgeMargin),
+                "chromeControlSize": Double(chromeControlSize),
+                "loupeChipGap": Double(loupeChipGap),
+                "loupeChipTopInset": Double(loupeChipTopInset),
+                "chromeTopPadding": Double(safeArea.top + safeEdgeMargin)
+            ]
+        )
+        LoupeDiagnostic.write(snapshot)
+    }
+    #endif
+}
+
+/// Reports the loupe's EXIT disc frame up to the diagnostic dump (issue #153 item 12) when enabled; a plain
+/// identity modifier in release (DEBUG-gated body), so the chrome builder carries no overhead in shipping builds.
+private struct LoupeExitFrameReporter: ViewModifier {
+    func body(content: Content) -> some View {
+        #if DEBUG
+        content.reportLoupeChromeFrame(.exit, in: LoupeDiagnostic.loupeSpace)
+        #else
+        content
+        #endif
+    }
+}
+
+/// Reports the loupe's drawn PHOTO layer frame up to the diagnostic dump (issue #153 item 22) when enabled;
+/// identity otherwise. Its presence also signals "the picture has laid out" so the dump captures a settled state.
+private struct LoupePhotoFrameReporter: ViewModifier {
+    func body(content: Content) -> some View {
+        #if DEBUG
+        content.reportLoupeChromeFrame(.photo, in: LoupeDiagnostic.loupeSpace)
+        #else
+        content
+        #endif
     }
 }
 

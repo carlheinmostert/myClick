@@ -99,6 +99,11 @@ struct NegativeTrimFrame<Content: View>: View {
             // top-trailing chip drops clear of the loupe's exit disc (the strip passes 0, so it is unchanged).
             .padding(.top, 6 + chipTopInset)
             .padding([.leading, .trailing, .bottom], 6)
+            // DEVICE-TRUTH DUMP (issue #153 item 25). Report the chip's resolved on-screen frame up to the loupe
+            // when the diagnostic is enabled, so the dump records where the chip actually seated. No-op in normal
+            // builds (gated inside `reportLoupeChromeFrame`); only meaningful in the loupe, where the chip rides
+            // the named loupe coordinate space — in the strip it reports into a space nobody collects, harmlessly.
+            .modifier(LoupeChipFrameReporter())
     }
 
     /// A single black rebate band: a continuous, full-width row of TRANSPARENT sprocket holes punched out
@@ -137,5 +142,18 @@ struct NegativeTrimFrame<Content: View>: View {
             // the source. Without this group the erase would punch through the whole plate, not just here.
             .compositingGroup()
             .frame(height: rebate)
+    }
+}
+
+/// Reports the frame-number chip's resolved on-screen frame up to the loupe's diagnostic dump (issue #153 item
+/// 25). DEBUG-only and launch-arg gated inside `reportLoupeChromeFrame`; a plain identity modifier in release, so
+/// `NegativeTrimFrame` carries zero overhead and no new dependency in shipping builds.
+private struct LoupeChipFrameReporter: ViewModifier {
+    func body(content: Content) -> some View {
+        #if DEBUG
+        content.reportLoupeChromeFrame(.chip, in: LoupeDiagnostic.loupeSpace)
+        #else
+        content
+        #endif
     }
 }

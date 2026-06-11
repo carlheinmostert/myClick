@@ -770,6 +770,22 @@ struct LightTableView: View {
                 stripCentreOffset = centreOffset
                 try? session.load()
                 playActivation()
+                #if DEBUG
+                // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Under `-LoupeDiagnostic`, auto-open the loupe
+                // on the FIRST real pocket frame so the diagnostic runs over Carl's real photo + real device
+                // geometry with no manual navigation. Launch-arg gated (NOT a sim check — this MUST run on
+                // device); after the warm-up settles so the strip + frame have laid out. No-op in normal runs.
+                if LoupeDiagnostic.enabled {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        if let first = session.negativeFrames.first {
+                            session.currentIndex = 0
+                            openInspect(first)
+                        } else {
+                            print("[LoupeDiagnostic] auto-open skipped — pocket has no negative frames")
+                        }
+                    }
+                }
+                #endif
             }
             // Re-measure on a size change (rotation / split view) so the beam stays placed correctly.
             .onChange(of: geo.size) { _, size in
