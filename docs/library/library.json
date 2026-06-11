@@ -291,6 +291,11 @@
           "file": "docs/HANDOFF_2026-06-11_light-table-feel-waves.md",
           "title": "Handoff 2026-06-11 — Light Table feel waves",
           "desc": "Session handoff: builds 355 to 369 in one day — laser-curtain cut, splice-where-you-are, persistent strip order, the fly-in post-mortems, wave-4 harvest instructions, and Carl's numbered test list."
+        },
+        {
+          "file": "docs/HANDOFF_2026-06-11_enrolment-wave.md",
+          "title": "Handoff 2026-06-11 — Enrolment wave",
+          "desc": "Fresh-session handoff for Enrolment: the consolidated spec, the five built slices + feedback batch 1 (all on staging), every tunable dial awaiting device/bench validation, the feedback-stack working agreement with Carl, what is NOT built (b2 preview blur, Mode B lightroom), and the build/verify gotchas."
         }
       ]
     }
