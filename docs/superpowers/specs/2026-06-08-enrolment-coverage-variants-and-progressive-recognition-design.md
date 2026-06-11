@@ -81,7 +81,7 @@ Each cell of that grid is **one thing wearing three hats**:
 
 1. a **position in the UI** (where its thumbnail sits around the face),
 2. a **coverage target** the matcher cares about, and
-3. a **pruning bucket** that holds the single best capture for that angle-and-variant.
+3. a **pruning bucket** that holds up to two captures for that angle-and-variant — the best sweep capture and the best deliberate correction, one seat per provenance class (§14).
 
 One concept, three jobs. The UI layout *is* the data model. That unification is what keeps the feature simple as it grows.
 
@@ -188,7 +188,7 @@ When a still-needed cell's pose is satisfied **and** the composite clears the ca
 
 This superseded the earlier **manual-capture** flow (builds 74-77), where the operator tapped a shutter when the live score looked good. Manual capture was the right Phase-1 instrument (collect scores with the operator in control before trusting any auto-fire), and a **manual fallback is retained** for marginal cells — but the continuous best-of-window is now the default, fulfilling the auto-capture intent tracked as [#86](https://github.com/carlheinmostert/myClick/issues/86).
 
-**Known refinement (from the bench):** because "best" is photo-quality, the window can crown an unrepresentative frame. Open option (§25): keep best-photo-per-cell, top-N-per-cell, or add an embedding-agreement check at commit.
+**Known refinement (from the bench):** because "best" is photo-quality, the window can crown an unrepresentative frame. The contested-cell two-seat rule (§14, 2026-06-11) already shields deliberate corrections from that proxy — a correction holds its own seat and can never be displaced by a prettier sweep frame. Window selection within the sweep seat is still an open option (§25): keep best-photo-per-seat, top-N, or add an embedding-agreement check at commit.
 
 ---
 
@@ -290,7 +290,7 @@ Two consequences fall straight out of "max-over-captures":
 - **More coverage can only help recall.** Adding a capture is another chance to match; it can never lower an existing match. So the head-roll, the diagonal cells, and progressive backfill are all "free" in correctness terms — they only cost storage and a little match time.
 - **Precision risk concentrates at the extremes.** Because matching takes the max, every capture you add can only *increase* what matches that person — including, if the capture is an ambiguous profile or a sunglasses shot, a *stranger* who sits near it. The captures that most help recall (hard profiles, sunglasses) are exactly where false-accept risk lives. So **the quality gate matters most precisely where coverage helps most**, and the `0.40` bar must not be lowered to chase a stubborn profile: strangers and even a glass-door reflection already score 0.25–0.35.
 
-To bound growth, each `(angle, variant)` cell keeps only its **best** capture (prune-to-best-per-cell), so profiles never bloat and every match stays cheap.
+To bound growth, each `(angle, variant)` cell keeps at most **two** captures — the best sweep capture and the best deliberate correction, one seat per provenance class (§14) — so profiles never bloat and every match stays cheap.
 
 ---
 
@@ -364,13 +364,13 @@ It has a lovely self-targeting property: the faces that get wrongly blurred are,
     <text x="12" y="48" class="s">quality gate ✓</text>
     <text x="12" y="68" class="s">tag: down-left, bare</text>
     <text x="12" y="88" class="s">append to Lauren (owned)</text>
-    <text x="12" y="108" class="s">prune to best-per-cell</text>
+    <text x="12" y="108" class="s">takes the correction seat</text>
     <text x="12" y="132" class="s" style="font-style:italic">recognised next time</text>
   </g>
   <path class="arrow" d="M196 115 L274 115"/>
   <path class="arrow" d="M456 115 L534 115"/>
 </svg>
-<figcaption><em>Mockup 3 — progressive correction. A wrongly-blurred face on review is corrected to an existing roster member; if it clears the quality gate it's tagged and appended to that person's owned profile, then pruned to best-per-cell. The hard pose that just failed becomes a captured cell.</em></figcaption>
+<figcaption><em>Mockup 3 — progressive correction. A wrongly-blurred face on review is corrected to an existing roster member; if it clears the quality gate it's tagged and appended to that person's owned profile, where it takes the cell's correction seat (two seats per cell: best sweep + best correction, §14). The hard pose that just failed becomes a captured cell.</em></figcaption>
 </figure>
 
 **Guardrails (non-negotiable):**
@@ -380,7 +380,7 @@ It has a lovely self-targeting property: the faces that get wrongly blurred are,
 - **Occlusion inferred conservatively (2026-06-11).** Corrections carry occlusion state: if eye landmarks cannot be found on the corrected crop, the capture is stored **eyes-occluded** — which only ever *tightens* its matching bar (the sunglasses tier, §13). A mis-inference can over-restrict a capture; it can never loosen one.
 - **Honest failure (2026-06-11).** A storage or persistence failure surfaces as a **storage failure**, never as a quality refusal — a failed write is not dressed up as a poor crop.
 - **Quality-gated.** The same `CaptureQualityScorer` that runs the harvester gates the correction, so a blurry/ambiguous capture can't poison the profile (and, via max-matching, can't become a stranger-magnet).
-- **Capped and pruned.** Best-per-cell, bounded template count — with the cell-protecting refinements: the cap never evicts the sole best capture of an occupied (pose, variant) cell (it binds only on surplus); legacy-migrated captures (sentinel pose) are exempt from per-cell collapse until a real sweep replaces them; and a scoped re-capture of one variant set replaces only that set's *sweep* captures — deliberate corrections survive and then compete per-cell as normal.
+- **Capped and seated (amended 2026-06-11).** Each (pose, variant) cell holds **two seats** — the best **sweep** capture (enrolment-session provenance) and the best **deliberate correction** (correction provenance). A correction never evicts a sweep capture and a sweep capture never evicts a correction; within each provenance class the best composite score wins its seat, so growth stays bounded at ≤ 2 captures per cell. The separation is the point: at teach time, every stored capture has just *failed* to clear the matching bar against the corrected face, so a deliberate correction is direct recognisability evidence that the photo-quality score — a proxy — must not silently discard. The second seat changes only the budget, not the matching composition: corrections retain the stricter corrected bar (protocol §7.1's tier mechanism, unchanged). The cell-protecting refinements carry over: the hard cap never evicts any seat-holder of an occupied cell (it binds only on surplus); legacy-migrated captures (sentinel pose) are exempt from per-cell collapse until a real sweep replaces them; and a scoped re-capture of one variant set replaces only that set's *sweep* captures — deliberate corrections survive and then compete for their correction seats as normal.
 
 The mechanism reuses the review screen's existing pinch-zoom + tap-to-reverse-detect manual face capture; progressive enrolment is that capture wired back into the owning person's roster.
 
@@ -513,7 +513,7 @@ The continuous-harvest machinery, the `CaptureQualityScorer`, the `QualityCaptur
 - **`MyClick/Enrolment/EnrolmentView`** — two-region layout; the spatial constellation (thumbnails pinned at true angle, dashed gaps); create-first editable name; variant chips; enlarged shutter + flip icon; gated Developer breakdown.
 - **`MyClick/Camera/CameraSession`** — `switchCamera()` reused; subject-only blur stage in the preview path.
 - **`MyClick/Review/*`** — the progressive-correction tap → quality gate → append-to-owned wiring (reusing pinch-zoom + reverse-detect manual capture).
-- **`MyClick/Store/RosterStore`** — persist labelled captures with variant/source; append from corrections; prune best-per-cell; migration.
+- **`MyClick/Store/RosterStore`** — persist labelled captures with variant/source; append from corrections; prune to per-cell seats (best sweep + best correction); migration.
 - **Settings** — the default-OFF "Developer" readout toggle, compiled out of release.
 - **`ios/testbench`** — consume the shared scorer; correlate scores and the new variant/source against recognition outcomes; the regression-guard fixtures.
 - **Untouched:** the embedder weights, the Mode A obscuring path, the viewfinder recognition overlay.
@@ -531,7 +531,7 @@ Carried forward and merged from the folded specs, newest context last.
 - **Auto-save partial enrolments.** House rule: never make the operator save manually.
 - **One scorer in RecognitionKit.** App and bench compute the identical number, or the bench is meaningless.
 - **Best-of-window over first-fit/manual** for the default capture, with a manual fallback retained.
-- **Coverage is angle × variant; cell = UI position = coverage target = best-capture bucket.** (this spec)
+- **Coverage is angle × variant; cell = UI position = coverage target = capture-seat bucket.** (this spec)
 - **Head-roll (adults) / parent-orbit (children); fail closed past the reliable cone.** (this spec)
 - **Subject-only capture with a real no-background-processing guarantee.** (this spec)
 - **Sunglasses IN, on a stricter trust tier** (was out-of-scope; reversed with the tier mechanism). (this spec)
@@ -540,6 +540,7 @@ Carried forward and merged from the folded specs, newest context last.
 - **No TrueDepth/LiDAR.** 2D Vision pose throughout; depth would change the use case, not just the pipeline. (this spec)
 - **Capture-trigger trio: subject lock + clear winner + dominance floor.** Lock by geometric continuity only (never embeddings — bystanders are never embedded, not even for rejection); loss of lock cancels the window and silences the trigger; the 1.6× margin stays; a device-calibrated floor makes background faces structurally ineligible. Preview subject mask extends to any retained review snapshot. (2026-06-11)
 - **Encrypted face-crop sidecar, default-on.** Each owned capture stores its tight aligned matcher crop — AES-GCM, SE-wrapped per-file key, no backup, never leaves the device, crypto-shredded 1:1 with its capture; owner display and re-embed-on-model-upgrade are the only decrypt uses. Revises "embeddings are the only persisted biometric artefact." Plus `capturedAt` on every capture. ([ADR-0007](../../adr/0007-encrypted-face-crop-sidecar.md).) (2026-06-11)
+- **Contested cells hold two seats — best sweep + best correction (Carl, 2026-06-11; evidence beats the photo-score proxy).** A (pose, variant) cell keeps the best sweep capture and the best deliberate correction, one seat per provenance class; neither evicts the other, the hard cap never evicts a seat-holder, growth stays bounded at ≤ 2 per cell, and corrections retain the stricter corrected bar. Protocol §4.7 amended in the same change.
 
 ---
 
@@ -551,9 +552,9 @@ Carried forward and merged from the folded specs, newest context last.
 
 - **Grid density** — how fine the angular lattice is (six points → ring with diagonals → finer). Set on-device.
 - **Sunglasses bar** — the exact stricter threshold (or low-confidence treatment) — calibrate on the bench.
-- **Window selection** — keep best-photo-per-cell, top-N-per-cell, or add an embedding-agreement check at commit.
+- **Window selection** — within the sweep seat: keep best-photo-per-seat, top-N, or add an embedding-agreement check at commit. (The correction seat is already evidence-protected — §14.)
 - **Dominance-floor percentage** — the device-calibrated minimum fraction of the frame the subject must occupy (face-box fraction until person segmentation lands, person-mask fraction after) — calibrate per device class on the bench.
-- **Per-person cap size** — exact value from the bench; whatever the number, the cap never evicts the sole best capture of an occupied (pose, variant) cell — it binds only on surplus (§14).
+- **Per-person cap size** — exact value from the bench; whatever the number, the cap never evicts any seat-holder of an occupied (pose, variant) cell (best sweep or best correction) — it binds only on surplus (§14).
 - **Smile cell's fate** — earns its slot or yields to another angle; decided from bench data.
 - **Roster migration shape** — migrate old unlabelled rosters vs discard (acceptable to discard test data).
 - **Cross-account learning** — one member's correction nudging another adult's device. Deferred (E2EE boundary).
