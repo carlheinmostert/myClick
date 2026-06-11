@@ -20,14 +20,24 @@ struct DragHint: View {
     let edge: VerticalEdge
     /// 0 at rest, ~1 at the commit threshold. Drives both opacity and a small grow-in scale.
     let progress: Double
+    /// How far up from the bottom edge the KEEP ("save") hint floats — only used for the `.bottom` edge (issue
+    /// #153 item 23). The host passes a named inset that lands the word in the clear band BETWEEN the film strip
+    /// and the washing line, so it is never occluded by the line, its pegs, or hung prints. Ignored for `.top`
+    /// (the cut hint keeps its approved high placement via the symmetric vertical padding).
+    var bottomInset: CGFloat = 70
 
     var body: some View {
         VStack {
             if edge == .top { hint } else { Spacer() }
             if edge == .top { Spacer() } else { hint }
         }
-        // Generous vertical padding so the word floats clear of the plate edges, in the direction of travel.
-        .padding(.vertical, 70)
+        // The CUT hint (up/`.top`) keeps its approved high placement — generous top padding floats the word
+        // clear of the plate's top edge. The KEEP hint (down/`.bottom`) is lifted into the clear band between
+        // the strip and the line by `bottomInset` (issue #153 item 23 — it used to sit at the screen bottom,
+        // BEHIND the washing line). The Spacer above pushes it down; the bottom padding sets exactly how far up
+        // off the bottom edge it lands.
+        .padding(.top, edge == .top ? 70 : 0)
+        .padding(.bottom, edge == .top ? 70 : bottomInset)
         .allowsHitTesting(false)
     }
 

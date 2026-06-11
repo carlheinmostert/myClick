@@ -1,29 +1,40 @@
 import SwiftUI
 
-/// The LASER-CURTAIN CUT composition (issue #153 item 4, build 361 — Carl: "the room has a laser trimmer").
+/// The LASER-CURTAIN CUT composition (issue #153 items 4/24, build 361 — Carl: "the room has a laser trimmer").
 /// The cut is no longer an in-the-air tear; the negative is FED UP through a horizontal row of white laser
 /// beams (drawn by the sibling `LaserCurtain`) that slice the picture by GEOGRAPHY:
 ///   - BELOW the beam: the plate is INTACT — the part of the negative that hasn't fed through yet.
-///   - ABOVE the beam: the picture is the existing 16 vertical `ShredStrips` columns, progressively
-///     separating, lifting, and flying off the screen top.
+///   - ABOVE the beam: the picture is the KERF SHRED crops (issue #153 item 24 — 12 edge-inset beams cut 13
+///     physically-narrower shreds separated by kerf-wide vaporised channels), progressively separating,
+///     lifting, and flying off the screen top.
 /// The dividing line is the laser beam, FIXED in the strip's local frame at `beamYLocal`. As `progress` (the
 /// fed-through fraction — 0 at first contact, 1 once the whole plate has passed) advances, the plate slides
 /// UP behind the beam: the intact-below part shrinks as its bottom edge rises toward the beam, and more of
-/// the picture emerges above as flying strips. The whole plate ends destroyed — at `progress == 1` the plate
-/// has fully fed through and every strip has lifted off — so there is never a blank frame and nothing intact
+/// the picture emerges above as flying shreds. The whole plate ends destroyed — at `progress == 1` the plate
+/// has fully fed through and every shred has lifted off — so there is never a blank frame and nothing intact
 /// is left behind (the parent also hides the live plate while a cut is mounted).
 ///
-/// MAGIC-REVERSIBLE: during the drag `progress` IS the geometric `feedFraction`, so pulling the plate back
-/// down below the beam reverses it — the strips slide back down and rejoin the intact plate (the geometry
-/// reverses naturally, no special-casing). The release leg animates `progress` to 1.
+/// THE KERF (issue #153 item 24, Carl 2026-06-11). The shreds are positioned at their ACTUAL kerf rects in
+/// plate-point space (`shredRects`, from `Kerf.shredRects`), NOT butted flush in an HStack — so above the beam
+/// they are separated by the kerf-wide channels the beams vaporised (the frosted backdrop shows through the
+/// gaps), and each shred is narrower than a clean split. The two outermost shreds keep their uncut outer edges.
 ///
-/// REDUCE MOTION: no per-strip physics and no feed slide — the whole plate snapshot simply cross-fades out
+/// MAGIC-REVERSIBLE: during the drag `progress` IS the geometric `feedFraction`, so pulling the plate back
+/// down below the beam reverses it — the shreds slide back down and rejoin the intact plate (the geometry
+/// reverses naturally, no special-casing). The release leg animates `progress` to 1. The KNIT survives the
+/// kerf: at `progress == 0` the shreds sit at their rest rects with zero lift, and the parent's pull-back heal
+/// closes the strip whole (the intact-below render covers the channels at rest), so the heal is pixel-equal.
+///
+/// REDUCE MOTION: no per-shred physics and no feed slide — the whole plate snapshot simply cross-fades out
 /// in place (matching the long-standing RM cut fallback), since the geographic feed is itself motion.
 struct LaserCurtainCut: View {
-    /// The 16 precomputed column crops of the whole-plate snapshot (cropped ONCE by the parent — see
-    /// `ShredStrips.columns`). These are the FULL-plate columns (rebates + holes + photo), so the strips
-    /// carry the film frame, not just the bare picture.
+    /// The precomputed KERF SHRED crops of the whole-plate snapshot (cropped ONCE by the parent — see
+    /// `ShredStrips.shreds`). These are the FULL-plate shreds (rebates + holes + photo), so the slices carry
+    /// the film frame, not just the bare picture. One per entry in `shredRects`.
     let strips: [CGImage?]
+    /// The kerf SHRED rects in plate-POINT space (`Kerf.shredRects`) — each shred's x-origin and width, so the
+    /// shreds render at their real kerf positions with the vaporised channels between them (issue #153 item 24).
+    let shredRects: [CGRect]
     /// The intact whole-plate snapshot — the source the columns are cut from, drawn as the below-beam plate
     /// and used by the Reduce-Motion cross-fade.
     let render: CGImage
@@ -45,13 +56,13 @@ struct LaserCurtainCut: View {
     let releasing: Bool
     let reduceMotion: Bool
 
-    private let stripCount = 16
-    /// Extra per-strip lift past the feed itself, so the strips accelerate up and clear the screen as they
-    /// finish. Sized to leave the visible area from the beam; the strips fade as they go, so over-travel is
+    /// How many shreds there are this cut (== `shredRects.count`, the 13 kerf shreds). Drives the per-shred
+    /// stagger so the slices don't all leave at once and the last still completes by `progress == 1`.
+    private var shredCount: Int { shredRects.count }
+    /// Extra per-shred lift past the feed itself, so the shreds accelerate up and clear the screen as they
+    /// finish. Sized to leave the visible area from the beam; the shreds fade as they go, so over-travel is
     /// invisible. Tunable on device.
     private let extraLift: CGFloat = 520
-
-    private var stripWidth: CGFloat { plateSize.width / CGFloat(stripCount) }
 
     /// The feed fraction at which the picture aperture's bottom edge has fully crossed up past the beam — past
     /// it the below-beam remainder is pure rebate (issue #153 item 2). A pure function of the plate geometry
@@ -116,38 +127,47 @@ struct LaserCurtainCut: View {
             .mask(halfPlane(below: true))
     }
 
-    // MARK: above the beam — the lifting strips
+    // MARK: above the beam — the lifting kerf shreds
 
-    /// The 16 columns at the plate's feed position, masked to show only what is ABOVE the beam, each lifting
-    /// off with a deterministic per-strip rotation/stagger and fading as it leaves. The mask is what makes the
-    /// strips appear to PEEL off the picture exactly at the beam line: only the fed-through portion shows here,
-    /// the rest is still the intact plate below.
+    /// The kerf SHREDS at the plate's feed position, masked to show only what is ABOVE the beam, each lifting
+    /// off with a deterministic per-shred rotation/stagger and fading as it leaves. Each shred is positioned at
+    /// its REAL kerf rect (issue #153 item 24) so the vaporised channels sit between them and the slices are
+    /// physically narrower than a clean split. The mask is what makes the shreds appear to PEEL off the picture
+    /// exactly at the beam line: only the fed-through portion shows here, the rest is still the intact plate
+    /// below. Positioned absolutely (a ZStack with per-shred `position`) rather than an HStack, because the kerf
+    /// gaps mean the slices no longer butt edge-to-edge.
     private var stripsAboveBeam: some View {
-        HStack(spacing: 0) {
-            ForEach(0..<stripCount, id: \.self) { i in
+        ZStack(alignment: .topLeading) {
+            ForEach(0..<shredCount, id: \.self) { i in
                 stripView(i)
             }
         }
-        .frame(width: plateSize.width, height: plateSize.height)
+        .frame(width: plateSize.width, height: plateSize.height, alignment: .topLeading)
         .offset(y: plateCentreY)
         .mask(halfPlane(below: false))
     }
 
     @ViewBuilder
     private func stripView(_ i: Int) -> some View {
+        let rect = shredRects[i]
         let staggered = staggeredProgress(i)
         // Lift off PAST the feed itself (the feed already raised them with the plate); accelerate and fade.
         let lift = -staggered * extraLift
         let rot = rotation(i) * staggered
-        if i < strips.count, let column = strips[i] {
-            Image(decorative: column, scale: 1, orientation: .up)
+        if i < strips.count, let shred = strips[i] {
+            // The per-shred transforms (rotation about the shred's OWN centre, the lift, the fade) apply to the
+            // SIZED shred FIRST; `.position` then anchors the transformed shred at its kerf-rect x within the
+            // plate frame, so the vaporised channels sit as gaps between the slices (issue #153 item 24). Order
+            // matters: positioning before transforming would rotate about the whole plate's centre, not the
+            // shred's — the slices would fan around the plate instead of each tumbling on its own axis.
+            Image(decorative: shred, scale: 1, orientation: .up)
                 .resizable()
-                .frame(width: stripWidth, height: plateSize.height)
+                .frame(width: rect.width, height: plateSize.height)
                 .rotationEffect(.degrees(rot), anchor: .center)
                 .offset(y: lift)
                 .opacity(1 - staggered)
-        } else {
-            Color.clear.frame(width: stripWidth, height: plateSize.height)
+                // Anchor the shred at its kerf rect's centre within the plate frame.
+                .position(x: rect.midX, y: plateSize.height / 2)
         }
     }
 

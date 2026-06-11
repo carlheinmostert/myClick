@@ -38,6 +38,10 @@ struct LaserCurtain: View {
     let plateWidth: CGFloat
     let dotCount: Int
     let dotRadius: CGFloat
+    /// The far-left and far-right beams are INSET from the plate edges by this much (issue #153 item 24b), so the
+    /// outermost beams never trim the picture's very edge. Passed in from `LightTableView` (where Carl tunes it),
+    /// and shared with the cut's kerf geometry (`Kerf.beamCentresX`) so the dots sit EXACTLY where the channels cut.
+    let edgeInset: CGFloat
     /// Resting (no plate near) dot opacity — present but subtle.
     let idleOpacity: Double
     let sparkleCount: Int
@@ -79,14 +83,15 @@ struct LaserCurtain: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// The dot centres, spread across the plate width, centred — first and last dots sit just inside the
-    /// negative's edges. Computed against the laid-out canvas centre `cx`. Shared by the comb and the glints
-    /// so the shimmer rides exactly on the dots.
+    /// The dot centres, EDGE-INSET across the plate width (issue #153 item 24b) — the far-left/far-right dots sit
+    /// `edgeInset` inside the negative's edges, never on the very edge. Computed against the laid-out canvas
+    /// centre `cx` by mapping the shared plate-POINT beam centres (`Kerf.beamCentresX`, also the cut's channel
+    /// centres) into canvas space, so the dots, the vaporised channels, and the crop are one geometry. Shared by
+    /// the comb and the glints so the shimmer rides exactly on the dots.
     private func dotCentres(cx: CGFloat) -> [CGFloat] {
-        let count = max(dotCount, 1)
-        let step = count > 1 ? plateWidth / CGFloat(count - 1) : 0
         let startX = cx - plateWidth / 2
-        return (0..<count).map { startX + CGFloat($0) * step }
+        return Kerf.beamCentresX(plateWidth: plateWidth, beamCount: dotCount, edgeInset: edgeInset)
+            .map { startX + $0 }
     }
 
     // MARK: the beam comb — red glow + white-hot core, always on (no downward beam; issue #153 item 7a)

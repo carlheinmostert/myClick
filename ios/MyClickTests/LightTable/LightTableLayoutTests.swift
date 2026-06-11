@@ -238,6 +238,128 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertEqual(LaserFeed.aperturePassedFraction(plateHeight: -10, rebate: rebate), 1, accuracy: 0.0001)
     }
 
+    // MARK: - laser kerf (12 edge-inset beams cut 13 narrower shreds, issue #153 item 24)
+
+    // The shipped kerf constants (LightTableView): 12 beams (laserDotCount), the far beams inset 16pt from the
+    // plate edges (laserBeamEdgeInset), each beam vaporising a channel the width of the beam diameter
+    // (laserKerfWidth == laserDotRadius * 2 == 10).
+    private let beamCount = 12
+    private let beamEdgeInset: CGFloat = 16
+    private let kerfWidth: CGFloat = 10   // laserDotRadius (5) * 2
+
+    func test_kerf_beamCentres_areEdgeInset_andEvenlySpaced() {
+        // The 12 beams span [edgeInset, plateWidth - edgeInset]: the far-left at exactly `edgeInset`, the
+        // far-right at exactly `plateWidth - edgeInset`, the rest evenly between — NEVER on the very edge (item
+        // 24b: the outermost beams must not trim the picture's edge).
+        let centres = Kerf.beamCentresX(plateWidth: plateWidth, beamCount: beamCount, edgeInset: beamEdgeInset)
+        XCTAssertEqual(centres.count, beamCount)
+        XCTAssertEqual(centres.first!, beamEdgeInset, accuracy: 0.001)                       // far-left inset
+        XCTAssertEqual(centres.last!, plateWidth - beamEdgeInset, accuracy: 0.001)           // far-right inset
+        XCTAssertGreaterThan(centres.first!, 0)                                              // not on the edge
+        XCTAssertLessThan(centres.last!, plateWidth)                                         // not on the edge
+        // Evenly spaced: every adjacent gap is the same span/(count-1).
+        let expectedStep = (plateWidth - 2 * beamEdgeInset) / CGFloat(beamCount - 1)
+        for i in 1..<centres.count {
+            XCTAssertEqual(centres[i] - centres[i - 1], expectedStep, accuracy: 0.001)
+        }
+    }
+
+    func test_kerf_beamCentres_degenerateCounts() {
+        // A single beam sits dead-centre; zero beams returns empty (no div-by-zero on count-1).
+        XCTAssertEqual(Kerf.beamCentresX(plateWidth: plateWidth, beamCount: 1, edgeInset: beamEdgeInset),
+                       [plateWidth / 2])
+        XCTAssertTrue(Kerf.beamCentresX(plateWidth: plateWidth, beamCount: 0, edgeInset: beamEdgeInset).isEmpty)
+    }
+
+    func test_kerf_thirteenShreds_twelveChannels() {
+        // 12 beams cut 12 channels strictly INSIDE the plate → 13 shreds (item 24b). The counts are the
+        // structural invariant the renderer relies on.
+        let shreds = Kerf.shredRects(plateWidth: plateWidth, plateHeight: plateHeight,
+                                     beamCount: beamCount, edgeInset: beamEdgeInset, kerfWidth: kerfWidth)
+        let channels = Kerf.channelRects(plateWidth: plateWidth, plateHeight: plateHeight,
+                                         beamCount: beamCount, edgeInset: beamEdgeInset, kerfWidth: kerfWidth)
+        XCTAssertEqual(shreds.count, beamCount + 1)    // 13
+        XCTAssertEqual(channels.count, beamCount)      // 12
+    }
+
+    func test_kerf_widthConservation_shredsPlusChannelsTileThePlate() {
+        // CONSERVATION (item 24c): the 13 shreds + 12 channels exactly tile the plate width — nothing invented,
+        // nothing lost. Each channel is exactly `kerfWidth` wide; the shreds make up the rest.
+        let shreds = Kerf.shredRects(plateWidth: plateWidth, plateHeight: plateHeight,
+                                     beamCount: beamCount, edgeInset: beamEdgeInset, kerfWidth: kerfWidth)
+        let channels = Kerf.channelRects(plateWidth: plateWidth, plateHeight: plateHeight,
+                                         beamCount: beamCount, edgeInset: beamEdgeInset, kerfWidth: kerfWidth)
+        let shredSum = shreds.reduce(0) { $0 + $1.width }
+        let channelSum = channels.reduce(0) { $0 + $1.width }
+        XCTAssertEqual(channelSum, CGFloat(beamCount) * kerfWidth, accuracy: 0.001)          // 12 * 10 == 120
+        XCTAssertEqual(shredSum + channelSum, plateWidth, accuracy: 0.001)                   // tile exactly
+        // Every shred and every channel is full plate height.
+        for r in shreds + channels { XCTAssertEqual(r.height, plateHeight, accuracy: 0.001) }
+    }
+
+    func test_kerf_eachShredNarrowerThanCleanSplit_byTheKerfItLost() {
+        // Item 24c: each shred is PHYSICALLY NARROWER than a clean geometric split by the kerf it lost on each
+        // cut side. The two OUTER shreds lose kerf on ONE side only (their outer edge is uncut — item 24b); the
+        // inner shreds lose kerf on BOTH sides. Verify directly against the beam geometry.
+        let centres = Kerf.beamCentresX(plateWidth: plateWidth, beamCount: beamCount, edgeInset: beamEdgeInset)
+        let shreds = Kerf.shredRects(plateWidth: plateWidth, plateHeight: plateHeight,
+                                     beamCount: beamCount, edgeInset: beamEdgeInset, kerfWidth: kerfWidth)
+        let half = kerfWidth / 2
+        // Shred 0: plate left edge … first beam's left kerf wall. Outer (left) edge UNCUT.
+        XCTAssertEqual(shreds.first!.minX, 0, accuracy: 0.001)
+        XCTAssertEqual(shreds.first!.maxX, centres.first! - half, accuracy: 0.001)
+        // Last shred: last beam's right kerf wall … plate right edge. Outer (right) edge UNCUT.
+        XCTAssertEqual(shreds.last!.maxX, plateWidth, accuracy: 0.001)
+        XCTAssertEqual(shreds.last!.minX, centres.last! + half, accuracy: 0.001)
+        // An inner shred (k) runs between beam k-1's right wall and beam k's left wall — lost a full `half` on
+        // each side, so it is exactly `kerfWidth` narrower than the clean centre-to-centre span between the beams.
+        for k in 1..<shreds.count - 1 {
+            let cleanSpan = centres[k] - centres[k - 1]              // clean geometric slice (beam to beam)
+            XCTAssertEqual(shreds[k].width, cleanSpan - kerfWidth, accuracy: 0.001)
+            XCTAssertEqual(shreds[k].minX, centres[k - 1] + half, accuracy: 0.001)
+            XCTAssertEqual(shreds[k].maxX, centres[k] - half, accuracy: 0.001)
+        }
+    }
+
+    func test_kerf_shredsAndChannelsAlternate_withNoOverlapNoGap() {
+        // The shreds and channels strictly alternate left-to-right and meet edge-to-edge: shred 0, channel 0,
+        // shred 1, channel 1, …, channel 11, shred 12. Each channel's left edge is the previous shred's right
+        // edge and its right edge is the next shred's left edge — the kerf and the slices interlock with no
+        // overlap and no gap (the tiling the conservation test sums).
+        let shreds = Kerf.shredRects(plateWidth: plateWidth, plateHeight: plateHeight,
+                                     beamCount: beamCount, edgeInset: beamEdgeInset, kerfWidth: kerfWidth)
+        let channels = Kerf.channelRects(plateWidth: plateWidth, plateHeight: plateHeight,
+                                         beamCount: beamCount, edgeInset: beamEdgeInset, kerfWidth: kerfWidth)
+        for i in 0..<channels.count {
+            XCTAssertEqual(channels[i].minX, shreds[i].maxX, accuracy: 0.001, "channel \(i) starts where shred \(i) ends")
+            XCTAssertEqual(channels[i].maxX, shreds[i + 1].minX, accuracy: 0.001, "channel \(i) ends where shred \(i+1) starts")
+        }
+    }
+
+    func test_kerf_isSymmetric_aboutThePlateCentre() {
+        // The whole cut is mirror-symmetric about the plate's vertical centre line (item 24 — the edge insets and
+        // even spacing are symmetric, so shred k and shred (12-k) are mirror images, same width).
+        let shreds = Kerf.shredRects(plateWidth: plateWidth, plateHeight: plateHeight,
+                                     beamCount: beamCount, edgeInset: beamEdgeInset, kerfWidth: kerfWidth)
+        let n = shreds.count
+        for k in 0..<n {
+            let mirror = shreds[n - 1 - k]
+            XCTAssertEqual(shreds[k].width, mirror.width, accuracy: 0.001, "shred \(k) width != mirror")
+            // The mirror's centre is reflected across plateWidth/2.
+            XCTAssertEqual(shreds[k].midX, plateWidth - mirror.midX, accuracy: 0.001, "shred \(k) not mirror-positioned")
+        }
+    }
+
+    func test_kerf_degenerateBeamCount_returnsWholePlateAsOneShred() {
+        // Zero beams = no cut: the whole plate is a single shred (the guard the renderer falls back to so a
+        // misconfigured count can never produce an empty composition).
+        let shreds = Kerf.shredRects(plateWidth: plateWidth, plateHeight: plateHeight,
+                                     beamCount: 0, edgeInset: beamEdgeInset, kerfWidth: kerfWidth)
+        XCTAssertEqual(shreds.count, 1)
+        XCTAssertEqual(shreds[0].minX, 0, accuracy: 0.001)
+        XCTAssertEqual(shreds[0].width, plateWidth, accuracy: 0.001)
+    }
+
     // MARK: - drying line fit-to-width (the scrubber)
 
     // The shipped DryingLine constants (issue #153 item 3): the print is a fixed 64pt-wide thumb; the run is
@@ -442,6 +564,23 @@ final class LightTableLayoutTests: XCTestCase {
                                        safeTop: 200, safeBottom: 200, edgeMargin: loupeEdgeMargin)
         XCTAssertEqual(region.height, 0, accuracy: 0.0001)
         XCTAssertEqual(region.width, 390, accuracy: 0.0001)
+    }
+
+    // MARK: - the inter-frame divider reaches the perforations (issue #153 item 13)
+
+    func test_interFrameBandInset_reachesPerforations_butStopsFlushAgainstHoles() {
+        // ITEM 13: the inter-frame black band insets to the perforation row's INNER edge, so the divider between
+        // photos reaches up to the sprocket holes (the external-strip style) — NOT stopping at the rebate inset.
+        let inset = LoupeFrame.interFrameBandInset(rebate: loupeRebate, holeHeight: loupeHoleHeight)
+        // For the production 26/14 geometry the band reaches 20pt in from each edge (vs 26pt at the old rebate inset).
+        XCTAssertEqual(inset, 20, accuracy: 0.0001)
+        // It reaches DEEPER than the old picture-band inset (so the divider visibly extends into the rebate)...
+        XCTAssertLessThan(inset, loupeRebate, "the band must reach past the rebate inset, toward the holes")
+        // ...but stops EXACTLY at the hole row's inner edge — flush against the holes, never behind them. The hole
+        // row is centred in the rebate, so its inner edge sits `(rebate - holeHeight)/2 + holeHeight` from the edge.
+        let holeRowInnerEdge = (loupeRebate - loupeHoleHeight) / 2 + loupeHoleHeight
+        XCTAssertEqual(inset, holeRowInnerEdge, accuracy: 0.0001,
+                       "the band must stop flush at the hole row's inner edge, so the holes still reveal the backdrop")
     }
 
     // MARK: - take-back lift mapping
@@ -662,6 +801,70 @@ final class LightTableLayoutTests: XCTestCase {
         }
     }
 
+    // MARK: - the horizontal-fit guarantee (issue #153 item 22 — the complete photo sits inside the aperture)
+
+    /// THE ITEM-22 LAW: at fit the COMPLETE photo sits INSIDE the picture aperture — the aspect-fit rect never
+    /// spills past the aperture on EITHER axis, for landscape OR portrait orientations, so there is never an
+    /// off-screen photo edge the user must pan to find. Aspect-fit makes overflow geometrically impossible;
+    /// this pins it against a future regression (e.g. a stray `scaledToFill`, or a size read from the wrong
+    /// image) across both orientations. The loupe draws with the SAME `aspectFitRect`, so what this asserts is
+    /// exactly what the screen shows.
+    func test_loupeFit_completePhotoInsideAperture_landscapeAndPortrait() {
+        let aperture = loupeAperture                                   // 381 x 760 (tall picture window)
+        // Real device camera shapes, both orientations, plus a wide panorama and a square.
+        let sizes = [CGSize(width: 4032, height: 3024),               // 4:3 landscape (back camera)
+                     CGSize(width: 3024, height: 4032),               // 3:4 portrait (back camera, upright)
+                     CGSize(width: 4000, height: 1800),               // ultra-wide panorama
+                     CGSize(width: 3000, height: 3000)]               // square
+        for s in sizes {
+            let fit = aspectFitRect(imageSize: s, in: aperture)
+            // The fit rect is fully inside the aperture (origin >= 0, far edges <= aperture), with a tiny
+            // tolerance for float noise. No horizontal (or vertical) overflow -> no edge to pan to find.
+            XCTAssertGreaterThanOrEqual(fit.minX, -0.001, "left edge overflows for \(s)")
+            XCTAssertGreaterThanOrEqual(fit.minY, -0.001, "top edge overflows for \(s)")
+            XCTAssertLessThanOrEqual(fit.maxX, aperture.width + 0.001, "right edge overflows for \(s)")
+            XCTAssertLessThanOrEqual(fit.maxY, aperture.height + 0.001, "bottom edge overflows for \(s)")
+            // And it is centred: equal letterbox margins on the limiting axis.
+            XCTAssertEqual(fit.minX, aperture.width - fit.maxX, accuracy: 0.01, "not horizontally centred for \(s)")
+            XCTAssertEqual(fit.minY, aperture.height - fit.maxY, accuracy: 0.01, "not vertically centred for \(s)")
+        }
+    }
+
+    /// THE SINGLE-HONEST-SIZE LAW (issue #153 item 22 root cause): the projection round-trips ONLY when the
+    /// `fit` rect and the `imageSize` passed to the un-projection describe the SAME image. If `fit` is built
+    /// from one size (the drawn render) but the tap un-projects against a DIFFERENT size (a separately-fetched
+    /// `original.width/height` that disagrees under an orientation transpose), the round-trip drifts and the
+    /// face-fix tap lands on the wrong pixel. This pins that a mismatched pair drifts (the bug) while the
+    /// matched pair the editor now always uses round-trips exactly (the fix), with a LANDSCAPE-oriented size.
+    func test_loupeProjection_requiresOneHonestSize_mismatchDrifts_matchHolds() {
+        let aperture = loupeAperture
+        let drawn = CGSize(width: 4032, height: 3024)                 // the image actually drawn (landscape)
+        let transposed = CGSize(width: 3024, height: 4032)            // a WRONG, transposed size
+        let fit = aspectFitRect(imageSize: drawn, in: aperture)       // fit built from the DRAWN size
+        let p = CGPoint(x: 2800, y: 700)                             // an off-centre face in drawn pixels
+        let z: CGFloat = 4
+        let pan = CGSize(width: -90, height: 60)
+        let anchorPt = CGPoint(x: aperture.width * 0.6, y: aperture.height * 0.3)
+        let disp = LoupeProjection.displayPoint(fromImage: p, imageSize: drawn, fit: fit,
+                                                zoom: z, pan: pan, anchorPt: anchorPt)
+        // MATCHED (the editor's path now): un-project against the SAME drawn size -> lands back on the pixel.
+        let matched = LoupeProjection.imagePoint(fromDisplay: disp, fit: fit, imageSize: drawn,
+                                                 zoom: z, pan: pan, anchorPt: anchorPt)
+        XCTAssertNotNil(matched)
+        if let matched {
+            XCTAssertEqual(matched.x, p.x, accuracy: 0.5, "matched size must round-trip (the fix)")
+            XCTAssertEqual(matched.y, p.y, accuracy: 0.5, "matched size must round-trip (the fix)")
+        }
+        // MISMATCHED (the old `original`-vs-`shown` divergence): un-project against the TRANSPOSED size ->
+        // the y-pixel drifts well past tolerance, proving why the editor must read ONE honest size everywhere.
+        let mismatched = LoupeProjection.imagePoint(fromDisplay: disp, fit: fit, imageSize: transposed,
+                                                    zoom: z, pan: pan, anchorPt: anchorPt)
+        if let mismatched {
+            XCTAssertGreaterThan(abs(mismatched.y - p.y), 1.0,
+                                 "a transposed size MUST drift — that is the item-22 'lying about dimensions' bug")
+        }
+    }
+
     func test_loupeProjection_atFit_isPlainFitMapping_identityZoom() {
         // At fit (zoom 1, no pan, centre anchor) the projection collapses to the bare fit-rect mapping — the
         // image centre lands at the fit-rect centre, with no zoom/pan terms left over.
@@ -671,6 +874,147 @@ final class LightTableLayoutTests: XCTestCase {
                                                 zoom: 1, pan: .zero, anchorPt: anchorPt)
         XCTAssertEqual(disp.x, fit.midX, accuracy: 0.01)
         XCTAssertEqual(disp.y, fit.midY, accuracy: 0.01)
+    }
+
+    // MARK: - marker drag: move/resize handles under live zoom (item 14)
+
+    // A representative full-res photo + the SAME aperture-shaped fit the loupe round-trip uses, so the drag
+    // math is exercised against the real loupe geometry (a landscape 4000x3000 aspect-fit into 381x760).
+    private var dragImageSize: CGSize { CGSize(width: 4000, height: 3000) }
+    private var dragAperture: CGSize { CGSize(width: 381, height: 760) }
+    private var dragFit: CGRect { aspectFitRect(imageSize: dragImageSize, in: dragAperture) }
+    private let manualMinSide: CGFloat = 24
+
+    func test_markerDrag_imageDelta_dividesByZoom_neverMultiplies() {
+        // The core mapping: a fixed SCREEN translation maps to a SMALLER image delta as the zoom rises — the
+        // content is magnified, so a finger step covers fewer image pixels. At 8x the delta is 1/8 of the fit
+        // delta; it must never GROW with zoom (the multiply bug would fling the region off the photo).
+        let fit = dragFit, img = dragImageSize
+        let t = CGSize(width: 80, height: 60)
+        let atFit = MarkerDrag.imageDelta(screenTranslation: t, zoom: 1, fit: fit, imageSize: img)
+        let at2x = MarkerDrag.imageDelta(screenTranslation: t, zoom: 2, fit: fit, imageSize: img)
+        let at8x = MarkerDrag.imageDelta(screenTranslation: t, zoom: 8, fit: fit, imageSize: img)
+        // The fit mapping is pixels-per-point through the fit rect.
+        XCTAssertEqual(atFit.width, t.width * img.width / fit.width, accuracy: 0.001)
+        XCTAssertEqual(atFit.height, t.height * img.height / fit.height, accuracy: 0.001)
+        // Dividing by zoom: 2x is half, 8x is an eighth — strictly shrinking, never multiplying.
+        XCTAssertEqual(at2x.width, atFit.width / 2, accuracy: 0.001)
+        XCTAssertEqual(at8x.width, atFit.width / 8, accuracy: 0.001)
+        XCTAssertEqual(at8x.height, atFit.height / 8, accuracy: 0.001)
+        XCTAssertLessThan(at8x.width, at2x.width)
+        XCTAssertLessThan(at2x.width, atFit.width)
+    }
+
+    func test_markerDrag_imageDelta_degenerateFitOrZoom_isSafe() {
+        // A zero-size fit rect maps to a zero delta (nothing to project onto); a zero zoom is floored so it
+        // can't divide-by-zero (a degenerate transform must not crash the face-fix surface).
+        XCTAssertEqual(MarkerDrag.imageDelta(screenTranslation: CGSize(width: 50, height: 50),
+                                             zoom: 1, fit: .zero, imageSize: dragImageSize), .zero)
+        let finite = MarkerDrag.imageDelta(screenTranslation: CGSize(width: 50, height: 50),
+                                           zoom: 0, fit: dragFit, imageSize: dragImageSize)
+        XCTAssertTrue(finite.width.isFinite && finite.height.isFinite, "zero zoom must not divide-by-zero")
+    }
+
+    func test_markerDrag_move_followsDelta_atFit() {
+        // A move at fit translates the anchor rect by the full image delta and stays inside the image.
+        let img = dragImageSize, fit = dragFit
+        let anchor = CGRect(x: 1000, y: 800, width: 400, height: 400)
+        let d = MarkerDrag.imageDelta(screenTranslation: CGSize(width: 30, height: -20), zoom: 1, fit: fit, imageSize: img)
+        let moved = MarkerDrag.movedRect(anchorRect: anchor, imageDelta: d, imageSize: img)
+        XCTAssertEqual(moved.minX, anchor.minX + d.width, accuracy: 0.001)
+        XCTAssertEqual(moved.minY, anchor.minY + d.height, accuracy: 0.001)
+        XCTAssertEqual(moved.size.width, anchor.size.width, accuracy: 0.001)   // size preserved on a move
+        XCTAssertEqual(moved.size.height, anchor.size.height, accuracy: 0.001)
+    }
+
+    func test_markerDrag_move_continuousFromAnchor_noCompounding() {
+        // The whole point of the anchor: applying the cumulative translation to the SAME anchor every tick
+        // tracks the finger 1:1, with no per-tick compounding. Two cumulative translations along one drag land
+        // exactly where the second translation says — not the sum of incremental deltas.
+        let img = dragImageSize, fit = dragFit
+        let anchor = CGRect(x: 1500, y: 1000, width: 300, height: 300)
+        let d1 = MarkerDrag.imageDelta(screenTranslation: CGSize(width: 20, height: 20), zoom: 2, fit: fit, imageSize: img)
+        let d2 = MarkerDrag.imageDelta(screenTranslation: CGSize(width: 50, height: 50), zoom: 2, fit: fit, imageSize: img)
+        let afterFirst = MarkerDrag.movedRect(anchorRect: anchor, imageDelta: d1, imageSize: img)
+        let afterSecond = MarkerDrag.movedRect(anchorRect: anchor, imageDelta: d2, imageSize: img)
+        // afterSecond is anchor + d2 (NOT afterFirst + d2) — the anchor never moves mid-drag.
+        XCTAssertEqual(afterSecond.minX, anchor.minX + d2.width, accuracy: 0.001)
+        XCTAssertNotEqual(afterSecond.minX, afterFirst.minX + d2.width, accuracy: 0.001)
+    }
+
+    func test_markerDrag_move_clampsInsideImage_atEdge() {
+        // A move that would push the rect off the top-left clamps back flush to the image origin (shift-in,
+        // size preserved) — the region can never leave the photo.
+        let img = dragImageSize
+        let anchor = CGRect(x: 30, y: 20, width: 200, height: 200)
+        let moved = MarkerDrag.movedRect(anchorRect: anchor, imageDelta: CGSize(width: -500, height: -500), imageSize: img)
+        XCTAssertEqual(moved.minX, 0, accuracy: 0.001)
+        XCTAssertEqual(moved.minY, 0, accuracy: 0.001)
+        XCTAssertEqual(moved.width, 200, accuracy: 0.001)
+        XCTAssertEqual(moved.height, 200, accuracy: 0.001)
+    }
+
+    func test_markerDrag_resize_growsFromTopLeft_withMinFloor() {
+        // A resize grows the size from the held top-left (origin fixed); a shrink past the floor clamps to the
+        // minimum side so the ellipse can't collapse under the finger.
+        let img = dragImageSize, fit = dragFit
+        let anchor = CGRect(x: 1000, y: 800, width: 300, height: 300)
+        let grow = MarkerDrag.imageDelta(screenTranslation: CGSize(width: 40, height: 40), zoom: 1, fit: fit, imageSize: img)
+        let grown = MarkerDrag.resizedRect(anchorRect: anchor, imageDelta: grow, minSide: manualMinSide, imageSize: img)
+        XCTAssertEqual(grown.minX, anchor.minX, accuracy: 0.001)   // origin held
+        XCTAssertEqual(grown.minY, anchor.minY, accuracy: 0.001)
+        XCTAssertEqual(grown.width, anchor.width + grow.width, accuracy: 0.001)
+        XCTAssertEqual(grown.height, anchor.height + grow.height, accuracy: 0.001)
+        // A huge negative delta floors at the minimum side, never inverts.
+        let collapsed = MarkerDrag.resizedRect(anchorRect: anchor, imageDelta: CGSize(width: -10_000, height: -10_000),
+                                               minSide: manualMinSide, imageSize: img)
+        XCTAssertEqual(collapsed.width, manualMinSide, accuracy: 0.001)
+        XCTAssertEqual(collapsed.height, manualMinSide, accuracy: 0.001)
+    }
+
+    func test_markerDrag_resize_clampsInsideImage() {
+        // A resize that grows past the image's right/bottom edge is clamped to fit inside (size capped to the
+        // image, shifted in) — the region stays wholly on the photo.
+        let img = dragImageSize
+        let anchor = CGRect(x: 3800, y: 2800, width: 100, height: 100)
+        let huge = MarkerDrag.resizedRect(anchorRect: anchor, imageDelta: CGSize(width: 1000, height: 1000),
+                                          minSide: manualMinSide, imageSize: img)
+        XCTAssertLessThanOrEqual(huge.maxX, img.width + 0.001)
+        XCTAssertLessThanOrEqual(huge.maxY, img.height + 0.001)
+        XCTAssertGreaterThanOrEqual(huge.minX, -0.001)
+        XCTAssertGreaterThanOrEqual(huge.minY, -0.001)
+    }
+
+    func test_markerDrag_8xNearEdge_smallPreciseNudge_staysOnPhoto() {
+        // THE 8x-NEAR-EDGE CASE (item 14): zoomed deep, a region near the photo's right edge, a big finger
+        // sweep. The image delta is tiny (÷8), so the move is a small precise nudge — and the clamp keeps the
+        // region on the photo even when the raw translation would have carried it off the right edge.
+        let img = dragImageSize, fit = dragFit
+        let anchor = CGRect(x: 3600, y: 1400, width: 200, height: 200)   // near the right edge
+        // A 240pt screen sweep to the right at 8x maps to only 30pt of UNZOOMED display, then to image pixels.
+        let sweep = CGSize(width: 240, height: 0)
+        let d = MarkerDrag.imageDelta(screenTranslation: sweep, zoom: 8, fit: fit, imageSize: img)
+        let dAtFit = MarkerDrag.imageDelta(screenTranslation: sweep, zoom: 1, fit: fit, imageSize: img)
+        let moved = MarkerDrag.movedRect(anchorRect: anchor, imageDelta: d, imageSize: img)
+        // The nudge is PRECISE: at 8x the same 240pt sweep covers an EIGHTH of the image pixels it would at fit
+        // — that ÷8 is the whole point of editing zoomed in (a big finger sweep is a fine image adjustment).
+        XCTAssertEqual(d.width, dAtFit.width / 8, accuracy: 0.001, "at 8x the sweep must be an eighth of the fit delta")
+        // The rightward nudge moves the region right, and the clamp keeps its right edge ON the photo (the raw
+        // delta would have carried the 200-wide region's right edge past 4000, so the clamp pins it flush).
+        XCTAssertGreaterThan(moved.minX, anchor.minX, "an 8x rightward nudge moves the region right")
+        XCTAssertLessThanOrEqual(moved.maxX, img.width + 0.001, "the clamp keeps the right edge on the photo")
+        XCTAssertEqual(moved.maxX, img.width, accuracy: 0.001, "near-edge: the region pins flush to the right edge")
+    }
+
+    func test_markerDrag_hitsHandle_insideWithSlop_outsideMisses() {
+        // The container drag grabs a handle when its start point lands inside the handle's screen rect inflated
+        // by the slop; a point well outside (the pan/slide territory) misses, and a null rect never matches.
+        let handle = CGRect(x: 100, y: 200, width: 32, height: 32)
+        let slop: CGFloat = 14
+        XCTAssertTrue(MarkerDrag.hitsHandle(CGPoint(x: 116, y: 216), handleRect: handle, slop: slop))   // dead centre
+        XCTAssertTrue(MarkerDrag.hitsHandle(CGPoint(x: 90, y: 195), handleRect: handle, slop: slop))     // just outside, within slop
+        XCTAssertFalse(MarkerDrag.hitsHandle(CGPoint(x: 60, y: 200), handleRect: handle, slop: slop))    // clearly outside
+        XCTAssertFalse(MarkerDrag.hitsHandle(CGPoint(x: 116, y: 216), handleRect: .null, slop: slop))    // no handle rendered
     }
 
     // MARK: - LineMatchID structural guarantee (the artifact fix)

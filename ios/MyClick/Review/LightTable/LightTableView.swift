@@ -215,6 +215,16 @@ struct LightTableView: View {
 
     /// The plate's resting size. The plate stays ~320pt wide so the neighbours peek at the screen edges.
     private let plateSize = CGSize(width: 320, height: 444)
+
+    /// The kerf SHRED rects for THIS plate (issue #153 item 24) — the 13 physically-narrower slices the 12
+    /// edge-inset beams cut, in plate-POINT space. Derived from the SAME `laserDotCount` / `laserBeamEdgeInset` /
+    /// `laserKerfWidth` the curtain draws its dots from, so the dots, the vaporised channels, and the crop are
+    /// one geometry. Used to crop the snapshot (`ShredStrips.shreds`) and to position the lifting shreds
+    /// (`LaserCurtainCut`). Pure math lives in `Kerf.shredRects` (regression-pinned in LightTableLayoutTests).
+    private var shredRects: [CGRect] {
+        Kerf.shredRects(plateWidth: plateSize.width, plateHeight: plateSize.height,
+                        beamCount: laserDotCount, edgeInset: laserBeamEdgeInset, kerfWidth: laserKerfWidth)
+    }
     /// The film rebate band height (top AND bottom) of a plate — mirrors `NegativeTrimFrame.rebate` (which is
     /// private to that view). Threaded into the laser cut so it knows where the picture aperture ends and the
     /// bare black sprocket band begins, for the empty-band cutoff (issue #153 item 2). A geometry constant.
@@ -278,12 +288,28 @@ struct LightTableView: View {
     // that slice the picture by GEOGRAPHY — above the beam it's vertical strips peeling off, below it's the
     // intact plate. Cut progress IS the fed-through fraction (no mapping constant); these only style the
     // beam row + the contact sparkle. All first-pass; Carl tunes the feel on device.
-    /// How many laser dots idle across the curtain. 5–6 reads as a trimmer's beam comb without clutter.
-    private let laserDotCount = 6
+    /// How many laser beams idle across the curtain — DOUBLED to 12 (issue #153 item 24a, Carl 2026-06-11:
+    /// supersedes the old 6-dot spec). Twelve edge-inset beams cut twelve channels strictly inside the plate, so
+    /// the picture tears into 13 physically-narrower shreds (`Kerf`). The dots, the cut channels, and the crop
+    /// all derive from this one count, so the comb and the destruction can never disagree.
+    private let laserDotCount = 12
     /// Idle dot radius (pt). The dots brighten as the plate approaches but never grow. DOUBLED (issue #153 item
     /// 7a, Carl 2026-06-10: "twice the current size") from the old 2.5 so the trimmer's beam comb reads more
-    /// boldly at idle. One constant — the dress-up is a single value change here.
+    /// boldly at idle. One constant — the dress-up is a single value change here. The KERF width (below) is tied
+    /// to this so the vaporised channel is exactly the beam's diameter.
     private let laserDotRadius: CGFloat = 5.0
+    /// The far-left and far-right beams are INSET from the plate edges by this much (issue #153 item 24b, Carl
+    /// 2026-06-11: "the one on the far left and the far right shouldn't be right on the edge of the picture,
+    /// because then it means it's sort of trimming the edge, which is not natural"). So the 12 beams cut 12
+    /// channels STRICTLY INSIDE the plate → 13 shreds, and the two outermost shreds keep their uncut outer edges.
+    /// First-pass; Carl tunes on device.
+    private let laserBeamEdgeInset: CGFloat = 16.0
+    /// The KERF width (pt) each beam vaporises as it cuts (issue #153 item 24c, Carl 2026-06-11: "those parts of
+    /// the picture behind the laser will actually be the width of the laser, and the shreds that are left will be
+    /// physically narrower"). Tied to the beam DIAMETER (`laserDotRadius * 2`) so the channel the laser removes is
+    /// exactly as wide as the beam — the shreds between the cuts are narrower than a clean geometric split by the
+    /// kerf they lose on each cut side. One source of truth: change the dot size and the kerf follows.
+    private var laserKerfWidth: CGFloat { laserDotRadius * 2 }
     /// Resting (no plate near) dot opacity — subtly present while the table is on, per the spec ("ALWAYS
     /// visible … subtle at idle").
     private let laserIdleOpacity: Double = 0.35
@@ -328,22 +354,38 @@ struct LightTableView: View {
     /// drama). First-pass; Carl tunes the throw on device.
     private let throwInResponse: Double = 0.34
     private let throwInDamping: Double = 0.62
-    /// Switch-off BEAT 1 — the reel is PULLED OFF FIRST (issue #153 item 19, Carl: the strip "is pulled off
-    /// first… exiting to the right, the reverse of how it was thrown in"). The reel peels back out the right
-    /// side it was thrown in from BEFORE the table de-glows. An exit ease (not a settle) so it leaves cleanly;
-    /// the de-glow waits for it to be fully gone.
-    private let peelOutDuration: Double = 0.34
-    /// Switch-off BEAT 2 — the slow DE-GLOW (issue #153 item 19, Carl: "only AFTER the film is gone does the
-    /// table slowly de-glow… the backlight dims, the frosted translucency clears, the viewfinder fades
-    /// through"). A SLOW dissolve (longer than the old 0.34 warm-down) so the room cools gradually rather than
-    /// snapping dark — it begins ONLY once the strip has fully peeled off the table. First-pass; Carl tunes.
-    private let deGlowDuration: Double = 0.70
+    /// Switch-off BEAT 1 — the reel is PULLED OFF FIRST, carrying THE THROW-IN'S BEAT IN REVERSE (issue #153
+    /// item 21, Carl on build 372: the pull-off "should be just following the same beat as [switch-on], just in
+    /// reverse… still extremely fast" before). The reel LEAVES with the same drama it arrived with: the SAME
+    /// spring family as the throw-in (`throwInResponse` / `throwInDamping`), played OUT to the right edge —
+    /// NOT a quick 0.34s exit ease. The order is unchanged (film out first, de-glow after); only the tempo
+    /// changes. `peelOutSettle` is the spring's perceptual settle, used ONLY to schedule the de-glow strictly
+    /// AFTER the pull-off completes (a spring has no exact "duration", so the schedule reads its settle time).
+    /// Matched to the throw-in's perceptual arrival so the two beats are mirror-symmetric in length.
+    private var peelOutResponse: Double { throwInResponse }
+    private var peelOutDamping: Double { throwInDamping }
+    private let peelOutSettle: Double = 0.55
+    /// Switch-off BEAT 2 — the slow DE-GLOW, carrying THE WARM-UP'S BREATH IN REVERSE (issue #153 item 21, Carl:
+    /// the de-glow "should… follow the same beat as [the warm-up]"). The de-glow now takes EXACTLY as long as the
+    /// warm-up (`warmUpDuration`, 1.40s — VERDICT-LOCKED on the warm-up side) and uses the SAME timing-curve
+    /// family, so the room cools over the same breath it warmed up in. It begins ONLY once the strip has fully
+    /// peeled off the table (scheduled after `peelOutSettle`). The room dissolving back to the viewfinder is the
+    /// exact reverse of the empty room warming up.
+    private var deGlowDuration: Double { warmUpDuration }
 
     /// THE UNDO CAPSULE's bottom inset (issue #153 item 21 — the dead-undo-button fix). The capsule floats this
     /// far up from the bottom edge so it sits ABOVE the drying line's drag lane (the line band is ~192pt tall
     /// plus its own 24pt bottom inset), clear of the line's full-width `.contentShape` + `lineDrag` territory
     /// that used to eat its taps. First-pass; Carl tunes the height on device.
     private let undoCapsuleBottomInset: CGFloat = 232
+
+    /// THE DRAG-DOWN-TO-SAVE HINT's bottom inset (issue #153 item 23, Carl 2026-06-11: "the hint is currently
+    /// showing behind the washing line area, so it's not very helpful. It should be between the film strip and
+    /// the washing line, so a little bit higher"). The keep ("save") hint floats this far up from the bottom
+    /// edge so it sits in the CLEAR BAND between the strip's bottom edge and the line's top edge — fully ABOVE
+    /// the line's territory (the line band is ~192pt + a 24pt inset; the undo capsule already clears it at 232pt)
+    /// and below the strip, so it is never occluded by the line, its pegs, or hung prints. First-pass; Carl tunes.
+    private let keepHintBottomInset: CGFloat = 256
 
     /// An in-flight shred: the frame being torn, its render, the 16 precomputed column crops, and the
     /// animated progress (0 → 1). `strips` is cropped once when the shred starts, not per animation tick.
@@ -676,6 +718,7 @@ struct LightTableView: View {
                              plateWidth: plateSize.width,
                              dotCount: laserDotCount,
                              dotRadius: laserDotRadius,
+                             edgeInset: laserBeamEdgeInset,
                              idleOpacity: laserIdleOpacity,
                              sparkleCount: sparkleCount,
                              sparkShowerPerDot: sparkShowerPerDot,
@@ -946,18 +989,22 @@ struct LightTableView: View {
 
     // MARK: drag hint (item 8 — the verdict word that grows in as a vertical drag nears the threshold)
 
-    /// The floating hand-driven hint: "Keep" (down) sits low, "Cut" (up) sits high — in the direction of
-    /// travel. Its grow-in `progress` is the live |drag.height| normalised toward the commit threshold, so
-    /// it tracks the finger and vanishes the instant the gesture ends. Text-only; no colour verdict.
+    /// The floating hand-driven hint: "Keep" (down) sits in the clear band between the strip and the washing
+    /// line, "Cut" (up) sits high — each in the direction of travel. Its grow-in `progress` is the live
+    /// |drag.height| normalised toward the commit threshold, so it tracks the finger and vanishes the instant
+    /// the gesture ends. Text-only; no colour verdict.
     @ViewBuilder
     private var dragHint: some View {
         let down = drag.height > 0
         // Normalise toward the COMMIT point (not full verdictTravel) so the word is ~full strength right as
         // the drag becomes committable.
         let progress = min(Double(abs(drag.height) / commitTravel), 1)
+        // The KEEP ("save") hint is lifted off the bottom edge into the clear band above the washing line
+        // (issue #153 item 23); the CUT hint keeps its approved high placement (its `bottomInset` is ignored).
         DragHint(text: down ? "Keep" : "Cut",
                  edge: down ? .bottom : .top,
-                 progress: progress)
+                 progress: progress,
+                 bottomInset: keepHintBottomInset)
     }
 
     // MARK: error banner (a quiet, on-theme surface for a failed action — currently Develop only)
@@ -1043,6 +1090,7 @@ struct LightTableView: View {
     private var cutLayer: some View {
         if let shred {
             LaserCurtainCut(strips: shred.strips,
+                            shredRects: shredRects,
                             render: shred.render,
                             plateSize: plateSize,
                             beamYLocal: beamYLocal,
@@ -1245,10 +1293,11 @@ struct LightTableView: View {
     ///     of how it was thrown in (`filmIn = false` → `rollInOffsetX` slides the whole rigid strip off the
     ///     right edge). Both fire IMMEDIATELY on the switch, NOT gated behind develop, so the film leaving is
     ///     the user's switch-off action, not a consequence of an async commit landing.
-    ///   - BEAT 2 — only ONCE THE FILM IS GONE (after `peelOutDuration`) does the table slowly DE-GLOW: the
-    ///     backlit glass dims, the frosted translucency clears, the viewfinder fades through (`roomLit = false`
-    ///     over the slow `deGlowDuration`). The de-glow NEVER starts while the strip is still on the table — it
-    ///     is scheduled strictly after the peel completes.
+    ///   - BEAT 2 — only ONCE THE FILM IS GONE (after the peel SETTLES, `peelOutSettle`) does the table slowly
+    ///     DE-GLOW over the warm-up's own breath: the backlit glass dims, the frosted translucency clears, the
+    ///     viewfinder fades through (`roomLit = false` over `deGlowDuration == warmUpDuration`, the warm-up
+    ///     reversed — issue #153 item 21). The de-glow NEVER starts while the strip is still on the table — it is
+    ///     scheduled strictly after the peel completes.
     /// The DISMISS waits for BOTH the develop to land AND the de-glow to finish (the whole choreography), so the
     /// room has fully cooled before the surface tears down.
     ///
@@ -1271,14 +1320,19 @@ struct LightTableView: View {
                 roomLit = false
             }
         } else {
-            withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: peelOutDuration)) {
+            // The pull-off carries the throw-in's beat IN REVERSE (issue #153 item 21): the SAME spring family
+            // as the throw-in, played out to the right edge — the reel leaves with the same drama it arrived
+            // with, not a quick exit ease. The prints pluck off the line on the same beat (DryingLine animates
+            // internally off `switchingOff`).
+            withAnimation(.spring(response: peelOutResponse, dampingFraction: peelOutDamping)) {
                 switchingOff = true      // the prints pluck off the line (DryingLine animates internally)
                 filmIn = false           // the reel peels off to the right — the reverse of the throw-in
             }
-            // BEAT 2 — once the film has peeled clear of the table, SLOWLY de-glow the room (backlight +
-            // fixtures + frosted translucency fade out, the viewfinder showing through). Scheduled strictly
-            // AFTER the peel so the dissolve never overlaps the strip still being on the table.
-            DispatchQueue.main.asyncAfter(deadline: .now() + peelOutDuration) {
+            // BEAT 2 — once the film has peeled clear of the table, SLOWLY de-glow the room over the warm-up's
+            // own breath (backlight + fixtures + frosted translucency fade out, the viewfinder showing through).
+            // Scheduled strictly AFTER the peel SETTLES so the dissolve never overlaps the strip still on the
+            // table; `deGlowDuration == warmUpDuration` and the same timing curve make it the warm-up reversed.
+            DispatchQueue.main.asyncAfter(deadline: .now() + peelOutSettle) {
                 guard self.switchingOff else { return }   // a develop error already restored the room
                 withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: self.deGlowDuration)) {
                     self.roomLit = false
@@ -1304,9 +1358,10 @@ struct LightTableView: View {
                 return
             }
 
-            // Prints filed, line cleared. Hold for the visual choreography to finish (the peel, then the slow
-            // de-glow) so the room has fully cooled before the surface tears down, then dismiss.
-            let choreography = reduceMotion ? reduceMotionCrossfade : (peelOutDuration + deGlowDuration)
+            // Prints filed, line cleared. Hold for the visual choreography to finish (the peel SETTLING, then the
+            // slow de-glow over the warm-up's breath) so the room has fully cooled before the surface tears down,
+            // then dismiss.
+            let choreography = reduceMotion ? reduceMotionCrossfade : (peelOutSettle + deGlowDuration)
             try? await Task.sleep(for: .seconds(choreography + 0.02))
             onPowerOff()
         }
@@ -1391,7 +1446,8 @@ struct LightTableView: View {
         // Pre-warm the snapshot before the plate reaches the beam so the mount is hitch-free. Once per drag.
         if up > 20, tearSnapshot?.id != f.id {
             let render = wholePlateRender(of: f)
-            tearSnapshot = TearSnapshot(id: f.id, render: render, strips: ShredStrips.columns(of: render, count: 16))
+            tearSnapshot = TearSnapshot(id: f.id, render: render,
+                                        strips: ShredStrips.shreds(of: render, plateWidth: plateSize.width, rects: shredRects))
         }
         guard let snap = tearSnapshot, snap.id == f.id else { return }
         // The fed-through fraction — the SAME geographic expression drives the cut apart as the plate feeds up
@@ -1706,7 +1762,7 @@ struct LightTableView: View {
             // the long-standing RM release path; two-tick mount so the progress-0 frame paints before 0 -> 1.
             commitPendingShred()
             let render = tearSnapshot?.render ?? wholePlateRender(of: f)
-            let strips = tearSnapshot?.strips ?? ShredStrips.columns(of: render, count: 16)
+            let strips = tearSnapshot?.strips ?? ShredStrips.shreds(of: render, plateWidth: plateSize.width, rects: shredRects)
             Haptics.cutTear()
             shred = ShredState(id: id, render: render, strips: strips, progress: 0)
             cutReleasing = true          // release leg (RM): arm the empty-band cutoff (issue #153 item 2)
@@ -1729,7 +1785,7 @@ struct LightTableView: View {
         if shred?.id != id {
             commitPendingShred()
             let render = tearSnapshot?.render ?? wholePlateRender(of: f)
-            let strips = tearSnapshot?.strips ?? ShredStrips.columns(of: render, count: 16)
+            let strips = tearSnapshot?.strips ?? ShredStrips.shreds(of: render, plateWidth: plateSize.width, rects: shredRects)
             if !tearHapticFired { Haptics.cutTear(); tearHapticFired = true }
             shred = ShredState(id: id, render: render, strips: strips, progress: 0)
             DispatchQueue.main.async { driveTearCompletion(id: id) }

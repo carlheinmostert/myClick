@@ -169,6 +169,21 @@ struct LightTableInspectEditor: View {
     @State private var displayBlurKey: [CGRect] = []
     @State private var selectedFaceId: UUID?
 
+    // MARK: marker-drag state (item 14 — the container drag OWNS the handles, so they stop being starved)
+
+    /// The selected face's MOVE and RESIZE handle frames, in the loupe container's coordinate space, reported
+    /// up from the rendered handles via `HandleFramePreference`. The container drag reads these to decide, on
+    /// its START location, whether a drag grabs a handle (continuous move/resize) or falls through to pan/slide
+    /// — the root-cause fix for "a parent highPriorityGesture starves a child drag" (the gotcha in reverse).
+    /// `.null` until the selected face renders its handle row.
+    @State private var moveHandleRect: CGRect = .null
+    @State private var resizeHandleRect: CGRect = .null
+    /// Which handle (if any) the in-flight container drag grabbed at its start, and the selected face's rect at
+    /// that instant. The drag applies its CUMULATIVE translation to this committed anchor every tick, so the
+    /// region follows the finger continuously with no per-tick compounding. nil == the drag is panning/sliding.
+    @State private var activeHandle: MarkerHandleKind?
+    @State private var handleDragAnchorRect: CGRect = .zero
+
     // The SAME obscurer + reverse-detector the review tray uses.
     private let obscurer: ImageObscuring = SegmentationObscurer()
     private let manualCapture = ManualFaceCapture()
@@ -179,6 +194,21 @@ struct LightTableInspectEditor: View {
 
     /// The blur rects (hidden faces) — the obscurer input, and the change key for the display cache.
     private var blurRects: [CGRect] { editFaces.filter { $0.isHidden }.map { $0.rect } }
+
+    /// THE ONE IMAGE THE LOUPE DRAWS, and the ONE honest size every piece of loupe math reads (issue #153
+    /// item 22 — the horizontal-fit / face-fix-projection root cause). Until the original decrypts this is the
+    /// persisted obscured render; once it does it is the live re-obscured `display`. EITHER WAY its pixel
+    /// dimensions are the coordinate space `editFaces[].rect` live in (the obscurer preserves the original's
+    /// extent, and the persisted render was obscured from the same original at capture), so the fit rect, the
+    /// marker projection, the pan clamp, AND the tap un-projection MUST all measure against THIS — never a
+    /// second, separately-fetched size. The previous code computed `fit` from this image but un-projected taps
+    /// against `original.width/height`: identical in the common case, but a divergence (e.g. an orientation
+    /// transpose where the decrypted original's W/H differ from the drawn render's) silently mis-scaled the
+    /// face-fix tap, the exact "something is lying about dimensions" the item-22 audit names. One size, here.
+    private var displayedImage: CGImage { display ?? frame.render }
+    private var displayedImageSize: CGSize {
+        CGSize(width: displayedImage.width, height: displayedImage.height)
+    }
 
     /// True while the interactive dismiss is in progress (a pinch shrank the whole frame below 1).
     private var dismissing: Bool { frameScale < frameFitScale - 0.001 }
@@ -226,6 +256,16 @@ struct LightTableInspectEditor: View {
                 chrome
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            // The loupe's own coordinate space — the handle frames (and the gesture start locations) are
+            // resolved in THIS space, so the container drag can compare a drag-start point against the
+            // selected handles' on-screen rects regardless of the zoom/pan transforms in between.
+            .coordinateSpace(name: Self.loupeSpace)
+            // Collect the rendered MOVE/RESIZE handle frames (reported in `loupeSpace`) so the container drag
+            // knows where they are. Only the selected face emits them; cleared to `.null` when none is selected.
+            .onPreferenceChange(HandleFramePreference.self) { frames in
+                moveHandleRect = frames[.move] ?? .null
+                resizeHandleRect = frames[.resize] ?? .null
+            }
             // GESTURE EXCLUSIVITY. A full-screen hit shape under a high-priority gesture set means the
             // overlay owns EVERY touch — nothing leaks to the strip's pan/hit-band underneath while the
             // loupe is up. The host also stops mounting the strip's gesture while `inspecting != nil`, so
@@ -276,14 +316,17 @@ struct LightTableInspectEditor: View {
         let slidingAtFit = !dismissing && zoom <= fitZoom + 0.001
         ZStack {
             // The continuous black film ribbon — three region-widths laid edge-to-edge so the centre frame and
-            // both neighbours rest on solid black film with the gutters between them filled. Inset vertically by
-            // the rebate so it never sits behind a perforation hole. Only mounted while a slide can reveal a
-            // neighbour; otherwise the single frame's own rebate/gutter black is enough.
+            // both neighbours rest on solid black film with the gutters between them filled. ITEM 13: inset
+            // vertically by `interFrameBandInset` (the perforation row's INNER edge), not by the full rebate, so
+            // the inter-frame black reaches all the way UP TO the sprocket holes — matching the external strip,
+            // where the black runs to the perforations — instead of stopping at the rebate inset and leaving a
+            // transparent gap in the rebate region between frames. It stops flush against the holes (never
+            // behind them, so they still reveal the backdrop). Only mounted while a slide can reveal a neighbour.
             if slidingAtFit {
                 Rectangle()
                     .fill(Color(white: 0.04))
                     .frame(width: size.width * 3 + neighbourGap * 2,
-                           height: max(0, size.height - frameRebate * 2))
+                           height: max(0, size.height - interFrameBandInset * 2))
                     .offset(x: slide)
             }
             if slidingAtFit {
@@ -315,15 +358,17 @@ struct LightTableInspectEditor: View {
     @ViewBuilder
     private func centreFrame(in size: CGSize) -> some View {
         // Until the original decrypts, fall back to the persisted render so the frame is never blank.
-        let shown = display ?? frame.render
+        // ONE honest image + size for every loupe seam (item 22): the same `displayedImage` whose pixels
+        // feed the fit rect ALSO defines the marker projection and the tap un-projection, so they can never
+        // disagree about the photo's dimensions.
+        let shown = displayedImage
         NegativeTrimFrame(frameNumber: frameNumber, positionLabel: positionLabel) {
             // The picture aperture — the image well between the rebates and inside the gutter. The photo
             // zooms/pans WITHIN this, clipped to it: the frame stays put, only the picture moves.
             GeometryReader { ap in
                 // The aspect-fit rect of the photo inside the aperture at fit — the marker basis and the
-                // pan-clamp basis.
-                let fit = aspectFitRect(imageSize: CGSize(width: shown.width, height: shown.height),
-                                        in: ap.size)
+                // pan-clamp basis. Measured against the ONE honest size (`displayedImageSize`).
+                let fit = aspectFitRect(imageSize: displayedImageSize, in: ap.size)
                 ZStack {
                     // ASPECT-FIT (not fill): the whole photo must be inspectable, and the marker basis is
                     // `aspectFitRect`, so the displayed geometry MUST match it — a `scaledToFill` would crop
@@ -391,7 +436,7 @@ struct LightTableInspectEditor: View {
     /// INSIDE the aperture content, so the photo's `scaleEffect`/`offset` carry the markers with the picture.
     @ViewBuilder
     private func markerLayer(fit: CGRect) -> some View {
-        let imageSize = CGSize(width: (display ?? frame.render).width, height: (display ?? frame.render).height)
+        let imageSize = displayedImageSize
         ZStack(alignment: .topLeading) {
             ForEach(editFaces) { face in
                 let r = displayRect(face.rect, imageSize: imageSize, fit: fit)
@@ -407,12 +452,11 @@ struct LightTableInspectEditor: View {
                     // selected face's `MarkerHandles` (below) stay interactive for move/resize/delete.
                     .allowsHitTesting(false)
             }
-            if editable, let sel = selectedFace {
+            if editable, let sel = selectedFace, sel.source == .manual {
                 let r = displayRect(sel.rect, imageSize: imageSize, fit: fit)
                 MarkerHandles(rect: r,
                               zoom: zoom,
-                              onMove: { delta in moveSelected(by: delta, imageSize: imageSize, fit: fit) },
-                              onResize: { delta in resizeSelected(by: delta, imageSize: imageSize, fit: fit) },
+                              space: Self.loupeSpace,
                               onDelete: { deleteSelected() })
             }
         }
@@ -433,12 +477,6 @@ struct LightTableInspectEditor: View {
         let sy = fit.height / imageSize.height
         return CGRect(x: imageRect.minX * sx, y: imageRect.minY * sy,
                       width: imageRect.width * sx, height: imageRect.height * sy)
-    }
-    /// The inverse: a display-space delta (points) -> an image-pixel delta.
-    private func imageDelta(_ delta: CGSize, imageSize: CGSize, fit: CGRect) -> CGSize {
-        guard fit.width > 0, fit.height > 0 else { return .zero }
-        return CGSize(width: delta.width * imageSize.width / fit.width,
-                      height: delta.height * imageSize.height / fit.height)
     }
 
     /// The caption for a recognised person (a kept, detected, matched face) — the only faces captioned,
@@ -466,19 +504,29 @@ struct LightTableInspectEditor: View {
                     }
                 }
                 Spacer()
-                // THE PERSISTENT EXIT (issue #153 item 15) — a quiet WHITE xmark pinned TOP-RIGHT in the film's
-                // top rebate region, always present at ANY zoom level. Quiet (a plain white glyph, no loud
-                // circle) so it reads as part of the film's top rebate, but with a generous 46pt hit area so it
-                // is easy to land. It exits through the SAME close path as a double-tap-at-fit (`close()` →
-                // persist-then-dismiss), instantly from any zoom — a guaranteed escape that never depends on a
-                // gesture landing. Double-tap semantics (item 15) are untouched; this is an ADDITIVE affordance.
+                // THE PERSISTENT EXIT (issue #153 item 15 + item 12) — a WHITE xmark pinned TOP-RIGHT, always
+                // present at ANY zoom level. It exits through the SAME close path as a double-tap-at-fit
+                // (`close()` → persist-then-dismiss), instantly from any zoom — a guaranteed escape that never
+                // depends on a gesture landing. Double-tap semantics (item 15) are untouched; this is ADDITIVE.
+                //
+                // ITEM 12 — UNMISSABLE ON DEVICE. Carl couldn't see the exit on his iPhone 17 Pro: the previous
+                // glyph was a bare white xmark with only a faint shadow, illegible the moment it sat over a
+                // bright part of the photo (a portrait fills nearly the whole picture window, so the top-right
+                // corner is photo, not black rebate). It now rides a subtle DARK TRANSLUCENT FROSTED disc — an
+                // `.ultraThinMaterial` circle dimmed toward dark, NEVER opaque black (the frosted-backdrop rule)
+                // and accent-free (no coral / no colour-coding) — exactly matching the reset-to-fit control's
+                // weight, so it has guaranteed contrast on ANY photo while staying quiet. Same 46pt hit area.
                 Button { close() } label: {
                     Image(systemName: "xmark")
-                        .font(.title2.weight(.semibold))
+                        .font(.title3.weight(.semibold))
                         .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.6), radius: 3, y: 1)   // legible over any photo
                         .frame(width: 46, height: 46)                         // generous hit area
-                        .contentShape(Rectangle())
+                        // Frosted disc dimmed toward dark — guaranteed contrast for the white glyph on ANY
+                        // photo, never opaque black, no accent colour. Same weight as the reset-to-fit control.
+                        .background(.ultraThinMaterial, in: Circle())
+                        .background(.black.opacity(0.28), in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 1))
+                        .contentShape(Circle())
                 }
                 .accessibilityLabel("Close")
             }
@@ -552,8 +600,22 @@ struct LightTableInspectEditor: View {
                 }
             }
 
-        let drag = DragGesture(minimumDistance: 6)
+        let drag = DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.loupeSpace))
             .onChanged { value in
+                // ITEM 14 — A DRAG THAT STARTS ON A HANDLE OWNS IT. On the first tick we decide once whether
+                // the drag began inside the selected face's MOVE or RESIZE handle; if so EVERY tick routes the
+                // live, continuous delta to move/resize (through the zoom into image space) instead of pan/slide.
+                // The container drag winning here is exactly what un-starves the handles — a descendant drag on
+                // the small glyph could never beat this high-priority container drag, so the container does the
+                // job. Pinch/pan/slide/double-tap are untouched: a drag that starts anywhere else falls straight
+                // through to the existing branches below.
+                if activeHandle == nil, let grabbed = handleHit(at: value.startLocation) {
+                    beginHandleDrag(grabbed)
+                }
+                if let handle = activeHandle, let fit = handleFit(in: region) {
+                    applyHandleDrag(handle, translation: value.translation, fit: fit)
+                    return
+                }
                 if zoom > fitZoom + 0.001 {
                     // ZOOMED -> pan the photo (clamped).
                     pan = CGSize(width: committedPan.width + value.translation.width,
@@ -566,6 +628,15 @@ struct LightTableInspectEditor: View {
                 }
             }
             .onEnded { value in
+                // A handle drag ends by persisting nothing extra (the live edit already wrote `editFaces`);
+                // just clear the in-flight handle so the next drag is free to pan/slide again.
+                if activeHandle != nil {
+                    if let handle = activeHandle, let fit = handleFit(in: region) {
+                        applyHandleDrag(handle, translation: value.translation, fit: fit)   // land on the final delta
+                    }
+                    activeHandle = nil
+                    return
+                }
                 if zoom > fitZoom + 0.001 {
                     committedPan = pan
                 } else if !dismissing {
@@ -582,6 +653,71 @@ struct LightTableInspectEditor: View {
             }
 
         return magnify.simultaneously(with: drag)
+    }
+
+    // MARK: marker-drag routing (item 14 — the container drag drives the handles continuously)
+
+    /// The loupe container's coordinate-space name. The handle frames report into it and the container drag
+    /// reads its `startLocation` in it, so both sides speak the same coordinates regardless of the zoom/pan
+    /// transforms layered between the container and the handle glyphs.
+    private static let loupeSpace = "loupeContainer"
+    /// A near-miss cushion around a handle's reported frame, so a drag that lands just outside the small glyph
+    /// still grabs it (the handles are only ~32pt on screen).
+    private let handleHitSlop: CGFloat = 14
+
+    /// Which selected handle (if any) a drag-start point grabs — RESIZE is checked first because the two handle
+    /// rects can overlap under the slop cushion and resize is the more specific intent. nil falls through to the
+    /// pan/slide branches. Only meaningful while a manual face is selected and editable (no handles render
+    /// otherwise, so both rects are `.null` and never match).
+    private func handleHit(at point: CGPoint) -> MarkerHandleKind? {
+        if MarkerDrag.hitsHandle(point, handleRect: resizeHandleRect, slop: handleHitSlop) { return .resize }
+        if MarkerDrag.hitsHandle(point, handleRect: moveHandleRect, slop: handleHitSlop) { return .move }
+        return nil
+    }
+
+    /// Commit the selected face's CURRENT rect as the drag anchor — the cumulative translation applies to THIS
+    /// every tick (continuous, no compounding). A guard against a stale selection: only arm if a manual face is
+    /// actually selected.
+    private func beginHandleDrag(_ kind: MarkerHandleKind) {
+        guard let sel = selectedFace, sel.source == .manual else { return }
+        activeHandle = kind
+        handleDragAnchorRect = sel.rect
+    }
+
+    /// Apply the live, cumulative drag translation to the committed anchor rect through the zoom into image
+    /// space, writing the moved/resized rect into the selected face. MOVE translates, RESIZE grows from the held
+    /// top-left corner; both clamp inside the image. The display refresh re-obscures so the blur follows the
+    /// finger continuously. Anchored at the drag start, so the region tracks the finger 1:1 without drift.
+    private func applyHandleDrag(_ kind: MarkerHandleKind, translation: CGSize, fit: CGRect) {
+        guard let id = selectedFaceId,
+              let i = editFaces.firstIndex(where: { $0.id == id }), editFaces[i].source == .manual else { return }
+        // THE ONE honest size (item 22): the handle-drag maps its delta against the SAME image the marker layer,
+        // fit rect, and tap router measure against, so a move/resize can never disagree with the marker it drives.
+        let imageSize = displayedImageSize
+        let d = MarkerDrag.imageDelta(screenTranslation: translation, zoom: zoom, fit: fit, imageSize: imageSize)
+        switch kind {
+        case .move:
+            editFaces[i].rect = MarkerDrag.movedRect(anchorRect: handleDragAnchorRect, imageDelta: d, imageSize: imageSize)
+        case .resize:
+            editFaces[i].rect = MarkerDrag.resizedRect(anchorRect: handleDragAnchorRect, imageDelta: d,
+                                                       minSide: manualMinSide, imageSize: imageSize)
+        }
+        refreshDisplay()
+    }
+
+    /// The smallest a manual ellipse may shrink to under a resize drag (image pixels). Matches the legacy
+    /// `resizeSelected` floor so the persisted minimum is unchanged.
+    private let manualMinSide: CGFloat = 24
+
+    /// The aspect-fit rect of the displayed photo inside the picture aperture at fit — the SAME basis the marker
+    /// layer and pan clamp use. Recomputed here (not threaded from the nested aperture GeometryReader) so the
+    /// container drag can map a screen-space handle translation into image pixels without reaching into the view
+    /// body. Returns nil for a degenerate aperture.
+    private func handleFit(in region: CGRect) -> CGRect? {
+        let ap = apertureSize(in: region.size)
+        guard ap.width > 0, ap.height > 0 else { return nil }
+        // The ONE honest size again (item 22) — the handle-drag's fit basis matches the marker layer's exactly.
+        return aspectFitRect(imageSize: displayedImageSize, in: ap)
     }
 
     /// DOUBLE-TAP — the discrete zoom toggle (spec): zoomed past ~1.05 -> animate the photo back to fit; at
@@ -762,6 +898,17 @@ struct LightTableInspectEditor: View {
     /// change, change these too.) `region.size` is the screen-shaped frame, NOT the whole screen.
     private let frameRebate: CGFloat = 26
     private let frameGutter: CGFloat = 6
+    /// One sprocket-hole's height — mirrors `NegativeTrimFrame.holeSize.height` (private to that view). The
+    /// perforation row is centred in the rebate, so its INNER edge (the edge nearest the picture) sits
+    /// `(frameRebate + frameHoleHeight) / 2` from the frame's outer edge. Item 13 extends the inter-frame
+    /// black band up to that inner edge — matching the external strip, where the black runs to the perforations.
+    private let frameHoleHeight: CGFloat = 14
+    /// The inset from the frame's top/bottom edge to the perforation row's INNER edge: how deep the inter-frame
+    /// black band reaches INTO each rebate (stopping flush against the holes, never behind them — the holes must
+    /// still reveal the backdrop). 20pt for the production 26/14 geometry. Pure math in `LoupeFrame`.
+    private var interFrameBandInset: CGFloat {
+        LoupeFrame.interFrameBandInset(rebate: frameRebate, holeHeight: frameHoleHeight)
+    }
     private func apertureSize(in regionSize: CGSize) -> CGSize {
         CGSize(width: max(0, regionSize.width - frameGutter * 2),
                height: max(0, regionSize.height - frameRebate * 2))
@@ -809,8 +956,13 @@ struct LightTableInspectEditor: View {
     /// detected region TOGGLES hide/show. A new blur is added ONLY when the tap genuinely hits no existing
     /// region. Only acts while editable.
     private func handlePhotoTap(_ location: CGPoint, fit: CGRect, aperture: CGSize) {
-        guard editable, let original else { return }
-        let imageSize = CGSize(width: original.width, height: original.height)
+        guard editable, original != nil else { return }
+        // THE ONE honest size again (item 22): the un-projection MUST measure against the SAME image the `fit`
+        // rect was built from — `displayedImageSize` — not a separately-fetched `original.width/height`. The
+        // obscurer preserves the original's extent, so this equals the original's pixel space (where `editFaces`
+        // rects and `addManualFace`'s reverse-detect live); reading it from the drawn image instead means the
+        // fit, the projection, and the hit-test can never silently disagree about the photo's dimensions.
+        let imageSize = displayedImageSize
         let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
         // Un-project the displayed aperture tap back to image pixels through the live zoom/pan + fit rect. nil
         // means the tap fell in the letterbox margin (off the picture).
@@ -851,29 +1003,9 @@ struct LightTableInspectEditor: View {
         refreshDisplay()
     }
 
-    /// Move the selected MANUAL ellipse by a display-space delta. Detected faces are not adjustable.
-    private func moveSelected(by delta: CGSize, imageSize: CGSize, fit: CGRect) {
-        guard let id = selectedFaceId,
-              let i = editFaces.firstIndex(where: { $0.id == id }), editFaces[i].source == .manual else { return }
-        let d = imageDelta(delta, imageSize: imageSize, fit: fit)
-        var r = editFaces[i].rect
-        r.origin.x += d.width; r.origin.y += d.height
-        editFaces[i].rect = ManualFaceCapture.clamp(r, into: imageSize)
-        refreshDisplay()
-    }
-
-    /// Resize the selected MANUAL ellipse by a display-space delta (grow from the top-left corner held).
-    private func resizeSelected(by delta: CGSize, imageSize: CGSize, fit: CGRect) {
-        guard let id = selectedFaceId,
-              let i = editFaces.firstIndex(where: { $0.id == id }), editFaces[i].source == .manual else { return }
-        let d = imageDelta(delta, imageSize: imageSize, fit: fit)
-        let minSide: CGFloat = 24
-        var r = editFaces[i].rect
-        r.size.width = max(minSide, r.width + d.width)
-        r.size.height = max(minSide, r.height + d.height)
-        editFaces[i].rect = ManualFaceCapture.clamp(r, into: imageSize)
-        refreshDisplay()
-    }
+    // MOVE + RESIZE of the selected manual ellipse are now driven CONTINUOUSLY by the loupe container's drag
+    // (item 14 — `applyHandleDrag` through `MarkerDrag`), not by per-handle gestures that the container drag
+    // starved. The old `moveSelected` / `resizeSelected` button-nudge methods were removed with that change.
 
     private func deleteSelected() {
         guard let id = selectedFaceId else { return }
@@ -989,16 +1121,38 @@ private struct MarkerShape: View {
     }
 }
 
+/// The kind of marker handle a container drag has grabbed — the move/resize routing key (item 14). Delete is
+/// not here because it stays a discrete TAP (the container drag never owns it), but it shares the handle row.
+enum MarkerHandleKind: Hashable {
+    case move, resize
+}
+
+/// Reports each rendered handle's frame up to the loupe container, keyed by kind, so the container drag knows
+/// where the MOVE and RESIZE handles sit on screen (item 14). The merge unions the per-handle dictionaries; the
+/// frames are measured in the loupe's named coordinate space, so they survive the zoom/pan transforms between
+/// the container and the glyphs.
+private struct HandleFramePreference: PreferenceKey {
+    static var defaultValue: [MarkerHandleKind: CGRect] { [:] }
+    static func reduce(value: inout [MarkerHandleKind: CGRect], nextValue: () -> [MarkerHandleKind: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
 /// The move / resize / delete handle row for the selected MANUAL ellipse — a white circle + black glyph
 /// each (no coral, per issue #135). Counter-scaled by the live zoom so the handles hold a constant on-
-/// screen size. A drag reports the NET display-space delta ONCE on release (mirroring the UIKit
-/// `commitSelectedManual`): `DragGesture.translation` is cumulative from the drag's start, so applying it
-/// only on `.onEnded` writes the move/resize exactly once instead of compounding every tick.
+/// screen size.
+///
+/// ITEM 14 — THE MOVE/RESIZE HANDLES ARE NO LONGER GESTURE OWNERS. They were `.gesture(DragGesture())`
+/// children, which a parent `.highPriorityGesture` STARVES (the known repo gotcha, in reverse) — so Carl's
+/// drags did nothing while the rig's taps slipped through. Now they are PURELY VISUAL (`.allowsHitTesting(false)`)
+/// and report their on-screen frames via `HandleFramePreference`; the loupe container's own drag reads those
+/// frames and, when a drag STARTS inside one, drives the move/resize continuously through the live zoom into
+/// image space. DELETE stays a real tap (a discrete action the container drag never needs to own), so it keeps
+/// its own `.onTapGesture` above the aperture's tap router.
 private struct MarkerHandles: View {
     let rect: CGRect
     let zoom: CGFloat
-    let onMove: (CGSize) -> Void
-    let onResize: (CGSize) -> Void
+    let space: AnyHashable
     let onDelete: () -> Void
 
     private let handleSize: CGFloat = 32
@@ -1013,14 +1167,26 @@ private struct MarkerHandles: View {
         let rowY = rect.maxY + (bottomGap + handleSize / 2) * inv
         let centreX = rect.midX
         HStack(spacing: gap) {
+            // MOVE + RESIZE — visual only; the container drag owns them via the reported frames.
             handle("arrow.up.and.down.and.arrow.left.and.right", size: s)
-                .gesture(DragGesture().onEnded { onMove($0.translation) })
+                .background(frameReporter(.move))
+                .allowsHitTesting(false)
             handle("arrow.up.left.and.arrow.down.right", size: s)
-                .gesture(DragGesture().onEnded { onResize($0.translation) })
+                .background(frameReporter(.resize))
+                .allowsHitTesting(false)
+            // DELETE — a discrete tap, owned here (not the container drag).
             handle("trash", size: s)
                 .onTapGesture { onDelete() }
         }
         .position(x: centreX, y: rowY)
+    }
+
+    /// Report this handle's on-screen frame (in the loupe's named space) up to the container via the preference.
+    @ViewBuilder
+    private func frameReporter(_ kind: MarkerHandleKind) -> some View {
+        GeometryReader { g in
+            Color.clear.preference(key: HandleFramePreference.self, value: [kind: g.frame(in: .named(space))])
+        }
     }
 
     @ViewBuilder

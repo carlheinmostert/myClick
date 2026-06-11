@@ -133,6 +133,79 @@ enum LaserFeed {
     }
 }
 
+// MARK: - the laser kerf (12 edge-inset beams cut 13 narrower shreds; issue #153 item 24)
+
+/// THE LASER KERF GEOMETRY (issue #153 item 24, Carl 2026-06-11 — supersedes the old fixed 16-column split).
+/// The trimmer no longer cuts the plate into 16 flush columns; it fires a row of `beamCount` laser beams that
+/// each VAPORISE a channel the width of the beam, leaving the shreds between them PHYSICALLY NARROWER than a
+/// clean geometric split. Carl's three physics, honoured exactly:
+///   (a) DOUBLE the beams — `beamCount == 12` (the view passes its `laserDotCount`), so the comb reads as a
+///       real trimmer's beam row, not a sparse handful.
+///   (b) EDGE-INSET — the far-left and far-right beams are inset from the plate edges by `edgeInset`, never on
+///       the very edge ("then it means it's sort of trimming the edge, which is not natural"). So the 12 beams
+///       cut 12 channels STRICTLY INSIDE the plate → 13 shreds, and the two outermost shreds keep their
+///       UNCUT outer edges (plate edge … first/last beam's outer kerf wall).
+///   (c) KERF — each beam removes a channel `kerfWidth` wide (tied to the beam/dot diameter), so above the beam
+///       the slices are separated by kerf-wide GAPS (the vaporised channel) and each shred is narrower than a
+///       clean split by the kerf it lost on each cut side. Conservation: the 13 shreds + 12 channels tile the
+///       plate exactly (`sum(shreds) + sum(channels) == plateWidth`), so nothing is invented and nothing lost.
+///
+/// All geometry is in PLATE-POINT space (origin top-left of the plate, x in `0…plateWidth`); the renderer maps
+/// these to image pixels for the crop and to on-screen offsets for the lift. Pure so the suite pins the count
+/// (13 shreds / 12 channels), the kerf-width conservation, the edge insets, and the symmetry without a view.
+enum Kerf {
+    /// The x-centres of the `beamCount` beams across the plate, edge-inset on both sides: the first beam sits at
+    /// `edgeInset`, the last at `plateWidth - edgeInset`, the rest spread evenly between (issue #153 item 24a/b).
+    /// A single beam degenerately sits dead-centre; zero beams returns empty. The dots, the channels, and the
+    /// shred walls all derive from THIS, so the comb, the cut, and the crop can never drift apart.
+    static func beamCentresX(plateWidth: CGFloat, beamCount: Int, edgeInset: CGFloat) -> [CGFloat] {
+        guard beamCount > 0 else { return [] }
+        guard beamCount > 1 else { return [plateWidth / 2] }
+        let span = plateWidth - 2 * edgeInset            // first-centre … last-centre distance
+        let step = span / CGFloat(beamCount - 1)
+        return (0..<beamCount).map { edgeInset + CGFloat($0) * step }
+    }
+
+    /// The `beamCount` CHANNEL rects — the vaporised gaps, one per beam, each `kerfWidth` wide and centred on its
+    /// beam, full plate height (issue #153 item 24c). These are the kerf the laser removes; above the beam the
+    /// shreds are separated by exactly these. Returned in left-to-right order.
+    static func channelRects(plateWidth: CGFloat, plateHeight: CGFloat,
+                             beamCount: Int, edgeInset: CGFloat, kerfWidth: CGFloat) -> [CGRect] {
+        let half = kerfWidth / 2
+        return beamCentresX(plateWidth: plateWidth, beamCount: beamCount, edgeInset: edgeInset).map { cx in
+            CGRect(x: cx - half, y: 0, width: kerfWidth, height: plateHeight)
+        }
+    }
+
+    /// The `beamCount + 1` SHRED rects — the slices LEFT BEHIND between (and outside) the channels, each narrower
+    /// than a clean geometric split by the kerf it lost on its cut side(s) (issue #153 item 24c). Shred 0 runs
+    /// from the plate's left edge to the first beam's left kerf wall (its outer edge UNCUT, item 24b); shred k
+    /// (1…beamCount-1) runs between beam k-1's right wall and beam k's left wall; the last shred runs from the
+    /// final beam's right wall to the plate's right edge (outer edge UNCUT). With the 12 beams edge-inset there
+    /// are 13 shreds. Conservation holds by construction: the shreds and channels alternate and tile `0…plateWidth`.
+    /// Clamped to non-negative widths so a pathological kerf wider than the channel spacing can't invert a rect.
+    static func shredRects(plateWidth: CGFloat, plateHeight: CGFloat,
+                           beamCount: Int, edgeInset: CGFloat, kerfWidth: CGFloat) -> [CGRect] {
+        let centres = beamCentresX(plateWidth: plateWidth, beamCount: beamCount, edgeInset: edgeInset)
+        guard !centres.isEmpty else {
+            return [CGRect(x: 0, y: 0, width: max(0, plateWidth), height: plateHeight)]
+        }
+        let half = kerfWidth / 2
+        var rects: [CGRect] = []
+        rects.reserveCapacity(centres.count + 1)
+        // Each shred's LEFT wall is the previous channel's right edge (or the plate's left edge for shred 0);
+        // its RIGHT wall is the next channel's left edge (or the plate's right edge for the last shred).
+        var leftWall: CGFloat = 0
+        for cx in centres {
+            let rightWall = cx - half
+            rects.append(CGRect(x: leftWall, y: 0, width: max(0, rightWall - leftWall), height: plateHeight))
+            leftWall = cx + half                         // next shred starts past this beam's right kerf wall
+        }
+        rects.append(CGRect(x: leftWall, y: 0, width: max(0, plateWidth - leftWall), height: plateHeight))
+        return rects
+    }
+}
+
 // MARK: - the fit-to-width drying line (the scrubber)
 
 /// The drying line's FIT-TO-WIDTH scrubber layout — the compressed centre-to-centre pitch, the centred run, and
@@ -235,6 +308,17 @@ enum LoupeFrame {
         let height = max(0, screen.height - top - bottom)
         return CGRect(x: 0, y: top, width: screen.width, height: height)
     }
+
+    /// The INTER-FRAME BLACK BAND's vertical inset from a frame's top/bottom edge (issue #153 item 13 — the
+    /// divider-to-the-perforations fix). The perforation row is centred in the `rebate` band, so its INNER edge
+    /// (nearest the picture) sits `(rebate + holeHeight) / 2` from the frame's outer edge. The loupe's
+    /// inter-frame black ribbon insets by THIS, not by the full `rebate`, so the black between photos reaches
+    /// all the way up to the sprocket holes — matching the external strip — while stopping flush against them
+    /// (never behind, so the holes still reveal the backdrop). Pure so the band's reach is regression-checkable:
+    /// it must clear the picture band (>= rebate) AND stop at/above the hole row's inner edge (never deeper).
+    static func interFrameBandInset(rebate: CGFloat, holeHeight: CGFloat) -> CGFloat {
+        (rebate + holeHeight) / 2
+    }
 }
 
 // MARK: - the loupe projection chain (face-fix coordinates under zoom, issue #153 item 17)
@@ -299,6 +383,81 @@ enum LoupeProjection {
                            zoom: CGFloat, pan: CGSize, anchorPt: CGPoint) -> CGPoint? {
         let q = fitPoint(fromDisplay: p, zoom: zoom, pan: pan, anchorPt: anchorPt)
         return imagePoint(fromFit: q, fit: fit, imageSize: imageSize)
+    }
+}
+
+// MARK: - the face-fix marker drag (item 14 — real move/resize handles under live zoom)
+
+/// The manual-blur marker's MOVE + RESIZE drag math (issue #153 item 14 — Carl: "the resize and drag icons are
+/// not responsive to my drag and resize efforts"). The handles were tap-nudge buttons that reported one net
+/// translation on release AND were starved by the container's `.highPriorityGesture` (the known repo gotcha:
+/// a parent high-priority drag swallows a descendant drag). The fix makes the CONTAINER's own drag own the
+/// handle interaction — when a drag STARTS inside a selected handle's screen rect it routes its live delta
+/// here continuously, instead of into pan/slide. This namespace is the pure law underneath that routing.
+///
+/// THE ZOOM MAPPING IS DIVIDE-BY-ZOOM, NEVER MULTIPLY. The handles live INSIDE the aperture content, which is
+/// drawn with `.scaleEffect(zoom)`. A finger that travels `Δscreen` points across the glass moves the photo's
+/// own surface by only `Δscreen / zoom` points (the content is magnified, so a screen step is a smaller step
+/// in unzoomed display space). That unzoomed-display delta then maps to image pixels through the fit rect's
+/// pixels-per-point. So: image-delta = (screenΔ / zoom) × (imagePixels / fitPoints). At 8x a big finger sweep
+/// is a small, precise image nudge — the loupe's whole reason to exist. Multiplying by zoom would do the
+/// opposite and fling the region off the photo.
+///
+/// CONTINUOUS, FROM A COMMITTED ANCHOR. `DragGesture.translation` is cumulative from the drag's start, so move
+/// and resize apply the WHOLE translation to the rect captured when the drag began (`anchorRect`), every tick —
+/// the region follows the finger continuously, and there is no per-tick compounding (the bug the old `.onEnded`
+/// avoided by only firing once; here we get continuity AND no drift by anchoring).
+enum MarkerDrag {
+    /// Map a cumulative SCREEN-space drag translation to an IMAGE-pixel delta, through the live zoom and the
+    /// aspect-fit rect. Divide by `zoom` (the content is magnified on screen), then scale by the fit rect's
+    /// image-pixels-per-display-point. `zoom` is floored away from 0 so a degenerate zoom can't divide-by-zero;
+    /// a degenerate fit rect yields a zero delta (nothing to map onto).
+    static func imageDelta(screenTranslation t: CGSize, zoom: CGFloat, fit: CGRect, imageSize: CGSize) -> CGSize {
+        guard fit.width > 0, fit.height > 0 else { return .zero }
+        let z = max(zoom, 0.0001)
+        let unzoomedX = t.width / z
+        let unzoomedY = t.height / z
+        return CGSize(width: unzoomedX * imageSize.width / fit.width,
+                      height: unzoomedY * imageSize.height / fit.height)
+    }
+
+    /// MOVE: translate `anchorRect` (the rect at the drag's START) by the image-space delta, then clamp the
+    /// whole region back inside the image bounds (shift-in, size preserved — the same `ManualFaceCapture.clamp`
+    /// rule the editor persists with). Pure; the caller writes the result into the working face.
+    static func movedRect(anchorRect: CGRect, imageDelta d: CGSize, imageSize: CGSize) -> CGRect {
+        var r = anchorRect
+        r.origin.x += d.width
+        r.origin.y += d.height
+        return clampInside(r, imageSize: imageSize)
+    }
+
+    /// RESIZE: grow `anchorRect` from its held TOP-LEFT corner by the image-space delta — the origin stays put,
+    /// the size changes — with a `minSide` floor on both axes so the region can't collapse under the finger,
+    /// then clamp inside the image. Anchoring at the top-left matches the marker's existing resize semantics
+    /// (the dashed oval grows toward the bottom-right as the finger drags down/right).
+    static func resizedRect(anchorRect: CGRect, imageDelta d: CGSize, minSide: CGFloat, imageSize: CGSize) -> CGRect {
+        var r = anchorRect
+        r.size.width = max(minSide, anchorRect.width + d.width)
+        r.size.height = max(minSide, anchorRect.height + d.height)
+        return clampInside(r, imageSize: imageSize)
+    }
+
+    /// Keep a rect fully inside the image bounds (shift-in, size preserved when it fits) — the byte-identical
+    /// rule of `ManualFaceCapture.clamp`, duplicated here so the pure drag math has no view/model dependency and
+    /// the move/resize results match what the editor ultimately persists.
+    static func clampInside(_ rect: CGRect, imageSize: CGSize) -> CGRect {
+        let w = min(rect.width, imageSize.width), h = min(rect.height, imageSize.height)
+        let x = min(max(0, rect.minX), imageSize.width - w)
+        let y = min(max(0, rect.minY), imageSize.height - h)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    /// Does a screen-space point fall inside a handle's screen rect (inflated by `slop` so a near-miss on the
+    /// small glyph still grabs the handle)? The container drag uses this on its START location to decide whether
+    /// the drag owns a handle (move/resize) or falls through to pan/slide. A null/empty rect never matches.
+    static func hitsHandle(_ point: CGPoint, handleRect: CGRect, slop: CGFloat) -> Bool {
+        guard handleRect.width > 0, handleRect.height > 0 else { return false }
+        return handleRect.insetBy(dx: -slop, dy: -slop).contains(point)
     }
 }
 
