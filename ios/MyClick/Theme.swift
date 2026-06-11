@@ -15,12 +15,14 @@ extension Color {
     /// computed around. When the brand sprint lands a final accent this can fold back into `brandAccent`.
     static let dockAccent = Color(red: 0xF4 / 255.0, green: 0x8C / 255.0, blue: 0x37 / 255.0)
 
-    /// Grease-pencil "keep" mark for the Light Table (#153). Authentic chinagraph red wax — the colour a
-    /// photographer marks a keeper negative with on a light table. This is a DELIBERATE, named domain
-    /// colour, NOT the retired homefit coral (#FF6B35) and NOT the dock orange: it is the wax pencil
-    /// itself, and is the only accent the Light Table surface carries (the no-coral rule, #135, still
-    /// holds — chinagraph red is its own thing). The final brand signature colour is still pending the
-    /// brand sprint and is unrelated to this mark.
+    /// The Light Table's LASER RED (#153). Now used as the colour of the laser-curtain trimmer beam — the
+    /// dots' red bloom and their contact sparkle (`LaserCurtain`). Red here is DESCRIPTIVE of the object (a
+    /// laser point), not a colour-coded verdict, so it does not break the no-colour-coding rule (#135): cut
+    /// and keep are told apart by geography, motion, the word, and the haptic, never by hue. Originally
+    /// chosen as a chinagraph wax-pencil red for the keep mark; the keep mark is now a white peg on the
+    /// drying line, so this red lives only on the lasers — the one sanctioned colour on the surface. It is a
+    /// DELIBERATE, named domain colour, NOT the retired homefit coral (#FF6B35) and NOT the dock orange. The
+    /// final brand signature colour is still pending the brand sprint and is unrelated to this red.
     static let chinagraph = Color(red: 225 / 255, green: 29 / 255, blue: 42 / 255)   // #E11D2A
 }
 

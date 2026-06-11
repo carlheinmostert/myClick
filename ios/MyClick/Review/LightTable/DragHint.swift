@@ -4,8 +4,9 @@ import SwiftUI
 /// vertical drag is live the centred plate is being pulled toward a verdict — KEEP (down) or CUT (up) —
 /// and this floating word names the outcome BEFORE the finger commits, growing in as the drag approaches
 /// the commit threshold. It is text-driven on purpose: the WORD carries the meaning, never colour (the
-/// no-colour-coding rule, #135 / memory) — both words are plain white, the same chinagraph-accented
-/// backing, and the only thing that distinguishes "Keep" from "Cut" is the word itself plus WHERE it sits
+/// no-colour-coding rule, #135 / memory) — both words are plain white on the same dark backing with a plain
+/// white ring (no accent colour; Carl 2026-06-10: white everywhere until the brand sprint), and the only
+/// thing that distinguishes "Keep" from "Cut" is the word itself plus WHERE it sits
 /// (Keep low, in the direction a down-drag travels; Cut high, where an up-drag is heading).
 ///
 /// `progress` is the live |drag.height| normalised toward the commit threshold (0 at rest, ~1 at the

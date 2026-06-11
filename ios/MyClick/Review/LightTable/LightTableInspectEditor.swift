@@ -118,8 +118,6 @@ struct LightTableInspectEditor: View {
     private let growResponse: Double = 0.32
     private let growDamping: Double = 0.86
     private let dismissExitDuration: Double = 0.22
-    /// Reduce Motion swaps every spring for this near-instant cross-fade.
-    private let reduceMotionDuration: Double = 0.18
 
     // MARK: photo zoom / pan state (hand-driven; one continuous axis INSIDE the aperture)
 
@@ -144,9 +142,6 @@ struct LightTableInspectEditor: View {
     /// finished or the interactive dismiss in progress (the frame shrinking back toward its in-strip size).
     /// During zoom/pan this stays pinned at 1 — the frame NEVER moves while the photo zooms.
     @State private var frameScale: CGFloat = 1
-    /// The frame scale committed at the start of the current dismiss pinch (always 1 — the dismiss only
-    /// starts from the full frame), kept symmetric with the photo's `committedZoom` for resume maths.
-    @State private var committedFrameScale: CGFloat = 1
 
     /// The loupe-slide page drag, in screen points (1:1 with the finger at fit). Negative slides toward the
     /// NEXT negative (finger left), positive toward the PREVIOUS. Settles to 0 on release after the index
@@ -483,7 +478,7 @@ struct LightTableInspectEditor: View {
                 if raw >= fitZoom {
                     committedZoom = min(maxPhotoZoom, raw)
                     zoom = committedZoom
-                    frameScale = frameFitScale; committedFrameScale = frameFitScale
+                    frameScale = frameFitScale
                     clampPan(aperture: aperture)
                 } else if raw < frameDismissReleaseThreshold {
                     exitFromDismiss()           // pulled most of the way closed -> exit to the table
@@ -571,12 +566,11 @@ struct LightTableInspectEditor: View {
     private func growIn() {
         guard !entered else { return }
         entered = true
-        if reduceMotion { frameScale = frameFitScale; committedFrameScale = frameFitScale; return }
+        if reduceMotion { frameScale = frameFitScale; return }
         frameScale = frameEntryScale
         withAnimation(.spring(response: growResponse, dampingFraction: growDamping)) {
             frameScale = frameFitScale
         }
-        committedFrameScale = frameFitScale
     }
 
     /// Rubber-band the slide at the ends: a drag toward a missing neighbour (start/end of the strip) tracks
@@ -658,11 +652,10 @@ struct LightTableInspectEditor: View {
 
     /// Released a dismiss short of the exit threshold -> spring the whole FRAME back up to the full screen.
     private func springToFullFrame() {
-        if reduceMotion { frameScale = frameFitScale; committedFrameScale = frameFitScale; return }
+        if reduceMotion { frameScale = frameFitScale; return }
         withAnimation(.spring(response: settleResponse, dampingFraction: settleDamping)) {
             frameScale = frameFitScale
         }
-        committedFrameScale = frameFitScale
     }
 
     /// Released a dismiss past the exit threshold -> let the FRAME finish shrinking toward its in-strip size

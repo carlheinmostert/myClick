@@ -281,9 +281,6 @@ struct LightTableView: View {
     /// A spring so the reel arrives with a little momentum-settle rather than a hard stop.
     private let rollInResponse: Double = 0.52
     private let rollInDamping: Double = 0.82
-    /// How far off-screen right the reel parks before it rolls in (and peels back out to). One full screen
-    /// width past dead-centre clears the whole strip — the spill neighbours included — off the glass on any
-    /// device, so the warm-up (beat 1) shows NO film. Measured from `geo.size.width` at the call site.
     /// Switch-off BEAT 2: the reel PEELS back out the side it rolled in from. Slightly quicker than the
     /// roll-in (an exit ease, not a settle) so the room can dissolve promptly behind it.
     private let peelOutDuration: Double = 0.34
@@ -465,7 +462,9 @@ struct LightTableView: View {
     /// `filmIn` slides the entire rigid strip in (switch-on) or peels it back out the same side (switch-off).
     /// Applied to the strip CONTAINER, so it composes with — and never disturbs — the per-frame paging math
     /// (`restX`, `stripOffsetX`): those position frames WITHIN the reel; this moves the reel as one body.
-    /// `screenWidth` is `geo.size.width` (the off-screen park distance), passed from the body.
+    /// `screenWidth` is `geo.size.width`, passed from the body — the off-screen park distance. One full screen
+    /// width past dead-centre clears the whole strip (the spill neighbours included) off the glass on any
+    /// device, so the warm-up (beat 1) shows NO film.
     private func rollInOffsetX(screenWidth: CGFloat) -> CGFloat { filmIn ? 0 : screenWidth }
 
     /// KEEP progress (0 → 1) from the live DOWN-drag — the hand pulling the negative toward the line. 0 at
