@@ -171,6 +171,23 @@ Build note: the expanded view's Re-take uses the per-set scoped recapture (the s
 
 ---
 
+### 10. Gallery should show the wide picture with the dashed matcher-crop box (like the in-session review)
+
+**Status:** **stacked — decision needed (options below).**
+
+**Feedback (2026-06-11, device).** Carl expected the person-card gallery to show the wider picture with the matcher crop marked as a dashed rectangle — the pattern he requested in batch 1 and which DID ship for the in-session review grid (#205). The gallery instead shows only the tight matcher crop.
+
+**Why the difference.** The gallery can only show what is persisted, and the sidecar persists only the aligned matcher crop (item 7 decision (c) — recorded as the recommendation Carl did not object to, now being revisited on device evidence). The in-session review's wide snapshot lives in session memory only and is zeroed at teardown. The wider context box is also where bystander pixels can occur (code-review finding 12); persisting it unmasked would weaken protocol §4.8 ("never the full frame, never a wider context crop").
+
+**Options:**
+- **A — keep as is:** gallery = matcher crop; the wide+dashed view stays in-session only.
+- **B — masked context crop, sequenced after b2 (recommended):** once the subject-only mask (slice b2, #193) exists, the sidecar stores the bystander-MASKED context crop + matcher-rect metadata; the gallery renders wide picture + dashed matcher box, identical to the review pattern. Protocol §4.8 amendment ships with it. b2 becomes the prerequisite.
+- **C — unmasked context crop now:** same UI immediately, accepting interim bystander pixels in encrypted storage (advised against).
+
+**Related:** item 7 decision (c); finding 12; slice b2 (#193, device-bound, not yet built); protocol §4.8.
+
+---
+
 ## Shipped
 
 Batch 1 (2026-06-09) — all four shipped to `staging`, awaiting Carl's device validation:
