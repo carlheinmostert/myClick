@@ -117,11 +117,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
                                            yaw: capture.yaw, pitch: capture.pitch,
                                            variant: capture.variant, occludesEyes: capture.occludesEyes)
             },
-            // The taught capture's encrypted face-crop sidecar (ADR-0007): sealed under the surviving
-            // capture's id on successful teach only. Fails loud in the logs, never fails the teach.
+            // The taught capture's encrypted sidecar (ADR-0007 / §4.8): the subject-masked context crop
+            // + matcher rect, sealed under the surviving capture's id on successful teach only. Fails
+            // loud in the logs, never fails the teach.
             persistSidecar: store.sidecars.map { sidecars in
-                { jpegData, captureID in
-                    do { try sidecars.put(jpegData, forCaptureID: captureID) }
+                { jpegData, captureID, matcherRect in
+                    do { try sidecars.put(jpegData, forCaptureID: captureID, matcherRect: matcherRect) }
                     catch {
                         Logger(subsystem: "camera.myclick", category: "sidecar")
                             .error("correction sidecar write failed for \(captureID.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")

@@ -36,14 +36,57 @@ final class CaptureSidecarStoreTests: XCTestCase {
 
     // MARK: - Round trip
 
-    func test_put_thenLoadImage_roundTrips() throws {
+    func test_put_thenLoadSidecar_roundTrips() throws {
         let store = try tempStore()
         let id = UUID()
-        try store.put(try cropJPEG(), forCaptureID: id)
+        try store.put(try cropJPEG(), forCaptureID: id, matcherRect: nil)
         XCTAssertTrue(store.hasSidecar(forCaptureID: id))
-        let image = try store.loadImage(forCaptureID: id)
-        XCTAssertEqual(image.width, 32)
-        XCTAssertEqual(image.height, 32)
+        let sidecar = try store.loadSidecar(forCaptureID: id)
+        XCTAssertEqual(sidecar.image.width, 32)
+        XCTAssertEqual(sidecar.image.height, 32)
+        XCTAssertNil(sidecar.matcherRect, "a bare-crop sidecar carries no matcher rect (legacy form)")
+    }
+
+    func test_put_withMatcherRect_roundTripsTheRect() throws {
+        // The b2 form (stack item 10-B): the stored image is the masked context crop and the journal
+        // carries the pixel rect of the aligned matcher crop within it.
+        let store = try tempStore()
+        let id = UUID()
+        let rect = CGRect(x: 12, y: 8, width: 20, height: 20)
+        try store.put(try cropJPEG(), forCaptureID: id, matcherRect: rect)
+        let sidecar = try store.loadSidecar(forCaptureID: id)
+        XCTAssertEqual(sidecar.matcherRect, rect, "the matcher rect round-trips through the journal")
+        XCTAssertEqual(try store.loadForReEmbedding(forCaptureID: id).matcherRect, rect,
+                       "the re-embedding seam reports the same rect (it reads that region)")
+    }
+
+    func test_rePut_canUpgradeALegacyEntry_withAMatcherRect() throws {
+        // Re-putting the same capture id replaces the record wholesale, so a legacy bare-crop entry can
+        // be upgraded to the masked-context form (and the rect can be cleared again by a nil re-put).
+        let store = try tempStore()
+        let id = UUID()
+        try store.put(try cropJPEG(), forCaptureID: id, matcherRect: nil)
+        XCTAssertNil(try store.loadSidecar(forCaptureID: id).matcherRect)
+        let rect = CGRect(x: 2, y: 2, width: 10, height: 10)
+        try store.put(try cropJPEG(), forCaptureID: id, matcherRect: rect)
+        XCTAssertEqual(try store.loadSidecar(forCaptureID: id).matcherRect, rect)
+    }
+
+    func test_journalDecode_legacyRecordsWithoutMatcherRect_stayValid() throws {
+        // Decode-compat with the PRE-B2 journal schema: a record JSON with NO matcherRect key — exactly
+        // what every sidecar written before this wave looks like on disk — must decode leniently to a
+        // valid record with matcherRect == nil, never throw. Pinned at the JSON level via the internal
+        // decode seam so the on-disk schema can never silently lose its legacy entries.
+        let legacyJSON = """
+        [{"id":"\(UUID().uuidString)",
+          "wrappedContentKey":"\(Data([1, 2, 3]).base64EncodedString())",
+          "blob":"legacy.crop.enc",
+          "createdAt":760000000}]
+        """.data(using: .utf8)!
+        let records = try CaptureSidecarStore.decodeRecords(legacyJSON)
+        XCTAssertEqual(records.count, 1)
+        XCTAssertNil(records[0].matcherRect, "a legacy record decodes with no matcher rect")
+        XCTAssertEqual(records[0].blob, "legacy.crop.enc")
     }
 
     func test_blobOnDisk_isNotThePlaintextJPEG() throws {
@@ -52,7 +95,7 @@ final class CaptureSidecarStoreTests: XCTestCase {
         let store = try tempStore()
         let id = UUID()
         let jpeg = try cropJPEG()
-        try store.put(jpeg, forCaptureID: id)
+        try store.put(jpeg, forCaptureID: id, matcherRect: nil)
         let dir = directories.last!
         let blobURL = dir.appendingPathComponent("\(id.uuidString).crop.enc")
         let onDisk = try Data(contentsOf: blobURL)
@@ -64,18 +107,18 @@ final class CaptureSidecarStoreTests: XCTestCase {
     func test_rePut_sameId_replaces() throws {
         let store = try tempStore()
         let id = UUID()
-        try store.put(try cropJPEG(), forCaptureID: id)
-        try store.put(try cropJPEG(), forCaptureID: id)
+        try store.put(try cropJPEG(), forCaptureID: id, matcherRect: nil)
+        try store.put(try cropJPEG(), forCaptureID: id, matcherRect: nil)
         XCTAssertEqual(store.stats().count, 1, "re-putting the same capture id replaces, never duplicates")
     }
 
-    func test_loadImageForReEmbedding_namedSeamWorks() throws {
+    func test_loadForReEmbedding_namedSeamWorks() throws {
         // Decrypt-use (b): the named re-embedding seam returns the same crop. No production caller yet —
         // this pins the seam so the future model-upgrade path has a tested route.
         let store = try tempStore()
         let id = UUID()
-        try store.put(try cropJPEG(), forCaptureID: id)
-        XCTAssertEqual(try store.loadImageForReEmbedding(forCaptureID: id).width, 32)
+        try store.put(try cropJPEG(), forCaptureID: id, matcherRect: nil)
+        XCTAssertEqual(try store.loadForReEmbedding(forCaptureID: id).image.width, 32)
     }
 
     // MARK: - Crypto-shred
@@ -83,10 +126,10 @@ final class CaptureSidecarStoreTests: XCTestCase {
     func test_shred_removesImageAndFile() throws {
         let store = try tempStore()
         let id = UUID()
-        try store.put(try cropJPEG(), forCaptureID: id)
+        try store.put(try cropJPEG(), forCaptureID: id, matcherRect: nil)
         store.shred(captureIDs: [id])
         XCTAssertFalse(store.hasSidecar(forCaptureID: id))
-        XCTAssertThrowsError(try store.loadImage(forCaptureID: id), "a shredded sidecar cannot be loaded")
+        XCTAssertThrowsError(try store.loadSidecar(forCaptureID: id), "a shredded sidecar cannot be loaded")
         let blobURL = directories.last!.appendingPathComponent("\(id.uuidString).crop.enc")
         XCTAssertFalse(FileManager.default.fileExists(atPath: blobURL.path), "the blob file is gone")
         XCTAssertEqual(store.stats().count, 0)
@@ -95,8 +138,8 @@ final class CaptureSidecarStoreTests: XCTestCase {
     func test_shred_isIdempotent_andScoped() throws {
         let store = try tempStore()
         let doomed = UUID(), kept = UUID()
-        try store.put(try cropJPEG(), forCaptureID: doomed)
-        try store.put(try cropJPEG(), forCaptureID: kept)
+        try store.put(try cropJPEG(), forCaptureID: doomed, matcherRect: nil)
+        try store.put(try cropJPEG(), forCaptureID: kept, matcherRect: nil)
         store.shred(captureIDs: [doomed])
         store.shred(captureIDs: [doomed])               // second shred: no-op, no throw
         store.shred(captureIDs: [UUID()])               // unknown id: nothing to shred
@@ -109,8 +152,8 @@ final class CaptureSidecarStoreTests: XCTestCase {
     func test_reconcile_shredsOrphans_keepsLive() throws {
         let store = try tempStore()
         let live = UUID(), orphan = UUID()
-        try store.put(try cropJPEG(), forCaptureID: live)
-        try store.put(try cropJPEG(), forCaptureID: orphan)
+        try store.put(try cropJPEG(), forCaptureID: live, matcherRect: nil)
+        try store.put(try cropJPEG(), forCaptureID: orphan, matcherRect: nil)
         store.reconcile(liveCaptureIDs: [live])
         XCTAssertTrue(store.hasSidecar(forCaptureID: live), "a live capture's sidecar survives")
         XCTAssertFalse(store.hasSidecar(forCaptureID: orphan), "an orphan is crypto-shredded")
@@ -121,7 +164,7 @@ final class CaptureSidecarStoreTests: XCTestCase {
     func test_reconcile_prunesRecordsWithVanishedBlobs() throws {
         let store = try tempStore()
         let id = UUID()
-        try store.put(try cropJPEG(), forCaptureID: id)
+        try store.put(try cropJPEG(), forCaptureID: id, matcherRect: nil)
         // Simulate an interrupted write/delete: the blob file vanished but the record remains.
         try FileManager.default.removeItem(
             at: directories.last!.appendingPathComponent("\(id.uuidString).crop.enc"))
@@ -133,7 +176,7 @@ final class CaptureSidecarStoreTests: XCTestCase {
     func test_reconcile_sweepsStrayKeylessBlobs() throws {
         let store = try tempStore()
         let live = UUID()
-        try store.put(try cropJPEG(), forCaptureID: live)
+        try store.put(try cropJPEG(), forCaptureID: live, matcherRect: nil)
         // A stray .crop.enc with no journal record (an interrupted shred's leftover ciphertext).
         let stray = directories.last!.appendingPathComponent("\(UUID().uuidString).crop.enc")
         try Data([0x01, 0x02, 0x03]).write(to: stray)
@@ -145,8 +188,8 @@ final class CaptureSidecarStoreTests: XCTestCase {
     func test_reconcile_emptyLiveSet_shredsEverything() throws {
         // The roster is legitimately empty (everyone deleted): every sidecar is an orphan.
         let store = try tempStore()
-        try store.put(try cropJPEG(), forCaptureID: UUID())
-        try store.put(try cropJPEG(), forCaptureID: UUID())
+        try store.put(try cropJPEG(), forCaptureID: UUID(), matcherRect: nil)
+        try store.put(try cropJPEG(), forCaptureID: UUID(), matcherRect: nil)
         store.reconcile(liveCaptureIDs: [])
         XCTAssertEqual(store.stats().count, 0)
     }
@@ -161,18 +204,18 @@ final class CaptureSidecarStoreTests: XCTestCase {
         let id = UUID()
         let first = try CaptureSidecarStore(directory: dir,
                                             keyProvider: InMemoryStoreKeyProvider(key: key))
-        try first.put(try cropJPEG(), forCaptureID: id)
+        try first.put(try cropJPEG(), forCaptureID: id, matcherRect: nil)
         let second = try CaptureSidecarStore(directory: dir,
                                              keyProvider: InMemoryStoreKeyProvider(key: key))
-        XCTAssertEqual(try second.loadImage(forCaptureID: id).width, 32,
+        XCTAssertEqual(try second.loadSidecar(forCaptureID: id).image.width, 32,
                        "a fresh instance over the same directory + store key reads the sidecar back")
     }
 
     func test_stats_countsRecordsAndCiphertextBytes() throws {
         let store = try tempStore()
         XCTAssertEqual(store.stats().count, 0)
-        try store.put(try cropJPEG(), forCaptureID: UUID())
-        try store.put(try cropJPEG(), forCaptureID: UUID())
+        try store.put(try cropJPEG(), forCaptureID: UUID(), matcherRect: nil)
+        try store.put(try cropJPEG(), forCaptureID: UUID(), matcherRect: nil)
         let (count, bytes) = store.stats()
         XCTAssertEqual(count, 2)
         XCTAssertGreaterThan(bytes, 0, "stats reports the on-disk ciphertext size")
