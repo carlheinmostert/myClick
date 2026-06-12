@@ -164,6 +164,45 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertFalse(RoomStaging.undoCapsuleVisible(hasPendingUndo: false, inspecting: true))
     }
 
+    // MARK: - undo draining ring (the top-right disc's window stroke, issue #153 item 32)
+
+    // The shipped take-back window length: the disc's ring drains over exactly this many seconds, the same span
+    // the auto-confirm task waits (LightTableView.undoWindowSeconds).
+    private let undoWindow: Double = 4
+
+    func test_undoRing_fullAtArming_drainsToEmptyAtWindowEnd() {
+        // The ring is FULL the instant the shred is armed (the whole window ahead) and EMPTY exactly as the window
+        // closes — so the stroke reaching zero and the auto-confirm firing are the same instant.
+        XCTAssertEqual(RoomStaging.undoWindowRemaining(elapsed: 0, window: undoWindow), 1, accuracy: 1e-9,
+                       "the ring must be full the moment the shred is armed")
+        XCTAssertEqual(RoomStaging.undoWindowRemaining(elapsed: undoWindow, window: undoWindow), 0, accuracy: 1e-9,
+                       "the ring must be empty exactly as the window closes")
+    }
+
+    func test_undoRing_drainsLinearly_halfAtHalfway() {
+        // Linear drain: at the window's midpoint exactly half the ring remains — the stroke reads the time left.
+        XCTAssertEqual(RoomStaging.undoWindowRemaining(elapsed: undoWindow / 2, window: undoWindow), 0.5,
+                       accuracy: 1e-9, "half the window elapsed must leave half the ring drawn")
+        XCTAssertEqual(RoomStaging.undoWindowRemaining(elapsed: undoWindow / 4, window: undoWindow), 0.75,
+                       accuracy: 1e-9, "a quarter elapsed must leave three-quarters drawn")
+    }
+
+    func test_undoRing_clampsBeyondTheWindow_neverNegativeNeverOverFull() {
+        // A late tick (the task already fired, or the timeline overshot) must never draw a ring shorter than empty,
+        // and a pre-arm/negative elapsed never draws longer than full — the stroke is bounded 0…1.
+        XCTAssertEqual(RoomStaging.undoWindowRemaining(elapsed: undoWindow + 1, window: undoWindow), 0,
+                       accuracy: 1e-9, "past the window the ring stays empty, never negative")
+        XCTAssertEqual(RoomStaging.undoWindowRemaining(elapsed: -1, window: undoWindow), 1,
+                       accuracy: 1e-9, "before/at arming the ring stays full, never over-full")
+    }
+
+    func test_undoRing_degenerateWindow_isEmpty_noDivideByZero() {
+        // A non-positive window (a misconfigured zero/negative duration) returns empty rather than dividing by zero —
+        // a dead window shows no draining ring, fail-safe.
+        XCTAssertEqual(RoomStaging.undoWindowRemaining(elapsed: 0, window: 0), 0, accuracy: 1e-9)
+        XCTAssertEqual(RoomStaging.undoWindowRemaining(elapsed: 1, window: -4), 0, accuracy: 1e-9)
+    }
+
     // MARK: - laser feed fraction (geographic cut progress)
 
     func test_feedFraction_zeroWhilePlateTopBelowBeam() {
@@ -561,6 +600,92 @@ final class LightTableLayoutTests: XCTestCase {
         let inside = InspectClamp.clampedPan(CGSize(width: 40, height: 30), aperture: aperture, zoom: 2, fitZoom: fitZoom)
         XCTAssertEqual(inside.width, 40, accuracy: 0.001)
         XCTAssertEqual(inside.height, 30, accuracy: 0.001)
+    }
+
+    // MARK: - the loupe pan DOCK on both axes (issue #153 item 34 — the vertical-peel fix)
+
+    // THE DOCK LAW (item 34): at any zoom/pan the photo's visible edges may never retreat INSIDE the aperture on
+    // EITHER axis. The clamp's content extent is the PHOTO's aspect-fit rect (`fitContent`), magnified by zoom —
+    // NOT the aperture. On a LETTERBOXED axis (`fitContent.dim < aperture.dim`) the old aperture-as-content clamp
+    // overstated the photo's extent and let its edge drift in off the aperture wall; these pin that it can't.
+
+    func test_panClamp_letterboxedAxis_zeroPanUntilContentExceedsAperture() {
+        // A WIDTH-FIT photo (the photo is wider-aspect than the aperture, so `fit.width == aperture.width` and
+        // `fit.height < aperture.height` — letterboxed top/bottom; Carl's vertical-peel case). At 1x the photo
+        // does not fill the aperture's HEIGHT, so the vertical pan MUST be pinned to 0 (docked). The old clamp
+        // reported a positive vertical overflow here and let the top edge peel in — the exact bug.
+        let aperture = CGSize(width: 400, height: 400)
+        let fitContent = CGSize(width: 400, height: 250)   // width-fit, letterboxed vertically
+        // Just above fit so the zoom gate opens, but the content height (250 * 1.2 = 300) is still < 400 -> dock.
+        let clamped = InspectClamp.clampedPan(CGSize(width: 0, height: -200),
+                                              fitContent: fitContent, aperture: aperture, zoom: 1.2, fitZoom: fitZoom)
+        XCTAssertEqual(clamped.height, 0, accuracy: 0.001, "letterboxed axis must not pan until content exceeds the aperture")
+        // The horizontal axis at the same zoom DOES exceed (400 * 1.2 = 480 > 400) -> it can pan to half the overflow.
+        let overflowX = (fitContent.width * 1.2 - aperture.width) / 2   // 40
+        let wide = InspectClamp.clampedPan(CGSize(width: 999, height: 0),
+                                           fitContent: fitContent, aperture: aperture, zoom: 1.2, fitZoom: fitZoom)
+        XCTAssertEqual(wide.width, overflowX, accuracy: 0.001)
+    }
+
+    func test_panClamp_letterboxedAxis_docksToContentExtentOnceItExceeds() {
+        // Same width-fit photo, now zoomed enough that the content HEIGHT finally exceeds the aperture. The
+        // vertical bound is HALF the (content - aperture) overflow, measured against the PHOTO's extent
+        // (`fit.height * zoom`), never the aperture's — so the top/bottom edge docks flush, never inside.
+        let aperture = CGSize(width: 400, height: 400)
+        let fitContent = CGSize(width: 400, height: 250)
+        let zoom: CGFloat = 2                                   // content height 250*2 = 500 > 400
+        let overflowY = (fitContent.height * zoom - aperture.height) / 2   // 50
+        let clampedDown = InspectClamp.clampedPan(CGSize(width: 0, height: -999),
+                                                  fitContent: fitContent, aperture: aperture, zoom: zoom, fitZoom: fitZoom)
+        XCTAssertEqual(clampedDown.height, -overflowY, accuracy: 0.001)
+        let clampedUp = InspectClamp.clampedPan(CGSize(width: 0, height: 999),
+                                                fitContent: fitContent, aperture: aperture, zoom: zoom, fitZoom: fitZoom)
+        XCTAssertEqual(clampedUp.height, overflowY, accuracy: 0.001)
+        // And the WRONG (aperture-extent) bound would have been (400*2-400)/2 = 200 — four times too far. Prove
+        // the new bound is the content one, not the aperture one.
+        XCTAssertNotEqual(overflowY, (aperture.height * zoom - aperture.height) / 2)
+    }
+
+    func test_panClamp_tallFitPhoto_horizontalIsTheLetterboxedAxis() {
+        // The mirror case: a TALL-aspect photo height-fits the aperture (`fit.height == aperture.height`,
+        // `fit.width < aperture.width` — letterboxed LEFT/RIGHT). Now the HORIZONTAL is the docked axis and the
+        // vertical the free one; the same law applies, so neither edge ever retreats inside.
+        let aperture = CGSize(width: 400, height: 600)
+        let fitContent = CGSize(width: 300, height: 600)   // height-fit, letterboxed horizontally
+        let zoom: CGFloat = 1.2
+        // Horizontal content 300*1.2 = 360 < 400 -> docked (zero pan), the letterboxed axis.
+        let h = InspectClamp.clampedPan(CGSize(width: -200, height: 0),
+                                        fitContent: fitContent, aperture: aperture, zoom: zoom, fitZoom: fitZoom)
+        XCTAssertEqual(h.width, 0, accuracy: 0.001)
+        // Vertical content 600*1.2 = 720 > 600 -> pans to half the (content - aperture) overflow.
+        let overflowY = (fitContent.height * zoom - aperture.height) / 2   // 60
+        let v = InspectClamp.clampedPan(CGSize(width: 0, height: -999),
+                                        fitContent: fitContent, aperture: aperture, zoom: zoom, fitZoom: fitZoom)
+        XCTAssertEqual(v.height, -overflowY, accuracy: 0.001)
+    }
+
+    func test_panClamp_noLetterbox_isByteIdenticalToTheApertureExtent() {
+        // When the photo EXACTLY fills the aperture (`fitContent == aperture`, no letterbox) the new content-extent
+        // clamp is byte-identical to the historical aperture-extent formula — so the no-letterbox baseline the
+        // suite already pins is unchanged. Cross-check at 2x and 8x, both axes.
+        let aperture = CGSize(width: 300, height: 400)
+        for zoom in [CGFloat(2), 8] {
+            let viaContent = InspectClamp.clampedPan(CGSize(width: 9_999, height: -9_999),
+                                                     fitContent: aperture, aperture: aperture, zoom: zoom, fitZoom: fitZoom)
+            let viaForward = InspectClamp.clampedPan(CGSize(width: 9_999, height: -9_999),
+                                                     aperture: aperture, zoom: zoom, fitZoom: fitZoom)
+            XCTAssertEqual(viaContent, viaForward)
+            XCTAssertEqual(viaContent.width, (aperture.width * zoom - aperture.width) / 2, accuracy: 0.001)
+            XCTAssertEqual(viaContent.height, -(aperture.height * zoom - aperture.height) / 2, accuracy: 0.001)
+        }
+    }
+
+    func test_panClamp_atFit_bothAxesZero_evenLetterboxed() {
+        // At (or below) fit there is nothing to pan on EITHER axis, letterbox or not — the gate returns .zero.
+        let aperture = CGSize(width: 400, height: 400)
+        let fitContent = CGSize(width: 400, height: 250)
+        XCTAssertEqual(InspectClamp.clampedPan(CGSize(width: 80, height: -40),
+                                               fitContent: fitContent, aperture: aperture, zoom: 1, fitZoom: fitZoom), .zero)
     }
 
     // MARK: - the loupe film-frame region (the overscan fix, wave-4 item 13 / Carl test item 11)
@@ -1008,6 +1133,111 @@ final class LightTableLayoutTests: XCTestCase {
                                                  zoom: 1, pan: .zero,
                                                  anchorPt: CGPoint(x: loupeAperture.width / 2, y: loupeAperture.height / 2))
             XCTAssertNil(hit, "a tap in the letterbox margin must miss the picture (deselect, not add)")
+        }
+    }
+
+    // MARK: - the photo tap router (issue #153 item 33 — the detected-toggle-dead fix)
+
+    // Build a router region quickly: an image-space rect + source.
+    private func detectedRegion(_ rect: CGRect, id: UUID = UUID()) -> PhotoTapRouter.Region {
+        PhotoTapRouter.Region(id: id, rect: rect, isManual: false)
+    }
+    private func manualRegion(_ rect: CGRect, id: UUID = UUID()) -> PhotoTapRouter.Region {
+        PhotoTapRouter.Region(id: id, rect: rect, isManual: true)
+    }
+
+    func test_tapRouter_tapInsideDetectedRegion_togglesIt() {
+        // THE ITEM-33 CORE: a tap whose un-projected image point lands inside a DETECTED region routes to
+        // `.toggleDetected(id)` — the branch Carl found dead. (Carl: "a face was obscured because it was unknown
+        // … I cannot select it.") This is the decision the rig will real-tap; pinning it here makes the dead
+        // toggle a hard regression, independent of any zoom/projection drift (the un-projection is the caller's).
+        let id = UUID()
+        let detected = detectedRegion(CGRect(x: 100, y: 100, width: 200, height: 200), id: id)
+        let action = PhotoTapRouter.route(imagePoint: CGPoint(x: 150, y: 150),
+                                          regions: [detected], hasSelection: false)
+        XCTAssertEqual(action, .toggleDetected(id))
+    }
+
+    func test_tapRouter_tapInsideManualRegion_selectsIt_unchanged() {
+        // The manual branch is BYTE-UNCHANGED: a tap inside a manual ellipse selects it (its handle row appears).
+        let id = UUID()
+        let manual = manualRegion(CGRect(x: 100, y: 100, width: 200, height: 200), id: id)
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: CGPoint(x: 150, y: 150), regions: [manual], hasSelection: false),
+                       .selectManual(id))
+        // A selection already present does not change the select routing (the view's `select` toggles re-tap).
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: CGPoint(x: 150, y: 150), regions: [manual], hasSelection: true),
+                       .selectManual(id))
+    }
+
+    func test_tapRouter_topmostWins_manualOverDetected() {
+        // Overlapping regions: `editFaces` is oldest-first and the router walks topmost-first (reversed), so a
+        // later-added manual ellipse over an older detected box takes the tap (select), not the detected toggle.
+        let detectedId = UUID(), manualId = UUID()
+        let detected = detectedRegion(CGRect(x: 0, y: 0, width: 300, height: 300), id: detectedId)
+        let manual = manualRegion(CGRect(x: 100, y: 100, width: 100, height: 100), id: manualId)
+        // Order: detected first (older), manual second (newer). Tap inside BOTH -> the newer manual wins.
+        let action = PhotoTapRouter.route(imagePoint: CGPoint(x: 150, y: 150),
+                                          regions: [detected, manual], hasSelection: false)
+        XCTAssertEqual(action, .selectManual(manualId))
+    }
+
+    func test_tapRouter_topmostWins_detectedOverOlderDetected() {
+        // Two detected regions overlapping: the LATER one in the list wins, and the action is still a toggle of
+        // THAT region (the detected branch is reachable even when stacked).
+        let olderId = UUID(), newerId = UUID()
+        let older = detectedRegion(CGRect(x: 0, y: 0, width: 300, height: 300), id: olderId)
+        let newer = detectedRegion(CGRect(x: 120, y: 120, width: 80, height: 80), id: newerId)
+        let action = PhotoTapRouter.route(imagePoint: CGPoint(x: 150, y: 150),
+                                          regions: [older, newer], hasSelection: false)
+        XCTAssertEqual(action, .toggleDetected(newerId))
+    }
+
+    func test_tapRouter_tapOffPicture_deselectsOrNoOps() {
+        // A tap that missed the picture (un-projection returned nil — the letterbox margin): deselect if
+        // something is selected, else no-op (never adds a stray face off the photo).
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: nil, regions: [], hasSelection: true), .deselect)
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: nil, regions: [], hasSelection: false), .none)
+    }
+
+    func test_tapRouter_emptyPictureTap_addsOrDeselects() {
+        // A tap on the picture but on NO region: with a selection present it deselects first (swallow the add);
+        // with nothing selected it adds a new manual blur at the point.
+        let detected = detectedRegion(CGRect(x: 0, y: 0, width: 50, height: 50))
+        let pointOffAnyRegion = CGPoint(x: 500, y: 500)
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: pointOffAnyRegion, regions: [detected], hasSelection: true),
+                       .deselect)
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: pointOffAnyRegion, regions: [detected], hasSelection: false),
+                       .addManual)
+    }
+
+    func test_tapRouter_detectedToggle_firesAcrossAZoomGridViaTheProjection() {
+        // END-TO-END at the seam boundary (item 33): un-project a tap at a detected region's centre through the
+        // SAME projection the loupe draws with, at fit AND several zoom/pan/anchor combos, then route it. The
+        // detected toggle must fire at EVERY combo — proving the fixed projection feeds a valid image point into
+        // the router so the branch is alive zoomed, not just at fit (Carl's "in zoomed-in mode … I cannot").
+        let img = loupeImageSize, fit = loupeFit
+        let id = UUID()
+        let region = CGRect(x: 1600, y: 1200, width: 360, height: 300)   // a detected blur, off-centre
+        let regions = [detectedRegion(region, id: id)]
+        let centre = CGPoint(x: region.midX, y: region.midY)
+        let zooms: [CGFloat] = [1, 2, 8]
+        let pans: [CGSize] = [.zero, CGSize(width: 60, height: -40)]
+        let anchors: [CGPoint] = [CGPoint(x: loupeAperture.width / 2, y: loupeAperture.height / 2),
+                                  CGPoint(x: loupeAperture.width * 0.75, y: loupeAperture.height * 0.3)]
+        for z in zooms {
+            for pan in pans {
+                for anchorPt in anchors {
+                    // Forward-project the region centre to its on-screen point, exactly as the photo is drawn.
+                    let disp = LoupeProjection.displayPoint(fromImage: centre, imageSize: img, fit: fit,
+                                                            zoom: z, pan: pan, anchorPt: anchorPt)
+                    // Un-project that tap (the router's input) and route it.
+                    let imgPt = LoupeProjection.imagePoint(fromDisplay: disp, fit: fit, imageSize: img,
+                                                           zoom: z, pan: pan, anchorPt: anchorPt)
+                    let action = PhotoTapRouter.route(imagePoint: imgPt, regions: regions, hasSelection: false)
+                    XCTAssertEqual(action, .toggleDetected(id),
+                                   "detected toggle did not fire at z=\(z) pan=\(pan) anchor=\(anchorPt)")
+                }
+            }
         }
     }
 

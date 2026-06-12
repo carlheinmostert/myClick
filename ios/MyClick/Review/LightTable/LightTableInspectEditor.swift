@@ -506,6 +506,21 @@ struct LightTableInspectEditor: View {
                     // original is in hand (fail-loud on decrypt — no fake editor).
                     markerLayer(fit: fit)
                 }
+                // ANCHOR THE ZOOM AGAINST THE APERTURE BOX, NOT THE FIT BOX (issue #153 item 33 — the
+                // detected-toggle-dead-while-zoomed root cause). The ZStack's natural size is its `fit`-sized
+                // children, so a bare `.scaleEffect(anchor: pinchAnchor)` here would resolve `pinchAnchor`
+                // against the FIT box (and that box is then centred in the aperture by the outer frame). But the
+                // tap router un-projects with `anchorPt = pinchAnchor × APERTURE` (`handlePhotoTap`), and the
+                // pinch captures `pinchAnchor` in APERTURE-unit space (`apertureAnchor`). On a LETTERBOXED photo
+                // (`fit.size != aperture.size`) those two bases disagree, so while zoomed the un-projection
+                // landed off the real pixel and a tap on an obscured detected region MISSED it — the toggle
+                // looked dead (manual move/resize survived because the container drag routes through the handle
+                // FRAMES, a different path). Framing the ZStack to the APERTURE size FIRST makes the scaleEffect
+                // anchor resolve in the SAME aperture-unit basis the projection inverts, so the draw transform
+                // and the tap un-projection are exact inverses at any zoom — the tap lands on the real pixel and
+                // the detected branch fires at fit AND zoomed. The fit-sized `markerLayer` stays centred inside
+                // this aperture box (`aspectFitRect` already centres the photo there), so markers are unmoved.
+                .frame(width: ap.size.width, height: ap.size.height)
                 // THE PHOTO ZOOM/PAN. Anchored at the pinch point so the zoom grows AROUND it; the offset
                 // pans the zoomed photo. The FRAME does not carry this — only the aperture content does.
                 .scaleEffect(zoom, anchor: pinchAnchor)
@@ -1139,7 +1154,13 @@ struct LightTableInspectEditor: View {
     /// stays under the finger without floating away.
     private func clampPan(aperture: CGSize) {
         guard zoom > fitZoom + 0.001 else { pan = .zero; committedPan = .zero; return }
-        pan = InspectClamp.clampedPan(pan, aperture: aperture, zoom: zoom, fitZoom: fitZoom)
+        // DOCK ON BOTH AXES (issue #153 item 34). The clamp's content extent is the PHOTO's aspect-fit rect
+        // (`fitContent`), NOT the aperture — the photo is drawn at `fit` (letterboxed on its short axis) then
+        // magnified, so its real on-screen extent is `fitContent * zoom`. Passing the aperture as the content
+        // (the old behaviour) overstated the letterboxed axis and let the photo's edge retreat inside the
+        // aperture (Carl's vertical peel). Measured against the ONE honest size every other loupe seam reads.
+        let fitContent = aspectFitRect(imageSize: displayedImageSize, in: aperture).size
+        pan = InspectClamp.clampedPan(pan, fitContent: fitContent, aperture: aperture, zoom: zoom, fitZoom: fitZoom)
     }
 
     // MARK: face-fix editing (mirrors ReviewQueue's surface, against editFaces)
@@ -1164,23 +1185,26 @@ struct LightTableInspectEditor: View {
         let imageSize = displayedImageSize
         let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
         // Un-project the displayed aperture tap back to image pixels through the live zoom/pan + fit rect. nil
-        // means the tap fell in the letterbox margin (off the picture).
-        guard let imgPt = LoupeProjection.imagePoint(fromDisplay: location, fit: fit, imageSize: imageSize,
-                                                     zoom: zoom, pan: pan, anchorPt: anchorPt) else {
-            if selectedFaceId != nil { selectedFaceId = nil }   // tapped off the photo -> deselect
-            return
+        // means the tap fell in the letterbox margin (off the picture). With the zoom anchored against the
+        // APERTURE box (the item-33 draw/un-project basis fix above), this lands on the real pixel at any zoom.
+        let imgPt = LoupeProjection.imagePoint(fromDisplay: location, fit: fit, imageSize: imageSize,
+                                               zoom: zoom, pan: pan, anchorPt: anchorPt)
+        // THE ROUTING DECISION is the pure, regression-checked `PhotoTapRouter` (item 33): a tap inside a
+        // DETECTED region toggles reveal/re-obscure, a manual ellipse selects, a miss/empty tap deselects-or-adds
+        // — the detected branch can no longer go silently dead. The view only MAPS each action onto its handler.
+        let regions = editFaces.map { PhotoTapRouter.Region(id: $0.id, rect: $0.rect, isManual: $0.source == .manual) }
+        switch PhotoTapRouter.route(imagePoint: imgPt, regions: regions, hasSelection: selectedFaceId != nil) {
+        case .toggleDetected(let id): toggleDetected(id: id)
+        case .selectManual(let id):   select(id)
+        case .deselect:               selectedFaceId = nil
+        case .addManual:
+            // Genuinely empty image tap -> add a face inside the photo bounds (router already proved imgPt is
+            // on the picture; this re-guards the pixel bounds before the reverse-detect).
+            guard let imgPt, imgPt.x >= 0, imgPt.y >= 0, imgPt.x <= imageSize.width, imgPt.y <= imageSize.height else { return }
+            if let newId = addManualFace(atImagePoint: imgPt) { selectedFaceId = newId }
+        case .none:
+            break
         }
-        // EXISTING REGION FIRST (any source), topmost wins. A manual ellipse selects (handles appear); a
-        // detected box toggles. This is the priority the spec demands: never add on top of an existing region.
-        if let hit = editFaces.reversed().first(where: { $0.rect.contains(imgPt) }) {
-            if hit.source == .manual { select(hit.id) } else { toggleDetected(id: hit.id) }
-            return
-        }
-        // A selection present -> deselect (swallow the add).
-        if selectedFaceId != nil { selectedFaceId = nil; return }
-        // Genuinely empty image tap -> add a face inside the photo bounds.
-        guard imgPt.x >= 0, imgPt.y >= 0, imgPt.x <= imageSize.width, imgPt.y <= imageSize.height else { return }
-        if let newId = addManualFace(atImagePoint: imgPt) { selectedFaceId = newId }
     }
 
     private func select(_ id: UUID) {

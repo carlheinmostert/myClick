@@ -100,6 +100,13 @@ struct LightTableView: View {
     @State private var dragAxis: DragAxis = .none
     @State private var pendingUndo: UUID?
     @State private var undoTask: Task<Void, Never>?
+    /// THE UNDO DISC'S DRAINING-RING TRIM (issue #153 item 32). The fraction of the ring still drawn around the
+    /// top-right undo disc: driven 1 → 0 with a linear animation of `undoWindowSeconds` the instant a shred arms,
+    /// reset to 0 on cancel (tap) and on auto-confirm (window elapsed). The stroke EMPTYING reads the take-back
+    /// window closing — shape + motion carry the meaning, one quiet colour. Even under Reduce Motion the ring still
+    /// drains (it is progress, not decoration), so it is driven by an EXPLICIT `withAnimation`, which RM honours,
+    /// rather than a `.animation` modifier (which RM would strip). 0 at rest — no disc, no ring.
+    @State private var undoRingTrim: CGFloat = 0
 
     private enum DragAxis { case none, horizontal, vertical }
 
@@ -423,11 +430,31 @@ struct LightTableView: View {
     /// exact reverse of the empty room warming up.
     private var deGlowDuration: Double { warmUpDuration }
 
-    /// THE UNDO CAPSULE's bottom inset (issue #153 item 21 — the dead-undo-button fix). The capsule floats this
-    /// far up from the bottom edge so it sits ABOVE the drying line's drag lane (the line band is ~192pt tall
-    /// plus its own 24pt bottom inset), clear of the line's full-width `.contentShape` + `lineDrag` territory
-    /// that used to eat its taps. First-pass; Carl tunes the height on device.
-    private let undoCapsuleBottomInset: CGFloat = 232
+    // THE UNDO DISC — top-RIGHT, paired with the power switch top-LEFT (issue #153 item 32, Carl 2026-06-12:
+    // "move the undo to the top right of the screen as a round icon, opposite the power down icon"). SUPERSEDES the
+    // bottom `undoCapsuleBottomInset: CGFloat = 232` (item 21's dead-button fix, which had floated the capsule
+    // ABOVE the line band): that capsule sat "right in my thumb area, where you would want to shred", so a rapid
+    // shred run kept hitting undo. The undo is now a ROUND DISC in the top-right corner — the two corners are the
+    // room's controls framing the work surface (power off left, take-back right) — far from EVERY gesture lane, so
+    // consecutive cuts can never graze it. The bottom mount + its inset constant are GONE (see the overlay below);
+    // the disc rides the safe area via `.safeAreaInset(edge: .top, alignment: .trailing)`, exactly like the switch.
+    //
+    /// The undo disc's MATERIAL FAMILY — identical to the power switch's so the two corners read as one control
+    /// pair: a 46pt circle, half-black fill, a faint white hairline edge. Carl-passed on the switch; mirrored here.
+    private let undoDiscSize: CGFloat = 46
+    /// The undo disc's trailing + top padding — MIRRORS the power switch's `.padding(.leading, 18)` / `.top, 6` so
+    /// the two discs sit at symmetric insets in their corners (the switch reads `18`/`6` in the top-leading inset).
+    private let undoDiscTrailingInset: CGFloat = 18
+    private let undoDiscTopInset: CGFloat = 6
+    /// The DRAINING-RING stroke width (pt) drawn around the disc — the take-back window emptying as a circular
+    /// progress arc. Thin enough to ring the 46pt disc without crowding the glyph; one quiet colour, no colour-code.
+    private let undoRingWidth: CGFloat = 3
+    /// THE TAKE-BACK WINDOW (seconds) — how long the undo stays available after a cut, and the EXACT span the
+    /// draining ring empties over. The auto-confirm task waits this long; the ring animates 1 → 0 with a linear
+    /// curve of this duration, so the ring reaching empty and the window elapsing are the same instant (the pure
+    /// mapping is `RoomStaging.undoWindowRemaining`). Was an inline `.seconds(4)` in `finishCut`; named here so the
+    /// timer and the stroke share one source of truth. First-pass; Carl tunes the window on device.
+    private let undoWindowSeconds: Double = 4
 
     /// THE DRAG-DOWN-TO-SAVE HINT's bottom inset (issue #153 item 23, Carl 2026-06-11: "the hint is currently
     /// showing behind the washing line area, so it's not very helpful. It should be between the film strip and
@@ -912,24 +939,23 @@ struct LightTableView: View {
                         .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
                 }
             }
-            // THE UNDO CAPSULE (issue #153 item 21 — the dead-undo-button fix). Mounted as a TOP-LEVEL overlay
-            // applied AFTER the drying-line overlay above, so it renders ABOVE the line in z-order — and
-            // positioned ABOVE the line's drag lane, clear of the line band's full-width `.contentShape` +
-            // `.gesture(lineDrag)` territory that used to swallow its taps. Its own frame is the only thing in
-            // this overlay, so no sibling drag surface overlaps it; an explicit `zIndex` keeps it on top even if
-            // a future sibling overlay lands; and it is hit-testable only while it is actually shown.
+            // THE UNDO DISC — top-RIGHT, opposite the power switch (issue #153 item 32, Carl 2026-06-12). SUPERSEDES
+            // the bottom undo capsule (item 21's `.overlay(alignment: .bottom)` + `undoCapsuleBottomInset`), which
+            // sat "right in [the] thumb area, where you would want to shred" — so a rapid shred run kept hitting undo.
+            // The undo now rides the TOP SAFE AREA on the TRAILING edge via `.safeAreaInset(edge: .top, alignment:
+            // .trailing)`, the exact mirror of the power switch's top-leading inset above: the two corners are the
+            // room's controls framing the work surface (power off left, take-back right), respecting the device top
+            // inset the same way the switch does. It is FAR from every gesture lane — the strip pan, the keep/cut
+            // verdict, and the line band all live in the centre and bottom — so consecutive cuts can never graze it,
+            // and its hit region is EXACTLY the disc (the round button's own shape). Nothing now blocks the bottom
+            // shred lane.
             //
-            // GATED on `inspecting == nil`, exactly like the DryingLine and every other table fixture: because
-            // this overlay now renders ABOVE `inspectOverlay` (unlike the old in-ZStack mount, which sat below
-            // it), an ungated capsule would float over the loupe's lower third — the inspect surface must STAND
-            // ALONE. The gate is also a state fence: tapping the capsule runs `cancelShred`, re-inserting the
-            // torn frame into `negativeFrames`, which the live loupe resolves its frame from — re-inserting under
-            // an open loupe could shift which photo it shows. `openInspect` already calls `commitPendingShred()`
-            // (the pending shred is finalized as the loupe takes over), so the capsule has nothing to show while
-            // inspecting; the gate makes that structural rather than incidental.
-            .overlay(alignment: .bottom) {
-                // The visibility rule is the pure `RoomStaging.undoCapsuleVisible` predicate (regression-pinned in
-                // LightTableLayoutTests) — forwarded here so the body and the test can never drift apart.
+            // GATED on the pure `RoomStaging.undoCapsuleVisible` predicate (regression-pinned in
+            // LightTableLayoutTests) — position-independent semantics, forwarded here so the body and the test can
+            // never drift apart: the disc shows iff a shred is pending AND the loupe is closed. The
+            // `inspecting == nil` half is still the load-bearing fence (the inspect surface stands alone; `openInspect`
+            // calls `commitPendingShred()` so there is nothing to take back under an open loupe anyway).
+            .safeAreaInset(edge: .top, alignment: .trailing, spacing: 0) {
                 if let id = pendingUndo, RoomStaging.undoCapsuleVisible(hasPendingUndo: true, inspecting: inspecting != nil) {
                     undoBar(id)
                 }
@@ -1350,6 +1376,7 @@ struct LightTableView: View {
         undoTask?.cancel()
         guard let id = pendingUndo else { return }
         pendingUndo = nil
+        undoRingTrim = 0     // the disc is gone with the pending shred; reset the ring so the next arming starts full
         try? session.confirmShred(id)
     }
 
@@ -2045,48 +2072,83 @@ struct LightTableView: View {
             session.requestShred(id)
         }
         pendingUndo = id
+        // ARM THE DRAINING RING (issue #153 item 32). Snap the ring to FULL with no animation NOW, then start the
+        // 1 → 0 linear drain on the NEXT runloop tick. The two writes must NOT share a transaction: setting 1 then
+        // animating to 0 in the same synchronous scope collapses (SwiftUI renders the last write and animates from
+        // the previously rendered value — 0 at rest — so 0 → 0, no drain). Deferring the drive lets the full ring
+        // RENDER first, so the animation interpolates the visible 1 → 0. The drain is an EXPLICIT `withAnimation`
+        // (not a `.animation` modifier) so Reduce Motion still empties the ring — it is progress, not decoration.
+        // Its duration is `undoWindowSeconds`, the same span the auto-confirm task below waits, so the stroke
+        // reaching empty and the window elapsing are the same instant (the pure mapping is
+        // `RoomStaging.undoWindowRemaining`).
+        var armRing = Transaction()
+        armRing.disablesAnimations = true
+        withTransaction(armRing) { undoRingTrim = 1 }
+        DispatchQueue.main.async {
+            // Only drain if THIS shred is still the pending one (a second cut, a cancel, or a commit may have
+            // landed on the tick between the snap and this drive — don't animate a ring that no longer belongs to id).
+            guard pendingUndo == id else { return }
+            withAnimation(.linear(duration: undoWindowSeconds)) { undoRingTrim = 0 }
+        }
         undoTask?.cancel()
         undoTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(undoWindowSeconds))
             guard !Task.isCancelled, pendingUndo == id else { return }
             // The window elapsed: make the crypto-shred permanent. A throw here would mean the shred didn't
             // land — reloading the strip on the next interaction reconciles it.
             try? session.confirmShred(id)
             pendingUndo = nil
+            undoRingTrim = 0
         }
     }
 
-    /// THE "shredded — undo" CAPSULE (issue #153 item 21 — the dead-undo-button fix). For the whole build life
-    /// of this surface the capsule ignored every tap: it was mounted at the bottom INSIDE the body's ZStack,
-    /// which placed it UNDERNEATH the always-on `DryingLine` (an `.overlay` on the GeometryReader renders above
-    /// the ZStack), and the line band's full-width `.contentShape(Rectangle())` + `.gesture(lineDrag)` swallowed
-    /// the touch before the button could see it. The flow underneath was always sound — `undoTask`/`pendingUndo`
-    /// → `cancelShred` restores the frame to the strip — only the button was dead.
+    /// THE UNDO DISC (issue #153 item 32, Carl 2026-06-12 — supersedes the bottom "shredded — undo" capsule). The
+    /// capsule sat "right in [the] thumb area, where you would want to shred", so a quick run of cuts kept landing
+    /// on undo instead. The take-back is now a ROUND ICON in the TOP-RIGHT corner, "opposite the power down icon" —
+    /// the two corners are the room's controls framing the work surface. It is mounted in the top-trailing safe-area
+    /// inset (the mirror of the power switch's top-leading mount), FAR from every gesture lane, so consecutive
+    /// shreds can never graze it; its hit region is EXACTLY the disc (the round `Button`'s own shape).
     ///
-    /// THE FIX is structural, not a redraw: the capsule is now a TOP-LEVEL `.overlay` mounted AFTER the line (so
-    /// it is ABOVE the line in z), it sits ABOVE the line's lane (`undoCapsuleBottomInset` clears the line
-    /// band), it carries an explicit high `zIndex` so it stays on top of any future sibling overlay, and its hit
-    /// region is exactly the capsule (`contentShape(Capsule())`) — no overlapping drag surface can reach it.
-    /// `cancelShred` is the unchanged restore. The accessibility id lets the SimRig tap it directly.
+    /// THE DRAINING RING reads the 4-second take-back window closing: a circular progress stroke around the disc
+    /// that EMPTIES as the window runs out — shape and motion carry the meaning, one quiet white stroke, no
+    /// colour-coding. `undoRingTrim` is driven 1 → 0 by an explicit linear `withAnimation` of `undoWindowSeconds`
+    /// when the shred arms (see `finishCut`), so the ring reaching empty and the auto-confirm firing are the same
+    /// instant (the pure mapping is `RoomStaging.undoWindowRemaining`). The stroke starts at the TOP of the disc
+    /// (`.rotationEffect(-90°)`) and drains clockwise. Even under Reduce Motion the ring still drains (it is
+    /// progress, not decoration) — the explicit `withAnimation` is honoured where a `.animation` modifier would be
+    /// stripped. Material family = the power switch's (46pt half-black circle, faint white edge) so the two corners
+    /// read as one control pair. Tapping it runs the UNCHANGED `cancelShred` restore (the torn frame returns to the
+    /// strip) and clears the ring. The accessibility id stays `lightTable.undoShred` so the SimRig taps it directly.
     private func undoBar(_ id: UUID) -> some View {
         Button {
             undoTask?.cancel()
             session.cancelShred(id)      // unchanged restore: the torn frame returns to the strip
             pendingUndo = nil
+            undoRingTrim = 0
         } label: {
-            Label("shredded — undo", systemImage: "arrow.uturn.backward")
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
+            Image(systemName: "arrow.uturn.backward")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: undoDiscSize, height: undoDiscSize)
+                .background(.black.opacity(0.5), in: Circle())
+                .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
+                // THE DRAINING RING — a circular progress stroke ringing the disc, trimmed to the window's remaining
+                // fraction (`undoRingTrim`, 1 → 0). Starts at the top of the disc and drains clockwise; inset by half
+                // its own width so the stroke sits just outside the disc's faint edge, not on top of the glyph.
+                .overlay(
+                    Circle()
+                        .trim(from: 0, to: undoRingTrim)
+                        .stroke(.white, style: StrokeStyle(lineWidth: undoRingWidth, lineCap: .round))
+                        .rotationEffect(.degrees(-90))   // begin the stroke at 12 o'clock, not 3 o'clock
+                        .padding(undoRingWidth / 2)
+                )
         }
-        .foregroundStyle(.white)
-        // Exactly the capsule is hit-testable — nothing around it catches a stray touch, and the line band
-        // beneath can never reach it (the capsule is above the line in z and out of its lane).
-        .contentShape(Capsule())
+        // Exactly the disc is hit-testable — far from every gesture lane and round, so a stray shred swipe can
+        // never reach it (the structural answer to "you keep clicking on undo").
+        .contentShape(Circle())
         .accessibilityIdentifier("lightTable.undoShred")
-        .padding(.bottom, undoCapsuleBottomInset)
-        // On top of any sibling overlay that might land in the same lane in a future wave.
-        .zIndex(100)
+        .padding(.trailing, undoDiscTrailingInset)
+        .padding(.top, undoDiscTopInset)
     }
 
     // MARK: empty state (nothing left to decide)

@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 /// PURE LAYOUT MATH for the Light Table — the sim-testable seams of the darkroom surface, lifted OUT of the
 /// SwiftUI view bodies into stateless namespaces so a future wave regression-checks the geometry for free.
@@ -91,6 +92,23 @@ enum RoomStaging {
     /// detail. Mirrors `LightTableView`'s `if inspecting == nil, let id = pendingUndo` overlay.
     static func undoCapsuleVisible(hasPendingUndo: Bool, inspecting: Bool) -> Bool {
         hasPendingUndo && !inspecting
+    }
+
+    /// THE TAKE-BACK WINDOW'S REMAINING FRACTION (issue #153 item 32 — the undo moves to a top-right disc whose
+    /// DRAINING RING reads the window closing). Carl moved the undo out of the thumb's shred lane to a round icon
+    /// top-right, paired with the power switch top-left; the 4-second take-back window now renders as a circular
+    /// progress stroke that EMPTIES as the window runs out — shape and motion carry the meaning, one quiet colour,
+    /// no colour-coding. This is the pure law of that stroke: given `elapsed` seconds since the shred was armed and
+    /// the total `window` length, it returns the fraction of ring that should still be drawn — 1.0 the instant the
+    /// shred is armed (full ring, the whole window ahead), draining LINEARLY to 0.0 exactly as the window closes and
+    /// the shred auto-confirms. Clamped to 0…1 so a late tick (or a degenerate non-positive `window`) can never draw
+    /// a ring longer than full or shorter than empty. The view animates a trim from 1 → 0 with a linear curve of the
+    /// SAME `window` duration the auto-confirm task waits, so the ring reaching empty and the window elapsing are the
+    /// same instant; this function pins that mapping so the stroke and the timer can never drift apart.
+    static func undoWindowRemaining(elapsed: Double, window: Double) -> Double {
+        guard window > 0 else { return 0 }
+        let remaining = (window - elapsed) / window
+        return min(max(remaining, 0), 1)
     }
 }
 
@@ -317,16 +335,43 @@ enum InspectClamp {
         raw < releaseThreshold
     }
 
-    /// Clamp the pan so the zoomed photo can't be dragged off its own edges. At fit (or below) the pan is always
-    /// zero. The overflow each axis is half the grown-minus-aperture extent; the pan is clamped to `±overflow`.
-    /// Mirrors `LightTableInspectEditor.clampPan`. Returned rather than mutated in place (the view writes the
-    /// result into its `pan` state), so the clamp is pure.
-    static func clampedPan(_ pan: CGSize, aperture: CGSize, zoom: CGFloat, fitZoom: CGFloat) -> CGSize {
+    /// Clamp the pan so the zoomed photo stays DOCKED — its visible edges can never retreat INSIDE the aperture
+    /// on either axis (issue #153 item 34, Carl: "the top edge is not docked or stuck to the edge of the film…
+    /// up and down I can do, which is disconcerting"). At fit (or below) the pan is zero. Returned rather than
+    /// mutated in place (the view writes the result into its `pan` state), so the clamp is pure.
+    ///
+    /// THE EXTENT MUST BE THE PHOTO'S, NOT THE APERTURE'S (the item-34 root cause). The photo is drawn at the
+    /// aspect-fit rect `fitContent` (centred in the aperture, LETTERBOXED on its short axis — `fitContent.width <
+    /// aperture.width` for a tall fit, or `fitContent.height < aperture.height` for a wide one), THEN magnified by
+    /// `.scaleEffect(zoom)`. So the photo's real on-screen extent is `fitContent.dimension * zoom`, NOT
+    /// `aperture.dimension * zoom`. The previous clamp used the APERTURE as the content extent, which on the
+    /// letterboxed axis OVERSTATED the photo's height/width: at a zoom where the photo had not yet outgrown the
+    /// aperture on that axis (`fitContent.dim * zoom <= aperture.dim`) the formula still reported a positive
+    /// overflow and ALLOWED a pan, so the photo's letterboxed edge drifted in off the aperture wall — Carl's
+    /// "vertical peel" (the photo was width-fit, so the vertical was the letterboxed axis; the horizontal docked
+    /// fine because there `fitContent.width == aperture.width` and the old aperture-extent happened to be right).
+    ///
+    /// THE DOCK LAW. The visible window is the aperture; the content is centred (`pan == 0`) at `fitContent`. The
+    /// overflow each axis is HALF the amount the zoomed content extends past the aperture — `max(0, (fitContent.dim
+    /// * zoom - aperture.dim) / 2)` — and the pan is clamped to `±overflow`. When the zoomed content does NOT
+    /// exceed the aperture on an axis the overflow is 0, so the pan on that axis is pinned to 0 and the content
+    /// stays centred/docked (the floor); once it exceeds, the pan can travel exactly until the content edge meets
+    /// the aperture edge and no further. Both axes obey the same law, so a letterboxed photo docks on the
+    /// letterboxed axis exactly as it already did on the filled one.
+    static func clampedPan(_ pan: CGSize, fitContent: CGSize, aperture: CGSize, zoom: CGFloat, fitZoom: CGFloat) -> CGSize {
         guard zoom > fitZoom + 0.001 else { return .zero }
-        let overflowX = max(0, (aperture.width * zoom - aperture.width) / 2)
-        let overflowY = max(0, (aperture.height * zoom - aperture.height) / 2)
+        let overflowX = max(0, (fitContent.width * zoom - aperture.width) / 2)
+        let overflowY = max(0, (fitContent.height * zoom - aperture.height) / 2)
         return CGSize(width: min(overflowX, max(-overflowX, pan.width)),
                       height: min(overflowY, max(-overflowY, pan.height)))
+    }
+
+    /// BACK-COMPAT FORWARD for the aperture-as-content callers (the photo exactly fills the aperture, no
+    /// letterbox) — forwards with `fitContent == aperture`, byte-identical to the historical formula. The live
+    /// loupe now passes the real `fitContent` (the aspect-fit rect size) so the letterboxed axis docks; this
+    /// overload survives only for the no-letterbox regression baseline the suite already pins.
+    static func clampedPan(_ pan: CGSize, aperture: CGSize, zoom: CGFloat, fitZoom: CGFloat) -> CGSize {
+        clampedPan(pan, fitContent: aperture, aperture: aperture, zoom: zoom, fitZoom: fitZoom)
     }
 }
 
@@ -471,6 +516,62 @@ enum LoupeProjection {
                            zoom: CGFloat, pan: CGSize, anchorPt: CGPoint) -> CGPoint? {
         let q = fitPoint(fromDisplay: p, zoom: zoom, pan: pan, anchorPt: anchorPt)
         return imagePoint(fromFit: q, fit: fit, imageSize: imageSize)
+    }
+}
+
+// MARK: - the photo tap router (item 33 — a tap on an EXISTING region acts on it, never adds on top)
+
+/// THE LOUPE PHOTO-TAP DECISION (issue #153 item 33, Carl: "if I am in zoomed-in mode and I'm on a photo where
+/// a face was obscured because it was unknown, I cannot select it. Normally I can select it or tap it to show
+/// the face"). Once `handlePhotoTap` has un-projected the tap to an image-pixel point (through the live zoom/pan
+/// — `LoupeProjection`), THIS decides what the tap does. Lifting the decision out of the view body makes the
+/// DETECTED branch a regression-checkable seam: the suite pins that a tap inside a detected region routes to
+/// `.toggleDetected`, so the dead-toggle Carl found can never silently return.
+///
+/// THE PRIORITY, byte-for-byte the view's old inline order (manual SELECT is unchanged):
+///   1. A tap that MISSED the picture (un-projection returned nil — the letterbox margin): if something is
+///      selected, `.deselect`; else `.none`. (The view passes `imagePoint == nil` for this.)
+///   2. A tap INSIDE an existing region (topmost wins — `editFaces` reversed, so a later-added manual ellipse
+///      over an older detected box takes the tap): a `.manual` region routes to `.selectManual(id)` (its handle
+///      row appears); a `.detected` region routes to `.toggleDetected(id)` (reveal/re-obscure). This is the
+///      branch that was effectively dead on device when the un-projection drifted under zoom — the tap missed
+///      the region and fell through to the add path; with the projection fixed AND the decision pinned here, a
+///      detected hit always toggles.
+///   3. No region hit but something IS selected: `.deselect` (swallow the add — a tap off any region clears the
+///      selection first).
+///   4. Genuinely empty picture tap, nothing selected: `.addManual` (the caller reverse-detects a new blur).
+///
+/// Pure over the geometry: it takes the already-un-projected image point and the faces' (id, rect, source), so
+/// it has no view/zoom dependency — the zoom lives entirely in the un-projection the caller ran first.
+enum PhotoTapRouter {
+    /// One face as the router sees it — just the fields the decision needs (id, image-space rect, source).
+    struct Region {
+        let id: UUID
+        let rect: CGRect
+        let isManual: Bool
+    }
+
+    /// The action a photo tap resolves to. The view maps each onto its existing handler (`toggleDetected` /
+    /// `select` / clear-selection / `addManualFace`), so the routing is the ONLY thing this seam owns.
+    enum Action: Equatable {
+        case toggleDetected(UUID)
+        case selectManual(UUID)
+        case deselect
+        case addManual
+        case none
+    }
+
+    /// Resolve the tap. `imagePoint` is the un-projected tap in image pixels, or nil if it fell off the picture
+    /// (the letterbox margin). `regions` is `editFaces` IN ORDER (oldest first); the router walks them topmost-
+    /// first so a later manual ellipse wins an overlap. `hasSelection` is whether a face is currently selected.
+    static func route(imagePoint: CGPoint?, regions: [Region], hasSelection: Bool) -> Action {
+        guard let p = imagePoint else { return hasSelection ? .deselect : .none }
+        // Topmost existing region wins (reversed == last-added first), any source.
+        if let hit = regions.reversed().first(where: { $0.rect.contains(p) }) {
+            return hit.isManual ? .selectManual(hit.id) : .toggleDetected(hit.id)
+        }
+        // No region under the finger: a present selection clears first (swallow the add), else add a new blur.
+        return hasSelection ? .deselect : .addManual
     }
 }
 
