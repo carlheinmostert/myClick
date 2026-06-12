@@ -20,8 +20,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// How many captures are currently being obscured in the background (issue #40). The shutter is
     /// decoupled from processing: a press bumps this immediately and the deferred obscure pass drops it
     /// when it lands, so it counts work IN FLIGHT (the "in the oven" shots) rather than gating the next
-    /// press. Drives the viewfinder's "processing N" hint.
+    /// press. Drives the round light box button's determinate progress ring (ready out of
+    /// ready+processing) — the only place the in-flight count appears; there is no separate banner.
     @Published var processingCount: Int = 0
+    /// A small, ALREADY-OBSCURED thumbnail of the most recently finished capture — the background of
+    /// the round light box button. Built off the main thread from a resolved (`.ready`) item's hidden
+    /// faces via the fast ellipse obscurer, then downscaled (issue #40 follow-up). FAIL-CLOSED: this is
+    /// only ever the obscured render, never the raw original, so no unblurred stranger can appear on the
+    /// live camera screen. `nil` until the first capture resolves (the button shows a glyph until then).
+    @Published private(set) var lastThumbnail: CGImage?
     /// Bumped at the INSTANT the shutter is pressed (issue #40) — before any processing — so the view
     /// can fire an immediate shutter blink the moment of the press. Decoupled from `processingCount`,
     /// which tracks the deferred pass. A monotonic token so each press triggers exactly one blink.
@@ -85,6 +92,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
     private let pipelineLock = NSLock()
     private let rosterLock = NSLock()
     private var rosterSnapshot: [EnrolledPerson] = []
+    /// Fast, no-ML obscurer used ONLY to build the light box thumbnail (not the saved photo, which uses
+    /// the segmentation obscurer). An ellipse over each hidden face is more than enough to keep a 56pt
+    /// thumbnail safe, and it is cheap enough to run off the main thread on every capture.
+    private let thumbnailObscurer = EllipseObscurer()
 
     // MARK: Temporal stabilization of the live recognised-face boxes
     //
@@ -390,9 +401,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // (loud, held, never leaked). Either way the in-flight count drops.
             do {
                 let (item, ms) = try await self.currentCapturePipeline().run(original: original, roster: roster)
+                // Build the light box thumbnail off the main thread (we are on the Task here, not main),
+                // from the resolved item's OBSCURED render — never the raw original. nil leaves the
+                // previous thumbnail in place rather than clearing to a glyph.
+                let thumb = self.makeThumbnail(from: item)
                 await MainActor.run {
                     self.processingCount -= 1
                     self.lastCaptureMs = ms
+                    if let thumb { self.lastThumbnail = thumb }
                     self.reviewQueue.resolve(id: captureID, with: item)
                     // Persist the capture into the Light Table's encrypted pocket so it survives
                     // backgrounding / relaunch. The render written is the OBSCURED image (the same one
@@ -473,6 +489,46 @@ final class ViewfinderModel: NSObject, ObservableObject {
             else { return }
             await MainActor.run { session.appendPersisted(id: result.id, render: result.render, faces: faces) }
         }
+    }
+
+    /// Build the round light box button's background: a small, OBSCURED thumbnail of a finished capture.
+    /// Privacy is fail-closed here — the only image that can ever come back is the obscured render:
+    ///  - when the item has hidden faces, we blur them with the fast ellipse obscurer and a nil result
+    ///    aborts the update (we keep the previous safe thumbnail rather than risk showing the original);
+    ///  - when nothing is hidden (every detected face is a recognised member, or there were no faces),
+    ///    the original already IS the safe render — exactly what the review screen would show — so it is
+    ///    used directly. Either way the result is downscaled to a thumbnail. Runs off the main thread.
+    private func makeThumbnail(from item: ReviewItem) -> CGImage? {
+        // Only a resolved item has decided faces. A placeholder/failed item has `faces == []`, which
+        // would fall into the `hidden.isEmpty` branch below and surface the RAW original — exactly the
+        // leak `obscuredImage` guards with the same check. Enforce the contract here too (fail-closed).
+        guard item.status == .ready, let original = item.original else { return nil }
+        let hidden = item.faces.filter(\.isHidden).map(\.rect)
+        let safe: CGImage
+        if hidden.isEmpty {
+            safe = original
+        } else if let obscured = thumbnailObscurer.obscure(original, blurring: hidden) {
+            safe = obscured
+        } else {
+            return nil   // fail-closed: could not obscure -> do not surface anything
+        }
+        return Self.downscaled(safe, maxDimension: 180)
+    }
+
+    /// Downscale a CGImage so its longer side is at most `maxDimension` px (a no-op if already smaller).
+    /// Plain CoreGraphics so it can run off the main thread with no CIContext.
+    private static func downscaled(_ image: CGImage, maxDimension: Int) -> CGImage? {
+        let w = image.width, h = image.height
+        let longest = max(w, h)
+        guard longest > maxDimension else { return image }
+        let scale = Double(maxDimension) / Double(longest)
+        let tw = max(1, Int(Double(w) * scale)), th = max(1, Int(Double(h) * scale))
+        guard let ctx = CGContext(data: nil, width: tw, height: th, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: tw, height: th))
+        return ctx.makeImage()
     }
 
     private func captureFullRes() async throws -> CGImage {
