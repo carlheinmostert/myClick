@@ -163,6 +163,24 @@ struct LightTableView: View {
     /// the finger fully retreats below the boundary (the tear un-mounts and can re-fire on the next crossing).
     @State private var tearHapticFired = false
 
+    /// THE LASER-CUT HAPTIC ENGINE (issue #153 item 29, Carl: a prolonged buzz "to simulate the idea of lasers
+    /// cutting paper… as long as I'm sliding up, it needs to be felt"). A CONTINUOUS Core Haptics buzz — DISTINCT
+    /// from the one-shot `Haptics.cutTear()` snap at the boundary — sustained while the plate feeds up through
+    /// the beam and modulated by feed velocity (faster = the lasers bite harder). The view feeds the per-tick
+    /// `CutHaptics.Action` (pure math, `LightTableLayout`) into this seam; the engine owns the Core Haptics
+    /// lifecycle and fails SILENT on the sim / unsupported hardware. `@State` so it survives body re-evaluation
+    /// and is reminted per Light Table open (`.id(lightTableOpenCount)`), giving a fresh engine each session.
+    /// Reduce Motion is irrelevant — haptics are an independent channel (the buzz plays regardless).
+    @State private var cutHaptics: CutHapticsDriving = CutHapticsEngine()
+    /// Mirrors whether the cut buzz is currently playing — the `playing` argument the pure `CutHaptics.action`
+    /// decision reads to choose start-vs-update-vs-stop. Set true on a dispatched `start`, false on a dispatched
+    /// `stop`; reset to false (and the engine stopped) on gesture end / spring-back / cancellation.
+    @State private var cutHapticPlaying = false
+    /// The previous up-drag `dy` and its timestamp, for deriving the feed VELOCITY (pt/s, positive when feeding
+    /// up) that modulates the buzz. nil at rest and reset on gesture end; seeded on the first up tick so the
+    /// first velocity reads from real motion, not from a stale baseline.
+    @State private var lastFeedSample: (dy: CGFloat, time: TimeInterval)?
+
     /// TAKE-BACK in flight (issue #153 item 2 — the take-back must OPEN the strip visibly with the print
     /// travelling into the gap, not mount instantly at dead-centre on top of the old centre). While set, the
     /// returning frame's strip plate renders INVISIBLE (`frameView`'s opacity gates on it, the same discipline
@@ -1368,6 +1386,9 @@ struct LightTableView: View {
         drag = .zero
         dragAxis = .none
         dragActive = false
+        // The laser-cut buzz (issue #153 item 29): a cancelled drag (background / inspect entry) gets no
+        // `onEnded`, so stop the buzz here too — it must never sustain past the gesture.
+        stopCutBuzz()
         // Re-mint the DryingLine so a cancelled line drag can't strand its private lift off the line.
         gestureResetTick &+= 1
     }
@@ -1489,9 +1510,19 @@ struct LightTableView: View {
                 // the picture is sliced into lifting strips above the beam WHILE swiping (not only on release).
                 // No-op under Reduce Motion (the RM path is a release-time cross-fade) and for down/horizontal.
                 if dragAxis == .vertical, !reduceMotion { updateHandTear(dy: drag.height) }
+                // LASER-CUT BUZZ (issue #153 item 29) — driven from the FEED GEOGRAPHY, UNGATED by Reduce Motion
+                // (haptics are an independent accessibility channel; the buzz plays regardless of the visual cut
+                // path). Vertical drags only; `updateCutBuzz` itself reads `feedFraction` so it stays silent
+                // below the beam and on down/short drags. On the OFF-axis (horizontal / none) the buzz can never
+                // have started, so nothing to stop here.
+                if dragAxis == .vertical { updateCutBuzz(dy: drag.height) }
             }
             .onEnded { value in
                 dragActive = false           // the hand has let go — the hint vanishes immediately
+                // LASER-CUT BUZZ STOPS THE INSTANT THE HAND LEAVES (issue #153 item 29 — "the moment I leave it…
+                // stopped", never trailing). Stop here for EVERY release, before any commit branch: letting go is
+                // letting the paper go, whether the cut commits, springs back, pages, or keeps.
+                stopCutBuzz()
                 let dx = value.translation.width, dy = value.translation.height
                 // Commit along the LOCKED axis only, so a near-diagonal release can't trip the wrong action.
                 switch dragAxis {
@@ -1547,6 +1578,9 @@ struct LightTableView: View {
             let render = wholePlateRender(of: f)
             tearSnapshot = TearSnapshot(id: f.id, render: render,
                                         strips: ShredStrips.shreds(of: render, plateWidth: plateSize.width, rects: shredRects))
+            // Warm the haptic engine while the plate is still travelling toward the beam, so first beam contact
+            // has no spin-up latency (issue #153 item 29). Fail-silent where unsupported.
+            cutHaptics.prepare()
         }
         guard let snap = tearSnapshot, snap.id == f.id else { return }
         // The fed-through fraction — the SAME geographic expression drives the cut apart as the plate feeds up
@@ -1562,6 +1596,48 @@ struct LightTableView: View {
             shred?.progress = fed
             if fed <= 0 { tearHapticFired = false }   // back below the beam — re-arm for a re-cross
         }
+    }
+
+    /// Drive the continuous laser-cut buzz from this feed tick (issue #153 item 29). Reads the feed GEOGRAPHY
+    /// (`feedFraction(dragY:)`, available regardless of Reduce Motion) and the up-feed velocity (pt/s, positive
+    /// when feeding up) from the `dy` delta since `lastFeedSample`, asks the pure `CutHaptics.action` for the
+    /// per-tick action, and dispatches it into the engine seam — tracking `cutHapticPlaying` so the next tick's
+    /// decision is correct. The pure math owns the policy (contact-start, sustain, velocity bite, silent knit);
+    /// this is the thin imperative shell that samples velocity and forwards the verdict. UNGATED by Reduce
+    /// Motion: the buzz is an independent tactile channel and warms its own engine here (the RM-gated
+    /// `updateHandTear` may not have pre-warmed it).
+    private func updateCutBuzz(dy: CGFloat) {
+        let feed = feedFraction(dragY: dy)
+        let now = ProcessInfo.processInfo.systemUptime
+        // Up-feed velocity: `dy` is negative when up, so feeding up means `dy` is DECREASING; the up-velocity is
+        // the negated rate of change. The first tick (no prior sample) reads zero velocity — a just-contacted,
+        // not-yet-moving feed — so the buzz starts at the base intensity and rises as the feed picks up speed.
+        var velocity: CGFloat = 0
+        if let last = lastFeedSample {
+            let dt = now - last.time
+            if dt > 0 { velocity = -(dy - last.dy) / CGFloat(dt) }
+        }
+        lastFeedSample = (dy: dy, time: now)
+
+        // Warm the engine the moment the plate touches the beam under Reduce Motion too (the RM path skips
+        // `updateHandTear`'s pre-warm). Cheap and idempotent; fail-silent where unsupported.
+        if feed > 0, !cutHapticPlaying { cutHaptics.prepare() }
+
+        let action = CutHaptics.action(feedFraction: feed, velocity: velocity, playing: cutHapticPlaying)
+        switch action {
+        case .start:  cutHapticPlaying = true
+        case .stop:   cutHapticPlaying = false
+        case .update, .none: break
+        }
+        cutHaptics.apply(action)
+    }
+
+    /// Stop the laser-cut buzz INSTANTLY and clear the velocity sampler (issue #153 item 29 — "the moment I
+    /// leave it… stopped", never trailing). Called on finger release (commit or short let-go), spring-back, and
+    /// gesture cancellation. Idempotent: a no-op when nothing is playing.
+    private func stopCutBuzz() {
+        if cutHapticPlaying { cutHaptics.stop(); cutHapticPlaying = false }
+        lastFeedSample = nil
     }
 
     /// Released a vertical drag short of the commit threshold: spring the centred plate (and, via every other

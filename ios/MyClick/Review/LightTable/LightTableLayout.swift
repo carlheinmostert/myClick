@@ -574,6 +574,29 @@ enum MarkerDrag {
         if hitsHandle(point, handleRect: moveRect, slop: slop) { return .move }
         return .none
     }
+
+    /// THE DRAG PHASE the container reports each time it applies a handle drag — `.changed` on every continuous
+    /// `onChanged` tick, `.end` once on release (`onEnded`). The whole Lane-A memory fix turns on this single
+    /// distinction, so it is a named type the policy predicate keys off, not a loose boolean at the call site.
+    enum DragPhase: Hashable { case changed, end }
+
+    /// THE RE-OBSCURE DEFERRAL LAW (issue #153 item 14, Lane A — the Jetsam fix). Should the EXPENSIVE re-obscure
+    /// render run on this handle-drag tick? It must run EXACTLY ONCE per drag — at the END — and NEVER on a
+    /// `.changed` tick.
+    ///
+    /// WHY THIS IS LOAD-BEARING. The re-obscure (`SegmentationObscurer.obscure`) runs a full-resolution Vision
+    /// person-segmentation pass plus a chain of Core Image filters and allocates a fresh full-res CGImage off the
+    /// decrypted 3024×4032 original. Run once it is fine; run on EVERY `onChanged` tick of a continuous handle drag
+    /// it piles full-res buffers at finger speed while the main runloop never drains — the device-confirmed
+    /// JetsamEvent (2026-06-11, MyClick rpages ~1.7GB, killed signal 9). The dashed-ellipse outline, the marker
+    /// layer, and the handle row are PURE SwiftUI view transforms over `editFaces[i].rect`, so they track the
+    /// finger live with zero image work; only the obscured PIXELS need the heavy pass, and only the final rect's
+    /// pixels matter — every intermediate render would be immediately overwritten by the next tick. So the law is:
+    /// track the geometry every tick, re-obscure once on release. Pinned as a pure predicate so a future edit can
+    /// never silently reintroduce a per-tick re-obscure (the exact regression that crashed the phone).
+    static func shouldReObscure(phase: DragPhase) -> Bool {
+        phase == .end
+    }
 }
 
 // MARK: - the take-back lift mapping
@@ -751,5 +774,106 @@ enum TakeBackCarry {
     static func overlayX(carryX: CGFloat, pageStep: CGFloat, maxStep: CGFloat) -> CGFloat {
         let limit = maxStep * pageStep
         return min(limit, max(-limit, carryX))
+    }
+}
+
+// MARK: - the laser-cut haptic (Carl item 29 — a prolonged buzz while the plate feeds through the beam)
+
+/// THE LASER-CUT HAPTIC DECISION (issue #153 item 29, Carl, verbatim: "when we shred a picture, once it hits
+/// the lasers and during my continuous swipe-up, is it possible to give haptic feedback? A kind of buzzing
+/// feel that will simulate the idea of lasers cutting paper. It needs to be prolonged. As long as I'm sliding
+/// up, it needs to be felt. The moment I leave it, it could be stopped. Meaning I let the piece of paper go.").
+///
+/// This is the PURE LAW of WHEN the laser-cut buzz plays and HOW HARD — lifted out of the gesture handler into a
+/// stateless namespace exactly like the rest of `LightTableLayout`, so the sim (which cannot play haptics) can
+/// regression-check the call sequence against a spy. The view tracks the live feed (`feedFraction`, the plate
+/// fed up past the beam) and the feed VELOCITY (positive when feeding up) and feeds them here every tick; the
+/// returned `Action` is dispatched straight into the `CutHapticsDriving` engine seam. The engine itself (Core
+/// Haptics — Apple-only; no third-party SDKs) is untestable on the sim, so the SEAM is the testable surface and
+/// this is the math that drives it.
+///
+/// THE PHYSICS, honoured exactly:
+///   - START at first beam contact while feeding up — the buzz begins the instant the plate's leading edge
+///     crosses the beam line (`feedFraction > 0`) and the finger is feeding up, not before. Below the beam
+///     there is nothing to cut, so there is nothing to feel.
+///   - SUSTAIN continuously while the plate stays in the beam and the finger is not pulling it back — Carl's
+///     "as long as I'm sliding up, it needs to be felt". A momentary HOLD in contact keeps the buzz (the paper
+///     is still in the laser); only leaving the beam or letting go stops it.
+///   - VELOCITY BITES — faster feed = the lasers cut harder. The intensity and sharpness ride the up-feed
+///     velocity (`intensity`/`sharpness`), so a slow careful feed is a soft hum and a fast rip bites.
+///   - SILENT KNIT — pulling the plate back DOWN through the beam (the un-cut, magic-reversible) must NOT feel
+///     like cutting. Feeding downward past a small calm band stops the buzz; re-crossing up restarts it.
+/// The INSTANT STOP on finger release (commit OR let-go) and on gesture cancellation is owned by the VIEW
+/// (it calls the driver's `stop()` directly from `onEnded` / `resetInFlightGestures`), not by this tick math —
+/// a per-tick decision only ever runs while the finger is down, so "released" is out of its domain by
+/// construction. This namespace decides the WITHIN-DRAG behaviour: contact-start, sustain, velocity, silent knit.
+enum CutHaptics {
+    /// The per-tick haptic action the feed state implies. `start`/`update` carry the velocity-derived
+    /// `intensity` and `sharpness` (both 0…1, Core Haptics' parameter range); `stop` silences a playing buzz;
+    /// `none` is the no-op (already silent, nothing to do — so an idle finger below the beam emits nothing).
+    enum Action: Equatable {
+        case start(intensity: Float, sharpness: Float)
+        case update(intensity: Float, sharpness: Float)
+        case stop
+        case none
+    }
+
+    /// The up-feed velocity (pt/s) BELOW which the feed reads as a HOLD rather than a pull-back — the calm band
+    /// around stationary. Within `±feedKnitCalm` the plate is effectively held in the beam and the buzz
+    /// SUSTAINS (the paper is still in the laser); feeding DOWN past `-feedKnitCalm` is the knit and silences it.
+    /// Small so a genuine pull-back stops promptly but a micro-jitter at the top of the feed doesn't flicker the
+    /// buzz off. First-pass; Carl tunes on device.
+    static let feedKnitCalm: CGFloat = 30
+
+    /// The base buzz intensity at (near) zero up-feed velocity — the floor a just-in-contact, barely-moving feed
+    /// still feels, so the laser is felt the instant the paper touches it even before it picks up speed. 0…1.
+    /// First-pass; Carl tunes (`cutHapticBaseIntensity`).
+    static let cutHapticBaseIntensity: Float = 0.45
+    /// The base sharpness at zero velocity — a softer, hummier buzz at a slow feed; it sharpens as the feed
+    /// quickens (a slow cut tears softly, a fast cut bites crisply). 0…1. First-pass (`cutHapticBaseSharpness`).
+    static let cutHapticBaseSharpness: Float = 0.35
+    /// How much velocity adds to intensity/sharpness, per pt/s of up-feed. The mapping is
+    /// `base + velocityGain * upVelocity`, clamped to 1, so faster feed = the lasers bite harder (Carl: "faster
+    /// feed = the lasers bite harder"). Sized so a brisk feed (~600 pt/s) reaches full bite. First-pass
+    /// (`cutHapticVelocityGain`).
+    static let cutHapticVelocityGain: Float = 0.001
+
+    /// The velocity-driven intensity for a feed at `upVelocity` (pt/s, positive when feeding up): the base floor
+    /// plus the velocity gain, clamped to [base, 1]. A downward (negative) velocity contributes nothing past the
+    /// base (the knit is silenced elsewhere, not by a sub-base intensity), so the floor holds. Pure.
+    static func intensity(upVelocity: CGFloat,
+                          base: Float = cutHapticBaseIntensity,
+                          gain: Float = cutHapticVelocityGain) -> Float {
+        let added = gain * Float(max(0, upVelocity))
+        return min(1, max(base, base + added))
+    }
+
+    /// The velocity-driven sharpness for a feed at `upVelocity` — same shape as `intensity` off the sharpness
+    /// base/gain, so a quicker feed is both stronger AND crisper (the bite). Clamped to [base, 1]. Pure.
+    static func sharpness(upVelocity: CGFloat,
+                          base: Float = cutHapticBaseSharpness,
+                          gain: Float = cutHapticVelocityGain) -> Float {
+        let added = gain * Float(max(0, upVelocity))
+        return min(1, max(base, base + added))
+    }
+
+    /// THE PER-TICK DECISION (issue #153 item 29). Given the live feed geometry (`feedFraction`, 0 below the
+    /// beam … 1 fully fed through), the up-feed `velocity` (pt/s, positive when feeding up), and whether the
+    /// buzz is currently `playing`, decide the haptic action for this tick:
+    ///   - BELOW THE BEAM (`feedFraction <= 0`): nothing to cut — `stop` if a buzz is playing (the plate just
+    ///     dropped back below the beam), else `none`.
+    ///   - IN CONTACT, PULLING BACK (`velocity < -knitCalm`): the silent KNIT — `stop` if playing, else `none`.
+    ///     The un-cut must not feel like cutting.
+    ///   - IN CONTACT, FEEDING UP OR HELD (`velocity >= -knitCalm`): the buzz — `start` if not yet playing (first
+    ///     beam contact, or re-crossing up after a knit), else `update` to ride the new velocity. Intensity and
+    ///     sharpness come from the velocity mapping above, so the laser bites harder the faster the feed.
+    /// Pure: the view holds the `playing` flag (mirroring the engine) and the velocity; this decides the action.
+    static func action(feedFraction: Double, velocity: CGFloat, playing: Bool,
+                       knitCalm: CGFloat = feedKnitCalm) -> Action {
+        guard feedFraction > 0 else { return playing ? .stop : .none }   // below the beam — nothing to cut
+        guard velocity >= -knitCalm else { return playing ? .stop : .none }  // pulling back — silent knit
+        let i = intensity(upVelocity: velocity)
+        let s = sharpness(upVelocity: velocity)
+        return playing ? .update(intensity: i, sharpness: s) : .start(intensity: i, sharpness: s)
     }
 }

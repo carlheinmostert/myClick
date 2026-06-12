@@ -107,6 +107,13 @@ struct DryingLine: View {
     var onTakeBackCancelled: (UUID) -> Void = { _ in }
 
     private let thumbSize = CGSize(width: 64, height: 84)
+    // CLOTHESLINE RULE STYLING (issue #153 item 30, Carl 2026-06-11 — "the line itself should be a slightly
+    // stronger line intensity"). One notch up in BOTH opacity and stroke weight from the prior values; same
+    // hue (white), NOT a colour change. The line reads firmer empty or holding prints, lit room or de-glow.
+    /// The clothesline opacity — bumped one notch (was `0.25`).
+    private let lineStrokeOpacity: Double = 0.35
+    /// The clothesline stroke weight — bumped one notch (was `1`).
+    private let lineStrokeWidth: CGFloat = 1.5
     /// How far up the print must travel before release counts as a take-back.
     private let takeBackThreshold: CGFloat = 50
     /// How far a print lifts off the top of the line as it plucks away on switch-off (issue #153 item 6).
@@ -243,11 +250,14 @@ struct DryingLine: View {
             .contentShape(Rectangle())
             // ONE unified axis-locked drag owns both the scrub-peek and the take-back, so they never compete.
             .gesture(lineDrag(count: count, pitch: pitch, width: width))
-            // The clothesline rule, set just below the pegs at the print row.
+            // The clothesline rule, set just below the pegs at the print row. STRONGER PRESENCE (issue #153
+            // item 30, Carl 2026-06-11): one notch up in opacity AND stroke weight from the prior values —
+            // same hue (white), NOT a colour change (no colour-coding law). Holds across both states (line
+            // empty vs holding prints) and survives the switch-off de-glow as a slightly firmer thread.
             .overlay(alignment: .top) {
                 Rectangle()
-                    .fill(.white.opacity(0.25))
-                    .frame(height: 1)
+                    .fill(.white.opacity(lineStrokeOpacity))
+                    .frame(height: lineStrokeWidth)
                     .padding(.top, lineRuleTop)
             }
         }
@@ -517,13 +527,31 @@ private struct HungPrint: View {
     var pluckLift: CGFloat = 72
     var pluckDelay: Double = 0
 
+    // PEG/CLIP STYLING (issue #153 item 30, Carl 2026-06-11). The clip is now BLACK, superseding the prior
+    // `.white.opacity(0.9)` body. Named so the feel is tunable by name on device.
+    /// The clip body — black, near-opaque so it sits solid on the line (was `.white.opacity(0.9)`).
+    private let pegBody: Color = .black.opacity(0.85)
+    /// The clip's top highlight edge — a faint white lit-edge so the black body still catches the room light
+    /// and reads as a physical object (not a second colour: a highlight on the black clip).
+    private let pegHighlight: Color = .white.opacity(0.35)
+    private let pegHighlightWidth: CGFloat = 1
+
     var body: some View {
         VStack(spacing: 0) {
-            // The peg/clip — a small rounded bar, plain WHITE. The COLOUR LAW (Carl 2026-06-10): the lasers
-            // are the ONE red on this surface (descriptive of the trimmer beam); the pegs — and everything
-            // else — stay white. The brand signature accent still waits for the brand sprint.
+            // The peg/clip — a small rounded bar, now BLACK (issue #153 item 30, Carl 2026-06-11). This
+            // SUPERSEDES the prior white-peg colour law: the clips that hold the prints on the line read
+            // black against both the lit room and the prints. NOT a colour-coding change — black is neutral,
+            // the lasers stay the one red on the surface. The clip's shape/size/offset are unchanged so it
+            // still reads as the same physical clip; a faint white highlight edge along the top keeps the
+            // black body from going flat-dark against the de-glow (a lit-edge on a black clip, not a colour).
             RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(.white.opacity(0.9))
+                .fill(pegBody)
+                .overlay(alignment: .top) {
+                    // A 1pt highlight edge along the clip's top, so the black body still catches the room
+                    // light and reads as a physical object rather than a hole punched in the line.
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .strokeBorder(pegHighlight, lineWidth: pegHighlightWidth)
+                }
                 .frame(width: 16, height: 8)
                 .offset(y: 4)
                 .zIndex(1)

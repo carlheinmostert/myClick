@@ -1375,6 +1375,32 @@ final class LightTableLayoutTests: XCTestCase {
                        "a start below the top edge but inside the clipped handle rect still routes to it")
     }
 
+    // MARK: - the re-obscure deferral law (item 14 Lane A — the Jetsam fix)
+
+    func test_shouldReObscure_onlyAtDragEnd_neverOnAChangedTick() {
+        // THE WHOLE LANE-A FIX AS ONE PURE LAW. The expensive re-obscure — a full-res Vision segmentation + Core
+        // Image blur composite + a fresh 3024×4032 CGImage off the decrypted original — must run EXACTLY ONCE per
+        // handle drag, at the END (release), and NEVER on a continuous `.changed` tick. Running it per tick under a
+        // continuous gesture piled full-res buffers at finger speed while the runloop never drained, until Jetsam
+        // killed the app (device JetsamEvent 2026-06-11, MyClick rpages ~1.7GB). The outline/marker/handle layer
+        // tracks the finger every tick via pure view transforms; only the pixels are deferred to release.
+        XCTAssertFalse(MarkerDrag.shouldReObscure(phase: .changed),
+                       "a live tick must NOT re-obscure — only the geometry tracks the finger")
+        XCTAssertTrue(MarkerDrag.shouldReObscure(phase: .end),
+                      "the heavy re-obscure runs exactly once, on release")
+    }
+
+    func test_shouldReObscure_acrossASyntheticDrag_runsExactlyOnce() {
+        // Simulate the call sequence of a real continuous drag: many `.changed` ticks then ONE `.end`. Counting the
+        // ticks the predicate green-lights pins the invariant directly — the heavy pipeline would be invoked once,
+        // not once-per-tick (the count that crashed the phone). This is the unit-level mirror of the rig's
+        // `ObscureInvocationCounter` assertion ("rises by exactly one across the drag").
+        let dragTicks: [MarkerDrag.DragPhase] = Array(repeating: .changed, count: 120) + [.end]
+        let reObscureCount = dragTicks.filter { MarkerDrag.shouldReObscure(phase: $0) }.count
+        XCTAssertEqual(reObscureCount, 1,
+                       "120 live ticks + 1 release must re-obscure exactly once, never 121 times")
+    }
+
     // MARK: - LineMatchID structural guarantee (the artifact fix)
 
     func test_lineMatchID_flightAndParkedNeverEqual_forSameUUID() {
@@ -1631,5 +1657,210 @@ final class LightTableLayoutTests: XCTestCase {
         // BYTE-TRUE GUARD for the carry: a straight-up lift (carryX == 0) keeps the overlay at dead-centre x == 0,
         // exactly as the slot-snapped overlay did at slotX == 0 for the centre splice today.
         XCTAssertEqual(TakeBackCarry.overlayX(carryX: 0, pageStep: pageStep, maxStep: carryMaxStep), 0, accuracy: 0.0001)
+    }
+
+    // MARK: - the laser-cut haptic decision (issue #153 item 29 — the prolonged feed buzz)
+
+    // The shipped CutHaptics tunables (CutHaptics): the knit calm band (30 pt/s), the intensity/sharpness bases
+    // and the velocity gain. The tests use the SAME values the engine ships so the assertions describe the real
+    // feel curve, not a toy.
+    private let cutKnitCalm: CGFloat = 30
+    private let cutBaseIntensity: Float = 0.45
+    private let cutBaseSharpness: Float = 0.35
+    private let cutVelocityGain: Float = 0.001
+
+    func test_cutHaptic_velocityMapping_floorsAtBase_risesWithVelocity_clampsAtOne() {
+        // The bite rises with the up-feed velocity (Carl: "faster feed = the lasers bite harder"). At zero up-feed
+        // it sits at the base (a just-contacted, barely-moving feed still feels the laser); a downward (negative)
+        // velocity contributes nothing past the base (the knit is silenced by the decision, not by a sub-base
+        // value); a brisk feed reaches the [0,1] ceiling.
+        XCTAssertEqual(CutHaptics.intensity(upVelocity: 0), cutBaseIntensity, accuracy: 0.0001)            // floor at rest-in-contact
+        XCTAssertEqual(CutHaptics.intensity(upVelocity: -500), cutBaseIntensity, accuracy: 0.0001)         // downward adds nothing
+        XCTAssertEqual(CutHaptics.intensity(upVelocity: 200),
+                       min(1, cutBaseIntensity + cutVelocityGain * 200), accuracy: 0.0001)                 // rises with velocity
+        XCTAssertEqual(CutHaptics.intensity(upVelocity: 100_000), 1, accuracy: 0.0001)                     // clamped at 1
+        // Sharpness has the same shape off its own base (a quicker feed is both stronger AND crisper).
+        XCTAssertEqual(CutHaptics.sharpness(upVelocity: 0), cutBaseSharpness, accuracy: 0.0001)
+        XCTAssertEqual(CutHaptics.sharpness(upVelocity: 200),
+                       min(1, cutBaseSharpness + cutVelocityGain * 200), accuracy: 0.0001)
+        XCTAssertEqual(CutHaptics.sharpness(upVelocity: 100_000), 1, accuracy: 0.0001)
+    }
+
+    func test_cutHaptic_velocityMapping_isMonotonicInUpVelocity() {
+        // Faster feed never feels weaker — the mapping rises monotonically with up-velocity until it saturates.
+        var previous = CutHaptics.intensity(upVelocity: 0)
+        for v in stride(from: CGFloat(50), through: 800, by: 50) {
+            let i = CutHaptics.intensity(upVelocity: v)
+            XCTAssertGreaterThanOrEqual(i, previous, "intensity must not drop as the feed quickens (v \(v))")
+            previous = i
+        }
+    }
+
+    func test_cutHaptic_belowBeam_isSilent_andStopsAPlayingBuzz() {
+        // BELOW THE BEAM there is nothing to cut: a fresh feed below the beam emits nothing (`.none`), and if a
+        // buzz was somehow playing (the plate just dropped back below the beam) it is stopped — never left
+        // sustaining over empty air.
+        XCTAssertEqual(CutHaptics.action(feedFraction: 0, velocity: 300, playing: false), .none)
+        XCTAssertEqual(CutHaptics.action(feedFraction: -0.2, velocity: 300, playing: false), .none)
+        XCTAssertEqual(CutHaptics.action(feedFraction: 0, velocity: 300, playing: true), .stop)
+    }
+
+    func test_cutHaptic_firstBeamContactWhileFeedingUp_startsTheBuzz() {
+        // START AT FIRST BEAM CONTACT (Carl: "once it hits the lasers… give haptic feedback"). The instant the
+        // plate's leading edge crosses the beam (`feedFraction > 0`) while feeding up and nothing is yet playing,
+        // the decision is `.start` with the velocity-derived intensity/sharpness.
+        let action = CutHaptics.action(feedFraction: 0.01, velocity: 250, playing: false)
+        XCTAssertEqual(action, .start(intensity: CutHaptics.intensity(upVelocity: 250),
+                                      sharpness: CutHaptics.sharpness(upVelocity: 250)))
+    }
+
+    func test_cutHaptic_sustainsWhileFeedingUp_updatesWithVelocity() {
+        // SUSTAIN CONTINUOUSLY (Carl: "as long as I'm sliding up, it needs to be felt"). While already playing and
+        // still in the beam feeding up, every tick is an `.update` riding the new velocity — never a re-`start`
+        // (no double-buzz) and never a `.stop`.
+        let slow = CutHaptics.action(feedFraction: 0.4, velocity: 120, playing: true)
+        XCTAssertEqual(slow, .update(intensity: CutHaptics.intensity(upVelocity: 120),
+                                     sharpness: CutHaptics.sharpness(upVelocity: 120)))
+        let fast = CutHaptics.action(feedFraction: 0.7, velocity: 600, playing: true)
+        XCTAssertEqual(fast, .update(intensity: CutHaptics.intensity(upVelocity: 600),
+                                     sharpness: CutHaptics.sharpness(upVelocity: 600)))
+        // Faster feed = the lasers bite harder: the fast update carries a higher intensity than the slow one.
+        if case let .update(slowI, _) = slow, case let .update(fastI, _) = fast {
+            XCTAssertGreaterThan(fastI, slowI, "a faster feed must bite harder")
+        } else { XCTFail("both ticks must be updates while feeding up") }
+    }
+
+    func test_cutHaptic_heldInBeam_keepsBuzzing_notSilent() {
+        // A momentary HOLD in the beam (velocity within the calm band) is NOT the knit — the paper is still in
+        // the laser, so the buzz sustains (an `.update` at the base bite), it does not stop. Only LEAVING the beam
+        // (release, owned by the view) or pulling DOWN stops it.
+        let held = CutHaptics.action(feedFraction: 0.5, velocity: 0, playing: true, knitCalm: cutKnitCalm)
+        XCTAssertEqual(held, .update(intensity: CutHaptics.intensity(upVelocity: 0),
+                                     sharpness: CutHaptics.sharpness(upVelocity: 0)))
+        // A tiny downward jitter still inside the calm band also sustains (no flicker-off on micro-motion).
+        let jitter = CutHaptics.action(feedFraction: 0.5, velocity: -(cutKnitCalm - 1), playing: true, knitCalm: cutKnitCalm)
+        if case .update = jitter {} else { XCTFail("a jitter within the calm band must sustain, not stop") }
+    }
+
+    func test_cutHaptic_pullBackKnit_isSilent_stopsInstantly() {
+        // THE KNIT IS SILENT (the spec's hard constraint: un-cutting must not feel like cutting). Pulling the
+        // plate back DOWN through the beam past the calm band stops a playing buzz instantly; and a knit that
+        // begins with nothing playing simply stays silent (`.none`).
+        XCTAssertEqual(CutHaptics.action(feedFraction: 0.6, velocity: -(cutKnitCalm + 50), playing: true, knitCalm: cutKnitCalm),
+                       .stop)
+        XCTAssertEqual(CutHaptics.action(feedFraction: 0.6, velocity: -300, playing: false, knitCalm: cutKnitCalm),
+                       .none)
+    }
+
+    func test_cutHaptic_reCrossUpAfterKnit_restartsTheBuzz() {
+        // After a silent knit dropped the buzz, feeding the plate back UP through the beam re-`start`s it (the
+        // re-cross clicks back to life), exactly as a fresh contact would.
+        let action = CutHaptics.action(feedFraction: 0.3, velocity: 200, playing: false, knitCalm: cutKnitCalm)
+        XCTAssertEqual(action, .start(intensity: CutHaptics.intensity(upVelocity: 200),
+                                      sharpness: CutHaptics.sharpness(upVelocity: 200)))
+    }
+
+    // MARK: - the CutHapticsDriving call-sequence (the seam the sim can pin, issue #153 item 29)
+
+    /// A spy `CutHapticsDriving` that records the exact verb sequence dispatched into the engine seam. The sim
+    /// cannot PLAY haptics, so the seam is the testable surface (the spec's design): we drive the spy from the
+    /// pure `CutHaptics.action` decisions exactly as the view does, and assert the recorded calls match Carl's
+    /// law — start at beam contact, velocity updates while feeding, stop on release, silent on pull-back.
+    private final class CutHapticsSpy: CutHapticsDriving {
+        enum Call: Equatable { case prepare, start(Float, Float), update(Float, Float), stop }
+        private(set) var calls: [Call] = []
+        func prepare() { calls.append(.prepare) }
+        func start(intensity: Float, sharpness: Float) { calls.append(.start(intensity, sharpness)) }
+        func update(intensity: Float, sharpness: Float) { calls.append(.update(intensity, sharpness)) }
+        func stop() { calls.append(.stop) }
+    }
+
+    /// Replays a sequence of feed ticks through the SAME decision + dispatch the view runs (`CutHaptics.action`
+    /// → `playing` tracking → `apply`), so the spy records the sequence the production wiring would produce.
+    /// Returns the spy for assertions. `ticks` are `(feedFraction, velocity)` pairs; the run starts not-playing.
+    private func driveCutHaptics(_ ticks: [(feed: Double, velocity: CGFloat)]) -> CutHapticsSpy {
+        let spy = CutHapticsSpy()
+        var playing = false
+        for tick in ticks {
+            let action = CutHaptics.action(feedFraction: tick.feed, velocity: tick.velocity, playing: playing)
+            switch action {
+            case .start:  playing = true
+            case .stop:   playing = false
+            case .update, .none: break
+            }
+            spy.apply(action)
+        }
+        return spy
+    }
+
+    func test_seam_fullFeed_startsOnceAtContact_thenUpdates_noStopUntilTold() {
+        // THE HAPPY PATH (Carl item 29): the plate approaches below the beam (silent), crosses it feeding up
+        // (ONE start), then sustains up through the beam (updates only — never a second start, never a stop). The
+        // view stops on release separately; within the feed there is exactly one start and a run of updates.
+        let spy = driveCutHaptics([
+            (feed: 0.0, velocity: 150),   // below the beam — silent
+            (feed: 0.05, velocity: 200),  // first beam contact — START
+            (feed: 0.3, velocity: 250),   // feeding up — UPDATE
+            (feed: 0.6, velocity: 400),   // feeding up faster — UPDATE
+            (feed: 0.9, velocity: 300),   // still feeding up — UPDATE
+        ])
+        // Exactly one start, no stop, and the rest updates (the below-beam tick emitted nothing).
+        let starts = spy.calls.filter { if case .start = $0 { return true }; return false }
+        let updates = spy.calls.filter { if case .update = $0 { return true }; return false }
+        let stops = spy.calls.filter { $0 == .stop }
+        XCTAssertEqual(starts.count, 1, "the buzz must start exactly once, at first beam contact")
+        XCTAssertEqual(updates.count, 3, "every in-beam feeding tick after the start is an update")
+        XCTAssertEqual(stops.count, 0, "the buzz must not stop on its own while feeding up")
+        // The first recorded call is the start (the below-beam tick was a silent no-op, recorded nothing).
+        XCTAssertEqual(spy.calls.first, .start(CutHaptics.intensity(upVelocity: 200),
+                                               CutHaptics.sharpness(upVelocity: 200)))
+    }
+
+    func test_seam_pullBackMidFeed_isSilent_thenReCrossRestarts() {
+        // THE KNIT, end to end: feed up (start + updates), pull the plate back down through the beam (STOP, the
+        // silent knit), then feed up again (a fresh START). The recorded sequence is start … stop … start, with
+        // no buzz over the pull-back.
+        let spy = driveCutHaptics([
+            (feed: 0.1, velocity: 200),    // contact — START
+            (feed: 0.4, velocity: 250),    // up — UPDATE
+            (feed: 0.2, velocity: -300),   // pulling back down through the beam — STOP (silent knit)
+            (feed: 0.05, velocity: -200),  // still below-feed, knit — already stopped, no-op
+            (feed: 0.3, velocity: 220),    // feeding up again — START
+        ])
+        XCTAssertEqual(spy.calls.filter { $0 == .stop }.count, 1, "the knit stops the buzz exactly once")
+        let starts = spy.calls.filter { if case .start = $0 { return true }; return false }
+        XCTAssertEqual(starts.count, 2, "the re-cross restarts the buzz")
+        // Order: the first call is a start, a stop appears before the second start, and nothing is recorded for
+        // the already-stopped knit tick.
+        if case .start = spy.calls.first {} else { XCTFail("first call must be a start") }
+        let stopIndex = spy.calls.firstIndex(of: .stop)
+        let secondStartIndex = spy.calls.lastIndex { if case .start = $0 { return true }; return false }
+        XCTAssertNotNil(stopIndex)
+        XCTAssertNotNil(secondStartIndex)
+        if let s = stopIndex, let s2 = secondStartIndex { XCTAssertLessThan(s, s2, "the stop precedes the re-start") }
+    }
+
+    func test_seam_dropBelowBeam_stopsTheBuzz() {
+        // Feeding up off the beam and then the plate dropping fully below it (feedFraction back to 0) stops the
+        // buzz — the same silent-when-off-the-beam guarantee, here via leaving the beam rather than reversing
+        // direction.
+        let spy = driveCutHaptics([
+            (feed: 0.2, velocity: 200),   // contact — START
+            (feed: 0.5, velocity: 250),   // up — UPDATE
+            (feed: 0.0, velocity: -400),  // fully below the beam — STOP
+        ])
+        XCTAssertEqual(spy.calls.last, .stop, "leaving the beam stops the buzz")
+        XCTAssertEqual(spy.calls.filter { $0 == .stop }.count, 1)
+    }
+
+    func test_seam_neverFedThroughBeam_recordsNothing() {
+        // A vertical drag that never reaches the beam (all below-beam ticks) records NOTHING — no start, no stop,
+        // no stray buzz. The buzz is bound to the cut geography, not to the mere act of dragging.
+        let spy = driveCutHaptics([
+            (feed: 0.0, velocity: 100),
+            (feed: 0.0, velocity: 300),
+            (feed: 0.0, velocity: -200),
+        ])
+        XCTAssertTrue(spy.calls.isEmpty, "a drag that never crosses the beam must emit no haptic calls")
     }
 }

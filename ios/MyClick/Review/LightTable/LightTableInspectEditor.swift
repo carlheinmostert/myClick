@@ -752,7 +752,11 @@ struct LightTableInspectEditor: View {
                     beginHandleDrag(grabbed)
                 }
                 if let handle = activeHandle, let fit = handleFit(in: region) {
-                    applyHandleDrag(handle, translation: value.translation, fit: fit)
+                    // LANE A (issue #153 item 14 — the Jetsam fix). A LIVE tick moves ONLY the geometry: the
+                    // dashed ellipse, the marker layer, and the handle row are pure view transforms over
+                    // `editFaces[i].rect`, so they track the finger with zero full-res image work. The expensive
+                    // re-obscure is DEFERRED to `.end` (see `applyHandleDrag` / `MarkerDrag.shouldReObscure`).
+                    applyHandleDrag(handle, translation: value.translation, fit: fit, phase: .changed)
                     return
                 }
                 if zoom > fitZoom + 0.001 {
@@ -771,7 +775,9 @@ struct LightTableInspectEditor: View {
                 // just clear the in-flight handle so the next drag is free to pan/slide again.
                 if activeHandle != nil {
                     if let handle = activeHandle, let fit = handleFit(in: region) {
-                        applyHandleDrag(handle, translation: value.translation, fit: fit)   // land on the final delta
+                        // LAND ON THE FINAL DELTA and re-obscure ONCE (the `.end` phase): the only tick of the
+                        // whole drag that runs the heavy full-res pipeline, against the rect the finger released on.
+                        applyHandleDrag(handle, translation: value.translation, fit: fit, phase: .end)
                     }
                     activeHandle = nil
                     return
@@ -836,9 +842,19 @@ struct LightTableInspectEditor: View {
 
     /// Apply the live, cumulative drag translation to the committed anchor rect through the zoom into image
     /// space, writing the moved/resized rect into the selected face. MOVE translates, RESIZE grows from the held
-    /// top-left corner; both clamp inside the image. The display refresh re-obscures so the blur follows the
-    /// finger continuously. Anchored at the drag start, so the region tracks the finger 1:1 without drift.
-    private func applyHandleDrag(_ kind: MarkerHandleKind, translation: CGSize, fit: CGRect) {
+    /// top-left corner; both clamp inside the image. Anchored at the drag start, so the region tracks the finger
+    /// 1:1 without drift.
+    ///
+    /// LANE A — THE RE-OBSCURE IS DEFERRED TO `.end` (issue #153 item 14; device JetsamEvent 2026-06-11). On a
+    /// `.changed` tick this writes ONLY the rect and returns: the dashed ellipse, the marker layer, and the handle
+    /// row are pure SwiftUI view transforms over `editFaces[i].rect`, so they follow the finger live with NO
+    /// full-res image work, NO CGImage allocation, NO store write. The expensive `refreshDisplay()` — a full-res
+    /// Vision segmentation + Core Image blur composite + a fresh 3024×4032 CGImage off the decrypted original —
+    /// runs EXACTLY ONCE, on the `.end` phase, against the rect the finger released on. Running it per tick under a
+    /// continuous gesture (the previous behaviour) piled full-res buffers at finger speed while the runloop never
+    /// drained, until Jetsam killed the app (~1.7GB resident). The phase gate is the pure
+    /// `MarkerDrag.shouldReObscure` law, so the deferral can never silently regress.
+    private func applyHandleDrag(_ kind: MarkerHandleKind, translation: CGSize, fit: CGRect, phase: MarkerDrag.DragPhase) {
         guard let id = selectedFaceId,
               let i = editFaces.firstIndex(where: { $0.id == id }), editFaces[i].source == .manual else { return }
         // THE ONE honest size (item 22): the handle-drag maps its delta against the SAME image the marker layer,
@@ -852,6 +868,8 @@ struct LightTableInspectEditor: View {
             editFaces[i].rect = MarkerDrag.resizedRect(anchorRect: handleDragAnchorRect, imageDelta: d,
                                                        minSide: manualMinSide, imageSize: imageSize)
         }
+        // Geometry tracked above (every tick, free). The heavy pixels follow ONCE at release — never per tick.
+        guard MarkerDrag.shouldReObscure(phase: phase) else { return }
         refreshDisplay()
     }
 
@@ -1236,6 +1254,11 @@ struct LightTableInspectEditor: View {
         guard let original else { return }
         let rects = blurRects
         guard rects != displayBlurKey || display == nil else { return }
+        #if DEBUG
+        // LANE A rig hook (issue #153 item 14): count the REAL heavy renders — past the change-key guard, so a
+        // no-op skip does not tick. The rig asserts this rises by exactly one across a continuous handle drag.
+        ObscureInvocationCounter.record()
+        #endif
         if let out = obscurer.obscure(original, blurring: rects) {
             display = out
             displayBlurKey = rects
