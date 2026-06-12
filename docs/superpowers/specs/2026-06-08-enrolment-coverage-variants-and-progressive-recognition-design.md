@@ -277,6 +277,14 @@ Enrol in a noisy place — a school gate, a party — without a parade of strang
 
 And when the preview blur ships, the **same subject mask is applied to any retained review snapshot**, not only the live preview — no kept image may show a bystander's face the live preview would have blurred. Normative form: `myclick-protocol/PROTOCOL.md` §4.1.
 
+**The b2 implementation contract (2026-06-11 — stack item 10, option B).** Slice 1 ships **box-based subject isolation**, not segmentation:
+
+- **Region:** the subject region is the **locked subject's face box expanded by a margin dial** (`subjectRegionMargin`). No person-mask in slice 1.
+- **Compositing:** a **full-frame blur** composited with the sharp subject region, joined by a **feathered edge** — never a hard cut.
+- **Dials:** `blurRadius`, `subjectRegionMargin`, `edgeFeather` — all **device-tuned**. The on-device feel-loop sets them; no pre-committed numbers.
+- **Named follow-up refinement:** **person-mask segmentation** (subject-only — isolate the locked person, per the technical note above) replaces the box region when it lands. The dials and compositing model stay.
+- **One mask, three surfaces:** the SAME subject mask applies to (1) the live preview, (2) any retained review snapshot — closing finding 12 — and (3) the **persisted sidecar context crop**: the wider face-local context stored in a capture's sidecar is masked with this exact mask *before* sealing (§16/§17; normative form: `myclick-protocol/PROTOCOL.md` §4.8 as amended 2026-06-11).
+
 ---
 
 ## 11. How matching works, and why coverage helps
@@ -413,21 +421,23 @@ QualityCapture {
   pitch:      Double      // radians, at capture time
   source:     Source      // enrolledInSession | correctedFromReview  (this spec — provenance)
   capturedAt: Date        // metadata, not biometric — staleness visible per capture   (2026-06-11)
-  sidecar:    SidecarRef? // the capture's encrypted aligned matcher crop on disk, 1:1  (ADR-0007)
+  sidecar:    SidecarRef? // encrypted sidecar image on disk, 1:1 (ADR-0007): subject-masked
+                          // context crop + matcherRect locating the aligned matcher crop
+                          // within it; legacy form = bare tight matcher crop (protocol §4.8)
 }
 ```
 
-**One image per capture, encrypted, on-device** — alongside the labels, the embedding, the score and the two angles, each owned capture may carry exactly one stored image: the tight aligned matcher crop it was embedded from, sealed in the encrypted sidecar (§17, [ADR-0007](../../adr/0007-encrypted-face-crop-sidecar.md)). This is the durable on-device answer to "how well is this person enrolled?" — now auditable by eye, not just by score — and the data the bench correlates against real recognition outcomes. The `variant` and `source` fields are this spec's additions; `capturedAt` and `sidecar` are the 2026-06-11 wave's; the roster migration is cheap now while rosters are throwaway test data.
+**One image per capture, encrypted, on-device** — alongside the labels, the embedding, the score and the two angles, each owned capture may carry exactly one stored image, sealed in the encrypted sidecar (§17, [ADR-0007](../../adr/0007-encrypted-face-crop-sidecar.md)): the **subject-masked context crop** — the wider face-local context with every region outside the subject's area masked *before* persistence (the §10 mask) — plus a **`matcherRect`** locating the tight aligned matcher crop it was embedded from within it (`myclick-protocol/PROTOCOL.md` §4.8 as amended 2026-06-11). Sidecars written before the b2 wave hold the bare tight matcher crop; those **legacy tight-crop sidecars remain valid and renderable** (equivalent to a `matcherRect` spanning the whole image). This is the durable on-device answer to "how well is this person enrolled?" — now auditable by eye, not just by score — and the data the bench correlates against real recognition outcomes. The `variant` and `source` fields are this spec's additions; `capturedAt` and `sidecar` are the 2026-06-11 wave's; the roster migration is cheap now while rosters are throwaway test data.
 
 ---
 
 ## 17. The privacy posture
 
-Transient enrolment frames still never persist — and **the only stored image is the per-capture encrypted matcher-crop sidecar** (revised 2026-06-11; [ADR-0007](../../adr/0007-encrypted-face-crop-sidecar.md)).
+Transient enrolment frames still never persist — and **the only stored image is the per-capture encrypted sidecar image** (revised 2026-06-11; [ADR-0007](../../adr/0007-encrypted-face-crop-sidecar.md)): the subject-masked context crop, or the bare matcher crop where no mask is available.
 
 - Captured frames (the best-of-window winner, and any held for review/redo) live in **session memory only**, for the duration of the sitting, so the operator can tap any cell to review and redo it.
 - All retained frames are **zeroed at the session boundary**: on save, on auto-save when leaving enrolment, on starting the next person, on leaving the screen, and on a per-cell retake. No raw frame is ever written to disk, and no image is ever written in the clear.
-- **The sidecar is the one persisted image.** Each confirmed capture stores its **tight aligned matcher crop** — the exact image the embedding was computed from; never the full frame, never a wider context crop — encrypted AES-GCM under a per-file content key wrapped by a Secure-Enclave-protected key, `NSFileProtectionComplete`, excluded from all backups, never exported, synced, or transmitted. It is decrypted only for (a) on-screen display to the capture's owner in the roster/enrolment UI and (b) local re-embedding when the embedding model is upgraded (a named use). It is **crypto-shredded** the moment its capture is pruned, evicted, retaken, or its person deleted — 1:1 lifecycle, no orphans, with launch-time reconciliation. Owned biometrics only; default-on.
+- **The sidecar is the one persisted image.** Each confirmed capture stores its **subject-masked context crop** — the wider face-local context with every region outside the subject's area blurred/masked **before** persistence (the §10 mask), plus **`matcherRect`** metadata locating the tight aligned matcher crop the embedding was computed from — falling back to the **bare tight aligned matcher crop** when no mask is available. The **unmasked context is never persisted**; never the full frame. (Legacy tight-crop sidecars from before the b2 wave remain valid and renderable.) Encrypted AES-GCM under a per-file content key wrapped by a Secure-Enclave-protected key, `NSFileProtectionComplete`, excluded from all backups, never exported, synced, or transmitted. It is decrypted only for (a) on-screen display to the capture's owner in the roster/enrolment UI and (b) local re-embedding when the embedding model is upgraded (a named use — re-embedding reads the `matcherRect` region). It is **crypto-shredded** the moment its capture is pruned, evicted, retaken, or its person deleted — 1:1 lifecycle, no orphans, with launch-time reconciliation. Owned biometrics only; default-on. Normative form: `myclick-protocol/PROTOCOL.md` §4.8 as amended 2026-06-11.
 - The persisted biometric artefacts are therefore the **embedding** (the only biometric used for matching, and the only one that ever leaves the device — E2EE) and its **encrypted sidecar crop** (device-only). The frames remain transient.
 - There is **no debug escape hatch that persists frames** — not in release, not in debug. Image-vs-score calibration that genuinely needs full pictures happens on the **test bench**, against a corpus where photos legitimately exist.
 - **Auto-save on leaving** (back-swipe) persists captured cells without an explicit Save; a **partial** enrolment (one or more cells) is saved — the house rule is never to make the operator save manually.

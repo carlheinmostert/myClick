@@ -173,7 +173,7 @@ Build note: the expanded view's Re-take uses the per-set scoped recapture (the s
 
 ### 10. Gallery should show the wide picture with the dashed matcher-crop box (like the in-session review)
 
-**Status:** **stacked — decision needed (options below).**
+**Status:** **approved (Carl, 2026-06-11) — option B, building.** Carl called the b2 wave: build blind, validate on device (the feel-loop tunes the dials).
 
 **Feedback (2026-06-11, device).** Carl expected the person-card gallery to show the wider picture with the matcher crop marked as a dashed rectangle — the pattern he requested in batch 1 and which DID ship for the in-session review grid (#205). The gallery instead shows only the tight matcher crop.
 
