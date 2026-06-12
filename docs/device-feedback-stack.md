@@ -173,7 +173,7 @@ Build note: the expanded view's Re-take uses the per-set scoped recapture (the s
 
 ### 10. Gallery should show the wide picture with the dashed matcher-crop box (like the in-session review)
 
-**Status:** **approved (Carl, 2026-06-11) — option B, building.** Carl called the b2 wave: build blind, validate on device (the feel-loop tunes the dials).
+**Status:** **SHIPPED — PR [#230](https://github.com/carlheinmostert/myClick/pull/230), on staging 2026-06-11 (awaiting device validation — the blur dials are feel-loop territory).** Carl called the b2 wave: build blind, validate on device (the feel-loop tunes the dials).
 
 **Feedback (2026-06-11, device).** Carl expected the person-card gallery to show the wider picture with the matcher crop marked as a dashed rectangle — the pattern he requested in batch 1 and which DID ship for the in-session review grid (#205). The gallery instead shows only the tight matcher crop.
 
@@ -185,6 +185,8 @@ Build note: the expanded view's Re-take uses the per-set scoped recapture (the s
 - **C — unmasked context crop now:** same UI immediately, accepting interim bystander pixels in encrypted storage (advised against).
 
 **Related:** item 7 decision (c); finding 12; slice b2 (#193, device-bound, not yet built); protocol §4.8.
+
+Build note: ships b2 slice 1 (#193 — subject-only preview blur, box-based) and closes code-review finding 12 (masked snapshots) in the same wave. Dials: subjectBlurRadius 24, subjectRegionMargin 0.35, subjectEdgeFeather 0.12 — first guesses. The feather ramps inward, so nothing outside the subject region is ever sharper than the blur.
 
 ---
 
@@ -207,6 +209,7 @@ Batch 2 (2026-06-11) — shipped to `staging`, awaiting Carl's device validation
 | 6 | Correction integrity + budget protection | [#214](https://github.com/carlheinmostert/myClick/pull/214) |
 | 7 (+4 gap) | Encrypted face-crop sidecar + review set selector | [#217](https://github.com/carlheinmostert/myClick/pull/217) |
 | — | Matcher qualifying-rank + tier-aware bench sweep (review findings 6/15) | [#213](https://github.com/carlheinmostert/myClick/pull/213) |
+| 10 (+b2, finding 12) | Subject-only blur, masked snapshots, wide masked sidecars | [#230](https://github.com/carlheinmostert/myClick/pull/230) |
 | 8 | Contested cells (two-seat budget) + stacked-peek gallery + card chips | [#219](https://github.com/carlheinmostert/myClick/pull/219) |
 
 (Item details remain above as the record of what was decided and built.)
