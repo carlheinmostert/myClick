@@ -98,19 +98,22 @@ struct ViewfinderView: View {
     /// still once nothing is processing — so a glance reads both "how far along" and, via the badge, the
     /// exact ready count. The circular thumbnail is orientation-invariant and the count is text, so
     /// nothing here counter-rotates (build-56 rule: text labels don't rotate). Tapping opens the review
-    /// screen, but only once at least one photo is ready (a press while everything is still cooking is a
-    /// no-op).
+    /// screen (cooking placeholders and failed cards review fine — both are non-saveable, guarded states).
+    ///
+    /// `ready` is the truly-reviewable count (`queue.readyCount`), NOT `queue.count`: the latter also
+    /// holds the in-flight placeholders that `processingCount` already tracks, so using it would
+    /// double-count a cooking shot (badge says "1 ready" at 0 done, ring shows half-full at 0%).
     @ViewBuilder private var reviewPill: some View {
         let d: CGFloat = 56
-        let ready = queue.count
+        let ready = queue.readyCount
         let processing = model.processingCount
         let total = ready + processing
-        // Done-fraction of the current burst. The ring is shown only while processing; the sweep is
-        // floored to a small sliver so there is always a visible moving segment (a "just started" comet)
-        // even at zero done, growing toward a full ring as each shot lands.
+        // Done-fraction of the current burst, with `ready` and `processing` disjoint. The ring is shown
+        // only while processing; the sweep is floored to a small sliver so there is always a visible
+        // moving segment (a "just started" comet) even at zero done, growing to a full ring as shots land.
         let fraction = total > 0 ? Double(ready) / Double(total) : 1.0
         Button {
-            if ready > 0 { showReview = true }
+            showReview = true
         } label: {
             ZStack {
                 // Background: the obscured thumbnail, or a neutral glyph until the first capture resolves.
