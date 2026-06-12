@@ -50,7 +50,14 @@ final class ReviewQueue: ObservableObject {
     }
 
     var current: ReviewItem? { items.indices.contains(currentIndex) ? items[currentIndex] : nil }
+    /// Total tray size — every card, including `.processing` placeholders (still cooking) and `.failed`
+    /// cards. Drives the "is the tray non-empty?" visibility check, NOT a "ready to review" count.
     var count: Int { items.count }
+    /// How many cards are actually `.ready` (faces decided, safe to render/save) — the truly-reviewable
+    /// count, excluding in-flight placeholders and failed cards. This is the number the light box badge
+    /// and progress ring mean by "ready"; using `count` there double-counts the in-flight shots that
+    /// `ViewfinderModel.processingCount` already tracks (issue #40).
+    var readyCount: Int { items.lazy.filter { $0.status == .ready }.count }
 
     func enqueue(_ item: ReviewItem) { items.append(item) }
 

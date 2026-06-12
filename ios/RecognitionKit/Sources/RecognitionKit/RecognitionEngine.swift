@@ -207,7 +207,7 @@ public struct RecognitionEngine {
                     // Rotation pass: detect on one in-plane rotation of the FULL frame, map back.
                     let a = i - rotationBase
                     let angle = rotationAngles[a]
-                    guard let rotated = ImageRotation.rotate(upright, degrees: angle),
+                    guard let rotated = ImageRotation.rotate(upright, degrees: angle, context: Self.rotationContext),
                           let boxes = try? baseDetector.detectFaces(in: rotated.image) else { return }
                     var out: [FaceBox] = []
                     for b in boxes {
@@ -299,4 +299,12 @@ public struct RecognitionEngine {
 
     /// One CIContext for orientation baking, reused across calls to avoid re-allocating GPU/CPU state.
     private static let uprightContext = CIContext(options: nil)
+
+    /// One CIContext shared by all rotation passes (and all captures). `ImageRotation.rotate` otherwise
+    /// defaults to constructing a fresh CIContext per call — expensive (it compiles GPU pipelines and
+    /// allocates) and paid once per rotation angle on every still. CIContext.createCGImage is
+    /// thread-safe, so a single shared context is safe to use from the concurrent rotation slots above.
+    /// Output is byte-identical; only the per-call setup is saved. Kept separate from `uprightContext`
+    /// so orientation baking and rotation rendering never contend on the same context.
+    private static let rotationContext = CIContext(options: nil)
 }
