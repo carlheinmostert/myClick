@@ -180,6 +180,11 @@
           "file": "docs/adr/0007-encrypted-face-crop-sidecar.md",
           "title": "ADR 0007 — Encrypted face-crop sidecar",
           "desc": "Each owned enrolment capture stores its tight aligned matcher crop as an encrypted, device-only, default-on sidecar — crypto-shredded with its capture; owner display and re-embed-on-model-upgrade are the only uses. Revises the embeddings-only-persisted-biometric claim (PROTOCOL.md §4.8)."
+        },
+        {
+          "file": "docs/adr/0008-camera-interception-not-feasible-wwdc26-recheck.md",
+          "title": "ADR 0008 — Camera interception infeasible (WWDC26 re-check)",
+          "desc": "Re-affirms “build our own camera” after WWDC 2026 / iOS 27. None of the three candidate doors (in-app-only capture APIs, macOS-only Camera Extensions, post-persist PhotoKit upload extension) lets a third party mutate another app's frame before a cleartext original persists. No architecture change; recorded so the question isn't re-litigated each WWDC."
         }
       ]
     },
