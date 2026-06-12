@@ -436,8 +436,9 @@ struct LightTableView: View {
     // ABOVE the line band): that capsule sat "right in my thumb area, where you would want to shred", so a rapid
     // shred run kept hitting undo. The undo is now a ROUND DISC in the top-right corner — the two corners are the
     // room's controls framing the work surface (power off left, take-back right) — far from EVERY gesture lane, so
-    // consecutive cuts can never graze it. The bottom mount + its inset constant are GONE (see the overlay below);
-    // the disc rides the safe area via `.safeAreaInset(edge: .top, alignment: .trailing)`, exactly like the switch.
+    // consecutive cuts can never graze it. The bottom mount + its inset constant are GONE; the disc rides the
+    // TRAILING end of the power switch's SINGLE top safe-area band (an `HStack { powerSwitch; Spacer; undoBar }` in
+    // the body) — one always-present inset, so arming/disarming a shred never reflows the table or shifts the switch.
     //
     /// The undo disc's MATERIAL FAMILY — identical to the power switch's so the two corners read as one control
     /// pair: a 46pt circle, half-black fill, a faint white hairline edge. Carl-passed on the switch; mirrored here.
@@ -886,29 +887,60 @@ struct LightTableView: View {
                     resetInFlightGestures()
                 }
             }
-            // The light switch — icon only, pinned in the safe area at top-left. Anchored to the PINNED
-            // (screen-width) surface above, so the over-wide filmstrip can no longer drag it off-screen.
-            // HIDDEN while the loupe is up (issue #153 loupe rebuild): the inspect surface stands alone with
-            // its own close control, so the power switch must not show through behind it. `allowsHitTesting`
-            // off too, so even at the fade edge it can't catch a stray touch meant for the loupe.
-            .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
-                Button(action: switchOff) {
-                    Image(systemName: "power")
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 46, height: 46)
-                        .background(.black.opacity(0.5), in: Circle())
-                        .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
+            // THE TOP CONTROL BAND — ONE top safe-area inset hosting BOTH corner controls (issue #153 item 32, Carl
+            // 2026-06-12). The power switch sits leading, the undo disc trailing, with a `Spacer` between, so the two
+            // corners frame the work surface and share the SAME baseline by construction. Pinned in the safe area,
+            // anchored to the PINNED (screen-width) surface above so the over-wide filmstrip can't drag the switch
+            // off-screen. HIDDEN while the loupe is up (issue #153 loupe rebuild): the inspect surface stands alone
+            // with its own close control, so neither must show through behind it.
+            //
+            // ONE BAND, NOT TWO STACKED INSETS (item 32 regression fix). A SECOND `.safeAreaInset(edge: .top)` for the
+            // undo disc does NOT sit side-by-side with this one — SwiftUI STACKS same-edge insets: the second reserves
+            // its own full-width band and shrinks `geo.safeAreaInsets.top` for everything below. That made (a) the
+            // power switch jump DOWN ~52pt the instant a shred armed (the two corners then stepped instead of
+            // mirroring) and (b) the WHOLE table reflow, because `centreOffset` (the sacred strip nudge, line ~708)
+            // reads that same shrunk inset — so the strip lurched down on every shred-arm and back up when the window
+            // closed. Folding the disc into THIS single, always-present band means the inset never changes whether or
+            // not a shred is armed: the switch holds its corner, the strip never moves, and the two discs are level.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack(spacing: 0) {
+                    // The light switch — icon only, top-leading corner.
+                    Button(action: switchOff) {
+                        Image(systemName: "power")
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 46, height: 46)
+                            .background(.black.opacity(0.5), in: Circle())
+                            .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
+                    }
+                    .padding(.leading, 18)
+                    .padding(.top, 6)
+                    // A room fixture: warms in with beat 1, dims out with beat 3 (the switch is always reachable
+                    // while the room is lit, even before the film has rolled in). HIDDEN while the loupe is up
+                    // (issue #153 loupe rebuild) — the inspect surface stands alone with its own close control, so
+                    // the power switch must not show through behind it; `allowsHitTesting` off too, so even at the
+                    // fade edge it can't catch a stray touch meant for the loupe.
+                    .opacity(roomLit && inspecting == nil ? 1 : 0)
+                    .allowsHitTesting(inspecting == nil)
+
+                    Spacer(minLength: 0)
+
+                    // THE UNDO DISC — top-RIGHT, opposite the power switch (issue #153 item 32, Carl 2026-06-12).
+                    // SUPERSEDES the bottom undo capsule (item 21's `.overlay(alignment: .bottom)` +
+                    // `undoCapsuleBottomInset`), which sat "right in [the] thumb area, where you would want to shred" —
+                    // so a rapid shred run kept hitting undo. Here in the trailing corner it is FAR from every gesture
+                    // lane (strip pan, keep/cut verdict, line band all live centre/bottom), and its hit region is
+                    // EXACTLY the disc (`undoBar`'s `.contentShape(Circle())`). Nothing now blocks the bottom shred
+                    // lane. GATED on the pure `RoomStaging.undoCapsuleVisible` predicate (regression-pinned in
+                    // LightTableLayoutTests) — position-independent semantics forwarded here so body and test can never
+                    // drift: the disc shows iff a shred is pending AND the loupe is closed. The `inspecting == nil`
+                    // half is the load-bearing fence (`openInspect` calls `commitPendingShred()`, so there is nothing
+                    // to take back under an open loupe anyway). `undoBar`'s own `.padding(.top, undoDiscTopInset)` (6)
+                    // matches the switch's `.padding(.top, 6)`, so the two discs sit at the SAME vertical level.
+                    if let id = pendingUndo, RoomStaging.undoCapsuleVisible(hasPendingUndo: true, inspecting: inspecting != nil) {
+                        undoBar(id)
+                    }
                 }
-                .padding(.leading, 18)
-                .padding(.top, 6)
-                // A room fixture: warms in with beat 1, dims out with beat 3 (the switch is always reachable
-                // while the room is lit, even before the film has rolled in). HIDDEN while the loupe is up
-                // (issue #153 loupe rebuild) — the inspect surface stands alone with its own close control, so
-                // the power switch must not show through behind it; `allowsHitTesting` off too, so even at the
-                // fade edge it can't catch a stray touch meant for the loupe.
-                .opacity(roomLit && inspecting == nil ? 1 : 0)
-                .allowsHitTesting(inspecting == nil)
             }
             // The drying line is FURNITURE (issue #153 item 3): always present while the room is lit, not
             // gated on prints existing. When empty it shows the dashed placeholder (the keep-and-hang drop
@@ -937,27 +969,6 @@ struct LightTableView: View {
                         .id(gestureResetTick)
                         .opacity(roomLit ? 1 : 0)
                         .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
-                }
-            }
-            // THE UNDO DISC — top-RIGHT, opposite the power switch (issue #153 item 32, Carl 2026-06-12). SUPERSEDES
-            // the bottom undo capsule (item 21's `.overlay(alignment: .bottom)` + `undoCapsuleBottomInset`), which
-            // sat "right in [the] thumb area, where you would want to shred" — so a rapid shred run kept hitting undo.
-            // The undo now rides the TOP SAFE AREA on the TRAILING edge via `.safeAreaInset(edge: .top, alignment:
-            // .trailing)`, the exact mirror of the power switch's top-leading inset above: the two corners are the
-            // room's controls framing the work surface (power off left, take-back right), respecting the device top
-            // inset the same way the switch does. It is FAR from every gesture lane — the strip pan, the keep/cut
-            // verdict, and the line band all live in the centre and bottom — so consecutive cuts can never graze it,
-            // and its hit region is EXACTLY the disc (the round button's own shape). Nothing now blocks the bottom
-            // shred lane.
-            //
-            // GATED on the pure `RoomStaging.undoCapsuleVisible` predicate (regression-pinned in
-            // LightTableLayoutTests) — position-independent semantics, forwarded here so the body and the test can
-            // never drift apart: the disc shows iff a shred is pending AND the loupe is closed. The
-            // `inspecting == nil` half is still the load-bearing fence (the inspect surface stands alone; `openInspect`
-            // calls `commitPendingShred()` so there is nothing to take back under an open loupe anyway).
-            .safeAreaInset(edge: .top, alignment: .trailing, spacing: 0) {
-                if let id = pendingUndo, RoomStaging.undoCapsuleVisible(hasPendingUndo: true, inspecting: inspecting != nil) {
-                    undoBar(id)
                 }
             }
         }
