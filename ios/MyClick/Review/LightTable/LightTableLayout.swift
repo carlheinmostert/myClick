@@ -597,6 +597,35 @@ enum MarkerDrag {
     static func shouldReObscure(phase: DragPhase) -> Bool {
         phase == .end
     }
+
+    /// THE PER-TICK HANDLE-DRAG STEP — the ONE pure law that both the live editor (`LightTableInspectEditor`'s
+    /// private `applyHandleDrag`) and the memory rig (`InspectHandleDragRig`) drive, so the two can never diverge
+    /// (issue #153 item 14, Lane A — the Jetsam fix; rig DRAG-MEMORY, wave-7). Given the handle kind, the rect at
+    /// the drag's START (`anchorRect`), the cumulative screen translation, the live zoom + aspect-fit rect, and the
+    /// image size, it returns the new working rect AND whether THIS tick should run the heavy re-obscure.
+    ///
+    /// The two outputs map exactly to the editor's two responsibilities on every `onChanged`/`onEnded` tick:
+    ///   - `rect`: the geometry the editor writes straight into `editFaces[i].rect` — a pure view transform, so the
+    ///     dashed ellipse / marker layer / handle row track the finger with ZERO image work on every tick.
+    ///   - `reObscure`: false on `.changed` (track only), true once on `.end` — the deferral that keeps the heavy
+    ///     full-res pipeline from piling buffers at finger speed (the bug that killed the phone). The editor calls
+    ///     `refreshDisplay()` iff this is true; the rig increments the obscure pipeline likewise, so a single shared
+    ///     predicate governs the count both surfaces produce.
+    /// MOVE translates the anchor; RESIZE grows from the held top-left, floored at `minSide`; both clamp inside the
+    /// image — byte-identical to the editor's `MarkerDrag.movedRect` / `resizedRect` calls (this just packages the
+    /// same three calls — `imageDelta` → `moved`/`resized` → `shouldReObscure` — into one law the rig can also run).
+    static func handleStep(kind: HandleTarget, anchorRect: CGRect, screenTranslation: CGSize,
+                           zoom: CGFloat, fit: CGRect, imageSize: CGSize, minSide: CGFloat,
+                           phase: DragPhase) -> (rect: CGRect, reObscure: Bool) {
+        let d = imageDelta(screenTranslation: screenTranslation, zoom: zoom, fit: fit, imageSize: imageSize)
+        let rect: CGRect
+        switch kind {
+        case .move:   rect = movedRect(anchorRect: anchorRect, imageDelta: d, imageSize: imageSize)
+        case .resize: rect = resizedRect(anchorRect: anchorRect, imageDelta: d, minSide: minSide, imageSize: imageSize)
+        case .none:   rect = anchorRect
+        }
+        return (rect, shouldReObscure(phase: phase))
+    }
 }
 
 // MARK: - the take-back lift mapping

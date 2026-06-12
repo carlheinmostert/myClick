@@ -1401,6 +1401,56 @@ final class LightTableLayoutTests: XCTestCase {
                        "120 live ticks + 1 release must re-obscure exactly once, never 121 times")
     }
 
+    // MARK: - the shared per-tick handle-drag step (the ONE law the editor + the memory rig both drive)
+
+    func test_handleStep_moveTracksEveryTick_reObscuresOnlyOnEnd() {
+        // The editor's `applyHandleDrag` and the DRAG-MEMORY rig both call `MarkerDrag.handleStep`, so this pins the
+        // shared law: a `.changed` tick MOVES the rect (pure geometry, tracks the finger) but does NOT re-obscure;
+        // the `.end` tick re-obscures exactly once. Driving a synthetic ramp proves the rect changes monotonically
+        // across ticks while `reObscure` stays false until release — the unit-level mirror of the rig's live run.
+        let img = CGSize(width: 3024, height: 4032)
+        let fit = CGRect(x: 0, y: 0, width: 600, height: 800)
+        let anchor = CGRect(x: 900, y: 1200, width: 540, height: 540)
+        var lastRect = anchor
+        var changedReObscures = 0
+        for tick in 1...10 {
+            let t = CGSize(width: CGFloat(tick) * 12, height: CGFloat(tick) * 8)
+            let step = MarkerDrag.handleStep(kind: .move, anchorRect: anchor, screenTranslation: t,
+                                             zoom: 1, fit: fit, imageSize: img, minSide: 24, phase: .changed)
+            XCTAssertNotEqual(step.rect.origin, lastRect.origin, "tick \(tick): the move rect must advance")
+            XCTAssertEqual(step.rect.size, anchor.size, "a move preserves size")
+            if step.reObscure { changedReObscures += 1 }
+            lastRect = step.rect
+        }
+        XCTAssertEqual(changedReObscures, 0, "NO `.changed` tick may re-obscure")
+        let end = MarkerDrag.handleStep(kind: .move, anchorRect: anchor,
+                                        screenTranslation: CGSize(width: 120, height: 80),
+                                        zoom: 1, fit: fit, imageSize: img, minSide: 24, phase: .end)
+        XCTAssertTrue(end.reObscure, "the `.end` tick re-obscures exactly once")
+    }
+
+    func test_handleStep_resizeGrowsFromTopLeft_flooredAndClamped() {
+        // RESIZE from the held top-left: the origin stays, the size grows by the image delta, floored at `minSide`,
+        // clamped inside the image — byte-identical to `resizedRect`, just packaged into the shared step.
+        let img = CGSize(width: 3024, height: 4032)
+        let fit = CGRect(x: 0, y: 0, width: 600, height: 800)
+        let anchor = CGRect(x: 100, y: 100, width: 200, height: 200)
+        let grow = MarkerDrag.handleStep(kind: .resize, anchorRect: anchor,
+                                         screenTranslation: CGSize(width: 60, height: 60),
+                                         zoom: 1, fit: fit, imageSize: img, minSide: 24, phase: .changed)
+        XCTAssertEqual(grow.rect.origin, anchor.origin, "resize anchors at the top-left origin")
+        XCTAssertGreaterThan(grow.rect.width, anchor.width, "a grow resize widens")
+        XCTAssertGreaterThan(grow.rect.height, anchor.height, "a grow resize heightens")
+        XCTAssertFalse(grow.reObscure, "a `.changed` resize tick does not re-obscure")
+        // A massive shrink floors at minSide and never collapses.
+        let collapse = MarkerDrag.handleStep(kind: .resize, anchorRect: anchor,
+                                             screenTranslation: CGSize(width: -100_000, height: -100_000),
+                                             zoom: 1, fit: fit, imageSize: img, minSide: 24, phase: .end)
+        XCTAssertEqual(collapse.rect.width, 24, accuracy: 0.001, "floored at minSide")
+        XCTAssertEqual(collapse.rect.height, 24, accuracy: 0.001, "floored at minSide")
+        XCTAssertTrue(collapse.reObscure, "the `.end` tick re-obscures")
+    }
+
     // MARK: - LineMatchID structural guarantee (the artifact fix)
 
     func test_lineMatchID_flightAndParkedNeverEqual_forSameUUID() {

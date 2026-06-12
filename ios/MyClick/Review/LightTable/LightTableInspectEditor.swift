@@ -860,16 +860,17 @@ struct LightTableInspectEditor: View {
         // THE ONE honest size (item 22): the handle-drag maps its delta against the SAME image the marker layer,
         // fit rect, and tap router measure against, so a move/resize can never disagree with the marker it drives.
         let imageSize = displayedImageSize
-        let d = MarkerDrag.imageDelta(screenTranslation: translation, zoom: zoom, fit: fit, imageSize: imageSize)
-        switch kind {
-        case .move:
-            editFaces[i].rect = MarkerDrag.movedRect(anchorRect: handleDragAnchorRect, imageDelta: d, imageSize: imageSize)
-        case .resize:
-            editFaces[i].rect = MarkerDrag.resizedRect(anchorRect: handleDragAnchorRect, imageDelta: d,
-                                                       minSide: manualMinSide, imageSize: imageSize)
-        }
+        // ONE shared per-tick law (issue #153 item 14, Lane A): the editor and the memory rig both drive
+        // `MarkerDrag.handleStep`, so the geometry AND the re-obscure deferral can never diverge between them. It
+        // returns the moved/resized rect (written every tick — pure view transform, no image work) and whether THIS
+        // tick should run the heavy pipeline (false on `.changed`, true once on `.end`).
+        let step = MarkerDrag.handleStep(kind: kind == .resize ? .resize : .move,
+                                         anchorRect: handleDragAnchorRect, screenTranslation: translation,
+                                         zoom: zoom, fit: fit, imageSize: imageSize,
+                                         minSide: manualMinSide, phase: phase)
+        editFaces[i].rect = step.rect
         // Geometry tracked above (every tick, free). The heavy pixels follow ONCE at release — never per tick.
-        guard MarkerDrag.shouldReObscure(phase: phase) else { return }
+        guard step.reObscure else { return }
         refreshDisplay()
     }
 
