@@ -264,6 +264,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// window opens/commits/clears and mirrored to main here; display-only.
     @Published private(set) var windowingPose: EnrolmentPose?
 
+    #if MYCLICK_DEVELOPER
+    /// DEV-ONLY: milliseconds the last armed frame spent in the subject-only blur composite (graph build
+    /// + render). Shown on the gated Developer readout line so the per-frame blur cost is measurable on
+    /// device; display-only, compiled out of release like the rest of the readout.
+    @Published private(set) var blurMillis: Double?
+    #endif
+
     /// True while the SUBJECT LOCK has been lost past its grace and not yet re-acquired (the trigger is
     /// silent; re-acquisition needs the sustained clear streak). The view shows a plain-text "Find <name>
     /// again..." line off this — text only, no colour (house rule: motion/shape/text carry state). False at
@@ -328,6 +335,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// Image-derived capture-quality scorer (shared RecognitionKit type, so the app and the bench compute
     /// the identical number). Scores the full captured frame; recognition is unaffected.
     private let scorer = CaptureQualityScorer()
+    /// The subject-only blur compositor (spec §10's b2 contract): the SAME mask for the armed live
+    /// preview, the retained review snapshots, and the persisted sidecar context crops. Used on the
+    /// camera queue only; its cached feathered mask is built once in init.
+    private let subjectBlur = SubjectBlurCompositor()
     private let haptic = UINotificationFeedbackGenerator()
 
     /// Always-on logger for enrolment engine failures (detect / embed). Errors from Vision / CoreML are
@@ -449,6 +460,30 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// judgeable. Does NOT affect the embedding (that is the unchanged `FaceAlignment.alignedCrop`).
     // TODO(tune-on-device): review-context margin; purely a review-readability knob.
     static let reviewContextMargin: CGFloat = 0.9
+
+    // Subject-only blur dials (spec §10's b2 contract — slice 1, #193). ONE mask, three surfaces: the
+    // live preview while the harvest is armed, the retained review snapshots (finding 12), and the
+    // persisted sidecar context crops (stack item 10-B; PROTOCOL §4.8). All three are DEVICE-TUNED —
+    // the on-device feel-loop sets them; these are first guesses only.
+
+    /// Gaussian blur radius (pixels, at preview/frame resolution) for the full-frame blur every
+    /// non-subject pixel gets. Strong enough that a bystander at preview scale is unreadable; the same
+    /// radius blurs the snapshot/sidecar context crops (smaller images, so it reads even stronger there).
+    // TODO(tune-on-device): subject-only blur radius; tune with Carl against the live preview.
+    static let subjectBlurRadius: Double = 24
+
+    /// How far (each side) the locked subject's face box is expanded to form the SHARP region, as a
+    /// fraction of the box size. Wide enough to keep the subject's hair/chin sharp, narrow enough that a
+    /// shoulder-to-shoulder bystander stays inside the blur. (The persisted mask additionally unions the
+    /// matcher rect so the §4.8 re-embedding crop is structurally never blurred, whatever this dial does.)
+    // TODO(tune-on-device): subject sharp-region margin.
+    static let subjectRegionMargin: CGFloat = 0.35
+
+    /// The feathered edge between sharp and blurred, as a fraction of the sharp region's larger side.
+    /// The ramp runs INWARD from the region's edge (fail-closed: nothing outside the region is ever
+    /// sharper than the blur), so larger values soften the subject's own margin, never reveal more.
+    // TODO(tune-on-device): mask edge feather.
+    static let subjectEdgeFeather: CGFloat = 0.12
 
     /// A frame must clear the pose + score gate this many times in a row before it OPENS a best-of-window. A
     /// light stability check so a single fluke qualifying frame mid-motion does not start a window.
@@ -620,8 +655,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// replace. The scoped set's old SWEEP captures are dropped — the fresh pass replaces them — but the
     /// scoped set's deliberate CORRECTIONS (`isCorrection`; PROTOCOL §4.7) always SURVIVE (review finding 8):
     /// a correction is an explicit user act, not a sweep artefact, so a bare-set redo must not silently
-    /// destroy it. Surviving corrections then compete per-cell against the fresh captures as normal. The
-    /// contract the people card promises is: replace this set's sweep, keep everything else.
+    /// destroy it. Surviving corrections then compete for their CORRECTION seats as normal (the §4.7
+    /// two-seat budget: a cell holds the best sweep capture AND the best correction; the fresh sweep can
+    /// never displace a seated correction). The contract the people card promises is: replace this set's
+    /// sweep, keep everything else.
     ///
     /// - Parameters:
     ///   - existing: the existing person's full capture set (every set), read once to split.
@@ -1488,20 +1525,73 @@ final class EnrolmentModel: NSObject, ObservableObject {
 
     // MARK: - Harvest loop
 
-    /// Called per live frame on the camera background queue. Keeps the preview live and (once armed) runs the
-    /// best-of-window harvest: a qualifying frame opens a short per-slot window, the best-scoring qualifying
-    /// frame during the window is kept, and the winner is committed (embedded once) when the window elapses.
-    /// Pure instrumentation otherwise — it never captures garbage to "make progress".
+    /// Called per live frame on the camera background queue. Publishes the preview and (once armed) runs
+    /// the best-of-window harvest. The preview is SUBJECT-ONLY BLURRED while the harvest is armed (spec
+    /// §10's b2 contract): the harvest body runs FIRST so this frame's subject-lock state is current, then
+    /// the published preview composites a full-frame blur with the locked subject's region sharp. Pre-arm
+    /// and during the get-ready countdown the preview is the plain frame — no biometric processing runs
+    /// there and the operator needs to frame the person.
     private func offer(frame: CGImage, cameraIsFront: Bool) {
-        // ALWAYS update the preview (both pre-arm and armed) and mark the camera running on the first frame.
-        DispatchQueue.main.async {
-            self.previewImage = frame
-            if self.cameraState != .running { self.cameraState = .running }
+        guard isCapturing else {
+            // Pre-arm / countdown: plain preview, mark the camera running on the first frame.
+            DispatchQueue.main.async {
+                self.previewImage = frame
+                if self.cameraState != .running { self.cameraState = .running }
+            }
+            return
         }
+        harvest(frame: frame, cameraIsFront: cameraIsFront)
+        publishMaskedPreview(frame)
+    }
 
-        // Privacy invariant: NO detection / crop / embed until the user has armed capture.
-        guard isCapturing else { return }
+    /// Publish the armed-state preview: full-frame blur composited with the SHARP subject region while a
+    /// subject lock is current (within its grace, so a momentary dropout keeps the last region); the whole
+    /// frame blurred otherwise — never locked yet, or lost past grace (fail-closed; the capture trigger is
+    /// silent then anyway). A failed composite publishes NOTHING: the preview holds its previous (already
+    /// safe) image rather than ever showing the sharp frame while armed.
+    private func publishMaskedPreview(_ frame: CGImage) {
+        let nowTime = now()
+        lock.lock()
+        let inReview = (workingPhase == .review)
+        let trackBox: CGRect? = {
+            guard let box = subjectTrackBox,
+                  nowTime - subjectLastSeenAt <= Self.subjectTrackGraceSeconds else { return nil }
+            return box
+        }()
+        lock.unlock()
+        // Review shows the grid, not the live preview: skip the per-frame composite (the last published
+        // image — already masked — simply stands). Returning to capture resumes publishing immediately.
+        guard !inReview else { return }
 
+        let bounds = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
+        let region = trackBox.map {
+            SubjectMaskGeometry.subjectRegion(faceBox: $0, margin: Self.subjectRegionMargin,
+                                              within: bounds)
+        }
+        #if MYCLICK_DEVELOPER
+        let renderStart = CACurrentMediaTime()
+        #endif
+        guard let composited = subjectBlur.composite(frame: frame, sharpRegion: region) else {
+            log.error("enrolment preview blur render failed; holding previous preview frame")
+            return
+        }
+        #if MYCLICK_DEVELOPER
+        let elapsedMs = (CACurrentMediaTime() - renderStart) * 1000
+        #endif
+        DispatchQueue.main.async {
+            self.previewImage = composited
+            if self.cameraState != .running { self.cameraState = .running }
+            #if MYCLICK_DEVELOPER
+            self.blurMillis = elapsedMs
+            #endif
+        }
+    }
+
+    /// The armed harvest body (see `offer`): runs the best-of-window harvest — a qualifying frame opens a
+    /// short per-slot window, the best-scoring qualifying frame during the window is kept, and the winner
+    /// is committed (embedded once) when the window elapses. Pure instrumentation otherwise — it never
+    /// captures garbage to "make progress".
+    private func harvest(frame: CGImage, cameraIsFront: Bool) {
         let nowTime = now()
 
         // STEP 1 — window-elapsed check, EVERY frame (even no-face frames), so an open window always closes
@@ -1726,26 +1816,32 @@ final class EnrolmentModel: NSObject, ObservableObject {
                                      score: w.bestScore, yaw: w.bestYaw, pitch: w.bestPitch,
                                      variant: variant, occludesEyes: occludesEyes)
 
-        // ENCRYPTED FACE-CROP SIDECAR (ADR-0007 / PROTOCOL §4.8): the aligned matcher crop — the exact
-        // image the embedding above was just computed from, and the ONLY image this product ever
-        // persists — is sealed into the sidecar store under the new capture's id, right here while the
-        // crop is in memory. JPEG-encode (the plaintext exists only in this local buffer), seal, then
-        // zero the buffer. Never the full frame, never the wider context snapshot (the protocol rule).
-        // A write failure is logged loudly and the capture still commits: the sidecar is the audit
-        // artefact, the embedding is the recognition artefact, and a missing sidecar shows honestly in
-        // the gallery as a dashed placeholder rather than silently failing the enrolment.
+        // The WIDER review snapshot — built FIRST, because since the b2 wave it is SUBJECT-MASKED (spec
+        // §10 / finding 12: everything outside the subject's expanded box is blurred before the snapshot
+        // is stored or displayed) and the sidecar below seals THIS masked image. Memory only.
+        let snapshot = makeReviewSnapshot(frame: w.bestFrame, face: w.bestFace, score: w.bestScore)
+
+        // ENCRYPTED SIDECAR (ADR-0007 / PROTOCOL §4.8 as amended 2026-06-11): the persisted image is the
+        // SUBJECT-MASKED CONTEXT CROP just built for the snapshot, plus the matcher-rect locating the
+        // aligned crop the embedding came from within it (stack item 10-B). The unmasked context never
+        // reaches this point — masking happened inside `makeReviewSnapshot` — so there is no moment, on
+        // any path, at which an unmasked context image could be persisted. If the masked snapshot could
+        // not be rendered, fall back to the protocol's named minimum: the bare tight aligned matcher
+        // crop (no matcherRect — the legacy full-bleed form). JPEG-encode (the plaintext exists only in
+        // this local buffer), seal, then zero the buffer. A write failure is logged loudly and the
+        // capture still commits: the sidecar is the audit artefact, the embedding is the recognition
+        // artefact, and a missing sidecar shows honestly in the gallery as a dashed placeholder.
         if let sidecars {
             do {
-                var jpeg = try ImageCodec.encodeJPEG(crop, quality: CorrectionService.sidecarJPEGQuality)
-                try sidecars.put(jpeg, forCaptureID: capture.id)
+                let image = snapshot?.image ?? crop
+                let matcherRect = snapshot.map(\.matcherRect)
+                var jpeg = try ImageCodec.encodeJPEG(image, quality: CorrectionService.sidecarJPEGQuality)
+                try sidecars.put(jpeg, forCaptureID: capture.id, matcherRect: matcherRect)
                 jpeg.resetBytes(in: 0..<jpeg.count)   // zero the local plaintext buffer
             } catch {
                 log.error("sidecar write failed for capture \(capture.id.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
         }
-
-        // The WIDER review snapshot: context crop + matcher-rect (for the dashed marker) + score. Memory only.
-        let snapshot = makeReviewSnapshot(frame: w.bestFrame, face: w.bestFace, score: w.bestScore)
         // DEV instrumentation: the seed-vs-best stat for this committed window. Transient display state only —
         // carries no pixels or embedding, never persisted, never part of `QualityCapture` / the roster.
         let stat = WindowStat(seed: w.seedScore, best: w.bestScore, improvementCount: w.improvementCount)
@@ -1811,34 +1907,16 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
     }
 
-    /// Build the wider in-memory review snapshot for a slot: crop the captured frame to a generous context
-    /// box around the face (clamped to the frame) so there is real context around the face, and compute
-    /// where the matcher crop sits within that snapshot for the dashed overlay. Returns nil only if the
-    /// context crop can't be rendered (the slot is then captured without a review image — still scored).
+    /// Build the wider in-memory review snapshot for a slot: the SUBJECT-MASKED context crop (spec §10 /
+    /// finding 12 — everything outside the subject's expanded box is blurred, feathered, BEFORE the
+    /// snapshot is stored or displayed; the thumbnails inherit it) plus the matcher-crop extent in the
+    /// snapshot's own pixel space for the dashed overlay. The geometry and compositing live in
+    /// `SubjectBlurCompositor.maskedContext` so the sidecar seals the identical image. Returns nil only
+    /// if the masked context can't be rendered (the slot is then captured without a review image — still
+    /// scored; the sidecar falls back to the bare matcher crop).
     private func makeReviewSnapshot(frame: CGImage, face: FaceBox, score: Double) -> SlotReview? {
-        let frameBounds = CGRect(x: 0, y: 0, width: CGFloat(frame.width), height: CGFloat(frame.height))
-        let rect = face.rect
-
-        // Wider context box: expand the face box by reviewContextMargin on each side, clamp to the frame.
-        let mx = rect.width * Self.reviewContextMargin
-        let my = rect.height * Self.reviewContextMargin
-        let context = rect.insetBy(dx: -mx, dy: -my).intersection(frameBounds).integral
-        guard !context.isEmpty, let image = frame.cropping(to: context) else { return nil }
-
-        // The matcher-crop extent, expressed in the CONTEXT snapshot's own pixel space. This mirrors
-        // FaceAlignment's square-margin fallback region (rect expanded by FaceAlignment.marginFraction,
-        // squared about the face centre, clamped to the frame) translated into snapshot coordinates. It is
-        // a faithful APPROXIMATION of the aligned-crop extent — eye-alignment may rotate/scale slightly.
-        let fmx = rect.width * FaceAlignment.marginFraction
-        let fmy = rect.height * FaceAlignment.marginFraction
-        let expanded = rect.insetBy(dx: -fmx, dy: -fmy)
-        let side = max(expanded.width, expanded.height)
-        let square = CGRect(x: expanded.midX - side / 2, y: expanded.midY - side / 2,
-                            width: side, height: side).intersection(frameBounds)
-        // Translate from frame coords into the context snapshot's coords (origin at context.origin).
-        let matcherRect = square.offsetBy(dx: -context.minX, dy: -context.minY)
-
-        return SlotReview(image: image, matcherRect: matcherRect, score: score)
+        guard let masked = subjectBlur.maskedContext(frame: frame, faceBox: face.rect) else { return nil }
+        return SlotReview(image: masked.image, matcherRect: masked.matcherRect, score: score)
     }
 
     // MARK: - Targets + nudges

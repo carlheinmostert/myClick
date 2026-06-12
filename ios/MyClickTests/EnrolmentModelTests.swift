@@ -1554,15 +1554,17 @@ final class EnrolmentModelTests: XCTestCase {
     /// Records `put` calls; everything else is inert. The store's own crypto/lifecycle is covered by
     /// `CaptureSidecarStoreTests` — here we only pin WHEN the model writes and under WHICH key.
     private final class RecordingSidecarStore: CaptureSidecarStoring {
-        private(set) var puts: [(id: UUID, bytes: Int)] = []
-        func put(_ jpegData: Data, forCaptureID id: UUID) throws {
-            puts.append((id, jpegData.count))
+        private(set) var puts: [(id: UUID, bytes: Int, matcherRect: CGRect?)] = []
+        func put(_ jpegData: Data, forCaptureID id: UUID, matcherRect: CGRect?) throws {
+            puts.append((id, jpegData.count, matcherRect))
         }
-        func loadImage(forCaptureID id: UUID) throws -> CGImage { throw StoreError.itemNotFound(id) }
+        func loadSidecar(forCaptureID id: UUID) throws -> SidecarImage {
+            throw StoreError.itemNotFound(id)
+        }
         func hasSidecar(forCaptureID id: UUID) -> Bool { puts.contains { $0.id == id } }
         func shred(captureIDs: Set<UUID>) {}
         func reconcile(liveCaptureIDs: Set<UUID>) {}
-        func loadImageForReEmbedding(forCaptureID id: UUID) throws -> CGImage {
+        func loadForReEmbedding(forCaptureID id: UUID) throws -> SidecarImage {
             throw StoreError.itemNotFound(id)
         }
         func stats() -> (count: Int, bytes: Int) { (puts.count, 0) }
@@ -1585,6 +1587,79 @@ final class EnrolmentModelTests: XCTestCase {
         let committedID = model.currentPerson()?.captures.first?.id
         XCTAssertEqual(sidecars.puts.first?.id, committedID,
                        "the sidecar is keyed 1:1 by the committed capture's id")
+        // Since the b2 wave (stack item 10-B) the sealed image is the MASKED context crop, so the put
+        // carries the matcher rect locating the aligned crop within it — and it matches the in-memory
+        // review snapshot's rect exactly (one mask, one geometry, two consumers).
+        let snapshotRect = model.review(for: .straight)?.matcherRect
+        XCTAssertNotNil(sidecars.puts.first?.matcherRect,
+                        "the enrolment sidecar is the masked context crop + matcherRect")
+        XCTAssertEqual(sidecars.puts.first?.matcherRect, snapshotRect,
+                       "the sidecar's matcher rect IS the review snapshot's rect")
+    }
+
+    // MARK: - Subject-only preview blur (spec §10 b2 slice 1, #193)
+
+    func test_preview_preArm_publishesThePlainFrame() {
+        // Before Start (and during the countdown) NO mask is applied — no biometric processing runs and
+        // the operator needs to frame the person. The published preview is the exact camera frame.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline)
+        let frame = qualityFrame()
+        model.cameraSession(model.camera, didOutput: frame)
+        drainMain()
+        XCTAssertTrue(model.previewImage === frame, "pre-arm preview is the unmodified frame")
+    }
+
+    func test_preview_armedWithoutALock_isFullyBlurred() {
+        // Armed but no subject lock yet (fail-closed — the trigger is silent then anyway): the preview
+        // is the full-frame blur, never the sharp frame.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, _) = makeModel(pipeline: pipeline)
+        arm(model)
+        let frame = qualityFrame()
+        pipeline.nextFace = nil   // no face -> no candidate -> nothing locks
+        model.cameraSession(model.camera, didOutput: frame)
+        drainMain()
+        let preview = model.previewImage
+        XCTAssertNotNil(preview)
+        XCTAssertFalse(preview === frame, "the armed preview is a composite, not the raw frame")
+        // The checkerboard's contrast collapses under the blur — sample the centre.
+        XCTAssertGreaterThan(pixelDelta(preview!, frame, x: 100, y: 100), 10,
+                             "with no lock the whole frame is blurred")
+    }
+
+    func test_preview_armedWithALock_keepsTheSubjectSharp_blursTheEdges() {
+        // A locked subject (face at (40,40,100,100) in the 200px frame): the face centre stays sharp,
+        // the frame's far corner is blurred. The region is the lock's box expanded by the margin dial.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, _) = makeModel(pipeline: pipeline)
+        arm(model)
+        let frame = qualityFrame()
+        pipeline.nextFace = face(for: .straight)   // locks instantly on a fresh arm
+        model.cameraSession(model.camera, didOutput: frame)
+        drainMain()
+        let preview = model.previewImage
+        XCTAssertNotNil(preview)
+        XCTAssertFalse(preview === frame)
+        XCTAssertLessThanOrEqual(pixelDelta(preview!, frame, x: 90, y: 90), 2,
+                                 "the locked subject's face stays sharp in the preview")
+        XCTAssertGreaterThan(pixelDelta(preview!, frame, x: 2, y: 2), 10,
+                             "outside the subject region the preview is blurred")
+    }
+
+    /// Max per-channel difference between two images' pixels at top-left-origin (x, y).
+    private func pixelDelta(_ a: CGImage, _ b: CGImage, x: Int, y: Int) -> Int {
+        func sample(_ image: CGImage) -> [Int] {
+            var data = [UInt8](repeating: 0, count: 4)
+            let ctx = CGContext(data: &data, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y),
+                                       width: image.width, height: image.height))
+            return [Int(data[0]), Int(data[1]), Int(data[2])]
+        }
+        let pa = sample(a), pb = sample(b)
+        return zip(pa, pb).map { abs($0 - $1) }.max() ?? 0
     }
 
     func test_noSidecarStore_commitsStillWork() {

@@ -332,15 +332,95 @@ final class CorrectionServiceTests: XCTestCase {
         let survivingID = UUID()
         var sidecarID: UUID?
         var sidecarBytes = 0
+        var sidecarRect: CGRect?
         let svc = CorrectionService(
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
             appendCorrection: { _, _ in survivingID },
-            persistSidecar: { jpeg, id in sidecarID = id; sidecarBytes = jpeg.count })
+            persistSidecar: { jpeg, id, rect in sidecarID = id; sidecarBytes = jpeg.count; sidecarRect = rect })
         XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .taught)
         XCTAssertEqual(sidecarID, survivingID,
                        "the sidecar is keyed by the id the core says actually landed")
-        XCTAssertGreaterThan(sidecarBytes, 0, "the sidecar carries the aligned crop's JPEG bytes")
+        XCTAssertGreaterThan(sidecarBytes, 0, "the sidecar carries real JPEG bytes")
+        XCTAssertNotNil(sidecarRect,
+                        "the taught sidecar is the masked context crop + matcherRect (10-B)")
+    }
+
+    func test_teach_sidecarIsTheMaskedContextCrop_aroundTheConfirmedFace() throws {
+        // The persisted image is the CONTEXT crop around the confirmed face from the original still —
+        // blurred outside the face's expanded box BEFORE persistence (PROTOCOL §4.8 as amended
+        // 2026-06-11) — with the matcher rect sitting inside it. A patterned original makes the blur
+        // measurable; the matcher-crop centre must stay identical to the unmasked original.
+        let faceRect = CGRect(x: 150, y: 150, width: 80, height: 80)
+        var sidecarJPEG: Data?
+        var sidecarRect: CGRect?
+        // The fake detector speaks CROP-LOCAL coords for THIS 400px image (the shared helper assumes
+        // the default 200px canvas, whose clamping differs).
+        let cropOrigin = CorrectionService.contextCrop(
+            around: faceRect, imageSize: CGSize(width: 400, height: 400)).origin
+        let local = faceRect.offsetBy(dx: -cropOrigin.x, dy: -cropOrigin.y)
+        let box = FaceBox(rect: local, yaw: 0, pitch: 0,
+                          leftEye: CGPoint(x: local.midX - local.width * 0.2, y: local.midY),
+                          rightEye: CGPoint(x: local.midX + local.width * 0.2, y: local.midY))
+        let svc = CorrectionService(
+            pipeline: StubEmbedPipeline(),
+            faceDetector: OneFaceDetector(box: box),
+            appendCorrection: { _, _ in UUID() },
+            persistSidecar: { jpeg, _, rect in sidecarJPEG = jpeg; sidecarRect = rect })
+        let original = checkerboard(400)
+        XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: original), .taught)
+
+        let stored = try ImageCodec.decode(try XCTUnwrap(sidecarJPEG))
+        let rect = try XCTUnwrap(sidecarRect)
+
+        // The stored image is the context crop (wider than the face), and the rect sits inside it.
+        let bounds = CGRect(x: 0, y: 0, width: 400, height: 400)
+        let expectedContext = SubjectMaskGeometry.contextRect(
+            faceBox: faceRect, margin: EnrolmentModel.reviewContextMargin, within: bounds)
+        XCTAssertEqual(CGFloat(stored.width), expectedContext.width)
+        XCTAssertEqual(CGFloat(stored.height), expectedContext.height)
+        XCTAssertTrue(CGRect(x: 0, y: 0, width: stored.width, height: stored.height).contains(rect))
+
+        // Masked outside (a context corner is altered), sharp inside (the matcher-crop centre is not).
+        // JPEG at 0.8 quality wobbles pixels a little, so "sharp" tolerates the codec and "blurred"
+        // demands far more than codec noise.
+        let unmasked = try XCTUnwrap(original.cropping(to: expectedContext))
+        XCTAssertLessThanOrEqual(
+            pixelDelta(stored, unmasked, x: Int(rect.midX), y: Int(rect.midY)), 12,
+            "the matcher-crop region stays sharp (codec noise only)")
+        XCTAssertGreaterThan(pixelDelta(stored, unmasked, x: 4, y: 4), 40,
+                             "the context's corner is blurred before persistence")
+    }
+
+    /// A high-contrast checkerboard so the subject mask's blur is measurable.
+    private func checkerboard(_ side: Int, cell: Int = 8) -> CGImage {
+        let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        for y in stride(from: 0, to: side, by: cell) {
+            for x in stride(from: 0, to: side, by: cell) {
+                let on = ((x / cell) + (y / cell)) % 2 == 0
+                ctx.setFillColor(red: on ? 0.95 : 0.05, green: on ? 0.95 : 0.05,
+                                 blue: on ? 0.95 : 0.05, alpha: 1)
+                ctx.fill(CGRect(x: x, y: y, width: cell, height: cell))
+            }
+        }
+        return ctx.makeImage()!
+    }
+
+    /// Max per-channel difference between two images' pixels at top-left-origin (x, y).
+    private func pixelDelta(_ a: CGImage, _ b: CGImage, x: Int, y: Int) -> Int {
+        func sample(_ image: CGImage) -> [Int] {
+            var data = [UInt8](repeating: 0, count: 4)
+            let ctx = CGContext(data: &data, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y),
+                                       width: image.width, height: image.height))
+            return [Int(data[0]), Int(data[1]), Int(data[2])]
+        }
+        let pa = sample(a), pb = sample(b)
+        return zip(pa, pb).map { abs($0 - $1) }.max() ?? 0
     }
 
     func test_teach_doesNotPersistSidecar_whenBudgetEvictedTheCorrection() {
@@ -351,7 +431,7 @@ final class CorrectionServiceTests: XCTestCase {
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
             appendCorrection: { _, _ in nil },
-            persistSidecar: { _, _ in XCTFail("an evicted correction must store no sidecar") })
+            persistSidecar: { _, _, _ in XCTFail("an evicted correction must store no sidecar") })
         XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .taught)
     }
 
@@ -364,20 +444,20 @@ final class CorrectionServiceTests: XCTestCase {
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
             appendCorrection: { _, _ in throw RosterStore.CorrectionQualityError(score: 0.1, gate: 0.5) },
-            persistSidecar: { _, _ in XCTFail(failNote) })
+            persistSidecar: { _, _, _ in XCTFail(failNote) })
         _ = refused.teach(personID: UUID(), faceRect: faceRect, in: solid())
         // Storage failure:
         let failed = CorrectionService(
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
             appendCorrection: { _, _ in throw Boom() },
-            persistSidecar: { _, _ in XCTFail(failNote) })
+            persistSidecar: { _, _, _ in XCTFail(failNote) })
         _ = failed.teach(personID: UUID(), faceRect: faceRect, in: solid())
         // Unconfirmed face (never reaches the core at all):
         let unconfirmed = CorrectionService(
             pipeline: StubEmbedPipeline(), faceDetector: NoFaceDetector(),
             appendCorrection: { _, _ in nil },
-            persistSidecar: { _, _ in XCTFail(failNote) })
+            persistSidecar: { _, _, _ in XCTFail(failNote) })
         _ = unconfirmed.teach(personID: UUID(), faceRect: faceRect, in: solid())
     }
 

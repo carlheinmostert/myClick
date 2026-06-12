@@ -48,8 +48,8 @@ struct RosterListView: View {
                                 // hid that the variant pass landed — base 10 + reading glasses 10 = 20).
                                 Text("^[\(person.captures.count) capture](inflect: true) on file")
                                     .font(.caption).foregroundStyle(.secondary)
-                                if person.eyewearVariants.isEmpty == false {
-                                    Text(Self.captureBreakdown(person))
+                                if PersonCardModel.showsBreakdown(person) {
+                                    Text(PersonCardModel.captureBreakdown(person))
                                         .font(.caption2).foregroundStyle(.secondary)
                                 }
                             }
@@ -170,15 +170,6 @@ struct RosterListView: View {
         return String(Int((mean * 100).rounded()))
     }
 
-    /// The variant-aware per-set breakdown line, e.g. "bare 10 · reading glasses 10". The base set reads
-    /// "bare" (the user never named it); each eyewear variant uses its own name. Shown only when the person
-    /// has at least one eyewear variant — a base-only person is already fully described by the total above.
-    static func captureBreakdown(_ person: EnrolledPerson) -> String {
-        person.captureSets
-            .map { "\($0.isBase ? "bare" : $0.variant!) \($0.count)" }
-            .joined(separator: " · ")
-    }
-
     /// Debug affordance: serialises ALL of the person's pose templates (each a 512-Float array) to a
     /// bare JSON array-of-arrays on the clipboard, matching the format `DevEmbedding` reads in the test
     /// bench. The bench matches a face against the MAX similarity over these, like the real `Matcher`.
@@ -209,20 +200,42 @@ struct PersonDetailView: View {
     @State private var editedName: String
     @FocusState private var nameFocused: Bool
 
-    /// Decrypted sidecar crops by capture id, loaded when the screen appears and RELEASED when it
-    /// disappears (the in-memory exposure lasts only while the owner is actually looking).
-    @State private var crops: [UUID: CGImage] = [:]
-    /// The capture expanded to a larger look (tap a crop), or nil when none is.
-    @State private var expandedCrop: ExpandedCrop?
+    /// Decrypted sidecars by capture id (image + matcher rect), loaded when the screen appears and
+    /// RELEASED when it disappears (the in-memory exposure lasts only while the owner is actually
+    /// looking).
+    @State private var crops: [UUID: SidecarImage] = [:]
+    /// Which set's constellation the card is showing (the card chips, item 8's unification):
+    /// `nil` = the bare base set — the default selection.
+    @State private var selectedSetVariant: String?
+    /// The constellation cell expanded to a larger look (tap a cell), or nil when none is. Contested
+    /// cells (both seats held) expand to the two-up; solo cells expand to the single look.
+    @State private var expandedCell: ExpandedCell?
+    /// Drives the programmatic push into the scoped recapture for the SELECTED set — set by the
+    /// Recapture row and by Re-take on an expanded contested cell.
+    @State private var startScopedRecapture = false
+    /// Deferred Re-take handoff: the expanded sheet's Re-take sets this so the recapture push fires
+    /// AFTER the sheet has dismissed (pushing mid-dismiss races the presentation).
+    @State private var pendingRecapture = false
+    /// The remove-taught confirmation (destructive, honest wording) on the expanded two-up.
+    @State private var confirmRemoveTaught = false
+    /// A FAILED taught-look removal, surfaced loudly (never silently): nil = no failure pending.
+    @State private var removeFailure: String?
 
-    /// Everything the expanded-look sheet shows for one capture: the decrypted crop, the look's label,
-    /// the set it belongs to, and its capture date (plainly, with the unknown sentinel told honestly).
-    private struct ExpandedCrop: Identifiable {
-        let id: UUID            // the capture id
-        let image: CGImage
+    /// Everything the expanded-look sheet shows for one tapped constellation cell: the look's label, the
+    /// set it belongs to, and up to two SEATS (PROTOCOL §4.7) — the enrolled sweep capture and the taught
+    /// correction — each with its decrypted crop (nil when no sidecar is stored) and its capture date
+    /// (nil = the pre-feature "date not recorded" sentinel, told honestly).
+    private struct ExpandedCell: Identifiable {
+        struct Seat {
+            let captureID: UUID
+            let sidecar: SidecarImage?
+            let capturedAt: Date?
+        }
+        let id: UUID            // the front capture's id
         let poseLabel: String
         let setName: String
-        let capturedAt: Date?   // nil = the pre-feature "date not recorded" sentinel
+        let sweep: Seat?        // the enrolled sweep seat (nil for a taught-only cell)
+        let taught: Seat?       // the taught correction seat (nil for a sweep-only cell)
     }
 
     init(person: EnrolledPerson, store: RosterStore, pipeline: RecognitionPipeline,
@@ -276,49 +289,52 @@ struct PersonDetailView: View {
 
             Section("Face") {
                 // The honest post-ADR-0007 claim, in the founder voice: the math signature plus exactly
-                // one small encrypted crop per look, device-local, lifecycle-locked to its capture.
-                Text("\(person.captures.count) looks on file. Each look is a math signature plus one small encrypted face crop — the exact crop it was learned from. Crops never leave this phone: encrypted at rest, excluded from backups, and deleted the moment their look is replaced or removed.")
+                // one small encrypted picture per look, device-local, lifecycle-locked to its capture.
+                // Since the b2 wave the picture is the masked context crop, so the wording covers both
+                // forms honestly: the learned crop, with anything around it blurred.
+                Text("\(person.captures.count) looks on file. Each look is a math signature plus one small encrypted picture — the crop it was learned from, with anything around it blurred. Pictures never leave this phone: encrypted at rest, excluded from backups, and deleted the moment their look is replaced or removed.")
                     .font(.footnote).foregroundStyle(.secondary)
 
-                // Variant-aware breakdown: when the person has eyewear variants, name each set and its count
-                // so a base + glasses person reads as the full set (bare 10 · reading glasses 10), not a flat
-                // total that hid the variant pass.
-                if person.eyewearVariants.isEmpty == false {
-                    Text(RosterListView.captureBreakdown(person))
+                // Variant-aware breakdown: name each set and its sweep count, plus the taught count when
+                // any deliberate corrections are on file ("bare 10 · reading glasses 10 · taught 3"), so a
+                // base + glasses + taught person reads as the full picture, never a flat total.
+                if PersonCardModel.showsBreakdown(person) {
+                    Text(PersonCardModel.captureBreakdown(person))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
 
-            // One section per set: the sidecar-crop constellation (each captured look's ACTUAL stored
-            // crop pinned at its true angle; a look with no stored crop — a pre-sidecar roster — shows
-            // the dashed placeholder), with the set's targeted-recapture affordance right beneath it.
-            // Tap a crop to see it up close with its capture date.
-            ForEach(person.captureSets) { set in
-                Section(Self.setTitle(for: set)) {
-                    PoseConstellationLayout { pose in
-                        galleryCell(pose: pose, set: set)
+            // ONE constellation, chip-switched (item 8's card-chips unification — the same gesture as the
+            // in-session review's set selector): one chip per set, Bare first; the selected chip's
+            // sidecar-crop constellation below (each captured look's ACTUAL stored crop pinned at its true
+            // angle; a look with no stored crop — a pre-sidecar roster — shows the dashed placeholder);
+            // the targeted-recapture affordance beneath, contextual to the selected chip. A cell whose
+            // (pose, variant) cell holds BOTH §4.7 seats renders as a stacked peek — the enrolled sweep
+            // crop in front, the taught crop peeking behind (shape only, no colour; house rule). Tap a
+            // cell to see it up close — contested cells expand to a two-up with per-picture actions.
+            Section(Self.setTitle(for: selectedSet)) {
+                if person.captureSets.count > 1 {
+                    SetChipRow(variants: person.captureSets.map(\.variant),
+                               selected: selectedSetVariant) { variant in
+                        selectedSetVariant = variant
                     }
-                    .aspectRatio(1, contentMode: .fit)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 4)
+                }
+                PoseConstellationLayout { pose in
+                    galleryCell(pose: pose, set: selectedSet)
+                }
+                .aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
 
-                    // Targeted recapture: redo JUST this set and keep the others — never the old
-                    // full-overwrite. Pushes an enrolment scoped to this one set; leaving upserts the
-                    // merged person in place (and the roster store shreds the replaced crops' sidecars).
-                    NavigationLink {
-                        EnrolmentView(pipeline: pipeline,
-                                      recapturing: person,
-                                      scopedTo: set.variant,
-                                      sidecars: store.sidecars) { updated in
-                            try? store.upsert(updated)
-                            person.captures = updated.captures   // reflect the new count immediately
-                            reloadCrops()                        // refresh the gallery's decrypted crops
-                            onChange()
-                        }
-                    } label: {
-                        Label(Self.recaptureLabel(for: set),
-                              systemImage: "arrow.triangle.2.circlepath.camera")
-                    }
+                // Targeted recapture: redo JUST the selected set and keep the others — never the old
+                // full-overwrite. Pushes an enrolment scoped to this one set; leaving upserts the
+                // merged person in place (and the roster store shreds the replaced crops' sidecars).
+                Button {
+                    startScopedRecapture = true
+                } label: {
+                    Label(Self.recaptureLabel(for: selectedSet),
+                          systemImage: "arrow.triangle.2.circlepath.camera")
                 }
             }
 
@@ -340,76 +356,205 @@ struct PersonDetailView: View {
         .onAppear(perform: reloadCrops)
         .onDisappear {
             crops = [:]
-            expandedCrop = nil
+            expandedCell = nil
         }
-        // The expanded look: the stored crop drawn large, with its capture date stated plainly.
-        .sheet(item: $expandedCrop) { item in
-            expandedCropSheet(item)
+        // The scoped recapture for the SELECTED set, pushed programmatically so both entry points (the
+        // Recapture row and Re-take on an expanded contested cell) share one destination.
+        //
+        // Re-take re-records the targeted pose by re-running the selected set's scoped pass. Pre-targeting
+        // the single pose (scopeRecapture + recapture(pose)) fights the existing state machine: right
+        // after scopeRecapture the model is mid-harvest with an empty grid, where recapture(pose) is
+        // deliberately a NO-OP (the finding-10 stray-tap guard) — so per the approved item-8 scope we fall
+        // back to the per-set scoped recapture rather than invent a new state machine.
+        .navigationDestination(isPresented: $startScopedRecapture) {
+            EnrolmentView(pipeline: pipeline,
+                          recapturing: person,
+                          scopedTo: selectedSetVariant,
+                          sidecars: store.sidecars) { updated in
+                try? store.upsert(updated)
+                person.captures = updated.captures   // reflect the new count immediately
+                reloadCrops()                        // refresh the gallery's decrypted crops
+                onChange()
+            }
+        }
+        // The expanded look: solo cells show the single stored crop large with its provenance stated
+        // plainly; contested cells show the two-up (both seats, per-picture actions). A Re-take chosen on
+        // the sheet pushes the scoped recapture AFTER the dismissal settles (pendingRecapture handoff).
+        .sheet(item: $expandedCell, onDismiss: {
+            if pendingRecapture {
+                pendingRecapture = false
+                startScopedRecapture = true
+            }
+        }) { cell in
+            expandedCellSheet(cell)
         }
     }
 
-    // MARK: - Sidecar-crop gallery (ADR-0007)
+    // MARK: - Sidecar-crop gallery (ADR-0007; contested cells per item 8)
 
-    /// One constellation cell: the capture's ACTUAL stored sidecar crop at its true angle, tappable to
-    /// expand; a dashed placeholder when the cell's look has no stored crop (a pre-sidecar enrolment) or
-    /// the set never filled that cell. Filled vs dashed carries the state — no colour (house rule).
+    /// One constellation cell. Three shapes, state carried by shape alone — no colour (house rule):
+    ///   - CONTESTED (both §4.7 seats held): the enrolled sweep crop as the front card with the taught
+    ///     crop peeking behind it (a few points toward bottom-trailing, neutral stroke). Tap -> two-up.
+    ///   - SOLO (one seat, either provenance): the capture's ACTUAL stored sidecar crop at its true
+    ///     angle, tappable to expand — exactly as before item 8.
+    ///   - EMPTY / NO CROP: the dashed placeholder (a pre-sidecar enrolment, or a never-filled cell).
     @ViewBuilder
     private func galleryCell(pose: EnrolmentPose, set: EnrolledPerson.CaptureSet) -> some View {
         let side: CGFloat = 52
-        if let capture = displayCapture(pose: pose, set: set), let image = crops[capture.id] {
+        let sweep = PersonCardModel.seatCapture(in: person.captures, pose: pose.name,
+                                                variant: set.variant, isCorrection: false)
+        let taught = PersonCardModel.seatCapture(in: person.captures, pose: pose.name,
+                                                 variant: set.variant, isCorrection: true)
+        if let sweep, let taught {
+            // CONTESTED CELL: the sweep stays the face of the cell; the taught look's card edge behind
+            // it is the depth cue. Shape only — no accent, no colour-coding.
             Button {
-                expandedCrop = ExpandedCrop(
-                    id: capture.id,
-                    image: image,
-                    poseLabel: pose.label,
-                    setName: set.isBase ? "bare" : set.variant!,
-                    capturedAt: capture.hasKnownCaptureDate ? capture.capturedAt : nil)
+                expandedCell = ExpandedCell(id: sweep.id,
+                                            poseLabel: pose.label,
+                                            setName: set.isBase ? "bare" : set.variant!,
+                                            sweep: seat(for: sweep),
+                                            taught: seat(for: taught))
             } label: {
-                Image(decorative: image, scale: 1, orientation: .up)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: side, height: side)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(Color.primary.opacity(0.25), lineWidth: 1)
-                    )
+                ZStack {
+                    seatCard(for: taught, pose: pose, side: side)
+                        .offset(x: 5, y: 5)
+                    seatCard(for: sweep, pose: pose, side: side)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(pose.label): enrolled look with a taught look behind it. Tap to see both.")
+        } else if let solo = sweep ?? taught, let sidecar = crops[solo.id] {
+            Button {
+                expandedCell = ExpandedCell(id: solo.id,
+                                            poseLabel: pose.label,
+                                            setName: set.isBase ? "bare" : set.variant!,
+                                            sweep: seat(for: sweep),
+                                            taught: seat(for: taught))
+            } label: {
+                cropCard(sidecar, side: side)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(pose.label) crop. Tap to see it up close.")
         } else {
             // The dashed to-be-filled affordance: this look has no stored crop to show.
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
-                    .foregroundStyle(.secondary)
-                VStack(spacing: 2) {
-                    Image(systemName: pose.iconName).font(.footnote)
-                    Text(pose.label).font(.system(size: 8))
-                }
-                .foregroundStyle(.secondary)
-            }
-            .frame(width: side, height: side)
-            .accessibilityLabel("\(pose.label): no stored crop")
+            dashedCell(pose: pose, side: side)
+                .accessibilityLabel("\(pose.label): no stored crop")
         }
     }
 
-    /// The capture a set's constellation cell shows: the set's best capture of that look (highest score
-    /// wins, matching the §4.4 budget's keep-the-best rule; the unknown `-1` sentinel sorts lowest).
-    private func displayCapture(pose: EnrolmentPose, set: EnrolledPerson.CaptureSet) -> QualityCapture? {
-        person.captures
-            .filter { $0.variant == set.variant && $0.pose == pose.name }
-            .max { $0.score < $1.score }
+    /// The capture holding one SEAT of the cell, as the expanded sheet carries it: its id, its decrypted
+    /// sidecar when one is stored, and its capture date (nil = the honest "date not recorded" sentinel).
+    private func seat(for capture: QualityCapture?) -> ExpandedCell.Seat? {
+        guard let capture else { return nil }
+        return ExpandedCell.Seat(captureID: capture.id,
+                                 sidecar: crops[capture.id],
+                                 capturedAt: capture.hasKnownCaptureDate ? capture.capturedAt : nil)
     }
 
-    /// Decrypt every capture's sidecar crop (when one exists) into view state for the gallery. Missing
+    /// One card of a stacked (contested) cell: the seat's stored crop, or — when no crop is stored — an
+    /// OPAQUE dashed card (opaque so the front card still occludes the one peeking behind it).
+    @ViewBuilder
+    private func seatCard(for capture: QualityCapture, pose: EnrolmentPose, side: CGFloat) -> some View {
+        if let sidecar = crops[capture.id] {
+            cropCard(sidecar, side: side)
+        } else {
+            dashedCell(pose: pose, side: side)
+                .background(Color(.systemBackground),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
+    /// The standard crop card: the stored sidecar image clipped to the cell shape, neutral stroke. A
+    /// wide masked sidecar (b2) carries a matcher rect, drawn as the shared dashed marker so even the
+    /// small cell shows what recognition actually learned from; a legacy tight crop (nil rect) renders
+    /// full-bleed with no marker, exactly as before.
+    private func cropCard(_ sidecar: SidecarImage, side: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            Image(decorative: sidecar.image, scale: 1, orientation: .up)
+                .resizable()
+                .scaledToFill()
+                .frame(width: side, height: side)
+                .clipped()
+            if let rect = sidecar.matcherRect {
+                MatcherCropMarker(rect: rect,
+                                  imageSize: CGSize(width: sidecar.image.width,
+                                                    height: sidecar.image.height),
+                                  displaySize: CGSize(width: side, height: side),
+                                  fill: true)
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.primary.opacity(0.25), lineWidth: 1)
+        )
+    }
+
+    /// An expanded sidecar picture, scaled to fit a `maxSide` square: the stored image with the shared
+    /// dashed matcher-crop marker over it when a matcher rect is on file (a wide masked b2 sidecar). A
+    /// legacy tight crop (nil rect) renders full-bleed with no marker, exactly as before. The frame is
+    /// computed explicitly (not `scaledToFit` in a flexible frame) so the marker's display mapping is
+    /// exact.
+    private func sidecarPicture(_ sidecar: SidecarImage, maxSide: CGFloat,
+                                cornerRadius: CGFloat) -> some View {
+        let imageSize = CGSize(width: sidecar.image.width, height: sidecar.image.height)
+        let scale = maxSide / max(imageSize.width, imageSize.height, 1)
+        let display = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+        return ZStack(alignment: .topLeading) {
+            Image(decorative: sidecar.image, scale: 1, orientation: .up)
+                .resizable()
+                .interpolation(.medium)
+                .frame(width: display.width, height: display.height)
+            if let rect = sidecar.matcherRect {
+                MatcherCropMarker(rect: rect, imageSize: imageSize, displaySize: display, fill: false)
+            }
+        }
+        .frame(width: display.width, height: display.height)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+
+    /// The expanded look's honest stored-picture line. A wide masked sidecar names the dashed box as
+    /// the learned crop and says plainly that everything around it is blurred; a legacy tight crop (or
+    /// no stored picture) keeps the established exact-crop wording. Founder voice — plain, warm, honest.
+    private func storedPictureCopy(for sidecar: SidecarImage?) -> String {
+        if sidecar?.matcherRect != nil {
+            return "The dashed box is what \(person.name)'s recognition learned from. The rest of the picture is blurred and kept only for context. It is stored encrypted on this phone only."
+        }
+        return "This is the exact crop \(person.name)'s recognition was learned from. It is stored encrypted on this phone only."
+    }
+
+    /// The dashed no-stored-crop affordance (pre-sidecar enrolment, or a never-filled cell).
+    private func dashedCell(pose: EnrolmentPose, side: CGFloat) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                .foregroundStyle(.secondary)
+            VStack(spacing: 2) {
+                Image(systemName: pose.iconName).font(.footnote)
+                Text(pose.label).font(.system(size: 8))
+            }
+            .foregroundStyle(.secondary)
+        }
+        .frame(width: side, height: side)
+    }
+
+    /// The set the constellation is showing: the chip-selected one, falling back to the base entry
+    /// (always present in `captureSets`) if the selection no longer names a set the person carries.
+    private var selectedSet: EnrolledPerson.CaptureSet {
+        person.captureSets.first { $0.variant == selectedSetVariant }
+            ?? person.captureSets.first
+            ?? EnrolledPerson.CaptureSet(variant: nil, count: 0, sweepCount: 0)
+    }
+
+    /// Decrypt every capture's sidecar (when one exists) into view state for the gallery. Missing
     /// sidecars are simply absent — the cell shows the dashed placeholder; a decrypt FAILURE for a
     /// sidecar that should exist is loud in the store's own logs, never silently styled as "no crop".
     private func reloadCrops() {
         guard let sidecars = store.sidecars else { return }
-        var loaded: [UUID: CGImage] = [:]
+        var loaded: [UUID: SidecarImage] = [:]
         for capture in person.captures where sidecars.hasSidecar(forCaptureID: capture.id) {
-            loaded[capture.id] = try? sidecars.loadImage(forCaptureID: capture.id)
+            loaded[capture.id] = try? sidecars.loadSidecar(forCaptureID: capture.id)
         }
         crops = loaded
     }
@@ -419,40 +564,178 @@ struct PersonDetailView: View {
         set.isBase ? "Bare looks" : "\(set.variant!) looks"
     }
 
-    /// The expanded look: the stored crop large, the look + set named, and the capture date stated
-    /// plainly ("Captured 11 June 2026" — or honestly "Capture date not recorded" for a pre-feature
-    /// capture). The set's recapture affordance lives directly under the constellation on the list.
-    private func expandedCropSheet(_ item: ExpandedCrop) -> some View {
+    // MARK: - Expanded looks (solo + contested two-up; item 8)
+
+    /// The expanded look for a tapped cell: the two-up when the cell is contested (both seats), the
+    /// single large crop otherwise.
+    @ViewBuilder
+    private func expandedCellSheet(_ cell: ExpandedCell) -> some View {
+        if let sweep = cell.sweep, let taught = cell.taught {
+            contestedTwoUpSheet(cell, sweep: sweep, taught: taught)
+        } else if let solo = cell.sweep ?? cell.taught {
+            soloLookSheet(cell, seat: solo, isTaught: cell.sweep == nil)
+        }
+    }
+
+    /// A date stated plainly in the established style ("11 June 2026"), or honestly absent.
+    private static func plainDate(_ date: Date?) -> String? {
+        date?.formatted(.dateTime.day().month(.wide).year())
+    }
+
+    /// The expanded SOLO look: the stored crop large, the look + set named, and the provenance stated
+    /// plainly — "Captured 11 June 2026" for an enrolled sweep capture, "Taught from a photo · 11 June
+    /// 2026" for a correction that filled an empty cell (its taught provenance shows here, on expand) —
+    /// or honestly "date not recorded" for a pre-feature capture. The set's recapture affordance lives
+    /// directly under the constellation on the list.
+    private func soloLookSheet(_ cell: ExpandedCell, seat: ExpandedCell.Seat, isTaught: Bool) -> some View {
         VStack(spacing: 16) {
-            Text("\(item.setName.capitalized) — \(item.poseLabel.lowercased())")
+            Text("\(cell.setName.capitalized) — \(cell.poseLabel.lowercased())")
                 .font(.headline)
                 .padding(.top, 20)
 
-            Image(decorative: item.image, scale: 1, orientation: .up)
-                .resizable()
-                .interpolation(.medium)
-                .scaledToFit()
-                .frame(maxWidth: 280, maxHeight: 280)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            if let sidecar = seat.sidecar {
+                sidecarPicture(sidecar, maxSide: 280, cornerRadius: 16)
+            }
 
-            Text(item.capturedAt.map { "Captured \($0.formatted(.dateTime.day().month(.wide).year()))" }
-                 ?? "Capture date not recorded")
+            Text(provenanceLine(isTaught: isTaught, capturedAt: seat.capturedAt))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 
-            Text("This is the exact crop \(person.name)'s recognition was learned from. It is stored encrypted on this phone only.")
+            Text(storedPictureCopy(for: seat.sidecar))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
 
-            Button("Close") { expandedCrop = nil }
+            Button("Close") { expandedCell = nil }
                 .font(.footnote)
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .padding(.bottom, 16)
         }
         .presentationDetents([.medium])
+    }
+
+    /// The solo look's provenance line: enrolled sweep captures keep the established "Captured ..." copy;
+    /// a taught capture names its provenance ("Taught from a photo · ..."), the unknown date told honestly.
+    private func provenanceLine(isTaught: Bool, capturedAt: Date?) -> String {
+        if isTaught {
+            return "Taught from a photo · \(Self.plainDate(capturedAt) ?? "date not recorded")"
+        }
+        return Self.plainDate(capturedAt).map { "Captured \($0)" } ?? "Capture date not recorded"
+    }
+
+    /// The expanded CONTESTED cell (item 8): both seats side by side — the enrolled sweep capture and the
+    /// taught correction, each with its provenance and date — with per-picture actions: Re-take under the
+    /// sweep (re-records that pose via the selected set's scoped recapture) and Remove under the taught
+    /// picture (destructive, confirmed, crypto-shreds the crop with the capture). Honest copy throughout;
+    /// a failed removal is surfaced loudly, never swallowed.
+    private func contestedTwoUpSheet(_ cell: ExpandedCell,
+                                     sweep: ExpandedCell.Seat,
+                                     taught: ExpandedCell.Seat) -> some View {
+        VStack(spacing: 16) {
+            Text("\(cell.setName.capitalized) — \(cell.poseLabel.lowercased())")
+                .font(.headline)
+                .padding(.top, 20)
+
+            Text("This look has two pictures on file: the one recorded at enrolment and the one you taught from a photo. Recognition uses both.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+
+            HStack(alignment: .top, spacing: 20) {
+                seatColumn(seat: sweep,
+                           caption: "Enrolled · \(Self.plainDate(sweep.capturedAt) ?? "date not recorded")") {
+                    // Re-take re-records this pose by re-running the selected set's scoped pass (see the
+                    // navigationDestination comment: single-pose pre-targeting fights the state machine).
+                    Button {
+                        pendingRecapture = true
+                        expandedCell = nil
+                    } label: {
+                        Label("Re-take", systemImage: "arrow.triangle.2.circlepath.camera")
+                            .font(.footnote)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                seatColumn(seat: taught,
+                           caption: "Taught · \(Self.plainDate(taught.capturedAt) ?? "date not recorded")") {
+                    Button(role: .destructive) {
+                        confirmRemoveTaught = true
+                    } label: {
+                        Label("Remove", systemImage: "trash")
+                            .font(.footnote)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(.horizontal, 24)
+
+            Button("Close") { expandedCell = nil }
+                .font(.footnote)
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 16)
+        }
+        .presentationDetents([.medium])
+        .confirmationDialog("Remove this taught look? Its picture is deleted.",
+                            isPresented: $confirmRemoveTaught, titleVisibility: .visible) {
+            Button("Remove taught look", role: .destructive) {
+                removeTaughtCapture(taught)
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        // A FAILED removal fails loud (no silent fallback): the look is still on file and we say so.
+        .alert("Couldn't remove this look",
+               isPresented: Binding(get: { removeFailure != nil },
+                                    set: { if !$0 { removeFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(removeFailure ?? "")
+        }
+    }
+
+    /// One column of the two-up: the seat's picture (or an honest "no stored picture" placeholder), its
+    /// provenance caption, and its per-picture action beneath.
+    private func seatColumn(seat: ExpandedCell.Seat, caption: String,
+                            @ViewBuilder action: () -> some View) -> some View {
+        VStack(spacing: 8) {
+            if let sidecar = seat.sidecar {
+                sidecarPicture(sidecar, maxSide: 130, cornerRadius: 12)
+            } else {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 130, height: 130)
+                    .overlay(
+                        Text("No stored picture")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    )
+            }
+            Text(caption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            action()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// Remove a taught (correction) capture — the steward-control path: `RosterStore.removeCapture`
+    /// drops the embedding and crypto-shreds its sidecar; the card refreshes from the store. A store
+    /// error is surfaced loudly (the alert above), never swallowed.
+    private func removeTaughtCapture(_ seat: ExpandedCell.Seat) {
+        do {
+            try store.removeCapture(personID: person.id, captureID: seat.captureID)
+            if let updated = store.all().first(where: { $0.id == person.id }) {
+                person = updated
+            }
+            reloadCrops()
+            onChange()
+            expandedCell = nil
+        } catch {
+            removeFailure = "Nothing was removed — the roster could not be updated. (\(String(describing: error)))"
+        }
     }
 
     /// The recapture-row label for one of the person's sets: "Recapture face" for the base set (no eyewear
