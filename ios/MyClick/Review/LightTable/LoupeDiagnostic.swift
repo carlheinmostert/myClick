@@ -40,6 +40,10 @@ enum LoupeDiagnostic {
         // GeometryReader reports at the inspectOverlay depth. The fix story assumes nested == .zero on device
         // exactly as on the sim; if it doesn't, the threaded path is feeding the wrong numbers.
         let screen: [String: Double]
+        // The TRUE screen size the loupe actually laid out against (`LoupeFrame.loupeScreenSize` output): the host
+        // size when the nested reader's `screen` disagrees (device), else the nested `screen` (sim). The wave-6
+        // restructure lays EVERYTHING against this, so a reader can compare the chrome's region-local extent to it.
+        let resolvedScreen: [String: Double]
         let threadedSafeArea: [String: Double]
         let nestedSafeArea: [String: Double]
 
@@ -68,12 +72,21 @@ enum LoupeDiagnostic {
         // The resolved on-screen frames of the chrome (item 12 exit xmark + item 25 frame chip), reported up via
         // GeometryReader preferences in the loupe's own coordinate space. `.null` (all NaN) means the element
         // never rendered a frame — the smoking gun for item 12 if the exit disc is missing.
+        //
+        // EACH CHROME RECT IS REPORTED IN BOTH SPACES (issue #153 item 22 wave-6 — unambiguous assertions). The
+        // `…Rect` fields are in LOUPE (true-glass) space, which after the restructure spans the real glass; the
+        // `…RectRegionLocal` companions subtract the region origin so a reader can assert containment directly
+        // against `frameRegion.size` (x>=0 && x+w<=frameRegion.w) without re-deriving the offset.
         let exitButtonRect: [String: Double]
+        let exitButtonRectRegionLocal: [String: Double]
         let frameChipRect: [String: Double]
+        let frameChipRectRegionLocal: [String: Double]
 
         // The photo layer's actual on-screen extent (the drawn Image's frame in loupe space) — what the picture
-        // REALLY occupies, vs. what aspectFitRect predicts. A divergence here is item 22 made concrete.
+        // REALLY occupies, vs. what aspectFitRect predicts. A divergence here is item 22 made concrete. Reported in
+        // both loupe space and region-local (so `|photoLayerRectRegionLocal.midX - apertureMidX| < 2` is a direct read).
         let photoLayerRect: [String: Double]
+        let photoLayerRectRegionLocal: [String: Double]
 
         // Misc context to disambiguate which frame / how many.
         let frameNumber: String

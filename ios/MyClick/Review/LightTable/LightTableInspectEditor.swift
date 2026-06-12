@@ -275,82 +275,34 @@ struct LightTableInspectEditor: View {
             let screen = resolvedScreen(geo.size)
             let region = frameRegion(in: screen)
             ZStack {
-                // FROSTED BACKDROP — never opaque black. Edge-to-edge behind the inset frame; it shows AROUND
-                // the frame (the safe-edge margins + during the entry grow / exit / dismiss), dimming toward
-                // clear as a dismiss develops so the table behind reads as rising back up.
+                // FROSTED BACKDROP — never opaque black. The ONLY thing that lays out in the phantom space: it
+                // fills edge-to-edge behind the inset frame (`geo.size` on device is the inflated width, but the
+                // backdrop is a plain fill, so a too-wide fill behind the centred container is harmless — it just
+                // over-paints into the off-glass margin the screen never shows). It shows AROUND the frame (the
+                // safe-edge margins + during the entry grow / exit / dismiss), dimming toward clear as a dismiss
+                // develops so the table behind reads as rising back up.
                 FrostedViewfinderBackdrop(frame: liveFrame)
                     .opacity(backdropOpacity)
 
-                // The frame reel: the centred screen-shaped frame plus, at fit, its neighbours peeking in as
-                // the loupe-slide drags. The WHOLE reel carries the entry/exit/dismiss `frameScale`, and is
-                // positioned at the safe-inset region's centre.
-                frameReel(in: region.size)
-                    .frame(width: region.size.width, height: region.size.height)
-                    .position(x: region.midX, y: region.midY)
-
-                // Chrome: the close control is pinned in the safe area; the reset-to-fit control floats
-                // trailing only while the photo is zoomed. Both ride above the frame.
-                chrome
+                // THE TRUE-GLASS CONTAINER (issue #153 item 22 wave-6 — the phantom-geometry CLOSER). EVERYTHING
+                // the user sees and touches inside the loupe — the reel, the chrome row (exit disc + reset), the
+                // photo layer, the markers, the named coordinate space, the gestures, AND the diagnostic reporters —
+                // lives in ONE container sized to the TRUE glass (`screen`, never `geo.size`) and `.position`-centred
+                // inside the phantom geo. WHY ONE CONTAINER: the previous build sized the OUTER ZStack to the true
+                // glass but then `.position`-expanded THAT whole stack (named space included) to fill the phantom
+                // `geo`, so `.coordinateSpace(loupeSpace)` spanned 583.5pt and the chrome's trailing `Spacer()` +
+                // every `frame(in: .named(loupeSpace))` reporter measured against the phantom width — the exit disc
+                // landed at x≈555 (right edge ≈601, ~109pt past the centred container's real right edge) and the
+                // photo layer mid-X fell at 165 instead of the region centre. Pulling the backdrop OUT to the phantom
+                // level and giving the reel + chrome their OWN true-glass-sized container — with the named space, the
+                // gestures, and the reporters applied to THAT container (which really is `screen.width` wide) —
+                // makes the loupe space span the real glass, so the trailing-aligned disc seats `chromeCornerInset`
+                // in from the REAL right edge and the photo centres on the region. The `.position` only re-anchors
+                // this true-glass container's CENTRE at the phantom geo centre (the width-scalar-only hypothesis: the
+                // geo centre still maps to the physical screen centre); on the sim, where `geo.size == screen`, it is
+                // a no-op centre-in-itself.
+                trueGlass(screen: screen, region: region, geo: geo)
             }
-            // The container is the TRUE glass (item 22), NOT `geo.size` — so the trailing-aligned exit disc lands
-            // inside the real right edge instead of off it, and the reel/aperture centre on the real width.
-            .frame(width: screen.width, height: screen.height)
-            // EXPLICIT CENTRING ON THE GEO CENTRE (item 22 robustness). When the nested reader inflates the width
-            // (device: `geo.size ~= 583.5` vs the real `screen ~= 402`), a bare `.frame(screen.width)` leaves
-            // SwiftUI to CENTRE the smaller container inside the larger reported `geo.size` — behaviour that is
-            // implicit and version-dependent, and the exact thing the review flagged as unverified. We pin it
-            // ourselves: position the true-glass container's CENTRE at the nested geo's centre. The diagnostic
-            // hypothesis is that only the width SCALAR is wrong — the geo centre still maps to the physical screen
-            // centre (height is near-honest) — so anchoring the centre lands the reel + chrome on the real glass
-            // deterministically, the SAME discipline the reel already uses internally (`region.midX`). On the sim,
-            // where `geo.size == screen`, this is a no-op centre-in-itself. `-LoupeDiagnostic` still confirms on
-            // the real glass that `photoLayerRect.midX == aperture midX`. `.position` expands to fill `geo`, so the
-            // named coordinate space below spans the full reader and the handle-rect routing stays self-consistent.
-            .position(x: geo.size.width / 2, y: geo.size.height / 2)
-            // The loupe's own coordinate space — the handle frames (and the gesture start locations) are
-            // resolved in THIS space, so the container drag can compare a drag-start point against the
-            // selected handles' on-screen rects regardless of the zoom/pan transforms in between.
-            .coordinateSpace(name: Self.loupeSpace)
-            // Collect the rendered MOVE/RESIZE handle frames (reported in `loupeSpace`) so the container drag
-            // knows where they are. Only the selected face emits them; cleared to `.null` when none is selected.
-            .onPreferenceChange(HandleFramePreference.self) { frames in
-                moveHandleRect = frames[.move] ?? .null
-                resizeHandleRect = frames[.resize] ?? .null
-            }
-            #if DEBUG
-            // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Capture this nested GeometryReader's OWN
-            // safe-area reading (the hypothesis: it diverges from the threaded `safeArea` on device), collect the
-            // chrome element frames the loupe reports, and write the one-shot JSON dump after the original
-            // decrypts + the first layout settles. All gated on the launch arg inside the helpers — no-op in
-            // normal builds.
-            .onAppear { if LoupeDiagnostic.enabled { diagNestedSafeArea = geo.safeAreaInsets } }
-            .onChange(of: geo.safeAreaInsets) { _, new in if LoupeDiagnostic.enabled { diagNestedSafeArea = new } }
-            .onPreferenceChange(LoupeChromeFramePreference.self) { frames in
-                if LoupeDiagnostic.enabled {
-                    diagChromeFrames = frames
-                    writeDiagnosticIfReady(geo: geo, region: region)
-                }
-            }
-            .onChange(of: original != nil) { _, _ in
-                if LoupeDiagnostic.enabled { writeDiagnosticIfReady(geo: geo, region: region) }
-            }
-            #endif
-            // GESTURE EXCLUSIVITY. A full-screen hit shape under a high-priority gesture set means the
-            // overlay owns EVERY touch — nothing leaks to the strip's pan/hit-band underneath while the
-            // loupe is up. The host also stops mounting the strip's gesture while `inspecting != nil`, so
-            // this is belt-and-braces: even the empty backdrop swallows the touch here.
-            //
-            // ONE drag gesture (not two): the slide and the pan are the SAME one-finger drag, branched on
-            // the live `zoom` inside the handler (at fit -> loupe-slide; zoomed -> pan). Two competing
-            // high-priority `DragGesture`s would let whichever recognised last STARVE the other. A single
-            // drag combined SIMULTANEOUSLY with the magnify keeps pinch + drag both alive; the double-tap is
-            // independent so it always resolves regardless of pinch/drag state.
-            .contentShape(Rectangle())
-            // The gestures map screen-space touches into the aperture against the TRUE glass (item 22), so the
-            // pinch/tap anchor lands where the finger actually is — `geo.size` would skew the anchor by the same
-            // inflated width that mis-centred the photo.
-            .highPriorityGesture(dragAndPinchGesture(screen: screen, region: region))
-            .highPriorityGesture(doubleTapGesture(screen: screen, region: region))
         }
         .ignoresSafeArea()
         .onAppear {
@@ -361,6 +313,89 @@ struct LightTableInspectEditor: View {
         // for the frame now centred. The previous frame's pending edit was persisted in `commitSlide`
         // BEFORE the index advanced, so this only ever seeds a clean new frame.
         .onChange(of: frame.id) { _, _ in seed() }
+    }
+
+    // MARK: the true-glass container (issue #153 item 22 wave-6 — the single coordinate basis)
+
+    /// THE TRUE-GLASS CONTAINER — the ONE place every visual + interactive loupe element lays out, sized to the
+    /// REAL glass (`screen`) and `.position`-centred inside the phantom `geo`. The reel, the chrome row, the photo
+    /// layer, the markers, the named coordinate space, the gestures, and the diagnostic reporters ALL hang off this
+    /// `screen`-sized inner stack — so the loupe space spans the real width and nothing measures against the
+    /// phantom 583.5.
+    ///
+    /// ORDER IS LOAD-BEARING. `.coordinateSpace(loupeSpace)` (and the preference reporters that read it) are applied
+    /// to the inner stack BEFORE the `.position` — so the named space is established on a view that really is
+    /// `screen.width` wide, and `.position` only RE-ANCHORS that finished container's centre into the geo. The old
+    /// build applied the named space AFTER `.position`, which is why it spanned the phantom width. Keep the named
+    /// space + reporters + gestures INSIDE (before the `.position`); keep only the centre-anchoring `.position` last.
+    @ViewBuilder
+    private func trueGlass(screen: CGSize, region: CGRect, geo: GeometryProxy) -> some View {
+        ZStack {
+            // The frame reel: the centred screen-shaped frame plus, at fit, its neighbours peeking in as the
+            // loupe-slide drags. The WHOLE reel carries the entry/exit/dismiss `frameScale`, positioned at the
+            // safe-inset region's centre (region-local, so it centres on the true glass).
+            frameReel(in: region.size)
+                .frame(width: region.size.width, height: region.size.height)
+                .position(x: region.midX, y: region.midY)
+
+            // Chrome: the close control is pinned in the safe area; the reset-to-fit control floats trailing only
+            // while the photo is zoomed. Both ride above the frame, trailing-aligned against the TRUE glass width
+            // (the chrome HStack's `Spacer()` now runs to `screen.width`, not the phantom geo width).
+            chrome
+        }
+        // THE CONTAINER IS THE TRUE GLASS (item 22), NOT `geo.size`. Sizing the inner stack to `screen` here — and
+        // establishing the named space + gestures + reporters on THIS sized stack below, before the `.position` —
+        // is what makes the loupe space span the real glass: the trailing exit disc seats inside the real right
+        // edge, and the photo + chip centre on the region.
+        .frame(width: screen.width, height: screen.height)
+        // The loupe's own coordinate space — applied to the `screen`-sized stack ABOVE the `.position`, so the
+        // handle frames, the chrome reporters, and the gesture start locations all resolve in TRUE-GLASS-local
+        // coordinates regardless of the zoom/pan transforms (and regardless of the phantom geo width).
+        .coordinateSpace(name: Self.loupeSpace)
+        // Collect the rendered MOVE/RESIZE handle frames (reported in `loupeSpace`) so the container drag knows
+        // where they are. Only the selected face emits them; cleared to `.null` when none is selected.
+        .onPreferenceChange(HandleFramePreference.self) { frames in
+            moveHandleRect = frames[.move] ?? .null
+            resizeHandleRect = frames[.resize] ?? .null
+        }
+        #if DEBUG
+        // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Capture this nested GeometryReader's OWN safe-area
+        // reading (the hypothesis: it diverges from the threaded `safeArea` on device), collect the chrome element
+        // frames the loupe reports IN THE TRUE-GLASS SPACE, and write the one-shot JSON dump after the original
+        // decrypts + the first layout settles. All gated on the launch arg inside the helpers — no-op in normal
+        // builds.
+        .onAppear { if LoupeDiagnostic.enabled { diagNestedSafeArea = geo.safeAreaInsets } }
+        .onChange(of: geo.safeAreaInsets) { _, new in if LoupeDiagnostic.enabled { diagNestedSafeArea = new } }
+        .onPreferenceChange(LoupeChromeFramePreference.self) { frames in
+            if LoupeDiagnostic.enabled {
+                diagChromeFrames = frames
+                writeDiagnosticIfReady(geo: geo, region: region)
+            }
+        }
+        .onChange(of: original != nil) { _, _ in
+            if LoupeDiagnostic.enabled { writeDiagnosticIfReady(geo: geo, region: region) }
+        }
+        #endif
+        // GESTURE EXCLUSIVITY. A full-screen hit shape under a high-priority gesture set means the container owns
+        // EVERY touch — nothing leaks to the strip's pan/hit-band underneath while the loupe is up. The host also
+        // stops mounting the strip's gesture while `inspecting != nil`, so this is belt-and-braces.
+        //
+        // ONE drag gesture (not two): the slide and the pan are the SAME one-finger drag, branched on the live
+        // `zoom` inside the handler (at fit -> loupe-slide; zoomed -> pan). A single drag combined SIMULTANEOUSLY
+        // with the magnify keeps pinch + drag both alive; the double-tap is independent so it always resolves.
+        .contentShape(Rectangle())
+        // The gestures map screen-space touches into the aperture against the TRUE glass (item 22), so the
+        // pinch/tap anchor lands where the finger actually is.
+        .highPriorityGesture(dragAndPinchGesture(screen: screen, region: region))
+        .highPriorityGesture(doubleTapGesture(screen: screen, region: region))
+        // EXPLICIT CENTRING ON THE GEO CENTRE (item 22 robustness). When the nested reader inflates the width
+        // (device: `geo.size ~= 583.5` vs the real `screen ~= 402`), a bare `.frame(screen.width)` would leave
+        // SwiftUI to implicitly centre the smaller container inside the larger phantom `geo` — version-dependent.
+        // We pin it: position the FINISHED true-glass container's CENTRE at the nested geo's centre. Crucially this
+        // is applied AFTER the named space + reporters, so the loupe space already spans the real glass and the
+        // `.position` only re-anchors the whole container — it does NOT re-expand the named space. On the sim,
+        // where `geo.size == screen`, this is a no-op centre-in-itself.
+        .position(x: geo.size.width / 2, y: geo.size.height / 2)
     }
 
     // MARK: the frame reel (centred full-screen frame + sliding neighbours)
@@ -1238,6 +1273,19 @@ struct LightTableInspectEditor: View {
     #if DEBUG
     // MARK: device-truth diagnostic dump (issue #153 items 22 / 12 / 25 — launch-arg gated, DEBUG only)
 
+    /// Project a loupe-space (true-glass-local) rect into REGION-LOCAL coordinates by subtracting the region origin
+    /// (issue #153 item 22 wave-6 — both-space assertions). After the wave-6 restructure the loupe space spans the
+    /// real glass, so a chrome rect's region-local x is its loupe-space x minus `region.minX`, y minus `region.minY`
+    /// — letting a reader assert containment directly against `region.size`. A `.null`/non-finite rect passes through
+    /// `.null` (the NaN arithmetic preserves the never-rendered signal).
+    private func regionLocal(_ rect: CGRect, region: CGRect) -> CGRect {
+        guard rect.width.isFinite, rect.height.isFinite, rect.origin.x.isFinite, rect.origin.y.isFinite else {
+            return .null
+        }
+        return CGRect(x: rect.minX - region.minX, y: rect.minY - region.minY,
+                      width: rect.width, height: rect.height)
+    }
+
     /// Assemble + write the one-shot device-truth dump once the loupe has laid out and the original has been
     /// decided (decrypted, or confirmed view-only). Re-entrant guard via `diagWritten`; collects EVERY geometry
     /// value the loupe seams read — both safe-area readings, the region, the aperture, the displayed image's pixel
@@ -1255,9 +1303,19 @@ struct LightTableInspectEditor: View {
         let fit = aspectFitRect(imageSize: displayedImageSize, in: aperture)
         let isoFmt = ISO8601DateFormatter()
 
+        // BOTH-SPACE CHROME RECTS (issue #153 item 22 wave-6 — unambiguous assertions). The reporters measure in the
+        // loupe (true-glass) space; after the wave-6 restructure that space spans the real glass (0…screen.width).
+        // We ALSO project each chrome rect into REGION-LOCAL coordinates (subtract the region origin) so a reader can
+        // assert "x>=0 && x+w<=region.width" directly against the region the film/aperture/fit are all expressed in,
+        // without re-deriving the loupe-space offset. `.null` survives the shift as `.null` (NaN-bearing).
+        let exitLoupe = diagChromeFrames[.exit] ?? .null
+        let chipLoupe = diagChromeFrames[.chip] ?? .null
+        let photoLoupe = diagChromeFrames[.photo] ?? .null
+
         let snapshot = LoupeDiagnostic.Snapshot(
             capturedAt: isoFmt.string(from: Date()),
             screen: LoupeDiagnostic.s(geo.size),
+            resolvedScreen: LoupeDiagnostic.s(resolvedScreen(geo.size)),
             threadedSafeArea: LoupeDiagnostic.i(safeArea),
             nestedSafeArea: LoupeDiagnostic.i(diagNestedSafeArea),
             frameRegion: LoupeDiagnostic.r(region),
@@ -1270,9 +1328,12 @@ struct LightTableInspectEditor: View {
             fitZoom: Double(fitZoom),
             zoom: Double(zoom),
             frameScale: Double(frameScale),
-            exitButtonRect: LoupeDiagnostic.r(diagChromeFrames[.exit] ?? .null),
-            frameChipRect: LoupeDiagnostic.r(diagChromeFrames[.chip] ?? .null),
-            photoLayerRect: LoupeDiagnostic.r(diagChromeFrames[.photo] ?? .null),
+            exitButtonRect: LoupeDiagnostic.r(exitLoupe),
+            exitButtonRectRegionLocal: LoupeDiagnostic.r(regionLocal(exitLoupe, region: region)),
+            frameChipRect: LoupeDiagnostic.r(chipLoupe),
+            frameChipRectRegionLocal: LoupeDiagnostic.r(regionLocal(chipLoupe, region: region)),
+            photoLayerRect: LoupeDiagnostic.r(photoLoupe),
+            photoLayerRectRegionLocal: LoupeDiagnostic.r(regionLocal(photoLoupe, region: region)),
             frameNumber: frameNumber,
             positionLabel: positionLabel,
             negativeCount: session.negativeFrames.count,
