@@ -66,10 +66,13 @@ struct CorrectionService: FaceCorrecting {
     /// persisted under, ADR-0007), or nil when the budget evicted it immediately — nothing landed, so no
     /// sidecar may be written.
     let appendCorrection: (_ personID: UUID, _ capture: CorrectedCapture) throws -> UUID?
-    /// Persists the taught capture's encrypted face-crop sidecar (ADR-0007 / PROTOCOL §4.8): the aligned
-    /// matcher crop's JPEG bytes, keyed by the surviving capture's id. Called ON SUCCESSFUL TEACH ONLY —
-    /// a refused/evicted/failed correction stores no image. nil disables sidecar persistence (tests).
-    let persistSidecar: ((_ jpegData: Data, _ captureID: UUID) -> Void)?
+    /// Persists the taught capture's encrypted face-crop sidecar (ADR-0007 / PROTOCOL §4.8 as amended
+    /// 2026-06-11): the SUBJECT-MASKED context crop around the confirmed face (everything outside the
+    /// face's expanded box blurred before persistence), with the matcher rect locating the aligned crop
+    /// within it — or the bare aligned matcher crop with a nil rect when no mask could be rendered (the
+    /// §4.8 fallback). Keyed by the surviving capture's id. Called ON SUCCESSFUL TEACH ONLY — a
+    /// refused/evicted/failed correction stores no image. nil disables sidecar persistence (tests).
+    let persistSidecar: ((_ jpegData: Data, _ captureID: UUID, _ matcherRect: CGRect?) -> Void)?
     /// Fired after a capture is successfully folded into the roster (the `.taught` path only). The owner
     /// hooks the live roster refresh here (spec §14 / finding 9): the viewfinder + capture pipeline must see
     /// the new template immediately, or the corrected child is re-obscured on the very next shot.
@@ -113,7 +116,7 @@ struct CorrectionService: FaceCorrecting {
          faceDetector: FaceDetecting = FaceDetector(),
          scorer: CaptureQualityScorer = CaptureQualityScorer(),
          appendCorrection: @escaping (_ personID: UUID, _ capture: CorrectedCapture) throws -> UUID?,
-         persistSidecar: ((_ jpegData: Data, _ captureID: UUID) -> Void)? = nil,
+         persistSidecar: ((_ jpegData: Data, _ captureID: UUID, _ matcherRect: CGRect?) -> Void)? = nil,
          onTaught: @escaping () -> Void = {}) {
         self.pipeline = pipeline
         self.faceDetector = faceDetector
@@ -124,6 +127,9 @@ struct CorrectionService: FaceCorrecting {
     }
 
     private let faceDetector: FaceDetecting
+    /// The subject-only blur compositor (spec §10): the taught capture's sidecar is the masked context
+    /// crop around the CONFIRMED face — the same mask enrolment applies to its snapshots and sidecars.
+    private let subjectBlur = SubjectBlurCompositor()
 
     /// The outcome of a teach attempt. The un-blur is the caller's job and tracks the outcome: every
     /// confirmed-face case still un-blurs (identity is the user's assertion), but `.faceNotConfirmed` must
@@ -203,16 +209,26 @@ struct CorrectionService: FaceCorrecting {
                                        occludesEyes: !eyesAligned)    // conservative: tighten-only
         do {
             let survivingID = try appendCorrection(personID, capture)
-            // Sidecar on SUCCESSFUL teach only (ADR-0007): the capture landed, so its aligned matcher
-            // crop — already in memory, the exact image the embedding came from — is sealed into the
-            // encrypted sidecar under the surviving capture's id. A budget-evicted correction (nil id)
-            // stored nothing on the roster, so it stores no image either. The JPEG plaintext buffer is
-            // zeroed the moment the sealed write returns. A sidecar write failure is logged loudly by
-            // the wiring; it never fails the teach (the capture itself landed).
-            if let survivingID, let persistSidecar,
-               var jpeg = try? ImageCodec.encodeJPEG(aligned, quality: Self.sidecarJPEGQuality) {
-                persistSidecar(jpeg, survivingID)
-                jpeg.resetBytes(in: 0..<jpeg.count)   // zero the local plaintext buffer
+            // Sidecar on SUCCESSFUL teach only (ADR-0007 / PROTOCOL §4.8 as amended 2026-06-11): the
+            // capture landed, so its sidecar image is sealed under the surviving capture's id — the
+            // SUBJECT-MASKED context crop around the CONFIRMED face from the in-memory original (box-
+            // based: everything outside the face's expanded box blurred, feathered; no segmentation),
+            // with the matcher rect locating the aligned crop within it. The unmasked context never
+            // outlives `maskedContext` — masking happens before any encode, so an unmasked context can
+            // never be persisted. If the mask cannot be rendered, fall back to the protocol's named
+            // minimum: the bare tight aligned matcher crop (nil rect — the legacy full-bleed form). A
+            // budget-evicted correction (nil id) stored nothing on the roster, so it stores no image
+            // either. Each JPEG plaintext buffer is zeroed the moment the sealed write returns. A
+            // sidecar write failure is logged loudly by the wiring; it never fails the teach.
+            if let survivingID, let persistSidecar {
+                if let masked = subjectBlur.maskedContext(frame: original, faceBox: box.rect),
+                   var jpeg = try? ImageCodec.encodeJPEG(masked.image, quality: Self.sidecarJPEGQuality) {
+                    persistSidecar(jpeg, survivingID, masked.matcherRect)
+                    jpeg.resetBytes(in: 0..<jpeg.count)   // zero the local plaintext buffer
+                } else if var jpeg = try? ImageCodec.encodeJPEG(aligned, quality: Self.sidecarJPEGQuality) {
+                    persistSidecar(jpeg, survivingID, nil)
+                    jpeg.resetBytes(in: 0..<jpeg.count)   // zero the local plaintext buffer
+                }
             }
             onTaught()   // the roster changed: let the owner refresh the live snapshot (finding 9)
             return .taught

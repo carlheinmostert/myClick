@@ -694,12 +694,14 @@ final class RosterStoreTests: XCTestCase {
         private(set) var shredded: [Set<UUID>] = []
         private(set) var reconciledWith: [Set<UUID>] = []
         var allShredded: Set<UUID> { shredded.reduce(into: Set<UUID>()) { $0.formUnion($1) } }
-        func put(_ jpegData: Data, forCaptureID id: UUID) throws {}
-        func loadImage(forCaptureID id: UUID) throws -> CGImage { throw StoreError.itemNotFound(id) }
+        func put(_ jpegData: Data, forCaptureID id: UUID, matcherRect: CGRect?) throws {}
+        func loadSidecar(forCaptureID id: UUID) throws -> SidecarImage {
+            throw StoreError.itemNotFound(id)
+        }
         func hasSidecar(forCaptureID id: UUID) -> Bool { false }
         func shred(captureIDs: Set<UUID>) { shredded.append(captureIDs) }
         func reconcile(liveCaptureIDs: Set<UUID>) { reconciledWith.append(liveCaptureIDs) }
-        func loadImageForReEmbedding(forCaptureID id: UUID) throws -> CGImage {
+        func loadForReEmbedding(forCaptureID id: UUID) throws -> SidecarImage {
             throw StoreError.itemNotFound(id)
         }
         func stats() -> (count: Int, bytes: Int) { (0, 0) }

@@ -200,9 +200,10 @@ struct PersonDetailView: View {
     @State private var editedName: String
     @FocusState private var nameFocused: Bool
 
-    /// Decrypted sidecar crops by capture id, loaded when the screen appears and RELEASED when it
-    /// disappears (the in-memory exposure lasts only while the owner is actually looking).
-    @State private var crops: [UUID: CGImage] = [:]
+    /// Decrypted sidecars by capture id (image + matcher rect), loaded when the screen appears and
+    /// RELEASED when it disappears (the in-memory exposure lasts only while the owner is actually
+    /// looking).
+    @State private var crops: [UUID: SidecarImage] = [:]
     /// Which set's constellation the card is showing (the card chips, item 8's unification):
     /// `nil` = the bare base set — the default selection.
     @State private var selectedSetVariant: String?
@@ -227,7 +228,7 @@ struct PersonDetailView: View {
     private struct ExpandedCell: Identifiable {
         struct Seat {
             let captureID: UUID
-            let image: CGImage?
+            let sidecar: SidecarImage?
             let capturedAt: Date?
         }
         let id: UUID            // the front capture's id
@@ -288,8 +289,10 @@ struct PersonDetailView: View {
 
             Section("Face") {
                 // The honest post-ADR-0007 claim, in the founder voice: the math signature plus exactly
-                // one small encrypted crop per look, device-local, lifecycle-locked to its capture.
-                Text("\(person.captures.count) looks on file. Each look is a math signature plus one small encrypted face crop — the exact crop it was learned from. Crops never leave this phone: encrypted at rest, excluded from backups, and deleted the moment their look is replaced or removed.")
+                // one small encrypted picture per look, device-local, lifecycle-locked to its capture.
+                // Since the b2 wave the picture is the masked context crop, so the wording covers both
+                // forms honestly: the learned crop, with anything around it blurred.
+                Text("\(person.captures.count) looks on file. Each look is a math signature plus one small encrypted picture — the crop it was learned from, with anything around it blurred. Pictures never leave this phone: encrypted at rest, excluded from backups, and deleted the moment their look is replaced or removed.")
                     .font(.footnote).foregroundStyle(.secondary)
 
                 // Variant-aware breakdown: name each set and its sweep count, plus the taught count when
@@ -420,7 +423,7 @@ struct PersonDetailView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(pose.label): enrolled look with a taught look behind it. Tap to see both.")
-        } else if let solo = sweep ?? taught, let image = crops[solo.id] {
+        } else if let solo = sweep ?? taught, let sidecar = crops[solo.id] {
             Button {
                 expandedCell = ExpandedCell(id: solo.id,
                                             poseLabel: pose.label,
@@ -428,7 +431,7 @@ struct PersonDetailView: View {
                                             sweep: seat(for: sweep),
                                             taught: seat(for: taught))
             } label: {
-                cropCard(image, side: side)
+                cropCard(sidecar, side: side)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(pose.label) crop. Tap to see it up close.")
@@ -440,11 +443,11 @@ struct PersonDetailView: View {
     }
 
     /// The capture holding one SEAT of the cell, as the expanded sheet carries it: its id, its decrypted
-    /// crop when one is stored, and its capture date (nil = the honest "date not recorded" sentinel).
+    /// sidecar when one is stored, and its capture date (nil = the honest "date not recorded" sentinel).
     private func seat(for capture: QualityCapture?) -> ExpandedCell.Seat? {
         guard let capture else { return nil }
         return ExpandedCell.Seat(captureID: capture.id,
-                                 image: crops[capture.id],
+                                 sidecar: crops[capture.id],
                                  capturedAt: capture.hasKnownCaptureDate ? capture.capturedAt : nil)
     }
 
@@ -452,8 +455,8 @@ struct PersonDetailView: View {
     /// OPAQUE dashed card (opaque so the front card still occludes the one peeking behind it).
     @ViewBuilder
     private func seatCard(for capture: QualityCapture, pose: EnrolmentPose, side: CGFloat) -> some View {
-        if let image = crops[capture.id] {
-            cropCard(image, side: side)
+        if let sidecar = crops[capture.id] {
+            cropCard(sidecar, side: side)
         } else {
             dashedCell(pose: pose, side: side)
                 .background(Color(.systemBackground),
@@ -461,17 +464,64 @@ struct PersonDetailView: View {
         }
     }
 
-    /// The standard crop card: the stored sidecar crop clipped to the cell shape, neutral stroke.
-    private func cropCard(_ image: CGImage, side: CGFloat) -> some View {
-        Image(decorative: image, scale: 1, orientation: .up)
-            .resizable()
-            .scaledToFill()
-            .frame(width: side, height: side)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(Color.primary.opacity(0.25), lineWidth: 1)
-            )
+    /// The standard crop card: the stored sidecar image clipped to the cell shape, neutral stroke. A
+    /// wide masked sidecar (b2) carries a matcher rect, drawn as the shared dashed marker so even the
+    /// small cell shows what recognition actually learned from; a legacy tight crop (nil rect) renders
+    /// full-bleed with no marker, exactly as before.
+    private func cropCard(_ sidecar: SidecarImage, side: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            Image(decorative: sidecar.image, scale: 1, orientation: .up)
+                .resizable()
+                .scaledToFill()
+                .frame(width: side, height: side)
+                .clipped()
+            if let rect = sidecar.matcherRect {
+                MatcherCropMarker(rect: rect,
+                                  imageSize: CGSize(width: sidecar.image.width,
+                                                    height: sidecar.image.height),
+                                  displaySize: CGSize(width: side, height: side),
+                                  fill: true)
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.primary.opacity(0.25), lineWidth: 1)
+        )
+    }
+
+    /// An expanded sidecar picture, scaled to fit a `maxSide` square: the stored image with the shared
+    /// dashed matcher-crop marker over it when a matcher rect is on file (a wide masked b2 sidecar). A
+    /// legacy tight crop (nil rect) renders full-bleed with no marker, exactly as before. The frame is
+    /// computed explicitly (not `scaledToFit` in a flexible frame) so the marker's display mapping is
+    /// exact.
+    private func sidecarPicture(_ sidecar: SidecarImage, maxSide: CGFloat,
+                                cornerRadius: CGFloat) -> some View {
+        let imageSize = CGSize(width: sidecar.image.width, height: sidecar.image.height)
+        let scale = maxSide / max(imageSize.width, imageSize.height, 1)
+        let display = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+        return ZStack(alignment: .topLeading) {
+            Image(decorative: sidecar.image, scale: 1, orientation: .up)
+                .resizable()
+                .interpolation(.medium)
+                .frame(width: display.width, height: display.height)
+            if let rect = sidecar.matcherRect {
+                MatcherCropMarker(rect: rect, imageSize: imageSize, displaySize: display, fill: false)
+            }
+        }
+        .frame(width: display.width, height: display.height)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+
+    /// The expanded look's honest stored-picture line. A wide masked sidecar names the dashed box as
+    /// the learned crop and says plainly that everything around it is blurred; a legacy tight crop (or
+    /// no stored picture) keeps the established exact-crop wording. Founder voice — plain, warm, honest.
+    private func storedPictureCopy(for sidecar: SidecarImage?) -> String {
+        if sidecar?.matcherRect != nil {
+            return "The dashed box is what \(person.name)'s recognition learned from. The rest of the picture is blurred and kept only for context. It is stored encrypted on this phone only."
+        }
+        return "This is the exact crop \(person.name)'s recognition was learned from. It is stored encrypted on this phone only."
     }
 
     /// The dashed no-stored-crop affordance (pre-sidecar enrolment, or a never-filled cell).
@@ -497,14 +547,14 @@ struct PersonDetailView: View {
             ?? EnrolledPerson.CaptureSet(variant: nil, count: 0, sweepCount: 0)
     }
 
-    /// Decrypt every capture's sidecar crop (when one exists) into view state for the gallery. Missing
+    /// Decrypt every capture's sidecar (when one exists) into view state for the gallery. Missing
     /// sidecars are simply absent — the cell shows the dashed placeholder; a decrypt FAILURE for a
     /// sidecar that should exist is loud in the store's own logs, never silently styled as "no crop".
     private func reloadCrops() {
         guard let sidecars = store.sidecars else { return }
-        var loaded: [UUID: CGImage] = [:]
+        var loaded: [UUID: SidecarImage] = [:]
         for capture in person.captures where sidecars.hasSidecar(forCaptureID: capture.id) {
-            loaded[capture.id] = try? sidecars.loadImage(forCaptureID: capture.id)
+            loaded[capture.id] = try? sidecars.loadSidecar(forCaptureID: capture.id)
         }
         crops = loaded
     }
@@ -543,20 +593,15 @@ struct PersonDetailView: View {
                 .font(.headline)
                 .padding(.top, 20)
 
-            if let image = seat.image {
-                Image(decorative: image, scale: 1, orientation: .up)
-                    .resizable()
-                    .interpolation(.medium)
-                    .scaledToFit()
-                    .frame(maxWidth: 280, maxHeight: 280)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            if let sidecar = seat.sidecar {
+                sidecarPicture(sidecar, maxSide: 280, cornerRadius: 16)
             }
 
             Text(provenanceLine(isTaught: isTaught, capturedAt: seat.capturedAt))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 
-            Text("This is the exact crop \(person.name)'s recognition was learned from. It is stored encrypted on this phone only.")
+            Text(storedPictureCopy(for: seat.sidecar))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -650,18 +695,13 @@ struct PersonDetailView: View {
         }
     }
 
-    /// One column of the two-up: the seat's crop (or an honest "no stored picture" placeholder), its
+    /// One column of the two-up: the seat's picture (or an honest "no stored picture" placeholder), its
     /// provenance caption, and its per-picture action beneath.
     private func seatColumn(seat: ExpandedCell.Seat, caption: String,
                             @ViewBuilder action: () -> some View) -> some View {
         VStack(spacing: 8) {
-            if let image = seat.image {
-                Image(decorative: image, scale: 1, orientation: .up)
-                    .resizable()
-                    .interpolation(.medium)
-                    .scaledToFit()
-                    .frame(maxWidth: 130, maxHeight: 130)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            if let sidecar = seat.sidecar {
+                sidecarPicture(sidecar, maxSide: 130, cornerRadius: 12)
             } else {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))

@@ -472,13 +472,16 @@ struct EnrolmentView: View {
     }
 
     #if MYCLICK_DEVELOPER
-    /// The dev live-score line, e.g. "score 62 / cutoff 50". The score is the harvest loop's per-frame
-    /// composite for the slot the current pose matches (nil -> "--"); the cutoff is the live capture
-    /// threshold the slider sets. 0...1 values rendered as 0-100 integers. Neutral, no colour.
+    /// The dev live-score line, e.g. "score 62 / cutoff 50 / blur 3.4ms". The score is the harvest
+    /// loop's per-frame composite for the slot the current pose matches (nil -> "--"); the cutoff is
+    /// the live capture threshold the slider sets; the blur figure is the last armed frame's
+    /// subject-only blur composite cost (absent until the first armed frame). 0...1 values rendered as
+    /// 0-100 integers. Neutral, no colour.
     private var liveScoreReadout: String {
         let scoreText = model.liveScore.map { String(Int(($0 * 100).rounded())) } ?? "--"
         let cutoffText = String(Int((settings.captureThreshold * 100).rounded()))
-        return "score \(scoreText) / cutoff \(cutoffText)"
+        let blurText = model.blurMillis.map { String(format: " / blur %.1fms", $0) } ?? ""
+        return "score \(scoreText) / cutoff \(cutoffText)\(blurText)"
     }
     #endif
 
@@ -1087,29 +1090,14 @@ private struct ReviewThumb: View {
         .buttonStyle(.plain)
     }
 
-    /// Draw the matcher-crop rectangle. `review.matcherRect` is in the snapshot's pixel coordinates;
-    /// `scaledToFill` maps the snapshot into `displaySize` with a uniform scale and centre crop, so we
-    /// apply the same transform to the marker. Dashed, single neutral stroke — no fill, no colour.
-    @ViewBuilder
+    /// Draw the matcher-crop rectangle via the SHARED marker (`MatcherCropMarker`), so the in-session
+    /// review and the roster gallery can never drift. `review.matcherRect` is in the snapshot's pixel
+    /// coordinates; the snapshot is shown `scaledToFill`, so the marker maps with the fill transform.
     private func matcherMarker(in displaySize: CGSize, review: SlotReview) -> some View {
-        let imgW = CGFloat(review.image.width)
-        let imgH = CGFloat(review.image.height)
-        if imgW > 0, imgH > 0 {
-            // scaledToFill: scale = max(dst/src) on each axis, then centre-crop the overflow.
-            let scale = max(displaySize.width / imgW, displaySize.height / imgH)
-            let offsetX = (displaySize.width - imgW * scale) / 2
-            let offsetY = (displaySize.height - imgH * scale) / 2
-            let r = review.matcherRect
-            let mapped = CGRect(x: r.minX * scale + offsetX,
-                                y: r.minY * scale + offsetY,
-                                width: r.width * scale,
-                                height: r.height * scale)
-            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .stroke(style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-                .foregroundStyle(.white)
-                .frame(width: mapped.width, height: mapped.height)
-                .position(x: mapped.midX, y: mapped.midY)
-        }
+        MatcherCropMarker(rect: review.matcherRect,
+                          imageSize: CGSize(width: review.image.width, height: review.image.height),
+                          displaySize: displaySize,
+                          fill: true)
     }
 
     /// A 0...1 score rendered as a 0-100 integer; "--" for the -1 unknown sentinel.

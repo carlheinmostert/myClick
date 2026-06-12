@@ -8,15 +8,27 @@ import os
 /// protocol so the roster store (shred + launch reconciliation), the enrolment/correction write paths
 /// (put), and the owner's gallery UI (loadImage) share a single store — and so tests can observe the
 /// shred lifecycle with a fake.
+/// One decrypted sidecar, as the gallery and the re-embedding seam consume it: the stored image —
+/// since the b2 wave the SUBJECT-MASKED CONTEXT CROP — plus the pixel rect of the tight aligned
+/// matcher crop within it. `matcherRect` is nil for a legacy tight-crop sidecar (pre-b2), which
+/// remains valid: the whole image IS the matcher crop, rendered full-bleed with no marker.
+struct SidecarImage {
+    let image: CGImage
+    let matcherRect: CGRect?
+}
+
 protocol CaptureSidecarStoring {
-    /// Persist one capture's aligned matcher-crop JPEG, keyed 1:1 by the capture's id. The bytes are
-    /// sealed under a fresh per-file content key (wrapped by the device store key) before they touch
-    /// disk; the caller zeroes its plaintext buffer after this returns. Re-putting the same id replaces.
-    func put(_ jpegData: Data, forCaptureID id: UUID) throws
+    /// Persist one capture's sidecar JPEG — the subject-masked context crop, or the bare aligned
+    /// matcher crop as the §4.8 fallback — keyed 1:1 by the capture's id. `matcherRect` locates the
+    /// tight aligned matcher crop within the stored image (its own pixel coords, top-left origin);
+    /// nil means the stored image IS the bare matcher crop (the legacy form). The bytes are sealed
+    /// under a fresh per-file content key (wrapped by the device store key) before they touch disk;
+    /// the caller zeroes its plaintext buffer after this returns. Re-putting the same id replaces.
+    func put(_ jpegData: Data, forCaptureID id: UUID, matcherRect: CGRect?) throws
     /// Decrypt one sidecar for ON-SCREEN DISPLAY TO THE CAPTURE'S OWNER in the roster/enrolment UI —
     /// decrypt-use (a) of exactly two named in PROTOCOL §4.8. The decoded image lives in memory only;
     /// views release it when they disappear.
-    func loadImage(forCaptureID id: UUID) throws -> CGImage
+    func loadSidecar(forCaptureID id: UUID) throws -> SidecarImage
     /// Whether a sidecar exists for this capture id (drives the gallery's crop-vs-dashed-placeholder
     /// affordance without decrypting anything).
     func hasSidecar(forCaptureID id: UUID) -> Bool
@@ -31,17 +43,22 @@ protocol CaptureSidecarStoring {
     func reconcile(liveCaptureIDs: Set<UUID>)
     /// NAMED SEAM, deliberately unused today: decrypt one sidecar for LOCAL RE-EMBEDDING when the
     /// embedding model is upgraded — decrypt-use (b) of the two named in PROTOCOL §4.8 (Carl's call,
-    /// 2026-06-11: re-embedding is a permitted use). The model-upgrade path that will call this does
-    /// not exist yet; this seam exists so that path never has to invent a new decrypt route.
-    func loadImageForReEmbedding(forCaptureID id: UUID) throws -> CGImage
+    /// 2026-06-11: re-embedding is a permitted use). Re-embedding reads the `matcherRect` region of a
+    /// masked-context sidecar, or the whole image of a bare-crop one. The model-upgrade path that will
+    /// call this does not exist yet; this seam exists so that path never has to invent a new decrypt route.
+    func loadForReEmbedding(forCaptureID id: UUID) throws -> SidecarImage
     /// Developer readout only: how many sidecars exist and their total ciphertext bytes on disk.
     func stats() -> (count: Int, bytes: Int)
 }
 
-/// On-device encrypted store for enrolment-capture face-crop sidecars (ADR-0007 / PROTOCOL §4.8).
+/// On-device encrypted store for enrolment-capture face-crop sidecars (ADR-0007 / PROTOCOL §4.8 as
+/// amended 2026-06-11).
 ///
-/// Each owned enrolment capture may carry exactly ONE stored image: the tight aligned matcher crop its
-/// embedding was computed from — never the full frame, never a wider context crop. The posture mirrors
+/// Each owned enrolment capture may carry exactly ONE stored image: the SUBJECT-MASKED context crop
+/// (everything outside the subject's area blurred BEFORE sealing — the spec §10 mask) with a
+/// `matcherRect` locating the tight aligned matcher crop within it, or — the fallback and the legacy
+/// pre-b2 form — the bare tight aligned matcher crop alone. Never the full frame, never an unmasked
+/// wider crop: an unmasked context image never exists on disk, on any path. The posture mirrors
 /// the encrypted pocket store wholesale (the same `BlobCrypto` AES-GCM sealing, the same per-file
 /// content key wrapped under a Keychain-held device store key, the same `EncryptedBlobStore` complete
 /// file protection + backup exclusion, the same journal-holds-the-wrapped-key crypto-shred):
@@ -60,12 +77,36 @@ protocol CaptureSidecarStoring {
 final class CaptureSidecarStore: CaptureSidecarStoring {
 
     /// One sidecar's metadata. Holds the wrapped content key — removing the record is the crypto-shred
-    /// (the key is gone, the blob becomes unrecoverable ciphertext).
-    private struct SidecarRecord: Codable, Equatable {
+    /// (the key is gone, the blob becomes unrecoverable ciphertext). Internal (not private) so the
+    /// journal-schema decode-compat tests can exercise it directly.
+    struct SidecarRecord: Codable, Equatable {
+        /// The matcher-rect journal field, as four explicit numbers so the encrypted journal's schema
+        /// is self-describing and stable (never CGRect's container encoding).
+        struct MatcherRect: Codable, Equatable {
+            let x: Double, y: Double, width: Double, height: Double
+            init(_ rect: CGRect) {
+                x = rect.minX; y = rect.minY; width = rect.width; height = rect.height
+            }
+            var cgRect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+        }
+
         let id: UUID                 // == the QualityCapture id, the 1:1 lifecycle key
         let wrappedContentKey: Data
         let blob: String
         let createdAt: Date
+        /// Where the tight aligned matcher crop sits inside the stored image (its own pixel coords,
+        /// top-left origin). OPTIONAL with lenient decode: pre-b2 journal records carry no such key and
+        /// decode to nil — the legacy bare-tight-crop form, which stays valid and renders full-bleed.
+        let matcherRect: MatcherRect?
+
+        init(id: UUID, wrappedContentKey: Data, blob: String, createdAt: Date,
+             matcherRect: MatcherRect?) {
+            self.id = id
+            self.wrappedContentKey = wrappedContentKey
+            self.blob = blob
+            self.createdAt = createdAt
+            self.matcherRect = matcherRect
+        }
     }
 
     private let directory: URL
@@ -108,14 +149,15 @@ final class CaptureSidecarStore: CaptureSidecarStoring {
 
     // MARK: - CaptureSidecarStoring
 
-    func put(_ jpegData: Data, forCaptureID id: UUID) throws {
+    func put(_ jpegData: Data, forCaptureID id: UUID, matcherRect: CGRect?) throws {
         let contentKey = SymmetricKey(size: .bits256)
         let blobName = "\(id.uuidString).crop.enc"
         let sealed = try BlobCrypto.seal(jpegData, with: contentKey)
         let record = SidecarRecord(id: id,
                                    wrappedContentKey: try BlobCrypto.wrap(contentKey, under: storeKey),
                                    blob: blobName,
-                                   createdAt: Date())
+                                   createdAt: Date(),
+                                   matcherRect: matcherRect.map(SidecarRecord.MatcherRect.init))
         lock.lock(); defer { lock.unlock() }
         try blobs.write(sealed, name: blobName)
         var records = try loadJournal()
@@ -124,15 +166,16 @@ final class CaptureSidecarStore: CaptureSidecarStoring {
         try saveJournal(records)
     }
 
-    func loadImage(forCaptureID id: UUID) throws -> CGImage {
+    func loadSidecar(forCaptureID id: UUID) throws -> SidecarImage {
         // Decrypt-use (a): owner display only. The plaintext exists in memory for exactly as long as
         // the returned CGImage is alive; nothing is cached and nothing plaintext is written.
         try decrypt(id)
     }
 
-    func loadImageForReEmbedding(forCaptureID id: UUID) throws -> CGImage {
+    func loadForReEmbedding(forCaptureID id: UUID) throws -> SidecarImage {
         // Decrypt-use (b), the NAMED re-embedding seam (PROTOCOL §4.8). No caller exists yet — the
         // model-upgrade path will be built against this method, never against a new decrypt route.
+        // It re-extracts from the matcherRect region (or the whole image of a bare-crop sidecar).
         try decrypt(id)
     }
 
@@ -213,14 +256,22 @@ final class CaptureSidecarStore: CaptureSidecarStoring {
 
     // MARK: - Internals
 
-    private func decrypt(_ id: UUID) throws -> CGImage {
+    private func decrypt(_ id: UUID) throws -> SidecarImage {
         lock.lock()
         let record = ((try? loadJournal()) ?? []).first { $0.id == id }
         lock.unlock()
         guard let record else { throw StoreError.itemNotFound(id) }
         let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
         let plaintext = try BlobCrypto.open(try blobs.read(name: record.blob), with: key)
-        return try ImageCodec.decode(plaintext)
+        return SidecarImage(image: try ImageCodec.decode(plaintext),
+                            matcherRect: record.matcherRect?.cgRect)
+    }
+
+    /// Decode one journal payload (the plaintext JSON inside the sealed journal file). Internal seam for
+    /// the schema decode-compat tests — pre-b2 records carry no `matcherRect` key and MUST decode with
+    /// `matcherRect == nil` (the lenient legacy form), never throw.
+    static func decodeRecords(_ plaintext: Data) throws -> [SidecarRecord] {
+        try JSONDecoder().decode([SidecarRecord].self, from: plaintext)
     }
 
     /// Delete every `.crop.enc` file not referenced by a journal record. Caller holds `lock`.
