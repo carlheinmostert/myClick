@@ -157,6 +157,18 @@ Tone is a decision for Carl: a true **warning** (firmer) or a warm **guidance** 
 
 Build note: the expanded view's Re-take uses the per-set scoped recapture (the single-pose pre-target collides with the mid-harvest recapture guard by design).
 
+### 9. Matcher crops at strong poses are very tight — cosmetic fact or alignment flaw?
+
+**Status:** **stacked (bench-gated — no decision needed yet).**
+
+**Feedback (2026-06-11, device).** In the new sidecar gallery, the "Bare — down-right" crop cuts off the mouth and ears. Carl asks whether many captures are cropped this heavily.
+
+**Answer (the cosmetic half).** Yes, by design: the gallery shows the exact eye-anchored aligned crop the embedding is computed from (decision (c) on item 7; protocol §4.8 stores nothing wider). Alignment centres and scales on the eye landmarks; at strong pitch/yaw the eye line shifts within the face, so the lower face falls outside the window. Down/diagonal/profile cells crop heavily; frontal cells look fuller. The display is honest and unchanged.
+
+**The open question (the substantive half).** Eye-anchored 2D alignment is calibrated for near-frontal geometry. If it over-zooms at extreme poses, it discards facial area on exactly the cells that are already weakest (diagonals/profiles) — a recognition-quality issue, not cosmetics, surfaced only because the gallery made the matcher's input visible. **Bench experiment:** compare recognition on diagonal/profile probes between current alignment and a pose-aware margin (wider crop window as |yaw|/|pitch| grows), using the standard roster + the regression fixtures. If pose-aware margin wins, the change is in FaceAlignment (RecognitionKit) with a protocol-neutral footprint (the sidecar then naturally stores the improved crop).
+
+**Related:** spec §3 (photo-quality vs recognisability), §25 open dials; the recognition-bench workflow; sidecar display rule (protocol §4.8) unchanged either way.
+
 ---
 
 ## Shipped
