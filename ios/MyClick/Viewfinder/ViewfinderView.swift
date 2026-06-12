@@ -87,38 +87,75 @@ struct ViewfinderView: View {
         .disabled(model.isSwitching)
     }
 
-    /// The "to review" pill — the light box (issue #9). It sits in the bottom-right CORNER of the
-    /// viewfinder, clearly thumb-reachable and distinct from the shutter (Carl's hotfix: "close at hand").
-    /// It carries BOTH numbers so the photographer never needs a separate processing indicator: photos
-    /// ready in the tray over photos still being obscured in the background, as "ready / processing".
-    /// When nothing is left processing the denominator drops away and it shows just the ready count, so a
-    /// glance tells you every floater has landed. Tapping only opens the review screen once at least one
-    /// photo is ready (a press while everything is still cooking is a no-op). Icon + count only, so it
-    /// counter-rotates with the rest of the chrome to stay upright in both orientations (build-56 rule:
-    /// glyphs rotate, text labels don't).
+    /// The round light box button (issue #9 / #40) — the standard camera-roll affordance, parked in the
+    /// bottom-right CORNER of the viewfinder (Carl's hotfix: thumb-reachable, distinct from the shutter).
+    /// Its background is a circular thumbnail of the last finished capture — ALREADY OBSCURED, never the
+    /// raw original (`ViewfinderModel.lastThumbnail`), so no unblurred stranger ever shows on the camera
+    /// screen — with a neutral glyph until the first capture resolves.
+    ///
+    /// Progress is a DETERMINATE ring traced around the rim: it fills as photos finish (ready out of
+    /// ready+processing) and gently rotates while any capture is still in flight, then completes and goes
+    /// still once nothing is processing — so a glance reads both "how far along" and, via the badge, the
+    /// exact ready count. The circular thumbnail is orientation-invariant and the count is text, so
+    /// nothing here counter-rotates (build-56 rule: text labels don't rotate). Tapping opens the review
+    /// screen, but only once at least one photo is ready (a press while everything is still cooking is a
+    /// no-op).
     @ViewBuilder private var reviewPill: some View {
+        let d: CGFloat = 56
         let ready = queue.count
         let processing = model.processingCount
+        let total = ready + processing
+        // Done-fraction of the current burst. The ring is shown only while processing; the sweep is
+        // floored to a small sliver so there is always a visible moving segment (a "just started" comet)
+        // even at zero done, growing toward a full ring as each shot lands.
+        let fraction = total > 0 ? Double(ready) / Double(total) : 1.0
         Button {
             if ready > 0 { showReview = true }
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "photo.stack")
+            ZStack {
+                // Background: the obscured thumbnail, or a neutral glyph until the first capture resolves.
+                Group {
+                    if let thumb = model.lastThumbnail {
+                        Image(decorative: thumb, scale: 1, orientation: .up)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        ZStack {
+                            Color.black.opacity(0.55)
+                            Image(systemName: "photo.stack").foregroundStyle(.white)
+                        }
+                    }
+                }
+                .frame(width: d, height: d)
+                .clipShape(Circle())
+                // Thin white rim so the circle reads against any scene.
+                Circle().stroke(.white.opacity(0.9), lineWidth: 2)
+                    .frame(width: d, height: d)
+                // Determinate progress ring — only while work is in flight.
                 if processing > 0 {
-                    Text("\(ready) / \(processing)").monospacedDigit()
-                } else {
+                    let sweep = max(0.06, fraction)
+                    TimelineView(.animation) { tl in
+                        // Continuous gentle rotation (~1.4s/turn) so the arc "chases" the rim while busy.
+                        let spin = tl.date.timeIntervalSinceReferenceDate
+                            .truncatingRemainder(dividingBy: 1.4) / 1.4 * 360
+                        Circle()
+                            .trim(from: 0, to: sweep)
+                            .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .frame(width: d + 6, height: d + 6)
+                            .rotationEffect(.degrees(-90 + spin))   // start at the top, then rotate
+                    }
+                }
+                // Ready-count badge, only when something is actually ready to open.
+                if ready > 0 {
                     Text("\(ready)").monospacedDigit()
+                        .font(.caption2.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5).padding(.vertical, 2)
+                        .background(Color.black.opacity(0.7), in: Capsule())
+                        .offset(x: d * 0.34, y: d * 0.34)
                 }
             }
-            .font(.subheadline.bold())
-            // No coral anywhere (issue #135): the review pill is now a white capsule with black
-            // contents, inverting the old coral-fill / white-glyph treatment so the glyph + count stay
-            // legible on the light background. White, not a new accent (signature colour still pending).
-            .foregroundStyle(.black)
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(Color.white, in: Capsule())
-            .rotationEffect(model.glyphRotation)
-            .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
+            .frame(width: d + 10, height: d + 10)
         }
         .accessibilityLabel("Review queue")
         .accessibilityValue(processing > 0
@@ -176,11 +213,11 @@ struct ViewfinderView: View {
                 .padding(.horizontal, 28)
                 .padding(.bottom, 40)
             }
-            // The light box pill, parked in the bottom-right CORNER of the viewfinder (Carl's hotfix:
-            // clearly thumb-reachable and distinct from the shutter). Tapping it opens the review screen.
+            // The round light box button, parked in the bottom-right CORNER of the viewfinder (Carl's
+            // hotfix: thumb-reachable, distinct from the shutter). Tapping it opens the review screen.
             // Shown whenever anything is ready to review OR still processing, so the photographer can
-            // watch a burst land (the denominator climbs as shots are fired, then drains) right inside
-            // the button — there is no separate on-screen processing indicator.
+            // watch a burst land — the progress ring fills as shots finish — right inside the button;
+            // there is no separate on-screen processing indicator.
             .overlay(alignment: .bottomTrailing) {
                 if queue.count > 0 || model.processingCount > 0 {
                     reviewPill
@@ -242,9 +279,9 @@ struct ViewfinderView: View {
             flashOpacity = 0.85
             withAnimation(.easeOut(duration: 0.22)) { flashOpacity = 0 }
         }
-        // The in-flight processing count is now shown INSIDE the light box pill (bottom-right) as the
-        // "ready / processing" denominator, so there is no separate "processing N" hint here — the
-        // photographer reads both numbers in one place without a banner competing for attention.
+        // The in-flight processing count is now shown by the round light box button (bottom-right) as a
+        // determinate progress ring that fills as shots finish, so there is no separate "processing N"
+        // hint here — progress and the ready count live on the button, no banner competing for attention.
         .fullScreenCover(isPresented: $showReview) {
             ReviewView(queue: queue, settings: settings)
         }
