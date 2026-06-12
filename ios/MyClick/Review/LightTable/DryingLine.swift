@@ -107,13 +107,29 @@ struct DryingLine: View {
     var onTakeBackCancelled: (UUID) -> Void = { _ in }
 
     private let thumbSize = CGSize(width: 64, height: 84)
-    // CLOTHESLINE RULE STYLING (issue #153 item 30, Carl 2026-06-11 — "the line itself should be a slightly
-    // stronger line intensity"). One notch up in BOTH opacity and stroke weight from the prior values; same
-    // hue (white), NOT a colour change. The line reads firmer empty or holding prints, lit room or de-glow.
-    /// The clothesline opacity — bumped one notch (was `0.25`).
-    private let lineStrokeOpacity: Double = 0.35
-    /// The clothesline stroke weight — bumped one notch (was `1`).
-    private let lineStrokeWidth: CGFloat = 1.5
+    // CLOTHESLINE RULE STYLING (issue #153 item 31, Carl 2026-06-12 — "I wanted the line itself to be thicker
+    // and also in black. In white, it kind of disappears a bit"). The cable goes BLACK to join the BLACK PEGS
+    // (item 30) so the line + clips read as ONE consistent physical fixture, and another notch THICKER than the
+    // wave-7 weight. SUPERSEDES the wave-7 white-rule values (was white / 0.35 opacity / 1.5pt). NOT a
+    // colour-coding change — black is neutral, the lasers stay the one red on the surface; this matches the
+    // pegs' own black-body + lit-edge vocabulary so the fixture reads as one piece. First-pass; Carl tunes.
+    /// The clothesline hue — now BLACK (was `.white`), so the cable matches the black pegs as one fixture.
+    private let lineStrokeColor: Color = .black
+    /// The clothesline opacity — sits at the pegs' body opacity so cable + clips read as the same solid black
+    /// fixture against the lit glass (was `0.35`, paired with white).
+    private let lineStrokeOpacity: Double = 0.85
+    /// The clothesline stroke weight — another notch up so the cable reads as the physical line the clips hang
+    /// on (was `1.5`). Carl tunes the exact weight on device.
+    private let lineStrokeWidth: CGFloat = 2.5
+    // DE-GLOW LEGIBILITY. The room dims on switch-off by fading the WHOLE `roomLit` group together (the line's
+    // own `.opacity(roomLit ? 1 : 0)` in the host), so the black cable never strands as black-on-black — it
+    // dims with the backdrop. To keep it from going flat-dark at the edge of the de-glow it carries the same
+    // faint white lit-edge the black pegs use (item 30) — a highlight on the black cable, not a second colour.
+    /// The cable's top highlight edge — a faint white lit-edge (matches the pegs' `pegHighlight`) so the black
+    /// cable still catches the room light and reads as a physical thread, lit room or darkening glass.
+    private let lineHighlightColor: Color = .white
+    private let lineHighlightOpacity: Double = 0.30
+    private let lineHighlightWidth: CGFloat = 0.75
     /// How far up the print must travel before release counts as a take-back.
     private let takeBackThreshold: CGFloat = 50
     /// How far a print lifts off the top of the line as it plucks away on switch-off (issue #153 item 6).
@@ -250,14 +266,24 @@ struct DryingLine: View {
             .contentShape(Rectangle())
             // ONE unified axis-locked drag owns both the scrub-peek and the take-back, so they never compete.
             .gesture(lineDrag(count: count, pitch: pitch, width: width))
-            // The clothesline rule, set just below the pegs at the print row. STRONGER PRESENCE (issue #153
-            // item 30, Carl 2026-06-11): one notch up in opacity AND stroke weight from the prior values —
-            // same hue (white), NOT a colour change (no colour-coding law). Holds across both states (line
-            // empty vs holding prints) and survives the switch-off de-glow as a slightly firmer thread.
+            // The clothesline rule, set just below the pegs at the print row. BLACK + THICKER (issue #153
+            // item 31, Carl 2026-06-12 — "thicker and also in black; in white it kind of disappears"): the
+            // cable joins the black pegs as ONE physical fixture and reads firm on the bright frosted glass.
+            // It carries the same faint white lit-edge the pegs use (a highlight on the black cable, NOT a
+            // second colour) so it doesn't go flat-dark at the edge of the switch-off de-glow. Holds across
+            // both states (line empty vs holding prints); the de-glow dims it WITH the room (the host's
+            // `roomLit` opacity), so the black cable never strands as black-on-black.
             .overlay(alignment: .top) {
                 Rectangle()
-                    .fill(.white.opacity(lineStrokeOpacity))
+                    .fill(lineStrokeColor.opacity(lineStrokeOpacity))
                     .frame(height: lineStrokeWidth)
+                    // A faint white lit-edge along the cable's TOP, matching the pegs' highlight — keeps the
+                    // black thread reading as a physical object on the lit glass and through the de-glow.
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(lineHighlightColor.opacity(lineHighlightOpacity))
+                            .frame(height: lineHighlightWidth)
+                    }
                     .padding(.top, lineRuleTop)
             }
         }
