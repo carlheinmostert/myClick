@@ -19,7 +19,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// How many captures are currently being obscured in the background (issue #40). The shutter is
     /// decoupled from processing: a press bumps this immediately and the deferred obscure pass drops it
     /// when it lands, so it counts work IN FLIGHT (the "in the oven" shots) rather than gating the next
-    /// press. Drives the viewfinder's "processing N" hint.
+    /// press. Surfaced as the "ready / processing" denominator inside the bottom-right light box pill
+    /// (the only place the in-flight count appears — there is no separate processing banner).
     @Published var processingCount: Int = 0
     /// Bumped at the INSTANT the shutter is pressed (issue #40) — before any processing — so the view
     /// can fire an immediate shutter blink the moment of the press. Decoupled from `processingCount`,

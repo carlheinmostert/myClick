@@ -87,18 +87,28 @@ struct ViewfinderView: View {
         .disabled(model.isSwitching)
     }
 
-    /// The "to review" pill — a glyph plus the bare queue count (issue #9). It sits in the bottom-right
-    /// CORNER of the viewfinder, clearly thumb-reachable and distinct from the shutter (Carl's hotfix:
-    /// "close at hand"). Previously it was tucked at the shutter's bottom-right (issue #71); the corner
-    /// placement reads as its own affordance. Icon + count only, so it counter-rotates with the rest of
-    /// the chrome to stay upright in both orientations (build-56 rule: glyphs rotate, text labels don't).
+    /// The "to review" pill — the light box (issue #9). It sits in the bottom-right CORNER of the
+    /// viewfinder, clearly thumb-reachable and distinct from the shutter (Carl's hotfix: "close at hand").
+    /// It carries BOTH numbers so the photographer never needs a separate processing indicator: photos
+    /// ready in the tray over photos still being obscured in the background, as "ready / processing".
+    /// When nothing is left processing the denominator drops away and it shows just the ready count, so a
+    /// glance tells you every floater has landed. Tapping only opens the review screen once at least one
+    /// photo is ready (a press while everything is still cooking is a no-op). Icon + count only, so it
+    /// counter-rotates with the rest of the chrome to stay upright in both orientations (build-56 rule:
+    /// glyphs rotate, text labels don't).
     @ViewBuilder private var reviewPill: some View {
+        let ready = queue.count
+        let processing = model.processingCount
         Button {
-            showReview = true
+            if ready > 0 { showReview = true }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "photo.stack")
-                Text("\(queue.count)").monospacedDigit()
+                if processing > 0 {
+                    Text("\(ready) / \(processing)").monospacedDigit()
+                } else {
+                    Text("\(ready)").monospacedDigit()
+                }
             }
             .font(.subheadline.bold())
             // No coral anywhere (issue #135): the review pill is now a white capsule with black
@@ -111,7 +121,9 @@ struct ViewfinderView: View {
             .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
         }
         .accessibilityLabel("Review queue")
-        .accessibilityValue("\(queue.count) to review")
+        .accessibilityValue(processing > 0
+            ? "\(ready) ready to review, \(processing) still processing"
+            : "\(ready) ready to review")
     }
 
     var body: some View {
@@ -164,11 +176,13 @@ struct ViewfinderView: View {
                 .padding(.horizontal, 28)
                 .padding(.bottom, 40)
             }
-            // The "to review" pill, parked in the bottom-right CORNER of the viewfinder (Carl's hotfix:
+            // The light box pill, parked in the bottom-right CORNER of the viewfinder (Carl's hotfix:
             // clearly thumb-reachable and distinct from the shutter). Tapping it opens the review screen.
-            // Only shown when something is waiting to be reviewed.
+            // Shown whenever anything is ready to review OR still processing, so the photographer can
+            // watch a burst land (the denominator climbs as shots are fired, then drains) right inside
+            // the button — there is no separate on-screen processing indicator.
             .overlay(alignment: .bottomTrailing) {
-                if queue.count > 0 {
+                if queue.count > 0 || model.processingCount > 0 {
                     reviewPill
                         .padding(.trailing, 20)
                         .padding(.bottom, 40)
@@ -196,8 +210,8 @@ struct ViewfinderView: View {
         // MYCLICK_DEVELOPER compile flag AND its OWN runtime Settings > Developer toggle
         // (`showCameraDiagnostic`, issue #102), separate from the capture-quality readout toggle, so the
         // camera diagnostic can be switched on by name when a camera-flip issue recurs. OFF by default;
-        // only appears when Carl turns it on. Top-leading so it never overlaps the shutter/flip (bottom)
-        // or the review/processing pills (top-centre). Reads e.g. "cam back/back right"; after the
+        // only appears when Carl turns it on. Top-leading so it never overlaps the shutter/flip or the
+        // light box pill (both bottom). Reads e.g. "cam back/back right"; after the
         // recover-on-failure + debounce fixes, flipping should toggle front<->back cleanly and never
         // stick on front. Compiled out of a shipped App Store release (the public config omits
         // MYCLICK_DEVELOPER).
@@ -228,22 +242,9 @@ struct ViewfinderView: View {
             flashOpacity = 0.85
             withAnimation(.easeOut(duration: 0.22)) { flashOpacity = 0 }
         }
-        // A quiet "processing N" hint while deferred obscure passes are in flight (issue #40), so the
-        // photographer can see work is happening in the background without it blocking the next shot.
-        // Sits below the review-count pill's row. Hidden when nothing is processing.
-        .overlay(alignment: .top) {
-            if model.processingCount > 0 {
-                HStack(spacing: 6) {
-                    ProgressView().tint(.white).scaleEffect(0.7)
-                    Text("Processing \(model.processingCount)").monospacedDigit()
-                }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(.black.opacity(0.55), in: Capsule())
-                .padding(.top, 8)
-            }
-        }
+        // The in-flight processing count is now shown INSIDE the light box pill (bottom-right) as the
+        // "ready / processing" denominator, so there is no separate "processing N" hint here — the
+        // photographer reads both numbers in one place without a banner competing for attention.
         .fullScreenCover(isPresented: $showReview) {
             ReviewView(queue: queue, settings: settings)
         }
