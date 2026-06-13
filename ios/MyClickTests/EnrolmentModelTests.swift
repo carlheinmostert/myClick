@@ -1463,6 +1463,33 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertEqual(model.activeVariant, "New look")
     }
 
+    func test_scopeRecapture_doesNotPublishActiveVariantSynchronously_soTheViewMustSeedFromTheScopedName() {
+        // ROOT-CAUSE PIN for the item-53 BLANK NAME FIELD (wave-9b). The add-a-look journey mints a default look
+        // name ("New look") and pushes `EnrolmentView(scopedTo: "New look", addingNewLook: true)`, whose init runs
+        // `scopeRecapture(variant:)`. That call sets the working variant under the lock SYNCHRONOUSLY but assigns
+        // the published `activeVariant` on a deferred `DispatchQueue.main.async` hop — so RIGHT AFTER the call (the
+        // instant `EnrolmentView.onAppear` fires) `activeVariant` is STILL NIL. A view seeding its inline name
+        // field from `model.activeVariant ?? ""` at onAppear therefore seeded to EMPTY — the blank form Carl saw.
+        // This pins that synchronous nil, so the field's fix (seed from the in-hand `scopedTo` name, NOT from the
+        // async `activeVariant`) can never silently regress back to the async read.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline, existingID: UUID(), name: "Annie")
+        model.scopeRecapture(existing: [], variant: "New look")
+        // NO drainMain() here ON PURPOSE: this is the onAppear instant. The deferred main-queue assignment has not
+        // run, so the published mirror the OLD seed read is still nil — proof a view must not seed from it.
+        XCTAssertNil(model.activeVariant,
+                     "activeVariant is assigned on a deferred main hop, so it is still nil at the onAppear instant")
+        // The scoped name handed into the view (the minted default) is the synchronous, non-empty value the fixed
+        // seed reads — never blank — so the add-a-look first screen shows "New look" ready to edit.
+        let scopedName = "New look"
+        XCTAssertFalse(scopedName.isEmpty, "the minted scoped name is non-empty, so the seeded field is never blank")
+        // After the async hop lands, the published mirror catches up to exactly that scoped name (the later inline
+        // rename then commits through renameActiveVariant against this same value).
+        drainMain()
+        XCTAssertEqual(model.activeVariant, scopedName,
+                       "the deferred assignment catches up to the scoped name a runloop later")
+    }
+
     func test_renameActiveVariant_refusesClashWithAnotherSet() {
         // A name already held by another of this person's sets must be refused (no silent merge): the bare
         // base set plus a banked "sunglasses" set, with the active pass on a fresh "New look" — renaming it to

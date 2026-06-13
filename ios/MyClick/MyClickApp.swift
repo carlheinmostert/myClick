@@ -28,6 +28,12 @@ struct MyClickApp: App {
                 LoupeShapeReproHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-LoupeChromeRepro") {
                 LoupeChromeReproHarness()
+            } else if WhoIsThisRig.isActive {
+                // The live-surface "Who is this?" teach-flow rig (item 52, PROTOCOL §4.7): mounts the REAL loupe
+                // (`LightTableInspectEditor`) over a seeded blurred detected face with a two-member roster + a
+                // deterministic teach collaborator, so the camera-less sim can real-tap the dialog, the un-blur,
+                // and "Show anyway". Gated by `-WhoIsThisRig`.
+                WhoIsThisRig()
             } else if CompassCardRig.isActive {
                 // The compass pose-grid person-card rig (items 53/54): seeds a partial-pose person + a
                 // two-look person through the real stores and lands on the first person's card, so the
