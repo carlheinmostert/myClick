@@ -28,13 +28,14 @@ struct MyClickApp: App {
                 LoupeShapeReproHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-LoupeChromeRepro") {
                 LoupeChromeReproHarness()
-            } else if CameraFormatProbe.enabled {
-                // The device-truth camera-format probe (item 55 wedge fix, issue #153): builds the REAL CameraSession
-                // (no SimRig), runs configure+start, waits for the first live frame, captures once, and writes a
-                // numbers-only JSON to Documents (pinned format dims, sessionRunning, gotFrame, capture dims, runtime
-                // error). DEVICE-ONLY — proves a streamable format was pinned and the session ran. Gated by
-                // `-CameraFormatProbe` and skipped under XCTest.
-                CameraFormatProbeHarness()
+            } else if CameraFlipProbe.enabled {
+                // The device-truth camera-FLIP probe (issue #153 item 55 REVERT): builds the REAL CameraSession
+                // (no SimRig) on the back camera, runs configure+start, waits for the first rear frame, flips to
+                // front via switchCamera(), waits for a front frame, then writes a numbers-only JSON to Documents
+                // (backGotFrame, frontAttached, frontGotFrame, sessionRunning, swapReason). DEVICE-ONLY — this is
+                // how the flip fix gets verified on Carl's phone, since the wedge only ever reproduced on device
+                // and the sim has no camera. Gated by `-CameraFlipProbe` and skipped under XCTest.
+                CameraFlipProbeHarness()
             } else if WhoIsThisRig.isActive {
                 // The live-surface "Who is this?" teach-flow rig (item 52, PROTOCOL §4.7): mounts the REAL loupe
                 // (`LightTableInspectEditor`) over a seeded blurred detected face with a two-member roster + a

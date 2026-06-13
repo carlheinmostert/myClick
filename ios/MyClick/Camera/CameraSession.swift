@@ -1,30 +1,10 @@
 import AVFoundation
 import CoreImage
 import CoreGraphics
-import CoreMedia
-import CoreVideo
+import ImageIO
 import os
 import QuartzCore
 import UIKit
-
-/// A device-independent view of one `AVCaptureDevice.Format`, reduced to exactly the four facts the
-/// streaming-format decision needs (issue #153 item 55 wedge fix). The real bug — pinning a 48MP photo-class
-/// format that an `AVCaptureVideoDataOutput` cannot stream — wedged the system camera service on device and was
-/// invisible to the simulator (the whole path early-returns under the rig). `AVCaptureDevice.Format` cannot be
-/// constructed in a test, so the decision is lifted onto THIS plain struct, which CAN be, giving the regression a
-/// device-free seam to pin. `CameraSession.selectHighestResolutionVideoFormat()` maps each real format to one of
-/// these and feeds the list to `chooseStreamingFormatIndex`.
-struct VideoFormatCandidate {
-    /// Video dimensions from `CMVideoFormatDescriptionGetDimensions`.
-    let width: Int
-    let height: Int
-    /// The maximum frame rate the format supports (max over its `videoSupportedFrameRateRanges`). A format that
-    /// cannot sustain >= 30fps is a still-photo format, not a streamable video one.
-    let maxFrameRate: Double
-    /// True only for the bi-planar 4:2:0 pixel formats an `AVCaptureVideoDataOutput` streams continuously
-    /// (`420v` / `420f`). A 48MP photo-class format reports a non-streaming subtype here, which is the tell.
-    let isStreamingPixelFormat: Bool
-}
 
 protocol CameraSessionDelegate: AnyObject {
     /// Throttled live frames for the viewfinder loop (delivered on a background queue).
@@ -48,6 +28,28 @@ extension CameraSessionDelegate {
 /// running tests; the delegate fail-loud path is untouched, so behaviour on real devices is unchanged.
 private let isRunningUnderXCTest = NSClassFromString("XCTestCase") != nil
 
+/// THE PROVEN BUILD-412 CAMERA TOPOLOGY (issue #153 item 55 REVERT). This file was reverted to the pre-item-55
+/// reference (commit 481976a) because the item-55 "silent shutter" rework WEDGED the camera on a real iPhone 17
+/// Pro and broke the front/back FLIP (a flip wedged the camera, reboot required). Item 55 had:
+///   - switched the session from `.photo` to `.inputPriority`,
+///   - hand-pinned the device video format to its highest-resolution STREAMABLE format (and re-pinned on every
+///     flip/recovery),
+///   - read the saved still from the live `AVCaptureVideoDataOutput` frame (a cache) instead of
+///     `AVCapturePhotoOutput.capturePhoto`, to make the still SILENT,
+///   - and added a `runtimeErrorNotification` observer + a `formatPinDisabled` guard to stop the self-heal loop
+///     re-pinning a rejected format and hammering mediaserverd.
+/// That whole format/preset/video-frame-still path is INVISIBLE to the simulator (the real `AVCaptureSession`
+/// path early-returns under `SimRig.active`), so no sim or unit test caught it — it only reproduced on device.
+/// Carl decided: REVERT to the proven path. So this file is back to `.photo` preset, NO format pinning, NO
+/// runtime-error observer, and the still comes from `AVCapturePhotoOutput.capturePhoto` again (full-resolution
+/// by design). The flip path here is the proven 481976a one (which worked) with no per-flip format re-pin.
+///
+/// THE ONE GOOD OUTCOME OF ITEM 55 IS KEPT, DIFFERENTLY (see `ViewfinderModel.shutter`): the shutter cue is
+/// synchronous with the press and does not trail the burst. The trailing sound came from item 55's #232 async
+/// pipeline DEFERRING the `capturePhoto` call, so iOS's system shutter sound landed after the finger lifted. The
+/// fix is to invoke `capturePhoto` SYNCHRONOUSLY at the press (on the press handler), with the obscure pipeline
+/// running async on the RETURNED still — not to make the capture silent. iOS's own `capturePhoto` shutter sound
+/// is now the single audible cue at the press; the app's press feedback is HAPTIC-ONLY to avoid a double sound.
 final class CameraSession: NSObject {
     weak var delegate: CameraSessionDelegate?
     let session = AVCaptureSession()
@@ -55,6 +57,7 @@ final class CameraSession: NSObject {
     private let photoOutput = AVCapturePhotoOutput()
     private let queue = DispatchQueue(label: "camera.myclick.session")
     private let ciContext = CIContext()
+    private var photoCompletions: [Int64: (CGImage?) -> Void] = [:]
     private let log = Logger(subsystem: "camera.myclick", category: "session")
 
     private(set) var position: AVCaptureDevice.Position
@@ -72,22 +75,22 @@ final class CameraSession: NSObject {
     private var isConfigured = false
 
     /// DIAGNOSTIC (camera-flip/mirror, issue #4 readout): the orientation value last passed to
-    /// `.oriented(...)` for a delivered frame (computed in `captureOutput`, applied by `decode(_:orientation:)`).
-    /// Observability only — it records what the existing pipeline already computes; it changes nothing about
-    /// what is computed or applied.
+    /// `.oriented(...)` in `cgImage(from buffer:)`. Observability only — it records what the existing
+    /// pipeline already computes; it changes nothing about what is computed or applied.
     private(set) var lastOrientation: CGImagePropertyOrientation = .up
 
     /// DIAGNOSTIC (front/selfie attach failure, issue #67 readout): the EXACT outcome of the last
     /// flip/select swap, recorded at the precise step that decided it. Observability only — it records
     /// what the existing swap path already does; it changes NO switching behaviour. Surfaced via
-    /// `debugCameraState` so the viewfinder `cam` line shows why a flip-to-front stayed on back.
-    /// Candidate values (set by `makeInput` and `swap`):
+    /// `debugCameraState` so the viewfinder `cam` line shows why a flip-to-front stayed on back, and read
+    /// by the `-CameraFlipProbe` device harness (issue #153 item 55 revert) so a real-device flip can be
+    /// verified numbers-only. Candidate values (set by `makeInput` and `swap`):
     ///   - `"<pos>: device-nil"`            — `AVCaptureDevice.default(...)` returned nil for that position.
     ///   - `"<pos>: input-throw: <desc>"`   — `AVCaptureDeviceInput(device:)` threw.
     ///   - `"flip-><pos>: ABORT (<reason>)"`— acquire failed; the prior makeInput reason is folded in.
-    ///   - `"flip-><pos>: canAddInput=FALSE (session rejected; reAdd previous) | preset=<p> zsl=<b> rc=<b>"`
+    ///   - `"flip-><pos>: canAddInput=FALSE (session rejected; reAdd previous) | preset=<p>"`
     ///   - `"flip-><pos>: OK"`              — new input added successfully.
-    ///   - `"flip-><pos>: re-added previous"`/`"flip-><pos>: input-less"` — recovery outcomes.
+    ///   - `"flip-><pos>: input-less (neither added)"` — recovery outcome (left for the self-heal).
     private(set) var lastSwapReason: String = ""
 
     /// DIAGNOSTIC readout string for the gated developer panel: the CACHED `position`, the ACTUAL
@@ -109,23 +112,20 @@ final class CameraSession: NSObject {
         // line (it can wrap). Observability only — appending a recorded string changes no behaviour.
         return lastSwapReason.isEmpty ? base : "\(base) | \(lastSwapReason)"
     }
+
+    /// Read-only accessor for the `-CameraFlipProbe` device harness (issue #153 item 55 revert): the camera
+    /// position ACTUALLY producing pixels right now (the attached input device's position), falling back to the
+    /// cached `position` when no input is attached. Observability only — the probe reads it to confirm a flip
+    /// to front actually attached the front camera, numbers-only (no pixels).
+    var resolvedPosition: AVCaptureDevice.Position { videoInput?.device.position ?? position }
+
+    /// Whether the underlying capture session is currently running. Read by the `-CameraFlipProbe` device harness
+    /// (issue #153 item 55 revert) to confirm the session stayed alive across a flip. Observability only.
+    var isSessionRunning: Bool { session.isRunning }
+
     /// True once a video input has successfully attached. Read by the owner so a session that came up
     /// with no input is observable (fail loud) rather than sitting on an eternal spinner.
     private(set) var hasInput: Bool = false
-
-    /// Read-only accessors for the device probe (issue #153 item 55 wedge fix; numbers only — no pixels). The pinned
-    /// video format's dimensions (the saved-still resolution since item 55) and whether the session is running, so a
-    /// real-device `-CameraFormatProbe` run can confirm a STREAMABLE format was pinned and the session actually ran.
-    /// `(0, 0)` when no input is attached. Observability only.
-    var pinnedFormatDimensions: (width: Int, height: Int) {
-        guard let device = videoInput?.device else { return (0, 0) }
-        let d = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
-        return (Int(d.width), Int(d.height))
-    }
-    /// Whether the underlying capture session is currently running. Mirrors `AVCaptureSession.isRunning` for the probe.
-    var isSessionRunning: Bool { session.isRunning }
-    /// The last capture-session runtime-error description seen this process, nil if none. For the probe's readout.
-    var lastRuntimeErrorDescription: String? { lastRuntimeError }
 
     /// Self-heal attempt counter (camera-flip robustness, issue #4). `recoverInputIfNeeded()` re-acquires
     /// SOME camera whenever the session is left input-less, retrying up to a small cap so it can never
@@ -165,52 +165,19 @@ final class CameraSession: NSObject {
     private var lastFrameTime: CFTimeInterval = 0
     private let minFrameInterval: CFTimeInterval = 1.0 / 18.0
 
-    /// The most recent live frame from the video-data output, cached for the SILENT still grab (issue #153
-    /// item 55). The shutter sound used to TRAIL the burst because the still was taken with
-    /// `AVCapturePhotoOutput.capturePhoto`, and iOS plays its OWN system shutter sound when each capture
-    /// round-trip COMMITS — under rapid fire those commits queue and resolve after the finger lifts, so the
-    /// OS sound landed after the burst ended. Reading the still from the live video frame instead emits NO
-    /// system sound, so the only shutter cue is the app's own press-synchronous one (`ShutterFeedback`),
-    /// which can neither double-fire nor trail. This is the press-instant frame (the freshest delivered),
-    /// so it stays ZERO-shutter-lag in spirit: the grab is the frame from the moment of the press, not a
-    /// sensor round-trip.
-    ///
-    /// CACHED AS A RAW BUFFER, NOT A DECODED `CGImage` (battery/thermal — issue #153 item 55 review). Every
-    /// delivered sample buffer is cached here as a cheap `CVPixelBuffer` RETAIN plus the upright orientation
-    /// computed for it — NOT a `CIContext.createCGImage` decode. The expensive decode happens only ONCE per
-    /// shot, inside `capturePhoto`, on the actual press; the live detection delegate keeps its own throttled
-    /// (~18fps) decode. So caching for the still adds no per-frame `CIContext` work at all — the camera serial
-    /// queue does the same decode rate it did before item 55 (detection only), plus one decode per press.
-    /// (An earlier item-55 cut decoded every buffer here at full camera framerate; that ~1.7x continuous
-    /// `CIContext` cost on the A14 min target is what this buffer-retain design removes.)
-    ///
-    /// Written on the camera `queue` (every sample buffer, UNthrottled — the throttle is for the detection
-    /// delegate only) and read on the `queue` by `capturePhoto`, so all access goes through `latestFrameLock`.
-    /// Nil until the first frame arrives (a capture before any frame fails loud). The SimRig path has no real
-    /// buffers, so it seeds a ready-made `CGImage` via `seededStill` instead (see `configureSimRig`).
-    private let latestFrameLock = NSLock()
-    private var latestBuffer: CVPixelBuffer?
-    private var latestBufferOrientation: CGImagePropertyOrientation = .up
-    /// SimRig-only still seed (issue #153 item 55): the device-shaped `CGImage` the camera-less rig grabs on a
-    /// press, since the rig never produces real `CVPixelBuffer`s. Nil off the rig. Guarded by `latestFrameLock`.
+    /// CAMERA-LESS SIMULATOR RIG still seed (issue #153 item 55 revert). The Simulator has no camera, so the real
+    /// `AVCaptureSession` path would fail to attach an input and fire the loud `.noInput` path. When a rig is active
+    /// (`SimRig.active`) `configure()` SKIPS the real session entirely and seeds a device-shaped `CGImage` here, and
+    /// `capturePhoto` hands it straight back — so the viewfinder rigs (`-ShutterFeedbackRig` etc.) drive the real
+    /// press path end to end with no hardware and no `AVCapturePhotoOutput`. Nil off the rig. Guarded by
+    /// `seededStillLock`. RUNTIME-gated via `SimRig.active`, never a `#if simulator` — identical, dormant code on a
+    /// real device, so what the rig drives is what ships.
+    private let seededStillLock = NSLock()
     private var seededStill: CGImage?
-
-    /// The maximum pixel AREA a pinned video format may have (issue #153 item 55 wedge fix). 4032 x 3024 is the
-    /// full-sensor STREAMABLE video resolution (~12MP) on the A14 min target and remains a sane streaming ceiling
-    /// on newer devices. The cap deliberately EXCLUDES the 48MP+ photo-class formats (e.g. 8064 x 6048) that the
-    /// iPhone 17 Pro exposes: an `AVCaptureVideoDataOutput` cannot stream those continuously, and forcing one as
-    /// `activeFormat` under `.inputPriority` makes the session fail to run — which the self-heal loop then re-pins
-    /// repeatedly, hammering and WEDGING mediaserverd (the camera then won't initialise until a reboot). Capping to
-    /// the largest genuinely-streamable format keeps the saved still full-resolution without ever touching a format
-    /// the data output can't sustain.
-    static let maxStreamingFormatArea = 4032 * 3024
-
-    /// Set true the moment the capture session reports a runtime error after we pinned a format (issue #153 item 55
-    /// wedge fix). Once the session has REJECTED a pinned format, `selectHighestResolutionVideoFormat()` becomes a
-    /// permanent no-op for the rest of the process, so the self-heal recovery loop can never re-pin a format the
-    /// session already refused — the exact loop that hammered mediaserverd. Written on the main thread (the runtime
-    /// -error notification) and read on the camera `queue`; a single bool flip is atomic enough for the guard.
-    private var formatPinDisabled = false
+    /// The device-shaped frame the SimRig pushes once to the detection delegate on `start()`, so the preview renders
+    /// under the shutter button (mirroring a real frame delivery). Set on the main thread in `configureSimRig`,
+    /// which completes before `start()` dispatches the queue read. Nil off the rig.
+    private var simRigSeedFrame: CGImage?
 
     init(position: AVCaptureDevice.Position = .back) {
         self.position = position
@@ -227,16 +194,6 @@ final class CameraSession: NSObject {
             selector: #selector(interfaceOrientationDidChange),
             name: UIDevice.orientationDidChangeNotification,
             object: nil)
-        // Observe capture-session RUNTIME errors (issue #153 item 55 wedge fix). If the session fails to run after
-        // we pinned a format, this is the signal that the pinned format was rejected — `sessionRuntimeError` then
-        // disables further pinning so the self-heal loop can never re-hammer the camera service. Registered on every
-        // configure() and removed in stop()/deinit alongside the orientation observer (the session object survives a
-        // stop(), so re-registering on a re-appear without removing would double-subscribe).
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(sessionRuntimeError(_:)),
-            name: AVCaptureSession.runtimeErrorNotification,
-            object: session)
         refreshInterfaceOrientation()
 
         // Inputs/outputs survive a stop() (only stopRunning() is called), so configuring them again on a
@@ -246,23 +203,22 @@ final class CameraSession: NSObject {
         guard !isConfigured else { return }
         isConfigured = true
 
-        // CAMERA-LESS SIMULATOR RIG (issue #153 item 55). On a Simulator there is no camera, so the real
+        // CAMERA-LESS SIMULATOR RIG (issue #153 item 55 revert). On a Simulator there is no camera, so the real
         // session graph below would fail to attach an input and fire the loud `.noInput` path. When a rig is
-        // active (`SimRig.active`) we SKIP the real `AVCaptureSession` entirely and instead feed device-shaped
-        // frames into the same caches the real path writes, so the real press path (`capturePhoto` -> the
-        // obscure pipeline -> review) runs end to end with no hardware. Runtime-gated, so this is identical,
-        // dormant code on a real device — never a `#if simulator` that compiles out and so can't be trusted.
+        // active (`SimRig.active`) we SKIP the real `AVCaptureSession` entirely and seed a device-shaped still, so
+        // the real press path (`capturePhoto` -> the obscure pipeline -> review) runs end to end with no hardware.
+        // Runtime-gated, so this is identical, dormant code on a real device — never a `#if simulator` that compiles
+        // out and so can't be trusted. (The item-55 video-frame still cache is gone; the rig now seeds a ready-made
+        // `CGImage` that `capturePhoto` returns directly, since the proven path has no live-frame still.)
         if SimRig.active { configureSimRig(); return }
 
-        // Drive resolution from the DEVICE FORMAT, not a session preset (issue #153 item 55 review). The still
-        // now comes from the live video-data-output frame (see `capturePhoto`), so the video frame's resolution
-        // IS the saved photo's resolution — and `.photo` preset hands the data output a low preview-sized frame
-        // (~1080-1920 wide), materially below the full sensor still. `.inputPriority` lets us pin the device's
-        // highest-resolution video format instead, so the obscured render written to Photos is full-resolution.
         session.beginConfiguration()
-        session.sessionPreset = .inputPriority
+        // PROVEN: the `.photo` preset (build 412). It hands the still output a full-resolution still and the data
+        // output a sane preview-sized frame, and — crucially — it lets the front/back FLIP add a second video input
+        // reliably. Item 55's `.inputPriority` + hand-pinned 48MP-class video format is what wedged the camera and
+        // broke the flip on the iPhone 17 Pro (issue #153 item 55); we do NOT pin a device format here.
+        session.sessionPreset = .photo
         addInput(for: position)
-        selectHighestResolutionVideoFormat()
         videoOutput.setSampleBufferDelegate(self, queue: queue)
         if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
         if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
@@ -271,109 +227,22 @@ final class CameraSession: NSObject {
         session.commitConfiguration()
     }
 
-    /// THE PURE, DEVICE-FREE FORMAT DECISION (issue #153 item 55 wedge fix). Given a device's formats reduced to
-    /// `VideoFormatCandidate`s, return the INDEX of the largest-area candidate that is genuinely STREAMABLE by an
-    /// `AVCaptureVideoDataOutput` — `maxFrameRate >= 30 && isStreamingPixelFormat && (width * height) <= maxArea`.
-    /// Returns nil when none qualify (so the caller leaves the preset's format untouched and logs loud — no silent
-    /// fallback). Deterministic: on equal area the FIRST (lowest index) wins, so the choice never depends on the
-    /// device's format ordering.
-    ///
-    /// This is the regression seam the wedge bug lacked. The previous code took `device.formats.max { area }` with
-    /// no streamability test, so on the iPhone 17 Pro it picked a ~48MP photo-class format the data output cannot
-    /// stream, the session failed to run, and the recovery loop hammered mediaserverd. Because `AVCaptureDevice.Format`
-    /// can't be constructed in a test, that bug could not be pinned; lifting the decision onto this plain function makes
-    /// it unit-testable, so `CameraFormatChoiceTests` can prove a 48MP format is never chosen.
-    static func chooseStreamingFormatIndex(_ candidates: [VideoFormatCandidate],
-                                           maxArea: Int = CameraSession.maxStreamingFormatArea) -> Int? {
-        let minimumStreamingFrameRate = 30.0
-        var bestIndex: Int?
-        var bestArea = -1
-        for (index, candidate) in candidates.enumerated() {
-            let area = candidate.width * candidate.height
-            guard candidate.maxFrameRate >= minimumStreamingFrameRate,
-                  candidate.isStreamingPixelFormat,
-                  area <= maxArea else { continue }
-            // Strict `>` keeps the FIRST candidate on an area tie (deterministic tie-break), independent of order.
-            if area > bestArea {
-                bestArea = area
-                bestIndex = index
-            }
-        }
-        return bestIndex
-    }
-
-    /// Pin the attached camera to its highest-resolution STREAMABLE video format (issue #153 item 55 review; wedge
-    /// fix). Since item 55 the saved still is the live video-data-output frame, so the video format's dimensions ARE
-    /// the saved photo's dimensions. With the default `.photo` preset the data output delivers a low preview-sized
-    /// frame (materially below the full sensor still), which would silently downgrade every Mode A capture. We run on
-    /// `.inputPriority` (set in `configure()`) and choose, among the device's STREAMABLE formats (see
-    /// `chooseStreamingFormatIndex`), the one with the largest pixel area within `maxStreamingFormatArea` — typically
-    /// the full-sensor video format (e.g. ~4032x3024). It deliberately never pins the 48MP+ photo-class formats the
-    /// iPhone 17 Pro exposes, which a data output cannot stream and which wedged mediaserverd before this fix.
-    ///
-    /// SELF-DISABLING after a session runtime error (`formatPinDisabled`): once the session has rejected a pinned
-    /// format, this is a permanent no-op, so the self-heal loop can never re-pin a refused format and hammer the
-    /// camera service. No-op-safe otherwise: no input, no streamable format, or a lock failure all leave the preset's
-    /// format untouched (logged loud — no silent fallback), so capture still works at whatever the preset chose.
-    /// Must be called inside a session configuration block, after the input is attached.
-    private func selectHighestResolutionVideoFormat() {
-        // Never re-pin after the session has rejected a pinned format (wedge guard) — the recovery loop calls this,
-        // so this single guard is what stops it re-hammering a bad format.
-        guard !formatPinDisabled else { return }
-        guard let device = videoInput?.device else { return }
-        let formats = device.formats
-        let candidates = formats.map { format -> VideoFormatCandidate in
-            let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            let maxRate = format.videoSupportedFrameRateRanges.map { $0.maxFrameRate }.max() ?? 0
-            let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
-            let streaming = (subtype == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-                             || subtype == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
-            return VideoFormatCandidate(width: Int(dims.width), height: Int(dims.height),
-                                        maxFrameRate: maxRate, isStreamingPixelFormat: streaming)
-        }
-        guard let chosenIndex = Self.chooseStreamingFormatIndex(candidates) else {
-            // No streamable format within the ceiling. DO NOT pin (project rule: no silent fallbacks) — leave the
-            // preset's format so the data output keeps streaming, and log LOUD so this is never silent.
-            log.error("camera: no streamable video format within \(CameraSession.maxStreamingFormatArea, privacy: .public)px ceiling; leaving preset format")
-            return
-        }
-        let best = formats[chosenIndex]
-        do {
-            try device.lockForConfiguration()
-            device.activeFormat = best
-            device.unlockForConfiguration()
-            let d = CMVideoFormatDescriptionGetDimensions(best.formatDescription)
-            log.info("camera: pinned highest-res streamable video format \(d.width, privacy: .public)x\(d.height, privacy: .public)")
-        } catch {
-            // Fail LOUD in the log (project rule: no silent fallbacks) but do not crash — the session keeps the
-            // preset's format, so capture still works, just at the preview resolution we were trying to beat.
-            log.error("camera: could not lock device to pin highest-res format: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    /// Configure the camera-less SimRig path (issue #153 item 55): no `AVCaptureSession`, just a device-shaped
-    /// frame seeded into the caches the real video path writes. `hasInput` is set true so the owner's fail-loud
-    /// `.noInput` UI never shows; the still seed (`seededStill`) is set immediately so a press the instant the
-    /// rig loads already has a frame to grab. `start()` then pushes the same frame once to the detection delegate
-    /// so the live preview renders (the shutter button sits over it). The rig has no real `CVPixelBuffer`s, so it
-    /// seeds a ready-made `CGImage` rather than the buffer cache the camera path uses. DEBUG-rig only at the call
-    /// site (gated by `SimRig.active`), but plain runtime code so the device build is byte-identical and just
-    /// never enters it.
+    /// Configure the camera-less SimRig path (issue #153 item 55 revert): no `AVCaptureSession`, just a device-shaped
+    /// still seeded for `capturePhoto`. `hasInput` is set true so the owner's fail-loud `.noInput` UI never shows; the
+    /// still seed is set immediately so a press the instant the rig loads already has a frame to grab. `start()` then
+    /// pushes the same frame once to the detection delegate so the live preview renders (the shutter button sits over
+    /// it). DEBUG-rig only at the call site (gated by `SimRig.active`), but plain runtime code so the device build is
+    /// byte-identical and just never enters it.
     private func configureSimRig() {
         hasInput = true
         let frame = DeviceShapedImage.portrait()
-        latestFrameLock.lock(); seededStill = frame; latestFrameLock.unlock()
+        seededStillLock.lock(); seededStill = frame; seededStillLock.unlock()
         simRigSeedFrame = frame
     }
 
-    /// The device-shaped frame the SimRig feeds (nil off the rig). Held so `start()` can push it once to the
-    /// detection delegate on the camera queue, mirroring a real frame delivery, so the preview renders. Written
-    /// in `configureSimRig` on the main thread, which completes before `start()` dispatches the queue read.
-    private var simRigSeedFrame: CGImage?
-
     /// Belt-and-suspenders for the camera-flip/mirror bug (issue #4): pin AVFoundation's own mirroring
     /// OFF on the video-data-output connection so it never adds a mirror on top of the deterministic
-    /// `.oriented(...)` transform we already apply in `decode(_:orientation:)`. Without this, AVFoundation can
+    /// `.oriented(...)` transform we already apply in `cgImage(from:)`. Without this, AVFoundation can
     /// auto-mirror the front camera at the connection level (in addition to our `...Mirrored` orientation),
     /// and after a flip the auto-mirror state can lag the cached position. Capability-gated
     /// (`isVideoMirroringSupported`) — older paths simply skip it, never a crash. Must be called inside a
@@ -385,20 +254,15 @@ final class CameraSession: NSObject {
         connection.isVideoMirrored = false
     }
 
-    /// Zero-shutter-lag + responsive capture (issue #40). These were the still output's "make the grab
-    /// instant" settings while the still came from `AVCapturePhotoOutput.capturePhoto`.
+    /// Zero-shutter-lag + responsive capture (issue #40). These make the GRAB instant: the frame that
+    /// lands is the one from the press instant (pulled from the rolling buffer), not whatever the
+    /// sensor produces after the tap round-trip, and the next shot can fire while a previous one is
+    /// still finishing. Each is capability-gated (`isXxxSupported`) — older devices simply don't get
+    /// the optimisation, never a crash. Must be set INSIDE the session configuration block AND after
+    /// the output is added (these are properties of the configured `AVCapturePhotoOutput`).
     ///
-    /// VESTIGIAL SINCE item 55: the still is now grabbed SILENTLY from the live video frame (see
-    /// `capturePhoto`), because `capturePhoto`'s OS shutter sound trailed the burst. The `photoOutput` stays
-    /// in the session graph only so the camera-flip diagnostics can still read its ZSL/responsive state, and
-    /// this config is left applied (harmless — the output is never triggered). Press-instant freshness now
-    /// comes from caching the latest video frame, not from ZSL. RESOLUTION now comes from the pinned highest-
-    /// resolution video format (`selectHighestResolutionVideoFormat`), not from this still output — so the
-    /// saved photo is the full-sensor frame, not a preview-sized one. Each setting is capability-gated
-    /// (`isXxxSupported`) — older devices simply skip it, never a crash. Must be set INSIDE the session
-    /// configuration block AND after the output is added (these are properties of the configured output).
-    ///
-    /// FAIL-CLOSED is unaffected throughout: the still is processed in-memory and the obscured result written;
+    /// FAIL-CLOSED is unaffected: this only changes WHICH frame the output hands back and how quickly,
+    /// never the obscure pass. The frame is still processed in-memory and the obscured result written;
     /// the raw frame never touches disk.
     private func configureResponsiveCapture() {
         // Zero-shutter-lag: return the buffered frame from the moment of the press.
@@ -419,26 +283,6 @@ final class CameraSession: NSObject {
 
     /// Notification handler for device-orientation changes. Posted on the main thread.
     @objc private func interfaceOrientationDidChange() { refreshInterfaceOrientation() }
-
-    /// DIAGNOSTIC readout (issue #153 item 55 wedge fix): the description of the LAST capture-session runtime error,
-    /// nil if the session has never reported one. Surfaced to the device probe so a pull can confirm the session
-    /// stayed clean after the format-choice fix. Observability only — set by `sessionRuntimeError`, read by the probe.
-    private(set) var lastRuntimeError: String?
-
-    /// Capture-session RUNTIME-error handler (issue #153 item 55 wedge fix). The session posts this when it fails to
-    /// run — the symptom of pinning a format the data output cannot stream. We FAIL LOUD (log the AVError code) and
-    /// permanently disable format pinning for this process, so the self-heal recovery loop can never re-pin the
-    /// rejected format and hammer mediaserverd. We do NOT try to re-run the session here: the disabled pin means the
-    /// next configure path keeps the preset's streamable format. Posted on an arbitrary thread; the bool flip and the
-    /// string write are cheap and the values are only read for the wedge guard and the diagnostic readout.
-    @objc private func sessionRuntimeError(_ note: Notification) {
-        let avError = note.userInfo?[AVCaptureSessionErrorKey] as? AVError
-        let code = avError.map { "\($0.code.rawValue)" } ?? "unknown"
-        let description = avError?.localizedDescription ?? "unknown runtime error"
-        lastRuntimeError = "AVError \(code): \(description)"
-        formatPinDisabled = true
-        log.error("camera: capture session RUNTIME ERROR (AVError \(code, privacy: .public)): \(description, privacy: .public) — format pinning DISABLED for this process (wedge guard)")
-    }
 
     /// Reads the window-scene interface orientation and stores it under the lock. The scene read
     /// touches `UIApplication`, which is main-thread-only — hop to main if we're not already there.
@@ -499,6 +343,11 @@ final class CameraSession: NSObject {
     /// (camera-flip robustness, issue #4). The invariant it guarantees: a swap NEVER ends with the
     /// session input-less.
     ///
+    /// This is the PROVEN 481976a swap (issue #153 item 55 revert): it does NOT re-pin a device video format on the
+    /// freshly attached input. Item 55 added a per-flip `selectHighestResolutionVideoFormat()` here under
+    /// `.inputPriority`; on the iPhone 17 Pro that re-pin is exactly what wedged the camera on a flip-to-front
+    /// (reboot required). With the `.photo` preset and no format pin, the second video input adds reliably.
+    ///
     /// 1. DEBOUNCE: a tap while a switch is in flight is dropped (`_isSwitching` guard), so a rapid
     ///    double-tap can't reconfigure the session mid-reconfiguration (the original jam).
     /// 2. ACQUIRE-FIRST: build the NEW input before removing the old one. If the new camera can't be
@@ -546,13 +395,12 @@ final class CameraSession: NSObject {
                 self.videoInput = previous
                 self.hasInput = true
                 self.inputRecoveryAttempts = 0
-                // DIAGNOSTIC (issue #67): this is the CONFIRMED symptom — the session REFUSED the front
-                // input (`canAddInput=FALSE`) and we re-added the previous (back) camera, so the flip
-                // silently stayed on back. Capture the photoOutput/ZSL state at this exact moment, since
-                // an active zero-shutter-lag / responsive-capture config on the still output is the prime
-                // suspect for the session rejecting the second video input.
-                self.lastSwapReason = "flip->\(targetTag): canAddInput=FALSE (session rejected; reAdd previous)"
-                self.log.error("camera: flip->\(targetTag, privacy: .public) canAddInput=FALSE; reAdd previous | preset=\(self.session.sessionPreset.rawValue, privacy: .public) zsl=\(self.photoOutput.isZeroShutterLagEnabled, privacy: .public) rc=\(self.photoOutput.isResponsiveCaptureEnabled, privacy: .public)")
+                // DIAGNOSTIC (issue #67): the session REFUSED the new input (`canAddInput=FALSE`) and we
+                // re-added the previous camera, so the flip silently stayed put. Capture the preset at this
+                // exact moment — with the proven `.photo` preset (no `.inputPriority`, no pinned format) this
+                // path should not trigger on the iPhone 17 Pro, which is the whole point of the revert.
+                self.lastSwapReason = "flip->\(targetTag): canAddInput=FALSE (session rejected; reAdd previous) | preset=\(self.session.sessionPreset.rawValue)"
+                self.log.error("camera: flip->\(targetTag, privacy: .public) canAddInput=FALSE; reAdd previous | preset=\(self.session.sessionPreset.rawValue, privacy: .public)")
             } else {
                 // Neither the new nor the previous input could be attached. Mark input-less so the
                 // self-heal below re-acquires SOME camera (it never gives up silently, and fails loud
@@ -560,16 +408,10 @@ final class CameraSession: NSObject {
                 self.videoInput = nil
                 self.hasInput = false
                 // DIAGNOSTIC (issue #67): neither input attached — left input-less for the self-heal.
-                // Same preset/ZSL snapshot as above, since it is the same suspected rejection cause.
-                self.lastSwapReason = "flip->\(targetTag): input-less (neither added)"
-                self.log.error("camera: flip->\(targetTag, privacy: .public) input-less; neither added | preset=\(self.session.sessionPreset.rawValue, privacy: .public) zsl=\(self.photoOutput.isZeroShutterLagEnabled, privacy: .public) rc=\(self.photoOutput.isResponsiveCaptureEnabled, privacy: .public)")
+                self.lastSwapReason = "flip->\(targetTag): input-less (neither added) | preset=\(self.session.sessionPreset.rawValue)"
+                self.log.error("camera: flip->\(targetTag, privacy: .public) input-less; neither added | preset=\(self.session.sessionPreset.rawValue, privacy: .public)")
             }
 
-            // Re-pin the highest-resolution video format for whatever input ended up attached (issue #153 item 55
-            // review). A freshly acquired input device carries its OWN default `activeFormat`, which under the
-            // `.inputPriority` preset is NOT the full-sensor one — so a flip would otherwise silently drop the
-            // saved-still resolution. No-op-safe when input-less (it guards on `videoInput`).
-            self.selectHighestResolutionVideoFormat()
             self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
 
@@ -604,10 +446,6 @@ final class CameraSession: NSObject {
                     break
                 }
             }
-            // Re-pin the highest-resolution video format for the recovered input (issue #153 item 55 review),
-            // for the same reason as the swap path: a freshly acquired device defaults to a non-full-sensor
-            // format under `.inputPriority`. No-op-safe when recovery left it input-less.
-            self.selectHighestResolutionVideoFormat()
             self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
             // Keep trying up to the cap (or reset/return now that an input is attached).
@@ -665,9 +503,9 @@ final class CameraSession: NSObject {
     }
 
     func start() {
-        // CAMERA-LESS SIMULATOR RIG (item 55): no real session to run — instead push the seeded device-shaped
-        // frame to the detection delegate (so the preview renders under the shutter button) and keep the still
-        // cache warm. One push is enough for a static rig; the cache already holds the frame for `capturePhoto`.
+        // CAMERA-LESS SIMULATOR RIG (issue #153 item 55 revert): no real session to run — instead push the seeded
+        // device-shaped frame to the detection delegate (so the preview renders under the shutter button). One push
+        // is enough for a static rig; `capturePhoto` returns the same seed for the press path.
         if SimRig.active {
             queue.async { [weak self] in
                 guard let self, let frame = self.simRigSeedFrame else { return }
@@ -680,9 +518,6 @@ final class CameraSession: NSObject {
     func stop()  {
         queue.async { if self.session.isRunning { self.session.stopRunning() } }
         NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)
-        // Remove the runtime-error observer too (issue #153 item 55 wedge fix), so a stop()/configure() cycle on a
-        // re-appear re-registers exactly one. `configure()` re-adds both observers on every appear.
-        NotificationCenter.default.removeObserver(self, name: AVCaptureSession.runtimeErrorNotification, object: session)
         UIDevice.current.endGeneratingDeviceOrientationNotifications()
     }
 
@@ -690,43 +525,53 @@ final class CameraSession: NSObject {
         NotificationCenter.default.removeObserver(self)
     }
 
-    /// SILENT in-memory still grab; hands the press-instant frame to the completion. Never writes to disk.
+    /// Full-resolution capture; hands the in-memory frame to the completion. Never writes to disk.
+    /// Each capture gets a fresh settings object; its uniqueID keys its completion so rapid-fire
+    /// bursts never overwrite or drop each other.
     ///
-    /// Returns the most-recent video frame instead of taking an `AVCapturePhotoOutput.capturePhoto`. WHY (issue
-    /// #153 item 55): `capturePhoto` makes iOS play its OWN system shutter sound when each capture round-trip
-    /// COMMITS, and under rapid fire those commits queue and resolve a beat after the finger lifts — so the OS
-    /// sound TRAILED the burst (the exact "after I stop pressing the camera keeps going off" bug). Reading the
-    /// live video frame is silent by construction, so the only shutter cue is the app's OWN press-synchronous one
-    /// (`ShutterFeedback`), fired once at the press; the cue can neither double-fire with an OS sound nor trail.
-    /// The cached frame is the freshest delivered (the press-instant frame), so this stays zero-shutter-lag in
-    /// spirit, and it is the FULL-RESOLUTION sensor frame thanks to the pinned highest-res video format
-    /// (`selectHighestResolutionVideoFormat`). Rapid-fire is unaffected: each press grabs the current cached
-    /// frame independently.
-    ///
-    /// THE EXPENSIVE DECODE HAPPENS HERE, ON THE PRESS — not per frame. The sample-buffer delegate caches only a
-    /// cheap `CVPixelBuffer` retain (+ its upright orientation); the `CIContext.createCGImage` decode runs once,
-    /// here, for the actual shot. So the camera serial queue carries no extra per-frame `CIContext` cost for the
-    /// still cache (battery/thermal on the A14 min target — issue #153 item 55 review).
-    ///
-    /// FAIL-LOUD: a grab before any frame has arrived (camera still warming up) hands back nil, exactly as the
-    /// old encoding-failure path did, so the caller surfaces "couldn't take the photo" rather than silently
-    /// dropping. A buffer that fails to decode likewise hands back nil (same loud path).
+    /// PROVEN PATH (issue #153 item 55 revert): the still comes from `AVCapturePhotoOutput.capturePhoto`, not the
+    /// live video-data frame. That is the full-resolution, proven build-412 grab. It DOES make iOS play its own
+    /// system shutter sound when the capture commits — and that sound is now the SINGLE audible cue. The trailing-
+    /// sound bug item 55 chased is prevented differently: the caller (`ViewfinderModel.shutter`) invokes this
+    /// SYNCHRONOUSLY at the press, so each OS shutter sound tracks its press; the obscure pipeline (#232) runs async
+    /// on the returned still. The app's own press feedback is HAPTIC-ONLY, so there is no double sound.
     func capturePhoto(_ completion: @escaping (CGImage?) -> Void) {
         queue.async {
-            self.latestFrameLock.lock()
-            // SimRig path: no real buffers — hand back the seeded still directly.
-            if let seeded = self.seededStill {
-                self.latestFrameLock.unlock()
+            // CAMERA-LESS SIMULATOR RIG (issue #153 item 55 revert): no real `AVCapturePhotoOutput` — hand back the
+            // seeded device-shaped still so the rigs' real press path runs end to end without hardware.
+            self.seededStillLock.lock()
+            let seeded = self.seededStill
+            self.seededStillLock.unlock()
+            if let seeded {
                 completion(seeded)
                 return
             }
-            let buffer = self.latestBuffer
-            let orientation = self.latestBufferOrientation
-            self.latestFrameLock.unlock()
-            guard let buffer else { completion(nil); return }
-            // Decode the press-instant buffer to an upright full-resolution CGImage. One decode per shot, using
-            // the orientation captured WHEN the buffer was delivered.
-            completion(self.decode(buffer, orientation: orientation))
+            // FAIL-LOUD, NOT FAIL-CRASH (issue #153 item 55 revert): `AVCapturePhotoOutput.capturePhoto` throws an
+            // Objective-C `NSInvalidArgumentException` ("No active and enabled video connection") if it is triggered
+            // before the session has a live video connection — e.g. a press the instant the app launches, before
+            // `configure()`/`start()` attached an input, or in a unit test where the model's real `CameraSession` is
+            // never configured. Since `shutter()` now invokes this SYNCHRONOUSLY at the press (so the OS shutter
+            // sound tracks the press), that race is reachable, and an uncaught ObjC exception would crash. Guard on
+            // the output's connection and hand back nil instead, so the caller surfaces "Couldn't take the photo"
+            // (the same nil path a failed capture already takes) rather than trapping. No exception-driven control
+            // flow — we ASK whether a connection is active, never catch the throw.
+            guard let connection = self.photoOutput.connection(with: .video),
+                  connection.isActive, connection.isEnabled else {
+                self.log.error("camera: capturePhoto with no active video connection — returning nil (session not ready)")
+                completion(nil)
+                return
+            }
+            let settings = AVCapturePhotoSettings()
+            // Prioritise SPEED over maximum quality on the still (issue #40): the captured frame feeds
+            // the on-device obscure pass and goes to review, not a print, so a fast grab matters more
+            // than peak resolution. Clamped to whatever the output supports (it may cap the max).
+            if self.photoOutput.maxPhotoQualityPrioritization.rawValue >= AVCapturePhotoOutput.QualityPrioritization.balanced.rawValue {
+                settings.photoQualityPrioritization = .balanced
+            } else {
+                settings.photoQualityPrioritization = .speed
+            }
+            self.photoCompletions[settings.uniqueID] = completion
+            self.photoOutput.capturePhoto(with: settings, delegate: self)
         }
     }
 
@@ -776,13 +621,13 @@ final class CameraSession: NSObject {
         }
     }
 
-    /// Decode a `CVPixelBuffer` to an upright `CGImage` at the given orientation through the shared
-    /// `CIContext`. The ONE place the expensive `createCGImage` decode lives, called from two seams: the
-    /// throttled (~18fps) detection path in `captureOutput`, and the once-per-press still grab in
-    /// `capturePhoto`. Pure of session state (the orientation is passed in, never re-read) so the press-time
-    /// decode uses the orientation captured WHEN the buffer was delivered, not whatever orientation is current.
-    private func decode(_ pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) -> CGImage? {
-        let ci = CIImage(cvPixelBuffer: pixelBuffer).oriented(orientation)
+    private func cgImage(from buffer: CMSampleBuffer) -> CGImage? {
+        guard let pb = CMSampleBufferGetImageBuffer(buffer) else { return nil }
+        let orientation = uprightOrientation()
+        // DIAGNOSTIC: record the orientation actually applied (observability only — same value still
+        // passed straight to `.oriented(...)`; nothing about the computation or application changes).
+        lastOrientation = orientation
+        let ci = CIImage(cvPixelBuffer: pb).oriented(orientation)
         return ciContext.createCGImage(ci, from: ci.extent)
     }
 }
@@ -790,30 +635,46 @@ final class CameraSession: NSObject {
 extension CameraSession: AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ o: AVCaptureOutput, didOutput buffer: CMSampleBuffer,
                        from c: AVCaptureConnection) {
-        // Cache the freshest frame for the SILENT still grab (issue #153 item 55) on EVERY buffer — BEFORE the
-        // detection throttle below — so `capturePhoto` always grabs the most-recent frame (the press-instant
-        // one), independent of the ~18fps detection cadence. CHEAP: a `CVPixelBuffer` RETAIN plus the upright
-        // orientation, NOT a `CIContext.createCGImage` decode. The decode happens once, on the press, inside
-        // `capturePhoto` — so the still cache adds no per-frame `CIContext` work to the camera queue at all
-        // (battery/thermal on the A14 min target — issue #153 item 55 review).
-        guard let pb = CMSampleBufferGetImageBuffer(buffer) else { return }
-        let orientation = uprightOrientation()
-        // DIAGNOSTIC: record the orientation actually applied (observability only — same value the throttled
-        // decode below uses; nothing about the computation or application changes).
-        lastOrientation = orientation
-        latestFrameLock.lock()
-        latestBuffer = pb
-        latestBufferOrientation = orientation
-        latestFrameLock.unlock()
-
-        // Throttle the DETECTION delegate to ~18fps regardless of camera frame rate; the still cache above is
-        // deliberately not throttled (a stale still would mean a stale shot, and caching it is now cheap). The
-        // detection decode happens ONLY at this throttled cadence — the only per-frame `CIContext` work, exactly
-        // as it was before item 55.
         let now = CACurrentMediaTime()
         guard now - lastFrameTime >= minFrameInterval else { return }
         lastFrameTime = now
-        guard let img = decode(pb, orientation: orientation) else { return }
-        delegate?.cameraSession(self, didOutput: img)
+        if let img = cgImage(from: buffer) { delegate?.cameraSession(self, didOutput: img) }
+    }
+}
+
+extension CameraSession: AVCapturePhotoCaptureDelegate {
+    func photoOutput(_ o: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto,
+                     error: Error?) {
+        // Log AVFoundation's capture error so failures (insufficient storage, hardware error,
+        // session interruption, orientation mismatch) leave a diagnostic trace instead of
+        // collapsing to a nil image the caller can only read as "pipeline rejected this frame".
+        // .error, not .fault — a failed capture is recoverable. localizedDescription only, marked
+        // public: it carries no biometrics or PII. Never log error.userInfo (may carry file paths).
+        if let error = error {
+            log.error("photo capture error: \(error.localizedDescription, privacy: .public)")
+        }
+        queue.async {
+            let image = self.cgImage(from: photo, error: error)
+            let completion = self.photoCompletions.removeValue(forKey: photo.resolvedSettings.uniqueID)
+            completion?(image)
+        }
+    }
+
+    /// cgImageRepresentation() can be nil for some capture formats (e.g. HEIC); fall back to
+    /// decoding the file representation. Apply the same upright orientation as the live preview.
+    private func cgImage(from photo: AVCapturePhoto, error: Error?) -> CGImage? {
+        guard error == nil else { return nil }
+        let base: CGImage?
+        if let cg = photo.cgImageRepresentation() {
+            base = cg
+        } else if let data = photo.fileDataRepresentation(),
+                  let src = CGImageSourceCreateWithData(data as CFData, nil) {
+            base = CGImageSourceCreateImageAtIndex(src, 0, nil)
+        } else {
+            base = nil
+        }
+        guard let cg = base else { return nil }
+        let ci = CIImage(cgImage: cg).oriented(uprightOrientation())
+        return ciContext.createCGImage(ci, from: ci.extent)
     }
 }

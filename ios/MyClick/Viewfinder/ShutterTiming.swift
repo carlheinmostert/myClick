@@ -5,10 +5,13 @@ import Foundation
 /// ear. Stateless namespace; takes the event list in, returns numbers/verdicts out. No app, audio, or haptic
 /// state is touched, so it runs identically on the sim, in a unit test, and behind the live rig readout.
 ///
-/// THE CONTRACT (Carl, locked): the shutter's audible + tactile cue fires SYNCHRONOUSLY with the press —
-/// each `feedbackFired` sits within `feedbackWindowMs` of its `shutterPressed` — exactly ONCE per press, and
-/// NEVER trails: there is no `feedbackFired` after the last `shutterPressed` + the window. The async pipeline
-/// (`pipelineCompleted`) is FREE to land whenever; it is the silent background work and is ignored here.
+/// THE CONTRACT (Carl, locked): the shutter's press cue fires SYNCHRONOUSLY with the press — each
+/// `feedbackFired` sits within `feedbackWindowMs` of its `shutterPressed` — exactly ONCE per press, and NEVER
+/// trails: there is no `feedbackFired` after the last `shutterPressed` + the window. (Since the item-55 revert
+/// the press cue is the HAPTIC, fired through the `ShutterFeedback` seam; the audible cue is iOS's own
+/// `capturePhoto` shutter sound, which the model also grabs SYNCHRONOUSLY at the press, so it tracks the press
+/// the same way and never trails.) The async pipeline (`pipelineCompleted`) is FREE to land whenever; it is the
+/// background obscure work and is ignored here.
 enum ShutterTiming {
     /// How close to its press a feedback fire must land to count as "synchronous with the finger". 150ms is
     /// the rig's assertion threshold from the brief — comfortably above any main-thread hop jitter, far below

@@ -83,10 +83,11 @@ struct ViewfinderView: View {
     /// bar and the landscape trailing bar share it.
     @ViewBuilder private var shutterButton: some View {
         Button {
-            // The audible + tactile shutter cue fires INSIDE `model.shutter()` through the single
-            // `ShutterFeedback` seam (issue #153 item 55) — not here — so there is exactly ONE trigger,
-            // fired synchronously at the press. The button just commits the press; the model owns the cue,
-            // and the still grab is silent, so the cue can neither double-fire nor trail the burst.
+            // The TACTILE shutter cue fires INSIDE `model.shutter()` through the single `ShutterFeedback`
+            // seam (issue #153 item 55 revert) — not here — so there is exactly ONE haptic trigger, fired
+            // synchronously at the press. The audible cue is iOS's own `capturePhoto` shutter sound, which the
+            // model grabs SYNCHRONOUSLY at the press (the proven path), so it tracks the press and never trails.
+            // The button just commits the press; the model owns the cue and the synchronous grab.
             model.shutter()
         } label: {
             Circle().fill(.white).frame(width: 72, height: 72)

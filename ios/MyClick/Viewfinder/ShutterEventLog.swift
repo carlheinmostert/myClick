@@ -6,10 +6,12 @@ import os
 /// assert the timing instead of trusting a human ear:
 ///
 ///   - `shutterPressed`    — the press lands (the finger). Recorded at the TOP of the press path.
-///   - `feedbackFired`     — the audible + tactile cue fired (`ShutterFeedback.fire()`). MUST sit within the
-///                           press window of its `shutterPressed`, and there must be ZERO after the last press.
+///   - `feedbackFired`     — the HAPTIC press cue fired (`ShutterFeedback.fire()`; haptic-only since the item-55
+///                           revert — the audible cue is iOS's own `capturePhoto` sound, also fired at the press).
+///                           MUST sit within the press window of its `shutterPressed`, and there must be ZERO
+///                           after the last press.
 ///   - `pipelineCompleted` — the async obscure pass for a capture finished. FREE to trail the burst; it is the
-///                           silent background work (#232) and proves the pipeline still runs, just without sound.
+///                           background obscure work (#232) and proves the pipeline still runs after the press.
 ///
 /// GATING. Off entirely unless `-ShutterEventLog` is on the launch arguments AND the build is DEBUG, so it adds
 /// nothing to release and nothing to a normal run. When on, every record is also mirrored to `os_log` (category

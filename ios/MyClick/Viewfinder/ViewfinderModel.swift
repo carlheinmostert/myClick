@@ -63,11 +63,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     let store: RosterStore
     let camera = CameraSession()
-    /// THE single source of the shutter's audible + tactile cue (issue #153 item 55). Fired SYNCHRONOUSLY
+    /// THE single source of the shutter's TACTILE press cue (issue #153 item 55 revert). Fired SYNCHRONOUSLY
     /// from the press path in `shutter()`, exactly once per press, so the cue lands with the finger and never
-    /// trails the burst. Production uses `SystemShutterFeedback` (medium impact + the camera-shutter sound);
-    /// tests and the rig inject a `RecordingShutterFeedback` to count/timestamp fires. The still grab itself is
-    /// silent (see `CameraSession.capturePhoto`), so this is the ONLY shutter cue and cannot double-fire.
+    /// trails the burst. Production uses `SystemShutterFeedback` (medium impact, HAPTIC-ONLY); tests and the rig
+    /// inject a `RecordingShutterFeedback` to count/timestamp fires. The AUDIBLE cue is iOS's own `capturePhoto`
+    /// shutter sound (the proven capture path), grabbed synchronously at the press, so this haptic cue never
+    /// double-fires a sound and the OS sound never trails.
     private let shutterFeedback: ShutterFeedbackFiring
     let reviewQueue: ReviewQueue
     /// The persistent encrypted pocket behind the Light Table, and the session the surface observes.
@@ -362,56 +363,73 @@ final class ViewfinderModel: NSObject, ObservableObject {
         rosterLock.lock(); defer { rosterLock.unlock() }; return rosterSnapshot
     }
 
-    /// ASYNCHRONOUS capture pipeline (issue #40). The shutter is DECOUPLED from processing, the way
-    /// Apple Camera is:
+    /// ASYNCHRONOUS capture pipeline (issue #40), with the SYNCHRONOUS-PRESS shutter contract (issue #153 item 55
+    /// revert). The shutter is DECOUPLED from PROCESSING the way Apple Camera is, but the CAPTURE itself fires at
+    /// the press:
     ///
-    ///  1. IMMEDIATE FEEDBACK at the press instant — a shutter blink + the system camera-shutter sound
-    ///     fire NOW, before any work, so the press is acknowledged the moment the button is tapped.
-    ///  2. FRAME GRAB — the full-res frame is pulled (the `AVCapturePhotoOutput` is configured for
-    ///     zero-shutter-lag in `CameraSession`, so the frame that lands is the one from the press
-    ///     instant, not whatever the sensor produces after the round-trip).
-    ///  3. PLACEHOLDER + FREE — the moment the frame is in hand, a `.processing` placeholder lands in
-    ///     the review tray (the count bumps, the photographer sees their shot is "in the oven") and this
-    ///     method's work is done. Presses QUEUE FREELY: each tap spins its OWN detached task and grabs
-    ///     its OWN zero-shutter-lag frame, so rapid-fire never waits on a previous shot's obscure pass.
-    ///  4. DEFERRED OBSCURE PASS — the heavy detect -> segment -> embed -> composite pass runs OFF the
-    ///     critical path on the serial `CapturePipeline` actor (recognition is still never run
-    ///     concurrently with itself), and RESOLVES the placeholder to a finished, safe `.ready` card a
-    ///     beat later — or marks it `.failed` (a loud retry/discard card) if it could not be made safe.
+    ///  1. IMMEDIATE FEEDBACK at the press instant — a shutter blink + the HAPTIC cue fire NOW, before any
+    ///     processing, so the press is acknowledged the moment the button is tapped.
+    ///  2. SYNCHRONOUS FRAME GRAB — `camera.capturePhoto` is invoked RIGHT HERE, on the press handler (main
+    ///     thread), NOT deferred through an async task. WHY (item 55 revert): the proven capture path is
+    ///     `AVCapturePhotoOutput.capturePhoto`, and iOS plays its OWN system shutter sound when the capture
+    ///     commits. Item 55's #232 pipeline DEFERRED the `capturePhoto` call into an async task, so that OS sound
+    ///     landed a beat AFTER the finger lifted — the exact "after I stop pressing the camera keeps going off"
+    ///     bug. Invoking `capturePhoto` synchronously at the press makes each OS shutter sound track its press.
+    ///     The grab is still zero-shutter-lag (configured in `CameraSession`), so the frame is the press-instant
+    ///     one. `capturePhoto`'s completion lands on the camera background queue.
+    ///  3. PLACEHOLDER + FREE — the moment the frame is in hand (in the completion), a `.processing` placeholder
+    ///     lands in the review tray (the count bumps, the photographer sees their shot is "in the oven"). Presses
+    ///     QUEUE FREELY: each press fires its OWN `capturePhoto` and grabs its OWN zero-shutter-lag frame, so
+    ///     rapid-fire never waits on a previous shot's obscure pass.
+    ///  4. DEFERRED OBSCURE PASS — the heavy detect -> segment -> embed -> composite pass runs OFF the critical
+    ///     path on the serial `CapturePipeline` actor (the #232 ASYNC work — recognition is still never run
+    ///     concurrently with itself), and RESOLVES the placeholder to a finished, safe `.ready` card a beat later
+    ///     — or marks it `.failed` (a loud retry/discard card) if it could not be made safe.
     ///
     /// FAIL-CLOSED is preserved absolutely: nothing unobscured is ever shown or written. A placeholder
     /// is not saveable and never renders the raw original; only the deferred pass's `.ready` result —
     /// which has every stranger hidden — can be saved. A failed pass HOLDS the photo as a loud card and
     /// releases the raw frame; it never auto-saves and never leaks. (See `ReviewQueue`/`ReviewItem`.)
     func shutter() {
-        // (1) Immediate feedback at the PRESS INSTANT — before the frame grab or any processing. The
-        // audible + tactile cue and a visual blink token are fired SYNCHRONOUSLY here (this is called on
-        // the main thread from the SwiftUI button), so the press is acknowledged the moment the finger
-        // lands even though the heavy work is still ahead. Because this is the ONLY place the cue fires —
-        // and the still grab itself is silent (see `CameraSession.capturePhoto`) — the cue can neither
-        // double-fire with an OS sound nor trail the burst (issue #153 item 55). A new id per press keys
-        // the placeholder <-> resolve handshake.
+        // (1) Immediate feedback at the PRESS INSTANT — before the capture commits or any processing. The
+        // TACTILE cue and a visual blink token are fired SYNCHRONOUSLY here (this is called on the main thread
+        // from the SwiftUI button), so the press is acknowledged the moment the finger lands. The cue is
+        // HAPTIC-ONLY now (item 55 revert): the audible cue is iOS's own `capturePhoto` shutter sound, fired by
+        // the synchronous grab below, so there is no app-played sound to double it. A new id per press keys the
+        // placeholder <-> resolve handshake.
         let captureID = UUID()
         ShutterEventLog.shared?.record(.shutterPressed)
         fireImmediateShutterFeedback()
 
-        Task { [weak self] in
+        // (2) SYNCHRONOUS grab at the press (item 55 revert). `capturePhoto` is invoked here on the press handler,
+        // NOT deferred through an async task, so iOS's system shutter sound (which the proven `AVCapturePhotoOutput`
+        // path emits on commit) tracks the press and never trails the burst. The completion lands on the camera
+        // background queue; we hand the returned still straight to the async obscure pipeline (#232), which is
+        // FREE to trail. A capture failure surfaces calmly and adds nothing to the tray (there is no placeholder
+        // yet, so nothing to clean up).
+        camera.capturePhoto { [weak self] image in
             guard let self else { return }
-            // (2) Grab the frame. The grab returns the freshest video frame (the press-instant one) and is
-            // SILENT — no `AVCapturePhotoOutput.capturePhoto`, so iOS plays no system shutter sound that
-            // would trail the burst (item 55). A capture failure surfaces calmly and adds nothing to the
-            // tray (there is no placeholder yet, so nothing to clean up).
-            let original: CGImage
-            do { original = try await self.captureFullRes() }
-            catch {
-                await MainActor.run { self.lastError = "Couldn't take the photo - nothing was saved." }
+            guard let original = image else {
+                Task { @MainActor in self.lastError = "Couldn't take the photo - nothing was saved." }
                 return
             }
+            // The press-synchronous capture returned; now the heavy obscure work runs ASYNC off the press path.
+            self.processCapture(id: captureID, original: original)
+        }
+    }
 
+    /// The DEFERRED obscure pass for one captured still (issue #40 / item 55 revert), spun OFF the press path. The
+    /// `capturePhoto` grab fires SYNCHRONOUSLY at the press (see `shutter()`); this is the #232 async work that runs
+    /// on the returned still — placeholder, obscure, resolve. Called from `capturePhoto`'s completion on the camera
+    /// background queue, so it spins its own `Task` to do the async pipeline run and hops to the main actor for the
+    /// @Published mutations.
+    private func processCapture(id captureID: UUID, original: CGImage) {
+        Task { [weak self] in
+            guard let self else { return }
             let roster = self.currentRoster()
             // (3) Placeholder + free. The frame is in hand: drop the placeholder and bump the in-flight
             // count, then this task hands off to the deferred pass. The viewfinder is free for the next
-            // press (which is already running its own task if the user fired again).
+            // press (which has already fired its own synchronous capture if the user fired again).
             await MainActor.run {
                 self.processingCount += 1
                 self.reviewQueue.enqueuePlaceholder(id: captureID, original: original)
@@ -422,9 +440,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // (loud, held, never leaked). Either way the in-flight count drops.
             do {
                 let (item, ms) = try await self.currentCapturePipeline().run(original: original, roster: roster)
-                // The async obscure pass finished — this is the SILENT background work (#232). The rig log
-                // records it so a timing rig can prove the pipeline still runs (and is FREE to trail the
-                // burst) while NO feedback fired here: feedback is press-synchronous only (item 55).
+                // The async obscure pass finished — this is the background work (#232). The rig log records it so
+                // a timing rig can prove the pipeline still runs (and is FREE to trail the burst) while NO
+                // feedback fired here: feedback is press-synchronous only (item 55).
                 ShutterEventLog.shared?.record(.pipelineCompleted)
                 // Build the light box thumbnail off the main thread (we are on the Task here, not main),
                 // from the resolved item's OBSCURED render — never the raw original. nil leaves the
@@ -470,16 +488,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
     }
 
-    /// Immediate press-instant feedback (issue #40 / item 55): a visual shutter blink token PLUS the audible
-    /// + tactile cue, all fired SYNCHRONOUSLY at the press. Loud and in-your-face by design (Carl's call) so
-    /// the press is unmistakably acknowledged the moment it happens, decoupled from the deferred obscure pass.
-    /// The audible + tactile cue goes through the single `ShutterFeedback` seam (the only place it fires), so
-    /// it can neither double-fire with an OS sound (the still grab is silent) nor trail the burst. Main-thread
-    /// only (drives @Published `shutterFlash` and the haptic/audio APIs); `shutter()` is called from the
-    /// SwiftUI button on the main thread.
+    /// Immediate press-instant feedback (issue #40 / item 55 revert): a visual shutter blink token PLUS the
+    /// TACTILE cue, fired SYNCHRONOUSLY at the press. Loud and in-your-face by design (Carl's call) so the press
+    /// is unmistakably acknowledged the moment it happens, decoupled from the deferred obscure pass. The tactile
+    /// cue goes through the single `ShutterFeedback` seam, which is HAPTIC-ONLY now: the audible cue is iOS's own
+    /// `capturePhoto` shutter sound, fired by the press-synchronous grab in `shutter()`, so there is no app-played
+    /// sound to double it. The cue is press-synchronous, so it can never trail the burst (item 55). Main-thread
+    /// only (drives @Published `shutterFlash` and the haptic API); `shutter()` is called from the SwiftUI button
+    /// on the main thread.
     private func fireImmediateShutterFeedback() {
         shutterFlash &+= 1
-        // The ONE audible + tactile trigger — fired here, at the press, and nowhere else (item 55).
+        // The ONE tactile trigger — fired here, at the press, and nowhere else (item 55). The audible cue is the
+        // OS `capturePhoto` shutter sound (the proven path), so no sound is played here to double it.
         shutterFeedback.fire()
         ShutterEventLog.shared?.record(.feedbackFired)
     }
@@ -565,16 +585,6 @@ final class ViewfinderModel: NSObject, ObservableObject {
         return ctx.makeImage()
     }
 
-    private func captureFullRes() async throws -> CGImage {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<CGImage, Error>) in
-            camera.capturePhoto { image in
-                // Camera produced no CGImage: name it `.encoding` (the capture output / final image could
-                // not be produced) instead of the old contextless empty error (#19).
-                if let image { cont.resume(returning: image) }
-                else { cont.resume(throwing: CapturePipeline.ProcessingFailed.encoding) }
-            }
-        }
-    }
 }
 
 extension ViewfinderModel: CameraSessionDelegate {

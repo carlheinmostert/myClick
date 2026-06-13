@@ -9,8 +9,8 @@ import Foundation
 /// `active` is true when a rig launch argument is present OR a rig has explicitly forced it on for this process.
 /// `CameraSession` reads it to (a) SKIP real `AVCaptureDevice` input attachment, (b) suppress ONLY the developer
 /// `assertionFailure` that the camera-less attach failure would otherwise trip (the loud `.noInput` delegate
-/// stays — no silent fallback), and (c) seed the still-grab cache with a device-shaped frame so the real capture
-/// path runs end to end. It changes NOTHING on a real device or a normal launch: with no rig arg and no force,
+/// stays — no silent fallback), and (c) seed a device-shaped still that `capturePhoto` returns directly so the
+/// real capture path runs end to end. It changes NOTHING on a real device or a normal launch: with no rig arg and no force,
 /// `active` is false and every branch is the production one.
 enum SimRig {
     /// The launch arguments that imply a camera-less rig is running and `CameraSession` should take the
