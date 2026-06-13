@@ -15,6 +15,12 @@ struct RecognisedFace: Equatable {
 struct FrameResult {
     let image: CGImage
     let recognised: [RecognisedFace]
+    /// The stranger / fail-closed boxes this frame's detection decided to blur. The viewfinder CACHES
+    /// these between detection passes (the live-detection throttle, build-417 fix) so a preview-only
+    /// frame can be obscured with `obscureOnly(_:blurring:)` — the SAME blur — without re-running the
+    /// heavy detect -> embed -> match. LIVE PREVIEW ONLY — never the saved-photo contract (the shutter
+    /// re-detects at full fidelity in `CaptureProcessor`).
+    let blurBoxes: [CGRect]
 }
 
 /// The live-viewfinder trunk. Delegates the whole detect -> crop -> embed -> match decision to the
@@ -57,6 +63,20 @@ struct FrameProcessor {
             }
         }
         guard let out = obscurer.obscure(image, blurring: blurBoxes) else { return nil }
-        return FrameResult(image: out, recognised: recognised)
+        return FrameResult(image: out, recognised: recognised, blurBoxes: blurBoxes)
+    }
+
+    /// Obscure a preview frame using an ALREADY-DECIDED set of blur boxes, WITHOUT running detection
+    /// (the live-detection throttle, build-417 fix). The viewfinder runs the heavy detect -> embed ->
+    /// match pass only at the throttled cadence; between those passes it displays new preview frames
+    /// obscured with the LAST pass's `blurBoxes` via this method. It uses the SAME `obscurer` instance as
+    /// `process`, so the blur is pixel-identical to a freshly-detected frame's — the only difference is
+    /// that the box SET is up to one detection-interval stale, which is acceptable for the live preview
+    /// (the saved photo always re-detects at full fidelity at the shutter). Fail-closed: a nil obscure
+    /// result propagates nil (the caller shows nothing rather than a clear frame). When `boxes` is empty
+    /// the obscurer returns the frame unchanged (a cheap passthrough — no GPU composite), which is why
+    /// throttling matters most when strangers are actually in frame.
+    func obscureOnly(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? {
+        obscurer.obscure(image, blurring: boxes)
     }
 }

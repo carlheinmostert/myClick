@@ -135,4 +135,53 @@ final class FrameProcessorTests: XCTestCase {
         // Undecidable face is obscured, not surfaced as recognised.
         XCTAssertEqual(result?.recognised, [])
     }
+
+    // MARK: Live-detection throttle support (build-417 cpu_resource fix)
+
+    /// `process` now also returns the stranger / fail-closed `blurBoxes` so the viewfinder can CACHE them
+    /// and reuse them on preview-only frames between throttled detections. The cached set must be exactly
+    /// the boxes the obscurer was asked to blur — only the stranger, not the matched person.
+    func test_process_exposesBlurBoxesForCaching() {
+        let img = solid(200, 200)
+        let strangerRect = CGRect(x: 0, y: 0, width: 40, height: 40)
+        let knownRect = CGRect(x: 100, y: 100, width: 60, height: 60)
+        let faces = [TaggedFace(box: FaceBox(rect: strangerRect), tag: 1),
+                     TaggedFace(box: FaceBox(rect: knownRect), tag: 2)]
+        let pipeline = TagKeyedPipeline(faces: faces, knownTag: 2)
+        var blurred: [CGRect] = []
+        let proc = FrameProcessor(pipeline: pipeline, obscurer: SpyObscurer { blurred = $0 })
+        let result = proc.process(img, roster: [])
+        // The returned blurBoxes match exactly what the obscurer blurred — the cache the throttle reuses.
+        XCTAssertEqual(result?.blurBoxes, [strangerRect])
+        XCTAssertEqual(result?.blurBoxes, blurred)
+    }
+
+    /// `obscureOnly` runs NO detection — it forwards an already-decided box set straight to the SAME
+    /// obscurer. This is the preview-only path between throttled detections: the boxes given are exactly the
+    /// boxes blurred, with the pipeline never consulted.
+    func test_obscureOnly_forwardsBoxesToObscurer_noDetection() {
+        let img = solid(200, 200)
+        let cachedBoxes = [CGRect(x: 5, y: 5, width: 20, height: 20),
+                           CGRect(x: 80, y: 80, width: 25, height: 25)]
+        // A pipeline whose detectFaces would FAIL the test if called: obscureOnly must not touch it.
+        let faces = [TaggedFace(box: FaceBox(rect: .zero), tag: 9)]
+        let pipeline = TagKeyedPipeline(faces: faces, knownTag: 9)
+        var blurred: [CGRect] = []
+        let proc = FrameProcessor(pipeline: pipeline, obscurer: SpyObscurer { blurred = $0 })
+        let out = proc.obscureOnly(img, blurring: cachedBoxes)
+        XCTAssertNotNil(out)
+        XCTAssertEqual(blurred, cachedBoxes)   // forwarded verbatim, no re-detection
+    }
+
+    /// With an EMPTY cached box set, `obscureOnly` still asks the obscurer (which passes the frame through);
+    /// the throttle relies on this being a cheap no-blur passthrough when no strangers were last seen.
+    func test_obscureOnly_emptyBoxes_passesThrough() {
+        let img = solid(200, 200)
+        var blurred: [CGRect]? = nil
+        let proc = FrameProcessor(pipeline: TagKeyedPipeline(faces: [], knownTag: 0),
+                                  obscurer: SpyObscurer { blurred = $0 })
+        let out = proc.obscureOnly(img, blurring: [])
+        XCTAssertNotNil(out)
+        XCTAssertEqual(blurred, [])
+    }
 }

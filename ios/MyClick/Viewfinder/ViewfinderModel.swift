@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 import CoreGraphics
 import QuartzCore
 import UIKit
@@ -126,6 +127,43 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Fallback frame delta when no real interval is available (first frame) or the measured delta is
     /// nonsensical (<= 0, or a long stall after backgrounding). ~1/15s matches the throttled frame rate.
     private let fallbackDt: CGFloat = 1.0 / 15.0
+
+    // MARK: Live-detection throttle (build-417 cpu_resource fix)
+    //
+    // The live overlay's recognition work — a Vision detect (two passes) + a per-face MobileFaceNet
+    // embed + the match — is the dominant continuous GPU / Neural-Engine cost in the viewfinder, and it
+    // does NOT need to run on every ~18fps preview frame. The on-screen "trust display" markers and the
+    // live stranger-blur read perfectly well refreshing several times a second. So we DECOUPLE detection
+    // from the preview frame rate: the preview keeps updating every frame (decoded once in CameraSession),
+    // but the heavy detect -> embed -> match pass runs only at `liveDetectionInterval`. Between passes the
+    // preview frame is obscured with the LAST pass's blur boxes (so strangers stay blurred in the
+    // viewfinder — no privacy regression vs the every-frame path) and the recognised-face markers are
+    // kept as-is (no flicker). This is LIVE PREVIEW ONLY; the shutter always re-detects at FULL fidelity
+    // in `CaptureProcessor` (tiled, multi-pass), so the SAVED photo's privacy correctness is untouched.
+
+    /// Target live-detection cadence: ~6fps. A named constant, independent of the camera's ~18fps preview
+    /// throttle. Detection runs at most this often; preview frames in between reuse the last result.
+    private let liveDetectionInterval: CFTimeInterval = 1.0 / 6.0
+    /// The shared detect-or-skip gate (also driven by `CameraLoadProbe`, so the probe measures this exact
+    /// cadence). Confined to the camera background (serial) queue — the ONE place the frame callback runs —
+    /// so it needs no lock. Seeded at the throttled interval; the same `1.0 / 6.0` literal as
+    /// `liveDetectionInterval` (a stored property can't reference another in its initialiser, so the value
+    /// is repeated here with this note rather than split into a static).
+    private var liveCadence = LiveDetectionCadence(minInterval: 1.0 / 6.0)
+    /// The last detection pass's stranger / fail-closed blur boxes, reused to obscure preview-only frames
+    /// between detections. Confined to the camera queue (written and read only in the frame callback).
+    /// LIVE PREVIEW ONLY — never the saved-photo contract.
+    private var cachedLiveBlurBoxes: [CGRect] = []
+    /// True once a detection pass has SUCCEEDED at least once, so preview-only frames have a valid box set
+    /// to reuse. Until then every frame must detect (fail-closed: never obscure a frame with an unknown
+    /// box set, and never display an undetected frame). Confined to the camera queue.
+    private var hasCachedLiveDetection = false
+    /// The camera position that produced the LAST frame we processed. When the actual attached camera
+    /// changes (a front/back flip, or the first frame after a re-open), the cached blur boxes are in the
+    /// OLD camera's pixel space and must NOT be reused on the new scene — applying back-camera stranger
+    /// boxes to a front frame could leave a real stranger unblurred. So a position change forces a fresh
+    /// detection and clears the stale cache (fail-closed across a flip). Confined to the camera queue.
+    private var lastSeenLivePosition: AVCaptureDevice.Position?
 
     @MainActor
     init(threshold: Double = RecognitionConfig.default.matchThreshold,
@@ -589,47 +627,93 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
 extension ViewfinderModel: CameraSessionDelegate {
     func cameraSession(_ s: CameraSession, didOutput frame: CGImage) {
-        // On the camera background queue.
+        // On the camera background (serial) queue — the ONE place `liveCadence` / `cachedLiveBlurBoxes` /
+        // `hasCachedLiveDetection` are touched, so they need no lock.
         //
-        // The live-detection PREVIEW pass runs on EVERY frame (the on/off toggle was removed). The
-        // per-frame detect/embed/match feeds the live "trust display" overlay. This is PREVIEW only; it
-        // does NOT touch the post-shutter pipeline in `shutter()`, which always runs the full capture
-        // pipeline and still obscures unrecognised faces before anything is written to Photos. The live
-        // feed is never saved.
+        // LIVE-DETECTION THROTTLE (build-417 cpu_resource fix). The per-frame detect -> embed -> match is
+        // the dominant continuous GPU / Neural-Engine cost, and it does NOT need to run every ~18fps
+        // preview frame. We run it only at `liveDetectionInterval` (~6fps); preview frames in between are
+        // displayed obscured with the LAST detection's blur boxes, and the recognised-face markers are
+        // kept as-is so they don't flicker. This is PREVIEW ONLY — the shutter (`shutter()` -> the full
+        // `CapturePipeline` / `CaptureProcessor` tiled multi-pass) still re-detects every captured still at
+        // FULL fidelity and obscures before anything is written to Photos. The live feed is never saved.
+        //
         // Refresh the developer camera-state readout live (issue #4). Read off the camera here (on its
         // background queue) and publish on main; #if-gated in the view, but cheap enough to always keep
         // current so the gated overlay never shows a stale string.
         let camState = s.debugCameraState
-        // Fail-closed: a nil result publishes nil (no clear frame). Snapshot the processor under the lock
-        // so a concurrent threshold re-source (camera re-open) can't tear the struct reference.
-        let result = currentProcessor().process(frame, roster: currentRoster())
-        DispatchQueue.main.async {
-            self.displayImage = result?.image
-            self.debugCamera = camState
-            // Real frame delta for the One-Euro cutoffs (deterministic step still owns the math; we
-            // only supply `dt`). Measured from wall-clock arrival on the main thread; first frame and
-            // any nonsensical delta (<= 0, or a long stall e.g. after backgrounding) fall back to
-            // `fallbackDt`. Cap at 0.5s so a stall doesn't momentarily over-open the cutoff.
-            let now = CACurrentMediaTime()
-            let dt: CGFloat
-            if let last = self.lastFrameClock {
-                let raw = CGFloat(now - last)
-                dt = (raw > 0 && raw <= 0.5) ? raw : self.fallbackDt
-            } else {
-                dt = self.fallbackDt
+        let processor = currentProcessor()   // snapshot under the lock so a re-source can't tear the ref
+
+        // POSITION-CHANGE GUARD (fail-closed across a flip). If the actual attached camera changed since
+        // the last frame, the cached blur boxes belong to the OLD camera's scene; drop them and force a
+        // fresh detection so a preview-only frame can never obscure the NEW scene with stale boxes. A fresh
+        // cadence restarts the throttle cleanly from this frame. Resetting `hasCachedLiveDetection` makes
+        // every frame force-detect until the next success re-populates the cache.
+        let currentPosition = s.resolvedPosition
+        if lastSeenLivePosition != currentPosition {
+            lastSeenLivePosition = currentPosition
+            cachedLiveBlurBoxes = []
+            hasCachedLiveDetection = false
+            liveCadence = LiveDetectionCadence(minInterval: liveDetectionInterval)
+        }
+
+        // DETECT this frame? The cadence gate admits the first frame and then at most once per interval.
+        // Until the first SUCCESSFUL detection we force-detect every frame (fail-closed: never reuse an
+        // unknown box set, never display an undetected frame).
+        let detectThisFrame = !hasCachedLiveDetection || liveCadence.shouldDetect(at: CACurrentMediaTime())
+
+        if detectThisFrame {
+            // FULL live pass: detect -> embed -> match -> obscure. Fail-closed: a nil result publishes nil
+            // (no clear frame). On success, cache the blur boxes so the next preview-only frames reuse them.
+            let result = processor.process(frame, roster: currentRoster())
+            if let result {
+                cachedLiveBlurBoxes = result.blurBoxes
+                hasCachedLiveDetection = true
             }
-            self.lastFrameClock = now
-            // Temporally smooth the boxes (main thread, where `stabilized` lives). On a nil/failed
-            // frame we step with EMPTY detections rather than clearing outright, so the markers AGE
-            // OUT over `maxMisses` frames instead of blinking off on a single dropped frame — the
-            // calmer behaviour, and it matches the flicker tolerance we already apply per-face.
-            let detections = result?.recognised ?? []
-            self.stabilized = self.stabilizer.step(previous: self.stabilized,
-                                                   detections: detections,
-                                                   dt: dt,
-                                                   params: self.stabilizeParams,
-                                                   maxMisses: self.stabilizeMaxMisses)
-            self.recognisedFaces = self.stabilized.map(\.recognised)
+            DispatchQueue.main.async {
+                self.displayImage = result?.image
+                self.debugCamera = camState
+                // Real frame delta for the One-Euro cutoffs (deterministic step still owns the math; we
+                // only supply `dt`). Measured from wall-clock arrival on the main thread. Now that
+                // detections arrive at the throttled cadence, the delta is ~`liveDetectionInterval`; the
+                // first frame and any nonsensical delta (<= 0, or a long stall e.g. after backgrounding)
+                // fall back to `fallbackDt`, and the 0.5s cap still guards a stall. The stabilizer is
+                // stepped ONLY on detection frames (with the real detections), so the One-Euro `dt`
+                // matches the true interval between detections — preview-only frames must NOT step it.
+                let now = CACurrentMediaTime()
+                let dt: CGFloat
+                if let last = self.lastFrameClock {
+                    let raw = CGFloat(now - last)
+                    dt = (raw > 0 && raw <= 0.5) ? raw : self.fallbackDt
+                } else {
+                    dt = self.fallbackDt
+                }
+                self.lastFrameClock = now
+                // Temporally smooth the boxes (main thread, where `stabilized` lives). On a nil/failed
+                // frame we step with EMPTY detections rather than clearing outright, so the markers AGE
+                // OUT over `maxMisses` frames instead of blinking off on a single dropped frame — the
+                // calmer behaviour, and it matches the flicker tolerance we already apply per-face.
+                let detections = result?.recognised ?? []
+                self.stabilized = self.stabilizer.step(previous: self.stabilized,
+                                                       detections: detections,
+                                                       dt: dt,
+                                                       params: self.stabilizeParams,
+                                                       maxMisses: self.stabilizeMaxMisses)
+                self.recognisedFaces = self.stabilized.map(\.recognised)
+            }
+        } else {
+            // PREVIEW-ONLY frame: NO detection. Obscure the new frame with the cached blur boxes (the SAME
+            // obscurer, so the blur is pixel-identical to a freshly-detected frame — only the box SET is up
+            // to one interval stale, which is fine for the live preview). When the cached set is empty this
+            // is a cheap passthrough (no GPU composite). Fail-closed: a nil obscure publishes nil. We do NOT
+            // touch the stabilizer, `recognisedFaces`, or `lastFrameClock` here — the markers are KEPT from
+            // the last detection so they don't flicker, and the One-Euro `dt` stays measured between real
+            // detections only.
+            let obscured = processor.obscureOnly(frame, blurring: cachedLiveBlurBoxes)
+            DispatchQueue.main.async {
+                self.displayImage = obscured
+                self.debugCamera = camState
+            }
         }
     }
 

@@ -214,11 +214,12 @@ final class CameraLoadProbeDriver: NSObject, ObservableObject, CameraSessionDele
     private var previewFramesProcessed = 0
     private var detectionsRun = 0
     private var detectionMsTotal = 0.0
-    /// The shared cadence gate — drives detection at the SAME rate the app does at this commit. On the c5a0ea7
-    /// baseline pipeline (commit 1) `LiveDetectionCadence()` admits EVERY frame, matching the app's then-every-frame
-    /// detection; after the throttle lands the viewfinder (and this probe) construct it with `liveDetectionInterval`
-    /// so the probe measures the throttled cost the viewfinder now pays. Confined to the camera queue.
-    private var cadence = LiveDetectionCadence()
+    /// The shared cadence gate — drives detection at the SAME ~6fps rate the SHIPPED viewfinder runs (kept in
+    /// lock-step with `ViewfinderModel.liveDetectionInterval`, the same `1.0 / 6.0` literal), so the probe
+    /// measures the SAME throttled cost the viewfinder now pays. On the c5a0ea7 BASELINE build (throttle not
+    /// yet wired) the probe constructed `LiveDetectionCadence()` (every frame) to measure the pre-throttle
+    /// cost; this build matches the post-throttle viewfinder. Confined to the camera queue.
+    private var cadence = LiveDetectionCadence(minInterval: 1.0 / 6.0)
 
     private var windowOpen = false
     private var windowStart: CFTimeInterval = 0
