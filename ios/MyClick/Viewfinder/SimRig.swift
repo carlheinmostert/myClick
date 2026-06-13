@@ -18,7 +18,11 @@ enum SimRig {
     /// card rig (item 53) is here too: its person card pushes into the camera-less recapture / add-a-look
     /// enrolment surfaces, so it must force the same hardware-free path — without it, launching `-CompassCardRig`
     /// alone hit the `CameraSession` developer `assertionFailure` the moment a recapture push armed the camera.
-    static let launchArguments: [String] = ["-ShutterFeedbackRig", "-CompassCardRig", "-CompassCardRigPersonY"]
+    /// `-WhoIsThisRig` (item 52) mounts the live `LightTableInspectEditor`, which needs no camera itself; it is
+    /// listed here so any incidental `CameraSession` construction at the app root takes the same hardware-free
+    /// path the other rigs rely on (belt-and-braces, matching the `-CompassCardRig` precedent).
+    static let launchArguments: [String] = ["-ShutterFeedbackRig", "-CompassCardRig", "-CompassCardRigPersonY",
+                                            "-WhoIsThisRig"]
 
     /// Process-wide force flag, set by a harness in its `init` BEFORE `CameraSession` is constructed. Atomic
     /// enough for our use: written once on the main thread at harness construction, read on the camera queue.

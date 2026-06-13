@@ -32,10 +32,18 @@ struct EnrolmentView: View {
     /// for a plain whole-set recapture (read-only person name in the app bar) and for a new enrolment (the
     /// person-name field). Set only by the recapture init; the new-enrolment init leaves it false.
     private var addingNewLook: Bool = false
-    /// The inline-editable LOOK name shown on the add-a-look journey's first screen (item 53). Seeded from the
-    /// minted default the model is scoped to; committed (renaming the active variant) when the field loses focus
-    /// or on submit — no Save button (house rule). Only used when `addingNewLook` is true.
-    @State private var editedLookName = ""
+    /// The minted default look name the add-a-look journey was scoped to (item 53), captured SYNCHRONOUSLY from
+    /// the recapture init's `scopedTo` variant. The inline field is seeded from THIS, not from the model's
+    /// `activeVariant` — `scopeRecapture` publishes `activeVariant` on a deferred `DispatchQueue.main.async` hop
+    /// that has NOT landed by the time `onAppear` runs, so reading `model.activeVariant` there returned nil and
+    /// the field came up BLANK (the item-53 add-a-look blank-name bug). The init has the name in hand with no
+    /// race, so the field shows the default ready to edit. nil for a plain recapture / new enrolment.
+    private let scopedLookName: String?
+    /// The inline-editable LOOK name shown on the add-a-look journey's first screen (item 53). Seeded in init
+    /// from `scopedLookName` (the synchronous minted default — never the async-published `activeVariant`);
+    /// committed (renaming the active variant) when the field loses focus or on submit — no Save button (house
+    /// rule). Only used when `addingNewLook` is true.
+    @State private var editedLookName: String
     @FocusState private var lookNameFocused: Bool
 
     /// Whether the "add an eyewear variant" picker is expanded on the review screen (Refs #92). Collapsed by
@@ -90,6 +98,9 @@ struct EnrolmentView: View {
          onSave: @escaping (EnrolledPerson) -> Void) {
         _model = StateObject(wrappedValue: EnrolmentModel(pipeline: pipeline, sidecars: sidecars))
         self.isNameTaken = isNameTaken
+        // A new enrolment is never the add-a-look journey: no scoped look name, the inline look field is unused.
+        self.scopedLookName = nil
+        _editedLookName = State(initialValue: "")
         self.onSave = onSave
     }
 
@@ -130,6 +141,14 @@ struct EnrolmentView: View {
         _model = StateObject(wrappedValue: m)
         self.isNameTaken = { _, _ in false }   // same person; their own name is not a clash
         self.addingNewLook = addingNewLook
+        // The add-a-look journey is scoped to a brand-new variant minted with a default name; capture it HERE,
+        // synchronously, so the inline field shows it on the first frame. `scopeRecapture` mirrors the same name
+        // to `activeVariant` on a deferred main-queue hop that has not run yet at first `onAppear` — seeding the
+        // field from `model.activeVariant` there is the race that left it blank. The init has the name in hand,
+        // so we seed `editedLookName` from it with no race. Empty for a plain recapture (the field is unused).
+        let scoped = addingNewLook ? variant : nil
+        self.scopedLookName = scoped
+        _editedLookName = State(initialValue: scoped ?? "")
         self.onSave = onSave
     }
 
@@ -182,9 +201,10 @@ struct EnrolmentView: View {
         // queue reads the model's lock-guarded value each frame, so there is no re-arm.
         .onAppear {
             model.setCaptureThreshold(settings.captureThreshold)
-            // Seed the inline LOOK-name field from the minted default the model is scoped to (item 53), so the
-            // add-a-look journey's first screen shows the name ready to edit rather than a blank form.
-            if addingNewLook { editedLookName = model.activeVariant ?? "" }
+            // The inline LOOK-name field is seeded SYNCHRONOUSLY in init from `scopedLookName` (the minted
+            // default), NOT here from `model.activeVariant` — that read ran before `scopeRecapture`'s deferred
+            // main-queue publish landed, so it returned nil and the field came up blank (the item-53 bug). No
+            // re-seed is needed on appear; the field is already correct on the first frame.
         }
         // Commit the inline LOOK name when its field loses focus (no Save button — house rule).
         .onChange(of: lookNameFocused) { _, focused in
@@ -964,11 +984,16 @@ struct EnrolmentView: View {
     /// name and the field reverts to it — no blank form, no silent merge.
     private func commitLookName() {
         let trimmed = editedLookName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { editedLookName = model.activeVariant ?? editedLookName; return }
+        // A blank edit reverts to the name actually in force. Prefer the model's live `activeVariant`, but fall
+        // back to the synchronous `scopedLookName` (the minted default) — never to the blank field itself — so a
+        // blank commit can never leave the field empty even before the async publish has landed (the same race
+        // that caused the original blank-name bug; the fallback closes it here too).
+        guard !trimmed.isEmpty else { editedLookName = model.activeVariant ?? scopedLookName ?? editedLookName; return }
         model.renameActiveVariant(to: trimmed)
         // Follow whatever the model accepted (a refused clash leaves the prior name) so the field never shows a
-        // name the pass isn't actually recording under.
-        editedLookName = model.activeVariant ?? trimmed
+        // name the pass isn't actually recording under. The synchronous `scopedLookName` is the floor if the
+        // rename's publish hasn't landed yet.
+        editedLookName = model.activeVariant ?? scopedLookName ?? trimmed
     }
 
     private var startingPlaceholder: some View {

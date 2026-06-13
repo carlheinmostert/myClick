@@ -335,13 +335,20 @@ struct LightTableInspectEditor: View {
                                                  set: { if !$0 { whoIsThisFaceId = nil } }),
                             titleVisibility: .visible) {
             ForEach(session.rosterMembers(), id: \.id) { member in
+                // Stable per-member accessibilityIdentifier so a launch-arg rig (`-WhoIsThisRig`) can real-tap a
+                // specific name and assert the teach+un-blur outcome. ADDITIVE only — the identifier rides the
+                // existing Button; the picker contents, the never-mint guarantee, and the identify() call are all
+                // unchanged. The id is keyed by the member's stable UUID so two same-named members never collide.
                 Button(member.name) { identify(faceId: whoIsThisFaceId, asPersonID: member.id) }
+                    .accessibilityIdentifier("who-is-this-member-\(member.id.uuidString)")
             }
             Button("Show anyway") {
                 if let id = whoIsThisFaceId { toggleDetected(id: id) }   // plain reveal, no teach (the old toggle)
                 whoIsThisFaceId = nil
             }
+            .accessibilityIdentifier("who-is-this-show-anyway")
             Button("Cancel", role: .cancel) { whoIsThisFaceId = nil }
+                .accessibilityIdentifier("who-is-this-cancel")
         } message: {
             Text("Identify this person to keep them in the photo.")
         }

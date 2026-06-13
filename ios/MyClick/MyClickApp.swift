@@ -37,6 +37,12 @@ struct MyClickApp: App {
                 // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
                 // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.
                 ShutterFeedbackRig()
+            } else if WhoIsThisRig.isActive {
+                // The "Who is this?" teach-flow rig (item 52): the REAL live review surface
+                // (`LightTableInspectEditor`) over a seeded pocket with a correction collaborator + a 2-member
+                // roster + a blurred detected face, so a tap on the obscured face opens the teach dialog and the
+                // un-blur / honest-note paths are real-tappable on the camera-less sim. Gated by `-WhoIsThisRig`.
+                WhoIsThisRig()
             } else {
                 mainScene
             }

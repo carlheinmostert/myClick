@@ -1449,6 +1449,26 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertFalse(model.isVariantNameTaken("New look"), "the old default name is gone")
     }
 
+    func test_scopeRecapture_doesNotPublishActiveVariantSynchronously() {
+        // THE ITEM-53 ADD-A-LOOK BLANK-NAME ROOT CAUSE, pinned. `scopeRecapture` publishes `activeVariant` on a
+        // deferred `DispatchQueue.main.async` hop (the model is intentionally NOT @MainActor — its @Published
+        // mutations are dispatched to main from the camera queue). So the value is NOT visible synchronously:
+        // immediately after the call, before the main runloop drains, `activeVariant` is still its prior (nil)
+        // value. `EnrolmentView.onAppear` ran in exactly that window and read `model.activeVariant ?? ""`, so the
+        // inline look-name field came up BLANK. This test documents the race so the fix — seed the field from the
+        // SYNCHRONOUS `scopedTo` value in the view's init, never from `activeVariant` on appear — is regression-
+        // protected: if a future change ever made this publish synchronous, this assertion fails LOUDLY and the
+        // engineer is pointed at the view seeding to revisit it (no silent behaviour drift).
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline, existingID: UUID(), name: "Annie")
+        model.scopeRecapture(existing: [], variant: "New look")
+        // NO drainMain here — read in the same synchronous window the view's first `onAppear` runs in.
+        XCTAssertNil(model.activeVariant,
+                     "scopeRecapture publishes activeVariant asynchronously; it is NOT yet set synchronously — the view must seed its inline field from the synchronous scoped name, not from this")
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "New look", "after the main hop drains, the published mirror lands")
+    }
+
     func test_renameActiveVariant_ignoresBlankAndUnchanged() {
         let pipeline = ScriptedPipeline(nextFace: nil)
         let model = EnrolmentModel(pipeline: pipeline, existingID: UUID(), name: "Annie")
