@@ -71,9 +71,20 @@ enum CapturedFrame {
         switch self {
         case let .seeded(cgImage):
             return cgImage
-        case .compressed:
-            guard let full = decode() else { return nil }
-            return CapturedFrame.downscaledProxy(full, maxDimension: CapturedFrame.proxyMaxDimension)
+        case let .compressed(data, orientation):
+            // Decode ONLY a thumbnail straight from the compressed source — `CGImageSourceCreateThumbnailAtIndex`
+            // never materialises the full 12MP image, so a rapid burst of placeholders cannot transiently spike
+            // memory ahead of the permit gate (a full decode here, even discarded right after, would stack under
+            // overlapping `processCapture` tasks). Apply the same upright orientation `decode()` uses so the
+            // placeholder's aspect matches the final card.
+            guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: CapturedFrame.proxyMaxDimension,
+            ]
+            guard let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+            let ci = CIImage(cgImage: thumb).oriented(orientation)
+            return CapturedFrame.decodeContext.createCGImage(ci, from: ci.extent)
         }
     }
 
@@ -86,19 +97,4 @@ enum CapturedFrame {
     /// at CoreImage's per-context render lock. One shared instance (context creation is the expensive part).
     private static let decodeContext = CIContext()
 
-    /// Downscale a `CGImage` so its longer side is at most `maxDimension` px. Plain CoreGraphics so it runs off
-    /// the main thread with no CIContext. Returns the source unchanged if it is already small enough.
-    private static func downscaledProxy(_ image: CGImage, maxDimension: Int) -> CGImage? {
-        let w = image.width, h = image.height
-        let longest = max(w, h)
-        guard longest > maxDimension else { return image }
-        let scale = Double(maxDimension) / Double(longest)
-        let tw = max(1, Int(Double(w) * scale)), th = max(1, Int(Double(h) * scale))
-        guard let ctx = CGContext(data: nil, width: tw, height: th, bitsPerComponent: 8,
-                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        ctx.interpolationQuality = .low
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: tw, height: th))
-        return ctx.makeImage()
-    }
 }
