@@ -27,6 +27,17 @@ struct EnrolmentView: View {
     /// instead of 20: the variant pass's 10 templates never landed because the second commit short-circuited.
     private let isNameTaken: (String, UUID) -> Bool
 
+    /// Whether this is the ADD-A-LOOK journey (item 53): a recapture scoped to a brand-NEW variant whose minted
+    /// default name the journey's first screen surfaces editably (inline rename under a dashed underline). False
+    /// for a plain whole-set recapture (read-only person name in the app bar) and for a new enrolment (the
+    /// person-name field). Set only by the recapture init; the new-enrolment init leaves it false.
+    private var addingNewLook: Bool = false
+    /// The inline-editable LOOK name shown on the add-a-look journey's first screen (item 53). Seeded from the
+    /// minted default the model is scoped to; committed (renaming the active variant) when the field loses focus
+    /// or on submit — no Save button (house rule). Only used when `addingNewLook` is true.
+    @State private var editedLookName = ""
+    @FocusState private var lookNameFocused: Bool
+
     /// Whether the "add an eyewear variant" picker is expanded on the review screen (Refs #92). Collapsed by
     /// default so the review screen stays quiet; expands to the quick-picks + custom-name field on tap.
     @State private var addingVariant = false
@@ -96,10 +107,16 @@ struct EnrolmentView: View {
     /// pre-target there gracefully DECLINES and the operator re-records the scoped set's looks the normal
     /// way. We keep the call (never invent a new single-pose state machine) so the intent is explicit and
     /// the tile tap always lands inside the right set's sweep; nil for the whole-set recapture row.
+    /// `addingNewLook` distinguishes the ADD-A-LOOK journey (item 53) from a plain whole-set recapture. When
+    /// true the session was scoped to a brand-NEW variant minted with a default name, so the journey's first
+    /// screen surfaces that LOOK name under a dashed underline for inline rename (house rule: mint-with-default,
+    /// rename inline, no blank form) — committing the edit renames the active variant via the model. A plain
+    /// recapture (false) keeps the read-only person name in the app bar, exactly as before.
     init(pipeline: RecognitionPipeline,
          recapturing person: EnrolledPerson,
          scopedTo variant: String? = nil,
          targetingPose: EnrolmentPose? = nil,
+         addingNewLook: Bool = false,
          sidecars: CaptureSidecarStoring? = nil,
          onSave: @escaping (EnrolledPerson) -> Void) {
         let m = EnrolmentModel(pipeline: pipeline, existingID: person.id, name: person.name,
@@ -112,6 +129,7 @@ struct EnrolmentView: View {
         if let targetingPose { m.recapture(targetingPose) }
         _model = StateObject(wrappedValue: m)
         self.isNameTaken = { _, _ in false }   // same person; their own name is not a clash
+        self.addingNewLook = addingNewLook
         self.onSave = onSave
     }
 
@@ -162,7 +180,16 @@ struct EnrolmentView: View {
         // Seed the harvest loop's live capture threshold from the persisted setting on appear, then mirror
         // every change so dragging the Settings > Developer slider takes effect immediately — the camera
         // queue reads the model's lock-guarded value each frame, so there is no re-arm.
-        .onAppear { model.setCaptureThreshold(settings.captureThreshold) }
+        .onAppear {
+            model.setCaptureThreshold(settings.captureThreshold)
+            // Seed the inline LOOK-name field from the minted default the model is scoped to (item 53), so the
+            // add-a-look journey's first screen shows the name ready to edit rather than a blank form.
+            if addingNewLook { editedLookName = model.activeVariant ?? "" }
+        }
+        // Commit the inline LOOK name when its field loses focus (no Save button — house rule).
+        .onChange(of: lookNameFocused) { _, focused in
+            if addingNewLook, !focused { commitLookName() }
+        }
         .onChange(of: settings.captureThreshold) { _, newValue in
             model.setCaptureThreshold(newValue)
         }
@@ -393,6 +420,10 @@ struct EnrolmentView: View {
     /// The pre-arm one-liner about what the pass will do. Base set, named variant, and recapture each read
     /// differently so the operator knows exactly what this pass records.
     private var startGuidance: String {
+        if addingNewLook {
+            // The add-a-look journey RECORDS a new set; it doesn't replace anything (item 53). Honest copy.
+            return "We'll catch a few quick looks for this new set — just move naturally."
+        }
         if model.isRecapture {
             return "We'll catch a few quick looks and replace the old ones — just move naturally."
         }
@@ -899,7 +930,22 @@ struct EnrolmentView: View {
 
     private var nameField: some View {
         VStack(spacing: 1) {
-            if model.isRecapture {
+            if addingNewLook {
+                // ADD-A-LOOK journey (item 53): the FIRST screen surfaces the minted default LOOK name under a
+                // dashed underline so it is renamable inline — never a blank form, never a Save button (house
+                // rule). Committing renames the active variant in the model, so every capture this pass goes on
+                // to record is tagged with the chosen name. The person's name lives on the person card, not here.
+                TextField("", text: $editedLookName)
+                    .multilineTextAlignment(.center)
+                    .font(.headline)
+                    .textFieldStyle(.plain)
+                    .fixedSize()
+                    .focused($lookNameFocused)
+                    .submitLabel(.done)
+                    .onSubmit { commitLookName() }
+                    .accessibilityIdentifier("look-name-field")
+                DashedUnderline().frame(width: 150)
+            } else if model.isRecapture {
                 Text(model.name).font(.headline)
             } else {
                 TextField("", text: $model.name)
@@ -910,6 +956,19 @@ struct EnrolmentView: View {
                 DashedUnderline().frame(width: 150)
             }
         }
+    }
+
+    /// Commit the edited LOOK name on the add-a-look journey (item 53): rename the active variant in the model
+    /// (so the pass tags its captures with the chosen name), reverting a blank/unchanged edit. The model
+    /// refuses a name that already names another of this person's sets, so a clash silently keeps the prior
+    /// name and the field reverts to it — no blank form, no silent merge.
+    private func commitLookName() {
+        let trimmed = editedLookName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { editedLookName = model.activeVariant ?? editedLookName; return }
+        model.renameActiveVariant(to: trimmed)
+        // Follow whatever the model accepted (a refused clash leaves the prior name) so the field never shows a
+        // name the pass isn't actually recording under.
+        editedLookName = model.activeVariant ?? trimmed
     }
 
     private var startingPlaceholder: some View {

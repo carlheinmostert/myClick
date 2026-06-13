@@ -29,6 +29,12 @@ import RecognitionKit
 ///                             look-switcher chips between the bare and "reading glasses" sets.
 struct CompassCardRig: View {
     @StateObject private var model = CompassCardRigModel()
+    /// The app settings the pushed surfaces read as an `@EnvironmentObject` — `PersonDetailView` (the
+    /// responsibility-version state) and, below it, `EnrolmentView` (the gated developer readout + the live
+    /// capture threshold). Production injects this over the whole nav stack in `MyClickApp.mainScene`; the rig
+    /// must do the SAME, or the first real-tap push into a recapture / add-a-look surface fatal-errors with
+    /// "No ObservableObject of type AppSettings found." This is a rig parity fix, not a product change.
+    @StateObject private var settings = AppSettings()
 
     /// Whether the rig is requested (read at the app root so the production scene is otherwise untouched).
     static var isActive: Bool {
@@ -51,6 +57,10 @@ struct CompassCardRig: View {
                                      pipeline: DefaultRecognitionPipeline(threshold: 0.4),
                                      onChange: {})
                 }
+                // Inject app settings over the whole rig nav stack so a push into the recapture / add-a-look
+                // EnrolmentView (which reads @EnvironmentObject AppSettings) resolves it — mirroring production
+                // (`MyClickApp.mainScene`). Without it the first such push fatal-errors on the camera-less sim.
+                .environmentObject(settings)
             } else {
                 Color(.systemBackground).ignoresSafeArea()
                     .overlay(Text("seeding…").foregroundStyle(.secondary))

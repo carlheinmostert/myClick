@@ -416,6 +416,7 @@ struct PersonDetailView: View {
             EnrolmentView(pipeline: pipeline,
                           recapturing: person,
                           scopedTo: newLookName,
+                          addingNewLook: true,   // item 53: surface the minted look name editable on screen one
                           sidecars: store.sidecars) { updated in
                 try? store.upsert(updated)
                 person.captures = updated.captures

@@ -12,7 +12,26 @@ final class LightTableSession: ObservableObject {
     private var pendingShred: Set<UUID> = []
     private let store: EncryptedPocketStore
 
-    init(store: EncryptedPocketStore) { self.store = store }
+    /// The "Who is this?" teach collaborator (item 52, PROTOCOL §4.7) — the SAME `FaceCorrecting` the
+    /// in-memory review tray drives, threaded here so the LIVE review surface (`LightTableInspectEditor`)
+    /// can identify-and-teach a wrongly-obscured face against the pocket frame's decrypted original, not
+    /// only the degraded `ReviewView` fallback. nil disables identify entirely (the inspect editor then
+    /// keeps the plain reveal toggle, and `rosterMembers` is empty) — so existing constructions and tests
+    /// that don't wire it are unchanged. When present it teaches the named member's profile from a corrected
+    /// crop via the d1 core, exactly as `ReviewQueue` does.
+    private let correction: (any FaceCorrecting)?
+    /// Live snapshot of the roster members (id + name) for the inspect editor's "Who is this?" picker — only
+    /// EXISTING people, so the picker can never offer "add a new person" (the never-mint guarantee, §4.7
+    /// step 1). Returns [] when no correction collaborator is wired.
+    private let rosterMembersProvider: () -> [(id: UUID, name: String)]
+
+    init(store: EncryptedPocketStore,
+         correction: (any FaceCorrecting)? = nil,
+         rosterMembers: @escaping () -> [(id: UUID, name: String)] = { [] }) {
+        self.store = store
+        self.correction = correction
+        self.rosterMembersProvider = rosterMembers
+    }
 
     /// Frames the surface should show — excludes those mid-undo-window. This is the WHOLE table (undecided
     /// + kept), the count the home pill on the viewfinder reads; its semantics are load-bearing for tests
@@ -163,6 +182,40 @@ final class LightTableSession: ObservableObject {
         if let i = frames.firstIndex(where: { $0.id == id }) {
             frames[i].render = render
             frames[i].faces = records
+        }
+    }
+
+    // MARK: - "Who is this?" correction on the live surface (item 52, PROTOCOL §4.7)
+
+    /// The EXISTING roster members the inspect editor's "Who is this?" picker offers (id + name). Only ever
+    /// existing people — there is NO "add a new person" entry — so a correction can only re-label among
+    /// already-consented members and never mints a biometric for a non-consenting subject (§4.7 step 1).
+    /// Empty when no correction collaborator is wired (the inspect editor then keeps the plain reveal toggle).
+    func rosterMembers() -> [(id: UUID, name: String)] { rosterMembersProvider() }
+
+    /// Identify a wrongly-obscured face as roster member `personID`, teaching that member's profile from the
+    /// tapped face crop on the IN-MEMORY decrypted `original` (item 52, PROTOCOL §4.7). The exact ReviewQueue
+    /// teach contract, run against the inspect editor's working copy: teach FIRST (its outcome gates the
+    /// un-blur), then for every CONFIRMED-face outcome the caller un-blurs the face in this frame; the one
+    /// exception is `.notConfirmed` (proximity guard, spec §14) where nothing is taught AND nothing is
+    /// un-blurred. The un-blur lives in the editor (it owns `editFaces` / the re-obscure / the persist), so
+    /// this returns only the outcome — the same enum `ReviewView` maps to its honest notes — and the editor
+    /// drives the reveal + persist. A guarded no-op (`.noop`) when no correction collaborator is wired.
+    func identify(faceRect: CGRect, in original: CGImage, asPersonID personID: UUID) -> ReviewQueue.IdentifyOutcome {
+        guard let correction else { return .noop }
+        let name = rosterMembersProvider().first(where: { $0.id == personID })?.name ?? ""
+        // Teach against the in-memory original (Flow A — never written): crop -> confirm the tapped face ->
+        // score -> align -> embed -> zero the crop -> fold into the member's set. The outcome decides whether
+        // the editor un-blurs (every confirmed-face case) or leaves the blur in place (`.faceNotConfirmed`).
+        switch correction.teach(personID: personID, faceRect: faceRect, in: original) {
+        case .taught:           return .taughtAndUnblurred
+        case .faceNotConfirmed: return .notConfirmed(name: name)
+        case .storageFailed:    return .storageFailed(name: name)
+        case .tooPoorToLearn, .unknownPerson:
+            // `.unknownPerson` should never occur (the picker only offers existing members); reported the
+            // same honest way rather than crashing (fail-loud, no silent swallow). Either way the profile was
+            // not improved this time — but the face still un-blurs.
+            return .unblurredOnly(name: name)
         }
     }
 

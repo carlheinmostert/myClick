@@ -190,7 +190,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
                    log: .default, type: .error, String(describing: error))
         }
         self.pocketStore = openedStore
-        self.lightTable = openedStore.map { LightTableSession(store: $0) }
+        // The Light Table session shares the SAME "Who is this?" teach collaborator + live roster snapshot the
+        // review tray uses (item 52), so the LIVE review surface (`LightTableInspectEditor`) can identify-and-
+        // teach a wrongly-obscured face against the pocket frame's decrypted original — not only the degraded
+        // `ReviewView` fallback. Only existing members are ever offered (never-mint, §4.7); a successful teach
+        // fires the same relay so the live roster refreshes immediately (finding 9).
+        self.lightTable = openedStore.map {
+            LightTableSession(store: $0,
+                              correction: correction,
+                              rosterMembers: { store.all().map { (id: $0.id, name: $0.name) } })
+        }
         self.pocketWriter = openedStore.map { PocketWriter(store: $0) }
         super.init()
         // The teach -> live-roster-refresh hook (finding 9): the viewfinder + capture pipeline must see a

@@ -14,8 +14,11 @@ import Foundation
 /// `active` is false and every branch is the production one.
 enum SimRig {
     /// The launch arguments that imply a camera-less rig is running and `CameraSession` should take the
-    /// hardware-free path. Kept here as the one list both the gate and the harnesses agree on.
-    static let launchArguments: [String] = ["-ShutterFeedbackRig"]
+    /// hardware-free path. Kept here as the one list both the gate and the harnesses agree on. The compass
+    /// card rig (item 53) is here too: its person card pushes into the camera-less recapture / add-a-look
+    /// enrolment surfaces, so it must force the same hardware-free path — without it, launching `-CompassCardRig`
+    /// alone hit the `CameraSession` developer `assertionFailure` the moment a recapture push armed the camera.
+    static let launchArguments: [String] = ["-ShutterFeedbackRig", "-CompassCardRig", "-CompassCardRigPersonY"]
 
     /// Process-wide force flag, set by a harness in its `init` BEFORE `CameraSession` is constructed. Atomic
     /// enough for our use: written once on the main thread at harness construction, read on the camera queue.

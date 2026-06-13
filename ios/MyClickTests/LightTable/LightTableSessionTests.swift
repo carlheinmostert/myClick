@@ -256,4 +256,89 @@ final class LightTableSessionTests: XCTestCase {
         let again = LightTableSession(store: s); try again.load()
         XCTAssertEqual(again.negativeFrames.map(\.id), [a, c, b])
     }
+
+    // MARK: - "Who is this?" teach wiring (item 52 — the live-surface teach flow, PROTOCOL §4.7)
+
+    func test_rosterMembers_emptyByDefault() throws {
+        // The default construction (no correction, no roster snapshot — the path every existing call site and
+        // test uses) offers nobody, so the inspect editor falls back to the plain reveal toggle. Production
+        // passes a non-empty snapshot ONLY together with a correction collaborator (see ViewfinderModel).
+        let s = try store()
+        let session = LightTableSession(store: s)
+        XCTAssertTrue(session.rosterMembers().isEmpty)
+    }
+
+    func test_rosterMembers_offersExistingMembersOnly_whenWired() throws {
+        let s = try store()
+        let alice = UUID()
+        let session = LightTableSession(store: s,
+                                        correction: FakeTeach(.taught),
+                                        rosterMembers: { [(id: alice, name: "Alice")] })
+        XCTAssertEqual(session.rosterMembers().map(\.id), [alice])
+        XCTAssertEqual(session.rosterMembers().map(\.name), ["Alice"])
+    }
+
+    func test_identify_taught_mapsToTaughtAndUnblurred() throws {
+        let s = try store()
+        let alice = UUID()
+        let correction = FakeTeach(.taught)
+        let session = LightTableSession(store: s, correction: correction,
+                                        rosterMembers: { [(id: alice, name: "Alice")] })
+        let outcome = session.identify(faceRect: CGRect(x: 0, y: 0, width: 4, height: 4),
+                                       in: img(), asPersonID: alice)
+        XCTAssertEqual(outcome, .taughtAndUnblurred)
+        XCTAssertEqual(correction.taughtPersonID, alice)
+        XCTAssertEqual(correction.taughtCount, 1)
+    }
+
+    func test_identify_tooPoor_mapsToUnblurredOnly_withName() throws {
+        let s = try store()
+        let alice = UUID()
+        let session = LightTableSession(store: s, correction: FakeTeach(.tooPoorToLearn),
+                                        rosterMembers: { [(id: alice, name: "Alice")] })
+        XCTAssertEqual(session.identify(faceRect: .init(x: 0, y: 0, width: 4, height: 4),
+                                        in: img(), asPersonID: alice),
+                       .unblurredOnly(name: "Alice"))
+    }
+
+    func test_identify_notConfirmed_mapsToNotConfirmed_keepsBlurContract() throws {
+        // The proximity guard refused: nothing taught AND (the editor's contract) the face stays blurred.
+        let s = try store()
+        let alice = UUID()
+        let session = LightTableSession(store: s, correction: FakeTeach(.faceNotConfirmed),
+                                        rosterMembers: { [(id: alice, name: "Alice")] })
+        XCTAssertEqual(session.identify(faceRect: .init(x: 0, y: 0, width: 4, height: 4),
+                                        in: img(), asPersonID: alice),
+                       .notConfirmed(name: "Alice"))
+    }
+
+    func test_identify_storageFailed_mapsToStorageFailed_notQuality() throws {
+        let s = try store()
+        let alice = UUID()
+        let session = LightTableSession(store: s, correction: FakeTeach(.storageFailed),
+                                        rosterMembers: { [(id: alice, name: "Alice")] })
+        XCTAssertEqual(session.identify(faceRect: .init(x: 0, y: 0, width: 4, height: 4),
+                                        in: img(), asPersonID: alice),
+                       .storageFailed(name: "Alice"))
+    }
+
+    func test_identify_noopWhenNoCorrectionWired() throws {
+        let s = try store()
+        let session = LightTableSession(store: s)   // no correction
+        XCTAssertEqual(session.identify(faceRect: .init(x: 0, y: 0, width: 4, height: 4),
+                                        in: img(), asPersonID: UUID()),
+                       .noop)
+    }
+}
+
+/// A fake `FaceCorrecting` that returns a pre-set outcome and records what it was asked to teach (item 52),
+/// so the session's identify wiring is testable without Vision/CoreML.
+private final class FakeTeach: FaceCorrecting {
+    let outcome: CorrectionService.TeachOutcome
+    private(set) var taughtPersonID: UUID?
+    private(set) var taughtCount = 0
+    init(_ outcome: CorrectionService.TeachOutcome) { self.outcome = outcome }
+    func teach(personID: UUID, faceRect: CGRect, in original: CGImage) -> CorrectionService.TeachOutcome {
+        taughtPersonID = personID; taughtCount += 1; return outcome
+    }
 }

@@ -700,6 +700,26 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
     }
 
+    /// Rename the ACTIVE variant pass in place (item 53 — the add-a-look journey's inline look-name edit). The
+    /// add-a-look journey scopes a recapture to a NEW variant minted with a default name ("New look"); the
+    /// journey's first screen surfaces that name under a dashed underline, and committing the edit calls here so
+    /// every capture this pass goes on to commit is tagged with the chosen name. It renames ONLY the live
+    /// working/active variant — no captures exist for it yet on this fresh scoped pass — so the bare set and any
+    /// other variants ride untouched. A blank or unchanged name is a no-op (the field reverts); a name that
+    /// already names another of this person's sets is refused via `isVariantNameTaken` (no silent merge). Only
+    /// meaningful while recording a named variant (the base set has no name to rename).
+    func renameActiveVariant(to rawName: String) {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.lock()
+        let current = workingVariant
+        lock.unlock()
+        guard let current, !trimmed.isEmpty, trimmed != current, !isVariantNameTaken(trimmed) else { return }
+        lock.lock()
+        workingVariant = trimmed
+        lock.unlock()
+        DispatchQueue.main.async { self.activeVariant = trimmed }
+    }
+
     static let allPoses = EnrolmentPose.allCases
 
     static func isComplete(filledCount: Int) -> Bool { filledCount >= allPoses.count }

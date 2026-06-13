@@ -1431,6 +1431,58 @@ final class EnrolmentModelTests: XCTestCase {
                        "exactly the one fresh sweep capture remains in the scoped set")
     }
 
+    // MARK: - Add-a-look inline rename (item 53)
+
+    func test_renameActiveVariant_renamesTheScopedNewLook() {
+        // The add-a-look journey scopes a recapture to a NEW variant ("New look"); the journey's first screen
+        // renames it inline. The rename retags the active pass so its captures land under the chosen name.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline, existingID: UUID(), name: "Annie")
+        model.scopeRecapture(existing: [], variant: "New look")
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "New look")
+
+        model.renameActiveVariant(to: "Reading glasses")
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "Reading glasses", "the active variant is renamed in place")
+        XCTAssertTrue(model.isVariantNameTaken("Reading glasses"))
+        XCTAssertFalse(model.isVariantNameTaken("New look"), "the old default name is gone")
+    }
+
+    func test_renameActiveVariant_ignoresBlankAndUnchanged() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline, existingID: UUID(), name: "Annie")
+        model.scopeRecapture(existing: [], variant: "New look")
+        drainMain()
+
+        model.renameActiveVariant(to: "   ")        // blank -> no-op
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "New look")
+        model.renameActiveVariant(to: "New look")   // unchanged -> no-op
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "New look")
+    }
+
+    func test_renameActiveVariant_refusesClashWithAnotherSet() {
+        // A name already held by another of this person's sets must be refused (no silent merge): the bare
+        // base set plus a banked "sunglasses" set, with the active pass on a fresh "New look" — renaming it to
+        // "sunglasses" is rejected and the active variant keeps its prior name.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)                       // base set -> review
+        model.beginVariant(named: "sunglasses", occludesEyes: true)
+        drainMain()
+        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        drainMain()
+        model.beginVariant(named: "New look", occludesEyes: false)  // the add-a-look pass
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "New look")
+
+        model.renameActiveVariant(to: "sunglasses")   // clashes with the banked set
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "New look", "a clash is refused; the prior name stays")
+    }
+
     // MARK: - Review set selector + cross-set retake (feedback item 4)
 
     func test_retake_inActiveSet_isAPlainRecapture() {

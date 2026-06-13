@@ -178,6 +178,18 @@ struct LightTableInspectEditor: View {
     @State private var displayBlurKey: [CGRect] = []
     @State private var selectedFaceId: UUID?
 
+    // MARK: "Who is this?" teach state (item 52 — the live-surface teach flow, PROTOCOL §4.7)
+
+    /// The obscured detected face the user tapped to identify (nil = no dialog). A tap on a blurred detected
+    /// face opens the roster picker over THIS id; picking a name teaches + un-blurs it, "Show anyway" reveals
+    /// without teaching (the old toggle). The SAME flow `ReviewView` runs, ported onto the live surface.
+    @State private var whoIsThisFaceId: UUID?
+    /// A quiet, honest note (title + line) shown when a correction did not fully land — too poor to teach, the
+    /// tapped face could not be confirmed (proximity guard, spec §14 — then the face also stays blurred), or
+    /// the profile write failed (storage, named as such). PROTOCOL §4.7 — refusals are surfaced, never silently
+    /// swallowed. Identical copy to `ReviewView`, so the two surfaces read as one.
+    @State private var correctionNote: (title: String, message: String)?
+
     // MARK: marker-drag state (item 14 — the container drag OWNS the handles, so they stop being starved)
 
     /// The selected face's MOVE and RESIZE handle frames, in the loupe container's coordinate space, reported
@@ -313,6 +325,36 @@ struct LightTableInspectEditor: View {
         // for the frame now centred. The previous frame's pending edit was persisted in `commitSlide`
         // BEFORE the index advanced, so this only ever seeds a clean new frame.
         .onChange(of: frame.id) { _, _ in seed() }
+        // "Who is this?" correction (item 52 — the live-surface teach flow). Tapping an obscured face opens this
+        // dialog of EXISTING roster members (never an "add new person" entry — the never-mint guarantee, §4.7).
+        // Picking a member un-blurs the face here and teaches their profile (quality-gated, against the in-memory
+        // original); "Show anyway" reveals it without identifying (the old toggle). A plain list of names matches
+        // the review screen's minimal style — the SAME dialog `ReviewView` shows, now on the live surface.
+        .confirmationDialog("Who is this?",
+                            isPresented: Binding(get: { whoIsThisFaceId != nil },
+                                                 set: { if !$0 { whoIsThisFaceId = nil } }),
+                            titleVisibility: .visible) {
+            ForEach(session.rosterMembers(), id: \.id) { member in
+                Button(member.name) { identify(faceId: whoIsThisFaceId, asPersonID: member.id) }
+            }
+            Button("Show anyway") {
+                if let id = whoIsThisFaceId { toggleDetected(id: id) }   // plain reveal, no teach (the old toggle)
+                whoIsThisFaceId = nil
+            }
+            Button("Cancel", role: .cancel) { whoIsThisFaceId = nil }
+        } message: {
+            Text("Identify this person to keep them in the photo.")
+        }
+        // Quiet, honest note when a correction did not fully land (§4.7 / spec §14 — never silently swallowed):
+        // too poor to teach, face not confirmed (then it also stayed blurred), or a storage failure (named as
+        // exactly that — fail loud, house rule). Identical copy to `ReviewView`.
+        .alert(correctionNote?.title ?? "",
+               isPresented: Binding(get: { correctionNote != nil },
+                                    set: { if !$0 { correctionNote = nil } })) {
+            Button("OK") { correctionNote = nil }
+        } message: {
+            Text(correctionNote?.message ?? "")
+        }
     }
 
     // MARK: the true-glass container (issue #153 item 22 wave-6 — the single coordinate basis)
@@ -1194,7 +1236,7 @@ struct LightTableInspectEditor: View {
         // — the detected branch can no longer go silently dead. The view only MAPS each action onto its handler.
         let regions = editFaces.map { PhotoTapRouter.Region(id: $0.id, rect: $0.rect, isManual: $0.source == .manual) }
         switch PhotoTapRouter.route(imagePoint: imgPt, regions: regions, hasSelection: selectedFaceId != nil) {
-        case .toggleDetected(let id): toggleDetected(id: id)
+        case .toggleDetected(let id): tapDetected(id: id)
         case .selectManual(let id):   select(id)
         case .deselect:               selectedFaceId = nil
         case .addManual:
@@ -1220,9 +1262,80 @@ struct LightTableInspectEditor: View {
         return face.id
     }
 
+    /// A tap on a DETECTED face (item 52 — the live-surface teach flow). An OBSCURED face routes to the
+    /// "Who is this?" picker so the user can identify-and-teach the person rather than only blanket-revealing
+    /// them — the §4.7 correction contract, now reachable on the live surface. Fallbacks keep a tap from ever
+    /// being a dead end: with an EMPTY roster (nobody to offer) it falls straight through to the plain reveal
+    /// toggle, exactly as `ReviewView`'s `onWhoIsThis` does; and a tap on an ALREADY-REVEALED face just
+    /// re-obscures it (the picker is for revealing/identifying, not for hiding a kept face). Only acts while
+    /// editable (the original decrypted), so a teach always has the in-memory frame to crop against.
+    private func tapDetected(id: UUID) {
+        guard let face = editFaces.first(where: { $0.id == id }) else { return }
+        // Obscured + a roster to offer + an original to teach against -> the "Who is this?" dialog.
+        if face.isHidden, editable, !session.rosterMembers().isEmpty {
+            whoIsThisFaceId = id
+            return
+        }
+        // Otherwise (already revealed, empty roster, or view-only): the plain reveal/re-obscure toggle.
+        toggleDetected(id: id)
+    }
+
     private func toggleDetected(id: UUID) {
         guard let i = editFaces.firstIndex(where: { $0.id == id }) else { return }
         editFaces[i].isHidden.toggle()
+        refreshDisplay()
+    }
+
+    /// Run the "Who is this?" correction for the dialog-selected face + member (item 52). Teaches the member's
+    /// profile from the tapped face on the in-memory original (via the pocket session's shared `FaceCorrecting`)
+    /// and un-blurs it HERE for every confirmed-face outcome; when reverse-detection cannot confirm the tapped
+    /// face (proximity guard, spec §14) the face stays blurred and the refusal is surfaced honestly. The
+    /// re-obscure (and so the persist-on-close) follows the un-blur via `refreshDisplay()`. Clears the dialog
+    /// either way. Identical outcome -> note copy to `ReviewView.identify`, so the two surfaces read as one.
+    private func identify(faceId: UUID?, asPersonID personID: UUID) {
+        defer { whoIsThisFaceId = nil }
+        guard let faceId,
+              let original,
+              let i = editFaces.firstIndex(where: { $0.id == faceId }) else { return }
+        let faceRect = editFaces[i].rect
+        let outcome = session.identify(faceRect: faceRect, in: original, asPersonID: personID)
+        let name = session.rosterMembers().first(where: { $0.id == personID })?.name ?? ""
+
+        switch outcome {
+        case .notConfirmed:
+            // The proximity guard refused (spec §14): the face under the finger could not be confirmed, so
+            // nothing was taught AND it stays blurred ("Show anyway" remains the explicit reveal path).
+            let who = name.isEmpty ? "this person's" : "\(name)'s"
+            correctionNote = (title: "Couldn't read that face",
+                              message: "Couldn't read that face — nothing was added to \(who) profile.")
+        case .noop:
+            break   // no correction collaborator wired / face vanished — nothing to surface.
+        case .taughtAndUnblurred:
+            unblur(faceIndex: i, name: name)   // un-blurred and learned; nothing to surface.
+        case .unblurredOnly:
+            unblur(faceIndex: i, name: name)
+            // Honest about the limit: kept in this photo, but too blurry to improve the saved profile.
+            let who = name.isEmpty ? "this person's" : "\(name)'s"
+            correctionNote = (title: "Added to this photo",
+                              message: "Kept in this photo — too blurry to add to \(who) profile.")
+        case .storageFailed:
+            unblur(faceIndex: i, name: name)
+            // A storage failure is a storage failure — never dressed up as "too blurry" (fail loud).
+            let who = name.isEmpty ? "this person's" : "\(name)'s"
+            correctionNote = (title: "Added to this photo",
+                              message: "Kept in this photo — couldn't save it to \(who) profile. Nothing was learned this time.")
+        }
+    }
+
+    /// Re-label the obscured face as the named recognised member and re-obscure (item 52). Mirrors
+    /// `ReviewQueue.identify`'s un-blur half against the editor's working copy: flip it to a match, reveal it,
+    /// and stamp the member's name so the marker caption reads it. The re-obscure drops it from the blur set;
+    /// the change is persisted on close like every other face-fix.
+    private func unblur(faceIndex i: Int, name: String) {
+        guard editFaces.indices.contains(i) else { return }
+        editFaces[i].isMatch = true
+        editFaces[i].isHidden = false
+        editFaces[i].name = name
         refreshDisplay()
     }
 
