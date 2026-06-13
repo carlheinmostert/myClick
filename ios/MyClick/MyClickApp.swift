@@ -28,6 +28,15 @@ struct MyClickApp: App {
                 LoupeShapeReproHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-LoupeChromeRepro") {
                 LoupeChromeReproHarness()
+            } else if CompassCardRig.isActive {
+                // The compass pose-grid person-card rig (items 53/54): seeds a partial-pose person + a
+                // two-look person through the real stores and lands on the first person's card, so the
+                // camera-less sim can frame-grab and real-tap the compass. Gated by `-CompassCardRig`.
+                CompassCardRig()
+            } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {
+                // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
+                // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.
+                ShutterFeedbackRig()
             } else {
                 mainScene
             }

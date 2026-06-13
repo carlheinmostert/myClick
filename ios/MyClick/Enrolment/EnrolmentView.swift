@@ -64,6 +64,10 @@ struct EnrolmentView: View {
     /// The selector token for the bare base set (its variant is `nil`, which the token must not be).
     private static let baseSetToken = "\u{0000}base"
 
+    /// The width of the frontal smile companion tile under the compass review grid — roughly one grid
+    /// column so the tenth, frontal, look reads at the same scale as the nine compass cells above it.
+    private static let smileCompanionWidth: CGFloat = 104
+
     /// New-enrolment initialiser. The name starts as a "Member XXXX" default the user can rename inline.
     /// There is no Confirm step — the person is auto-saved on every trigger (see `commit()`); "Next" in the
     /// app bar saves the current person and begins a fresh one without leaving the screen.
@@ -85,9 +89,17 @@ struct EnrolmentView: View {
     /// `scopedTo` selects WHICH set to re-record (feedback item 3): `nil` (the default) re-records the bare
     /// base set; a variant name re-records just that eyewear set. Either way every OTHER set is preserved
     /// untouched and merged back, so a recapture replaces only the chosen set — never the old full-overwrite.
+    ///
+    /// `targetingPose` is the person-card pose-tile tap (item 53): the look the operator tapped to redo. It
+    /// is a BEST-EFFORT pre-target — `scopeRecapture` re-arms the session into a fresh empty-grid harvest,
+    /// where `recapture(pose)` is deliberately a no-op (the mid-harvest stray-tap guard, finding 10), so a
+    /// pre-target there gracefully DECLINES and the operator re-records the scoped set's looks the normal
+    /// way. We keep the call (never invent a new single-pose state machine) so the intent is explicit and
+    /// the tile tap always lands inside the right set's sweep; nil for the whole-set recapture row.
     init(pipeline: RecognitionPipeline,
          recapturing person: EnrolledPerson,
          scopedTo variant: String? = nil,
+         targetingPose: EnrolmentPose? = nil,
          sidecars: CaptureSidecarStoring? = nil,
          onSave: @escaping (EnrolledPerson) -> Void) {
         let m = EnrolmentModel(pipeline: pipeline, existingID: person.id, name: person.name,
@@ -95,6 +107,9 @@ struct EnrolmentView: View {
         // Scope the session to the chosen set before the camera arms: preserve the other sets aside and point
         // the fresh pass at this set's eyewear context so the replacements are tagged identically.
         m.scopeRecapture(existing: person.captures, variant: variant)
+        // Best-effort pre-target the tapped look. Under the fresh-harvest guard this gracefully declines
+        // (kept by design); when the set is later complete the same machinery honours a single-look redo.
+        if let targetingPose { m.recapture(targetingPose) }
         _model = StateObject(wrappedValue: m)
         self.isNameTaken = { _, _ in false }   // same person; their own name is not a clash
         self.onSave = onSave
@@ -521,15 +536,32 @@ struct EnrolmentView: View {
                 setSelectorRow
             }
 
+            // The review grid adopts the SHARED compass ordering (Carl item 54): Front dead-centre, every
+            // other look in its geometric 3x3 cell (`CompassGrid.orderedCellPoses`), no shuffle — the
+            // IDENTICAL law the person card's pose-grid uses, so a look sits in the same place on both
+            // surfaces. (Before this, the grid iterated raw pose order, which put Front top-left and
+            // scattered the rest.) The frontal `smile` rides below the compass as its companion tile, since
+            // a 3x3 holds the nine angular cells and the smile is the tenth, frontal, look.
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
                       spacing: 14) {
-                ForEach(EnrolmentModel.allPoses) { pose in
+                ForEach(CompassGrid.orderedCellPoses) { pose in
                     ReviewThumb(pose: pose,
                                 review: reviewSnapshot(for: pose),
                                 devStat: selectedSetIsActive ? devWindowStat(for: pose) : nil) {
                         expandedPose = pose   // tap-to-expand; Retake lives on the expanded look
                     }
                 }
+            }
+            // The frontal smile companion, in its own row beneath the compass (the tenth look — see above).
+            HStack {
+                Spacer()
+                ReviewThumb(pose: CompassGrid.centreCompanionPose,
+                            review: reviewSnapshot(for: CompassGrid.centreCompanionPose),
+                            devStat: selectedSetIsActive ? devWindowStat(for: CompassGrid.centreCompanionPose) : nil) {
+                    expandedPose = CompassGrid.centreCompanionPose
+                }
+                .frame(width: Self.smileCompanionWidth)
+                Spacer()
             }
             // The expanded look: the chosen slot's wider snapshot, larger, with its score and the
             // per-pose Retake for the SELECTED set (a non-active set's redo swaps that set active and

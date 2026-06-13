@@ -83,12 +83,18 @@ struct ViewfinderView: View {
     /// bar and the landscape trailing bar share it.
     @ViewBuilder private var shutterButton: some View {
         Button {
-            Haptics.shutter()   // a firmer "you took the shot" tap (issue #100)
+            // The audible + tactile shutter cue fires INSIDE `model.shutter()` through the single
+            // `ShutterFeedback` seam (issue #153 item 55) — not here — so there is exactly ONE trigger,
+            // fired synchronously at the press. The button just commits the press; the model owns the cue,
+            // and the still grab is silent, so the cue can neither double-fire nor trail the burst.
             model.shutter()
         } label: {
             Circle().fill(.white).frame(width: 72, height: 72)
                 .overlay(Circle().stroke(.black.opacity(0.2), lineWidth: 2))
         }
+        // Stable id so the shutter-feedback rig (item 55) can real-tap the actual button rapidly and assert
+        // the synchronous-feedback contract from the event log. Inert in production (no behaviour attached).
+        .accessibilityIdentifier("viewfinder.shutter")
     }
 
     /// The flip-camera button — shared by both layouts. Disabled WHILE a switch is reconfiguring the
