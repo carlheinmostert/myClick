@@ -2,6 +2,8 @@
 
 The reusable scaffold behind the standard. **The canonical, always-current source is `docs/diagrams/post-shutter-pipeline.html`** — when in doubt, copy from there. This file distils its patterns so an agent (or a `frontend-architect` sub-agent brief) can reproduce them without re-deriving them.
 
+**Scope of this file:** the *universal* sections (Design tokens, Tooltip system, Accessibility, Library integration) apply to every diagram kind. The *flow-diagram-module* sections (Authoring the SVG, Connector badges, Line-jumps, Pan/zoom/drag) apply only to node-and-connector diagrams — a simulator (e.g. the detection-tiling explainer) keeps its own live controls and skips them. See the SKILL "Diagram kinds" note.
+
 ## Table of contents
 
 1. [File skeleton](#file-skeleton)
