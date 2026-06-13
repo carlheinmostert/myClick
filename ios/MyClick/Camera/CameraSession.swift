@@ -71,6 +71,11 @@ final class CameraSession: NSObject {
     /// a queue.
     private let captureQueue = DispatchQueue(label: "camera.myclick.capture")
     private let ciContext = CIContext()
+    /// A SEPARATE CIContext for the photo-capture decode (rapid-fire shutter jam fix). The preview decode
+    /// (`cgImage(from buffer:)`) renders through `ciContext` on the preview `queue`; the photo decode renders
+    /// through THIS one on `captureQueue`. Distinct contexts so a 12MP photo `createCGImage` never serialises
+    /// against a preview frame's decode at CoreImage's per-context render lock — the two pipelines stay independent.
+    private let captureCIContext = CIContext()
     /// uniqueID -> completion map for in-flight captures. WRITTEN on `captureQueue` (insert in `capturePhoto`) and
     /// READ/REMOVED in the `AVCapturePhotoCaptureDelegate` callback, which AVFoundation delivers on ITS OWN internal
     /// queue — not `captureQueue`. That is a genuine cross-queue data race, so every access is guarded by
@@ -694,23 +699,30 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
         if let error = error {
             log.error("photo capture error: \(error.localizedDescription, privacy: .public)")
         }
+        // Read the upright orientation on the preview `queue` — the ONE place `videoInput`/`position` are mutated
+        // (by swap), so the read is race-free there. It is microseconds (two reads under a lock) and never
+        // meaningfully stalls preview-frame delivery. The HEAVY 12MP decode then runs on `captureQueue` through
+        // `captureCIContext`, so a photo decode never sits on the preview lane (rapid-fire shutter jam fix).
         queue.async {
-            let image = self.cgImage(from: photo, error: error)
-            // Guard the completions-map READ/REMOVE: this delegate is delivered on AVFoundation's internal queue
-            // (the `queue.async` here hops to the preview queue only to reuse its CIContext for decode — it does
-            // NOT serialise against the `captureQueue` insert). The lock makes the remove safe against a concurrent
-            // insert. We take the completion OUT under the lock, then call it OUTSIDE the lock so the (potentially
-            // slow) caller never holds it.
-            self.photoCompletionsLock.lock()
-            let completion = self.photoCompletions.removeValue(forKey: photo.resolvedSettings.uniqueID)
-            self.photoCompletionsLock.unlock()
-            completion?(image)
+            let orientation = self.uprightOrientation()
+            self.captureQueue.async {
+                let image = self.cgImage(from: photo, error: error, orientation: orientation)
+                // Take the completion OUT under the lock, then call it OUTSIDE the lock so a slow caller never holds
+                // it. The insert (in `capturePhoto`) and this remove both run on the serial `captureQueue`, so the
+                // map is already serialised; `photoCompletionsLock` is kept as defence-in-depth against any future
+                // off-queue access path.
+                self.photoCompletionsLock.lock()
+                let completion = self.photoCompletions.removeValue(forKey: photo.resolvedSettings.uniqueID)
+                self.photoCompletionsLock.unlock()
+                completion?(image)
+            }
         }
     }
 
     /// cgImageRepresentation() can be nil for some capture formats (e.g. HEIC); fall back to
     /// decoding the file representation. Apply the same upright orientation as the live preview.
-    private func cgImage(from photo: AVCapturePhoto, error: Error?) -> CGImage? {
+    private func cgImage(from photo: AVCapturePhoto, error: Error?,
+                         orientation: CGImagePropertyOrientation) -> CGImage? {
         guard error == nil else { return nil }
         let base: CGImage?
         if let cg = photo.cgImageRepresentation() {
@@ -722,7 +734,10 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
             base = nil
         }
         guard let cg = base else { return nil }
-        let ci = CIImage(cgImage: cg).oriented(uprightOrientation())
-        return ciContext.createCGImage(ci, from: ci.extent)
+        // Decode through `captureCIContext` (NOT the preview `ciContext`) on `captureQueue`, with the `orientation`
+        // captured on the preview queue by the caller — so a photo decode never shares a render lock or a thread
+        // with preview-frame delivery (rapid-fire shutter jam fix).
+        let ci = CIImage(cgImage: cg).oriented(orientation)
+        return captureCIContext.createCGImage(ci, from: ci.extent)
     }
 }
