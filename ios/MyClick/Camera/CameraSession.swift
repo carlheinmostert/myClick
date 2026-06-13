@@ -1,9 +1,30 @@
 import AVFoundation
 import CoreImage
 import CoreGraphics
+import CoreMedia
+import CoreVideo
 import os
 import QuartzCore
 import UIKit
+
+/// A device-independent view of one `AVCaptureDevice.Format`, reduced to exactly the four facts the
+/// streaming-format decision needs (issue #153 item 55 wedge fix). The real bug — pinning a 48MP photo-class
+/// format that an `AVCaptureVideoDataOutput` cannot stream — wedged the system camera service on device and was
+/// invisible to the simulator (the whole path early-returns under the rig). `AVCaptureDevice.Format` cannot be
+/// constructed in a test, so the decision is lifted onto THIS plain struct, which CAN be, giving the regression a
+/// device-free seam to pin. `CameraSession.selectHighestResolutionVideoFormat()` maps each real format to one of
+/// these and feeds the list to `chooseStreamingFormatIndex`.
+struct VideoFormatCandidate {
+    /// Video dimensions from `CMVideoFormatDescriptionGetDimensions`.
+    let width: Int
+    let height: Int
+    /// The maximum frame rate the format supports (max over its `videoSupportedFrameRateRanges`). A format that
+    /// cannot sustain >= 30fps is a still-photo format, not a streamable video one.
+    let maxFrameRate: Double
+    /// True only for the bi-planar 4:2:0 pixel formats an `AVCaptureVideoDataOutput` streams continuously
+    /// (`420v` / `420f`). A 48MP photo-class format reports a non-streaming subtype here, which is the tell.
+    let isStreamingPixelFormat: Bool
+}
 
 protocol CameraSessionDelegate: AnyObject {
     /// Throttled live frames for the viewfinder loop (delivered on a background queue).
@@ -92,6 +113,20 @@ final class CameraSession: NSObject {
     /// with no input is observable (fail loud) rather than sitting on an eternal spinner.
     private(set) var hasInput: Bool = false
 
+    /// Read-only accessors for the device probe (issue #153 item 55 wedge fix; numbers only — no pixels). The pinned
+    /// video format's dimensions (the saved-still resolution since item 55) and whether the session is running, so a
+    /// real-device `-CameraFormatProbe` run can confirm a STREAMABLE format was pinned and the session actually ran.
+    /// `(0, 0)` when no input is attached. Observability only.
+    var pinnedFormatDimensions: (width: Int, height: Int) {
+        guard let device = videoInput?.device else { return (0, 0) }
+        let d = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+        return (Int(d.width), Int(d.height))
+    }
+    /// Whether the underlying capture session is currently running. Mirrors `AVCaptureSession.isRunning` for the probe.
+    var isSessionRunning: Bool { session.isRunning }
+    /// The last capture-session runtime-error description seen this process, nil if none. For the probe's readout.
+    var lastRuntimeErrorDescription: String? { lastRuntimeError }
+
     /// Self-heal attempt counter (camera-flip robustness, issue #4). `recoverInputIfNeeded()` re-acquires
     /// SOME camera whenever the session is left input-less, retrying up to a small cap so it can never
     /// spin forever if the hardware is genuinely unavailable. Reset to 0 the moment an input is attached.
@@ -160,6 +195,23 @@ final class CameraSession: NSObject {
     /// press, since the rig never produces real `CVPixelBuffer`s. Nil off the rig. Guarded by `latestFrameLock`.
     private var seededStill: CGImage?
 
+    /// The maximum pixel AREA a pinned video format may have (issue #153 item 55 wedge fix). 4032 x 3024 is the
+    /// full-sensor STREAMABLE video resolution (~12MP) on the A14 min target and remains a sane streaming ceiling
+    /// on newer devices. The cap deliberately EXCLUDES the 48MP+ photo-class formats (e.g. 8064 x 6048) that the
+    /// iPhone 17 Pro exposes: an `AVCaptureVideoDataOutput` cannot stream those continuously, and forcing one as
+    /// `activeFormat` under `.inputPriority` makes the session fail to run — which the self-heal loop then re-pins
+    /// repeatedly, hammering and WEDGING mediaserverd (the camera then won't initialise until a reboot). Capping to
+    /// the largest genuinely-streamable format keeps the saved still full-resolution without ever touching a format
+    /// the data output can't sustain.
+    static let maxStreamingFormatArea = 4032 * 3024
+
+    /// Set true the moment the capture session reports a runtime error after we pinned a format (issue #153 item 55
+    /// wedge fix). Once the session has REJECTED a pinned format, `selectHighestResolutionVideoFormat()` becomes a
+    /// permanent no-op for the rest of the process, so the self-heal recovery loop can never re-pin a format the
+    /// session already refused — the exact loop that hammered mediaserverd. Written on the main thread (the runtime
+    /// -error notification) and read on the camera `queue`; a single bool flip is atomic enough for the guard.
+    private var formatPinDisabled = false
+
     init(position: AVCaptureDevice.Position = .back) {
         self.position = position
         super.init()
@@ -175,6 +227,16 @@ final class CameraSession: NSObject {
             selector: #selector(interfaceOrientationDidChange),
             name: UIDevice.orientationDidChangeNotification,
             object: nil)
+        // Observe capture-session RUNTIME errors (issue #153 item 55 wedge fix). If the session fails to run after
+        // we pinned a format, this is the signal that the pinned format was rejected — `sessionRuntimeError` then
+        // disables further pinning so the self-heal loop can never re-hammer the camera service. Registered on every
+        // configure() and removed in stop()/deinit alongside the orientation observer (the session object survives a
+        // stop(), so re-registering on a re-appear without removing would double-subscribe).
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(sessionRuntimeError(_:)),
+            name: AVCaptureSession.runtimeErrorNotification,
+            object: session)
         refreshInterfaceOrientation()
 
         // Inputs/outputs survive a stop() (only stopRunning() is called), so configuring them again on a
@@ -209,29 +271,79 @@ final class CameraSession: NSObject {
         session.commitConfiguration()
     }
 
-    /// Pin the attached camera to its HIGHEST-RESOLUTION video format (issue #153 item 55 review). Since item
-    /// 55 the saved still is the live video-data-output frame, so the video format's dimensions ARE the saved
-    /// photo's dimensions. With the default `.photo` preset the data output delivers a low preview-sized frame
-    /// (materially below the full sensor still), which would silently downgrade every Mode A capture. We run on
-    /// `.inputPriority` (set in `configure()`) and choose, among the device's formats, the one whose video
-    /// dimensions have the largest pixel area — typically the full sensor (e.g. ~4032x3024 on the iPhone 12 /
-    /// A14 min target). No-op-safe: if the device exposes no format (it always does) or locking fails, we leave
-    /// the format untouched and the session keeps whatever the preset chose — no crash, no silent wrong state.
+    /// THE PURE, DEVICE-FREE FORMAT DECISION (issue #153 item 55 wedge fix). Given a device's formats reduced to
+    /// `VideoFormatCandidate`s, return the INDEX of the largest-area candidate that is genuinely STREAMABLE by an
+    /// `AVCaptureVideoDataOutput` — `maxFrameRate >= 30 && isStreamingPixelFormat && (width * height) <= maxArea`.
+    /// Returns nil when none qualify (so the caller leaves the preset's format untouched and logs loud — no silent
+    /// fallback). Deterministic: on equal area the FIRST (lowest index) wins, so the choice never depends on the
+    /// device's format ordering.
+    ///
+    /// This is the regression seam the wedge bug lacked. The previous code took `device.formats.max { area }` with
+    /// no streamability test, so on the iPhone 17 Pro it picked a ~48MP photo-class format the data output cannot
+    /// stream, the session failed to run, and the recovery loop hammered mediaserverd. Because `AVCaptureDevice.Format`
+    /// can't be constructed in a test, that bug could not be pinned; lifting the decision onto this plain function makes
+    /// it unit-testable, so `CameraFormatChoiceTests` can prove a 48MP format is never chosen.
+    static func chooseStreamingFormatIndex(_ candidates: [VideoFormatCandidate],
+                                           maxArea: Int = CameraSession.maxStreamingFormatArea) -> Int? {
+        let minimumStreamingFrameRate = 30.0
+        var bestIndex: Int?
+        var bestArea = -1
+        for (index, candidate) in candidates.enumerated() {
+            let area = candidate.width * candidate.height
+            guard candidate.maxFrameRate >= minimumStreamingFrameRate,
+                  candidate.isStreamingPixelFormat,
+                  area <= maxArea else { continue }
+            // Strict `>` keeps the FIRST candidate on an area tie (deterministic tie-break), independent of order.
+            if area > bestArea {
+                bestArea = area
+                bestIndex = index
+            }
+        }
+        return bestIndex
+    }
+
+    /// Pin the attached camera to its highest-resolution STREAMABLE video format (issue #153 item 55 review; wedge
+    /// fix). Since item 55 the saved still is the live video-data-output frame, so the video format's dimensions ARE
+    /// the saved photo's dimensions. With the default `.photo` preset the data output delivers a low preview-sized
+    /// frame (materially below the full sensor still), which would silently downgrade every Mode A capture. We run on
+    /// `.inputPriority` (set in `configure()`) and choose, among the device's STREAMABLE formats (see
+    /// `chooseStreamingFormatIndex`), the one with the largest pixel area within `maxStreamingFormatArea` — typically
+    /// the full-sensor video format (e.g. ~4032x3024). It deliberately never pins the 48MP+ photo-class formats the
+    /// iPhone 17 Pro exposes, which a data output cannot stream and which wedged mediaserverd before this fix.
+    ///
+    /// SELF-DISABLING after a session runtime error (`formatPinDisabled`): once the session has rejected a pinned
+    /// format, this is a permanent no-op, so the self-heal loop can never re-pin a refused format and hammer the
+    /// camera service. No-op-safe otherwise: no input, no streamable format, or a lock failure all leave the preset's
+    /// format untouched (logged loud — no silent fallback), so capture still works at whatever the preset chose.
     /// Must be called inside a session configuration block, after the input is attached.
     private func selectHighestResolutionVideoFormat() {
+        // Never re-pin after the session has rejected a pinned format (wedge guard) — the recovery loop calls this,
+        // so this single guard is what stops it re-hammering a bad format.
+        guard !formatPinDisabled else { return }
         guard let device = videoInput?.device else { return }
-        let best = device.formats.max { a, b in
-            let da = CMVideoFormatDescriptionGetDimensions(a.formatDescription)
-            let db = CMVideoFormatDescriptionGetDimensions(b.formatDescription)
-            return Int(da.width) * Int(da.height) < Int(db.width) * Int(db.height)
+        let formats = device.formats
+        let candidates = formats.map { format -> VideoFormatCandidate in
+            let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let maxRate = format.videoSupportedFrameRateRanges.map { $0.maxFrameRate }.max() ?? 0
+            let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+            let streaming = (subtype == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                             || subtype == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+            return VideoFormatCandidate(width: Int(dims.width), height: Int(dims.height),
+                                        maxFrameRate: maxRate, isStreamingPixelFormat: streaming)
         }
-        guard let best else { return }
+        guard let chosenIndex = Self.chooseStreamingFormatIndex(candidates) else {
+            // No streamable format within the ceiling. DO NOT pin (project rule: no silent fallbacks) — leave the
+            // preset's format so the data output keeps streaming, and log LOUD so this is never silent.
+            log.error("camera: no streamable video format within \(CameraSession.maxStreamingFormatArea, privacy: .public)px ceiling; leaving preset format")
+            return
+        }
+        let best = formats[chosenIndex]
         do {
             try device.lockForConfiguration()
             device.activeFormat = best
             device.unlockForConfiguration()
             let d = CMVideoFormatDescriptionGetDimensions(best.formatDescription)
-            log.info("camera: pinned highest-res video format \(d.width, privacy: .public)x\(d.height, privacy: .public)")
+            log.info("camera: pinned highest-res streamable video format \(d.width, privacy: .public)x\(d.height, privacy: .public)")
         } catch {
             // Fail LOUD in the log (project rule: no silent fallbacks) but do not crash — the session keeps the
             // preset's format, so capture still works, just at the preview resolution we were trying to beat.
@@ -307,6 +419,26 @@ final class CameraSession: NSObject {
 
     /// Notification handler for device-orientation changes. Posted on the main thread.
     @objc private func interfaceOrientationDidChange() { refreshInterfaceOrientation() }
+
+    /// DIAGNOSTIC readout (issue #153 item 55 wedge fix): the description of the LAST capture-session runtime error,
+    /// nil if the session has never reported one. Surfaced to the device probe so a pull can confirm the session
+    /// stayed clean after the format-choice fix. Observability only — set by `sessionRuntimeError`, read by the probe.
+    private(set) var lastRuntimeError: String?
+
+    /// Capture-session RUNTIME-error handler (issue #153 item 55 wedge fix). The session posts this when it fails to
+    /// run — the symptom of pinning a format the data output cannot stream. We FAIL LOUD (log the AVError code) and
+    /// permanently disable format pinning for this process, so the self-heal recovery loop can never re-pin the
+    /// rejected format and hammer mediaserverd. We do NOT try to re-run the session here: the disabled pin means the
+    /// next configure path keeps the preset's streamable format. Posted on an arbitrary thread; the bool flip and the
+    /// string write are cheap and the values are only read for the wedge guard and the diagnostic readout.
+    @objc private func sessionRuntimeError(_ note: Notification) {
+        let avError = note.userInfo?[AVCaptureSessionErrorKey] as? AVError
+        let code = avError.map { "\($0.code.rawValue)" } ?? "unknown"
+        let description = avError?.localizedDescription ?? "unknown runtime error"
+        lastRuntimeError = "AVError \(code): \(description)"
+        formatPinDisabled = true
+        log.error("camera: capture session RUNTIME ERROR (AVError \(code, privacy: .public)): \(description, privacy: .public) — format pinning DISABLED for this process (wedge guard)")
+    }
 
     /// Reads the window-scene interface orientation and stores it under the lock. The scene read
     /// touches `UIApplication`, which is main-thread-only — hop to main if we're not already there.
@@ -548,6 +680,9 @@ final class CameraSession: NSObject {
     func stop()  {
         queue.async { if self.session.isRunning { self.session.stopRunning() } }
         NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)
+        // Remove the runtime-error observer too (issue #153 item 55 wedge fix), so a stop()/configure() cycle on a
+        // re-appear re-registers exactly one. `configure()` re-adds both observers on every appear.
+        NotificationCenter.default.removeObserver(self, name: AVCaptureSession.runtimeErrorNotification, object: session)
         UIDevice.current.endGeneratingDeviceOrientationNotifications()
     }
 
