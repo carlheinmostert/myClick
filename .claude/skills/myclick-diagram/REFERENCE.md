@@ -154,6 +154,22 @@ Copy `crossHV`, `parsePts`, `segsOf`, `rebuildWithHops`, `fmt` from the canonica
 
 ---
 
+## Routing around nodes (never behind)
+
+A connector must never pass *behind* a node — an edge whose interior crosses an activity/decision/queue/destination box reads as if it terminates there. Each edge may touch only its own source and target nodes, at their boundary; everywhere else it routes through clear space.
+
+How to author it: lay nodes out first, then thread each edge through the **corridors between** node columns/rows, adding orthogonal breakpoints to detour. When a straight drop/run would clip a box, step the edge sideways into the nearest gap, run parallel to the box, then step back. (Worked example — the post-shutter pipeline's A8 ran down `x=420`, straight behind node 6 whose bbox is `x:150–450`; rerouted to the open corridor at `x=700`, between node 8's right edge `650` and the queue column's left edge `760`.)
+
+Verify mechanically with the bundled checker:
+
+```bash
+python3 scripts/check_routing.py docs/diagrams/<file>.html      # exits non-zero, lists every violation
+```
+
+It parses each `g.node-g` bbox (union of its child shapes) and every `flowedge`/`accedge` path, and flags any segment whose interior (inset 5px) crosses a node that is NOT that edge's endpoint. Re-route the listed edges and re-run until it prints `TOTAL violations: 0`. Run it as the last gate before integrating any flow diagram. (It also catches accidental diagonals — those bbox-overlap a column of nodes.)
+
+---
+
 ## Pan / zoom / drag
 
 All implemented as ONE transform on `#viewport`: `translate(tx,ty) scale(s)`. The layout never re-flows; only the transform changes — so it's cheap and tooltips (which read screen-space `clientX/Y`) stay accurate.
