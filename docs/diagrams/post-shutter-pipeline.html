@@ -38,6 +38,33 @@
   .foot{color:var(--dim);font-size:12px;margin-top:16px;max-width:1000px}
   .foot b{color:var(--ink)}
 
+  /* ===== pan/zoom control cluster ===== */
+  .zoomctl{
+    position:absolute;top:14px;right:14px;z-index:30;
+    display:flex;flex-direction:column;gap:6px;align-items:stretch;
+    background:rgba(12,14,18,.82);border:1px solid var(--node-stroke);
+    border-radius:11px;padding:6px;backdrop-filter:blur(6px);
+    box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .zoomctl button{
+    appearance:none;cursor:pointer;font:600 15px -apple-system,Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:#1b212b;border:1px solid var(--node-stroke);
+    border-radius:8px;width:34px;height:30px;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    transition:background .12s ease,border-color .12s ease}
+  .zoomctl button:hover{background:#232c39;border-color:var(--accent)}
+  .zoomctl button:active{background:#2a3543}
+  .zoomctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .zoomctl .reset{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+    width:34px;height:26px;color:var(--dim)}
+  .zoomctl .reset:hover{color:var(--ink)}
+  .zoomlevel{font:600 10px ui-monospace,Menlo,monospace;color:var(--dim);
+    text-align:center;padding:1px 0 2px;user-select:none}
+
+  /* drag affordance on the diagram surface */
+  #diagram{touch-action:none}
+  #diagram.grab{cursor:grab}
+  #diagram.grabbing{cursor:grabbing}
+
   /* tooltip */
   #tip{
     position:fixed;z-index:50;max-width:340px;pointer-events:none;opacity:0;
@@ -51,6 +78,7 @@
   #tip .tt-title .num{display:inline-block;min-width:18px;height:18px;line-height:18px;
     text-align:center;border-radius:50%;background:var(--accent);color:#0f1115;
     font-weight:800;font-size:11px;margin-right:7px}
+  #tip .tt-title .num.edge{border-radius:4px}
   #tip .tt-body{color:#cfd6df}
   #tip.kind-leave{border-left-color:var(--leave)}
   #tip.kind-leave .tt-title .num{background:var(--leave)}
@@ -63,14 +91,22 @@
 </style>
 </head>
 <body>
-  <h2 class="sr-only">This diagram traces what myClick does after the shutter is pressed: thirteen numbered steps from the synchronous capture cue through face recognition, person-segmentation blur, and resolution, feeding three destinations — the on-screen review tray, the encrypted on-disk pocket, and (only on Develop) Apple Photos — while four persistent queues are accessed by dashed enqueue and dequeue lines and a separate throttled live-preview loop draws the viewfinder.</h2>
+  <h2 class="sr-only">This diagram traces what myClick does after the shutter is pressed: thirteen numbered steps from the synchronous capture cue through face recognition, person-segmentation blur, and resolution, feeding three destinations — the on-screen review tray, the encrypted on-disk pocket, and (only on Develop) Apple Photos — while four persistent queues are accessed by dashed enqueue and dequeue lines and a separate throttled live-preview loop draws the viewfinder. The diagram can be zoomed, panned by dragging, and reset; every step carries a round number 1 to 13, every solid flow edge a square F badge, and every dashed queue-access edge a square A badge.</h2>
 
   <h1>myClick — what happens after the shutter</h1>
-  <p class="sub"><b>Solid grey</b> = the numbered activity flow. <span class="gold">Gold dashed</span> = queue access (<b class="gold">N</b> put on a queue, <b class="gold">D</b> pull off). Hover any node for the detail. Three destinations; only Apple Photos ever leaves the device.</p>
+  <p class="sub"><b>Solid grey</b> = the numbered activity flow. <span class="gold">Gold dashed</span> = queue access (<b class="gold">N</b> put on a queue, <b class="gold">D</b> pull off). Hover any node, flow edge, or access edge for the detail. Use the controls top-right (or scroll / pinch) to zoom; drag the background to pan; Reset returns to the start. Three destinations; only Apple Photos ever leaves the device.</p>
 
   <div class="card stage">
+    <!-- ===== floating zoom / pan controls ===== -->
+    <div class="zoomctl" role="group" aria-label="Diagram zoom and pan controls">
+      <button id="zoomIn"  type="button" aria-label="Zoom in"  title="Zoom in">+</button>
+      <div class="zoomlevel" id="zoomLevel" aria-hidden="true">100%</div>
+      <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
+    </div>
+
     <svg id="diagram" viewBox="0 0 1180 1020" role="img"
-         aria-label="Numbered post-shutter pipeline with four queues and three destinations">
+         aria-label="Numbered post-shutter pipeline with four queues and three destinations. Zoomable and pannable.">
       <defs>
         <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
           <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
@@ -103,7 +139,24 @@
         .badge-leave{fill:#d98a5b}
         .bt{fill:#0f1115;font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
         .sectlbl{fill:#6f7886;font:700 10px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.12em}
+        /* connector reference badges (square, to read distinctly from round step badges) */
+        .ebadge-bg{fill:#0f1115;stroke-width:1.3}
+        .ebadge-flow{stroke:#8a93a1}
+        .ebadge-acc{stroke:#e6b34d}
+        .ebt{font:800 10px ui-monospace,Menlo,monospace}
+        .ebt-flow{fill:#c4ccd8}
+        .ebt-acc{fill:#f2d79a}
+        g.edge-g{cursor:default}
+        g.edge-g:focus{outline:none}
+        g.edge-g:focus-visible .ebadge-bg{stroke:var(--accent);stroke-width:2}
       </style>
+
+      <!-- ============================================================
+           VIEWPORT: every diagram element lives inside this single <g>.
+           Pan/zoom is applied as transform="translate(tx,ty) scale(s)"
+           on #viewport — the layout never changes, only the transform.
+           ============================================================ -->
+      <g id="viewport">
 
       <!-- ================= section labels ================= -->
       <text class="sectlbl" x="300" y="20" text-anchor="middle">ACTIVITY FLOW</text>
@@ -111,29 +164,28 @@
 
       <!-- ================= SOLID ACTIVITY FLOW (orthogonal) ================= -->
       <!-- vertical spine connectors between stacked nodes -->
-      <path class="fl flowedge" d="M300,58 L300,86" marker-end="url(#flowhead)"/>
-      <path class="fl flowedge" d="M300,150 L300,178" marker-end="url(#flowhead)"/>
-      <path class="fl flowedge" d="M300,238 L300,270" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F1"  data-tip="F1" d="M300,58 L300,86" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F2"  data-tip="F2" d="M300,150 L300,178" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F3"  data-tip="F3" d="M300,238 L300,270" marker-end="url(#flowhead)"/>
       <!-- task -> permit diamond -->
-      <path class="fl flowedge" d="M300,322 L300,346" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F4"  data-tip="F4" d="M300,322 L300,346" marker-end="url(#flowhead)"/>
       <!-- permit yes -> detect -->
-      <path class="fl flowedge" d="M300,452 L300,486" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F5"  data-tip="F5" d="M300,452 L300,486" marker-end="url(#flowhead)"/>
       <!-- detect -> anyone diamond -->
-      <path class="fl flowedge" d="M300,546 L300,576" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F6"  data-tip="F6" d="M300,546 L300,576" marker-end="url(#flowhead)"/>
       <!-- merge into obscured-ready -->
-      <path class="fl flowedge" d="M300,688 L300,720" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F7"  data-tip="F7" d="M300,688 L300,720" marker-end="url(#flowhead)"/>
       <!-- ready -> resolve -->
-      <path class="fl flowedge" d="M300,768 L300,800" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F8"  data-tip="F8" d="M300,768 L300,800" marker-end="url(#flowhead)"/>
 
       <!-- permit gate: NO branch (hold/loop back up) -->
-      <path class="fl flowedge" d="M232,406 L150,406 L150,300 L300,300 L300,270" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F9"  data-tip="F9" d="M232,406 L150,406 L150,300 L300,300 L300,270" marker-end="url(#flowhead)"/>
       <!-- anyone? NO branch (passthrough, merge down) -->
-      <path class="fl flowedge" d="M232,606 L120,606 L120,660 L300,660 L300,632 L300,632 L300,576" fill="none"/>
-      <path class="fl flowedge" d="M232,606 L120,606 L120,664 L300,664" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F10" data-tip="F10" d="M232,606 L120,606 L120,664 L300,664" marker-end="url(#flowhead)"/>
       <!-- anyone? YES -> segment box -->
-      <path class="fl flowedge" d="M368,606 L470,606" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F11" data-tip="F11" d="M368,606 L470,606" marker-end="url(#flowhead)"/>
       <!-- segment box -> merge down to obscured-ready -->
-      <path class="fl flowedge" d="M560,634 L560,690 L300,690 L300,664" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F12" data-tip="F12" d="M560,634 L560,690 L300,690 L300,664" marker-end="url(#flowhead)"/>
 
       <!-- ================= NODES ================= -->
 
@@ -222,9 +274,9 @@
       </g>
 
       <!-- ================= FAN-OUT to destinations (orthogonal) ================= -->
-      <path class="fl flowedge" d="M210,864 L210,900 L120,900 L120,924" marker-end="url(#flowhead)"/>
-      <path class="fl flowedge" d="M300,864 L300,924" marker-end="url(#flowhead)"/>
-      <path class="fl flowedge" d="M410,864 L410,900 L500,900 L500,924" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F13" data-tip="F13" d="M210,864 L210,900 L120,900 L120,924" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F14" data-tip="F14" d="M300,864 L300,924" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F15" data-tip="F15" d="M410,864 L410,900 L500,900 L500,924" marker-end="url(#flowhead)"/>
 
       <!-- 11 review tray (screen) -->
       <g class="node-g" data-tip="t11" data-kind="node">
@@ -308,37 +360,41 @@
 
       <!-- ================= DASHED QUEUE ACCESS (orthogonal, N/D) ================= -->
       <!-- captureQueue: N enqueue from step 2/3 region -->
-      <path class="ac accedge" d="M450,118 L600,118 L600,188 L760,188" marker-end="url(#acchead)"/>
+      <path class="ac accedge" data-edge="A1" data-tip="A1" d="M450,118 L600,118 L600,188 L760,188" marker-end="url(#acchead)"/>
       <text class="nd" x="640" y="110" text-anchor="middle">N (step 2)</text>
       <!-- captureQueue: D dequeue back to step 3 -->
-      <path class="ac accedge" d="M760,212 L620,212 L620,208 L450,208" marker-end="url(#acchead)"/>
+      <path class="ac accedge" data-edge="A2" data-tip="A2" d="M760,212 L620,212 L620,208 L450,208" marker-end="url(#acchead)"/>
       <text class="nd" x="650" y="232" text-anchor="middle">D (step 3)</text>
 
       <!-- permit pool: N (step 4 places task waiting) -->
-      <path class="ac accedge" d="M390,296 L640,296 L640,392 L760,392" marker-end="url(#acchead)"/>
+      <path class="ac accedge" data-edge="A3" data-tip="A3" d="M390,296 L640,296 L640,392 L760,392" marker-end="url(#acchead)"/>
       <text class="nd" x="690" y="288" text-anchor="middle">N (step 4)</text>
       <!-- permit pool: D acquire at gate (step 5) -->
-      <path class="ac accedge" d="M760,416 L660,416 L660,406 L368,406" marker-end="url(#acchead)"/>
+      <path class="ac accedge" data-edge="A4" data-tip="A4" d="M760,416 L660,416 L660,406 L368,406" marker-end="url(#acchead)"/>
       <text class="nd" x="690" y="436" text-anchor="middle">D acquire (step 5)</text>
       <!-- permit pool: release at step 10 (long L back up the right) -->
-      <path class="ac accedge" d="M460,832 L1110,832 L1110,360 L1056,360" marker-end="url(#acchead)"/>
+      <path class="ac accedge" data-edge="A5" data-tip="A5" d="M460,832 L1110,832 L1110,360 L1056,360" marker-end="url(#acchead)"/>
       <text class="nd" x="1126" y="596" text-anchor="middle" transform="rotate(90 1126 596)">release permit (step 10)</text>
 
       <!-- obscure actor: N enqueue (step 6→8 work) -->
-      <path class="ac accedge" d="M450,520 L605,520 L605,504 L760,504" marker-end="url(#acchead)"/>
+      <path class="ac accedge" data-edge="A6" data-tip="A6" d="M450,520 L605,520 L605,504 L760,504" marker-end="url(#acchead)"/>
       <text class="nd" x="640" y="512" text-anchor="middle">N (step 6→8)</text>
       <!-- obscure actor: D one-at-a-time back to segment box -->
-      <path class="ac accedge" d="M760,532 L700,532 L700,634 L650,634" marker-end="url(#acchead)"/>
+      <path class="ac accedge" data-edge="A7" data-tip="A7" d="M760,532 L700,532 L700,634 L650,634" marker-end="url(#acchead)"/>
       <text class="nd" x="730" y="588" text-anchor="middle">D (1 at a time)</text>
 
       <!-- review tray: N placeholder enqueued at step 4 (early) -->
-      <path class="ac accedge" d="M390,308 L420,308 L420,716 L760,716" marker-end="url(#acchead)"/>
+      <path class="ac accedge" data-edge="A8" data-tip="A8" d="M390,308 L420,308 L420,716 L760,716" marker-end="url(#acchead)"/>
       <text class="nd" x="540" y="708" text-anchor="middle">N placeholder (step 4)</text>
       <!-- review tray: D resolve to safe card → step 11.
            Routed to cross the centre + right fan-out drops at y=890 (true crossings → hops). -->
-      <path class="ac accedge" d="M760,740 L480,740 L480,890 L120,890 L120,924" marker-end="url(#acchead)"/>
+      <path class="ac accedge" data-edge="A9" data-tip="A9" d="M760,740 L480,740 L480,890 L120,890 L120,924" marker-end="url(#acchead)"/>
       <text class="nd" x="600" y="760" text-anchor="middle">D resolve → step 11</text>
 
+      <!-- connector reference badges are injected here by script, inside #viewport -->
+      <g id="edgeBadges"></g>
+
+      </g><!-- /#viewport -->
     </svg>
   </div>
 
@@ -348,8 +404,10 @@
       <h2 class="h">How to read it</h2>
       <ul style="padding-left:18px;margin:0">
         <li><b>Numbered grey boxes</b> = the activity flow, steps 1–13. Reference them by number.</li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge (F1, F2, …); <span class="key">A#</span> = a dashed queue-access edge (A1, A2, …). Round number = a step; square <span class="key">F/A</span> = an edge. Say "flow F4" or "access A2".</li>
         <li><span class="key">Gold dashed</span> = touching a persistent queue: <span class="key">N</span> = enqueued (put on), <span class="key">D</span> = dequeued (pulled off). The four buffers sit on the right.</li>
         <li><b>Line-jumps:</b> where a connector hops over another with a little arc, the two lines cross but do <i>not</i> connect.</li>
+        <li><b>Pan &amp; zoom:</b> use the +/− buttons or scroll / pinch over the diagram to zoom; drag the background to pan; <b>Reset</b> restores the default view.</li>
         <li><b>Three destinations:</b> 11 the on-screen tray and 12 the encrypted disk pocket are both immediate; 13 <b style="color:var(--leave)">Apple Photos</b> is later and only on Develop — the only thing that leaves the device (warmer outline).</li>
         <li>The <b>live preview</b> (bottom right) is a <i>separate</i> continuous loop; this pipeline only adds captured cards onto that screen.</li>
       </ul>
@@ -433,11 +491,66 @@
       "The on-screen list of shot cards. Each starts as a pending placeholder (N, enqueued the instant the shot is taken) and resolves to the finished safe card (D, dequeued when obscuring is done). (N = enqueued, put on the queue; D = dequeued, pulled off.)" },
 
     tlive:{ title:"live-preview loop (separate)", body:
-      "A SEPARATE, continuous loop — NOT this pipeline. It draws the viewfinder image you aim with plus the live recognition overlay, throttled to ~4 fps (frames per second) to keep CPU (Central Processing Unit) and heat down. This pipeline only ADDS captured cards onto that screen." }
+      "A SEPARATE, continuous loop — NOT this pipeline. It draws the viewfinder image you aim with plus the live recognition overlay, throttled to ~4 fps (frames per second) to keep CPU (Central Processing Unit) and heat down. This pipeline only ADDS captured cards onto that screen." },
+
+    /* ---- connector reference edges: solid flow F#, dashed access A# ---- */
+    F1: { n:"F1", edge:true, title:"flow F1 · shutter → fire cue", body:
+      "Solid flow edge. The press handler hands straight to the synchronous cue — no work happens in between." },
+    F2: { n:"F2", edge:true, title:"flow F2 · fire cue → capturePhoto", body:
+      "Solid flow edge. After the instant cue, the camera is asked for the frame." },
+    F3: { n:"F3", edge:true, title:"flow F3 · capturePhoto → one Task per shot", body:
+      "Solid flow edge. The compressed ~5 MB photo is wrapped in its own Swift Task so presses never block each other." },
+    F4: { n:"F4", edge:true, title:"flow F4 · Task → permit gate", body:
+      "Solid flow edge. The shot arrives at the backpressure gate and must take a permit before any heavy work." },
+    F5: { n:"F5", edge:true, title:"flow F5 · permit YES → detect faces", body:
+      "Solid flow edge. With a permit in hand, the photo is decoded and face detection / recognition begins." },
+    F6: { n:"F6", edge:true, title:"flow F6 · detect → anyone-to-blur?", body:
+      "Solid flow edge. Recognition results feed the branch that decides whether any blur pass is needed." },
+    F7: { n:"F7", edge:true, title:"flow F7 · merge → obscured render ready", body:
+      "Solid flow edge. Both branches (blur done, or passthrough) merge here into the finished safe render." },
+    F8: { n:"F8", edge:true, title:"flow F8 · ready → resolve / release / free", body:
+      "Solid flow edge. The safe render moves to the resolve step that returns the permit and frees the original." },
+    F9: { n:"F9", edge:true, title:"flow F9 · permit NO → hold (loop back)", body:
+      "Solid flow edge — the gate's NO branch. With all 3 permits out, the shot loops back and waits; no shot is ever dropped." },
+    F10:{ n:"F10", edge:true, title:"flow F10 · anyone? NO → passthrough", body:
+      "Solid flow edge. Everyone recognised, or Normal Mode on: the shot skips segmentation and merges straight down." },
+    F11:{ n:"F11", edge:true, title:"flow F11 · anyone? YES → segment + blur", body:
+      "Solid flow edge. At least one stranger: route to the person-segmentation + blur box." },
+    F12:{ n:"F12", edge:true, title:"flow F12 · segment+blur → merge down", body:
+      "Solid flow edge. The blurred full-res result merges back into the main spine at obscured-render-ready." },
+    F13:{ n:"F13", edge:true, title:"flow F13 · fan-out → review tray (11)", body:
+      "Solid flow edge. One of three fan-out arms from resolve: the safe card to the on-screen review tray." },
+    F14:{ n:"F14", edge:true, title:"flow F14 · fan-out → encrypted pocket (12)", body:
+      "Solid flow edge. The middle fan-out arm: obscured image + encrypted original written to the on-disk pocket." },
+    F15:{ n:"F15", edge:true, title:"flow F15 · fan-out → Apple Photos (13)", body:
+      "Solid flow edge. The fan-out arm toward Apple Photos — but only ever traversed later, on Develop." },
+
+    A1: { n:"A1", edge:true, title:"access A1 · N → captureQueue", body:
+      "Dashed queue-access edge. Enqueue (N = put on): the capture job is placed on the serial captureQueue." },
+    A2: { n:"A2", edge:true, title:"access A2 · D ← captureQueue", body:
+      "Dashed queue-access edge. Dequeue (D = pull off): the grabbed + decoded photo is taken back off captureQueue." },
+    A3: { n:"A3", edge:true, title:"access A3 · N → permit pool", body:
+      "Dashed queue-access edge. Enqueue (N): the waiting Task registers against the permit pool semaphore." },
+    A4: { n:"A4", edge:true, title:"access A4 · D acquire ← permit pool", body:
+      "Dashed queue-access edge. Dequeue / acquire (D): the gate takes one of the 3 permits to run the heavy work." },
+    A5: { n:"A5", edge:true, title:"access A5 · release → permit pool", body:
+      "Dashed queue-access edge. At step 10 the permit is hung back on the pool for the next shot (the long L up the right edge)." },
+    A6: { n:"A6", edge:true, title:"access A6 · N → obscure actor", body:
+      "Dashed queue-access edge. Enqueue (N): the segment+blur work is handed to the serial obscure actor." },
+    A7: { n:"A7", edge:true, title:"access A7 · D ← obscure actor (1 at a time)", body:
+      "Dashed queue-access edge. Dequeue (D): the actor runs exactly one obscure pass at a time on the GPU." },
+    A8: { n:"A8", edge:true, title:"access A8 · N placeholder → review tray", body:
+      "Dashed queue-access edge. Enqueue (N): a pending placeholder card is put on the review tray the instant the shot is taken (step 4)." },
+    A9: { n:"A9", edge:true, title:"access A9 · D resolve ← review tray → step 11", body:
+      "Dashed queue-access edge. Dequeue (D): when obscuring finishes, the placeholder resolves to the finished safe card shown at step 11." }
   };
 
   /* ============================================================
      2) HOVER TOOLTIP SYSTEM — positioned HTML div (not SVG <title>)
+        The tooltip reads screen-space cursor coordinates
+        (evt.clientX/Y) and getBoundingClientRect(), which already
+        reflect the viewport transform — so hover detection and
+        placement stay correct at any zoom or pan.
      ============================================================ */
   var tip = document.getElementById('tip');
   var current = null;
@@ -445,7 +558,8 @@
   function showTip(key, evt){
     var data = TIPS[key];
     if(!data){ return; }
-    var numHtml = data.n ? '<span class="num">'+data.n+'</span>' : '';
+    var numClass = 'num' + (data.edge ? ' edge' : '');
+    var numHtml = data.n ? '<span class="'+numClass+'">'+escapeHtml(data.n)+'</span>' : '';
     tip.className = 'show' + (data.kind === 'leave' ? ' kind-leave' : '');
     tip.innerHTML =
       '<div class="tt-title">'+numHtml+escapeHtml(data.title)+'</div>'+
@@ -476,33 +590,38 @@
     });
   }
 
-  var groups = document.querySelectorAll('#diagram g.node-g');
-  Array.prototype.forEach.call(groups, function(g){
-    var key = g.getAttribute('data-tip');
-    g.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
-    g.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
-    g.addEventListener('mouseleave', hideTip);
-    // keyboard accessibility
-    g.setAttribute('tabindex','0');
-    g.setAttribute('role','img');
+  // Shared wiring for any element that carries a data-tip key (nodes + edges + badges).
+  function wireTip(el, key, role){
+    el.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
+    el.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
+    el.addEventListener('mouseleave', hideTip);
+    el.setAttribute('tabindex','0');
+    el.setAttribute('role', role || 'img');
     var d = TIPS[key];
-    if(d){ g.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
-    g.addEventListener('focus', function(){
-      var r = g.getBoundingClientRect();
+    if(d){ el.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
+    el.addEventListener('focus', function(){
+      var r = el.getBoundingClientRect();
       showTip(key, { clientX:r.left + r.width/2, clientY:r.top + r.height/2 });
     });
-    g.addEventListener('blur', hideTip);
+    el.addEventListener('blur', hideTip);
+  }
+
+  var groups = document.querySelectorAll('#diagram g.node-g');
+  Array.prototype.forEach.call(groups, function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
   });
 
   /* ============================================================
-     3) LINE-JUMPS — post-process every orthogonal connector.
-        Each connector path is a sequence of straight H/V segments.
-        Where one path's segment crosses ANOTHER path's perpendicular
-        segment, the line that owns the LATER edge in document order
-        draws a small semicircular "hop" (bridge) over the other,
-        so a crossing reads as "no connection".
+     3) CONNECTOR REFERENCE BADGES
+        Every routed connector (solid flow F#, dashed access A#)
+        gets a small SQUARE badge at a clear point on the path so it
+        reads distinctly from the ROUND step badges 1–13.
+        Computed from the ORIGINAL path geometry, BEFORE the
+        line-jump pass rebuilds the "d" — and injected inside
+        #viewport so badges pan/zoom with everything else.
      ============================================================ */
   var svg = document.getElementById('diagram');
+  var badgeLayer = document.getElementById('edgeBadges');
 
   // Parse a path "d" made only of M/L commands into a list of points.
   function parsePts(d){
@@ -524,24 +643,83 @@
     }
     return segs;
   }
+
+  // Choose a badge anchor: the midpoint of the LONGEST segment of the path,
+  // nudged off the exact centre when that midpoint risks a line-jump arc.
+  function badgeAnchor(pts){
+    var segs = segsOf(pts);
+    if(!segs.length){
+      // fall back to the geometric midpoint of the first→last point
+      var a0 = pts[0], b0 = pts[pts.length-1];
+      return { x:(a0.x+b0.x)/2, y:(a0.y+b0.y)/2 };
+    }
+    // longest segment
+    var best = segs[0], bestLen = -1;
+    segs.forEach(function(s){
+      var len = s.horiz ? Math.abs(s.b.x-s.a.x) : Math.abs(s.b.y-s.a.y);
+      if(len > bestLen){ bestLen = len; best = s; }
+    });
+    return { x:(best.a.x+best.b.x)/2, y:(best.a.y+best.b.y)/2 };
+  }
+
+  var EDGE_W = 19, EDGE_H = 15; // square-ish badge (clearly not a round step badge)
+
+  function makeEdgeBadge(p, label, isFlow, tipKey){
+    var g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','edge-g');
+    g.setAttribute('data-tip', tipKey);
+    var rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x', (p.x - EDGE_W/2).toFixed(1));
+    rect.setAttribute('y', (p.y - EDGE_H/2).toFixed(1));
+    rect.setAttribute('width', EDGE_W);
+    rect.setAttribute('height', EDGE_H);
+    rect.setAttribute('rx', 3);
+    rect.setAttribute('class', 'ebadge-bg ' + (isFlow ? 'ebadge-flow' : 'ebadge-acc'));
+    var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + 3.5).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('class', 'ebt ' + (isFlow ? 'ebt-flow' : 'ebt-acc'));
+    txt.textContent = label;
+    g.appendChild(rect);
+    g.appendChild(txt);
+    return g;
+  }
+
+  // Build badges from original geometry BEFORE the line-jump rebuild.
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p){
+      var label = p.getAttribute('data-edge');
+      var tipKey = p.getAttribute('data-tip');
+      if(!label){ return; }
+      var isFlow = p.classList.contains('flowedge');
+      var pts = parsePts(p.getAttribute('d'));
+      var anchor = badgeAnchor(pts);
+      var badge = makeEdgeBadge(anchor, label, isFlow, tipKey);
+      badgeLayer.appendChild(badge);
+      wireTip(badge, tipKey, 'img');
+    });
+
+  /* ============================================================
+     4) LINE-JUMPS — post-process every orthogonal connector.
+        (UNCHANGED from v2 — must run AFTER badges are computed,
+        since it mutates each path's "d".)
+     ============================================================ */
   // Find the crossing point of a horizontal seg and a vertical seg ONLY when it is
   // a true X-crossing: the point must lie STRICTLY INTERIOR to BOTH segments.
-  // (If either segment merely ends at the point — a shared corner where two routes
-  //  touch but turn away — it is not a crossing and must not get a hop.)
   function crossHV(h, v){
     var hx1 = Math.min(h.a.x, h.b.x), hx2 = Math.max(h.a.x, h.b.x);
     var hy  = h.a.y;
     var vy1 = Math.min(v.a.y, v.b.y), vy2 = Math.max(v.a.y, v.b.y);
     var vx  = v.a.x;
-    var eps = 2; // strictly inside both spans — excludes shared endpoints/corners
-    var insideH = vx > hx1 + eps && vx < hx2 - eps;   // crossing is mid-horizontal
-    var insideV = hy > vy1 + eps && hy < vy2 - eps;    // crossing is mid-vertical
+    var eps = 2;
+    var insideH = vx > hx1 + eps && vx < hx2 - eps;
+    var insideV = hy > vy1 + eps && hy < vy2 - eps;
     if(insideH && insideV){ return {x:vx, y:hy}; }
     return null;
   }
 
-  // Collect all routed connectors (flow + access). Order = document order;
-  // a connector hops over every other-connector segment it crosses.
   var edges = [];
   Array.prototype.forEach.call(
     svg.querySelectorAll('path.flowedge, path.accedge'),
@@ -551,21 +729,18 @@
       edges.push({ el:p, idx:idx, pts:pts, segs:segsOf(pts) });
     });
 
-  // For each ordered pair, the later edge hops over the earlier one's perpendicular segs.
-  // We collect, per (later) edge, the set of hop points lying on each of its segments.
-  var R = 7; // hop radius (large enough to read clearly, incl. on dashed strokes)
+  var R = 7;
 
   edges.forEach(function(later){
-    var hops = []; // {segIndex, point}
+    var hops = [];
     later.segs.forEach(function(ls, si){
       edges.forEach(function(earlier){
-        if(earlier.idx >= later.idx){ return; } // only hop over edges drawn before us
+        if(earlier.idx >= later.idx){ return; }
         earlier.segs.forEach(function(es){
           var cp = null;
           if(ls.horiz && es.vert){ cp = crossHV(ls, es); }
           else if(ls.vert && es.horiz){ cp = crossHV(es, ls); }
           if(cp){
-            // ensure the crossing actually lies on THIS later-segment
             var onH = ls.horiz && Math.abs(cp.y - ls.a.y) < 0.5 &&
                       cp.x > Math.min(ls.a.x,ls.b.x)+0.5 && cp.x < Math.max(ls.a.x,ls.b.x)-0.5;
             var onV = ls.vert && Math.abs(cp.x - ls.a.x) < 0.5 &&
@@ -578,11 +753,8 @@
     if(hops.length){ rebuildWithHops(later, hops); }
   });
 
-  // Rebuild a path's "d", inserting a semicircular arc at each hop point,
-  // oriented along the segment direction. Preserve the marker-end.
   function rebuildWithHops(edge, hops){
     var pts = edge.pts;
-    // group hops by segment index, sorted along travel direction
     var bySeg = {};
     hops.forEach(function(h){
       (bySeg[h.segIndex] = bySeg[h.segIndex] || []).push(h);
@@ -598,7 +770,6 @@
       }
       var horiz = Math.abs(a.y-b.y) < 0.01;
       var dir = horiz ? Math.sign(b.x-a.x) : Math.sign(b.y-a.y);
-      // de-dup + sort along direction
       var seen = {};
       segHops = segHops.filter(function(h){
         var k = Math.round(h.point.x)+','+Math.round(h.point.y);
@@ -611,7 +782,6 @@
           var preX = h.point.x - dir*R;
           var postX = h.point.x + dir*R;
           d += ' L' + fmt({x:preX, y:a.y});
-          // arc up-and-over (sweep chosen so the bump sits above the line)
           var sweep = dir > 0 ? 1 : 0;
           d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + fmt({x:postX, y:a.y});
         } else {
@@ -627,6 +797,156 @@
     edge.el.setAttribute('d', d);
   }
   function fmt(p){ return (Math.round(p.x*100)/100) + ',' + (Math.round(p.y*100)/100); }
+
+  /* ============================================================
+     5) PAN + ZOOM
+        Implemented purely as a transform on #viewport:
+            translate(tx,ty) scale(s)
+        Nothing is re-laid-out. The SVG user-space size is fixed by
+        the viewBox (1180 x 1020); we keep our own tx/ty/s state and
+        re-apply the transform on every change.
+
+        - Buttons: zoom toward the diagram centre.
+        - Wheel / pinch (ctrl+wheel): zoom toward the cursor, so the
+          point under the pointer stays put.
+        - Drag on the background pans (updates tx/ty).
+        - Reset returns to translate(0,0) scale(1).
+     ============================================================ */
+  var viewport = document.getElementById('viewport');
+  var zoomLevelEl = document.getElementById('zoomLevel');
+
+  var VB_W = 1180, VB_H = 1020;     // viewBox user units
+  var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
+  var state = { s:1, tx:0, ty:0 };
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function applyTransform(){
+    viewport.setAttribute('transform',
+      'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
+    zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
+    svg.setAttribute('aria-label',
+      'Numbered post-shutter pipeline. Zoom ' + Math.round(state.s*100) + ' percent.');
+  }
+  function r2(n){ return Math.round(n*100)/100; }
+  function r4(n){ return Math.round(n*10000)/10000; }
+
+  // Convert a clientX/clientY (screen px) into SVG user-space coordinates,
+  // accounting for the viewBox→viewport scaling and our current transform.
+  function clientToUser(clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    // pixels → viewBox units (the SVG itself scales the 1180x1020 viewBox to fit `rect`)
+    var ux = (clientX - rect.left) / rect.width  * VB_W;
+    var uy = (clientY - rect.top)  / rect.height * VB_H;
+    // viewBox units → pre-transform content units: invert translate+scale
+    return { x:(ux - state.tx) / state.s, y:(uy - state.ty) / state.s };
+  }
+
+  // Zoom by `factor`, keeping the content point under (clientX,clientY) fixed.
+  // If client coords are omitted, zoom about the diagram's on-screen centre.
+  function zoomBy(factor, clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    if(clientX == null){ clientX = rect.left + rect.width/2; }
+    if(clientY == null){ clientY = rect.top  + rect.height/2; }
+    // the fixed point in viewBox units
+    var fx = (clientX - rect.left) / rect.width  * VB_W;
+    var fy = (clientY - rect.top)  / rect.height * VB_H;
+    var newS = clamp(state.s * factor, MIN_S, MAX_S);
+    if(newS === state.s){ return; }
+    // keep (fx,fy) mapping to the same content point: solve tx',ty'
+    // content = (vb - tx)/s  must be invariant → tx' = fx - content*newS
+    var cx = (fx - state.tx) / state.s;
+    var cy = (fy - state.ty) / state.s;
+    state.tx = fx - cx * newS;
+    state.ty = fy - cy * newS;
+    state.s  = newS;
+    applyTransform();
+  }
+
+  function resetView(){
+    state.s = 1; state.tx = 0; state.ty = 0;
+    applyTransform();
+  }
+
+  document.getElementById('zoomIn').addEventListener('click', function(){ zoomBy(STEP); });
+  document.getElementById('zoomOut').addEventListener('click', function(){ zoomBy(1/STEP); });
+  document.getElementById('zoomReset').addEventListener('click', resetView);
+
+  // ---- wheel / trackpad-pinch zoom, centred on the cursor ----
+  svg.addEventListener('wheel', function(e){
+    e.preventDefault();
+    // trackpad pinch arrives as ctrlKey+wheel; normal wheel also zooms here.
+    var factor = e.deltaY < 0 ? STEP : 1/STEP;
+    // soften so a single notch isn't a full 1.2x on fast wheels
+    factor = Math.pow(factor, Math.min(1, Math.abs(e.deltaY)/100 + 0.25));
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive:false });
+
+  /* ============================================================
+     6) DRAG-TO-PAN
+        Drag on the SVG background pans the viewport. We start a pan
+        only when the press did NOT land on a node, an edge badge, or
+        the zoom controls — so dragging never trips a tooltip into a
+        stuck state and never fights the buttons. Tooltips are hidden
+        for the duration of a pan.
+     ============================================================ */
+  var panning = false, panStart = null, moved = false;
+
+  svg.classList.add('grab');
+
+  function isInteractive(target){
+    // node groups, edge badges, and their children should NOT start a pan
+    return !!(target.closest && (target.closest('g.node-g') || target.closest('g.edge-g')));
+  }
+
+  svg.addEventListener('pointerdown', function(e){
+    if(e.button !== 0) return;            // left button only
+    if(isInteractive(e.target)) return;   // let nodes/badges keep their hover/focus
+    panning = true; moved = false;
+    panStart = { x:e.clientX, y:e.clientY, tx:state.tx, ty:state.ty };
+    svg.classList.add('grabbing');
+    svg.classList.remove('grab');
+    hideTip();
+    try { svg.setPointerCapture(e.pointerId); } catch(_){}
+  });
+
+  svg.addEventListener('pointermove', function(e){
+    if(!panning) return;
+    var rect = svg.getBoundingClientRect();
+    // screen px delta → viewBox unit delta (translate lives in viewBox units)
+    var dx = (e.clientX - panStart.x) / rect.width  * VB_W;
+    var dy = (e.clientY - panStart.y) / rect.height * VB_H;
+    if(Math.abs(e.clientX-panStart.x) + Math.abs(e.clientY-panStart.y) > 3){ moved = true; }
+    state.tx = panStart.tx + dx;
+    state.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  function endPan(e){
+    if(!panning) return;
+    panning = false;
+    svg.classList.remove('grabbing');
+    svg.classList.add('grab');
+    try { svg.releasePointerCapture(e.pointerId); } catch(_){}
+  }
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+  svg.addEventListener('pointerleave', function(e){ if(panning) endPan(e); });
+
+  // ---- keyboard: zoom controls reachable; arrow-pan when SVG focused ----
+  svg.setAttribute('tabindex','0');
+  svg.addEventListener('keydown', function(e){
+    var pan = 40;
+    if(e.key === '+' || e.key === '='){ zoomBy(STEP); e.preventDefault(); }
+    else if(e.key === '-' || e.key === '_'){ zoomBy(1/STEP); e.preventDefault(); }
+    else if(e.key === '0'){ resetView(); e.preventDefault(); }
+    else if(e.key === 'ArrowLeft'){ state.tx += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowRight'){ state.tx -= pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowUp'){ state.ty += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowDown'){ state.ty -= pan; applyTransform(); e.preventDefault(); }
+  });
+
+  applyTransform();
 
 })();
 </script>
