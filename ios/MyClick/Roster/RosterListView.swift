@@ -350,7 +350,9 @@ struct PersonDetailView: View {
                 // Whole-set recapture stays as a secondary affordance: redo JUST the selected set and keep
                 // the others — never the old full-overwrite. Per-tile recapture (one tap above) is the
                 // primary path; this redoes every look in the set in one sweep when that is what's wanted.
+                // Clear any pre-target left by a tile tap so this row enters with a clean whole-set intent.
                 Button {
+                    recaptureTargetPose = nil
                     startScopedRecapture = true
                 } label: {
                     Label(Self.recaptureLabel(for: selectedSet),
@@ -605,7 +607,7 @@ struct PersonDetailView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(pose.label) look. Tap to re-take it.")
+                .accessibilityLabel("\(pose.label) look. Tap to re-record this look's set.")
             } else {
                 // GREYED CELL: the look isn't on file for this set. A dimmed dashed placeholder in its own
                 // slot (no re-flow); a tap re-records the set so the look can be captured.
@@ -616,7 +618,7 @@ struct PersonDetailView: View {
                         .opacity(Self.greyedCellOpacity)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(pose.label): not captured yet. Tap to take it.")
+                .accessibilityLabel("\(pose.label): not captured yet. Tap to re-record this look's set.")
             }
         }
         .accessibilityIdentifier(Self.tileIdentifier(pose: pose))
