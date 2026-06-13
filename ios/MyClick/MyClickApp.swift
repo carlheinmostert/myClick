@@ -36,6 +36,16 @@ struct MyClickApp: App {
                 // how the flip fix gets verified on Carl's phone, since the wedge only ever reproduced on device
                 // and the sim has no camera. Gated by `-CameraFlipProbe` and skipped under XCTest.
                 CameraFlipProbeHarness()
+            } else if CameraRapidFireProbe.enabled {
+                // The device-truth RAPID-FIRE probe (capture-queue split + `.speed` quality fix): builds the REAL
+                // CameraSession (no SimRig) on the back camera, runs configure+start, waits for the first frame,
+                // then fires 8 capturePhoto calls ~120ms apart WHILE counting the live video-data-output frames that
+                // keep arriving during the burst, and records each capture's trigger->completion latency. It writes a
+                // numbers-only JSON to Documents (capturesRequested/Completed, avg/max latency, videoFramesDuringBurst,
+                // burstDurationMs, sessionRunning). DEVICE-ONLY — this is how the freeze fix gets verified on Carl's
+                // phone, since the jam only ever reproduced on device and the sim has no camera. Gated by
+                // `-CameraRapidFireProbe` and skipped under XCTest.
+                CameraRapidFireProbeHarness()
             } else if WhoIsThisRig.isActive {
                 // The live-surface "Who is this?" teach-flow rig (item 52, PROTOCOL §4.7): mounts the REAL loupe
                 // (`LightTableInspectEditor`) over a seeded blurred detected face with a two-member roster + a

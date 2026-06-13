@@ -55,9 +55,32 @@ final class CameraSession: NSObject {
     let session = AVCaptureSession()
     private let videoOutput = AVCaptureVideoDataOutput()
     private let photoOutput = AVCapturePhotoOutput()
+    /// The PREVIEW queue. Carries the throttled video-data-output delegate frames (`setSampleBufferDelegate(self,
+    /// queue:)` -> `captureOutput` decode) and the session-graph reconfiguration work (configure / swap / recover).
+    /// It must NOT also carry `capturePhoto` dispatch — see `captureQueue` below.
     private let queue = DispatchQueue(label: "camera.myclick.session")
+    /// THE CAPTURE QUEUE (rapid-fire shutter jam fix). A SEPARATE serial queue used ONLY to dispatch
+    /// `capturePhoto`'s trigger work. Before this split, a single `queue` BOTH delivered the preview frames AND
+    /// dispatched the photo capture, so a press could sit behind a preview-frame decode (and a decode could sit
+    /// behind a capture dispatch). Under rapid fire the captures backed up and drained LATE — firing after the
+    /// user had moved, while the preview hitched. Putting the capture trigger on its own serial queue means a
+    /// press can never wait on preview-frame work and a preview frame can never wait on a capture dispatch. The
+    /// video-data-output delegate stays on `queue` (frame delivery is unchanged); only the `capturePhoto` trigger
+    /// moves here. AVFoundation still delivers the capture COMPLETION on its own internal queue, NOT on this one —
+    /// which is exactly why `photoCompletions` is guarded by `photoCompletionsLock` (below), not by serialising on
+    /// a queue.
+    private let captureQueue = DispatchQueue(label: "camera.myclick.capture")
     private let ciContext = CIContext()
+    /// uniqueID -> completion map for in-flight captures. WRITTEN on `captureQueue` (insert in `capturePhoto`) and
+    /// READ/REMOVED in the `AVCapturePhotoCaptureDelegate` callback, which AVFoundation delivers on ITS OWN internal
+    /// queue — not `captureQueue`. That is a genuine cross-queue data race, so every access is guarded by
+    /// `photoCompletionsLock`. Do NOT assume the delegate runs on `captureQueue`.
     private var photoCompletions: [Int64: (CGImage?) -> Void] = [:]
+    /// Guards EVERY read/insert/remove of `photoCompletions`. The capture trigger inserts on `captureQueue`; the
+    /// photo-finished delegate removes on AVFoundation's internal queue; without this lock that pair is an
+    /// unsynchronised dictionary mutation across two queues (a crash, not just a stale read). A careless queue
+    /// split trades a freeze for a corruption — this lock is the fix's load-bearing safety.
+    private let photoCompletionsLock = NSLock()
     private let log = Logger(subsystem: "camera.myclick", category: "session")
 
     private(set) var position: AVCaptureDevice.Position
@@ -265,6 +288,15 @@ final class CameraSession: NSObject {
     /// never the obscure pass. The frame is still processed in-memory and the obscured result written;
     /// the raw frame never touches disk.
     private func configureResponsiveCapture() {
+        // SPEED-CEILING the output (rapid-fire shutter jam fix). Cap the output's quality ceiling at `.speed` so it
+        // does not RESERVE the multi-frame-merge (balanced/quality) sensor/ISP resources that briefly commandeer the
+        // pipeline and hitch the preview during each capture. The still feeds the on-device obscure pass + review
+        // screen, never a print, so speed over peak quality is the right trade here (the same reason `capturePhoto`
+        // requests `.speed`). This must be set BEFORE the per-capture `photoQualityPrioritization` and is independent
+        // of — and deliberately ordered before — the zero-shutter-lag / responsive-capture switches below, which are
+        // LEFT EXACTLY AS THEY WERE: ZSL stays on (the press-instant frame) and responsive + fast-capture stay on
+        // (rapid fire doesn't serialise). We only lower the quality CEILING; we do not touch the ZSL config.
+        photoOutput.maxPhotoQualityPrioritization = .speed
         // Zero-shutter-lag: return the buffered frame from the moment of the press.
         if photoOutput.isZeroShutterLagSupported {
             photoOutput.isZeroShutterLagEnabled = true
@@ -536,7 +568,12 @@ final class CameraSession: NSObject {
     /// SYNCHRONOUSLY at the press, so each OS shutter sound tracks its press; the obscure pipeline (#232) runs async
     /// on the returned still. The app's own press feedback is HAPTIC-ONLY, so there is no double sound.
     func capturePhoto(_ completion: @escaping (CGImage?) -> Void) {
-        queue.async {
+        // DEDICATED CAPTURE QUEUE (rapid-fire shutter jam fix). The trigger work runs on `captureQueue`, NOT on the
+        // preview `queue`. Before the split, dispatching here onto the same serial `queue` that delivers preview
+        // frames meant a press sat behind preview-frame decode work (and vice versa); under rapid fire the captures
+        // backed up and drained late. On its own queue, triggering a capture can never wait on preview-frame
+        // processing, and preview frames can never wait on a capture dispatch.
+        captureQueue.async {
             // CAMERA-LESS SIMULATOR RIG (issue #153 item 55 revert): no real `AVCapturePhotoOutput` — hand back the
             // seeded device-shaped still so the rigs' real press path runs end to end without hardware.
             self.seededStillLock.lock()
@@ -562,15 +599,19 @@ final class CameraSession: NSObject {
                 return
             }
             let settings = AVCapturePhotoSettings()
-            // Prioritise SPEED over maximum quality on the still (issue #40): the captured frame feeds
-            // the on-device obscure pass and goes to review, not a print, so a fast grab matters more
-            // than peak resolution. Clamped to whatever the output supports (it may cap the max).
-            if self.photoOutput.maxPhotoQualityPrioritization.rawValue >= AVCapturePhotoOutput.QualityPrioritization.balanced.rawValue {
-                settings.photoQualityPrioritization = .balanced
-            } else {
-                settings.photoQualityPrioritization = .speed
-            }
+            // ALWAYS `.speed` (rapid-fire shutter jam fix). The previous `.balanced` branch ran Apple's multi-frame
+            // merge, which is heavy and briefly commandeers the sensor/ISP — so the preview HITCHED during each
+            // capture and rapid-fire presses returned late. The captured still feeds the on-device obscure pass and
+            // goes to the review screen, NOT a print, so a fast, single-frame grab that returns promptly is the right
+            // trade over peak resolution. `.speed` skips the merge so each capture is light and finishes quickly.
+            // The output's ceiling is already set to `.speed` in `configureResponsiveCapture()`, so this never asks
+            // for more than the output reserves.
+            settings.photoQualityPrioritization = .speed
+            // Guard the completions-map INSERT: written on `captureQueue` here, read/removed on AVFoundation's
+            // internal delegate queue. The lock makes that cross-queue access safe.
+            self.photoCompletionsLock.lock()
             self.photoCompletions[settings.uniqueID] = completion
+            self.photoCompletionsLock.unlock()
             self.photoOutput.capturePhoto(with: settings, delegate: self)
         }
     }
@@ -655,7 +696,14 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
         }
         queue.async {
             let image = self.cgImage(from: photo, error: error)
+            // Guard the completions-map READ/REMOVE: this delegate is delivered on AVFoundation's internal queue
+            // (the `queue.async` here hops to the preview queue only to reuse its CIContext for decode — it does
+            // NOT serialise against the `captureQueue` insert). The lock makes the remove safe against a concurrent
+            // insert. We take the completion OUT under the lock, then call it OUTSIDE the lock so the (potentially
+            // slow) caller never holds it.
+            self.photoCompletionsLock.lock()
             let completion = self.photoCompletions.removeValue(forKey: photo.resolvedSettings.uniqueID)
+            self.photoCompletionsLock.unlock()
             completion?(image)
         }
     }
