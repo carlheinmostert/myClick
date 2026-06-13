@@ -46,6 +46,16 @@ struct MyClickApp: App {
                 // phone, since the jam only ever reproduced on device and the sim has no camera. Gated by
                 // `-CameraRapidFireProbe` and skipped under XCTest.
                 CameraRapidFireProbeHarness()
+            } else if CameraLoadProbe.enabled {
+                // The device-truth LIVE LOAD probe (build-417 `cpu_resource` fix): builds the REAL CameraSession
+                // (no SimRig) on the back camera AND the REAL live-detection FrameProcessor against the real
+                // roster, then runs the live preview + detection pipeline for ~20s with NO captures, sampling the
+                // process's cumulative CPU time and physical footprint and the detection cadence. It writes a
+                // numbers-only JSON to Documents (wallSeconds, cpuSecondsUsed, avgCpuPercent, peakResidentMB,
+                // previewFramesProcessed, detectionsRun, avgDetectionMs). DEVICE-ONLY — the GPU/CPU saturation
+                // only reproduces on Carl's phone and the sim has no camera; this is the baseline-vs-after on the
+                // continuous live cost. Gated by `-CameraLoadProbe` and skipped under XCTest.
+                CameraLoadProbeHarness()
             } else if WhoIsThisRig.isActive {
                 // The live-surface "Who is this?" teach-flow rig (item 52, PROTOCOL §4.7): mounts the REAL loupe
                 // (`LightTableInspectEditor`) over a seeded blurred detected face with a two-member roster + a
