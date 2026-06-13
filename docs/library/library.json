@@ -138,7 +138,7 @@
         {
           "file": "docs/data-model-diagrams.html",
           "title": "Data model diagrams",
-          "desc": "Rendered entity and flow diagrams for the data model."
+          "desc": "The locked data model in 12 interactive diagrams — core entities, co-parent and age-16-handover object models, the crypto key-wrapping chain, premises, commercial entities, the RPC surface and access control. Dark house style with entities colour-coded by class (gold = crypto key artifacts, green = private/sensitive, blue = reused from homefit, warm = new/proposed); pan/zoom each diagram, hover any entity."
         },
         {
           "file": "docs/protocol/roster-encryption.md",
