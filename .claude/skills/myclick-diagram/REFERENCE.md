@@ -55,17 +55,27 @@ Script ordering inside the IIFE is load-bearing: **badges are computed from the 
 
 ## Design tokens
 
-Dark, flat, single gold accent. Copy these verbatim — every diagram shares them so they feel identical.
+Dark, flat. The neutral chrome below is shared by every diagram so they feel identical; on top of it, **add the semantic colour tokens that encode this diagram's meaningful axis** (see "Diagram colour vocabulary" in SKILL.md). Colour is an instructive tool here — the app's monochrome rule does NOT apply to diagrams.
 
 ```css
 :root{
+  /* shared neutral chrome — copy verbatim */
   --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
-  --accent:#e6b34d;            /* the ONE accent. no second action-colour. */
-  --leave:#d98a5b;             /* reserved ONLY for "leaves the device / external" emphasis */
+  --accent:#e6b34d;            /* gold — base accent / structural emphasis */
   --node:#1b212b; --node-stroke:#3a4452;
   --flow:#5b6675; --flowhead:#8a93a1;
+
+  /* semantic palette — include the subset this diagram's axis needs, and legend it */
+  --sync:#e6b34d;   /* fast / synchronous path (now, at the press)        */
+  --async:#5aa9e6;  /* async / deferred / queued path (backpressured)     */
+  --ram:#5fbf8f;    /* in-memory / safe / never persists                  */
+  --disk:#d9654f;   /* on-disk / persists / risk surface                  */
+  --leave:#d98a5b;  /* leaves the device / leaves safety (the one export) */
+  --queue:#b08ad9;  /* queue/persistence ACCESS edges (dashed N/D)        */
 }
 ```
+
+Colour reinforces shape + numbering + labels; it is never the only channel (greyscale-/colourblind-safe). Give every colour a legend entry naming what it means.
 
 SVG element classes (inside the in-SVG `<style>`):
 
@@ -86,7 +96,7 @@ g.node-g:hover .node-bg{stroke:var(--accent)}              /* hover highlight vi
 
 The `#tip` and `.zoomctl` CSS are stable chrome — copy them from the canonical file unchanged.
 
-Meaning is carried by **shape, grouping, numbering, and the single accent** — never by a palette of action colours (Carl's standing no-colour-coding rule). `--leave` is the one sanctioned exception: a warmer tone for the single "this leaves the device / goes external" node, because that distinction is a privacy claim, not decoration.
+Meaning is carried by **shape, grouping, numbering, labels — reinforced by purposeful colour.** Colour the meaningful semantic axis (fast/sync vs async, RAM vs disk, shared vs duplicated) using the semantic tokens above, e.g. give "fast-path" nodes/edges a `--sync` stroke and "async-path" ones a `--async` stroke; tag on-disk nodes `--disk`, in-RAM nodes `--ram`. Always add a legend row per colour, and make sure shape + number still carry the meaning so the diagram survives greyscale. (This is the deliberate OPPOSITE of the app UI, which is monochrome.)
 
 ---
 
