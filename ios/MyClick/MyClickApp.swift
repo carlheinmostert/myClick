@@ -56,6 +56,18 @@ struct MyClickApp: App {
                 // only reproduces on Carl's phone and the sim has no camera; this is the baseline-vs-after on the
                 // continuous live cost. Gated by `-CameraLoadProbe` and skipped under XCTest.
                 CameraLoadProbeHarness()
+            } else if CaptureBurstProbe.enabled {
+                // The device-truth BURST-MEMORY probe (rapid-fire capture crash — the MEMORY one): seeds a
+                // FULL-RES (~12MP) face still and runs the REAL still pipeline (`CapturePipeline` +
+                // `CaptureProcessor`) AND the REAL person-segmentation obscurer against the real roster, N=10
+                // times in a rapid burst (~120ms apart), HOLDING each capture's full-res original until its
+                // obscured render lands. It samples the process's physical footprint and tracks how many
+                // originals stack up at once, then writes a numbers-only JSON to Documents (capturesRequested/
+                // Completed, peakResidentMB, maxInFlight, avgObscureMs, sessionRunning). This is the
+                // face-seeded reproduction the earlier faceless rapid-fire probe lacked + the before/after
+                // instrument for the in-flight cap + reduced-resolution segmentation fix. Footprint numbers
+                // are only TRUTH on device. Gated by `-CaptureBurstProbe` and skipped under XCTest.
+                CaptureBurstProbeHarness()
             } else if WhoIsThisRig.isActive {
                 // The live-surface "Who is this?" teach-flow rig (item 52, PROTOCOL §4.7): mounts the REAL loupe
                 // (`LightTableInspectEditor`) over a seeded blurred detected face with a two-member roster + a
