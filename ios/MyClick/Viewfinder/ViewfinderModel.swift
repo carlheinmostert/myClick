@@ -89,6 +89,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// captures, which would otherwise lose a record (a silently dropped photo). Nil when the pocket store
     /// could not be opened. See `PocketWriter` + `persistToPocket`.
     private let pocketWriter: PocketWriter?
+    /// The burst-memory backpressure gate (rapid-fire capture crash fix). Bounds how many captures may hold
+    /// a full-res un-obscured original in the ACTIVE heavy pipeline (detect -> segment -> composite) at once.
+    /// A rapid-fire burst beyond `maxInFlightCaptures` is captured and queued safely (the placeholder lands
+    /// immediately — no shot is ever dropped), but its heavy work SUSPENDS on this permit pool until a slot
+    /// frees, so the queued full-res originals can't stack up unbounded and trip Jetsam. Combined with the
+    /// reduced-resolution segmentation (which drains each capture faster), the held count stays low.
+    private let captureBackpressure = CaptureBackpressure(maxInFlight: ViewfinderModel.maxInFlightCaptures)
+    /// The maximum number of captures allowed in the active heavy pipeline at once (the backpressure cap).
+    /// Small (the serial CapturePipeline actor already drains one at a time; this bounds how many originals
+    /// are HELD around it). 3 keeps a little overlap for pipelining without letting a long burst balloon the
+    /// footprint. A named constant so the cap is auditable in one place.
+    static let maxInFlightCaptures = 3
     // Rebuilt on each camera open (`start()`) so a developer threshold change applies on the next open
     // (see `rebuildPipelines`). `var` rather than `let` purely to allow that re-source; the rebuild only
     // swaps the threshold VALUE — the detect/embed/match kernel and obscurers are unchanged. Read on the
@@ -467,13 +479,28 @@ final class ViewfinderModel: NSObject, ObservableObject {
             let roster = self.currentRoster()
             // (3) Placeholder + free. The frame is in hand: drop the placeholder and bump the in-flight
             // count, then this task hands off to the deferred pass. The viewfinder is free for the next
-            // press (which has already fired its own synchronous capture if the user fired again).
+            // press (which has already fired its own synchronous capture if the user fired again). The
+            // placeholder is enqueued IMMEDIATELY — before any backpressure wait — so NO shot is ever
+            // dropped: every press's frame is captured and safely queued the instant it arrives.
             await MainActor.run {
                 self.processingCount += 1
                 self.reviewQueue.enqueuePlaceholder(id: captureID, original: original)
             }
 
-            // (4) Deferred obscure pass on the serial actor (off the critical path). On success the
+            // (4a) BACKPRESSURE (the burst-memory cap). Acquire a permit before the heavy detect -> segment
+            // -> composite work. At most `maxInFlightCaptures` captures hold a permit (and so are actively
+            // processing a full-res original) at once; a rapid-fire burst beyond that SUSPENDS here, holding
+            // its already-captured frame safely queued until a permit frees. This bounds how many full-res
+            // originals are in the heavy working set simultaneously, so the burst can't grow the footprint
+            // unbounded. NOTHING is dropped — the placeholder is already in the tray; this only PACES the
+            // heavy work. The serial CapturePipeline actor already runs one at a time; the cap additionally
+            // bounds how many originals are HELD in the active pipeline at once. The permit is released the
+            // instant this capture's obscured render is produced — explicitly at the end of BOTH the success
+            // and the failure branch below (no exception-driven control flow; each path releases exactly once,
+            // so the permit pool can never leak a slot and stall the next burst).
+            await self.captureBackpressure.acquire()
+
+            // (4b) Deferred obscure pass on the serial actor (off the critical path). On success the
             // placeholder RESOLVES in place to the finished, safe card; on failure it is MARKED failed
             // (loud, held, never leaked). Either way the in-flight count drops.
             do {
@@ -503,6 +530,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
                     // (no silent drop) but does not block the in-memory tray.
                     self.persistToPocket(item)
                 }
+                // Lever 3: the obscured render is in hand and the tray now owns the (single, shared-backing)
+                // original; this capture's heavy work is done, so free the permit for the next queued shot.
+                // The Task's own `original` reference goes out of scope as the Task ends, so no EXTRA long-
+                // lived copy is retained beyond the tray's `.ready` item (which review needs).
+                await self.captureBackpressure.release()
             } catch {
                 // One generic, calm signal in the tray (the failed card carries the user-facing copy);
                 // the engineering signal — WHICH stage — lives in the log, readable from a sysdiagnose
@@ -520,8 +552,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 ShutterEventLog.shared?.record(.pipelineCompleted)
                 await MainActor.run {
                     self.processingCount -= 1
+                    // markFailed drops the held original (an unobscurable frame is not retained), so the
+                    // failed path also releases this capture's full-res original here.
                     self.reviewQueue.markFailed(id: captureID)
                 }
+                // Lever 3 (failure path): the work for this capture is finished, so free the permit too.
+                await self.captureBackpressure.release()
             }
         }
     }
@@ -726,6 +762,53 @@ extension ViewfinderModel: CameraSessionDelegate {
         // Delivered on the camera background queue; hop to main where @Published lives.
         DispatchQueue.main.async {
             self.lastError = "The camera isn't available right now. Check that myClick has camera access in Settings."
+        }
+    }
+}
+
+/// BURST-MEMORY BACKPRESSURE for the rapid-fire capture crash (the MEMORY one). An async permit pool: at
+/// most `maxInFlight` `acquire()` calls succeed without suspending; further callers SUSPEND until a holder
+/// `release()`s. It is the bound on how many captures hold a full-res un-obscured original in the active
+/// heavy pipeline at once — so a long rapid-fire burst can't pile queued originals up and trip Jetsam.
+///
+/// WHY AN ACTOR + CONTINUATIONS, not a `DispatchSemaphore`: the wait must be ASYNC (it suspends a `Task`,
+/// never blocks a thread — a blocked thread in the capture path would itself stall the burst). The actor
+/// serialises the permit count safely off the main actor; an FCFS waiter queue makes the pacing fair (the
+/// earliest-queued shot proceeds first) so no shot is starved. Nothing is ever dropped — backpressure only
+/// PACES the heavy work; the placeholder for every press is already in the tray before `acquire()` is called.
+actor CaptureBackpressure {
+    /// Permits currently available. Starts at the cap; an `acquire` that finds one > 0 takes it immediately,
+    /// otherwise the caller is parked on `waiters` until a `release` hands a permit straight to them.
+    private var available: Int
+    /// FCFS queue of suspended acquirers. A `release` resumes the FRONT waiter (handing it the permit) rather
+    /// than bumping `available`, so a just-freed slot goes to the longest-waiting shot, never to a latecomer.
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(maxInFlight: Int) {
+        // At least one permit, always — a zero cap would deadlock every capture. Guards a misconfiguration.
+        self.available = max(1, maxInFlight)
+    }
+
+    /// Take a permit, suspending until one is free. Pairs 1:1 with `release()`.
+    func acquire() async {
+        if available > 0 {
+            available -= 1
+            return
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            waiters.append(cont)
+        }
+    }
+
+    /// Return a permit. If a caller is waiting, hand the permit DIRECTLY to the front waiter (resume it)
+    /// rather than incrementing `available`, so the permit count stays exactly the cap and the freed slot
+    /// goes to the earliest-queued capture. Otherwise the permit returns to the pool.
+    func release() {
+        if !waiters.isEmpty {
+            let cont = waiters.removeFirst()
+            cont.resume()
+        } else {
+            available += 1
         }
     }
 }

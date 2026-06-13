@@ -260,6 +260,12 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
     /// fresh original it holds until its render lands — so the in-flight accounting matches the real path).
     private let seeded: CGImage?
 
+    /// The SAME backpressure gate the real shutter path uses, at the SAME cap, so the probe measures the
+    /// production cap's effect on `maxInFlight` — not a private accounting that would be blind to the fix.
+    /// On the BASELINE build (no `CaptureBackpressure` yet) this probe ran without a gate and `maxInFlight`
+    /// climbed with the burst; this build paces through the real gate so `maxInFlight` is bounded by the cap.
+    private let backpressure = CaptureBackpressure(maxInFlight: ViewfinderModel.maxInFlightCaptures)
+
     // In-flight accounting + timing, touched ONLY under `lock`: captures run on a concurrency-bounded task
     // group off the main actor while the sampler reads the snapshots on the main thread.
     private let lock = NSLock()
@@ -314,6 +320,10 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
     /// (bump in-flight), run the serial pipeline + the heavy segmentation render, then release the original
     /// (drop in-flight) the instant the obscured render is in hand.
     private func processOneCapture(original: CGImage) async {
+        // Acquire a permit through the REAL backpressure gate before the heavy work — exactly as the shutter
+        // path does — so `maxInFlight` reflects the production cap. The "in-flight" count tracks captures
+        // holding a permit (in the active heavy pipeline), the same span the real path bounds.
+        await backpressure.acquire()
         lock.lock()
         inFlight += 1
         if inFlight > maxInFlight { maxInFlight = inFlight }
@@ -338,6 +348,7 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
         completed += 1
         obscureMsTotal += ms
         lock.unlock()
+        await backpressure.release()
     }
 
     /// Periodic footprint sampler. Re-arms itself until the run closes.
