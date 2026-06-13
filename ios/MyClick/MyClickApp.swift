@@ -28,6 +28,10 @@ struct MyClickApp: App {
                 LoupeShapeReproHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-LoupeChromeRepro") {
                 LoupeChromeReproHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {
+                // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
+                // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.
+                ShutterFeedbackRig()
             } else {
                 mainScene
             }

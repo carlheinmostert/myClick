@@ -2,7 +2,6 @@ import SwiftUI
 import CoreGraphics
 import QuartzCore
 import UIKit
-import AudioToolbox
 import RecognitionKit
 import os
 import Combine
@@ -64,6 +63,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     let store: RosterStore
     let camera = CameraSession()
+    /// THE single source of the shutter's audible + tactile cue (issue #153 item 55). Fired SYNCHRONOUSLY
+    /// from the press path in `shutter()`, exactly once per press, so the cue lands with the finger and never
+    /// trails the burst. Production uses `SystemShutterFeedback` (medium impact + the camera-shutter sound);
+    /// tests and the rig inject a `RecordingShutterFeedback` to count/timestamp fires. The still grab itself is
+    /// silent (see `CameraSession.capturePhoto`), so this is the ONLY shutter cue and cannot double-fire.
+    private let shutterFeedback: ShutterFeedbackFiring
     let reviewQueue: ReviewQueue
     /// The persistent encrypted pocket behind the Light Table, and the session the surface observes.
     /// Captures are written here (`putUndecided`) so the table survives backgrounding / relaunch; the
@@ -123,8 +128,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     @MainActor
     init(threshold: Double = RecognitionConfig.default.matchThreshold,
-         store: RosterStore = RosterStore.production()) {
+         store: RosterStore = RosterStore.production(),
+         shutterFeedback: ShutterFeedbackFiring = SystemShutterFeedback()) {
         self.store = store
+        self.shutterFeedback = shutterFeedback
         (self.processor, self.capturePipeline) = Self.buildPipelines(threshold: threshold,
                                                                      minFaceRatio: Self.currentMinFaceRatio())
         // Saved/review (the only artefact that leaves the device): person-segmentation head cutout,
@@ -369,17 +376,22 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// releases the raw frame; it never auto-saves and never leaks. (See `ReviewQueue`/`ReviewItem`.)
     func shutter() {
         // (1) Immediate feedback at the PRESS INSTANT — before the frame grab or any processing. The
-        // shutter sound + a blink token are fired synchronously here (this is called on the main thread
-        // from the SwiftUI button), so the press is acknowledged instantly even though the heavy work
-        // is still ahead. A new id per press keys the placeholder <-> resolve handshake.
+        // audible + tactile cue and a visual blink token are fired SYNCHRONOUSLY here (this is called on
+        // the main thread from the SwiftUI button), so the press is acknowledged the moment the finger
+        // lands even though the heavy work is still ahead. Because this is the ONLY place the cue fires —
+        // and the still grab itself is silent (see `CameraSession.capturePhoto`) — the cue can neither
+        // double-fire with an OS sound nor trail the burst (issue #153 item 55). A new id per press keys
+        // the placeholder <-> resolve handshake.
         let captureID = UUID()
+        ShutterEventLog.shared?.record(.shutterPressed)
         fireImmediateShutterFeedback()
 
         Task { [weak self] in
             guard let self else { return }
-            // (2) Grab the frame. Zero-shutter-lag is configured on the photo output, so this resolves
-            // to the frame from the press instant. A capture failure surfaces calmly and adds nothing
-            // to the tray (there is no placeholder yet, so nothing to clean up).
+            // (2) Grab the frame. The grab returns the freshest video frame (the press-instant one) and is
+            // SILENT — no `AVCapturePhotoOutput.capturePhoto`, so iOS plays no system shutter sound that
+            // would trail the burst (item 55). A capture failure surfaces calmly and adds nothing to the
+            // tray (there is no placeholder yet, so nothing to clean up).
             let original: CGImage
             do { original = try await self.captureFullRes() }
             catch {
@@ -401,6 +413,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // (loud, held, never leaked). Either way the in-flight count drops.
             do {
                 let (item, ms) = try await self.currentCapturePipeline().run(original: original, roster: roster)
+                // The async obscure pass finished — this is the SILENT background work (#232). The rig log
+                // records it so a timing rig can prove the pipeline still runs (and is FREE to trail the
+                // burst) while NO feedback fired here: feedback is press-synchronous only (item 55).
+                ShutterEventLog.shared?.record(.pipelineCompleted)
                 // Build the light box thumbnail off the main thread (we are on the Task here, not main),
                 // from the resolved item's OBSCURED render — never the raw original. nil leaves the
                 // previous thumbnail in place rather than clearing to a glyph.
@@ -432,6 +448,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 // the tray, never a silent drop).
                 os_log("capture pipeline failed: %{public}@", log: .default, type: .error,
                        String(describing: error))
+                // A FAILED pass also "completes" the background work for this capture — record it so the rig
+                // sees the pipeline trailing event on both branches. NO feedback fires here (the failure
+                // surfaces loudly as a held card in review; feedback was already given at the press, marking
+                // the user's commitment — item 55).
+                ShutterEventLog.shared?.record(.pipelineCompleted)
                 await MainActor.run {
                     self.processingCount -= 1
                     self.reviewQueue.markFailed(id: captureID)
@@ -440,14 +461,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
     }
 
-    /// Immediate press-instant feedback (issue #40): a shutter blink token + the system camera-shutter
-    /// sound. Loud and in-your-face by design (Carl's call) so the press is unmistakably acknowledged
-    /// the moment it happens, decoupled from the deferred obscure pass. Main-thread only (drives
-    /// @Published `shutterFlash`); `shutter()` is called from the SwiftUI button on the main thread.
+    /// Immediate press-instant feedback (issue #40 / item 55): a visual shutter blink token PLUS the audible
+    /// + tactile cue, all fired SYNCHRONOUSLY at the press. Loud and in-your-face by design (Carl's call) so
+    /// the press is unmistakably acknowledged the moment it happens, decoupled from the deferred obscure pass.
+    /// The audible + tactile cue goes through the single `ShutterFeedback` seam (the only place it fires), so
+    /// it can neither double-fire with an OS sound (the still grab is silent) nor trail the burst. Main-thread
+    /// only (drives @Published `shutterFlash` and the haptic/audio APIs); `shutter()` is called from the
+    /// SwiftUI button on the main thread.
     private func fireImmediateShutterFeedback() {
         shutterFlash &+= 1
-        // 1108 is the system camera-shutter sound. No third-party SDKs; AudioToolbox is system-native.
-        AudioServicesPlaySystemSound(1108)
+        // The ONE audible + tactile trigger — fired here, at the press, and nowhere else (item 55).
+        shutterFeedback.fire()
+        ShutterEventLog.shared?.record(.feedbackFired)
     }
 
     /// Persist a finished capture into the Light Table's encrypted pocket (issue #153), OFF the main

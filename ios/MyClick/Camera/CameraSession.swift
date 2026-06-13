@@ -1,7 +1,6 @@
 import AVFoundation
 import CoreImage
 import CoreGraphics
-import ImageIO
 import os
 import QuartzCore
 import UIKit
@@ -35,7 +34,6 @@ final class CameraSession: NSObject {
     private let photoOutput = AVCapturePhotoOutput()
     private let queue = DispatchQueue(label: "camera.myclick.session")
     private let ciContext = CIContext()
-    private var photoCompletions: [Int64: (CGImage?) -> Void] = [:]
     private let log = Logger(subsystem: "camera.myclick", category: "session")
 
     private(set) var position: AVCaptureDevice.Position
@@ -131,6 +129,20 @@ final class CameraSession: NSObject {
     private var lastFrameTime: CFTimeInterval = 0
     private let minFrameInterval: CFTimeInterval = 1.0 / 18.0
 
+    /// The most recent upright full frame from the video-data output, cached for the SILENT still grab
+    /// (issue #153 item 55). The shutter sound used to TRAIL the burst because the still was taken with
+    /// `AVCapturePhotoOutput.capturePhoto`, and iOS plays its OWN system shutter sound when each capture
+    /// round-trip COMMITS — under rapid fire those commits queue and resolve after the finger lifts, so the
+    /// OS sound landed after the burst ended. Reading the still from the live video frame instead emits NO
+    /// system sound, so the only shutter cue is the app's own press-synchronous one (`ShutterFeedback`),
+    /// which can neither double-fire nor trail. This is the press-instant frame (the freshest delivered),
+    /// so it stays ZERO-shutter-lag in spirit: the grab is the frame from the moment of the press, not a
+    /// sensor round-trip. Written on the camera `queue` (every sample buffer, UNthrottled — the throttle is
+    /// for the detection delegate only) and read on the `queue` by `capturePhoto`, so all access goes
+    /// through `latestFrameLock`. Nil until the first frame arrives (a capture before any frame fails loud).
+    private let latestFrameLock = NSLock()
+    private var latestFrame: CGImage?
+
     init(position: AVCaptureDevice.Position = .back) {
         self.position = position
         super.init()
@@ -155,6 +167,14 @@ final class CameraSession: NSObject {
         guard !isConfigured else { return }
         isConfigured = true
 
+        // CAMERA-LESS SIMULATOR RIG (issue #153 item 55). On a Simulator there is no camera, so the real
+        // session graph below would fail to attach an input and fire the loud `.noInput` path. When a rig is
+        // active (`SimRig.active`) we SKIP the real `AVCaptureSession` entirely and instead feed device-shaped
+        // frames into the same caches the real path writes, so the real press path (`capturePhoto` -> the
+        // obscure pipeline -> review) runs end to end with no hardware. Runtime-gated, so this is identical,
+        // dormant code on a real device — never a `#if simulator` that compiles out and so can't be trusted.
+        if SimRig.active { configureSimRig(); return }
+
         session.beginConfiguration()
         session.sessionPreset = .photo
         addInput(for: position)
@@ -165,6 +185,24 @@ final class CameraSession: NSObject {
         pinConnectionMirroringOff()
         session.commitConfiguration()
     }
+
+    /// Configure the camera-less SimRig path (issue #153 item 55): no `AVCaptureSession`, just a device-shaped
+    /// frame seeded into the same caches the real video path writes. `hasInput` is set true so the owner's
+    /// fail-loud `.noInput` UI never shows; `latestFrame` is seeded immediately so a press the instant the rig
+    /// loads already has a frame to grab. `start()` then pushes the same frame once to the detection delegate so
+    /// the live preview renders (the shutter button sits over it). DEBUG-rig only at the call site (gated by
+    /// `SimRig.active`), but plain runtime code so the device build is byte-identical and just never enters it.
+    private func configureSimRig() {
+        hasInput = true
+        let frame = DeviceShapedImage.portrait()
+        latestFrameLock.lock(); latestFrame = frame; latestFrameLock.unlock()
+        simRigSeedFrame = frame
+    }
+
+    /// The device-shaped frame the SimRig feeds (nil off the rig). Held so `start()` can push it once to the
+    /// detection delegate on the camera queue, mirroring a real frame delivery, so the preview renders. Written
+    /// in `configureSimRig` on the main thread, which completes before `start()` dispatches the queue read.
+    private var simRigSeedFrame: CGImage?
 
     /// Belt-and-suspenders for the camera-flip/mirror bug (issue #4): pin AVFoundation's own mirroring
     /// OFF on the video-data-output connection so it never adds a mirror on top of the deterministic
@@ -180,15 +218,18 @@ final class CameraSession: NSObject {
         connection.isVideoMirrored = false
     }
 
-    /// Zero-shutter-lag + responsive capture (issue #40). These make the GRAB instant: the frame that
-    /// lands is the one from the press instant (pulled from the rolling buffer), not whatever the
-    /// sensor produces after the tap round-trip, and the next shot can fire while a previous one is
-    /// still finishing. Each is capability-gated (`isXxxSupported`) — older devices simply don't get
-    /// the optimisation, never a crash. Must be set INSIDE the session configuration block AND after
-    /// the output is added (these are properties of the configured `AVCapturePhotoOutput`).
+    /// Zero-shutter-lag + responsive capture (issue #40). These were the still output's "make the grab
+    /// instant" settings while the still came from `AVCapturePhotoOutput.capturePhoto`.
     ///
-    /// FAIL-CLOSED is unaffected: this only changes WHICH frame the output hands back and how quickly,
-    /// never the obscure pass. The frame is still processed in-memory and the obscured result written;
+    /// VESTIGIAL SINCE item 55: the still is now grabbed SILENTLY from the live video frame (see
+    /// `capturePhoto`), because `capturePhoto`'s OS shutter sound trailed the burst. The `photoOutput` stays
+    /// in the session graph only so the camera-flip diagnostics can still read its ZSL/responsive state, and
+    /// this config is left applied (harmless — the output is never triggered). Press-instant freshness now
+    /// comes from caching the latest video frame, not from ZSL. Each setting is capability-gated
+    /// (`isXxxSupported`) — older devices simply skip it, never a crash. Must be set INSIDE the session
+    /// configuration block AND after the output is added (these are properties of the configured output).
+    ///
+    /// FAIL-CLOSED is unaffected throughout: the still is processed in-memory and the obscured result written;
     /// the raw frame never touches disk.
     private func configureResponsiveCapture() {
         // Zero-shutter-lag: return the buffered frame from the moment of the press.
@@ -425,7 +466,19 @@ final class CameraSession: NSObject {
         delegate?.cameraSessionDidFailInput(self)
     }
 
-    func start() { queue.async { if !self.session.isRunning { self.session.startRunning() } } }
+    func start() {
+        // CAMERA-LESS SIMULATOR RIG (item 55): no real session to run — instead push the seeded device-shaped
+        // frame to the detection delegate (so the preview renders under the shutter button) and keep the still
+        // cache warm. One push is enough for a static rig; the cache already holds the frame for `capturePhoto`.
+        if SimRig.active {
+            queue.async { [weak self] in
+                guard let self, let frame = self.simRigSeedFrame else { return }
+                self.delegate?.cameraSession(self, didOutput: frame)
+            }
+            return
+        }
+        queue.async { if !self.session.isRunning { self.session.startRunning() } }
+    }
     func stop()  {
         queue.async { if self.session.isRunning { self.session.stopRunning() } }
         NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)
@@ -436,22 +489,25 @@ final class CameraSession: NSObject {
         NotificationCenter.default.removeObserver(self)
     }
 
-    /// Full-resolution capture; hands the in-memory frame to the completion. Never writes to disk.
-    /// Each capture gets a fresh settings object; its uniqueID keys its completion so rapid-fire
-    /// bursts never overwrite or drop each other.
+    /// SILENT in-memory still grab; hands the press-instant frame to the completion. Never writes to disk.
+    ///
+    /// Returns the most-recent upright video frame (`latestFrame`, cached unthrottled on every sample buffer)
+    /// instead of taking an `AVCapturePhotoOutput.capturePhoto`. WHY (issue #153 item 55): `capturePhoto`
+    /// makes iOS play its OWN system shutter sound when each capture round-trip COMMITS, and under rapid fire
+    /// those commits queue and resolve a beat after the finger lifts — so the OS sound TRAILED the burst (the
+    /// exact "after I stop pressing the camera keeps going off" bug). Reading the live video frame is silent by
+    /// construction, so the only shutter cue is the app's OWN press-synchronous one (`ShutterFeedback`), fired
+    /// once at the press; the cue can neither double-fire with an OS sound nor trail. The cached frame is the
+    /// freshest delivered (the press-instant frame), so this stays zero-shutter-lag in spirit. Rapid-fire is
+    /// unaffected: each press reads the current cached frame independently. FAIL-LOUD: a grab before any frame
+    /// has arrived (camera still warming up) hands back nil, exactly as the old encoding-failure path did, so
+    /// the caller surfaces "couldn't take the photo" rather than silently dropping.
     func capturePhoto(_ completion: @escaping (CGImage?) -> Void) {
         queue.async {
-            let settings = AVCapturePhotoSettings()
-            // Prioritise SPEED over maximum quality on the still (issue #40): the captured frame feeds
-            // the on-device obscure pass and goes to review, not a print, so a fast grab matters more
-            // than peak resolution. Clamped to whatever the output supports (it may cap the max).
-            if self.photoOutput.maxPhotoQualityPrioritization.rawValue >= AVCapturePhotoOutput.QualityPrioritization.balanced.rawValue {
-                settings.photoQualityPrioritization = .balanced
-            } else {
-                settings.photoQualityPrioritization = .speed
-            }
-            self.photoCompletions[settings.uniqueID] = completion
-            self.photoOutput.capturePhoto(with: settings, delegate: self)
+            self.latestFrameLock.lock()
+            let frame = self.latestFrame
+            self.latestFrameLock.unlock()
+            completion(frame)
         }
     }
 
@@ -515,46 +571,18 @@ final class CameraSession: NSObject {
 extension CameraSession: AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ o: AVCaptureOutput, didOutput buffer: CMSampleBuffer,
                        from c: AVCaptureConnection) {
+        // Cache the freshest upright frame for the SILENT still grab (issue #153 item 55) on EVERY buffer —
+        // BEFORE the detection throttle below — so `capturePhoto` always returns the most-recent frame (the
+        // press-instant one), independent of the ~18fps detection cadence. Materialised once here and reused
+        // by both the cache and the (throttled) detection delegate, so we never decode the buffer twice.
+        guard let img = cgImage(from: buffer) else { return }
+        latestFrameLock.lock(); latestFrame = img; latestFrameLock.unlock()
+
+        // Throttle the DETECTION delegate to ~18fps regardless of camera frame rate; the still cache above
+        // is deliberately not throttled (a stale still would mean a stale shot).
         let now = CACurrentMediaTime()
         guard now - lastFrameTime >= minFrameInterval else { return }
         lastFrameTime = now
-        if let img = cgImage(from: buffer) { delegate?.cameraSession(self, didOutput: img) }
-    }
-}
-
-extension CameraSession: AVCapturePhotoCaptureDelegate {
-    func photoOutput(_ o: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto,
-                     error: Error?) {
-        // Log AVFoundation's capture error so failures (insufficient storage, hardware error,
-        // session interruption, orientation mismatch) leave a diagnostic trace instead of
-        // collapsing to a nil image the caller can only read as "pipeline rejected this frame".
-        // .error, not .fault — a failed capture is recoverable. localizedDescription only, marked
-        // public: it carries no biometrics or PII. Never log error.userInfo (may carry file paths).
-        if let error = error {
-            log.error("photo capture error: \(error.localizedDescription, privacy: .public)")
-        }
-        queue.async {
-            let image = self.cgImage(from: photo, error: error)
-            let completion = self.photoCompletions.removeValue(forKey: photo.resolvedSettings.uniqueID)
-            completion?(image)
-        }
-    }
-
-    /// cgImageRepresentation() can be nil for some capture formats (e.g. HEIC); fall back to
-    /// decoding the file representation. Apply the same upright orientation as the live preview.
-    private func cgImage(from photo: AVCapturePhoto, error: Error?) -> CGImage? {
-        guard error == nil else { return nil }
-        let base: CGImage?
-        if let cg = photo.cgImageRepresentation() {
-            base = cg
-        } else if let data = photo.fileDataRepresentation(),
-                  let src = CGImageSourceCreateWithData(data as CFData, nil) {
-            base = CGImageSourceCreateImageAtIndex(src, 0, nil)
-        } else {
-            base = nil
-        }
-        guard let cg = base else { return nil }
-        let ci = CIImage(cgImage: cg).oriented(uprightOrientation())
-        return ciContext.createCGImage(ci, from: ci.extent)
+        delegate?.cameraSession(self, didOutput: img)
     }
 }
