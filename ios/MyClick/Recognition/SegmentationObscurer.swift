@@ -57,7 +57,7 @@ struct SegmentationObscurer: ImageObscuring {
             // Grow upward (toward crown). Top-left origin: smaller y is higher, so reduce minY.
             let grown = CGRect(x: box.minX - dw, y: box.minY - dh,
                                width: box.width + 2 * dw, height: box.height + dh)
-            let ciRect = CGRect(x: grown.minX, y: h - grown.maxY, width: grown.width, height: grown.height)
+            let ciRect = grown.flippedVertically(imageHeight: h)
             let white = whiteFill.cropped(to: ciRect.intersection(extent))
             headRegions = white.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: headRegions])
         }

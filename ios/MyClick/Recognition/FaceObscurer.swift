@@ -33,7 +33,7 @@ struct FaceObscurer {
         let h = CGFloat(height)
         for box in boxes {
             let radius = max(minRadius, Double(box.width) * blurScale)
-            let ciBox = CGRect(x: box.minX, y: h - box.maxY, width: box.width, height: box.height)
+            let ciBox = box.flippedVertically(imageHeight: h)
             let blurred = base
                 .clampedToExtent()
                 .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
