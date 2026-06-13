@@ -101,6 +101,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// are HELD around it). 3 keeps a little overlap for pipelining without letting a long burst balloon the
     /// footprint. A named constant so the cap is auditable in one place.
     static let maxInFlightCaptures = 3
+    /// A 1x1 stand-in `CGImage` used ONLY to satisfy `enqueuePlaceholder`'s non-optional `original` on the rare
+    /// path where a capture's compressed bytes could not even be proxy-decoded (corrupt/empty representation). The
+    /// placeholder is enqueued and IMMEDIATELY marked failed on that path, so this pixel is never rendered or held —
+    /// it exists only so the fail-closed "mark this shot failed" flow can run through the normal placeholder API
+    /// rather than a special case. Built once (a 1x1 is a few bytes); force-unwrapped because a 1x1 RGBA context
+    /// cannot fail to construct on any supported device.
+    static let tinyPlaceholderPixel: CGImage = {
+        let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        return ctx.makeImage()!
+    }()
     // Rebuilt on each camera open (`start()`) so a developer threshold change applies on the next open
     // (see `rebuildPipelines`). `var` rather than `let` purely to allow that re-source; the rebuild only
     // swaps the threshold VALUE — the detect/embed/match kernel and obscurers are unchanged. Read on the
@@ -457,14 +469,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // background queue; we hand the returned still straight to the async obscure pipeline (#232), which is
         // FREE to trail. A capture failure surfaces calmly and adds nothing to the tray (there is no placeholder
         // yet, so nothing to clean up).
-        camera.capturePhoto { [weak self] image in
+        camera.capturePhoto { [weak self] frame in
             guard let self else { return }
-            guard let original = image else {
+            guard let captured = frame else {
                 Task { @MainActor in self.lastError = "Couldn't take the photo - nothing was saved." }
                 return
             }
-            // The press-synchronous capture returned; now the heavy obscure work runs ASYNC off the press path.
-            self.processCapture(id: captureID, original: original)
+            // The press-synchronous capture returned a COMPRESSED frame (~3-5MB), NOT a decoded 12MP original
+            // (compressed-hold fix). The heavy obscure work runs ASYNC off the press path and decodes the bytes
+            // on demand exactly once, so the burst's waiting line holds compressed blobs, not stacked decodes.
+            self.processCapture(id: captureID, captured: captured)
         }
     }
 
@@ -473,18 +487,40 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// on the returned still — placeholder, obscure, resolve. Called from `capturePhoto`'s completion on the camera
     /// background queue, so it spins its own `Task` to do the async pipeline run and hops to the main actor for the
     /// @Published mutations.
-    private func processCapture(id captureID: UUID, original: CGImage) {
+    ///
+    /// COMPRESSED-HOLD (rapid-fire burst MEMORY fix): this holds the COMPRESSED `CapturedFrame` (~3-5MB) across the
+    /// whole task lifetime — including the backpressure SUSPENSION, where a burst's shots wait. It decodes the full
+    /// 12MP `CGImage` (~36-48MB) only AFTER a permit is acquired, just before the obscure pass, and lets that decode
+    /// free the instant the pass is done. So a long burst's waiting line stacks compressed blobs, not full-res
+    /// decodes — the bound that keeps the footprint off the Jetsam ceiling. The placeholder gets a cheap proxy
+    /// (a few tens of KB) for sizing, never the full original (the tray never renders a `.processing` placeholder).
+    private func processCapture(id captureID: UUID, captured: CapturedFrame) {
         Task { [weak self] in
             guard let self else { return }
             let roster = self.currentRoster()
-            // (3) Placeholder + free. The frame is in hand: drop the placeholder and bump the in-flight
-            // count, then this task hands off to the deferred pass. The viewfinder is free for the next
-            // press (which has already fired its own synchronous capture if the user fired again). The
-            // placeholder is enqueued IMMEDIATELY — before any backpressure wait — so NO shot is ever
-            // dropped: every press's frame is captured and safely queued the instant it arrives.
+            // (3) Placeholder + free. The frame is in hand (compressed): drop the placeholder and bump the
+            // in-flight count, then this task hands off to the deferred pass. The viewfinder is free for the
+            // next press (which has already fired its own synchronous capture if the user fired again). The
+            // placeholder is enqueued IMMEDIATELY — before any backpressure wait — so NO shot is ever dropped:
+            // every press's frame is captured and safely queued the instant it arrives. The placeholder carries a
+            // CHEAP PROXY (downscaled, ~tens of KB), NOT the full-res decode: the tray never renders a
+            // `.processing` placeholder (fail-closed — only a `.ready` item's obscured render reaches the screen),
+            // so the placeholder needs the original only for sizing, and holding the full 12MP decode here is
+            // exactly the waiting-line stack-up the compressed-hold fix removes. A nil proxy (decode failed) is
+            // surfaced as a failed card rather than holding an unusable shot.
+            guard let proxy = captured.placeholderProxy() else {
+                await MainActor.run {
+                    self.processingCount += 1
+                    self.reviewQueue.enqueuePlaceholder(id: captureID, original: Self.tinyPlaceholderPixel)
+                    self.reviewQueue.markFailed(id: captureID)
+                    self.processingCount -= 1
+                }
+                os_log("capture decode produced no proxy; capture marked failed", log: .default, type: .error)
+                return
+            }
             await MainActor.run {
                 self.processingCount += 1
-                self.reviewQueue.enqueuePlaceholder(id: captureID, original: original)
+                self.reviewQueue.enqueuePlaceholder(id: captureID, original: proxy)
             }
 
             // (4a) BACKPRESSURE (the burst-memory cap). Acquire a permit before the heavy detect -> segment
@@ -499,6 +535,26 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // and the failure branch below (no exception-driven control flow; each path releases exactly once,
             // so the permit pool can never leak a slot and stall the next burst).
             await self.captureBackpressure.acquire()
+
+            // DECODE-ON-DEMAND (compressed-hold fix). Only NOW — after a permit is in hand, just before the heavy
+            // pass — do we decode the full 12MP `CGImage` from the compressed bytes. At most `maxInFlightCaptures`
+            // captures hold a permit at once, so at most that many full-res decodes exist simultaneously; the rest
+            // of the burst waited above holding only compressed blobs. The decode is a local: the obscure pass's
+            // produced `.ready` ReviewItem takes ownership of it (review needs it), and this local reference goes
+            // out of scope as the task ends, so no EXTRA long-lived full-res copy is retained beyond the tray's
+            // `.ready` item. A nil decode (corrupt/empty representation) is handled fail-closed: mark the card
+            // failed and release the permit (no exception-driven control flow — we ASK whether the decode
+            // succeeded, never trap).
+            guard let original = captured.decode() else {
+                os_log("capture pipeline failed: decode produced no image", log: .default, type: .error)
+                ShutterEventLog.shared?.record(.pipelineCompleted)
+                await MainActor.run {
+                    self.processingCount -= 1
+                    self.reviewQueue.markFailed(id: captureID)
+                }
+                await self.captureBackpressure.release()
+                return
+            }
 
             // (4b) Deferred obscure pass on the serial actor (off the critical path). On success the
             // placeholder RESOLVES in place to the finished, safe card; on failure it is MARKED failed
@@ -530,10 +586,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
                     // (no silent drop) but does not block the in-memory tray.
                     self.persistToPocket(item)
                 }
-                // Lever 3: the obscured render is in hand and the tray now owns the (single, shared-backing)
-                // original; this capture's heavy work is done, so free the permit for the next queued shot.
-                // The Task's own `original` reference goes out of scope as the Task ends, so no EXTRA long-
-                // lived copy is retained beyond the tray's `.ready` item (which review needs).
+                // Lever 3: the obscured render is in hand and the tray's `.ready` item now owns the single
+                // decoded original; this capture's heavy work is done, so free the permit for the next queued
+                // shot. The Task's own `original` decode reference goes out of scope as the Task ends, so no
+                // EXTRA long-lived full-res copy is retained beyond the tray's `.ready` item (which review needs).
+                // `persistToPocket` reuses that same `.ready` item original — no second decode (compressed-hold).
                 await self.captureBackpressure.release()
             } catch {
                 // One generic, calm signal in the tray (the failed card carries the user-facing copy);

@@ -3,8 +3,10 @@ import SwiftUI
 import CoreGraphics
 import CoreImage
 import Foundation
+import ImageIO
 import QuartzCore
 import RecognitionKit
+import UniformTypeIdentifiers
 
 /// DEVICE-TRUTH BURST-MEMORY PROBE for the rapid-fire capture crash (the MEMORY one, not a concurrency
 /// pile-up). The proven repro: rapid-fire shutter WITH a face in frame climbs the process footprint to a
@@ -21,17 +23,20 @@ import RecognitionKit
 ///   1. seeds a single FULL-RES (~12MP, 4032x3024) face still (`BurstFaceFixture`) — a drawn skin-tone head
 ///      with eyes / nose / mouth over a torso on a contrasting ground, big enough that Vision's detector
 ///      finds a face AND its person-segmentation request returns a silhouette, so the EXACT memory-heavy
-///      segmentation path the crash blames runs for real,
+///      segmentation path the crash blames runs for real — and ENCODES it ONCE to compressed JPEG `Data`
+///      (mirroring `AVCapturePhotoOutput.fileDataRepresentation()`, ~3-5MB),
 ///   2. builds the REAL still pipeline — the same `CapturePipeline` + `CaptureProcessor` (tiled detector +
 ///      `DefaultRecognitionPipeline`) the viewfinder builds — against the REAL enrolled roster,
-///   3. fires N=10 captures in a RAPID BURST (~120ms apart, like real rapid fire). Each capture runs the
-///      real `CapturePipeline.run` (detect -> ReviewItem) AND the real `SegmentationObscurer.obscure` render
-///      (the person-segmentation + full-res blur composite — the heavy step), exactly the work the shutter
-///      path defers per shot. The originals are HELD in an in-flight set until each capture's obscured render
-///      lands (mirroring the review tray holding the full-res original), so the probe measures how many
-///      full-res originals stack up at once,
+///   3. fires N=10 captures in a RAPID BURST (~120ms apart, like real rapid fire). Each capture HOLDS only the
+///      COMPRESSED bytes through the backpressure wait and DECODES the full-res `CGImage` on demand AFTER a
+///      permit is acquired — exactly as production now does (compressed-hold fix) — then runs the real
+///      `CapturePipeline.run` (detect -> ReviewItem) AND the real `SegmentationObscurer.obscure` render (the
+///      person-segmentation + full-res blur composite — the heavy step), the work the shutter path defers per
+///      shot. The COMPRESSED frames are HELD in flight until each capture's obscured render lands (mirroring
+///      the waiting line holding compressed blobs), so `peakResidentMB` reflects the compressed-hold reality —
+///      decodes exist only for the permit-holding (in-pipeline) captures, not the whole burst,
 ///   4. samples the process's physical footprint (`MemoryProbe` phys_footprint — the metric Jetsam scores)
-///      throughout, and tracks `maxInFlight` (peak count of held originals),
+///      throughout, and tracks `maxInFlight` (peak count of in-flight captures),
 ///   5. writes a SMALL JSON of NUMBERS ONLY (never pixels / image content — privacy law) into Documents.
 ///
 /// The BASELINE run (on d3105c2, before the fix) should show a high `peakResidentMB` and a `maxInFlight`
@@ -191,6 +196,23 @@ enum BurstFaceFixture {
         return ctx.makeImage()
     }
 
+    /// Build the seeded still and ENCODE it once to compressed JPEG `Data` (~3-5MB, mirroring the capture
+    /// output's `fileDataRepresentation()`), so the burst can hold it compressed exactly as production does.
+    /// JPEG (not HEIC) for a deterministic, dependency-free encode that decodes identically on any device.
+    /// Returns nil if the fixture or the encode fails (the harness records that as a failed run).
+    static func makeCompressed() -> Data? {
+        guard let image = make() else { return nil }
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        // Quality 0.9: visually lossless for the detector + segmenter, and a realistic capture-JPEG size.
+        let options = [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary
+        CGImageDestinationAddImage(dest, image, options)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return data as Data
+    }
+
     /// The face rect (top-left origin pixel coords) used as a FALLBACK blur region when the detector returns
     /// no faces on this synthetic still, so the heavy segmentation render still runs every iteration. Mirrors
     /// the head ellipse above, converted from bottom-left CoreGraphics space to top-left image space.
@@ -234,9 +256,11 @@ struct CaptureBurstProbeHarness: View {
 
 /// Drives the timed burst off the REAL still pipeline + the REAL segmentation obscurer against the REAL
 /// roster. An `ObservableObject` so the readout updates live. Mirrors the shutter path's per-capture work:
-/// `CapturePipeline.run` (detect -> ReviewItem) then `SegmentationObscurer.obscure` (the heavy
-/// person-segmentation + full-res composite). Each capture's full-res original is HELD in an in-flight set
-/// until its obscured render lands, so the probe measures how many originals stack up at once.
+/// hold the COMPRESSED capture bytes, DECODE on demand after a permit is acquired, then `CapturePipeline.run`
+/// (detect -> ReviewItem) then `SegmentationObscurer.obscure` (the heavy person-segmentation + full-res
+/// composite). Each capture's COMPRESSED frame is HELD in an in-flight set until its obscured render lands —
+/// so the probe measures the compressed-hold footprint, with full-res decodes existing only for the
+/// permit-holding captures (bounded by the cap), exactly as production now behaves.
 final class CaptureBurstProbeDriver: NSObject, ObservableObject {
     @Published var readout = "starting…"
 
@@ -256,9 +280,11 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
     /// The REAL enrolled roster, snapshotted once, so the embed -> match step runs against real templates.
     private let roster: [EnrolledPerson]
 
-    /// The seeded full-res still all captures process (one shared CGImage, but each "capture" treats it as a
-    /// fresh original it holds until its render lands — so the in-flight accounting matches the real path).
-    private let seeded: CGImage?
+    /// The seeded capture all shots process, held COMPRESSED (one shared `CapturedFrame.compressed`, encoded
+    /// once from the full-res fixture — mirroring the output's `fileDataRepresentation()`). Each "capture"
+    /// treats it as a fresh frame it holds compressed until its render lands and decodes on demand, so the
+    /// in-flight accounting and the footprint match the production compressed-hold path.
+    private let seeded: CapturedFrame?
 
     /// The SAME backpressure gate the real shutter path uses, at the SAME cap, so the probe measures the
     /// production cap's effect on `maxInFlight` — not a private accounting that would be blind to the fix.
@@ -283,13 +309,19 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
 
     override init() {
         self.roster = RosterStore.production().all()
-        self.seeded = BurstFaceFixture.make()
+        // Encode the full-res fixture ONCE to compressed JPEG `Data` (mirroring the capture output's
+        // `fileDataRepresentation()`) and hold it as a `.compressed` `CapturedFrame`, so the burst drives the
+        // production compressed-hold path — each capture holds ~3-5MB of bytes through the wait and decodes the
+        // full-res `CGImage` only after a permit is acquired. Orientation `.up`: the fixture is drawn upright,
+        // exactly as the app treats a captured still (see `BurstFaceFixture`). Nil (encode failed) is recorded
+        // as a failed run by `run()` rather than fabricating a result.
+        self.seeded = BurstFaceFixture.makeCompressed().map { CapturedFrame.compressed(data: $0, orientation: .up) }
         super.init()
     }
 
     func run() {
         guard let seeded else {
-            readout = "FIXTURE FAILED — could not build the seeded still; nothing measured"
+            readout = "FIXTURE FAILED — could not build/encode the seeded still; nothing measured"
             return
         }
         peakFootprintMB = MemoryProbe.physFootprintMB() ?? 0
@@ -308,7 +340,7 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
                     if i > 0 {
                         try? await Task.sleep(nanoseconds: UInt64(self.interCaptureMs) * 1_000_000)
                     }
-                    group.addTask { await self.processOneCapture(original: seeded) }
+                    group.addTask { await self.processOneCapture(captured: seeded) }
                 }
                 await group.waitForAll()
             }
@@ -316,10 +348,13 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
         }
     }
 
-    /// One capture's worth of work, mirroring `ViewfinderModel.processCapture`: hold the full-res original
-    /// (bump in-flight), run the serial pipeline + the heavy segmentation render, then release the original
-    /// (drop in-flight) the instant the obscured render is in hand.
-    private func processOneCapture(original: CGImage) async {
+    /// One capture's worth of work, mirroring `ViewfinderModel.processCapture` AFTER the compressed-hold fix:
+    /// hold the COMPRESSED frame through the backpressure wait, DECODE the full-res `CGImage` on demand only
+    /// after a permit is acquired, run the serial pipeline + the heavy segmentation render, then release the
+    /// decode (it goes out of scope) the instant the obscured render is in hand. So the full-res decode exists
+    /// only for permit-holding captures (bounded by the cap), and the waiting line holds compressed blobs —
+    /// exactly the production footprint the probe must measure.
+    private func processOneCapture(captured: CapturedFrame) async {
         // Acquire a permit through the REAL backpressure gate before the heavy work — exactly as the shutter
         // path does — so `maxInFlight` reflects the production cap. The "in-flight" count tracks captures
         // holding a permit (in the active heavy pipeline), the same span the real path bounds.
@@ -329,22 +364,29 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
         if inFlight > maxInFlight { maxInFlight = inFlight }
         lock.unlock()
 
+        // DECODE-ON-DEMAND (compressed-hold fix): the full-res `CGImage` materialises only NOW, after the
+        // permit — exactly as production decodes just before the obscure pass. It is a local: it frees as this
+        // function returns, so at most `maxInFlight` decodes exist at once, not one per queued shot.
         let t0 = CACurrentMediaTime()
-        do {
-            // (1) The real serial pipeline: detect -> ReviewItem. The actor enforces one-at-a-time.
-            let (item, _) = try await pipeline.run(original: original, roster: roster)
-            // (2) The heavy render: person-segmentation + full-res blur composite. If the detector found no
-            // face on this synthetic still, fall back to the fixture's face rect so the segmentation path
-            // STILL runs (the whole point — the memory-heavy step must execute every iteration).
-            let rects = item.blurRects.isEmpty ? [BurstFaceFixture.fallbackFaceRect()] : item.blurRects
-            _ = obscurer.obscure(original, blurring: rects)
-        } catch {
-            print("[CaptureBurstProbe] capture pipeline failed: \(error)")
+        if let original = captured.decode() {
+            do {
+                // (1) The real serial pipeline: detect -> ReviewItem. The actor enforces one-at-a-time.
+                let (item, _) = try await pipeline.run(original: original, roster: roster)
+                // (2) The heavy render: person-segmentation + full-res blur composite. If the detector found no
+                // face on this synthetic still, fall back to the fixture's face rect so the segmentation path
+                // STILL runs (the whole point — the memory-heavy step must execute every iteration).
+                let rects = item.blurRects.isEmpty ? [BurstFaceFixture.fallbackFaceRect()] : item.blurRects
+                _ = obscurer.obscure(original, blurring: rects)
+            } catch {
+                print("[CaptureBurstProbe] capture pipeline failed: \(error)")
+            }
+        } else {
+            print("[CaptureBurstProbe] decode produced no image — capture skipped")
         }
         let ms = (CACurrentMediaTime() - t0) * 1000
 
         lock.lock()
-        inFlight -= 1        // the original is released the instant the obscured render lands
+        inFlight -= 1        // the decode is released the instant the obscured render lands
         completed += 1
         obscureMsTotal += ms
         lock.unlock()

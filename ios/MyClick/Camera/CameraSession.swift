@@ -70,17 +70,21 @@ final class CameraSession: NSObject {
     /// which is exactly why `photoCompletions` is guarded by `photoCompletionsLock` (below), not by serialising on
     /// a queue.
     private let captureQueue = DispatchQueue(label: "camera.myclick.capture")
+    /// The PREVIEW decode CIContext (`cgImage(from buffer:)` renders through it on the preview `queue`). The
+    /// photo-capture decode no longer happens in `CameraSession` (compressed-hold fix): the 12MP decode is
+    /// deferred to the consumer via `CapturedFrame.decode()`, which uses its OWN dedicated CIContext — so a
+    /// captured-photo decode still never serialises against a preview-frame decode at CoreImage's per-context
+    /// render lock, and this context carries the preview lane alone.
     private let ciContext = CIContext()
-    /// A SEPARATE CIContext for the photo-capture decode (rapid-fire shutter jam fix). The preview decode
-    /// (`cgImage(from buffer:)`) renders through `ciContext` on the preview `queue`; the photo decode renders
-    /// through THIS one on `captureQueue`. Distinct contexts so a 12MP photo `createCGImage` never serialises
-    /// against a preview frame's decode at CoreImage's per-context render lock — the two pipelines stay independent.
-    private let captureCIContext = CIContext()
     /// uniqueID -> completion map for in-flight captures. WRITTEN on `captureQueue` (insert in `capturePhoto`) and
     /// READ/REMOVED in the `AVCapturePhotoCaptureDelegate` callback, which AVFoundation delivers on ITS OWN internal
     /// queue — not `captureQueue`. That is a genuine cross-queue data race, so every access is guarded by
     /// `photoCompletionsLock`. Do NOT assume the delegate runs on `captureQueue`.
-    private var photoCompletions: [Int64: (CGImage?) -> Void] = [:]
+    ///
+    /// COMPRESSED-HOLD (rapid-fire burst MEMORY fix): the completion now receives a `CapturedFrame` — the
+    /// COMPRESSED capture bytes + the upright orientation — NOT a pre-decoded 12MP `CGImage`. The heavy decode
+    /// is deferred to the consumer (obscure-time), so the waiting line holds ~5MB blobs, not ~48MB decodes.
+    private var photoCompletions: [Int64: (CapturedFrame?) -> Void] = [:]
     /// Guards EVERY read/insert/remove of `photoCompletions`. The capture trigger inserts on `captureQueue`; the
     /// photo-finished delegate removes on AVFoundation's internal queue; without this lock that pair is an
     /// unsynchronised dictionary mutation across two queues (a crash, not just a stale read). A careless queue
@@ -562,9 +566,16 @@ final class CameraSession: NSObject {
         NotificationCenter.default.removeObserver(self)
     }
 
-    /// Full-resolution capture; hands the in-memory frame to the completion. Never writes to disk.
-    /// Each capture gets a fresh settings object; its uniqueID keys its completion so rapid-fire
-    /// bursts never overwrite or drop each other.
+    /// Full-resolution capture; hands the in-memory frame to the completion as a COMPRESSED `CapturedFrame`.
+    /// Never writes to disk. Each capture gets a fresh settings object; its uniqueID keys its completion so
+    /// rapid-fire bursts never overwrite or drop each other.
+    ///
+    /// COMPRESSED-HOLD (rapid-fire burst MEMORY fix): the completion receives a `CapturedFrame` holding the
+    /// output's COMPRESSED bytes (`fileDataRepresentation()`, ~3-5MB) plus the upright orientation — NOT a
+    /// pre-decoded 12MP `CGImage` (~36-48MB). The caller decodes on demand at obscure-time and frees the decode
+    /// immediately, so a rapid-fire burst's waiting line holds compressed blobs, not stacked full-res decodes.
+    /// This is privacy-identical: the bytes live ONLY in RAM and are never written to disk; the decoded pixels
+    /// and obscure fidelity are byte-for-byte what the old eager decode produced.
     ///
     /// PROVEN PATH (issue #153 item 55 revert): the still comes from `AVCapturePhotoOutput.capturePhoto`, not the
     /// live video-data frame. That is the full-resolution, proven build-412 grab. It DOES make iOS play its own
@@ -572,7 +583,7 @@ final class CameraSession: NSObject {
     /// sound bug item 55 chased is prevented differently: the caller (`ViewfinderModel.shutter`) invokes this
     /// SYNCHRONOUSLY at the press, so each OS shutter sound tracks its press; the obscure pipeline (#232) runs async
     /// on the returned still. The app's own press feedback is HAPTIC-ONLY, so there is no double sound.
-    func capturePhoto(_ completion: @escaping (CGImage?) -> Void) {
+    func capturePhoto(_ completion: @escaping (CapturedFrame?) -> Void) {
         // DEDICATED CAPTURE QUEUE (rapid-fire shutter jam fix). The trigger work runs on `captureQueue`, NOT on the
         // preview `queue`. Before the split, dispatching here onto the same serial `queue` that delivers preview
         // frames meant a press sat behind preview-frame decode work (and vice versa); under rapid fire the captures
@@ -580,12 +591,14 @@ final class CameraSession: NSObject {
         // processing, and preview frames can never wait on a capture dispatch.
         captureQueue.async {
             // CAMERA-LESS SIMULATOR RIG (issue #153 item 55 revert): no real `AVCapturePhotoOutput` — hand back the
-            // seeded device-shaped still so the rigs' real press path runs end to end without hardware.
+            // seeded device-shaped still so the rigs' real press path runs end to end without hardware. The rig has
+            // no compressed capture data, so it carries the ready-made `CGImage` directly as a `.seeded` frame
+            // (compressed-hold fix); `CapturedFrame.decode()` returns it straight back with no decode.
             self.seededStillLock.lock()
             let seeded = self.seededStill
             self.seededStillLock.unlock()
             if let seeded {
-                completion(seeded)
+                completion(.seeded(cgImage: seeded))
                 return
             }
             // FAIL-LOUD, NOT FAIL-CRASH (issue #153 item 55 revert): `AVCapturePhotoOutput.capturePhoto` throws an
@@ -701,12 +714,18 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
         }
         // Read the upright orientation on the preview `queue` — the ONE place `videoInput`/`position` are mutated
         // (by swap), so the read is race-free there. It is microseconds (two reads under a lock) and never
-        // meaningfully stalls preview-frame delivery. The HEAVY 12MP decode then runs on `captureQueue` through
-        // `captureCIContext`, so a photo decode never sits on the preview lane (rapid-fire shutter jam fix).
+        // meaningfully stalls preview-frame delivery.
+        //
+        // COMPRESSED-HOLD (rapid-fire burst MEMORY fix): we NO LONGER decode the 12MP still here. We grab the
+        // output's COMPRESSED bytes (`fileDataRepresentation()`, ~3-5MB) and hand back a `CapturedFrame` that
+        // carries those bytes + the upright orientation. The heavy decode is deferred to the consumer (the
+        // obscure pass), which calls `CapturedFrame.decode()` once and frees the decode immediately — so the
+        // burst's waiting line holds compressed blobs, not stacked full-res decodes. Building the frame is light
+        // (no CoreImage render), so it runs on `captureQueue` purely to keep the completions-map access serialised.
         queue.async {
             let orientation = self.uprightOrientation()
             self.captureQueue.async {
-                let image = self.cgImage(from: photo, error: error, orientation: orientation)
+                let frame = self.capturedFrame(from: photo, error: error, orientation: orientation)
                 // Take the completion OUT under the lock, then call it OUTSIDE the lock so a slow caller never holds
                 // it. The insert (in `capturePhoto`) and this remove both run on the serial `captureQueue`, so the
                 // map is already serialised; `photoCompletionsLock` is kept as defence-in-depth against any future
@@ -714,30 +733,25 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
                 self.photoCompletionsLock.lock()
                 let completion = self.photoCompletions.removeValue(forKey: photo.resolvedSettings.uniqueID)
                 self.photoCompletionsLock.unlock()
-                completion?(image)
+                completion?(frame)
             }
         }
     }
 
-    /// cgImageRepresentation() can be nil for some capture formats (e.g. HEIC); fall back to
-    /// decoding the file representation. Apply the same upright orientation as the live preview.
-    private func cgImage(from photo: AVCapturePhoto, error: Error?,
-                         orientation: CGImagePropertyOrientation) -> CGImage? {
+    /// Build a COMPRESSED-HOLD `CapturedFrame` from the finished photo — the output's `fileDataRepresentation()`
+    /// bytes (JPEG/HEIC, ~3-5MB) plus the upright orientation to apply at decode-time. NO 12MP decode happens
+    /// here (rapid-fire burst MEMORY fix): the bytes are held until the consumer decodes on demand and frees the
+    /// decode immediately. Returns nil on a capture error or a missing data representation, which the caller
+    /// surfaces the same fail-closed "couldn't take the photo" way a nil capture already takes. The orientation
+    /// is captured on the preview queue by the caller, so the eventual decode is deterministic and needs no live
+    /// camera state. Privacy: the bytes live ONLY in RAM and are never written to disk.
+    private func capturedFrame(from photo: AVCapturePhoto, error: Error?,
+                               orientation: CGImagePropertyOrientation) -> CapturedFrame? {
         guard error == nil else { return nil }
-        let base: CGImage?
-        if let cg = photo.cgImageRepresentation() {
-            base = cg
-        } else if let data = photo.fileDataRepresentation(),
-                  let src = CGImageSourceCreateWithData(data as CFData, nil) {
-            base = CGImageSourceCreateImageAtIndex(src, 0, nil)
-        } else {
-            base = nil
+        guard let data = photo.fileDataRepresentation() else {
+            log.error("camera: capturePhoto produced no fileDataRepresentation — returning nil")
+            return nil
         }
-        guard let cg = base else { return nil }
-        // Decode through `captureCIContext` (NOT the preview `ciContext`) on `captureQueue`, with the `orientation`
-        // captured on the preview queue by the caller — so a photo decode never shares a render lock or a thread
-        // with preview-frame delivery (rapid-fire shutter jam fix).
-        let ci = CIImage(cgImage: cg).oriented(orientation)
-        return captureCIContext.createCGImage(ci, from: ci.extent)
+        return .compressed(data: data, orientation: orientation)
     }
 }
