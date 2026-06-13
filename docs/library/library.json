@@ -118,6 +118,11 @@
           "title": "WWDC 2026 — face-ML impact",
           "desc": "Research (2026-06-11, post-keynote): what WWDC 2026 means for the face pipeline. No Apple face-embedding API (we keep owning the model), current CoreML MobileFaceNet safe on iOS 27, Core AI as the likely runtime for a future embedder, one new segmentation tool, no new face-tracking primitives.",
           "badge": "research"
+        },
+        {
+          "file": "docs/diagrams/post-shutter-pipeline.html",
+          "title": "Post-shutter pipeline",
+          "desc": "Interactive walkthrough of everything after the shutter press — the numbered activity flow, the queues work is enqueued/dequeued on, and the three destinations (on-screen, encrypted disk, Apple Photos). Hover any step for a plain-English explanation with every acronym spelled out; annotated with measured performance figures."
         }
       ]
     },
