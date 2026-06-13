@@ -3,139 +3,968 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>myClick — Where does the unobscured frame live?</title>
+<title>myClick — where does the unobscured frame live?</title>
 <style>
-  :root { color-scheme: light; }
-  body { font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-         margin: 0; padding: 2rem 2.5rem 5rem; color: #1c1c1e; background: #fafafa; max-width: 1040px; }
-  h1 { font-size: 1.6rem; margin: 0 0 0.25rem; }
-  .sub { color: #6b6b70; margin: 0 0 2rem; }
-  section { background: #fff; border: 1px solid #e6e6ea; border-radius: 12px; padding: 1.25rem 1.5rem; margin: 0 0 1.4rem; }
-  h2 { font-size: 1.15rem; margin: 0 0 0.4rem; }
-  h2 .lead { font-weight: 400; color: #6b6b70; font-size: 0.9rem; }
-  h3 { font-size: 0.95rem; margin: 1.1rem 0 0.4rem; color: #333; }
-  p { margin: 0 0 0.8rem; }
-  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.86em;
-         background: #f0f0f3; padding: 1px 5px; border-radius: 4px; }
-  .mermaid { overflow-x: auto; margin: 0.5rem 0; background: transparent; }
-  .callout { border-left: 4px solid #b8860b; background: #fdf6e3; border-radius: 6px;
-             padding: 0.85rem 1.1rem; margin: 0.6rem 0; }
-  .callout strong { color: #8a6d0b; }
-  .good { border-left: 4px solid #2f7d4f; background: #f0f8f2; border-radius: 6px;
-          padding: 0.85rem 1.1rem; margin: 0.6rem 0; }
-  .good strong { color: #246b3e; }
-  table { border-collapse: collapse; width: 100%; margin: 0.5rem 0 0.4rem; font-size: 0.9rem; }
-  th, td { border: 1px solid #e6e6ea; padding: 0.5rem 0.7rem; text-align: left; vertical-align: top; }
-  th { background: #f6f6f8; font-weight: 600; }
-  td.mem { background: #f0f8f2; }
-  td.disk { background: #fdeeee; }
-  .pill { display: inline-block; font-size: 0.72rem; border-radius: 999px; padding: 1px 9px;
-          vertical-align: middle; margin-left: 0.4rem; }
-  .pill.ram { background: #e3f1e8; color: #246b3e; border: 1px solid #bcdcc7; }
-  .pill.disk { background: #fbe3e3; color: #a23b3b; border: 1px solid #e6bcbc; }
-  ul { margin: 0 0 0.8rem; padding-left: 1.25rem; }
-  li { margin: 0 0 0.4rem; }
+  :root{
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --accent:#e6b34d; --leave:#d98a5b;
+    --node:#1b212b; --node-stroke:#3a4452;
+    --flow:#5b6675; --flowhead:#8a93a1;
+    /* instructive colour axis: where the unobscured frame lives */
+    --ram:#5fbf8f;   /* IN RAM — safe, never persists */
+    --disk:#d9654f;  /* ON DISK — persists / risk */
+    /* desaturated red for obscured-output disk nodes (data is safe, but it's on disk) */
+    --disk-calm:#a9594a;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px;-webkit-font-smoothing:antialiased}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  h1{font-size:22px;margin:0 0 2px;font-weight:650}
+  .sub{color:var(--dim);margin:0 0 16px;max-width:1000px}
+  .sub b{color:var(--ink)} .sub .gold{color:var(--accent);font-weight:600}
+  .sub .warm{color:var(--leave);font-weight:600}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .stage{position:relative}
+  svg{display:block;width:100%;height:auto}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:22px;align-items:start;margin-top:18px}
+  @media(max-width:1080px){.row{grid-template-columns:1fr}}
+  h2.h{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  td,th{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top;text-align:left}
+  th{color:var(--dim);font-weight:600;font-size:11px;letter-spacing:.04em;text-transform:uppercase}
+  tr:last-child td{border-bottom:0}
+  td.stage-c{color:var(--dim);white-space:nowrap;padding-right:10px}
+  /* the Flow-A column = in-RAM safe (green left marker) */
+  td.ramcol{border-left:3px solid var(--ram);padding-left:9px;background:rgba(95,191,143,.05)}
+  /* the Flow-B column = on-disk risk (red left marker + tint) */
+  td.diskcol{border-left:3px solid var(--disk);padding-left:9px;background:rgba(217,101,79,.07)}
+  .pill{display:inline-block;font:700 10px ui-monospace,Menlo,monospace;border-radius:4px;
+    padding:2px 7px;vertical-align:middle;letter-spacing:.02em}
+  .pill.ram{background:#12231b;color:#8fe0bb;border:1px solid var(--ram)}
+  .pill.disk{background:#2a1512;color:#eaa193;border:1px solid var(--disk)}
+  .legend li{margin:7px 0;color:var(--dim);font-size:13px}
+  .legend b{color:var(--ink)} .legend .key{color:var(--accent);font-weight:700}
+  .legend .warmkey{color:var(--leave);font-weight:700}
+  .prose{margin-top:18px;display:grid;gap:14px}
+  .arg{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;
+    border-left:3px solid var(--node-stroke)}
+  .arg.clean{border-left-color:var(--ram)}        /* Flow A safe = green */
+  .arg.conflict{border-left-color:var(--disk)}    /* the on-disk conflict = red */
+  .arg.reframe{border-left-color:var(--accent)}   /* the reframe keeps the gold accent */
+  .arg h3{margin:0 0 6px;font-size:14px;color:var(--ink)}
+  .arg p{margin:0 0 8px;color:var(--dim);font-size:13.5px;line-height:1.55}
+  .arg p:last-child{margin-bottom:0}
+  .arg b{color:var(--ink)} .arg .gold{color:var(--accent)} .arg .warm{color:var(--leave)}
+  .arg ul{margin:6px 0 0;padding-left:20px}
+  .arg li{margin:5px 0;color:var(--dim);font-size:13px}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.86em;
+    background:#1b212b;border:1px solid #2a313c;padding:1px 5px;border-radius:4px;color:#cdd5e0}
+
+  /* ===== pan/zoom control cluster ===== */
+  .zoomctl{
+    position:absolute;top:14px;right:14px;z-index:30;
+    display:flex;flex-direction:column;gap:6px;align-items:stretch;
+    background:rgba(12,14,18,.82);border:1px solid var(--node-stroke);
+    border-radius:11px;padding:6px;backdrop-filter:blur(6px);
+    box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .zoomctl button{
+    appearance:none;cursor:pointer;font:600 15px -apple-system,Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:#1b212b;border:1px solid var(--node-stroke);
+    border-radius:8px;width:34px;height:30px;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    transition:background .12s ease,border-color .12s ease}
+  .zoomctl button:hover{background:#232c39;border-color:var(--accent)}
+  .zoomctl button:active{background:#2a3543}
+  .zoomctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .zoomctl .reset{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+    width:34px;height:26px;color:var(--dim)}
+  .zoomctl .reset:hover{color:var(--ink)}
+  .zoomlevel{font:600 10px ui-monospace,Menlo,monospace;color:var(--dim);
+    text-align:center;padding:1px 0 2px;user-select:none}
+
+  /* drag affordance on the diagram surface */
+  #diagram{touch-action:none}
+  #diagram.grab{cursor:grab}
+  #diagram.grabbing{cursor:grabbing}
+
+  /* tooltip */
+  #tip{
+    position:fixed;z-index:50;max-width:350px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-title .num{display:inline-block;min-width:18px;height:18px;line-height:18px;
+    text-align:center;border-radius:50%;background:var(--accent);color:#0f1115;
+    font-weight:800;font-size:11px;margin-right:7px}
+  #tip .tt-title .num.edge{border-radius:4px}
+  #tip .tt-body{color:#cfd6df}
+  #tip.kind-leave{border-left-color:var(--leave)}
+  #tip.kind-leave .tt-title .num{background:var(--leave)}
+
+  /* svg interactive affordance */
+  g.node-g{cursor:default}
+  g.node-g:hover .node-bg,
+  g.node-g:hover .ram-bg,
+  g.node-g:hover .dest-bg,
+  g.node-g:hover .res-bg{stroke:var(--accent)}
+  g.node-g:hover .leave-bg{stroke-width:2.8}
 </style>
 </head>
 <body>
-<h1>Where does the unobscured frame actually live?</h1>
-<p class="sub">Two capture pipelines, side by side. The whole question is: in which one does a cleartext picture of a child ever land on disk &mdash; and for how long.</p>
+  <h2 class="sr-only">This diagram answers where the unobscured frame actually lives, and for how long, across myClick's two capture pipelines. Every box is tagged in RAM (memory only, gone on a power-cut) or on disk (survives a crash or reboot); the privacy guarantee is only ever threatened by an on-disk box holding the raw frame. Colour reinforces this axis: in-RAM boxes are green (safe, the frame never persists), on-disk boxes are red (the frame persists and is a risk), and the single warm box marked with a warning sign is the one cleartext raw original that iOS writes to disk, the crux of the whole argument; the colour is redundant with the text pills and box shapes, so the diagram reads correctly with no colour at all. The left lane, Flow A, is the normal photo and video path where AVFoundation hands us each frame in memory, we obscure first, and only the obscured result is ever written, so originals never persist as a literal fact. The right lane, Flow B, is the Apple-owned pipeline for Cinematic, ProRes and some slow-mo, where iOS writes a finished raw movie to disk with unobscured faces before we can read it back and delete it; that one raw-movie-on-disk box is the entire conflict, exposed by a crash before delete runs, a wrong backup folder, or an unlinked-but-recoverable delete. A branch from that box shows three honest exits: (a) encrypted scratch with crypto-shred, (b) offer the fancy mode only when nothing needs obscuring, or (c) drop the mode. The reframe is to stop defending no bytes touch disk and instead defend that no recoverable cleartext original ever persists. The diagram can be zoomed, panned by dragging, and reset.</h2>
 
-<section>
-<h2>The one thing to watch <span class="lead">&mdash; follow the <span class="pill disk">on disk</span> tag</span></h2>
-<p>Every box below is tagged <span class="pill ram">in RAM</span> (memory only, gone when power cuts) or <span class="pill disk">on disk</span> (survives a crash, a reboot, a battery-pull). The guarantee we sell &mdash; "the unobscured original never persists" &mdash; is only ever threatened by a <span class="pill disk">on disk</span> box that holds the <em>raw</em> frame. Find those, and you've found the whole argument.</p>
-</section>
+  <h1>myClick — where does the unobscured frame actually live?</h1>
+  <p class="sub">Two capture pipelines, side by side. The whole question: in which one does a cleartext picture of a child ever land on disk &mdash; and for how long. <b class="pill" style="background:#12231b;border:1px solid #5fbf8f;color:#8fe0bb;font-size:9px;padding:1px 6px;border-radius:3px">in RAM</b> = memory only, gone on a power-cut (<b style="color:#5fbf8f">green</b>, safe). <b class="pill" style="background:#2a1512;border:1px solid #d9654f;color:#eaa193;font-size:9px;padding:1px 6px;border-radius:3px">on disk</b> = survives a crash, reboot, or battery-pull (<b style="color:#d9654f">red</b>, risk). <b>Solid grey</b> = the numbered activity flow (square <span class="gold">F#</span>); <span class="gold">gold dashed</span> = an access relationship — a zeroing or a delete (square <span class="gold">A#</span>). The <span class="warm">warm-outlined node</span> is the one on-disk box that holds a raw frame &mdash; the whole argument. Hover anything for the detail; zoom with the controls top-right or scroll / pinch; drag the background to pan.</p>
 
-<section>
-<h2>Flow A &mdash; we get the frames <span class="lead">&mdash; normal photo &amp; normal video</span></h2>
-<p>The standard AVFoundation path (<code>AVCaptureVideoDataOutput</code> / <code>AVCapturePhotoOutput</code>) hands us each frame as a <code>CMSampleBuffer</code> <em>in memory</em>, before anything is written. We obscure first, then write only the obscured result. The raw frame never reaches a file.</p>
-<pre class="mermaid">
-flowchart LR
-    S["Camera sensor"] --> B["CMSampleBuffer<br/>raw frame in RAM"]
-    B --> V["Vision detect +<br/>MobileFaceNet match<br/>(RAM)"]
-    V --> O["Composite blur/icon<br/>over stranger faces<br/>(RAM)"]
-    O --> W["Encode OBSCURED frame"]
-    W --> P["Apple Photos<br/>obscured only"]
-    B -.->|zeroed after use| Z["wiped from RAM"]
+  <div class="card stage">
+    <!-- ===== floating zoom / pan controls ===== -->
+    <div class="zoomctl" role="group" aria-label="Diagram zoom and pan controls">
+      <button id="zoomIn"  type="button" aria-label="Zoom in"  title="Zoom in">+</button>
+      <div class="zoomlevel" id="zoomLevel" aria-hidden="true">100%</div>
+      <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
+    </div>
 
-    classDef ram fill:#eef8f1,stroke:#2f7d4f,color:#1c1c1e;
-    classDef disk fill:#fdeeee,stroke:#a23b3b,color:#1c1c1e;
-    class S,B,V,O,W,Z ram;
-    class P disk;
-</pre>
-<div class="good"><strong>Clean.</strong> The only thing that ever hits disk is the obscured output (and for video, <code>AVAssetWriter</code> streams that obscured movie to disk as it records &mdash; still obscured). The raw frame lives and dies in RAM. "Originals never persist" is a literal architectural fact here, not a promise. <strong>No change needed.</strong></p></div>
-</section>
+    <svg id="diagram" viewBox="0 0 1180 1200" role="img"
+         aria-label="Two parallel capture pipelines, Flow A and Flow B, with a three-exit branch off the Flow B raw-movie-on-disk node. Zoomable and pannable.">
+      <defs>
+        <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
+        <marker id="acchead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#e6b34d"/></marker>
+      </defs>
+      <style>
+        .node-bg{fill:#1b212b;stroke:#3a4452;stroke-width:1.4}
+        .pill-bg{fill:#222a36;stroke:#46546a;stroke-width:1.4}
+        /* ---- instructive colour: where the unobscured frame lives ---- */
+        /* IN-RAM node = safe, never persists → green tint + stroke */
+        .ram-bg{fill:#12231b;stroke:#5fbf8f;stroke-width:1.6}
+        /* ON-DISK obscured-output node = on disk but holds only safe data
+           → calmer/desaturated red so the RAW box still dominates */
+        .dest-bg{fill:#241715;stroke:#a9594a;stroke-width:1.4}
+        /* the one cleartext RAW original on disk = the crux → warm + heavy stroke */
+        .leave-bg{fill:#241a14;stroke:#d98a5b;stroke-width:2.2}
+        .res-bg{fill:#161a21;stroke:#3a4452;stroke-width:1.2}
+        .t{fill:#e7ebf0;font:600 13.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .ts{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .tcode{fill:#cdd5e0;font:11px ui-monospace,Menlo,monospace}
+        /* the in-RAM / on-disk tag pills, rendered on the node (greyscale-safe:
+           pill shape + text carry the meaning even with no colour) */
+        .tagram{fill:#8fe0bb;font:700 9.5px ui-monospace,Menlo,monospace}
+        .tagdisk{fill:#eaa193;font:700 9.5px ui-monospace,Menlo,monospace}
+        .tagbox-ram{fill:#12231b;stroke:#5fbf8f;stroke-width:1}
+        .tagbox-disk{fill:#2a1512;stroke:#d9654f;stroke-width:1}
+        .fl{stroke:#5b6675;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
+        .ac{stroke:#e6b34d;stroke-width:1.5;stroke-dasharray:5 4;fill:none;stroke-linejoin:round}
+        .nd{fill:#e6b34d;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .edgelbl{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .badge{fill:#e6b34d}
+        .badge-leave{fill:#d98a5b}
+        .bt{fill:#0f1115;font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
+        .sectlbl{fill:#6f7886;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.1em}
+        .sectsub{fill:#5f6776;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        /* connector reference badges (square, to read distinctly from round step badges) */
+        .ebadge-bg{fill:#0f1115;stroke-width:1.3}
+        .ebadge-flow{stroke:#8a93a1}
+        .ebadge-acc{stroke:#e6b34d}
+        .ebt{font:800 10px ui-monospace,Menlo,monospace}
+        .ebt-flow{fill:#c4ccd8}
+        .ebt-acc{fill:#f2d79a}
+        g.edge-g{cursor:default}
+        g.edge-g:focus{outline:none}
+        g.edge-g:focus-visible .ebadge-bg{stroke:var(--accent);stroke-width:2}
+        .lanediv{stroke:#2a313c;stroke-width:1.2;stroke-dasharray:2 6}
+      </style>
 
-<section>
-<h2>Flow B &mdash; Apple owns the pipeline <span class="lead">&mdash; Cinematic, ProRes, some slow-mo</span></h2>
-<p>The "fancy" modes run end-to-end in Apple's hardware pipeline for speed and quality. We don't get clean per-frame access mid-flight &mdash; the OS hands us a <strong>finished movie file, already written to disk, with unobscured faces in it.</strong> To obscure, we must read it back, decode, blur, re-encode the obscured copy, then delete the original.</p>
-<pre class="mermaid">
-flowchart LR
-    S["Camera sensor"] --> AP["Apple capture pipeline<br/>(we never see the frames)"]
-    AP --> RAW["FINISHED raw movie<br/>written to disk by iOS"]
-    RAW --> R["We read it back<br/>+ decode (RAM)"]
-    R --> O["Detect + obscure<br/>each frame (RAM)"]
-    O --> OUT["Write OBSCURED movie"]
-    OUT --> P["Apple Photos"]
-    OUT --> DEL["Delete raw original"]
-    DEL -.->|happy path| RAW
+      <!-- ============================================================
+           VIEWPORT: every diagram element lives inside this single <g>.
+           Pan/zoom is one transform on #viewport.
+           ============================================================ -->
+      <g id="viewport">
 
-    classDef ram fill:#eef8f1,stroke:#2f7d4f,color:#1c1c1e;
-    classDef disk fill:#fdeeee,stroke:#a23b3b,color:#1c1c1e;
-    class S,R,O ram;
-    class AP,RAW,OUT,P,DEL disk;
-</pre>
-<div class="callout"><strong>The conflict lives in one red box: <code>RAW movie on disk</code>.</strong> It exists in cleartext from the moment iOS finishes recording until our delete runs. Your argument ("we control the lifecycle, we delete it") is exactly the <em>happy-path</em> arrow. The problem is everything that interrupts the happy path:
-<ul style="margin-top:0.5rem">
-  <li><strong>Crash window</strong> &mdash; app crash, OOM kill, or battery death <em>between</em> write and delete leaves the raw movie sitting there. Not a virus. An ordinary Tuesday.</li>
-  <li><strong>Wrong folder = backup leak</strong> &mdash; if that file lands anywhere iCloud/device-backup/Spotlight reaches, it syncs off-device by default. No compromise required.</li>
-  <li><strong>"Delete" isn't "gone"</strong> &mdash; on flash, unlinking leaves the bytes recoverable until overwritten, unless we crypto-shred.</li>
-</ul></div>
-</section>
+      <!-- ================= lane separator + section labels ================= -->
+      <line class="lanediv" x1="470" y1="40" x2="470" y2="780"/>
+      <text class="sectlbl" x="240" y="34" text-anchor="middle">FLOW A &#183; WE GET THE FRAMES</text>
+      <text class="sectsub" x="240" y="52" text-anchor="middle">normal photo &amp; video</text>
+      <text class="sectlbl" x="730" y="34" text-anchor="middle">FLOW B &#183; APPLE OWNS THE PIPELINE</text>
+      <text class="sectsub" x="730" y="52" text-anchor="middle">Cinematic, ProRes, some slow-mo</text>
 
-<section>
-<h2>So: where does the raw original live, per flow?</h2>
-<table>
-  <tr><th>Stage</th><th>Flow A (we get frames)</th><th>Flow B (Apple-owned)</th></tr>
-  <tr><td>Raw frame at capture</td><td class="mem">RAM only</td><td class="mem">inside Apple's pipeline</td></tr>
-  <tr><td>After capture completes</td><td class="mem">RAM, then zeroed</td><td class="disk">cleartext file on disk</td></tr>
-  <tr><td>During obscuring</td><td class="mem">RAM</td><td class="disk">raw still on disk while we work</td></tr>
-  <tr><td>If the app crashes mid-flow</td><td class="mem">gone (RAM cleared)</td><td class="disk">raw original orphaned on disk</td></tr>
-  <tr><td>After "delete"</td><td class="mem">never existed on disk</td><td class="disk">unlinked, recoverable unless crypto-shredded</td></tr>
-</table>
-<p style="margin-top:0.6rem">The entire disagreement is the right-hand column. Flow A is already safe and unblocked. <strong>The camera-parity features that are "on hold" are almost all Flow B.</strong></p>
-</section>
+      <!-- ============================================================
+           FLOW A — left lane (x-centre 240). Every node RAM except the
+           final obscured-only Apple Photos write.
+           ============================================================ -->
+      <!-- solid flow connectors A-lane -->
+      <path class="fl flowedge" data-edge="F1" data-tip="F1" d="M240,116 L240,150" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F2" data-tip="F2" d="M240,218 L240,252" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F3" data-tip="F3" d="M240,320 L240,354" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F4" data-tip="F4" d="M240,422 L240,456" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F5" data-tip="F5" d="M240,524 L240,558" marker-end="url(#flowhead)"/>
 
-<section>
-<h2>Three honest exits for the red box</h2>
-<pre class="mermaid">
-flowchart TB
-    RB["Flow B raw movie<br/>must briefly exist on disk"]
-    RB --> A["(a) Encrypted scratch<br/>NSFileProtectionComplete +<br/>per-file key, backup-excluded,<br/>crypto-shred on delete"]
-    RB --> B["(b) Normal-Mode only<br/>offer the fancy mode ONLY when<br/>nothing needs obscuring (solo shot)"]
-    RB --> C["(c) Don't support it<br/>drop the mode from parity"]
+      <!-- A1 — sensor (IN RAM lane) -->
+      <g class="node-g" data-tip="a1" data-kind="node">
+        <rect class="ram-bg" x="130" y="78" width="220" height="38" rx="9"/>
+        <text class="t" x="252" y="102" text-anchor="middle">camera sensor</text>
+        <circle class="badge" cx="148" cy="97" r="11"/><text class="bt" x="148" y="101" text-anchor="middle">1</text>
+      </g>
 
-    A --> A1["Invariant holds:<br/>no RECOVERABLE CLEARTEXT<br/>original ever persists.<br/>Crash window = encrypted blob,<br/>not a child's face."]
-    B --> B1["Invariant N/A:<br/>nothing to hide,<br/>so nothing to leak."]
-    C --> C1["Invariant trivially holds:<br/>feature never runs."]
+      <!-- A2 — CMSampleBuffer raw frame in RAM -->
+      <g class="node-g" data-tip="a2" data-kind="node">
+        <rect class="ram-bg" x="130" y="150" width="220" height="68" rx="9"/>
+        <text class="tcode" x="252" y="174" text-anchor="middle">CMSampleBuffer</text>
+        <text class="ts" x="252" y="192" text-anchor="middle">raw frame, held in memory</text>
+        <rect class="tagbox-ram" x="294" y="200" width="44" height="13" rx="3"/>
+        <text class="tagram" x="316" y="210" text-anchor="middle">IN RAM</text>
+        <circle class="badge" cx="148" cy="169" r="11"/><text class="bt" x="148" y="173" text-anchor="middle">2</text>
+      </g>
 
-    classDef opt fill:#eef3fb,stroke:#3b6ea2,color:#1c1c1e;
-    classDef res fill:#eef8f1,stroke:#2f7d4f,color:#1c1c1e;
-    class A,B,C opt;
-    class A1,B1,C1 res;
-</pre>
-<div class="good"><strong>The reframe.</strong> Stop defending "no bytes touch disk" (Flow A already gives that for free, Flow B can't). Defend the thing that actually protects a child and survives a DPIA: <strong>no recoverable cleartext original ever persists.</strong> Option (a) lets us write to disk and still honour that &mdash; the crash-window file is an encrypted blob with a key we throw away. That unblocks the parity features without downgrading the brand claim from "cannot exist" to "we promise to delete it."</div>
-</section>
+      <!-- A3 — Vision detect + MobileFaceNet match -->
+      <g class="node-g" data-tip="a3" data-kind="node">
+        <rect class="ram-bg" x="130" y="252" width="220" height="68" rx="9"/>
+        <text class="t" x="252" y="276" text-anchor="middle">detect + match</text>
+        <text class="ts" x="252" y="294" text-anchor="middle">Vision + MobileFaceNet</text>
+        <rect class="tagbox-ram" x="294" y="302" width="44" height="13" rx="3"/>
+        <text class="tagram" x="316" y="312" text-anchor="middle">IN RAM</text>
+        <circle class="badge" cx="148" cy="271" r="11"/><text class="bt" x="148" y="275" text-anchor="middle">3</text>
+      </g>
 
-<section>
-<h2>The decision in front of you</h2>
-<p>For each on-hold parity feature, it's a one-question triage: <em>is this Flow A or Flow B?</em> If A, it was never blocked &mdash; ship it. If B, pick (a), (b), or (c). My hunch is most of your wish-list is Flow B and splits cleanly between (a) and (b), and we only build the encrypted-scratch machinery once.</p>
-<p class="sub" style="margin-bottom:0">Caveat worth verifying before we commit: exactly which named modes are truly "Apple-owned, no frame access" vs. quietly Flow-A-capable. That's a per-mode AVFoundation check, not a guess.</p>
-</section>
+      <!-- A4 — composite blur/icon -->
+      <g class="node-g" data-tip="a4" data-kind="node">
+        <rect class="ram-bg" x="130" y="354" width="220" height="68" rx="9"/>
+        <text class="t" x="252" y="378" text-anchor="middle">composite blur / icon</text>
+        <text class="ts" x="252" y="396" text-anchor="middle">over stranger faces</text>
+        <rect class="tagbox-ram" x="294" y="404" width="44" height="13" rx="3"/>
+        <text class="tagram" x="316" y="414" text-anchor="middle">IN RAM</text>
+        <circle class="badge" cx="148" cy="373" r="11"/><text class="bt" x="148" y="377" text-anchor="middle">4</text>
+      </g>
 
-<script type="module">
-  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
-  mermaid.initialize({ startOnLoad: true, theme: 'neutral', flowchart: { htmlLabels: true, curve: 'basis' } });
+      <!-- A5 — encode obscured frame -->
+      <g class="node-g" data-tip="a5" data-kind="node">
+        <rect class="ram-bg" x="130" y="456" width="220" height="68" rx="9"/>
+        <text class="t" x="252" y="480" text-anchor="middle">encode OBSCURED frame</text>
+        <text class="ts" x="252" y="498" text-anchor="middle">video: AVAssetWriter streams it</text>
+        <rect class="tagbox-ram" x="294" y="506" width="44" height="13" rx="3"/>
+        <text class="tagram" x="316" y="516" text-anchor="middle">IN RAM</text>
+        <circle class="badge" cx="148" cy="475" r="11"/><text class="bt" x="148" y="479" text-anchor="middle">5</text>
+      </g>
+
+      <!-- A6 — Apple Photos obscured-only (disk, but safe) -->
+      <g class="node-g" data-tip="a6" data-kind="node">
+        <rect class="dest-bg" x="130" y="558" width="220" height="68" rx="9"/>
+        <text class="t" x="252" y="582" text-anchor="middle">Apple Photos</text>
+        <text class="ts" x="252" y="600" text-anchor="middle">obscured output only</text>
+        <rect class="tagbox-disk" x="290" y="608" width="48" height="13" rx="3"/>
+        <text class="tagdisk" x="314" y="618" text-anchor="middle">ON DISK</text>
+        <circle class="badge" cx="148" cy="577" r="11"/><text class="bt" x="148" y="581" text-anchor="middle">6</text>
+      </g>
+
+      <!-- A — zeroed → wiped from RAM (dashed access edge off node 2). Safe RAM box → green. -->
+      <g class="node-g" data-tip="awipe" data-kind="node">
+        <rect class="ram-bg" x="44" y="252" width="74" height="48" rx="9"/>
+        <text class="ts" x="81" y="272" text-anchor="middle">wiped</text>
+        <text class="ts" x="81" y="287" text-anchor="middle">from RAM</text>
+      </g>
+      <path class="ac accedge" data-edge="A1" data-tip="A1" d="M130,184 L81,184 L81,252" marker-end="url(#acchead)"/>
+
+      <!-- ============================================================
+           FLOW B — right lane (x-centre 700). Sensor → Apple pipeline →
+           RAW movie ON DISK (the danger node) → read+decode → obscure →
+           write obscured → Apple Photos. Delete = dashed happy-path A2.
+           ============================================================ -->
+      <path class="fl flowedge" data-edge="F6"  data-tip="F6"  d="M700,116 L700,150" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F7"  data-tip="F7"  d="M700,218 L700,252" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F8"  data-tip="F8"  d="M700,334 L700,364" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F9"  data-tip="F9"  d="M700,432 L700,466" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F10" data-tip="F10" d="M700,534 L700,568" marker-end="url(#flowhead)"/>
+
+      <!-- B1 — sensor (IN RAM lane) -->
+      <g class="node-g" data-tip="b1" data-kind="node">
+        <rect class="ram-bg" x="590" y="78" width="220" height="38" rx="9"/>
+        <text class="t" x="712" y="102" text-anchor="middle">camera sensor</text>
+        <circle class="badge" cx="608" cy="97" r="11"/><text class="bt" x="608" y="101" text-anchor="middle">7</text>
+      </g>
+
+      <!-- B2 — Apple capture pipeline -->
+      <g class="node-g" data-tip="b2" data-kind="node">
+        <rect class="ram-bg" x="590" y="150" width="220" height="68" rx="9"/>
+        <text class="t" x="712" y="174" text-anchor="middle">Apple capture pipeline</text>
+        <text class="ts" x="712" y="192" text-anchor="middle">we never see the frames</text>
+        <rect class="tagbox-ram" x="754" y="200" width="44" height="13" rx="3"/>
+        <text class="tagram" x="776" y="210" text-anchor="middle">IN RAM</text>
+        <circle class="badge" cx="608" cy="169" r="11"/><text class="bt" x="608" y="173" text-anchor="middle">8</text>
+      </g>
+
+      <!-- B3 — FINISHED RAW MOVIE ON DISK (the danger node, --leave) -->
+      <g class="node-g" data-tip="b3" data-kind="leave">
+        <rect class="leave-bg" x="582" y="248" width="236" height="86" rx="9"/>
+        <text class="t" x="712" y="272" text-anchor="middle">FINISHED raw movie</text>
+        <text class="ts" x="712" y="290" text-anchor="middle" fill="#e0a987">written to disk by iOS &#183; unobscured</text>
+        <text class="ts" x="712" y="307" text-anchor="middle" fill="#e0a987">&#9888; the one box that holds a raw frame</text>
+        <rect class="tagbox-disk" x="688" y="314" width="48" height="14" rx="3"/>
+        <text class="tagdisk" x="712" y="324" text-anchor="middle">ON DISK</text>
+        <circle class="badge-leave" cx="600" cy="267" r="11"/><text class="bt" x="600" y="271" text-anchor="middle">9</text>
+      </g>
+
+      <!-- B4 — read back + decode -->
+      <g class="node-g" data-tip="b4" data-kind="node">
+        <rect class="ram-bg" x="590" y="364" width="220" height="68" rx="9"/>
+        <text class="t" x="712" y="388" text-anchor="middle">read back + decode</text>
+        <text class="ts" x="712" y="406" text-anchor="middle">we pull the file in</text>
+        <rect class="tagbox-ram" x="754" y="414" width="44" height="13" rx="3"/>
+        <text class="tagram" x="776" y="424" text-anchor="middle">IN RAM</text>
+        <circle class="badge" cx="608" cy="383" r="11"/><text class="bt" x="608" y="387" text-anchor="middle">10</text>
+      </g>
+
+      <!-- B5 — detect + obscure each frame -->
+      <g class="node-g" data-tip="b5" data-kind="node">
+        <rect class="ram-bg" x="590" y="466" width="220" height="68" rx="9"/>
+        <text class="t" x="712" y="490" text-anchor="middle">detect + obscure</text>
+        <text class="ts" x="712" y="508" text-anchor="middle">each frame in turn</text>
+        <rect class="tagbox-ram" x="754" y="516" width="44" height="13" rx="3"/>
+        <text class="tagram" x="776" y="526" text-anchor="middle">IN RAM</text>
+        <circle class="badge" cx="608" cy="485" r="11"/><text class="bt" x="608" y="489" text-anchor="middle">11</text>
+      </g>
+
+      <!-- B6 — write OBSCURED movie (ON DISK, but obscured-only → calm red) -->
+      <g class="node-g" data-tip="b6" data-kind="node">
+        <rect class="dest-bg" x="590" y="568" width="220" height="68" rx="9"/>
+        <text class="t" x="712" y="592" text-anchor="middle">write OBSCURED movie</text>
+        <text class="ts" x="712" y="610" text-anchor="middle">the safe copy</text>
+        <rect class="tagbox-disk" x="750" y="618" width="48" height="13" rx="3"/>
+        <text class="tagdisk" x="774" y="628" text-anchor="middle">ON DISK</text>
+        <circle class="badge" cx="608" cy="587" r="11"/><text class="bt" x="608" y="591" text-anchor="middle">12</text>
+      </g>
+
+      <!-- B7 — Apple Photos -->
+      <g class="node-g" data-tip="b7" data-kind="node">
+        <rect class="dest-bg" x="590" y="676" width="220" height="60" rx="9"/>
+        <text class="t" x="712" y="700" text-anchor="middle">Apple Photos</text>
+        <rect class="tagbox-disk" x="688" y="710" width="48" height="13" rx="3"/>
+        <text class="tagdisk" x="712" y="720" text-anchor="middle">ON DISK</text>
+        <circle class="badge" cx="608" cy="695" r="11"/><text class="bt" x="608" y="699" text-anchor="middle">13</text>
+      </g>
+
+      <!-- B6 → Apple Photos solid (F11) -->
+      <path class="fl flowedge" data-edge="F11" data-tip="F11" d="M700,636 L700,676" marker-end="url(#flowhead)"/>
+
+      <!-- A2: delete (happy path) — dashed access edge from write-obscured (12)
+           back up to the RAW movie (9), down the right edge then across. -->
+      <path class="ac accedge" data-edge="A2" data-tip="A2"
+            d="M810,602 L884,602 L884,291 L818,291" marker-end="url(#acchead)"/>
+      <text class="nd" x="892" y="446" text-anchor="middle" transform="rotate(90 892 446)">delete (happy path)</text>
+
+      <!-- ============================================================
+           THREE HONEST EXITS — branch off the Flow-B RAW node (9).
+           Fans down-left into three option columns, each with a result.
+           ============================================================ -->
+      <text class="sectlbl" x="430" y="852" text-anchor="middle">THREE HONEST EXITS FOR THE ON-DISK RAW BOX</text>
+
+      <!-- branch trunk from node 9 down to the fan bar -->
+      <path class="fl flowedge" data-edge="F12" data-tip="F12" d="M582,300 L430,300 L430,876 L162,876 L162,902" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F13" data-tip="F13" d="M430,876 L500,876 L500,902" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F14" data-tip="F14" d="M430,876 L838,876 L838,902" marker-end="url(#flowhead)"/>
+
+      <!-- option (a) — encrypted scratch -->
+      <g class="node-g" data-tip="opta" data-kind="node">
+        <rect class="node-bg" x="44" y="902" width="236" height="86" rx="9"/>
+        <text class="t" x="162" y="926" text-anchor="middle">(a) encrypted scratch</text>
+        <text class="ts" x="162" y="945" text-anchor="middle">NSFileProtectionComplete +</text>
+        <text class="ts" x="162" y="961" text-anchor="middle">per-file key, backup-excluded,</text>
+        <text class="ts" x="162" y="977" text-anchor="middle">crypto-shred on delete</text>
+      </g>
+      <!-- option (b) — Normal-Mode only -->
+      <g class="node-g" data-tip="optb" data-kind="node">
+        <rect class="node-bg" x="382" y="902" width="236" height="86" rx="9"/>
+        <text class="t" x="500" y="926" text-anchor="middle">(b) Normal-Mode only</text>
+        <text class="ts" x="500" y="945" text-anchor="middle">offer the fancy mode ONLY</text>
+        <text class="ts" x="500" y="961" text-anchor="middle">when nothing needs obscuring</text>
+        <text class="ts" x="500" y="977" text-anchor="middle">(a solo shot)</text>
+      </g>
+      <!-- option (c) — don't support it -->
+      <g class="node-g" data-tip="optc" data-kind="node">
+        <rect class="node-bg" x="720" y="902" width="236" height="86" rx="9"/>
+        <text class="t" x="838" y="926" text-anchor="middle">(c) don't support it</text>
+        <text class="ts" x="838" y="945" text-anchor="middle">drop the mode from parity</text>
+        <text class="ts" x="838" y="970" text-anchor="middle">&mdash;</text>
+      </g>
+
+      <!-- result connectors -->
+      <path class="fl flowedge" data-edge="F15" data-tip="F15" d="M162,988 L162,1024" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F16" data-tip="F16" d="M500,988 L500,1024" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F17" data-tip="F17" d="M838,988 L838,1024" marker-end="url(#flowhead)"/>
+
+      <!-- result (a) -->
+      <g class="node-g" data-tip="resa" data-kind="node">
+        <rect class="res-bg" x="44" y="1024" width="236" height="92" rx="9"/>
+        <text class="t" x="162" y="1048" text-anchor="middle" style="font-size:12.5px">invariant holds</text>
+        <text class="ts" x="162" y="1067" text-anchor="middle">no RECOVERABLE CLEARTEXT</text>
+        <text class="ts" x="162" y="1083" text-anchor="middle">original ever persists &#183; crash</text>
+        <text class="ts" x="162" y="1099" text-anchor="middle">window = encrypted blob</text>
+      </g>
+      <!-- result (b) -->
+      <g class="node-g" data-tip="resb" data-kind="node">
+        <rect class="res-bg" x="382" y="1024" width="236" height="92" rx="9"/>
+        <text class="t" x="500" y="1048" text-anchor="middle" style="font-size:12.5px">invariant N/A</text>
+        <text class="ts" x="500" y="1071" text-anchor="middle">nothing to hide,</text>
+        <text class="ts" x="500" y="1087" text-anchor="middle">so nothing to leak</text>
+      </g>
+      <!-- result (c) -->
+      <g class="node-g" data-tip="resc" data-kind="node">
+        <rect class="res-bg" x="720" y="1024" width="236" height="92" rx="9"/>
+        <text class="t" x="838" y="1048" text-anchor="middle" style="font-size:12.5px">invariant trivially holds</text>
+        <text class="ts" x="838" y="1079" text-anchor="middle">the feature never runs</text>
+      </g>
+
+      <!-- connector reference badges injected here by script, inside #viewport -->
+      <g id="edgeBadges"></g>
+
+      </g><!-- /#viewport -->
+    </svg>
+  </div>
+
+  <!-- ===================== LEGEND + TABLE ===================== -->
+  <div class="row">
+    <div class="card legend">
+      <h2 class="h">How to read it</h2>
+      <ul style="padding-left:18px;margin:0">
+        <li><b>Two lanes.</b> Left = <b>Flow A</b> (we get the frames). Right = <b>Flow B</b> (Apple owns the pipeline). Steps 1&ndash;6 are Flow A, 7&ndash;13 Flow B; the branch below is the three exits.</li>
+        <li>Every node carries a tag: <span class="pill ram">in RAM</span> (memory only) or <span class="pill disk">on disk</span> (survives a crash). The guarantee is only ever threatened by an on-disk box holding a <i>raw</i> frame.</li>
+        <li><b>Colour is the axis &mdash; where the unobscured frame lives:</b>
+          <ul style="margin:6px 0 0;padding-left:18px;list-style:none">
+            <li><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:var(--ram);vertical-align:-1px;margin-right:7px"></span><span style="color:var(--ram);font-weight:700">green = in RAM</span> &mdash; safe, never persists; a power-cut wipes it.</li>
+            <li><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:var(--disk);vertical-align:-1px;margin-right:7px"></span><span style="color:var(--disk);font-weight:700">red = on disk</span> &mdash; persists / risk. The obscured outputs are red but desaturated: on disk, yet only safe data.</li>
+            <li><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:var(--leave);vertical-align:-1px;margin-right:7px"></span><span class="warmkey">warm &#9888; = the one cleartext raw original on disk</span> &mdash; node 9, the whole conflict.</li>
+          </ul>
+          (Greyscale-safe: the pills and box shape carry the same meaning with no colour at all.)
+        </li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge; <span class="key">A#</span> = a dashed access edge (the zeroing in Flow A, the delete in Flow B). Round number = a step.</li>
+        <li>Node <b>9</b>, the <span class="warmkey">warm-outlined</span> <code>FINISHED raw movie</code>, is the whole conflict &mdash; the one on-disk box that holds an unobscured frame. Its warmer outline marks "this is where safety can leak", not an action colour.</li>
+        <li><b>Line-jumps:</b> where a connector hops over another with a little arc, the two lines cross but do <i>not</i> connect.</li>
+        <li><b>Pan &amp; zoom:</b> +/&minus; buttons, or scroll / pinch over the diagram; drag the background to pan; <b>Reset</b> restores the default view.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2 class="h">Where the raw original lives, per flow</h2>
+      <table>
+        <tr><th>Stage</th><th>Flow A <span style="font-weight:400;text-transform:none;letter-spacing:0">(we get frames)</span></th><th>Flow B <span style="font-weight:400;text-transform:none;letter-spacing:0">(Apple-owned)</span></th></tr>
+        <tr><td class="stage-c">Raw frame at capture</td><td class="ramcol"><span class="pill ram">RAM only</span></td><td class="diskcol">inside Apple's pipeline</td></tr>
+        <tr><td class="stage-c">After capture completes</td><td class="ramcol">RAM, then zeroed</td><td class="diskcol"><span class="pill disk">cleartext file on disk</span></td></tr>
+        <tr><td class="stage-c">During obscuring</td><td class="ramcol">RAM</td><td class="diskcol">raw still on disk while we work</td></tr>
+        <tr><td class="stage-c">If the app crashes mid-flow</td><td class="ramcol">gone (RAM cleared)</td><td class="diskcol">raw original orphaned on disk</td></tr>
+        <tr><td class="stage-c">After "delete"</td><td class="ramcol">never existed on disk</td><td class="diskcol">unlinked, recoverable unless crypto-shredded</td></tr>
+      </table>
+      <p style="color:var(--dim);font-size:12px;margin:10px 0 0">The entire disagreement is the right-hand column. Flow A is already safe and unblocked &mdash; <b style="color:var(--ink)">the camera-parity features on hold are almost all Flow B.</b></p>
+    </div>
+  </div>
+
+  <!-- ===================== ARGUMENT CALLOUTS ===================== -->
+  <div class="prose">
+    <div class="arg clean">
+      <h3>Clean &mdash; Flow A</h3>
+      <p>The only thing that ever hits disk in Flow A is the obscured output (and for video, <code>AVAssetWriter</code> &mdash; AVFoundation's streaming movie-writer &mdash; streams the obscured movie to disk as it records, still obscured). The raw frame lives and dies in RAM. <b>"Originals never persist" is a literal architectural fact here, not a promise. No change needed.</b></p>
+    </div>
+    <div class="arg conflict">
+      <h3>The conflict &mdash; one box, <code>RAW movie on disk</code></h3>
+      <p>It exists in cleartext from the moment iOS finishes recording until our delete runs. "We control the lifecycle, we delete it" is exactly the <span class="warm">happy-path</span> arrow. The problem is everything that interrupts it:</p>
+      <ul>
+        <li><b>Crash window</b> &mdash; an app crash, OOM kill (Out-Of-Memory: iOS terminates the app to reclaim memory), or battery death <i>between</i> write and delete leaves the raw movie sitting there. Not a virus. An ordinary Tuesday.</li>
+        <li><b>Wrong folder = backup leak</b> &mdash; if that file lands anywhere iCloud / device-backup / Spotlight reaches, it syncs off-device by default. No compromise required.</li>
+        <li><b>"Delete" isn't "gone"</b> &mdash; on flash storage, unlinking leaves the bytes recoverable until overwritten, unless we crypto-shred (throw away the only decryption key, so the ciphertext is instantly unreadable).</li>
+      </ul>
+    </div>
+    <div class="arg reframe">
+      <h3>The reframe</h3>
+      <p>Stop defending <b>"no bytes touch disk"</b> &mdash; Flow A already gives that for free, and Flow B can't. Defend the thing that actually protects a child and survives a <b>DPIA</b> (Data Protection Impact Assessment &mdash; the formal privacy-risk review a regulator expects): <b class="gold">no recoverable cleartext original ever persists.</b></p>
+      <p>Option (a) lets us write to disk and still honour that &mdash; the crash-window file is an encrypted blob with a key we throw away. That unblocks the parity features without downgrading the brand claim from "cannot exist" to "we promise to delete it."</p>
+    </div>
+    <div class="arg">
+      <h3>The decision in front of you</h3>
+      <p>For each on-hold parity feature, it's a one-question triage: <i>is this Flow A or Flow B?</i> If A, it was never blocked &mdash; ship it. If B, pick (a), (b), or (c). My hunch: most of the wish-list is Flow B and splits cleanly between (a) and (b), and we build the encrypted-scratch machinery once.</p>
+      <p>Caveat worth verifying before we commit: exactly which named modes are truly "Apple-owned, no frame access" vs. quietly Flow-A-capable. That's a per-mode <b>AVFoundation</b> (Apple's audio/video capture framework) check, not a guess.</p>
+    </div>
+  </div>
+
+  <div id="tip" role="tooltip" aria-hidden="true"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ============================================================
+     1) TOOLTIP CONTENT — every tooltip is self-contained:
+        each acronym is expanded inline the first time it appears
+        within that tooltip.
+     ============================================================ */
+  var TIPS = {
+    /* ---- Flow A nodes ---- */
+    a1: { n:"1", title:"Camera sensor (Flow A)", body:
+      "The hardware sensor in the normal photo / video path. AVFoundation (Apple's audio/video capture framework) is configured so each frame comes to us, rather than being handed off to a closed Apple pipeline." },
+
+    a2: { n:"2", title:"CMSampleBuffer — raw frame IN RAM", body:
+      "AVFoundation delivers each frame as a CMSampleBuffer (Apple's in-memory container for one media sample — a single video/photo frame plus its timing) directly into memory, before anything is written. IN RAM = it exists only in memory; a power-cut wipes it. This is the strongest posture: the raw frame never reaches a file." },
+
+    a3: { n:"3", title:"Detect + match IN RAM", body:
+      "Vision (Apple's on-device image-analysis framework) finds every face; MobileFaceNet (a small face-recognition model) turns each into a numeric signature and matches it to your roster. All in memory — strangers are flagged to obscure and their signatures zeroed immediately." },
+
+    a4: { n:"4", title:"Composite blur / icon IN RAM", body:
+      "The blur or icon is painted over each stranger face while the frame is still in memory. Nothing has touched disk yet." },
+
+    a5: { n:"5", title:"Encode OBSCURED frame IN RAM", body:
+      "Only the already-obscured frame is encoded. For video, AVAssetWriter (AVFoundation's streaming movie-writer) streams that obscured movie to disk as it records — what hits disk is obscured, frame by frame." },
+
+    a6: { n:"6", title:"Apple Photos — obscured only ON DISK", body:
+      "The obscured result is written to Apple Photos. ON DISK = it persists, but it was never the raw frame — only the safe, obscured output. The raw original never existed as a file." },
+
+    awipe: { title:"Wiped from RAM", body:
+      "Once the obscured frame is produced, the raw CMSampleBuffer (Apple's in-memory frame container) is zeroed and released from memory. There is nothing left to recover — the original is gone the instant the work finishes." },
+
+    /* ---- Flow B nodes ---- */
+    b1: { n:"7", title:"Camera sensor (Flow B)", body:
+      "The same hardware sensor, but feeding one of Apple's closed capture modes — Cinematic, ProRes (Apple's high-quality video codec), some slow-mo. These run end-to-end in Apple's hardware pipeline for speed and quality, so we don't get clean per-frame access mid-flight." },
+
+    b2: { n:"8", title:"Apple capture pipeline — we never see the frames", body:
+      "iOS runs the whole capture in hardware. We get no usable per-frame hook while it records — the frames stay inside Apple's pipeline until it finishes and hands us a file. (Shown IN RAM because nothing of ours has persisted yet; the danger is the next box.)" },
+
+    b3: { n:"9", title:"FINISHED raw movie — ON DISK (the conflict)", kind:"leave", body:
+      "This is the entire problem. iOS writes a FINISHED movie file to disk with unobscured faces in it, before we can touch it. ON DISK = it survives a crash, a reboot, a battery-pull. It is cleartext from the moment recording finishes until our delete runs. Every honest exit (a)/(b)/(c) is about this one box." },
+
+    b4: { n:"10", title:"Read back + decode IN RAM", body:
+      "To obscure Flow B, we read the finished file back off disk and decode it into memory. The raw file is still sitting on disk while we do this." },
+
+    b5: { n:"11", title:"Detect + obscure each frame IN RAM", body:
+      "Vision (Apple's image-analysis framework) + MobileFaceNet (a small face-recognition model) detect and obscure each decoded frame in memory — same logic as Flow A, just after the fact. The raw original is still on disk throughout." },
+
+    b6: { n:"12", title:"Write OBSCURED movie ON DISK", body:
+      "We write a new, safe, obscured movie to disk. ON DISK, but safe — it has no unobscured faces. With this in hand, the delete of the raw original (the dashed happy-path edge A2) can run." },
+
+    b7: { n:"13", title:"Apple Photos (Flow B)", body:
+      "The obscured movie is written to Apple Photos. ON DISK and safe. The raw original should be deleted by now — but only on the happy path." },
+
+    /* ---- three exits ---- */
+    opta: { title:"(a) Encrypted scratch", body:
+      "Write the unavoidable raw file as encrypted scratch: NSFileProtectionComplete (iOS file-encryption class that keeps a file unreadable while the device is locked) + a per-file key, excluded from backup, and crypto-shred on delete (throw away the only key so the bytes are instantly unreadable, not merely unlinked)." },
+
+    optb: { title:"(b) Normal-Mode only", body:
+      "Offer the fancy Apple-owned mode ONLY when nothing needs obscuring — a solo shot with no strangers in frame. If there is nothing to hide, the on-disk raw file leaks nothing." },
+
+    optc: { title:"(c) Don't support it", body:
+      "Drop the mode from camera parity entirely. The feature never runs, so the conflicting on-disk box never exists." },
+
+    resa: { title:"Result of (a) — invariant holds", body:
+      "No RECOVERABLE CLEARTEXT original ever persists. The crash-window file is an encrypted blob with a key we throw away — not a child's face. This is the option that unblocks parity features without weakening the brand claim." },
+
+    resb: { title:"Result of (b) — invariant N/A", body:
+      "Nothing to hide, so nothing to leak. If the mode only runs when no obscuring is needed, the on-disk raw file is a solo shot with no strangers in it." },
+
+    resc: { title:"Result of (c) — invariant trivially holds", body:
+      "The feature never runs, so the conflicting on-disk box is never created. Safe by omission — at the cost of the mode." },
+
+    /* ---- Flow A flow edges ---- */
+    F1: { n:"F1", edge:true, title:"flow F1 · sensor → CMSampleBuffer", body:
+      "Solid flow edge. The sensor frame arrives as an in-memory CMSampleBuffer (Apple's in-memory frame container) — straight into RAM, never a file." },
+    F2: { n:"F2", edge:true, title:"flow F2 · CMSampleBuffer → detect + match", body:
+      "Solid flow edge. The in-memory frame is handed to Vision + MobileFaceNet for face detection and recognition — still in RAM." },
+    F3: { n:"F3", edge:true, title:"flow F3 · detect → composite", body:
+      "Solid flow edge. Recognition results drive the blur/icon composite over stranger faces, in RAM." },
+    F4: { n:"F4", edge:true, title:"flow F4 · composite → encode obscured", body:
+      "Solid flow edge. The obscured frame is encoded — and for video streamed via AVAssetWriter (AVFoundation's movie-writer) — still obscured." },
+    F5: { n:"F5", edge:true, title:"flow F5 · encode → Apple Photos", body:
+      "Solid flow edge. Only the obscured output is written to Apple Photos. The single thing that ever hits disk in Flow A." },
+
+    /* ---- Flow B flow edges ---- */
+    F6: { n:"F6", edge:true, title:"flow F6 · sensor → Apple pipeline", body:
+      "Solid flow edge. The sensor feeds Apple's closed capture pipeline (Cinematic / ProRes / some slow-mo) — we get no per-frame hook." },
+    F7: { n:"F7", edge:true, title:"flow F7 · Apple pipeline → raw movie on disk", body:
+      "Solid flow edge. iOS finishes the capture and writes a FINISHED raw movie file to disk, unobscured. This is the edge into the conflict." },
+    F8: { n:"F8", edge:true, title:"flow F8 · raw movie → read back + decode", body:
+      "Solid flow edge. To obscure it, we read the finished raw file back off disk and decode it into memory." },
+    F9: { n:"F9", edge:true, title:"flow F9 · decode → detect + obscure", body:
+      "Solid flow edge. Each decoded frame is detected and obscured in RAM — the raw original still on disk." },
+    F10:{ n:"F10", edge:true, title:"flow F10 · obscure → write obscured movie", body:
+      "Solid flow edge. The obscured frames are written out as a new, safe movie file." },
+    F11:{ n:"F11", edge:true, title:"flow F11 · write obscured → Apple Photos", body:
+      "Solid flow edge. The safe obscured movie is written to Apple Photos." },
+
+    /* ---- branch edges ---- */
+    F12:{ n:"F12", edge:true, title:"flow F12 · raw box → exit (a)", body:
+      "Solid flow edge. The branch trunk from the conflicting raw-movie box down to exit (a), encrypted scratch." },
+    F13:{ n:"F13", edge:true, title:"flow F13 · raw box → exit (b)", body:
+      "Solid flow edge. Branch arm to exit (b), Normal-Mode only." },
+    F14:{ n:"F14", edge:true, title:"flow F14 · raw box → exit (c)", body:
+      "Solid flow edge. Branch arm to exit (c), don't support the mode." },
+    F15:{ n:"F15", edge:true, title:"flow F15 · (a) → its result", body:
+      "Solid flow edge. Exit (a) leads to: no recoverable cleartext original ever persists." },
+    F16:{ n:"F16", edge:true, title:"flow F16 · (b) → its result", body:
+      "Solid flow edge. Exit (b) leads to: invariant N/A — nothing to hide, nothing to leak." },
+    F17:{ n:"F17", edge:true, title:"flow F17 · (c) → its result", body:
+      "Solid flow edge. Exit (c) leads to: invariant trivially holds — the feature never runs." },
+
+    /* ---- dashed access edges ---- */
+    A1: { n:"A1", edge:true, title:"access A1 · zeroed → wiped from RAM", body:
+      "Dashed access edge. After the obscured frame is produced, the raw CMSampleBuffer (Apple's in-memory frame container) is zeroed and freed — nothing is left to recover. This is why Flow A's original never persists." },
+    A2: { n:"A2", edge:true, title:"access A2 · delete (happy path) → raw movie", body:
+      "Dashed access edge. Once the obscured movie is written, we delete the raw original. This is the HAPPY path only — a crash, a wrong backup folder, or an unlinked-but-recoverable delete all break it. That gap is the whole argument for encrypted scratch." }
+  };
+
+  /* ============================================================
+     2) HOVER TOOLTIP SYSTEM — positioned HTML div (not SVG <title>)
+     ============================================================ */
+  var tip = document.getElementById('tip');
+  var current = null;
+
+  function showTip(key, evt){
+    var data = TIPS[key];
+    if(!data){ return; }
+    var numClass = 'num' + (data.edge ? ' edge' : '');
+    var numHtml = data.n ? '<span class="'+numClass+'">'+escapeHtml(data.n)+'</span>' : '';
+    tip.className = 'show' + (data.kind === 'leave' ? ' kind-leave' : '');
+    tip.innerHTML =
+      '<div class="tt-title">'+numHtml+escapeHtml(data.title)+'</div>'+
+      '<div class="tt-body">'+escapeHtml(data.body)+'</div>';
+    tip.setAttribute('aria-hidden','false');
+    positionTip(evt);
+  }
+  function hideTip(){
+    tip.className = '';
+    tip.setAttribute('aria-hidden','true');
+    current = null;
+  }
+  function positionTip(evt){
+    var pad = 16;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = evt.clientX + 18;
+    var y = evt.clientY + 18;
+    if(x + tw + pad > window.innerWidth){ x = evt.clientX - tw - 18; }
+    if(x < pad){ x = pad; }
+    if(y + th + pad > window.innerHeight){ y = evt.clientY - th - 18; }
+    if(y < pad){ y = pad; }
+    tip.style.left = x + 'px';
+    tip.style.top  = y + 'px';
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+
+  function wireTip(el, key, role){
+    el.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
+    el.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
+    el.addEventListener('mouseleave', hideTip);
+    el.setAttribute('tabindex','0');
+    el.setAttribute('role', role || 'img');
+    var d = TIPS[key];
+    if(d){ el.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
+    el.addEventListener('focus', function(){
+      var r = el.getBoundingClientRect();
+      showTip(key, { clientX:r.left + r.width/2, clientY:r.top + r.height/2 });
+    });
+    el.addEventListener('blur', hideTip);
+  }
+
+  var groups = document.querySelectorAll('#diagram g.node-g');
+  Array.prototype.forEach.call(groups, function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
+  });
+
+  /* ============================================================
+     3) CONNECTOR REFERENCE BADGES (square) — computed from the
+        ORIGINAL path geometry, BEFORE the line-jump rebuild.
+     ============================================================ */
+  var svg = document.getElementById('diagram');
+  var badgeLayer = document.getElementById('edgeBadges');
+
+  function parsePts(d){
+    var pts = [];
+    var re = /([ML])\s*(-?\d+(?:\.\d+)?)[ ,]+(-?\d+(?:\.\d+)?)/g, m;
+    while((m = re.exec(d))){ pts.push({x:parseFloat(m[2]), y:parseFloat(m[3])}); }
+    return pts;
+  }
+  function segsOf(pts){
+    var segs = [];
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      if(Math.abs(a.x-b.x) < 0.01 || Math.abs(a.y-b.y) < 0.01){
+        segs.push({a:a, b:b,
+          horiz: Math.abs(a.y-b.y) < 0.01,
+          vert:  Math.abs(a.x-b.x) < 0.01});
+      }
+    }
+    return segs;
+  }
+  function badgeAnchor(pts){
+    var segs = segsOf(pts);
+    if(!segs.length){
+      var a0 = pts[0], b0 = pts[pts.length-1];
+      return { x:(a0.x+b0.x)/2, y:(a0.y+b0.y)/2 };
+    }
+    var best = segs[0], bestLen = -1;
+    segs.forEach(function(s){
+      var len = s.horiz ? Math.abs(s.b.x-s.a.x) : Math.abs(s.b.y-s.a.y);
+      if(len > bestLen){ bestLen = len; best = s; }
+    });
+    return { x:(best.a.x+best.b.x)/2, y:(best.a.y+best.b.y)/2 };
+  }
+
+  var EDGE_W = 19, EDGE_H = 15;
+
+  function makeEdgeBadge(p, label, isFlow, tipKey){
+    var g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','edge-g');
+    g.setAttribute('data-tip', tipKey);
+    var rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x', (p.x - EDGE_W/2).toFixed(1));
+    rect.setAttribute('y', (p.y - EDGE_H/2).toFixed(1));
+    rect.setAttribute('width', EDGE_W);
+    rect.setAttribute('height', EDGE_H);
+    rect.setAttribute('rx', 3);
+    rect.setAttribute('class', 'ebadge-bg ' + (isFlow ? 'ebadge-flow' : 'ebadge-acc'));
+    var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + 3.5).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('class', 'ebt ' + (isFlow ? 'ebt-flow' : 'ebt-acc'));
+    txt.textContent = label;
+    g.appendChild(rect);
+    g.appendChild(txt);
+    return g;
+  }
+
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p){
+      var label = p.getAttribute('data-edge');
+      var tipKey = p.getAttribute('data-tip');
+      if(!label){ return; }
+      var isFlow = p.classList.contains('flowedge');
+      var pts = parsePts(p.getAttribute('d'));
+      var anchor = badgeAnchor(pts);
+      var badge = makeEdgeBadge(anchor, label, isFlow, tipKey);
+      badgeLayer.appendChild(badge);
+      wireTip(badge, tipKey, 'img');
+    });
+
+  /* ============================================================
+     4) LINE-JUMPS — post-process every orthogonal connector.
+        Runs AFTER badges (it mutates each path's "d").
+     ============================================================ */
+  function crossHV(h, v){
+    var hx1 = Math.min(h.a.x, h.b.x), hx2 = Math.max(h.a.x, h.b.x);
+    var hy  = h.a.y;
+    var vy1 = Math.min(v.a.y, v.b.y), vy2 = Math.max(v.a.y, v.b.y);
+    var vx  = v.a.x;
+    var eps = 2;
+    var insideH = vx > hx1 + eps && vx < hx2 - eps;
+    var insideV = hy > vy1 + eps && hy < vy2 - eps;
+    if(insideH && insideV){ return {x:vx, y:hy}; }
+    return null;
+  }
+
+  var edges = [];
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p, idx){
+      var d = p.getAttribute('d');
+      var pts = parsePts(d);
+      edges.push({ el:p, idx:idx, pts:pts, segs:segsOf(pts) });
+    });
+
+  var R = 7;
+
+  edges.forEach(function(later){
+    var hops = [];
+    later.segs.forEach(function(ls, si){
+      edges.forEach(function(earlier){
+        if(earlier.idx >= later.idx){ return; }
+        earlier.segs.forEach(function(es){
+          var cp = null;
+          if(ls.horiz && es.vert){ cp = crossHV(ls, es); }
+          else if(ls.vert && es.horiz){ cp = crossHV(es, ls); }
+          if(cp){
+            var onH = ls.horiz && Math.abs(cp.y - ls.a.y) < 0.5 &&
+                      cp.x > Math.min(ls.a.x,ls.b.x)+0.5 && cp.x < Math.max(ls.a.x,ls.b.x)-0.5;
+            var onV = ls.vert && Math.abs(cp.x - ls.a.x) < 0.5 &&
+                      cp.y > Math.min(ls.a.y,ls.b.y)+0.5 && cp.y < Math.max(ls.a.y,ls.b.y)-0.5;
+            if(onH || onV){ hops.push({segIndex:si, point:cp, horiz:ls.horiz}); }
+          }
+        });
+      });
+    });
+    if(hops.length){ rebuildWithHops(later, hops); }
+  });
+
+  function rebuildWithHops(edge, hops){
+    var pts = edge.pts;
+    var bySeg = {};
+    hops.forEach(function(h){
+      (bySeg[h.segIndex] = bySeg[h.segIndex] || []).push(h);
+    });
+
+    var d = 'M' + fmt(pts[0]);
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      var segHops = bySeg[i];
+      if(!segHops || !segHops.length){
+        d += ' L' + fmt(b);
+        continue;
+      }
+      var horiz = Math.abs(a.y-b.y) < 0.01;
+      var dir = horiz ? Math.sign(b.x-a.x) : Math.sign(b.y-a.y);
+      var seen = {};
+      segHops = segHops.filter(function(h){
+        var k = Math.round(h.point.x)+','+Math.round(h.point.y);
+        if(seen[k]) return false; seen[k]=1; return true;
+      }).sort(function(p,q){
+        return horiz ? (p.point.x-q.point.x)*dir : (p.point.y-q.point.y)*dir;
+      });
+      segHops.forEach(function(h){
+        if(horiz){
+          var preX = h.point.x - dir*R;
+          var postX = h.point.x + dir*R;
+          d += ' L' + fmt({x:preX, y:a.y});
+          var sweep = dir > 0 ? 1 : 0;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + fmt({x:postX, y:a.y});
+        } else {
+          var preY = h.point.y - dir*R;
+          var postY = h.point.y + dir*R;
+          d += ' L' + fmt({x:a.x, y:preY});
+          var sweepV = dir > 0 ? 0 : 1;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweepV + ' ' + fmt({x:a.x, y:postY});
+        }
+      });
+      d += ' L' + fmt(b);
+    }
+    edge.el.setAttribute('d', d);
+  }
+  function fmt(p){ return (Math.round(p.x*100)/100) + ',' + (Math.round(p.y*100)/100); }
+
+  /* ============================================================
+     5) PAN + ZOOM — one transform on #viewport.
+     ============================================================ */
+  var viewport = document.getElementById('viewport');
+  var zoomLevelEl = document.getElementById('zoomLevel');
+
+  var VB_W = 1180, VB_H = 1200;
+  var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
+  var state = { s:1, tx:0, ty:0 };
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function applyTransform(){
+    viewport.setAttribute('transform',
+      'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
+    zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
+    svg.setAttribute('aria-label',
+      'Two-lane disk-lifecycle dataflow, Flow A and Flow B, with a three-exit branch. Zoom ' + Math.round(state.s*100) + ' percent.');
+  }
+  function r2(n){ return Math.round(n*100)/100; }
+  function r4(n){ return Math.round(n*10000)/10000; }
+
+  function clientToUser(clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    var ux = (clientX - rect.left) / rect.width  * VB_W;
+    var uy = (clientY - rect.top)  / rect.height * VB_H;
+    return { x:(ux - state.tx) / state.s, y:(uy - state.ty) / state.s };
+  }
+
+  function zoomBy(factor, clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    if(clientX == null){ clientX = rect.left + rect.width/2; }
+    if(clientY == null){ clientY = rect.top  + rect.height/2; }
+    var fx = (clientX - rect.left) / rect.width  * VB_W;
+    var fy = (clientY - rect.top)  / rect.height * VB_H;
+    var newS = clamp(state.s * factor, MIN_S, MAX_S);
+    if(newS === state.s){ return; }
+    var cx = (fx - state.tx) / state.s;
+    var cy = (fy - state.ty) / state.s;
+    state.tx = fx - cx * newS;
+    state.ty = fy - cy * newS;
+    state.s  = newS;
+    applyTransform();
+  }
+
+  function resetView(){
+    state.s = 1; state.tx = 0; state.ty = 0;
+    applyTransform();
+  }
+
+  document.getElementById('zoomIn').addEventListener('click', function(){ zoomBy(STEP); });
+  document.getElementById('zoomOut').addEventListener('click', function(){ zoomBy(1/STEP); });
+  document.getElementById('zoomReset').addEventListener('click', resetView);
+
+  svg.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? STEP : 1/STEP;
+    factor = Math.pow(factor, Math.min(1, Math.abs(e.deltaY)/100 + 0.25));
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive:false });
+
+  /* ============================================================
+     6) DRAG-TO-PAN
+     ============================================================ */
+  var panning = false, panStart = null, moved = false;
+
+  svg.classList.add('grab');
+
+  function isInteractive(target){
+    return !!(target.closest && (target.closest('g.node-g') || target.closest('g.edge-g')));
+  }
+
+  svg.addEventListener('pointerdown', function(e){
+    if(e.button !== 0) return;
+    if(isInteractive(e.target)) return;
+    panning = true; moved = false;
+    panStart = { x:e.clientX, y:e.clientY, tx:state.tx, ty:state.ty };
+    svg.classList.add('grabbing');
+    svg.classList.remove('grab');
+    hideTip();
+    try { svg.setPointerCapture(e.pointerId); } catch(_){}
+  });
+
+  svg.addEventListener('pointermove', function(e){
+    if(!panning) return;
+    var rect = svg.getBoundingClientRect();
+    var dx = (e.clientX - panStart.x) / rect.width  * VB_W;
+    var dy = (e.clientY - panStart.y) / rect.height * VB_H;
+    if(Math.abs(e.clientX-panStart.x) + Math.abs(e.clientY-panStart.y) > 3){ moved = true; }
+    state.tx = panStart.tx + dx;
+    state.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  function endPan(e){
+    if(!panning) return;
+    panning = false;
+    svg.classList.remove('grabbing');
+    svg.classList.add('grab');
+    try { svg.releasePointerCapture(e.pointerId); } catch(_){}
+  }
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+  svg.addEventListener('pointerleave', function(e){ if(panning) endPan(e); });
+
+  svg.setAttribute('tabindex','0');
+  svg.addEventListener('keydown', function(e){
+    var pan = 40;
+    if(e.key === '+' || e.key === '='){ zoomBy(STEP); e.preventDefault(); }
+    else if(e.key === '-' || e.key === '_'){ zoomBy(1/STEP); e.preventDefault(); }
+    else if(e.key === '0'){ resetView(); e.preventDefault(); }
+    else if(e.key === 'ArrowLeft'){ state.tx += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowRight'){ state.tx -= pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowUp'){ state.ty += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowDown'){ state.ty -= pan; applyTransform(); e.preventDefault(); }
+  });
+
+  applyTransform();
+
+})();
 </script>
 </body>
 </html>

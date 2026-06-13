@@ -101,17 +101,17 @@
         {
           "file": "docs/explainers/detection-tiling-explainer.html",
           "title": "Detection tiling & ratio",
-          "desc": "Interactive explainer for the tiling and minimum-face-ratio detection strategy."
+          "desc": "Interactive simulator of tiled face detection and the minFaceRatioInTile floor (test case 8). Drag the grid and floor sliders and watch faces turn green when they're kept (obscured) or red when the floor throws them away (a face left unobscured — the risk). Dark house style; calibrated to the real bench result."
         },
         {
           "file": "docs/disk-lifecycle-dataflow.html",
           "title": "Disk lifecycle & data-flow",
-          "desc": "Where bytes live and for how long — the in-memory-only capture posture, visualised."
+          "desc": "Where the unobscured frame actually lives, across both capture pipelines — colour-coded green for in-RAM (safe, never persists) and red for on-disk, with the one cleartext raw-original-on-disk box flagged as the crux. Interactive, hover any node."
         },
         {
-          "file": "docs/explainer-diagrams.md",
+          "file": "docs/diagrams/explainer-diagrams.html",
           "title": "Bench vs app — what's shared",
-          "desc": "Diagrams of what the test bench and the app actually share."
+          "desc": "Interactive flow diagram contrasting TODAY (the recognition pipeline duplicated per caller around a shared core — red, drift-prone) with the TARGET (one shared recognise() pipeline both the app and the bench call — green, no drift). The shared RecognitionKit core is the gold anchor in both."
         },
         {
           "file": "docs/research/2026-06-11-wwdc26-face-ml-impact.md",
@@ -122,7 +122,7 @@
         {
           "file": "docs/diagrams/post-shutter-pipeline.html",
           "title": "Post-shutter pipeline",
-          "desc": "Interactive walkthrough of everything after the shutter press — the numbered activity flow, the queues work is enqueued/dequeued on, and the three destinations (on-screen, encrypted disk, Apple Photos). Hover any step for a plain-English explanation with every acronym spelled out; annotated with measured performance figures."
+          "desc": "Interactive walkthrough of everything after the shutter press — the numbered activity flow colour-split into the synchronous/instant path (gold) and the asynchronous/queued path (blue) with the permit gate as the backpressure boundary, the violet queue-access layer, and the three destinations (on-screen, encrypted disk, Apple Photos — the one thing that leaves the device). Hover any step or connector for a plain-English explanation with every acronym spelled out."
         }
       ]
     },

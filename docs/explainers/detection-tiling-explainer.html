@@ -3,83 +3,122 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tiled face detection: the grid &amp; the minFaceRatioInTile floor</title>
+<title>myClick — tiled face detection: the grid &amp; the minFaceRatioInTile floor</title>
 <style>
   :root{
-    --ink:#1c1d21; --muted:#6b6f76; --line:#d9dce1; --paper:#fbfbfc; --panel:#ffffff;
-    --accent:#3d5a80;        /* single functional accent (not coral, not teal, not a brand colour) */
-    --accent-soft:#e7edf4;
-    --frame:#2a2d33; --tv:#cfd6de; --grid:#3d5a80;
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --accent:#e6b34d;              /* gold — emphasis/story/structure only (NOT face outcome) */
+    --leave:#d98a5b;              /* reserved for "leaves the device" — unused here */
+    --node:#1b212b; --node-stroke:#3a4452;
+    /* schematic photo-frame surfaces: a touch lighter than the page so the TV/photo metaphor still reads */
+    --frame:#3a4452; --photo:#1b212b; --tv:#222a36; --tv-stroke:#46546a;
+    /* INSTRUCTIVE colour layer — colour encodes the privacy OUTCOME of each face mark */
+    --ram:#5fbf8f;                 /* green = KEPT (detected → obscured): the safe outcome */
+    --disk:#d9654f;                /* red   = REJECTED by the floor (real face left UNobscured): the risk */
+    --mark-ink:#9aa4b2;            /* muted = UNDETECTED / profile (detector can't find it; not the floor's fault) */
+    --accent-soft:#1c1a12;        /* dark accent-tinted panel (was light blue) */
   }
   *{box-sizing:border-box}
-  body{margin:0;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--ink);background:var(--paper)}
-  header{padding:22px 28px 8px}
-  h1{font-size:21px;margin:0 0 4px}
-  h2{font-size:15px;margin:22px 0 6px;letter-spacing:.01em}
-  .sub{color:var(--muted);max-width:70ch}
+  html,body{margin:0}
+  body{font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased}
+  header{padding:24px 28px 8px}
+  h1{font-size:21px;margin:0 0 4px;font-weight:650}
+  h1 code{background:#1b212b;border:1px solid var(--line);border-radius:4px;padding:1px 6px;font-size:18px;color:var(--accent)}
+  h2{font-size:15px;margin:22px 0 6px;letter-spacing:.01em;font-weight:650}
+  .sub{color:var(--dim);max-width:72ch}
+  .sub b{color:var(--ink)}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
   .wrap{display:flex;gap:24px;align-items:flex-start;padding:8px 28px 40px;flex-wrap:wrap}
   .stage{flex:0 0 auto}
   .side{flex:1 1 360px;min-width:340px;max-width:560px}
   .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:16px}
-  svg{display:block;border-radius:10px;border:1px solid var(--line);background:#fff}
-  .controls label{display:block;font-weight:600;margin:14px 0 4px}
+  svg#scene{display:block;border-radius:10px;border:1px solid var(--line);background:#0c0e12}
+  .controls label{display:block;font-weight:600;margin:14px 0 4px;color:var(--ink)}
   .controls .val{font-weight:400;color:var(--accent)}
-  input[type=range]{width:100%;accent-color:var(--accent)}
-  .presets{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}
-  button{font:inherit;border:1px solid var(--line);background:#fff;border-radius:8px;padding:8px 12px;cursor:pointer}
-  button:hover{border-color:var(--accent)}
-  button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
-  .readout{font-size:28px;font-weight:700;margin:2px 0}
-  .readout small{font-size:14px;font-weight:500;color:var(--muted)}
+  input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer}
+  .presets{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+  button{font:inherit;color:var(--ink);border:1px solid var(--node-stroke);background:#1b212b;
+    border-radius:8px;padding:8px 12px;cursor:pointer;transition:background .12s ease,border-color .12s ease}
+  button:hover{background:#232c39;border-color:var(--accent)}
+  button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  button.active{background:var(--accent);color:#0f1115;border-color:var(--accent);font-weight:600}
+  .readout{font-size:28px;font-weight:700;margin:2px 0;color:var(--ink)}
+  .readout small{font-size:14px;font-weight:500;color:var(--dim)}
+  .readout #found{color:var(--accent)}
   table{border-collapse:collapse;width:100%;font-size:13px;margin-top:8px}
   th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}
-  th{color:var(--muted);font-weight:600}
+  th{color:var(--dim);font-weight:600}
   td.r{text-align:right;font-variant-numeric:tabular-nums}
-  .legend{display:flex;gap:18px;flex-wrap:wrap;margin-top:8px;font-size:13px;color:var(--muted)}
+  tbody tr:last-child td{border-bottom:0}
+  .legend{display:flex;gap:18px;flex-wrap:wrap;margin-top:8px;font-size:13px;color:var(--dim)}
+  .legend span{cursor:default}
   .legend i{display:inline-block;width:22px;height:14px;vertical-align:-2px;margin-right:6px;border-radius:3px}
-  .swatch-kept{background:var(--accent)}
-  .swatch-rej{background:#fff;border:2px dashed #9aa0a8}
-  .swatch-und{background:repeating-linear-gradient(45deg,#fff,#fff 3px,#c7ccd3 3px,#c7ccd3 6px);border:2px dotted #9aa0a8}
-  code{background:#f1f2f4;border-radius:4px;padding:1px 5px;font-size:13px}
-  .metaphor{background:var(--accent-soft);border:1px solid #cdd8e6;border-radius:10px;padding:12px 14px}
-  .note{font-size:12.5px;color:var(--muted);margin-top:6px}
+  .swatch-kept{background:var(--ram)}
+  .swatch-rej{background:transparent;border:2px dashed var(--disk)}
+  .swatch-und{background:repeating-linear-gradient(45deg,transparent,transparent 3px,#3a4452 3px,#3a4452 6px);border:2px dotted var(--mark-ink)}
+  code{background:#1b212b;border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:13px;color:#cdd5e0}
+  .metaphor{background:var(--accent-soft);border:1px solid #4a4326;border-radius:10px;padding:12px 14px;color:#e7ebf0}
+  .metaphor b{color:var(--ink)}
+  .note{font-size:12.5px;color:var(--dim);margin-top:6px}
+  .note b{color:var(--ink)}
   .kpi{display:flex;gap:8px;align-items:baseline}
-  .pill{display:inline-block;font-size:12px;border:1px solid var(--line);border-radius:999px;padding:2px 9px;color:var(--muted)}
+
+  /* hover/keyboard affordance for tooltip-bearing elements */
+  [data-tip]{cursor:default}
+  .legend [data-tip]:focus-visible,.presets [data-tip]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+  /* ===== house tooltip (copied from the canonical post-shutter-pipeline) ===== */
+  #tip{
+    position:fixed;z-index:50;max-width:340px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-body{color:#cfd6df}
 </style>
 </head>
 <body>
+<h2 class="sr-only">This interactive simulator shows why tiled face detection on test case 8 (a TV showing a group photo) only found two of seven faces, and what setting fixes it. Two big foreground faces are always kept by the full-frame pass; three small faces on the TV are only found inside grid tiles and survive only if they clear the minFaceRatioInTile floor; two profile faces are not found by Vision at all. Drag the Grid slider (1 to 5) and the Floor slider (0.02 to 0.30), or click the two presets, to watch the detected count and the per-face verdict table change. Face marks are colour-coded by privacy outcome: green filled squares are kept and obscured (safe), red dashed outlines are real faces thrown away by the floor and left unobscured (the risk this page is about), and muted dotted marks are profile faces the detector cannot find at all. Lowering the floor turns red misses into green saves. Shape alone still distinguishes the three states, so the meaning holds in greyscale. The numbers are calibrated to the real bench result.</h2>
+
 <header>
   <h1>Tiled face detection — the grid and the <code>minFaceRatioInTile</code> floor</h1>
   <p class="sub">A schematic of test case 8 (a TV showing a group photo). Drag the two sliders and watch which faces the detector keeps.
-  The numbers are calibrated to the real bench result. <b>No real faces here</b> — abstract stand-ins only.</p>
+  The numbers are calibrated to the real bench result. <b>No real faces here</b> — abstract stand-ins only. Hover any slider, swatch, preset, or face mark for the detail.</p>
 </header>
 
 <div class="wrap">
   <div class="stage">
-    <svg id="scene" width="430" height="573" viewBox="0 0 430 573" aria-label="schematic photo frame"></svg>
+    <svg id="scene" width="430" height="573" viewBox="0 0 430 573" role="img" aria-label="Schematic photo frame: a TV showing a group photo, plus two big foreground faces. Face marks update as the sliders change."></svg>
     <div class="legend">
-      <span><i class="swatch-kept"></i>kept (obscured)</span>
-      <span><i class="swatch-rej"></i>thrown away by the floor</span>
-      <span><i class="swatch-und"></i>detector can't find it at all (profile)</span>
+      <span data-tip="legKept" tabindex="0"><i class="swatch-kept"></i>kept — obscured (safe)</span>
+      <span data-tip="legRej" tabindex="0"><i class="swatch-rej"></i>thrown away by the floor — left UNobscured (the risk)</span>
+      <span data-tip="legUnd" tabindex="0"><i class="swatch-und"></i>detector can't find it at all (profile)</span>
     </div>
   </div>
 
   <div class="side">
     <div class="panel controls">
-      <div class="kpi"><div class="readout"><span id="found">2</span><small> / 7 faces detected</small></div></div>
-      <div class="note" id="story"></div>
+      <div class="kpi"><div class="readout" data-tip="readout" tabindex="0"><span id="found" aria-hidden="true">2</span><small> / 7 faces detected</small></div></div>
+      <div class="note" id="story" aria-live="polite"></div>
 
-      <label>Grid <span class="val" id="gridVal">3 × 3</span></label>
-      <input type="range" id="grid" min="1" max="5" step="2" value="3">
+      <label for="grid">Grid <span class="val" id="gridVal">3 × 3</span></label>
+      <input type="range" id="grid" min="1" max="5" step="2" value="3"
+             data-tip="grid" aria-label="Grid: how finely the frame is split into overlapping detection tiles, 1 (full frame, no tiles) to 5">
       <div class="note">1 = full frame only, no tiles. 3 and 5 split the frame into overlapping patches.</div>
 
-      <label>Floor — <code>minFaceRatioInTile</code> <span class="val" id="thrVal">0.15</span></label>
-      <input type="range" id="thr" min="0.02" max="0.30" step="0.01" value="0.15">
+      <label for="thr">Floor — <code>minFaceRatioInTile</code> <span class="val" id="thrVal">0.15</span></label>
+      <input type="range" id="thr" min="0.02" max="0.30" step="0.01" value="0.15"
+             data-tip="floor" aria-label="Floor (minFaceRatioInTile): the smallest fraction of a tile's short side a face must fill to be kept, 0.02 to 0.30">
       <div class="note">A face found inside a patch is kept only if it is at least this fraction of the patch's short side.</div>
 
       <div class="presets">
-        <button id="pCur">Current (grid 3, floor 0.15)</button>
-        <button id="pTuned">Tuned (grid 5, floor 0.06)</button>
+        <button id="pCur" data-tip="pCur">Current (grid 3, floor 0.15)</button>
+        <button id="pTuned" data-tip="pTuned">Tuned (grid 5, floor 0.06)</button>
       </div>
     </div>
 
@@ -100,9 +139,9 @@
       <table id="tbl"><thead><tr>
         <th>face</th><th class="r">width</th><th class="r">ratio in tile</th><th>verdict</th>
       </tr></thead><tbody></tbody></table>
-      <p class="note">Big foreground faces are found by the <b>full-frame pass</b> (never floor-filtered), so they're always kept.
+      <p class="note">Big foreground faces are found by the <b>full-frame pass</b> (the detector scanning the whole image at once, never floor-filtered), so they're always kept.
       The small TV faces are only found <b>inside a tile</b>, so the floor decides their fate. The two profile faces aren't found by
-      Vision at all — a separate problem for a second detector.</p>
+      Vision (Apple's image-analysis framework) at all — a separate problem for a second detector.</p>
     </div>
 
     <div class="panel">
@@ -114,8 +153,12 @@
   </div>
 </div>
 
+<div id="tip" role="status" aria-live="polite" aria-hidden="true"></div>
+
 <script>
-// ---- Model (frame 3024 x 4032, calibrated so the four real bench data points reproduce) ----
+// ============================================================
+// Model (frame 3024 x 4032, calibrated so the four real bench data points reproduce)
+// ============================================================
 const W = 3024, H = 4032, OVERLAP = 0.2;
 // type: big = found by full-frame pass (always kept); small = only via tiles (floor-gated);
 //       profile = Vision can't detect at all.
@@ -144,7 +187,11 @@ function classify(face, G, thr){
   return {state: face.w>=minPx ? 'kept':'rejected', ratio, px:minPx, ss};
 }
 
-// ---- Render ----
+// ============================================================
+// Render (house dark palette; INSTRUCTIVE outcome colour on the face marks:
+//         kept = green fill (--ram), rejected = red dashed (--disk),
+//         undetected = muted dotted ink + "?". Gold stays for structure/story only.)
+// ============================================================
 const scene = document.getElementById('scene');
 const SVGW=430, SVGH=573, sx=SVGW/W, sy=SVGH/H;
 function px(x){return x*sx} function py(y){return y*sy}
@@ -155,39 +202,46 @@ function draw(){
   thrVal.textContent = thr.toFixed(2);
 
   let s = '';
-  // frame + TV
-  s += `<rect x="2" y="2" width="${SVGW-4}" height="${SVGH-4}" rx="8" fill="#f4f5f7" stroke="var(--frame)" stroke-width="2"/>`;
+  // photo frame + TV (slightly lighter panels within the dark surface so the metaphor reads)
+  s += `<rect x="2" y="2" width="${SVGW-4}" height="${SVGH-4}" rx="8" fill="var(--photo)" stroke="var(--frame)" stroke-width="2"/>`;
   const tv={x:0.42*W,y:0.17*H,w:0.54*W,h:0.26*H};
-  s += `<rect x="${px(tv.x)}" y="${py(tv.y)}" width="${px(tv.w)}" height="${py(tv.h)}" rx="4" fill="var(--tv)" stroke="#9aa0a8"/>`;
-  s += `<text x="${px(tv.x)+6}" y="${py(tv.y)-5}" font-size="10" fill="var(--muted)">TV — group photo</text>`;
-  s += `<text x="14" y="${SVGH-12}" font-size="10" fill="var(--muted)">foreground (close to camera)</text>`;
+  s += `<rect x="${px(tv.x)}" y="${py(tv.y)}" width="${px(tv.w)}" height="${py(tv.h)}" rx="4" fill="var(--tv)" stroke="var(--tv-stroke)"/>`;
+  s += `<text x="${px(tv.x)+6}" y="${py(tv.y)-5}" font-size="10" fill="var(--dim)">TV — group photo</text>`;
+  s += `<text x="14" y="${SVGH-12}" font-size="10" fill="var(--dim)">foreground (close to camera)</text>`;
 
-  // grid tiles (overlap shown as faint bands)
+  // grid tiles (overlap shown as faint accent bands)
   if(G>1){
     const tw=W/G, th=H/G;
     for(let i=1;i<G;i++){
-      s+=`<line x1="${px(i*tw)}" y1="2" x2="${px(i*tw)}" y2="${SVGH-2}" stroke="var(--grid)" stroke-opacity="0.35" stroke-width="1"/>`;
-      s+=`<line x1="2" y1="${py(i*th)}" x2="${SVGW-2}" y2="${py(i*th)}" stroke="var(--grid)" stroke-opacity="0.35" stroke-width="1"/>`;
+      s+=`<line x1="${px(i*tw)}" y1="2" x2="${px(i*tw)}" y2="${SVGH-2}" stroke="var(--accent)" stroke-opacity="0.32" stroke-width="1"/>`;
+      s+=`<line x1="2" y1="${py(i*th)}" x2="${SVGW-2}" y2="${py(i*th)}" stroke="var(--accent)" stroke-opacity="0.32" stroke-width="1"/>`;
     }
   }
 
-  // faces
+  // faces — shape carries the state, INSTRUCTIVE colour carries the privacy outcome:
+  //   kept      = solid GREEN square   (detected → obscured: the safe outcome)
+  //   rejected  = dashed RED outline   (a real face left UNobscured: the risk the floor creates)
+  //   undetected= dotted MUTED outline + "?" (profile face Vision can't find: a separate detector problem)
+  // Greyscale-safe: shape alone still distinguishes all three; colour reinforces the stakes.
   let found=0; const rows=[];
   for(const f of FACES){
     const c = classify(f,G,thr);
     if(c.state==='kept') found++;
     const x=px(f.cx*W), y=py(f.cy*H), r=Math.max(3, px(f.w)/2);
+    const key = 'face:'+f.id;
     if(c.state==='kept'){
-      s+=`<rect x="${x-r}" y="${y-r}" width="${2*r}" height="${2*r}" rx="2" fill="var(--accent)" fill-opacity="0.85" stroke="var(--accent)" stroke-width="1.5"/>`;
+      s+=`<rect data-tip="${key}" tabindex="0" role="img" x="${x-r}" y="${y-r}" width="${2*r}" height="${2*r}" rx="2" fill="var(--ram)" fill-opacity="0.85" stroke="var(--ram)" stroke-width="1.5"/>`;
     }else if(c.state==='rejected'){
-      s+=`<rect x="${x-r}" y="${y-r}" width="${2*r}" height="${2*r}" rx="2" fill="none" stroke="#9aa0a8" stroke-width="1.5" stroke-dasharray="3 2"/>`;
+      s+=`<rect data-tip="${key}" tabindex="0" role="img" x="${x-r}" y="${y-r}" width="${2*r}" height="${2*r}" rx="2" fill="none" stroke="var(--disk)" stroke-width="1.5" stroke-dasharray="3 2"/>`;
     }else{ // undetected / profile
-      s+=`<rect x="${x-r}" y="${y-r}" width="${2*r}" height="${2*r}" rx="2" fill="none" stroke="#9aa0a8" stroke-width="1.3" stroke-dasharray="1 3"/>`;
-      s+=`<text x="${x}" y="${y+3}" font-size="9" fill="#9aa0a8" text-anchor="middle">?</text>`;
+      s+=`<rect data-tip="${key}" tabindex="0" role="img" x="${x-r}" y="${y-r}" width="${2*r}" height="${2*r}" rx="2" fill="none" stroke="var(--mark-ink)" stroke-width="1.3" stroke-dasharray="1 3"/>`;
+      s+=`<text x="${x}" y="${y+3}" font-size="9" fill="var(--mark-ink)" text-anchor="middle" pointer-events="none">?</text>`;
     }
     rows.push({f,c});
   }
   scene.innerHTML = s;
+  // (re)wire tooltips for the freshly-rendered face marks
+  wireFaceMarks(rows);
 
   // readout + story
   found_.textContent = found;
@@ -227,6 +281,129 @@ const pCur=document.getElementById('pCur'), pTuned=document.getElementById('pTun
 grid.oninput=thr_.oninput=draw;
 pCur.onclick=()=>{grid.value=3;thr_.value=0.15;draw()};
 pTuned.onclick=()=>{grid.value=5;thr_.value=0.06;draw()};
+
+// ============================================================
+// House tooltip system — fixed-position HTML <div id="tip"> (NOT the SVG <title>).
+// Each tooltip is SELF-CONTAINED: every acronym/jargon term is expanded inline
+// the first time it appears in THAT tooltip.
+// ============================================================
+const tip = document.getElementById('tip');
+let current = null;
+
+// Static tooltips for the controls, legend swatches, presets, and readout.
+const TIPS = {
+  grid: { title:"Grid — how the frame is split into tiles", body:
+    "How finely the photo is chopped into overlapping detection tiles (small patches the detector scans one at a time). 1 = full frame only, no tiles. 3 = a 3×3 grid of patches; 5 = a 5×5 grid. Tiles overlap by 20% (OVERLAP, so a face straddling a tile edge isn't sliced in half). A finer grid makes each tile smaller, so the same small face fills a bigger share of it — but that's a gentle lever, not the real fix." },
+  floor: { title:"Floor — minFaceRatioInTile", body:
+    "minFaceRatioInTile is the smallest fraction of a tile's short side (the shorter of the patch's width and height, in pixels) a face must fill to be trusted and kept. A face found inside a tile that's narrower than this is treated as noise and thrown away. 0.15 = the face must fill at least 15% of the tile's short side; 0.06 = only 6%. The TV faces fill ~7–11%, so the old 0.15 line rejected them and 0.06 keeps them. This is the real lever that fixed case 8." },
+  pCur: { title:"Preset — Current (shipped) setting", body:
+    "Sets Grid = 3 and Floor (minFaceRatioInTile) = 0.15 — the setting that shipped. Only the 2 big foreground faces survive: the 3 small faces on the TV are below the 0.15 line, and the 2 profile faces (faces turned side-on) are never found at all. This is the bug flagged on case 8." },
+  pTuned: { title:"Preset — Tuned setting", body:
+    "Sets Grid = 5 and Floor (minFaceRatioInTile) = 0.06. The 3 small TV faces now clear the 0.06 line, so detections go 2 → 5 — exactly the three faces flagged. The 2 profile faces still need a second detector; no grid or floor setting will catch a side-on face." },
+  readout: { title:"Detected count", body:
+    "How many of the 7 faces in the scene the detector currently keeps, given the Grid and Floor settings. 2 big foreground faces are always kept by the full-frame pass (the detector scanning the whole image at once); the 3 small TV faces are kept only if they clear the floor; the 2 profile faces (side-on faces) are never found by Vision (Apple's image-analysis framework)." },
+  legKept: { title:"Kept — obscured (the safe outcome)", body:
+    "A solid green square. The detector found this face and it cleared the floor (minFaceRatioInTile — the smallest fraction of a tile it must fill), so it is kept and will be obscured. Green marks the safe outcome. Shape backs up the colour: kept faces are filled squares, so the meaning still reads in greyscale." },
+  legRej: { title:"Thrown away by the floor — left UNobscured (the risk)", body:
+    "A red dashed outline. The detector found this face inside a tile, but it was smaller than the floor (minFaceRatioInTile — the minimum fraction of a tile's short side a face must fill), so it was discarded as too tiny to trust — and a discarded face is left UNobscured. Red marks the danger: this is exactly the slip-through bug case 8 is about. Lower the floor to turn it green." },
+  legUnd: { title:"Detector can't find it at all (profile)", body:
+    "A muted dotted outline with a question mark, kept visually quieter than the red rejected marks. This is a profile face (a face turned side-on to the camera). Vision (Apple's image-analysis framework) doesn't detect it no matter how fine the grid or how low the floor — a separate, second-detector problem, not the floor's fault, so it isn't coloured as a risk." }
+};
+
+function faceTip(f, c){
+  let verdict, why;
+  if(c.state==='kept'){
+    verdict = c.via ? "Kept by the full-frame pass" : "Kept";
+    why = c.via
+      ? "A big foreground face (close to the camera). It's found by the full-frame pass (the detector scanning the whole image at once) and is never floor-filtered, so it's always kept."
+      : "Found inside a tile and it cleared the floor (minFaceRatioInTile — the smallest fraction of the tile's short side a face must fill), so it's kept and will be obscured.";
+  } else if(c.state==='undetected'){
+    verdict = "Not found — profile face";
+    why = "A profile face (a face turned side-on to the camera). Vision (Apple's image-analysis framework) can't detect it at any grid or floor setting; it needs a separate second detector.";
+  } else {
+    verdict = "Thrown away — below the floor";
+    why = c.why
+      ? "No tiles at grid 1, and it's too small for the full-frame pass (the detector scanning the whole image at once), so it's never found."
+      : "Found inside a tile, but it fills less of the tile's short side than the floor (minFaceRatioInTile) allows, so it's discarded as too tiny to trust. Lower the floor to keep it.";
+  }
+  let body = why;
+  if(c.ratio!=null){
+    body += `  This face is ${f.w} px wide and fills ${(c.ratio*100).toFixed(1)}% of the tile's short side (the shorter side of the patch, in pixels).`;
+  } else if(f.type==='big'){
+    body += `  This face is ${f.w} px wide.`;
+  }
+  return { title: f.id + " — " + verdict, body };
+}
+
+function showTip(data, clientX, clientY){
+  if(!data){ return; }
+  tip.className = 'show';
+  tip.innerHTML =
+    '<div class="tt-title">'+escapeHtml(data.title)+'</div>'+
+    '<div class="tt-body">'+escapeHtml(data.body)+'</div>';
+  tip.setAttribute('aria-hidden','false');
+  positionTip(clientX, clientY);
+}
+function hideTip(){
+  tip.className = '';
+  tip.setAttribute('aria-hidden','true');
+  current = null;
+}
+function positionTip(clientX, clientY){
+  const pad = 16;
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  let x = clientX + 18;
+  let y = clientY + 18;
+  if(x + tw + pad > window.innerWidth){ x = clientX - tw - 18; }
+  if(x < pad){ x = pad; }
+  if(y + th + pad > window.innerHeight){ y = clientY - th - 18; }
+  if(y < pad){ y = pad; }
+  tip.style.left = x + 'px';
+  tip.style.top  = y + 'px';
+}
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, function(c){
+    return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+  });
+}
+
+// Wire any element that resolves to a tip object via getData(el).
+function wireTip(el, getData){
+  function dataFor(){ return getData(el); }
+  el.addEventListener('mouseenter', function(e){ current = el; showTip(dataFor(), e.clientX, e.clientY); });
+  el.addEventListener('mousemove',  function(e){ if(current === el){ positionTip(e.clientX, e.clientY); } });
+  el.addEventListener('mouseleave', hideTip);
+  el.addEventListener('focus', function(){
+    const r = el.getBoundingClientRect();
+    current = el;
+    showTip(dataFor(), r.left + r.width/2, r.top + r.height/2);
+  });
+  el.addEventListener('blur', hideTip);
+  // a11y label built from the (possibly dynamic) tip
+  const d = dataFor();
+  if(d){ el.setAttribute('aria-label', d.title + '. ' + d.body); }
+}
+
+// Static tooltip targets (controls, legend, presets, readout).
+Array.prototype.forEach.call(document.querySelectorAll('[data-tip]'), function(el){
+  const key = el.getAttribute('data-tip');
+  if(key && key.indexOf('face:') !== 0 && TIPS[key]){
+    wireTip(el, function(){ return TIPS[key]; });
+  }
+});
+
+// Face-mark tooltips are re-wired on every draw() because innerHTML replaces them.
+function wireFaceMarks(rows){
+  const byId = {};
+  rows.forEach(function(rc){ byId[rc.f.id] = rc; });
+  Array.prototype.forEach.call(scene.querySelectorAll('[data-tip^="face:"]'), function(el){
+    const id = el.getAttribute('data-tip').slice('face:'.length);
+    const rc = byId[id];
+    if(!rc){ return; }
+    wireTip(el, function(){ return faceTip(rc.f, rc.c); });
+  });
+}
+
 draw();
 </script>
 </body>
