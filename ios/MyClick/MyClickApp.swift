@@ -28,6 +28,11 @@ struct MyClickApp: App {
                 LoupeShapeReproHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-LoupeChromeRepro") {
                 LoupeChromeReproHarness()
+            } else if CompassCardRig.isActive {
+                // The compass pose-grid person-card rig (items 53/54): seeds a partial-pose person + a
+                // two-look person through the real stores and lands on the first person's card, so the
+                // camera-less sim can frame-grab and real-tap the compass. Gated by `-CompassCardRig`.
+                CompassCardRig()
             } else {
                 mainScene
             }

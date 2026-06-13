@@ -200,6 +200,14 @@ struct PersonDetailView: View {
     @State private var editedName: String
     @FocusState private var nameFocused: Bool
 
+    /// The inline-editable name of the SELECTED variant look (item 53: a named look is renamed in place,
+    /// no blank form, no Save button). Empty/unused for the bare base set, which carries no name. Seeded
+    /// from the selection and committed when its field loses focus, via `RosterStore.renameVariant`.
+    @State private var editedLookName: String = ""
+    @FocusState private var lookNameFocused: Bool
+    /// A FAILED variant rename (a clash with an existing look), surfaced loudly — never a silent merge.
+    @State private var lookRenameFailure: String?
+
     /// Decrypted sidecars by capture id (image + matcher rect), loaded when the screen appears and
     /// RELEASED when it disappears (the in-memory exposure lasts only while the owner is actually
     /// looking).
@@ -213,9 +221,20 @@ struct PersonDetailView: View {
     /// Drives the programmatic push into the scoped recapture for the SELECTED set — set by the
     /// Recapture row and by Re-take on an expanded contested cell.
     @State private var startScopedRecapture = false
+    /// The pose tile the operator tapped to redo (item 53), pre-targeting the scoped recapture at that
+    /// one look. nil for the whole-set recapture row. Read when `startScopedRecapture` fires.
+    @State private var recaptureTargetPose: EnrolmentPose?
     /// Deferred Re-take handoff: the expanded sheet's Re-take sets this so the recapture push fires
     /// AFTER the sheet has dismissed (pushing mid-dismiss races the presentation).
     @State private var pendingRecapture = false
+    /// Drives the programmatic push into the ADD-A-LOOK journey (item 53): a scoped recapture of a NEW
+    /// variant set, minted with a sensible default name the user renames inline. Set by the dashed
+    /// "Add a look" chip.
+    @State private var startAddALook = false
+    /// The default name minted for the new variant the "Add a look" chip is starting, so the journey
+    /// never shows a blank form (house rule: mint-with-default, rename inline). Recomputed each time the
+    /// chip is tapped so two adds in one visit don't collide on the same default.
+    @State private var newLookName = ""
     /// The remove-taught confirmation (destructive, honest wording) on the expanded two-up.
     @State private var confirmRemoveTaught = false
     /// A FAILED taught-look removal, surfaced loudly (never silently): nil = no failure pending.
@@ -304,38 +323,40 @@ struct PersonDetailView: View {
                 }
             }
 
-            // ONE constellation, chip-switched (item 8's card-chips unification — the same gesture as the
-            // in-session review's set selector): one chip per set, Bare first; the selected chip's
-            // sidecar-crop constellation below (each captured look's ACTUAL stored crop pinned at its true
-            // angle; a look with no stored crop — a pre-sidecar roster — shows the dashed placeholder);
-            // the targeted-recapture affordance beneath, contextual to the selected chip. A cell whose
-            // (pose, variant) cell holds BOTH §4.7 seats renders as a stacked peek — the enrolled sweep
-            // crop in front, the taught crop peeking behind (shape only, no colour; house rule). Tap a
-            // cell to see it up close — contested cells expand to a two-up with per-picture actions.
+            // THE COMPASS POSE-GRID (Carl item 53). One fixed 3x3 grid, chip-switched between looks. The
+            // chip row is ALWAYS present (even for a single bare look — the root cause of the device "no
+            // labels at all": the old `count > 1` guard hid every chip for a one-look person), and it always
+            // carries the dashed "Add a look" chip so a new variant set can be started from here. Below the
+            // chips sits the compass: Front dead-centre, every other look in its geometric cell
+            // (`CompassGrid`, the law the in-session review grid now shares), well-sized crops, NEVER
+            // re-flowing — an uncaptured or irrelevant look renders greyed in its own slot. ONE TAP on a
+            // captured tile re-takes just that look; a contested cell keeps the §4.7 stacked peek inside the
+            // grid and taps through to the two-up. Shape/fill carry state, never colour (house rule).
             Section(Self.setTitle(for: selectedSet)) {
-                if person.captureSets.count > 1 {
-                    SetChipRow(variants: person.captureSets.map(\.variant),
-                               selected: selectedSetVariant) { variant in
-                        selectedSetVariant = variant
-                    }
+                cardChipRow
                     .padding(.vertical, 4)
-                }
-                PoseConstellationLayout { pose in
-                    galleryCell(pose: pose, set: selectedSet)
-                }
-                .aspectRatio(1, contentMode: .fit)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
 
-                // Targeted recapture: redo JUST the selected set and keep the others — never the old
-                // full-overwrite. Pushes an enrolment scoped to this one set; leaving upserts the
-                // merged person in place (and the roster store shreds the replaced crops' sidecars).
+                // Inline rename of the SELECTED named look (item 53). Shown only for a variant set — the
+                // bare base set has no name. Dashed-underline edit, auto-persist on focus-out, no Save
+                // button (house rule); a clash with another look fails loud below the field.
+                if !selectedSet.isBase {
+                    lookNameField
+                }
+
+                compassGrid
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+
+                // Whole-set recapture stays as a secondary affordance: redo JUST the selected set and keep
+                // the others — never the old full-overwrite. Per-tile recapture (one tap above) is the
+                // primary path; this redoes every look in the set in one sweep when that is what's wanted.
                 Button {
                     startScopedRecapture = true
                 } label: {
                     Label(Self.recaptureLabel(for: selectedSet),
                           systemImage: "arrow.triangle.2.circlepath.camera")
                 }
+                .accessibilityIdentifier("recapture-set")
             }
 
             Section {
@@ -353,27 +374,50 @@ struct PersonDetailView: View {
         // Decrypt the sidecar crops for display ONLY while the owner is on this screen: load on appear,
         // RELEASE on disappear (the decoded buffers go with the dictionary; nothing is cached beyond the
         // visit). Decrypt-use (a) of PROTOCOL §4.8's two named uses.
-        .onAppear(perform: reloadCrops)
+        .onAppear {
+            reloadCrops()
+            seedLookName()
+        }
+        // Keep the inline look-name field in step with the selected chip, so renaming always targets the
+        // look the compass is showing.
+        .onChange(of: selectedSetVariant) { _, _ in seedLookName() }
         .onDisappear {
             crops = [:]
             expandedCell = nil
         }
-        // The scoped recapture for the SELECTED set, pushed programmatically so both entry points (the
-        // Recapture row and Re-take on an expanded contested cell) share one destination.
+        // The scoped recapture for the SELECTED set, pushed programmatically so every entry point — the
+        // whole-set Recapture row, a tap on a compass pose tile (item 53, pre-targeting that one look), and
+        // Re-take on an expanded contested cell — shares one destination.
         //
-        // Re-take re-records the targeted pose by re-running the selected set's scoped pass. Pre-targeting
-        // the single pose (scopeRecapture + recapture(pose)) fights the existing state machine: right
-        // after scopeRecapture the model is mid-harvest with an empty grid, where recapture(pose) is
-        // deliberately a NO-OP (the finding-10 stray-tap guard) — so per the approved item-8 scope we fall
-        // back to the per-set scoped recapture rather than invent a new state machine.
+        // A pose-tile tap pre-targets that look via `targetingPose`. Under the fresh-harvest guard that
+        // gracefully declines (the finding-10 stray-tap no-op, kept by design) and the operator re-records
+        // the scoped set's looks the normal way; the new pictures land back in their slots. Pre-targeting a
+        // single pose against an empty grid fights the state machine, so we never invent a new one — the
+        // tile tap deterministically lands inside the right set's sweep.
         .navigationDestination(isPresented: $startScopedRecapture) {
             EnrolmentView(pipeline: pipeline,
                           recapturing: person,
                           scopedTo: selectedSetVariant,
+                          targetingPose: recaptureTargetPose,
                           sidecars: store.sidecars) { updated in
                 try? store.upsert(updated)
                 person.captures = updated.captures   // reflect the new count immediately
                 reloadCrops()                        // refresh the gallery's decrypted crops
+                onChange()
+            }
+        }
+        // The ADD-A-LOOK journey (item 53): the dashed "Add a look" chip starts a scoped recapture of a NEW
+        // variant set, minted with a sensible default name (no blank form, house rule) the operator renames
+        // inline in the enrolment app bar. `scopeRecapture` with a not-yet-present variant simply records an
+        // empty new set alongside the existing ones, so the bare and other variant sets ride untouched.
+        .navigationDestination(isPresented: $startAddALook) {
+            EnrolmentView(pipeline: pipeline,
+                          recapturing: person,
+                          scopedTo: newLookName,
+                          sidecars: store.sidecars) { updated in
+                try? store.upsert(updated)
+                person.captures = updated.captures
+                reloadCrops()
                 onChange()
             }
         }
@@ -390,57 +434,218 @@ struct PersonDetailView: View {
         }
     }
 
-    // MARK: - Sidecar-crop gallery (ADR-0007; contested cells per item 8)
+    // MARK: - Look-switcher chips (item 53)
 
-    /// One constellation cell. Three shapes, state carried by shape alone — no colour (house rule):
-    ///   - CONTESTED (both §4.7 seats held): the enrolled sweep crop as the front card with the taught
-    ///     crop peeking behind it (a few points toward bottom-trailing, neutral stroke). Tap -> two-up.
-    ///   - SOLO (one seat, either provenance): the capture's ACTUAL stored sidecar crop at its true
-    ///     angle, tappable to expand — exactly as before item 8.
-    ///   - EMPTY / NO CROP: the dashed placeholder (a pre-sidecar enrolment, or a never-filled cell).
+    /// The look-switcher row: one chip per recorded set (the SHARED `SetChipRow`, fill/weight selection, no
+    /// colour) followed by the dashed "Add a look" chip. ALWAYS shown — even for a single bare look, because
+    /// the row carries the Add-a-look entry point and (the device root-cause) the old `count > 1` guard hid
+    /// every chip for a one-look person, so the card showed no labels at all. The selected variant chip is
+    /// itself inline-renamable (a named look minted with a default is renamed in place; the bare base set has
+    /// no name to rename).
+    private var cardChipRow: some View {
+        HStack(spacing: 8) {
+            SetChipRow(variants: person.captureSets.map(\.variant),
+                       selected: selectedSetVariant) { variant in
+                selectedSetVariant = variant
+            }
+            .layoutPriority(1)
+
+            addALookChip
+        }
+        .accessibilityIdentifier("look-switcher")
+    }
+
+    /// The dashed "Add a look" chip — the NEW entry point to enrol an additional look/variant for this
+    /// person (Carl: "I don't have any way to register different looks at this point"). Tapping it mints a
+    /// sensible default look name (never a blank form, house rule), selects it, and pushes straight into the
+    /// scoped enrolment sweep for that new variant. The bare set and any existing variants ride untouched;
+    /// once captured the new look appears as its own chip, renamable inline.
+    private var addALookChip: some View {
+        Button {
+            Haptics.tap()
+            newLookName = Self.defaultNewLookName(existing: person.eyewearVariants)
+            startAddALook = true
+        } label: {
+            Label("Add a look", systemImage: "plus")
+                .font(.subheadline)
+                .padding(.vertical, 6).padding(.horizontal, 12)
+                .overlay(
+                    Capsule().stroke(style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                        .foregroundStyle(.secondary)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("add-a-look")
+        .accessibilityLabel("Add a look")
+    }
+
+    /// A sensible default name for a freshly-added look, never colliding with a variant the person already
+    /// carries (so the mint never fails the store's clash guard). "New look", then "New look 2", "New look
+    /// 3", ... — the user renames it inline on the chip afterward.
+    private static func defaultNewLookName(existing: [String]) -> String {
+        let taken = Set(existing.map { $0.lowercased() })
+        let base = "New look"
+        if !taken.contains(base.lowercased()) { return base }
+        var n = 2
+        while taken.contains("\(base.lowercased()) \(n)") { n += 1 }
+        return "\(base) \(n)"
+    }
+
+    /// The inline rename field for the selected named look (item 53): the look's name under a dashed
+    /// underline, committed when focus leaves (no Save button). A clash with another look fails loud.
+    private var lookNameField: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            TextField("Look name", text: $editedLookName)
+                .font(.subheadline)
+                .focused($lookNameFocused)
+                .submitLabel(.done)
+                .onSubmit { commitLookName() }
+                .accessibilityIdentifier("look-name-field")
+            DashedUnderline().frame(width: 160)
+            if let lookRenameFailure {
+                Text(lookRenameFailure).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .onChange(of: lookNameFocused) { _, focused in
+            if !focused { commitLookName() }
+        }
+    }
+
+    /// Persist an edited LOOK name if it is non-empty and changed; revert the field otherwise. A store
+    /// clash (the new name already names another set) is surfaced loudly and the field reverts. No
+    /// exceptions drive control flow — an unknown id is a store no-op.
+    private func commitLookName() {
+        guard let current = selectedSetVariant else { return }   // the base set has no name to rename
+        let trimmed = editedLookName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != current else {
+            editedLookName = current   // revert blank / unchanged edits
+            lookRenameFailure = nil
+            return
+        }
+        do {
+            try store.renameVariant(personID: person.id, from: current, to: trimmed)
+            if let updated = store.all().first(where: { $0.id == person.id }) { person = updated }
+            selectedSetVariant = trimmed   // follow the renamed set so the grid stays on it
+            lookRenameFailure = nil
+            onChange()
+        } catch {
+            lookRenameFailure = "That name is already used by another look."
+            editedLookName = current
+        }
+    }
+
+    /// Seed the inline look-name field from the current selection (called on appear and whenever the
+    /// selected chip changes), so the field always shows the selected look's name ready to edit.
+    private func seedLookName() {
+        editedLookName = selectedSetVariant ?? ""
+        lookRenameFailure = nil
+    }
+
+    // MARK: - The compass pose-grid (item 53; CompassGrid law shared with the review grid)
+
+    /// The fixed 3x3 compass for the SELECTED set: Front dead-centre, every other look in its geometric cell
+    /// (`CompassGrid`), well-sized crops, NEVER re-flowing. An uncaptured or irrelevant look renders greyed
+    /// in its own slot. Laid out row-major (the law's reading order) over a three-column grid so the slots
+    /// land exactly where the law places them.
+    private var compassGrid: some View {
+        LazyVGrid(columns: Self.compassColumns, spacing: Self.compassSpacing) {
+            ForEach(CompassGrid.orderedCellPoses) { pose in
+                compassCell(pose: pose, set: selectedSet)
+            }
+        }
+    }
+
+    /// One compass cell, well-sized, state carried by shape/fill alone — no colour (house rule):
+    ///   - CONTESTED (both §4.7 seats held): the enrolled sweep crop in front, the taught crop peeking
+    ///     behind it (the #219 stacked peek, kept INSIDE the grid). Tap -> the two-up.
+    ///   - CAPTURED (one seat): the stored crop. The CENTRE cell additionally peeks the frontal `smile`
+    ///     companion behind the Front crop when a smile is on file (the tenth, frontal, look rides the
+    ///     centre rather than claiming a tenth cell — `CompassGrid.companion`). Tap -> per-tile recapture.
+    ///   - GREYED (uncaptured / irrelevant): a dimmed dashed placeholder in its correct slot, so the grid
+    ///     never re-flows. A tap re-records the set so the look can be filled.
     @ViewBuilder
-    private func galleryCell(pose: EnrolmentPose, set: EnrolledPerson.CaptureSet) -> some View {
-        let side: CGFloat = 52
+    private func compassCell(pose: EnrolmentPose, set: EnrolledPerson.CaptureSet) -> some View {
         let sweep = PersonCardModel.seatCapture(in: person.captures, pose: pose.name,
                                                 variant: set.variant, isCorrection: false)
         let taught = PersonCardModel.seatCapture(in: person.captures, pose: pose.name,
                                                  variant: set.variant, isCorrection: true)
-        if let sweep, let taught {
-            // CONTESTED CELL: the sweep stays the face of the cell; the taught look's card edge behind
-            // it is the depth cue. Shape only — no accent, no colour-coding.
-            Button {
-                expandedCell = ExpandedCell(id: sweep.id,
-                                            poseLabel: pose.label,
-                                            setName: set.isBase ? "bare" : set.variant!,
-                                            sweep: seat(for: sweep),
-                                            taught: seat(for: taught))
-            } label: {
-                ZStack {
-                    seatCard(for: taught, pose: pose, side: side)
-                        .offset(x: 5, y: 5)
-                    seatCard(for: sweep, pose: pose, side: side)
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(pose.label): enrolled look with a taught look behind it. Tap to see both.")
-        } else if let solo = sweep ?? taught, let sidecar = crops[solo.id] {
-            Button {
-                expandedCell = ExpandedCell(id: solo.id,
-                                            poseLabel: pose.label,
-                                            setName: set.isBase ? "bare" : set.variant!,
-                                            sweep: seat(for: sweep),
-                                            taught: seat(for: taught))
-            } label: {
-                cropCard(sidecar, side: side)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(pose.label) crop. Tap to see it up close.")
-        } else {
-            // The dashed to-be-filled affordance: this look has no stored crop to show.
-            dashedCell(pose: pose, side: side)
-                .accessibilityLabel("\(pose.label): no stored crop")
+        let companion = CompassGrid.companion(in: CompassGrid.slot(for: pose)).flatMap { companionPose in
+            PersonCardModel.seatCapture(in: person.captures, pose: companionPose.name,
+                                        variant: set.variant, isCorrection: false)
         }
+        Group {
+            if let sweep, let taught {
+                // CONTESTED CELL: the sweep is the face of the cell, the taught look's card edge behind it
+                // is the depth cue (#219 stacked peek, inside the grid). Tap -> the two-up.
+                Button {
+                    expandedCell = ExpandedCell(id: sweep.id,
+                                                poseLabel: pose.label,
+                                                setName: set.isBase ? "bare" : set.variant!,
+                                                sweep: seat(for: sweep),
+                                                taught: seat(for: taught))
+                } label: {
+                    ZStack {
+                        seatCard(for: taught, pose: pose, side: Self.compassCellSide).offset(x: 5, y: 5)
+                        seatCard(for: sweep, pose: pose, side: Self.compassCellSide)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(pose.label): enrolled look with a taught look behind it. Tap to see both.")
+            } else if let solo = sweep ?? taught, let sidecar = crops[solo.id] {
+                // CAPTURED CELL: one tap re-takes just this look (per-tile recapture, item 53). The centre
+                // peeks the smile companion behind the Front crop when one is on file.
+                Button {
+                    recaptureTile(pose)
+                } label: {
+                    ZStack {
+                        if let companion, let companionSidecar = crops[companion.id] {
+                            cropCard(companionSidecar, side: Self.compassCellSide).offset(x: 5, y: 5)
+                        }
+                        cropCard(sidecar, side: Self.compassCellSide)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(pose.label) look. Tap to re-take it.")
+            } else {
+                // GREYED CELL: the look isn't on file for this set. A dimmed dashed placeholder in its own
+                // slot (no re-flow); a tap re-records the set so the look can be captured.
+                Button {
+                    recaptureTile(pose)
+                } label: {
+                    dashedCell(pose: pose, side: Self.compassCellSide)
+                        .opacity(Self.greyedCellOpacity)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(pose.label): not captured yet. Tap to take it.")
+            }
+        }
+        .accessibilityIdentifier(Self.tileIdentifier(pose: pose))
     }
+
+    /// Per-tile recapture (item 53): pre-target the tapped look and push the scoped recapture for the
+    /// selected set. Under the fresh-harvest guard the single-pose pre-target gracefully declines (kept by
+    /// design); the operator re-records the set's looks and the new picture lands back in this slot.
+    private func recaptureTile(_ pose: EnrolmentPose) {
+        Haptics.tap()
+        recaptureTargetPose = pose
+        startScopedRecapture = true
+    }
+
+    /// The stable accessibility identifier for a compass tile, naming its pose and its fixed slot so a rig
+    /// can frame-grab the compass and real-tap a specific cell (e.g. "compass-tile-left-r1c0").
+    private static func tileIdentifier(pose: EnrolmentPose) -> String {
+        let slot = CompassGrid.slot(for: pose)
+        return "compass-tile-\(pose.name)-r\(slot.row)c\(slot.col)"
+    }
+
+    /// The compass layout knobs (named constants, no magic numbers): three flexible columns, a well-sized
+    /// cell (the rejected ring used 52pt icons; the compass cells are larger and square), and the dim a
+    /// greyed (uncaptured) slot reads at so it stays visible in place without colour.
+    private static let compassColumns = Array(repeating: GridItem(.flexible(), spacing: compassSpacing),
+                                              count: 3)
+    private static let compassSpacing: CGFloat = 12
+    private static let compassCellSide: CGFloat = 92
+    private static let greyedCellOpacity: Double = 0.4
 
     /// The capture holding one SEAT of the cell, as the expanded sheet carries it: its id, its decrypted
     /// sidecar when one is stored, and its capture date (nil = the honest "date not recorded" sentinel).
