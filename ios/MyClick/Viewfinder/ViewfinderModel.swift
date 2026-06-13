@@ -141,15 +141,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
     // kept as-is (no flicker). This is LIVE PREVIEW ONLY; the shutter always re-detects at FULL fidelity
     // in `CaptureProcessor` (tiled, multi-pass), so the SAVED photo's privacy correctness is untouched.
 
-    /// Target live-detection cadence: ~6fps. A named constant, independent of the camera's ~18fps preview
+    /// Target live-detection cadence: ~4fps (250ms). A named constant, independent of the camera's ~18fps preview
     /// throttle. Detection runs at most this often; preview frames in between reuse the last result.
-    private let liveDetectionInterval: CFTimeInterval = 1.0 / 6.0
+    private let liveDetectionInterval: CFTimeInterval = 1.0 / 4.0
     /// The shared detect-or-skip gate (also driven by `CameraLoadProbe`, so the probe measures this exact
     /// cadence). Confined to the camera background (serial) queue — the ONE place the frame callback runs —
-    /// so it needs no lock. Seeded at the throttled interval; the same `1.0 / 6.0` literal as
+    /// so it needs no lock. Seeded at the throttled interval; the same `1.0 / 4.0` literal as
     /// `liveDetectionInterval` (a stored property can't reference another in its initialiser, so the value
     /// is repeated here with this note rather than split into a static).
-    private var liveCadence = LiveDetectionCadence(minInterval: 1.0 / 6.0)
+    private var liveCadence = LiveDetectionCadence(minInterval: 1.0 / 4.0)
     /// The last detection pass's stranger / fail-closed blur boxes, reused to obscure preview-only frames
     /// between detections. Confined to the camera queue (written and read only in the frame callback).
     /// LIVE PREVIEW ONLY — never the saved-photo contract.
@@ -632,7 +632,7 @@ extension ViewfinderModel: CameraSessionDelegate {
         //
         // LIVE-DETECTION THROTTLE (build-417 cpu_resource fix). The per-frame detect -> embed -> match is
         // the dominant continuous GPU / Neural-Engine cost, and it does NOT need to run every ~18fps
-        // preview frame. We run it only at `liveDetectionInterval` (~6fps); preview frames in between are
+        // preview frame. We run it only at `liveDetectionInterval` (~4fps (250ms)); preview frames in between are
         // displayed obscured with the LAST detection's blur boxes, and the recognised-face markers are
         // kept as-is so they don't flicker. This is PREVIEW ONLY — the shutter (`shutter()` -> the full
         // `CapturePipeline` / `CaptureProcessor` tiled multi-pass) still re-detects every captured still at
