@@ -7,7 +7,11 @@ import CoreGraphics
 /// One `CIContext` reused by every obscurer. Apple recommends creating a `CIContext` once and
 /// reusing it — three separate instances (one per obscurer) miss GPU-resource sharing for no benefit.
 /// `.workingColorSpace: NSNull()` preserves colours: no working-colour-space conversion of pixels.
-let sharedObscurerContext = CIContext(options: [.workingColorSpace: NSNull()])
+/// `.cacheIntermediates: false` (burst CoreImage leak fix): each obscure is a one-shot full-res render that
+/// reuses nothing, so CoreImage's default intermediate cache only accumulates across a burst (the device VM
+/// breakdown named "CoreImage" as the ~2 GB stuck pile). Disabling it stops the accumulation at the source —
+/// belt-and-braces with the per-capture `clearCaches()` in the pocket-writer.
+let sharedObscurerContext = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
 
 /// Blur radius + feather radius derived from a set of face boxes, computed in a single O(n) pass.
 ///

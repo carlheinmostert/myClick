@@ -75,7 +75,10 @@ final class CameraSession: NSObject {
     /// deferred to the consumer via `CapturedFrame.decode()`, which uses its OWN dedicated CIContext — so a
     /// captured-photo decode still never serialises against a preview-frame decode at CoreImage's per-context
     /// render lock, and this context carries the preview lane alone.
-    private let ciContext = CIContext()
+    // `.cacheIntermediates: false` (burst CoreImage leak fix): the live-preview lane renders a fresh frame
+    // each tick and reuses no intermediates, so CoreImage's default cache only accumulates while the camera
+    // runs — part of the ~2 GB "CoreImage" pile the device VM breakdown named. Disable it on this context too.
+    private let ciContext = CIContext(options: [.cacheIntermediates: false])
     /// uniqueID -> completion map for in-flight captures. WRITTEN on `captureQueue` (insert in `capturePhoto`) and
     /// READ/REMOVED in the `AVCapturePhotoCaptureDelegate` callback, which AVFoundation delivers on ITS OWN internal
     /// queue — not `captureQueue`. That is a genuine cross-queue data race, so every access is guarded by

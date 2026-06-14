@@ -95,6 +95,11 @@ enum CapturedFrame {
     /// A dedicated `CIContext` for the on-demand capture decode, separate from the preview / capture-decode
     /// contexts in `CameraSession` so an obscure-time re-decode never serialises against a live preview frame
     /// at CoreImage's per-context render lock. One shared instance (context creation is the expensive part).
-    private static let decodeContext = CIContext()
+    // `cacheIntermediates: false` (burst CoreImage leak fix): this context decodes one 12 MP still per capture
+    // and never reuses intermediates between decodes, so CoreImage's default intermediate cache only
+    // ACCUMULATES (~50 MB per capture). The on-device VM breakdown named "CoreImage" as the ~2 GB that stayed
+    // stuck after a burst even with every photo deleted — the capture-path contexts caching renders. Disabling
+    // the intermediate cache stops the pile-up at the source for one-shot decodes (nothing to reuse anyway).
+    private static let decodeContext = CIContext(options: [.cacheIntermediates: false])
 
 }
