@@ -149,7 +149,7 @@ struct CaptureProcessor {
                             guard let boxes = try? secondaryDetectors[s].detectFaces(in: image) else { return }
                             var out: [FaceBox] = []
                             for b in boxes {
-                                let r = b.rect.integral.intersection(CGRect(origin: .zero, size: originalSize))
+                                let r = b.rect.clampedToImageBounds(originalSize)
                                 guard !r.isEmpty else { continue }
                                 out.append(FaceBox(rect: r, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
                             }
@@ -165,7 +165,7 @@ struct CaptureProcessor {
                                 let mapped = RotatedBoxMapping.unmap(b.rect, degrees: angle,
                                                                      originalSize: originalSize,
                                                                      rotatedSize: rotated.size)
-                                    .integral.intersection(CGRect(origin: .zero, size: originalSize))
+                                    .clampedToImageBounds(originalSize)
                                 guard !mapped.isEmpty else { continue }
                                 out.append(FaceBox(rect: mapped, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
                             }
@@ -188,7 +188,7 @@ struct CaptureProcessor {
             for n in recentLiveBoxes {
                 let r = CGRect(x: n.minX * originalSize.width, y: n.minY * originalSize.height,
                                width: n.width * originalSize.width, height: n.height * originalSize.height)
-                    .integral.intersection(CGRect(origin: .zero, size: originalSize))
+                    .clampedToImageBounds(originalSize)
                 guard !r.isEmpty else { continue }
                 candidates.append(FaceBox(rect: r))
             }
@@ -225,7 +225,7 @@ struct CaptureProcessor {
         for head in HeadFallback.headFallbackBoxes(bodyRects: bodyRects, faceRects: faceRects) {
             // Clamp to the image like every other candidate pass, so an out-of-bounds body (e.g. a
             // future detector) can never push a head box past the image edge (FIX 8).
-            let clamped = head.integral.intersection(CGRect(origin: .zero, size: originalSize))
+            let clamped = head.clampedToImageBounds(originalSize)
             guard !clamped.isEmpty else { continue }
             reviewFaces.append(ReviewFace(rect: clamped, isMatch: false, isHidden: true))
         }

@@ -39,9 +39,18 @@ final class RosterStore {
     }
 
     private static func load(from url: URL) -> [EnrolledPerson] {
-        guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode([EnrolledPerson].self, from: data)
-        else { return [] }
-        return decoded
+        guard let data = try? Data(contentsOf: url) else {
+            // File missing on first launch is expected; any other read error is surfaced by the OS.
+            return []
+        }
+        do {
+            return try JSONDecoder().decode([EnrolledPerson].self, from: data)
+        } catch {
+            // Decode failure means the file exists but is corrupt. Log loudly so the problem is
+            // visible in crash logs. Returning [] is safe — the user will see an empty roster and
+            // can re-enrol; silent data loss is better than a crash.
+            print("[RosterStore] ⚠️ roster.json decode failed, returning empty roster: \(error)")
+            return []
+        }
     }
 }
