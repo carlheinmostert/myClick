@@ -185,6 +185,11 @@
           "file": "docs/adr/0007-encrypted-face-crop-sidecar.md",
           "title": "ADR 0007 — Encrypted face-crop sidecar",
           "desc": "Each owned enrolment capture stores its tight aligned matcher crop as an encrypted, device-only, default-on sidecar — crypto-shredded with its capture; owner display and re-embed-on-model-upgrade are the only uses. Revises the embeddings-only-persisted-biometric claim (PROTOCOL.md §4.8)."
+        },
+        {
+          "file": "docs/adr/0008-pocket-metadata-per-item-sidecars.md",
+          "title": "ADR-0008: Pocket metadata as per-item sealed sidecars",
+          "desc": "Retires the monolithic store journal in favour of one sealed metadata sidecar per item (`<id>.meta.enc`), so pocket writes never contend and the serial write bottleneck (#247) is gone. Same keys, same crypto-shred; amends ADR-0006 and PROTOCOL §8.8/§8.9."
         }
       ]
     },
