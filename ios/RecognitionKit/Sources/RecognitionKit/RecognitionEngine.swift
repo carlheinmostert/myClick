@@ -298,7 +298,9 @@ public struct RecognitionEngine {
     }
 
     /// One CIContext for orientation baking, reused across calls to avoid re-allocating GPU/CPU state.
-    private static let uprightContext = CIContext(options: nil)
+    /// `.cacheIntermediates: false` (burst CoreImage leak fix): orientation baking is a one-shot render
+    /// per still that reuses nothing, so the default intermediate cache only accumulates across a burst.
+    private static let uprightContext = CIContext(options: [.cacheIntermediates: false])
 
     /// One CIContext shared by all rotation passes (and all captures). `ImageRotation.rotate` otherwise
     /// defaults to constructing a fresh CIContext per call — expensive (it compiles GPU pipelines and
@@ -306,5 +308,13 @@ public struct RecognitionEngine {
     /// thread-safe, so a single shared context is safe to use from the concurrent rotation slots above.
     /// Output is byte-identical; only the per-call setup is saved. Kept separate from `uprightContext`
     /// so orientation baking and rotation rendering never contend on the same context.
-    private static let rotationContext = CIContext(options: nil)
+    ///
+    /// `.cacheIntermediates: false` (burst CoreImage leak fix — device-confirmed): each capture's
+    /// rotation passes render up to N full-frame ~12MP rotated images, all UNIQUE inputs (a new still
+    /// every shutter), so the default intermediate cache reuses nothing and only ACCUMULATES — a
+    /// rapid-fire-with-a-face burst drove the "CoreImage" VM category to ~2.26 GB and Jetsam-killed the
+    /// app at build 440. This was the ONLY capture-path CIContext still caching; disabling it stops the
+    /// pile-up at the source (one-shot renders have nothing to reuse anyway), matching every other
+    /// capture-path context (`sharedObscurerContext`, `CapturedFrame.decodeContext`, `CameraSession`).
+    private static let rotationContext = CIContext(options: [.cacheIntermediates: false])
 }
