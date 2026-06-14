@@ -519,6 +519,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
         ShutterEventLog.shared?.record(.shutterPressed)
         fireImmediateShutterFeedback()
 
+        // The Light Table button count must respond to the PRESS, not to when the frame later arrives and
+        // processes (Carl): bump the in-flight count SYNCHRONOUSLY here, on the main thread at the press
+        // instant, so the badge jumps +1 the moment the shutter is tapped — `onTableCount` = pocket count +
+        // `processingCount`, so this makes it include the just-pressed shot immediately. Reconciled by exactly
+        // ONE decrement per shot downstream: a capture failure (the `guard let captured` below) or one of
+        // `processCapture`'s terminal branches (decode-nil / success / failure). Press +1 always matches one -1.
+        processingCount += 1
+
         // (2) SYNCHRONOUS grab at the press (item 55 revert). `capturePhoto` is invoked here on the press handler,
         // NOT deferred through an async task, so iOS's system shutter sound (which the proven `AVCapturePhotoOutput`
         // path emits on commit) tracks the press and never trails the burst. The completion lands on the camera
@@ -528,7 +536,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
         camera.capturePhoto { [weak self] frame in
             guard let self else { return }
             guard let captured = frame else {
-                Task { @MainActor in self.lastError = "Couldn't take the photo - nothing was saved." }
+                Task { @MainActor in
+                    self.lastError = "Couldn't take the photo - nothing was saved."
+                    self.processingCount -= 1   // reconcile the press-time +1: this press produced no frame
+                }
                 return
             }
             // The press-synchronous capture returned a COMPRESSED frame (~3-5MB), NOT a decoded 12MP original
@@ -566,17 +577,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // surfaced as a failed card rather than holding an unusable shot.
             guard let proxy = captured.placeholderProxy() else {
                 await MainActor.run {
-                    self.processingCount += 1
                     self.reviewQueue.enqueuePlaceholder(id: captureID, original: Self.tinyPlaceholderPixel)
                     self.reviewQueue.markFailed(id: captureID)
-                    self.processingCount -= 1
+                    self.processingCount -= 1   // reconcile the press-time +1 (this shot failed at the proxy)
                 }
                 os_log("capture decode produced no proxy; capture marked failed", log: .default, type: .error)
                 return
             }
             await MainActor.run {
-                self.processingCount += 1
-                self.reviewQueue.enqueuePlaceholder(id: captureID, original: proxy)
+                self.reviewQueue.enqueuePlaceholder(id: captureID, original: proxy)   // press-time +1 already counted this shot
             }
 
             // (4a) BACKPRESSURE (the burst-memory cap). Acquire a permit before the heavy detect -> segment
