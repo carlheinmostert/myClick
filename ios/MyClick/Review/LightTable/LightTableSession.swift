@@ -38,11 +38,37 @@ final class LightTableSession: ObservableObject {
     func setSurfaceActive(_ active: Bool) {
         guard active != surfaceActive else { return }
         surfaceActive = active
-        if active { reconcileHydrationWindow() } else { dehydrateAll() }
+        if active {
+            reconcileHydrationWindow()
+        } else {
+            dehydrateAll()
+            // Closing the table resets MANUAL OBSCURE mode to OFF so a reopen never lands in placement mode
+            // (browsing is the safe default). `showMarkers` is sticky — its default-ON footprint is harmless
+            // and a user who hid it for one session can keep it hidden without it costing privacy.
+            manualObscureMode = false
+        }
     }
     /// A user-facing message for the most recent failed action; nil when there's nothing to surface.
     /// The view shows it as a banner and clears it (tap or auto-dismiss).
     @Published var lastError: String?
+
+    /// Light Table "manual obscure mode" — the floating tool pill's MANUAL OBSCURE toggle. SHARED across the
+    /// strip and the loupe (one mode for the whole Light Table, NOT one per surface), which is why it lives
+    /// on the session both surfaces already hold rather than as view `@State` (the loupe is `.id`-reminted on
+    /// every page/open). While ON, an empty-image touch PLACES a manual obscure mask; while OFF it just
+    /// browses / pans / zooms. The mode GATE is the fix for the existing bug where a manual mask drops
+    /// accidentally while browsing zoomed (placement used to have no mode and competed with pan). Read LIVE by
+    /// the pill toggle (never cached). Defaults OFF (browsing is the common case); reset to OFF whenever the
+    /// surface deactivates so reopening the table never starts in placement mode.
+    @Published var manualObscureMode: Bool = false
+
+    /// Light Table "markers visible" — the floating tool pill's MARKERS toggle. SHARED across strip + loupe.
+    /// Shows the obscuring FOOTPRINT (the marker stroke around where a face was caught) only; it NEVER reveals
+    /// the face underneath (fail-closed, and distinct from the per-face "Show anyway" reveal). It gates the
+    /// stroke's visibility, never a face's `isHidden`, so hiding markers can't un-obscure anyone. Read LIVE by
+    /// the pill toggle. Defaults ON (the footprint is informative and privacy-safe).
+    @Published var showMarkers: Bool = true
+
     private var pendingShred: Set<UUID> = []
     private let store: EncryptedPocketStore
 

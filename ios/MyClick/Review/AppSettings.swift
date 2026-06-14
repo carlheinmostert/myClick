@@ -22,6 +22,7 @@ final class AppSettings: ObservableObject {
     private static let acknowledgedResponsibilityVersionKey = "acknowledgedResponsibilityVersion"
     private static let pauseDetectionDuringBurstKey = "pauseDetectionDuringBurst"
     private static let showPeakMemoryKey = "showPeakMemory"
+    private static let pillRestsKey = "pillRests"
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
     private static let minFaceRatioOverrideKey = "minFaceRatioOverride"
@@ -110,6 +111,16 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(showPeakMemory, forKey: Self.showPeakMemoryKey) }
     }
 
+    /// The FLOATING TOOL PILL's resting position PER SURFACE (the draggable, edge-snapping adjustments pill —
+    /// see `FloatingToolPill`). Keyed by `PillSurface.rawValue`, each entry a normalized `PillRest` (anchor +
+    /// snapped edge). One combined dictionary persisted under a single key (JSON-encoded), so adding a fourth
+    /// surface later doesn't add another UserDefaults key. Each surface remembers where its pill rests
+    /// INDEPENDENTLY — moving the strip pill never touches the loupe pill. Absent / un-decodable -> an empty
+    /// dictionary, and `pillRest(for:)` then falls back to `PillRest.defaultRest(for:)` (no nil / zero leak).
+    @Published var pillRests: [String: PillRest] {
+        didSet { defaults.set(try? JSONEncoder().encode(pillRests), forKey: Self.pillRestsKey) }
+    }
+
     #if MYCLICK_DEVELOPER
     /// Developer-only: a live override for the recognition match cut-off, surfaced as a slider in
     /// Settings > Developer. Lets Carl tune the threshold on-device without a rebuild. UserDefaults-backed
@@ -145,6 +156,14 @@ final class AppSettings: ObservableObject {
         self.showShutterLatency = defaults.bool(forKey: Self.shutterLatencyKey) // absent key -> false
         self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
         self.showPeakMemory = defaults.bool(forKey: Self.showPeakMemoryKey) // absent key -> false
+        // Absent / un-decodable key -> an empty map; `pillRest(for:)` then falls back to the per-surface
+        // default, so a first run shows the pill at its sensible resting edge rather than at (0,0).
+        if let data = defaults.data(forKey: Self.pillRestsKey),
+           let decoded = try? JSONDecoder().decode([String: PillRest].self, from: data) {
+            self.pillRests = decoded
+        } else {
+            self.pillRests = [:]
+        }
         // Absent key -> use the 0.5 default (UserDefaults.double returns 0.0 for a missing key, which would
         // mean "capture every frame"), so seed explicitly from the constant on first run.
         if defaults.object(forKey: Self.captureThresholdKey) == nil {
@@ -195,6 +214,46 @@ final class AppSettings: ObservableObject {
     /// (the Light Table) can gate the HUD too. Absent key reads back as `false` (HUD OFF by default).
     static func storedShowPeakMemory(defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: showPeakMemoryKey)
+    }
+
+    // MARK: - Floating tool pill rest (per-surface position persistence)
+
+    /// The persisted resting position for one surface's pill, falling back to the surface's layout-safe
+    /// default when nothing is stored yet. The viewfinder reads this through its live `AppSettings` instance.
+    func pillRest(for surface: PillSurface) -> PillRest {
+        pillRests[surface.rawValue] ?? .defaultRest(for: surface)
+    }
+
+    /// Persist a new resting position for one surface's pill. Mutating the `@Published` dictionary fires the
+    /// `didSet` writer, so the rest survives relaunch; only THIS surface's entry changes (others untouched).
+    func setPillRest(_ rest: PillRest, for surface: PillSurface) {
+        pillRests[surface.rawValue] = rest
+    }
+
+    /// Construction-free reader for a surface's pill rest, so the Light Table (which does NOT hold an
+    /// `AppSettings` instance, and whose view is `.id`-reminted on every surface change) can read the same
+    /// store the viewfinder writes. Decodes the combined dictionary straight from UserDefaults; an absent /
+    /// un-decodable key, or a missing surface entry, falls back to `PillRest.defaultRest(for:)`.
+    static func storedPillRest(for surface: PillSurface, defaults: UserDefaults = .standard) -> PillRest {
+        guard let data = defaults.data(forKey: pillRestsKey),
+              let decoded = try? JSONDecoder().decode([String: PillRest].self, from: data),
+              let rest = decoded[surface.rawValue] else {
+            return .defaultRest(for: surface)
+        }
+        return rest
+    }
+
+    /// Construction-free writer for a surface's pill rest — the Light Table's `onRestChanged` calls this on
+    /// every snap. Reads the combined dictionary, patches this surface's entry, and re-encodes, so it agrees
+    /// byte-for-byte with the instance `setPillRest` path (same key, same `[String: PillRest]` shape).
+    static func storedSetPillRest(_ rest: PillRest, for surface: PillSurface, defaults: UserDefaults = .standard) {
+        var map: [String: PillRest] = [:]
+        if let data = defaults.data(forKey: pillRestsKey),
+           let decoded = try? JSONDecoder().decode([String: PillRest].self, from: data) {
+            map = decoded
+        }
+        map[surface.rawValue] = rest
+        defaults.set(try? JSONEncoder().encode(map), forKey: pillRestsKey)
     }
 
     #if MYCLICK_DEVELOPER

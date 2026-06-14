@@ -78,6 +78,11 @@ struct LightTableInspectEditor: View {
     /// whenever it disagrees (`LoupeFrame.loupeScreenSize`). Defaults to `.zero` so non-host callers (previews,
     /// the repro harness) fall back to the nested reader — exactly as `safeArea` defaults to `.zero` for them.
     var trueScreenSize: CGSize = .zero
+    /// Mirrors the loupe's live photo `zoom` UP to the host so its floating-tool-pill surface can switch
+    /// between `.loupeAtFit` and `.loupeZoomed` (each with its own persisted pill rest). Optional + defaulted
+    /// nil so non-host callers (previews, repro harnesses, tests) are unchanged; when present the loupe writes
+    /// `zoom` into it on every change.
+    var loupeZoomBinding: Binding<CGFloat>? = nil
     var onClose: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -331,7 +336,13 @@ struct LightTableInspectEditor: View {
         .onAppear {
             seed()
             growIn()
+            // Seed the host's loupe-zoom mirror so its pill surface is correct from the first frame (a fresh
+            // loupe opens at fit). Subsequent zoom changes flow through `.onChange(of: zoom)` below.
+            loupeZoomBinding?.wrappedValue = zoom
         }
+        // Mirror the live photo zoom UP to the host so its floating-tool-pill surface flips between
+        // `.loupeAtFit` and `.loupeZoomed`. A no-op for non-host callers (binding nil).
+        .onChange(of: zoom) { _, new in loupeZoomBinding?.wrappedValue = new }
         // Loupe-slide paging swaps `frame` (a new id). Re-seed the working copy + decrypt the new original
         // for the frame now centred. The previous frame's pending edit was persisted in `commitSlide`
         // BEFORE the index advanced, so this only ever seeds a clean new frame.
@@ -643,17 +654,23 @@ struct LightTableInspectEditor: View {
         ZStack(alignment: .topLeading) {
             ForEach(editFaces) { face in
                 let r = displayRect(face.rect, imageSize: imageSize, fit: fit)
-                MarkerShape(face: face,
-                            rect: r,
-                            selected: selectedFaceId == face.id,
-                            zoom: zoom,
-                            caption: caption(for: face))
-                    // Markers are PURELY VISUAL now (issue #153 item 17): selection + toggle are hit-tested by
-                    // the aperture tap router (`handlePhotoTap`), which un-projects the live zoom/pan and checks
-                    // EXISTING regions first in image space — reliable at any zoom, where a marker-local tap
-                    // gesture was starved/mis-placed under the scale. So the marker takes no touches; only the
-                    // selected face's `MarkerHandles` (below) stay interactive for move/resize/delete.
-                    .allowsHitTesting(false)
+                // THE MARKERS TOGGLE (fail-closed). `session.showMarkers` gates whether the marker STROKE
+                // draws — the obscuring FOOTPRINT only. It NEVER touches a face's `isHidden`, and the
+                // obscured render (`blurRects` = hidden faces, refreshed independently) is unaffected by it,
+                // so hiding markers can NEVER reveal a face. Distinct from the per-face "Show anyway" reveal.
+                if session.showMarkers {
+                    MarkerShape(face: face,
+                                rect: r,
+                                selected: selectedFaceId == face.id,
+                                zoom: zoom,
+                                caption: caption(for: face))
+                        // Markers are PURELY VISUAL now (issue #153 item 17): selection + toggle are hit-tested by
+                        // the aperture tap router (`handlePhotoTap`), which un-projects the live zoom/pan and checks
+                        // EXISTING regions first in image space — reliable at any zoom, where a marker-local tap
+                        // gesture was starved/mis-placed under the scale. So the marker takes no touches; only the
+                        // selected face's `MarkerHandles` (below) stay interactive for move/resize/delete.
+                        .allowsHitTesting(false)
+                }
             }
             if editable, let sel = selectedFace, sel.source == .manual {
                 let r = displayRect(sel.rect, imageSize: imageSize, fit: fit)
@@ -1254,13 +1271,22 @@ struct LightTableInspectEditor: View {
         // DETECTED region toggles reveal/re-obscure, a manual ellipse selects, a miss/empty tap deselects-or-adds
         // — the detected branch can no longer go silently dead. The view only MAPS each action onto its handler.
         let regions = editFaces.map { PhotoTapRouter.Region(id: $0.id, rect: $0.rect, isManual: $0.source == .manual) }
-        switch PhotoTapRouter.route(imagePoint: imgPt, regions: regions, hasSelection: selectedFaceId != nil) {
+        let action = PhotoTapRouter.route(imagePoint: imgPt, regions: regions, hasSelection: selectedFaceId != nil)
+        // THE MANUAL-OBSCURE MODE GATE (the bug fix). Placing a NEW mask only happens when the shared
+        // `manualObscureMode` is ON; while OFF an empty-space tap is a no-op (browse / pan / zoom only), so a
+        // manual mask can no longer drop accidentally while browsing zoomed. Selecting / toggling an EXISTING
+        // region stays mode-independent (harmless and useful) — `ManualPlacementGate.shouldPlace` returns true
+        // for every non-`addManual` action. The pure gate lives in `ToolPillModel` so the test covers this
+        // exact code path.
+        guard ManualPlacementGate.shouldPlace(action: action, modeOn: session.manualObscureMode) else { return }
+        switch action {
         case .toggleDetected(let id): tapDetected(id: id)
         case .selectManual(let id):   select(id)
         case .deselect:               selectedFaceId = nil
         case .addManual:
             // Genuinely empty image tap -> add a face inside the photo bounds (router already proved imgPt is
-            // on the picture; this re-guards the pixel bounds before the reverse-detect).
+            // on the picture; this re-guards the pixel bounds before the reverse-detect). Reached only with
+            // the mode ON (the gate above).
             guard let imgPt, imgPt.x >= 0, imgPt.y >= 0, imgPt.x <= imageSize.width, imgPt.y <= imageSize.height else { return }
             if let newId = addManualFace(atImagePoint: imgPt) { selectedFaceId = newId }
         case .none:

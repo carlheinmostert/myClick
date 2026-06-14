@@ -106,6 +106,17 @@ struct LightTableView: View {
     @State private var dragAxis: DragAxis = .none
     @State private var pendingUndo: UUID?
     @State private var undoTask: Task<Void, Never>?
+    /// THE BULK-SHRED UNDO SET — the floating tool pill's SHRED TABLE finalizer. Holds the ids armed by one
+    /// table-wide shred (the UNDECIDED negatives only — the drying line is sacred, see `shredTable()`), so the
+    /// same 4s undo window the per-photo cut uses covers the whole batch. Empty at rest. On expiry every id is
+    /// `confirmShred`'d; on undo every id is `cancelShred`'d (the prints return). Parallel to `pendingUndo` so
+    /// the per-photo cut's single-frame visuals (the laser tear, the draining ring) are untouched.
+    @State private var pendingBulkShred: [UUID] = []
+    @State private var bulkUndoTask: Task<Void, Never>?
+    /// The loupe's live photo zoom, mirrored UP from `LightTableInspectEditor` via its `loupeZoomBinding`, so
+    /// the floating-tool-pill surface can switch between `.loupeAtFit` and `.loupeZoomed` (each with its own
+    /// persisted rest). 1 (fit) at rest; only meaningful while `inspecting != nil`.
+    @State private var loupeZoom: CGFloat = 1
     /// THE UNDO DISC'S DRAINING-RING TRIM (issue #153 item 32). The fraction of the ring still drawn around the
     /// top-right undo disc: driven 1 → 0 with a linear animation of `undoWindowSeconds` the instant a shred arms,
     /// reset to 0 on cancel (tap) and on auto-confirm (window elapsed). The stroke EMPTYING reads the take-back
@@ -449,6 +460,9 @@ struct LightTableView: View {
     /// The undo disc's MATERIAL FAMILY — identical to the power switch's so the two corners read as one control
     /// pair: a 46pt circle, half-black fill, a faint white hairline edge. Carl-passed on the switch; mirrored here.
     private let undoDiscSize: CGFloat = 46
+    /// The named coordinate space the floating tool pill measures its own rect + drag-start against (the table's
+    /// outer surface, above both the strip and the loupe).
+    static let tablePillSpace = "tablePillSpace"
     /// The undo disc's trailing + top padding — MIRRORS the power switch's `.padding(.leading, 18)` / `.top, 6` so
     /// the two discs sit at symmetric insets in their corners (the switch reads `18`/`6` in the top-leading inset).
     private let undoDiscTrailingInset: CGFloat = 18
@@ -874,6 +888,36 @@ struct LightTableView: View {
             // LIVE PEAK-MEMORY HUD on the Light Table too (Carl's request) — same "current / peak" readout as
             // the viewfinder, so memory can be watched while scrolling the table (the ±5 hydration window).
             .overlay(alignment: .bottomLeading) { memoryHUD }
+            // THE BULK-SHRED UNDO DISC (pill's SHRED TABLE). Mirrors the per-photo undo disc's corner + look,
+            // shown while a bulk shred is pending (and the loupe is closed). Tapping it restores the whole batch.
+            .overlay(alignment: .topTrailing) {
+                if !pendingBulkShred.isEmpty, inspecting == nil {
+                    bulkUndoDisc
+                }
+            }
+            // THE FLOATING TOOL PILL — the OUTERMOST overlay, so it floats ABOVE both the strip and the loupe
+            // (which the loupe `inspectOverlay` mounts INSIDE the ZStack, below this), and so it never zooms /
+            // pans with the content. `.id(currentPillSurface)` remints it on every surface change, restoring
+            // that surface's own persisted rest and resetting any in-flight hold/drag. The pill reads/writes
+            // the rest via the construction-free `AppSettings.storedPillRest` statics (the Light Table holds no
+            // `AppSettings` instance, and this view is itself reminted on each reopen).
+            .overlay {
+                FloatingToolPill(
+                    surface: currentPillSurface,
+                    tools: lightTableTools(for: currentPillSurface),
+                    safeFrame: pillSafeFrame(geo: geo),
+                    // The pill is ONE overlay on the TABLE's GeometryReader, above BOTH the strip and the loupe
+                    // (the loupe `inspectOverlay` is mounted INSIDE this ZStack, below this overlay). So the pill
+                    // always lives in the TABLE's coordinate space, even when the loupe surface is showing —
+                    // hence one stable space for every surface.
+                    coordinateSpaceName: Self.tablePillSpace,
+                    restFor: { AppSettings.storedPillRest(for: $0) },
+                    onRestChanged: { AppSettings.storedSetPillRest($1, for: $0) }
+                )
+                .id(currentPillSurface)
+            }
+            // The pill measures its own rect + drag-start in this named space (the table's outer surface).
+            .coordinateSpace(name: Self.tablePillSpace)
             .onAppear {
                 // Capture the laser-curtain geometry from the measured surface so the gesture handlers (which
                 // compute the fed-through fraction every tick, with no geo in scope) and `beamYLocal` agree
@@ -1359,6 +1403,9 @@ struct LightTableView: View {
                                 liveFrame: liveFrame,
                                 safeArea: safeArea,
                                 trueScreenSize: deviceScreenSize,
+                                // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
+                                // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
+                                loupeZoomBinding: $loupeZoom,
                                 onClose: { closeInspect() })
     }
 
@@ -1432,11 +1479,128 @@ struct LightTableView: View {
     /// app backgrounding — so the crypto-shred actually persists instead of being lost when the 4s window
     /// never fires (a quick app-kill, or a second shred overwriting the single undo slot).
     private func commitPendingShred() {
+        // Finalize a pending BULK shred too (the pill's SHRED TABLE) on the same fence as the per-photo one —
+        // open-inspect / switch-off / a fresh shred all flush in-flight shreds before proceeding.
+        commitPendingBulkShred()
         undoTask?.cancel()
         guard let id = pendingUndo else { return }
         pendingUndo = nil
         undoRingTrim = 0     // the disc is gone with the pending shred; reset the ring so the next arming starts full
         try? session.confirmShred(id)
+    }
+
+    /// THE SHRED TABLE TOOL (pill finalizer). Table-wide version of the per-photo swipe-up cut: bulk crypto-shred
+    /// the UNDECIDED negatives ONLY. THE DRYING LINE IS SACRED — this enumerates `session.negativeFrames`
+    /// (undecided-only BY CONSTRUCTION; `keptFrames` is the disjoint stamped set), and there is NO `keptFrames`
+    /// access anywhere in this tool, so a kept print CANNOT be shredded through it (structurally impossible, not
+    /// a runtime check). Each id is armed via the unchanged `requestShred` (leaves the strip, not yet destroyed)
+    /// and the SAME 4s undo window the per-photo cut uses backs the whole batch.
+    private func shredTable() {
+        // Finalize any single pending shred first so the two undo paths never overlap on one id.
+        commitPendingShred()
+        let ids = session.negativeFrames.map(\.id)   // undecided-only by construction — the drying line is untouched
+        guard !ids.isEmpty else { return }
+        for id in ids { session.requestShred(id) }
+        pendingBulkShred = ids
+        bulkUndoTask?.cancel()
+        bulkUndoTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(undoWindowSeconds))
+            guard !Task.isCancelled else { return }
+            commitPendingBulkShred()
+        }
+    }
+
+    /// The bulk window elapsed (or a fence flushed it): make every armed shred permanent. A throw on any one id
+    /// is tolerated (the next reload reconciles), matching the per-photo confirm.
+    private func commitPendingBulkShred() {
+        bulkUndoTask?.cancel()
+        guard !pendingBulkShred.isEmpty else { return }
+        let ids = pendingBulkShred
+        pendingBulkShred = []
+        for id in ids { try? session.confirmShred(id) }
+    }
+
+    /// Undo a bulk shred within the window: every armed negative returns to the strip (`cancelShred`), nothing
+    /// was destroyed. The drying line was never touched, so there is nothing to restore there.
+    private func cancelPendingBulkShred() {
+        bulkUndoTask?.cancel()
+        let ids = pendingBulkShred
+        pendingBulkShred = []
+        for id in ids { session.cancelShred(id) }
+    }
+
+    /// THE DEVELOP TOOL (pill finalizer). Table-wide version of the per-photo swipe-down keep's culmination:
+    /// finish the kept prints into Apple Photos and crypto-shred their originals — the EXISTING develop the
+    /// switch-off runs (`session.develop(using:)`, whose `commit()` is structurally stamped-only, so no
+    /// undecided negative is ever written out). Irreversible, so the pill gates it behind hold-to-commit.
+    private func developTable() {
+        commitPendingShred()
+        Task { @MainActor in
+            do { try await session.develop(using: saver) }
+            catch { session.lastError = "Couldn't dry your prints into Photos. They're still on the line — try again." }
+        }
+    }
+
+    // MARK: - floating tool pill (the 4 Light Table tools + the surface wiring)
+
+    /// The current pill surface, derived purely from the host's live state (not inspecting -> the strip; at/under
+    /// fit in the loupe -> `.loupeAtFit`; above fit -> `.loupeZoomed`). The pill is `.id`-reminted on this, so
+    /// each surface restores its own persisted rest.
+    private var currentPillSurface: PillSurface {
+        PillSurface.lightTable(inspecting: inspecting != nil, zoom: loupeZoom, fitZoom: 1)
+    }
+
+    /// The 4 Light Table tools — wired to EXISTING behaviours, registered in the order they appear on the pill
+    /// (the first is the tap/hold primary; the rest fan out on long-press). Every LT surface vends all four;
+    /// the viewfinder vends none (handled in `ViewfinderView`). The toggles read LIVE session truth via their
+    /// `isOn` closures (shared across strip + loupe), never a cached bool.
+    private func lightTableTools(for surface: PillSurface) -> [PillTool] {
+        switch surface {
+        case .table, .loupeAtFit, .loupeZoomed:
+            return [
+                // SHRED TABLE — table-wide swipe-up cut (undecided negatives only; the drying line is sacred).
+                PillTool(id: "shred", glyph: "trash", swipeGlyph: "arrow.up", kind: .holdToCommit,
+                         holdCuePrefix: "shred ", holdCueCount: { session.negativeFrames.count },
+                         activate: { shredTable() }),
+                // MANUAL OBSCURE — shared on/off toggle; while ON, touches place a manual mask (the mode gate).
+                PillTool(id: "manualObscure", glyph: "hand.draw", kind: .toggle,
+                         isOn: { session.manualObscureMode },
+                         activate: { session.manualObscureMode.toggle() }),
+                // DEVELOP — table-wide swipe-down finish into Apple Photos (stamped-only by construction).
+                PillTool(id: "develop", glyph: "square.and.arrow.down", swipeGlyph: "arrow.down", kind: .holdToCommit,
+                         holdCuePrefix: "develop ", holdCueCount: { session.keptFrames.count },
+                         activate: { developTable() }),
+                // MARKERS — shared toggle showing the obscuring FOOTPRINT only (fail-closed; never reveals faces).
+                PillTool(id: "markers", glyph: "viewfinder", kind: .toggle,
+                         isOn: { session.showMarkers },
+                         activate: { session.showMarkers.toggle() }),
+            ]
+        case .viewfinder:
+            return []
+        }
+    }
+
+    /// The device-true safe FRAME the pill snaps inside, in the table's coordinate space. Built from the
+    /// host-captured `deviceScreenSize` (falling back to `geo.size` for previews) and the effective safe-area
+    /// insets. The `.table` surface additionally insets the TOP power/undo band and the BOTTOM drying-line band
+    /// so a snapped pill never lands on top of those controls; the loupe surfaces use the full safe frame (the
+    /// loupe owns the whole screen).
+    private func pillSafeFrame(geo: GeometryProxy) -> CGRect {
+        let size = deviceScreenSize == .zero ? geo.size : deviceScreenSize
+        let insets = effectiveSafeArea(geo.safeAreaInsets)
+        var frame = CGRect(x: insets.leading,
+                           y: insets.top,
+                           width: max(0, size.width - insets.leading - insets.trailing),
+                           height: max(0, size.height - insets.top - insets.bottom))
+        if currentPillSurface == .table {
+            // Keep the strip pill clear of the top control band (power switch + undo disc, ~52pt) and the
+            // bottom drying-line band (~120pt) — the two zones the pill must not cover at rest.
+            let topBand: CGFloat = 52
+            let bottomBand: CGFloat = 120
+            frame = CGRect(x: frame.minX, y: frame.minY + topBand,
+                           width: frame.width, height: max(0, frame.height - topBand - bottomBand))
+        }
+        return frame
     }
 
     /// CLEAR EVERY IN-FLIGHT GESTURE / ANIMATION (the cancellation path the release-only handlers never cover).
@@ -2219,6 +2383,26 @@ struct LightTableView: View {
         // never reach it (the structural answer to "you keep clicking on undo").
         .contentShape(Circle())
         .accessibilityIdentifier("lightTable.undoShred")
+        .padding(.trailing, undoDiscTrailingInset)
+        .padding(.top, undoDiscTopInset)
+    }
+
+    /// THE BULK-SHRED UNDO DISC (the pill's SHRED TABLE backstop). Same corner + material as the per-photo undo
+    /// disc; tapping it restores the WHOLE batch (`cancelPendingBulkShred` — every armed negative returns to the
+    /// strip). Shown only while a bulk shred is pending; the 4s window then makes it permanent automatically.
+    private var bulkUndoDisc: some View {
+        Button {
+            cancelPendingBulkShred()
+        } label: {
+            Image(systemName: "arrow.uturn.backward")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: undoDiscSize, height: undoDiscSize)
+                .background(.black.opacity(0.5), in: Circle())
+                .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
+        }
+        .contentShape(Circle())
+        .accessibilityIdentifier("lightTable.undoBulkShred")
         .padding(.trailing, undoDiscTrailingInset)
         .padding(.top, undoDiscTopInset)
     }

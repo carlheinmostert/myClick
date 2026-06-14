@@ -144,6 +144,28 @@ struct ViewfinderView: View {
     /// `processingCount`) — it tracks the current batch's PROGRESS, not the on-table total.
     private var reviewCount: Int { model.onTableCount }
 
+    // MARK: - floating tool pill (component-ready; no viewfinder tool yet)
+
+    /// The named coordinate space the viewfinder's floating tool pill measures against.
+    static let viewfinderPillSpace = "viewfinderPillSpace"
+
+    /// The viewfinder's pill tools. EMPTY today — Normal Mode (the only viewfinder tool on the roadmap) is a
+    /// separate, not-yet-built feature, OUT OF SCOPE here. With `[]` the pill renders `EmptyView` (no empty
+    /// chip). Adding the viewfinder's first tool later is a ONE-LINE change: return a single `PillTool` here.
+    private func viewfinderTools() -> [PillTool] { [] }
+
+    /// The device-true safe frame the viewfinder pill snaps inside, in `viewfinderPillSpace`. Built from the
+    /// pill-overlay's own reader, with the bottom inset pulled up to clear the fixed control bar (flip /
+    /// shutter / review pill) so a snapped pill never lands on top of them.
+    private func pillSafeFrame(proxy: GeometryProxy) -> CGRect {
+        let insets = proxy.safeAreaInsets
+        let bottomBand: CGFloat = 120   // the bottom control bar's lane (shutter + flip + review pill)
+        return CGRect(x: insets.leading,
+                      y: insets.top,
+                      width: max(0, proxy.size.width - insets.leading - insets.trailing),
+                      height: max(0, proxy.size.height - insets.top - insets.bottom - bottomBand))
+    }
+
     @ViewBuilder private var reviewPill: some View {
         let d: CGFloat = 56
         let ready = queue.readyCount
@@ -414,6 +436,26 @@ struct ViewfinderView: View {
                 .transition(.opacity)
             }
         }
+        // THE FLOATING TOOL PILL on the viewfinder — component-ready but TOOL-LESS today. `viewfinderTools()`
+        // returns `[]`, so the pill's render gate yields `EmptyView` and NOTHING is drawn (no empty chip). The
+        // viewfinder's own Normal Mode tool is a separate, not-yet-built feature; when it lands, registering it
+        // is a ONE-LINE change to `viewfinderTools()` and the pill auto-appears. The pill is only mounted while
+        // the Light Table is NOT covering the viewfinder (the table vends its own pill), so the two never stack.
+        .overlay {
+            if !model.showReview {
+                GeometryReader { proxy in
+                    FloatingToolPill(
+                        surface: .viewfinder,
+                        tools: viewfinderTools(),
+                        safeFrame: pillSafeFrame(proxy: proxy),
+                        coordinateSpaceName: Self.viewfinderPillSpace,
+                        restFor: { settings.pillRest(for: $0) },
+                        onRestChanged: { settings.setPillRest($1, for: $0) }
+                    )
+                }
+            }
+        }
+        .coordinateSpace(name: Self.viewfinderPillSpace)
         .onAppear {
             model.start()
             // Seed the live-detection burst-suspend lever into the model from the persisted setting
