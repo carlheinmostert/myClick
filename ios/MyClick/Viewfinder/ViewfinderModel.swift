@@ -639,34 +639,30 @@ final class ViewfinderModel: NSObject, ObservableObject {
                     self.lastCaptureMs = ms
                     if let thumb { self.lastThumbnail = thumb }
                     self.reviewQueue.resolve(id: captureID, with: item)
-                    // Persist the capture into the Light Table's encrypted pocket so it survives
-                    // backgrounding / relaunch. The render written is the OBSCURED image (the same one
-                    // the review tray shows / would save) — never the raw original; the original is held
-                    // encrypted in the pocket for re-review and crypto-shredded on Develop / cut. We write
-                    // only a fully-decided `.ready` item with both an in-memory original and a renderable
-                    // obscured image; a `.processing`/`.failed` item has nothing safe to persist. The
-                    // obscure + AES-encrypt + disk write run OFF the main thread (issue #40 follow-up): the
-                    // shutter button lives on the main actor, so doing the heavy pocket write here would
-                    // gate the next press on segmentation + crypto + IO. A write failure is logged loud
-                    // (no silent drop) but does not block the in-memory tray.
-                    //
-                    // BURST-MEMORY LEAK FIX (tray decoded-original hold): once the pocket has the frame
-                    // (obscured render + encrypted original on disk), the ~48 MB full-res decode the tray's
-                    // `.ready` item still holds in RAM is redundant — and over a rapid burst those stack up
-                    // and tip the process over Jetsam. `persistToPocket` therefore releases the tray
-                    // original by id ONLY AFTER its write SUCCEEDS. CRITICAL GUARD: if the pocket is
-                    // unavailable (the ReviewView fallback path — `lightTable`/`pocketWriter` nil) or the
-                    // write fails, it does NOT release — the original stays so the fallback can still
-                    // render/save it (there is no pocket to re-fetch from). The healthy Light Table path
-                    // re-fetches the original from the pocket (`decryptOriginal`) for teach/save, so the
-                    // dropped tray original costs nothing recoverable there.
-                    self.persistToPocket(item, releasingTrayOriginalFor: captureID)
                 }
-                // Lever 3: the obscured render is in hand and the tray's `.ready` item now owns the single
-                // decoded original; this capture's heavy work is done, so free the permit for the next queued
-                // shot. The Task's own `original` decode reference goes out of scope as the Task ends, so no
-                // EXTRA long-lived full-res copy is retained beyond the tray's `.ready` item (which review needs).
-                // `persistToPocket` reuses that same `.ready` item original — no second decode (compressed-hold).
+                // Persist the capture into the Light Table's encrypted pocket so it survives backgrounding /
+                // relaunch. The render written is the OBSCURED image (the same one the review tray shows / would
+                // save) — never the raw original; the original is held encrypted in the pocket for re-review and
+                // crypto-shredded on Develop / cut. Only a fully-decided `.ready` item with both an in-memory
+                // original and a renderable obscured image is written; a `.processing`/`.failed` item has nothing
+                // safe to persist. The obscure + AES-encrypt + disk write run OFF the main actor (the heavy work
+                // suspends on the `PocketWriter` actor), so the shutter — which is press-synchronous and decoupled
+                // from this Task (item 55) — is never gated; only the in-memory append hops back to main.
+                //
+                // BURST-MEMORY ROOT-CAUSE FIX (persist holds the permit): the persist does a SECOND full-res
+                // segmentation + PNG-encode + encrypt of the ~48 MB original and is SLOWER than capture. It used
+                // to be spawned fire-and-forget AFTER the permit was released, so a rapid burst queued an
+                // UNBOUNDED number of persist tasks, EACH pinning its 48 MB original while it waited its turn on
+                // the serial writer — ~100 shots ≈ 4.8 GB of originals (compressed, invisible to the resident VM
+                // walk, surfacing as purgeable) → Jetsam. We now AWAIT the persist BEFORE releasing the permit, so
+                // at most `maxInFlightCaptures` decoded originals are alive across the WHOLE obscure+persist
+                // lifecycle; the rest of the burst waits holding only ~5 MB compressed blobs. The drain is a touch
+                // slower under heavy fire, but bounded — captures still queue freely (compressed), nothing drops.
+                //
+                // releaseOriginal runs INSIDE persistToPocket only after the write SUCCEEDS. If the pocket is
+                // unavailable (the ReviewView fallback — `lightTable`/`pocketWriter` nil) or the write fails, it
+                // does NOT release — the original stays so the fallback can still render/save it.
+                await self.persistToPocket(item, releasingTrayOriginalFor: captureID)
                 await self.captureBackpressure.release()
             } catch {
                 // One generic, calm signal in the tray (the failed card carries the user-facing copy);
@@ -742,30 +738,28 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// the fail-safe: when there is no pocket to re-fetch from, the original must stay so the fallback can
     /// still render/save it. A write FAILURE (persist returns nil) likewise does not release.
     @MainActor
-    private func persistToPocket(_ item: ReviewItem, releasingTrayOriginalFor captureID: UUID) {
+    private func persistToPocket(_ item: ReviewItem, releasingTrayOriginalFor captureID: UUID) async {
         guard let session = lightTable, let writer = pocketWriter else { return }
         guard item.status == .ready, let original = item.original else { return }
         let blurRects = item.blurRects
         let faces = item.faces.map(FaceBridge.record)
-        // Off the main actor AND serialized: `PocketWriter` is an actor, so rapid-fire captures queue their
-        // obscure + encrypt + write one at a time. Serial is REQUIRED — `journal.upsert` is a
-        // read-modify-write, so concurrent writes would lose a record (a dropped capture). The shutter
-        // never waits (the heavy work is deferred); only the cheap in-memory append hops back to the main
-        // actor afterwards, reusing the render and the id the store assigned (no full reload — that heavy
-        // re-decrypt was the regression).
-        Task { [weak self] in
-            guard let result = await writer.persist(original: original, blurRects: blurRects, faces: faces)
-            else { return }   // write failed (logged loud in PocketWriter); do NOT release — keep the original
-            await MainActor.run {
-                session.appendPersisted(id: result.id, render: result.render, faces: faces)
-                // The pocket now durably holds the obscured render AND the encrypted original for this
-                // capture, so the tray's in-RAM decoded original is redundant — drop it to stop a burst
-                // stacking ~48 MB decodes. Keeps the item `.ready` + its faces + the ring/badge counts
-                // (releaseOriginal does not touch count or readyCount); the Light Table re-fetches the
-                // original from the pocket for teach/save.
-                self?.reviewQueue.releaseOriginal(id: captureID)
-            }
-        }
+        // Serialized on the `PocketWriter` actor: rapid-fire captures queue their obscure + encrypt + write one
+        // at a time. Serial is REQUIRED — `journal.upsert` is a read-modify-write, so concurrent writes would
+        // lose a record (a dropped capture). AWAITED by the caller WITHIN the capture permit (the burst-memory
+        // root-cause fix): only `maxInFlightCaptures` originals are alive across obscure+persist, instead of an
+        // unbounded fan-out of fire-and-forget tasks each pinning a 48 MB original. The heavy work suspends on the
+        // writer actor (off main), so the main actor — and the press-synchronous shutter — stay free during it;
+        // only the cheap in-memory append below resumes on main (reusing the render + the store-assigned id, no
+        // full reload — that heavy re-decrypt was the original #40 regression).
+        guard let result = await writer.persist(original: original, blurRects: blurRects, faces: faces)
+        else { return }   // write failed (logged loud in PocketWriter); do NOT release — keep the original
+        // Resumed on the main actor (this func is @MainActor; the await hopped to the writer actor and back).
+        session.appendPersisted(id: result.id, render: result.render, faces: faces)
+        // The pocket now durably holds the obscured render AND the encrypted original for this capture, so the
+        // tray's in-RAM decoded original is redundant — drop it. Keeps the item `.ready` + its faces + the
+        // ring/badge counts (releaseOriginal touches neither count nor readyCount); the Light Table re-fetches
+        // the original from the pocket for teach/save.
+        reviewQueue.releaseOriginal(id: captureID)
     }
 
     /// Build the round light box button's background: a small, OBSCURED thumbnail of a finished capture.
