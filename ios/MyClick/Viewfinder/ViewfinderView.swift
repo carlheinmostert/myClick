@@ -131,8 +131,12 @@ struct ViewfinderView: View {
     /// Progress is a DETERMINATE 360° progress bar traced around the rim: it starts empty at the top and
     /// fills clockwise as photos in the current processing batch finish (ready out of ready+processing),
     /// completing and fading out once nothing is processing — so a glance reads "how far along this batch
-    /// is" while the badge reads the exact on-table total. The circular thumbnail is orientation-invariant
-    /// and the count is text, so nothing here counter-rotates (build-56 rule: text labels don't rotate).
+    /// is" while the badge reads the exact on-table total. The PICTURE rolls with the phone: the thumbnail
+    /// counter-rotates by `model.glyphRotation` (the device-driven angle that also keeps the flip glyph
+    /// upright) so the captured scene stays visually upright in landscape — reversing the earlier build-56
+    /// "orientation-invariant circle" rule, which left a sideways-printed photo on the button. The round
+    /// frame and rim stay fixed (the circle is orientation-symmetric); the count BADGE is text and stays
+    /// upright (text labels don't rotate), and the ring is a full circle so it is orientation-agnostic.
     /// Tapping opens the review screen (cooking placeholders and failed cards review fine — both are
     /// non-saveable, guarded states).
     ///
@@ -184,6 +188,15 @@ struct ViewfinderView: View {
         } label: {
             ZStack {
                 // Background: the obscured thumbnail, or a neutral glyph until the first capture resolves.
+                // The PICTURE rolls with the phone: the thumbnail (and the placeholder glyph) counter-rotate
+                // by `model.glyphRotation` — the SAME device-driven angle that keeps the flip glyph upright —
+                // so the captured scene stays visually upright as the phone turns to landscape and back. The
+                // rotation is applied to the IMAGE CONTENT inside the circular clip; the round frame and the
+                // white rim stay fixed (the circle is orientation-symmetric, so a rolled picture still fills
+                // it). Earlier this circle was deliberately orientation-INVARIANT (build-56 rule); that is
+                // now reversed FOR THE PICTURE only — a photo printed sideways on the button read wrong in
+                // landscape. The count badge below is TEXT and stays upright (text labels don't rotate), and
+                // the progress ring is a full circle so it is orientation-agnostic either way.
                 Group {
                     if let thumb = model.lastThumbnail {
                         Image(decorative: thumb, scale: 1, orientation: .up)
@@ -196,6 +209,8 @@ struct ViewfinderView: View {
                         }
                     }
                 }
+                .rotationEffect(model.glyphRotation)
+                .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
                 .frame(width: d, height: d)
                 .clipShape(Circle())
                 // Thin white rim so the circle reads against any scene.
@@ -305,11 +320,18 @@ struct ViewfinderView: View {
             }
             // The round light box button, parked in the bottom-right CORNER of the viewfinder (Carl's
             // hotfix: thumb-reachable, distinct from the shutter). Tapping it opens the review screen.
-            // Shown whenever anything is ready to review OR still processing, so the photographer can
-            // watch a burst land — the progress ring fills as shots finish — right inside the button;
-            // there is no separate on-screen processing indicator.
+            // Shown once there is ANYTHING to show: a last-capture thumbnail to wear (the persistent
+            // camera-roll affordance — it stays put after the table empties, just like Apple's roll
+            // thumbnail), OR something on the table, OR a burst still processing. The earlier
+            // `reviewCount > 0 || processing > 0` gate dropped the whole pill the instant the table
+            // emptied, so the last-picture thumbnail vanished and the pill reappeared blank (the neutral
+            // `photo.stack` glyph) on the next shot — the regression. Keying visibility off
+            // `lastThumbnail` too keeps the last shot worn on the button between bursts; the badge and
+            // the progress ring are still independently guarded INSIDE `reviewPill` (badge only when the
+            // table holds something, ring only while processing), so an empty-table pill shows just the
+            // thumbnail — no stale count, no ring.
             .overlay(alignment: .bottomTrailing) {
-                if reviewCount > 0 || model.processingCount > 0 {
+                if model.lastThumbnail != nil || reviewCount > 0 || model.processingCount > 0 {
                     reviewPill
                         .padding(.trailing, 20)
                         .padding(.bottom, 40)

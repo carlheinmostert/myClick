@@ -769,7 +769,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
     ///  - when nothing is hidden (every detected face is a recognised member, or there were no faces),
     ///    the original already IS the safe render — exactly what the review screen would show — so it is
     ///    used directly. Either way the result is downscaled to a thumbnail. Runs off the main thread.
-    private func makeThumbnail(from item: ReviewItem) -> CGImage? {
+    func makeThumbnail(from item: ReviewItem) -> CGImage? {
         // Only a resolved item has decided faces. A placeholder/failed item has `faces == []`, which
         // would fall into the `hidden.isEmpty` branch below and surface the RAW original — exactly the
         // leak `obscuredImage` guards with the same check. Enforce the contract here too (fail-closed).

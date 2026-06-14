@@ -122,4 +122,56 @@ final class ViewfinderModelTests: XCTestCase {
         // Reaching here without a crash/sanitiser trip is the assertion: the lock serialised every
         // refresh, so no reader ever saw a half-written snapshot.
     }
+
+    // MARK: - light box thumbnail (the round review pill's circular background)
+
+    /// A solid opaque CGImage to stand in for a captured frame.
+    private func solidImage(_ side: Int) -> CGImage {
+        let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 0.4, green: 0.6, blue: 0.8, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        return ctx.makeImage()!
+    }
+
+    /// The Light Table button shows a thumbnail of the LAST capture. That thumbnail comes from
+    /// `makeThumbnail(from:)`, which must return a non-nil OBSCURED render for a fully-decided
+    /// (`.ready`) item that still carries its in-memory original — the common case after a capture
+    /// resolves. A nil here is exactly the regression where the pill falls back to the neutral glyph.
+    @MainActor
+    func test_makeThumbnail_readyItemWithHiddenFace_returnsObscuredThumbnail() {
+        let model = ViewfinderModel(store: tempStore())
+        let original = solidImage(240)
+        // A resolved capture with one HIDDEN (stranger/fail-closed) face — the obscurer must run and
+        // produce a safe thumbnail, never nil.
+        let item = ReviewItem(
+            id: UUID(),
+            original: original,
+            faces: [ReviewFace(rect: CGRect(x: 40, y: 40, width: 80, height: 80),
+                               isMatch: false, isHidden: true)],
+            status: .ready)
+        XCTAssertNotNil(model.makeThumbnail(from: item),
+                        "a .ready item with an original + a hidden face must yield an obscured thumbnail")
+    }
+
+    /// When nothing is hidden (every face recognised, or no faces), the original already IS the safe
+    /// render, so the thumbnail is still produced (downscaled) — not nil.
+    @MainActor
+    func test_makeThumbnail_readyItemWithNothingHidden_returnsThumbnail() {
+        let model = ViewfinderModel(store: tempStore())
+        let item = ReviewItem(id: UUID(), original: solidImage(240), faces: [], status: .ready)
+        XCTAssertNotNil(model.makeThumbnail(from: item),
+                        "a .ready item with nothing hidden must still yield a (downscaled) thumbnail")
+    }
+
+    /// Fail-closed: a still-processing placeholder has no decided faces, so `makeThumbnail` must refuse
+    /// (returning nil), never surface the raw original on the camera screen.
+    @MainActor
+    func test_makeThumbnail_processingPlaceholder_returnsNil() {
+        let model = ViewfinderModel(store: tempStore())
+        let item = ReviewItem.placeholder(id: UUID(), original: solidImage(240))
+        XCTAssertNil(model.makeThumbnail(from: item),
+                     "a .processing placeholder must not produce a thumbnail (fail-closed)")
+    }
 }
