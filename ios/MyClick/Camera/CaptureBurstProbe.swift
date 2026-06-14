@@ -79,6 +79,15 @@ enum CaptureBurstProbe {
         /// Always false here — this probe seeds its own still and never opens a camera session. Kept in the
         /// shape so the JSON matches the brief's documented schema and a future variant can populate it.
         let sessionRunning: Bool
+        /// The GPU-vs-heap split at the peak (the burst-memory diagnostic). The render's IOSurface lives in the
+        /// CoreImage + IOSurface VM categories, NOT malloc — so a leak shows as these two climbing with malloc
+        /// flat. The decisive proof is the A→B delta on `coreImageMB`+`ioSurfaceMB`, not just `peakResidentMB`.
+        let coreImageMB: Double
+        let ioSurfaceMB: Double
+        let mallocHeapMB: Double
+        /// Top VM categories at the peak, "Name: NN MB", numbers only — so re-categorisation (e.g. to purgeable)
+        /// is visible, not hidden behind the aggregate footprint.
+        let peakBreakdown: [String]
         let capturedAt: String
     }
 
@@ -265,7 +274,7 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
     @Published var readout = "starting…"
 
     /// The number of captures the burst fires, ~120ms apart — real rapid-fire cadence.
-    private let capturesToFire = 10
+    private let capturesToFire = 20
     private let interCaptureMs = 120
 
     /// The REAL still pipeline: the same tiled detector + `DefaultRecognitionPipeline` the viewfinder builds
@@ -300,12 +309,15 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
     private var completed = 0
     private var obscureMsTotal = 0.0
     private var peakFootprintMB = 0.0
+    /// VM-category breakdown captured at the moment of the peak footprint — so the result shows the GPU-vs-heap
+    /// split (CoreImage/IOSurface vs malloc) that distinguishes the IOSurface leak from a heap working set.
+    private var peakBreakdownSnap: MemoryBreakdown.Snapshot?
     private var finished = false
 
     /// How often the driver samples the footprint during the burst.
     private let sampleIntervalSeconds: TimeInterval = 0.1
     /// A hard ceiling on the run so a stuck pipeline can't hang the probe forever (still writes a result).
-    private let maxRunSeconds: TimeInterval = 30.0
+    private let maxRunSeconds: TimeInterval = 90.0
 
     override init() {
         self.roster = RosterStore.production().all()
@@ -376,7 +388,19 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
                 // face on this synthetic still, fall back to the fixture's face rect so the segmentation path
                 // STILL runs (the whole point — the memory-heavy step must execute every iteration).
                 let rects = item.blurRects.isEmpty ? [BurstFaceFixture.fallbackFaceRect()] : item.blurRects
-                _ = obscurer.obscure(original, blurring: rects)
+                // MIRROR THE LIVE SAVE'S CONSUME PATH (burst-memory repro). The flat discard-only probe stopped
+                // at `obscure` and threw the render away; the LIVE save (EncryptedPocketStore.putUndecided) instead
+                // READS the render and the original several times — encode the render to JPEG, re-encode the 12 MP
+                // original to PNG, and draw+encode a thumbnail. Those reads of the (GPU/IOSurface-backed) render +
+                // original are exactly what the discard-only probe never exercised, and what makes the live path
+                // climb while the probe stayed flat. Reproducing them here lets the A/B split (`-ObscurerGPUBacked`
+                // forces the old GPU render; default = the CPU-backed fix) prove the fix camera-off. Numbers only —
+                // every encoded Data is discarded; nothing is shown, saved to Photos, or written to a pocket.
+                if let render = obscurer.obscure(original, blurring: rects) {
+                    _ = try? ImageCodec.encodePNG(original)
+                    _ = try? ImageCodec.encodeJPEG(render)
+                    _ = try? ImageCodec.encodeJPEG(EncryptedPocketStore.thumbnail(of: render))
+                }
             } catch {
                 print("[CaptureBurstProbe] capture pipeline failed: \(error)")
             }
@@ -397,7 +421,10 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
     private func scheduleSample() {
         DispatchQueue.main.asyncAfter(deadline: .now() + sampleIntervalSeconds) { [weak self] in
             guard let self, !self.finished else { return }
-            if let mb = MemoryProbe.physFootprintMB(), mb > self.peakFootprintMB { self.peakFootprintMB = mb }
+            if let mb = MemoryProbe.physFootprintMB(), mb > self.peakFootprintMB {
+                self.peakFootprintMB = mb
+                self.peakBreakdownSnap = MemoryBreakdown.snapshot()   // capture the GPU/heap split AT the peak
+            }
             self.scheduleSample()
         }
     }
@@ -407,7 +434,10 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
     private func finish() {
         guard !finished else { return }
         finished = true
-        if let mb = MemoryProbe.physFootprintMB(), mb > peakFootprintMB { peakFootprintMB = mb }
+        if let mb = MemoryProbe.physFootprintMB(), mb > peakFootprintMB {
+            peakFootprintMB = mb
+            peakBreakdownSnap = MemoryBreakdown.snapshot()
+        }
 
         lock.lock()
         let done = completed
@@ -416,6 +446,9 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
         lock.unlock()
 
         let avgMs = done > 0 ? Int(msTotal / Double(done)) : 0
+        func categoryMB(_ name: String) -> Double {
+            ((peakBreakdownSnap?.categories.first { $0.name == name }?.mb ?? 0) * 10).rounded() / 10
+        }
         let result = CaptureBurstProbe.Result(
             capturesRequested: capturesToFire,
             capturesCompleted: done,
@@ -423,6 +456,10 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
             maxInFlight: maxIn,
             avgObscureMs: avgMs,
             sessionRunning: false,
+            coreImageMB: categoryMB("CoreImage"),
+            ioSurfaceMB: categoryMB("IOSurface"),
+            mallocHeapMB: categoryMB("malloc heap"),
+            peakBreakdown: peakBreakdownSnap?.top(8).map { "\($0.name): \(Int($0.mb.rounded())) MB" } ?? [],
             capturedAt: ISO8601DateFormatter().string(from: Date())
         )
         CaptureBurstProbe.write(result)

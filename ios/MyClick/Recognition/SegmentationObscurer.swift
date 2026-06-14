@@ -143,7 +143,9 @@ struct SegmentationObscurer: ImageObscuring {
             kCIInputBackgroundImageKey: base,
             kCIInputMaskImageKey: mask,
         ])
-        return sharedObscurerContext.createCGImage(composited, from: extent)
+        // Heap-backed (not GPU/IOSurface-backed) so the render frees per photo instead of piling up across a
+        // save burst — the burst-memory root-cause fix. See `renderObscured` in ObscurerSupport.
+        return renderObscured(composited, from: extent)
     }
 
     #if DEBUG
