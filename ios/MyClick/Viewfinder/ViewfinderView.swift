@@ -392,6 +392,11 @@ struct ViewfinderView: View {
         }
         .onAppear {
             model.start()
+            // Seed the live-detection burst-suspend lever into the model from the persisted setting
+            // (wave-suspend-detect). `start()` already re-sources it from UserDefaults, but pushing the
+            // live `@Published` value here keeps the model in step if the toggle was flipped while the
+            // camera was closed, and the `onChange` below applies any flip while the camera is live.
+            model.setPauseDetectionDuringBurst(settings.pauseDetectionDuringBurst)
             #if DEBUG
             // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Under `-LoupeDiagnostic`, auto-enter the Light
             // Table review on launch (the same open path the review pill takes), so the loupe can then auto-open
@@ -406,6 +411,11 @@ struct ViewfinderView: View {
             #endif
         }
         .onDisappear { model.stop() }
+        // Apply a live flip of the burst-suspend lever to the running camera (wave-suspend-detect), so an
+        // A/B flip in Settings > Developer takes effect immediately without re-opening the camera.
+        .onChange(of: settings.pauseDetectionDuringBurst) { _, newValue in
+            model.setPauseDetectionDuringBurst(newValue)
+        }
         .onChange(of: model.lastError) { _, newValue in showError = (newValue != nil) }
         .alert("Capture failed", isPresented: $showError) {
             Button("OK") { model.lastError = nil }

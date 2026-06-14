@@ -114,6 +114,35 @@ final class AppSettingsTests: XCTestCase {
             acknowledgedVersion: alreadyAcknowledged, currentVersion: bumpedVersion))
     }
 
+    // MARK: - Pause detection during burst (wave-suspend-detect — the rapid-fire MEMORY lever)
+
+    // The lever DEFAULTS ON: it is the intended fix, so a fresh install must ship with it enabled. An absent
+    // UserDefaults key must NOT read back as false (UserDefaults.bool's default), which would ship it off.
+    func test_pauseDetectionDuringBurstDefaultsTrue() {
+        XCTAssertTrue(AppSettings(defaults: suite()).pauseDetectionDuringBurst)
+        XCTAssertTrue(AppSettings.pauseDetectionDuringBurstDefault)
+    }
+
+    // The static reader (used by the camera at open, with no AppSettings instance in hand) also defaults to
+    // TRUE when the key is unset, matching the instance.
+    func test_storedPauseDetectionDuringBurstDefaultsTrueWhenUnset() {
+        XCTAssertTrue(AppSettings.storedPauseDetectionDuringBurst(defaults: suite()))
+    }
+
+    // Flipping the lever persists across instances, and the static reader sees the same persisted value the
+    // instance does (the camera re-sources via the static reader at open).
+    func test_pauseDetectionDuringBurstPersistsAndStaticReaderMatches() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.pauseDetectionDuringBurst = false              // turn the lever OFF (the A/B baseline)
+        let b = AppSettings(defaults: d)
+        XCTAssertFalse(b.pauseDetectionDuringBurst)
+        XCTAssertFalse(AppSettings.storedPauseDetectionDuringBurst(defaults: d))
+        // ...and back on.
+        b.pauseDetectionDuringBurst = true
+        XCTAssertTrue(AppSettings.storedPauseDetectionDuringBurst(defaults: d))
+    }
+
     #if MYCLICK_DEVELOPER
     // The dev-only threshold override seeds from the calibrated constant on first run (an absent key must
     // NOT read back as 0.0, which would be a nonsense threshold), and `effectiveMatchThreshold` mirrors it.

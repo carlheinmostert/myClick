@@ -22,7 +22,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// when it lands, so it counts work IN FLIGHT (the "in the oven" shots) rather than gating the next
     /// press. Drives the round light box button's determinate progress ring (ready out of
     /// ready+processing) — the only place the in-flight count appears; there is no separate banner.
-    @Published var processingCount: Int = 0
+    @Published var processingCount: Int = 0 {
+        // Mirror the burst state into the lock-guarded suspend controller the camera queue reads
+        // (wave-suspend-detect). A burst is "in flight" whenever one or more captures are being obscured;
+        // crossing zero in either direction flips whether the live overlay detection is suspended. Mutated
+        // on the main thread (every `processingCount` write hops to the main actor first), so this didSet is
+        // always main-thread; the controller's own lock makes the camera-queue read safe.
+        didSet { liveDetectionSuspend.setBurstInFlight(processingCount > 0) }
+    }
     /// A small, ALREADY-OBSCURED thumbnail of the most recently finished capture — the background of
     /// the round light box button. Built off the main thread from a resolved (`.ready`) item's hidden
     /// faces via the fast ellipse obscurer, then downscaled (issue #40 follow-up). FAIL-CLOSED: this is
@@ -202,6 +209,24 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// detection and clears the stale cache (fail-closed across a flip). Confined to the camera queue.
     private var lastSeenLivePosition: AVCaptureDevice.Position?
 
+    /// The live-detection burst-suspend lever (wave-suspend-detect — the rapid-fire MEMORY / Jetsam fix).
+    /// A lock-guarded mirror of the two suspend inputs so the CAMERA BACKGROUND QUEUE (the frame callback)
+    /// can read the live decision without touching the main-actor `@Published processingCount` or
+    /// `AppSettings` across queues. The lever side is seeded from the persisted toggle at camera-open
+    /// (`start()`) and updated live when the toggle flips; the burst side is updated whenever
+    /// `processingCount` crosses zero (the `processingCount` didSet). When suspended, the frame callback
+    /// SKIPS the detect -> embed -> match overlay pass (freeing its working set for the obscure pass) and
+    /// clears the recognised-face overlay — but the preview IMAGE still draws (strangers stay blurred with
+    /// the last cached boxes via the existing preview-only composite, which runs no ML). NEVER affects
+    /// capture-time obscuring. Default lever ON.
+    private let liveDetectionSuspend = LiveDetectionSuspendController()
+    /// True while the LAST processed frame was SUSPENDED (burst in flight + lever on). Confined to the
+    /// camera queue. Used to act exactly ONCE on each suspend transition: when we ENTER suspend we clear the
+    /// recognised-face overlay (so no stale box floats over the moving scene); when we LEAVE suspend we force
+    /// a fresh detection (the cached blur boxes are now up to a whole burst stale, and the scene has moved —
+    /// fail-closed, never reuse them on resume). Seeded false (no burst at launch).
+    private var lastFrameWasSuspended = false
+
     @MainActor
     init(threshold: Double = RecognitionConfig.default.matchThreshold,
          store: RosterStore = RosterStore.production(),
@@ -293,6 +318,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // in-memory tray. Forward the session's changes so the observing view re-renders.
         try? lightTable?.load()
         lightTableObserver = lightTable?.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        #if DEBUG
+        // Start the session memory watchdog at launch (wave-suspend-detect — the measurement instrument).
+        // A cheap ~0.5s timer that tracks the peak `phys_footprint` and persists it so the value survives a
+        // Jetsam kill. DEBUG-only; surfaced read-only in Settings > Developer. Idempotent `start()`.
+        MemoryWatchdog.shared.start()
+        #endif
     }
 
     /// Build the encrypted pocket store under Application Support (`.../pocket`), keyed by the
@@ -315,9 +346,21 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // dev override.
         rebuildPipelines(threshold: Self.currentThreshold(),
                          minFaceRatio: Self.currentMinFaceRatio())
+        // Re-source the live-detection burst-suspend lever on each camera open (wave-suspend-detect). The
+        // persisted toggle is the source of truth; the view also pushes live flips via
+        // `setPauseDetectionDuringBurst` so an A/B flip applies without re-opening the camera.
+        liveDetectionSuspend.setPauseEnabled(AppSettings.storedPauseDetectionDuringBurst())
         camera.configure(); camera.start()
     }
     func stop() { camera.stop() }
+
+    /// Push a live flip of the burst-suspend lever from the Settings toggle (wave-suspend-detect), so an
+    /// A/B flip applies immediately without re-opening the camera. The view binds this to
+    /// `AppSettings.pauseDetectionDuringBurst` (seed on appear + on every change). The camera-open
+    /// re-source in `start()` covers the cold-launch case; this covers a flip while the camera is live.
+    func setPauseDetectionDuringBurst(_ enabled: Bool) {
+        liveDetectionSuspend.setPauseEnabled(enabled)
+    }
 
     /// Builds the live-viewfinder `FrameProcessor` and the still `CapturePipeline` from one shared
     /// `DefaultRecognitionPipeline` at the given threshold. Constructing the pipeline is cheap — the
@@ -759,6 +802,45 @@ extension ViewfinderModel: CameraSessionDelegate {
         if lastSeenLivePosition != currentPosition {
             lastSeenLivePosition = currentPosition
             cachedLiveBlurBoxes = []
+            hasCachedLiveDetection = false
+            liveCadence = LiveDetectionCadence(minInterval: liveDetectionInterval)
+        }
+
+        // BURST SUSPEND (wave-suspend-detect — the rapid-fire MEMORY / Jetsam fix). While a capture burst is
+        // being obscured AND the lever is on, SKIP the live overlay detect -> embed -> match entirely: run NO
+        // Vision request and NO embedding on this frame, so the live overlay's Vision + MobileFaceNet working
+        // set is freed for the obscure pass that is tipping the process over. This is LIVE PREVIEW ONLY — the
+        // shutter path's `CapturePipeline` still runs the FULL detection + obscure on every captured still, so
+        // a photo captured during this window is still fully obscured (fail-closed; untouched here).
+        //
+        // The preview IMAGE still draws (framing is unaffected): we composite the LAST cached stranger blur
+        // boxes onto the frame via `obscureOnly` — a pure CoreImage composite that runs NO ML — so strangers
+        // stay blurred in the viewfinder using the pre-burst boxes. We CLEAR the recognised-face overlay on
+        // the suspend transition so no stale box floats over the moving scene, and on RESUME we force a fresh
+        // detection (the cached boxes are now up to a whole burst stale).
+        let suspended = liveDetectionSuspend.shouldRunLiveDetection() == false
+        if suspended {
+            if !lastFrameWasSuspended {
+                // ENTER suspend: clear the recognised-face overlay once (not every frame).
+                lastFrameWasSuspended = true
+                DispatchQueue.main.async {
+                    self.recognisedFaces = []
+                    self.stabilized = []
+                }
+            }
+            let obscured = processor.obscureOnly(frame, blurring: cachedLiveBlurBoxes)
+            DispatchQueue.main.async {
+                self.displayImage = obscured
+                self.debugCamera = camState
+            }
+            return
+        }
+        if lastFrameWasSuspended {
+            // LEAVE suspend: force a fresh detection on this frame. The cached blur boxes are up to a whole
+            // burst stale and the scene has moved, so a preview-only frame must NOT reuse them (fail-closed).
+            // Resetting `hasCachedLiveDetection` makes the cadence gate below force-detect until the next
+            // success re-populates the cache; a fresh cadence restarts the throttle cleanly from this frame.
+            lastFrameWasSuspended = false
             hasCachedLiveDetection = false
             liveCadence = LiveDetectionCadence(minInterval: liveDetectionInterval)
         }

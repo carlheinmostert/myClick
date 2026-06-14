@@ -30,6 +30,14 @@ struct SettingsView: View {
     /// Outcome of the most recent import — a plain sentence (added N, skipped M duplicates) or a loud
     /// failure reason. No silent fallback; the dev always sees what happened.
     @State private var importResult: String?
+
+    #if DEBUG
+    /// The session peak-memory readout (wave-suspend-detect — the measurement instrument). Bumped on the
+    /// Reset tap so the `Peak memory` row re-reads the watchdog; the watchdog is the source of truth, this
+    /// is just a refresh nudge. `#if DEBUG` because the watchdog itself is DEBUG-only (the row degrades to
+    /// an "unavailable" line in a release-with-MYCLICK_DEVELOPER build, where DEBUG is absent).
+    @State private var peakMemoryRefresh = 0
+    #endif
     #endif
 
     var body: some View {
@@ -42,9 +50,36 @@ struct SettingsView: View {
                 // overlapped the Light Table button. Stamped from the git commit count at build time.
                 LabeledContent("Build", value: "\(BuildInfo.number)")
 
+                #if DEBUG
+                // Session peak memory (wave-suspend-detect — the measurement instrument). The highest
+                // process `phys_footprint` seen this session, the metric Jetsam scores. The watchdog
+                // persists it so a value SURVIVES a Jetsam kill — after a crash the row shows the last-
+                // written peak on relaunch. Reset lowers the tracked peak to the current footprint so a
+                // fresh A/B measurement starts from now. DEBUG-only (the watchdog is DEBUG-gated); in a
+                // release-with-MYCLICK_DEVELOPER build this row is simply absent.
+                LabeledContent("Peak memory") {
+                    Text("\(Int(MemoryWatchdog.shared.peakMB.rounded())) MB")
+                        .monospacedDigit()
+                        .id(peakMemoryRefresh)   // re-read after a Reset tap
+                }
+                Button("Reset peak memory") {
+                    MemoryWatchdog.shared.reset()
+                    peakMemoryRefresh &+= 1
+                }
+                .font(.footnote)
+                #endif
+
                 Toggle("Capture quality readout", isOn: $settings.showCaptureDebug)
                 Toggle("Camera diagnostic", isOn: $settings.showCameraDiagnostic)
                 Toggle("Shutter latency", isOn: $settings.showShutterLatency)
+
+                // Pause live detection during a burst (wave-suspend-detect — the rapid-fire MEMORY lever).
+                // ON (the default) skips the LIVE PREVIEW overlay detection while a capture burst is being
+                // obscured, freeing its Vision + MobileFaceNet working set for the obscure pass that tips
+                // the process over the Jetsam ceiling; the preview image keeps drawing and capture-time
+                // obscuring is untouched (every captured photo is still fully obscured). OFF restores the
+                // old every-burst-runs-detection behaviour — the A/B baseline. Applies live.
+                Toggle("Pause detection during burst", isOn: $settings.pauseDetectionDuringBurst)
 
                 // Match threshold override (dev-only). Live value label + slider over the calibrated
                 // working band, plus a one-tap reset to the 0.40 default. Re-sourced by the camera on its
@@ -121,7 +156,7 @@ struct SettingsView: View {
             } header: {
                 Text("Developer")
             } footer: {
-                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment. Camera diagnostic shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result. Shutter latency appends the capture time to the build readout. Match threshold is the recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open. Capture threshold is the quality bar a frame must clear to fill an enrolment slot. Lower = fills faster (and accepts softer shots); higher = stricter. Applies live while enrolling. Export roster writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json. Internal builds only.")
+                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment. Camera diagnostic shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result. Shutter latency appends the capture time to the build readout. Pause detection during burst skips the live preview face overlay while a capture burst is being obscured, freeing memory for the obscure pass (captured photos are still fully obscured); turn it off to A/B against the old behaviour. Peak memory is the highest process footprint seen this session — the metric the system uses to decide a memory kill — and it survives a kill so the value is still there after a crash; Reset clears it to the current footprint. Match threshold is the recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open. Capture threshold is the quality bar a frame must clear to fill an enrolment slot. Lower = fills faster (and accepts softer shots); higher = stricter. Applies live while enrolling. Export roster writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json. Internal builds only.")
             }
             #endif
         }

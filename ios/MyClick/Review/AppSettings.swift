@@ -20,6 +20,7 @@ final class AppSettings: ObservableObject {
     private static let cameraDiagnosticKey = "showCameraDiagnostic"
     private static let captureThresholdKey = "captureThreshold"
     private static let acknowledgedResponsibilityVersionKey = "acknowledgedResponsibilityVersion"
+    private static let pauseDetectionDuringBurstKey = "pauseDetectionDuringBurst"
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
     private static let minFaceRatioOverrideKey = "minFaceRatioOverride"
@@ -29,6 +30,12 @@ final class AppSettings: ObservableObject {
     /// `EnrolmentModel` default; an absent UserDefaults key seeds from this so a first run never reads the
     /// nonsense 0.0 that `UserDefaults.double` returns for a missing key.
     static let captureThresholdDefault: Double = 0.5
+
+    /// The intended-fix default for the live-detection burst suspend (wave-suspend-detect). DEFAULT TRUE:
+    /// pausing the live preview overlay detection while a capture burst is being obscured is the lever, so a
+    /// fresh install gets it ON. Turning it OFF restores the old every-burst-runs-detection behaviour (the
+    /// A/B baseline). A constant so the default lives in one place and the "absent key" seed below matches it.
+    static let pauseDetectionDuringBurstDefault: Bool = true
 
     /// The review next-card style. Standardised on Exposé (issue #71): the "Next-card style" setting was
     /// removed, so this is now a fixed value rather than a stored/user-selectable preference.
@@ -77,6 +84,22 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(acknowledgedResponsibilityVersion, forKey: Self.acknowledgedResponsibilityVersionKey) }
     }
 
+    /// The live-detection burst suspend lever (wave-suspend-detect, the rapid-fire MEMORY fix). When TRUE
+    /// (the default), the live PREVIEW overlay detect -> embed -> match pass is SKIPPED while a capture
+    /// burst is in flight (`processingCount > 0`), so its Vision + MobileFaceNet working set is freed for
+    /// the obscure pass that is tipping the process over the Jetsam ceiling. The preview IMAGE keeps
+    /// drawing (framing is unaffected); only the recognition OVERLAY pauses, and the overlay boxes are
+    /// cleared so no stale box floats over a moving scene. When FALSE, behaviour is exactly as before (the
+    /// A/B baseline). NOT dev-gated as a property — the camera reads it in every build (mirrored to the
+    /// camera queue via `ViewfinderModel`), exactly like `captureThreshold`; only its Settings UI is
+    /// MYCLICK_DEVELOPER-gated so it can be A/B tested on an internal build. It NEVER affects capture-time
+    /// obscuring: every captured photo still gets the full detection + obscure pass (fail-closed). Seeds
+    /// from `pauseDetectionDuringBurstDefault` (TRUE) on a fresh install. UserDefaults-backed (survives
+    /// relaunch) and `@Published` so a live flip applies without a re-arm.
+    @Published var pauseDetectionDuringBurst: Bool {
+        didSet { defaults.set(pauseDetectionDuringBurst, forKey: Self.pauseDetectionDuringBurstKey) }
+    }
+
     #if MYCLICK_DEVELOPER
     /// Developer-only: a live override for the recognition match cut-off, surfaced as a slider in
     /// Settings > Developer. Lets Carl tune the threshold on-device without a rebuild. UserDefaults-backed
@@ -121,6 +144,14 @@ final class AppSettings: ObservableObject {
         // Absent key -> 0 ("never acknowledged"), which is exactly the state that forces the first-enrol
         // acknowledgment, so the integer default is correct here with no explicit seeding.
         self.acknowledgedResponsibilityVersion = defaults.integer(forKey: Self.acknowledgedResponsibilityVersionKey)
+        // Absent key -> the TRUE default (UserDefaults.bool returns false for a missing key, which would
+        // ship the lever OFF on every fresh install — the opposite of the intended fix), so seed explicitly
+        // from the constant on first run.
+        if defaults.object(forKey: Self.pauseDetectionDuringBurstKey) == nil {
+            self.pauseDetectionDuringBurst = Self.pauseDetectionDuringBurstDefault
+        } else {
+            self.pauseDetectionDuringBurst = defaults.bool(forKey: Self.pauseDetectionDuringBurstKey)
+        }
         #if MYCLICK_DEVELOPER
         // Absent key -> use the calibrated default (UserDefaults.double returns 0.0 for a missing key,
         // which would be a nonsense threshold), so seed explicitly from the constant on first run.
@@ -137,6 +168,16 @@ final class AppSettings: ObservableObject {
             self.minFaceRatioOverride = defaults.double(forKey: Self.minFaceRatioOverrideKey)
         }
         #endif
+    }
+
+    /// Reader for the live-detection burst-suspend lever for call sites without an `AppSettings` instance in
+    /// hand — the `ViewfinderModel` re-sources it at camera-open (`start()`) the same way it re-sources the
+    /// threshold. NOT dev-gated: the camera honours this lever in every build (only its Settings UI is
+    /// MYCLICK_DEVELOPER-gated). Reads the persisted value from `UserDefaults.standard`, falling back to the
+    /// TRUE default when unset (an absent key must not read back as `false`, which would ship the lever OFF).
+    static func storedPauseDetectionDuringBurst(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: pauseDetectionDuringBurstKey) == nil { return pauseDetectionDuringBurstDefault }
+        return defaults.bool(forKey: pauseDetectionDuringBurstKey)
     }
 
     #if MYCLICK_DEVELOPER

@@ -40,6 +40,161 @@ enum MemoryProbe {
     }
 }
 
+/// THE PURE PEAK-TRACKING LOGIC for the session memory watchdog (wave-suspend-detect — the measurement
+/// instrument). A tiny value type so the "peak only ever goes UP, a reset lowers it to the current footprint"
+/// invariant can be unit-tested with NO timer, NO Mach call, and NO file IO — the watchdog below owns the
+/// timer + persistence and defers the actual accounting to this. `mb` is binary MB (the unit `MemoryProbe`
+/// reports), but the type is unit-agnostic: it only ever compares and stores the number it is handed.
+struct MemoryPeakTracker: Equatable {
+    /// The highest footprint seen since construction or the last `reset`. Read by the Settings readout.
+    private(set) var peakMB: Double
+
+    /// Seed the peak from the current footprint (typically the launch reading), so the first persisted value
+    /// is honest rather than a fabricated zero.
+    init(seed: Double = 0) {
+        self.peakMB = seed
+    }
+
+    /// Record one footprint sample. The peak RISES to `mb` when `mb` is higher; a lower (or equal) sample
+    /// leaves the peak untouched — the whole point is to remember the worst moment, which on a real run is
+    /// the burst that Jetsam scores against. Returns true iff the peak actually changed (so the watchdog can
+    /// skip a redundant file write).
+    @discardableResult
+    mutating func record(_ mb: Double) -> Bool {
+        guard mb > peakMB else { return false }
+        peakMB = mb
+        return true
+    }
+
+    /// Reset the tracked peak DOWN to the current footprint (the Settings "Reset" button). The peak can only
+    /// be lowered here — deliberately, so the developer can clear a stale high-water mark and start a fresh
+    /// measurement from now. Unlike `record`, this assigns unconditionally (it may lower the peak).
+    mutating func reset(to currentMB: Double) {
+        peakMB = currentMB
+    }
+}
+
+/// THE SESSION MEMORY WATCHDOG (wave-suspend-detect — the measurement instrument that finally lets the LIVE,
+/// camera-on memory effect be measured, not just the synthetic `CaptureBurstProbe`).
+///
+/// WHAT IT DOES. Samples `MemoryProbe.physFootprintMB()` (the `phys_footprint` metric Jetsam scores) on a
+/// ~0.5s timer for the app's whole lifetime, tracks the SESSION PEAK via `MemoryPeakTracker`, and PERSISTS
+/// the peak to a small JSON file in Documents on every change — so the value SURVIVES a Jetsam kill: after a
+/// crash, the last-written peak is still readable on the next launch (the watchdog re-loads it at start, so a
+/// kill's high-water mark is not lost). Started at app launch from the `ViewfinderModel` init.
+///
+/// NUMBERS ONLY (never image content — privacy law), DEBUG only. The timer reads one number and compares it;
+/// it allocates nothing of consequence, so the watchdog cannot itself perturb the footprint it measures. It
+/// is a developer measurement aid surfaced read-only in Settings > Developer, with a Reset button.
+final class MemoryWatchdog {
+    /// The shared instance the Settings readout reads and the app root starts. Lazily created on first
+    /// access (the app root touches it at launch); a single watchdog per process is correct — there is one
+    /// process footprint to measure.
+    static let shared = MemoryWatchdog()
+
+    /// The fixed filename written into Documents, so the persisted peak is found again on the next launch.
+    static let filename = "memory-peak.json"
+
+    /// How often the watchdog samples the footprint. Cheap (one Mach call + a compare), so 0.5s is plenty
+    /// fine-grained to catch a burst's peak without measurable cost.
+    private let sampleInterval: TimeInterval = 0.5
+
+    private var tracker: MemoryPeakTracker
+    private var timer: Timer?
+    /// Serialises the tracker + the file write across the timer (main-runloop) and the Settings reset (main
+    /// thread). Both are main-thread today, but the lock keeps the peak honest if a reader is ever moved off.
+    private let lock = NSLock()
+
+    /// The persisted shape — a single number plus a timestamp, so the file is human-readable and a future
+    /// reader can tell when the high-water mark was set.
+    private struct Persisted: Codable {
+        let peakMB: Double
+        let updatedAt: String
+    }
+
+    private init() {
+        // Re-load any peak persisted by a PREVIOUS session (possibly one Jetsam killed): the high-water mark
+        // a crash produced must not be lost on relaunch. Seed the tracker from the larger of that stored peak
+        // and the current footprint, so a fresh launch starts honest either way.
+        let stored = Self.loadPersistedPeak() ?? 0
+        let current = MemoryProbe.physFootprintMB() ?? 0
+        self.tracker = MemoryPeakTracker(seed: max(stored, current))
+    }
+
+    /// Start the lifetime sampler. Idempotent — a second call is a no-op (the app root may touch `shared`
+    /// more than once). Scheduled on the main runloop in common modes so it keeps firing during scrolling.
+    func start() {
+        guard timer == nil else { return }
+        // Persist the launch reading immediately so even a watchdog that is killed before its first tick has
+        // a value on disk.
+        persistCurrentPeak()
+        let t = Timer(timeInterval: sampleInterval, repeats: true) { [weak self] _ in self?.sample() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    /// The current session peak in binary MB, for the Settings readout.
+    var peakMB: Double {
+        lock.lock(); defer { lock.unlock() }; return tracker.peakMB
+    }
+
+    /// Reset the tracked peak DOWN to the current footprint (the Settings "Reset" button) and rewrite the
+    /// file, so a stale high-water mark is cleared and a fresh measurement starts from now.
+    func reset() {
+        let current = MemoryProbe.physFootprintMB() ?? 0
+        lock.lock()
+        tracker.reset(to: current)
+        let peak = tracker.peakMB
+        lock.unlock()
+        Self.writePersistedPeak(peak)
+    }
+
+    /// One sample: read the footprint, raise the peak if it grew, and persist only when it actually changed.
+    private func sample() {
+        guard let mb = MemoryProbe.physFootprintMB() else { return }
+        lock.lock()
+        let changed = tracker.record(mb)
+        let peak = tracker.peakMB
+        lock.unlock()
+        if changed { Self.writePersistedPeak(peak) }
+    }
+
+    /// Write the current peak to disk (used at start and on reset).
+    private func persistCurrentPeak() {
+        lock.lock(); let peak = tracker.peakMB; lock.unlock()
+        Self.writePersistedPeak(peak)
+    }
+
+    /// The Documents URL the peak is persisted to. `nil` only if Documents is somehow unavailable.
+    private static func fileURL() -> URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent(filename)
+    }
+
+    /// Persist the peak atomically. Loud on failure (print) — a silent write failure would lose the
+    /// survives-a-kill property without warning. Numbers only.
+    private static func writePersistedPeak(_ peakMB: Double) {
+        guard let url = fileURL() else { return }
+        let record = Persisted(peakMB: (peakMB * 10).rounded() / 10,
+                               updatedAt: ISO8601DateFormatter().string(from: Date()))
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(record).write(to: url, options: .atomic)
+        } catch {
+            print("[MemoryWatchdog] failed to persist peak: \(error)")
+        }
+    }
+
+    /// Load the peak persisted by a previous session, if any. Returns nil on a fresh install or an
+    /// unreadable file (the watchdog then seeds from the current footprint).
+    private static func loadPersistedPeak() -> Double? {
+        guard let url = fileURL(), let data = try? Data(contentsOf: url),
+              let record = try? JSONDecoder().decode(Persisted.self, from: data) else { return nil }
+        return record.peakMB
+    }
+}
+
 /// THE OBSCURE-INVOCATION COUNTER for the rig (issue #153 item 14, Lane A). Counts how many times the loupe's
 /// re-obscure pipeline actually ran, so the rig can assert the Lane-A invariant directly: across a synthetic
 /// handle drag of N continuous ticks, the count rises by EXACTLY ONE (the single `.end` render), never by N.
