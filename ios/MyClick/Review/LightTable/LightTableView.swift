@@ -64,6 +64,12 @@ struct LightTableView: View {
     /// when they disagree — `LoupeFrame.loupeScreenSize`), so the film + photo centre on the real glass. Defaults
     /// to `.zero` so non-host callers (previews) fall back to the nested reader, exactly like `deviceSafeArea`.
     var deviceScreenSize: CGSize = .zero
+    /// Captured-but-still-processing shots not yet persisted into the pocket (`ViewfinderModel.processingCount`),
+    /// threaded in so the `index / total` label's `total` matches the viewfinder badge's SHARED on-table count
+    /// exactly (wave-lt-count). The table itself can't see in-flight captures — only the persisted `visibleFrames`
+    /// — so the host passes this in; `total = session.onTableCount + processingCount`. Defaults to 0 for non-host
+    /// callers (previews / repro harnesses) which have no live capture pipeline.
+    var processingCount: Int = 0
     var onPowerOff: () -> Void              // the light switch: dismiss; the table persists
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1291,8 +1297,9 @@ struct LightTableView: View {
     @ViewBuilder
     private func inspectOverlay(_ frame: LightTableFrame, safeArea: EdgeInsets) -> some View {
         // The loupe pages between photos in focus mode (issue #153). It resolves the live frame from the
-        // session index itself; `frame` here is just the one it opens on. The label builders read
-        // `session.currentIndex` (which the loupe-slide advances), so "3B · NN" / "NN / total" stay correct.
+        // session index itself; `frame` here is just the one it opens on. The label builders read the live
+        // frame's id (which the loupe-slide advances via `session.currentIndex`), so the `index / total`
+        // chip stays correct as the user pages (wave-lt-count).
         //
         // SAFE-AREA THREADING (wave-4 item 13 — the overscan fix). The loupe is mounted HERE, one level below the
         // top surface inside this ZStack; a GeometryReader nested inside it reports `safeAreaInsets == .zero`. So
@@ -2173,20 +2180,42 @@ struct LightTableView: View {
         .opacity(roomLit ? 1 : 0)
     }
 
-    // MARK: frame labels (mockup-style "3B · NN" / "NN / total")
+    // MARK: frame labels (the single visible chip is now a plain "index / total")
+    //
+    // The `3B · NN` film-code label was REMOVED (wave-lt-count): it was a non-unique decorative code. Every
+    // plate now shows ONE chip, a plain `index / total`. `positionTop` (the value fed to `NegativeTrimFrame`'s
+    // rendered `frameNumber` chip at every call site) carries that string; `positionBottom` (the unrendered
+    // `positionLabel` slot) returns "" so nothing else draws. The chip rides where `frameNumber` always did.
 
-    // Index-based so each plate in the filmstrip (prev / current / next) carries its OWN label, not the
-    // centred frame's. The frame-based wrappers resolve the frame's index in the visible strip.
+    /// The SHARED on-table total — the persistent on-table frames (`session.onTableCount`) PLUS any captured-
+    /// but-still-processing shots not yet in the pocket (`processingCount`). This is the EXACT number the
+    /// viewfinder review badge shows (`ViewfinderModel.onTableCount`), so the table's `/ total` and the badge
+    /// always agree (wave-lt-count). It decrements on shred OR develop, never on a keep.
+    private func onTableTotal() -> Int { session.onTableCount + processingCount }
+
+    /// The single visible label: `index / total`. `index` is the frame's 1-based position in CAPTURE ORDER
+    /// among the photos still on the table (`onTableIndex1Based`). The index-based overload (used by the
+    /// strip's prev/current/next plates, which page off the negatives strip) maps the negatives slot to its
+    /// on-table position so each plate carries its OWN correct number; the frame-based wrapper resolves the
+    /// index from the frame's id.
     private func positionTop(at index: Int) -> String {
-        "3B · \(String(format: "%02d", index + 5))"
-    }
-    private func positionBottom(at index: Int) -> String {
-        "\(String(format: "%02d", index + 1)) / \(session.negativeFrames.count)"
+        let negs = session.negativeFrames
+        let onTableIdx: Int
+        if index >= 0, index < negs.count, let i = session.onTableIndex1Based(of: negs[index].id) {
+            onTableIdx = i
+        } else {
+            onTableIdx = index + 1   // fallback: the slot's own 1-based position
+        }
+        return LightTableSession.onTableLabel(index: onTableIdx, total: onTableTotal())
     }
     private func positionTop(_ f: LightTableFrame) -> String {
-        positionTop(at: session.negativeFrames.firstIndex(where: { $0.id == f.id }) ?? session.currentIndex)
+        let idx = session.onTableIndex1Based(of: f.id)
+            ?? ((session.negativeFrames.firstIndex(where: { $0.id == f.id }) ?? session.currentIndex) + 1)
+        return LightTableSession.onTableLabel(index: idx, total: onTableTotal())
     }
-    private func positionBottom(_ f: LightTableFrame) -> String {
-        positionBottom(at: session.negativeFrames.firstIndex(where: { $0.id == f.id }) ?? session.currentIndex)
-    }
+
+    // `positionBottom` feeds the unrendered `positionLabel` slot; "" so nothing extra draws (the one chip is
+    // `positionTop`'s `index / total`). Kept so the existing call sites compile with no argument reshuffle.
+    private func positionBottom(at index: Int) -> String { "" }
+    private func positionBottom(_ f: LightTableFrame) -> String { "" }
 }

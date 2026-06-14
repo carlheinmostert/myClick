@@ -83,6 +83,19 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Forwards the Light Table session's changes so the viewfinder pill (which observes this model)
     /// re-renders when the persistent table changes — keep / shred / develop / launch-load.
     private var lightTableObserver: AnyCancellable?
+
+    /// THE SINGLE SOURCE OF TRUTH for "photos currently on the Light Table" (wave-lt-count). The persistent
+    /// pocket count (`visibleFrames` — undecided + kept) PLUS any captured-but-still-processing placeholders
+    /// (`processingCount`), so it includes in-flight shots the INSTANT they are fired (the badge jumps to the
+    /// full total immediately, then stays put while they process) and decrements only when the user shreds or
+    /// develops a photo. This exact number drives BOTH the viewfinder review badge AND the Light Table's own
+    /// `/ total` (threaded into `LightTableView`), so the two always agree. A keep does NOT change it (a kept
+    /// frame is still on the table, hanging on the drying line, until Develop prints it).
+    ///
+    /// @MainActor: reads the @MainActor-isolated `LightTableSession.onTableCount` and the @Published
+    /// `processingCount`. The only reader is the SwiftUI viewfinder pill (`reviewCount`), which is on the
+    /// main actor, so the isolation costs nothing at the call site.
+    @MainActor var onTableCount: Int { (lightTable?.onTableCount ?? 0) + processingCount }
     /// Serializes Light Table pocket writes OFF the main actor (issue #153 / #40 follow-up). Each capture's
     /// obscure + encrypt + journal write runs here, ONE AT A TIME: the shutter never waits (the work is
     /// deferred), and — critically — the journal's read-modify-write can't interleave across rapid-fire

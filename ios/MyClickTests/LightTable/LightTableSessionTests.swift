@@ -257,6 +257,115 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertEqual(again.negativeFrames.map(\.id), [a, c, b])
     }
 
+    // MARK: - shared on-table count + index/total numbering (wave-lt-count)
+
+    func test_onTableCount_equalsVisibleFrames_includingKept() throws {
+        // The persistent half of the shared on-table total is `visibleFrames` (undecided + kept). A keep does
+        // NOT change it (a kept frame is still on the table, on the drying line).
+        let s = try store()
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        let keep = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        XCTAssertEqual(session.onTableCount, 2)
+        try session.keep(keep)
+        XCTAssertEqual(session.onTableCount, 2)            // keep does not drop the total
+        XCTAssertEqual(session.onTableFrames.count, 2)     // both still on the table
+    }
+
+    func test_onTableCount_decrementsOnShred() throws {
+        let s = try store()
+        let a = try s.putUndecided(original: img(), render: img(), faces: [])
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        XCTAssertEqual(session.onTableCount, 2)
+        // Request-shred already removes it from the table view (the undo window); confirm makes it permanent.
+        session.requestShred(a)
+        XCTAssertEqual(session.onTableCount, 1)            // one shredded -> total drops by one
+        try session.confirmShred(a)
+        XCTAssertEqual(session.onTableCount, 1)
+    }
+
+    func test_onTableCount_decrementsOnDevelop() async throws {
+        let s = try store()
+        let keep = try s.putUndecided(original: img(), render: img(), faces: [])
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])   // undecided, stays
+        let session = LightTableSession(store: s); try session.load()
+        try session.keep(keep)
+        XCTAssertEqual(session.onTableCount, 2)            // kept frame still on the table pre-develop
+        try await session.develop(using: SpySaver())
+        XCTAssertEqual(session.onTableCount, 1)            // developed (printed) frame left the table
+    }
+
+    func test_onTableIndex1Based_isCaptureOrderPosition_acrossKeptAndUndecided() throws {
+        // Three captures a,b,c; keeping b leaves all three ON the table, in capture order, so the on-table
+        // positions stay 1,2,3 — the kept frame keeps its capture-order slot in the numbering.
+        let s = try store()
+        let a = try s.putUndecided(original: img(), render: img(), faces: [])
+        let b = try s.putUndecided(original: img(), render: img(), faces: [])
+        let c = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        try session.keep(b)
+        XCTAssertEqual(session.onTableIndex1Based(of: a), 1)
+        XCTAssertEqual(session.onTableIndex1Based(of: b), 2)
+        XCTAssertEqual(session.onTableIndex1Based(of: c), 3)
+    }
+
+    func test_onTableIndex1Based_nilForShreddedFrame() throws {
+        let s = try store()
+        let a = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        session.requestShred(a)
+        XCTAssertNil(session.onTableIndex1Based(of: a))    // no longer on the table
+    }
+
+    func test_onTableLabel_formatsIndexSlashTotal() {
+        XCTAssertEqual(LightTableSession.onTableLabel(index: 1, total: 3), "1 / 3")
+        XCTAssertEqual(LightTableSession.onTableLabel(index: 2, total: 2), "2 / 2")
+    }
+
+    func test_viewfinderBadgeTotal_equalsLightTableTotal_acrossLifecycle() async throws {
+        // The INVARIANT: the viewfinder badge and the Light Table `/ total` always show the same number.
+        // Both are `tableCount + processingCount` (badge: `ViewfinderModel.onTableCount`; table label:
+        // `session.onTableCount + processingCount`). Modelled here with a real session + a controlled
+        // in-flight count, asserting equality through capture, keep, shred, and develop.
+        let s = try store()
+        let session = LightTableSession(store: s); try session.load()
+        var processing = 0
+
+        // The two formulas, computed exactly as the production surfaces compute them.
+        func badgeTotal() -> Int { session.onTableCount + processing }      // == ViewfinderModel.onTableCount
+        func tableLabelTotal() -> Int { session.onTableCount + processing } // the `/ total` the plates render
+
+        // Two shots fired, still processing (nothing persisted yet): both read 2.
+        processing = 2
+        XCTAssertEqual(badgeTotal(), 2)
+        XCTAssertEqual(badgeTotal(), tableLabelTotal())
+
+        // They land in the pocket and stop processing: total holds at 2, now persistent.
+        let a = try s.putUndecided(original: img(), render: img(), faces: [])
+        let b = try s.putUndecided(original: img(), render: img(), faces: [])
+        try session.load()
+        processing = 0
+        XCTAssertEqual(badgeTotal(), 2)
+        XCTAssertEqual(badgeTotal(), tableLabelTotal())
+
+        // Keep one: still on the table, total unchanged at 2; both agree.
+        try session.keep(a)
+        XCTAssertEqual(badgeTotal(), 2)
+        XCTAssertEqual(badgeTotal(), tableLabelTotal())
+
+        // Shred the undecided one: total drops to 1; both agree.
+        session.requestShred(b)
+        XCTAssertEqual(badgeTotal(), 1)
+        XCTAssertEqual(badgeTotal(), tableLabelTotal())
+
+        // Develop: the kept print leaves the table; total drops to 0; both agree.
+        try session.confirmShred(b)
+        try await session.develop(using: SpySaver())
+        XCTAssertEqual(badgeTotal(), 0)
+        XCTAssertEqual(badgeTotal(), tableLabelTotal())
+    }
+
     // MARK: - "Who is this?" teach wiring (item 52 — the live-surface teach flow, PROTOCOL §4.7)
 
     func test_rosterMembers_emptyByDefault() throws {

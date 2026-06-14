@@ -39,6 +39,27 @@ final class LightTableSession: ObservableObject {
     var visibleFrames: [LightTableFrame] { frames.filter { !pendingShred.contains($0.id) } }
     var keeperCount: Int { visibleFrames.filter { $0.isKept }.count }
 
+    /// The frames STILL ON THE TABLE, in CAPTURE ORDER (wave-lt-count). This is exactly `visibleFrames`
+    /// (undecided + kept, excluding the mid-undo-window shreds) — `frames` is kept sorted by `displayOrder`
+    /// (= capture order) by load / append / splice, so this preserves that order. A frame leaves this set
+    /// only when it is shredded (`confirmShred`) or developed (`develop` removes the stamped frames); a keep
+    /// leaves it here (it just moves to the drying line). `onTableCount` is the persistent half of the shared
+    /// on-table total the viewfinder badge and the Light Table `/ total` both read; `onTableIndex1Based(of:)`
+    /// gives a frame's plain capture-order position within it for the `index / total` label.
+    var onTableFrames: [LightTableFrame] { visibleFrames }
+    var onTableCount: Int { visibleFrames.count }
+
+    /// This frame's 1-based position in capture order among the photos still on the table, or nil if it is
+    /// not on the table (shredded / developed / mid-undo). Used for the `index / total` numbering label.
+    func onTableIndex1Based(of id: UUID) -> Int? {
+        onTableFrames.firstIndex(where: { $0.id == id }).map { $0 + 1 }
+    }
+
+    /// The plain `index / total` numbering string the Light Table plate / loupe chip shows (wave-lt-count).
+    /// Pure and testable, separate from the SwiftUI view that renders it: `index` is the frame's 1-based
+    /// capture-order position on the table, `total` the SHARED on-table count (persistent + still-processing).
+    static func onTableLabel(index: Int, total: Int) -> String { "\(index) / \(total)" }
+
     /// The NEGATIVES strip: undecided frames only (mirroring `visibleFrames`'s pendingShred exclusion), IN
     /// STRIP ORDER. `currentIndex` pages THIS array — a kept print has left the strip, so it can't be the
     /// centred negative. Shrinks on a keep, grows on a take-back; `clampIndex()` keeps the index in range. The
