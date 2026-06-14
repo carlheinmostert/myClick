@@ -191,6 +191,26 @@ final class MemoryWatchdog {
     /// shows the current state. Numbers only.
     var currentBreakdown: MemoryBreakdown.Snapshot { MemoryBreakdown.snapshot() }
 
+    /// One at-peak VM-category line for the Settings readout (name + binary MB). Mirrors what is persisted to
+    /// `memory-peak.json` — numbers only, no image content.
+    struct PeakBreakdownLine: Equatable, Identifiable {
+        let name: String
+        let mb: Double
+        var id: String { name }
+    }
+
+    /// The VM-category breakdown captured AT THE SESSION PEAK — read back from the persisted `memory-peak.json`
+    /// (so it survives a Jetsam kill and is identical to the file pulled off-device with devicectl). THIS is the
+    /// breakdown that EXPLAINS the `peakMB` number, unlike `currentBreakdown`, which is a fresh live walk of the
+    /// present (often-idle, post-relaunch) moment and so ranks completely differently. Returns [] when no peak
+    /// file exists yet. The companion `peakTotalResidentMB` is the all-regions resident total at that peak.
+    func peakBreakdown() -> [PeakBreakdownLine] {
+        (Self.loadPersisted()?.breakdown ?? []).map { PeakBreakdownLine(name: $0.name, mb: $0.mb) }
+    }
+
+    /// The all-regions resident total (binary MB) captured at the session peak, as persisted. 0 if no peak file.
+    func peakTotalResidentMB() -> Double { Self.loadPersisted()?.totalResidentMB ?? 0 }
+
     /// Reset the tracked peak DOWN to the current footprint (the Settings "Reset" button) and rewrite the
     /// file, so a stale high-water mark is cleared and a fresh measurement starts from now.
     func reset() {
@@ -288,13 +308,17 @@ final class MemoryWatchdog {
         }
     }
 
-    /// Load the peak persisted by a previous session, if any. Returns nil on a fresh install or an
-    /// unreadable file (the watchdog then seeds from the current footprint).
-    private static func loadPersistedPeak() -> Double? {
+    /// Load the full peak record persisted by a previous session (possibly one a Jetsam kill produced), if any.
+    /// Returns nil on a fresh install or an unreadable file. The peak number AND the at-peak breakdown are read
+    /// from here, so the Settings readout shows the breakdown that explains the surviving peak.
+    private static func loadPersisted() -> Persisted? {
         guard let url = fileURL(), let data = try? Data(contentsOf: url),
               let record = try? JSONDecoder().decode(Persisted.self, from: data) else { return nil }
-        return record.peakMB
+        return record
     }
+
+    /// The persisted peak number alone, for seeding the tracker at launch.
+    private static func loadPersistedPeak() -> Double? { loadPersisted()?.peakMB }
 }
 
 /// THE OBSCURE-INVOCATION COUNTER for the rig (issue #153 item 14, Lane A). Counts how many times the loupe's

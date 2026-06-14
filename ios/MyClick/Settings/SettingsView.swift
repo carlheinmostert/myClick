@@ -38,10 +38,14 @@ struct SettingsView: View {
     /// an "unavailable" line in a release-with-MYCLICK_DEVELOPER build, where DEBUG is absent).
     @State private var peakMemoryRefresh = 0
 
-    /// The live VM-category breakdown shown under "Peak memory" (wave-membreakdown — the leak-locator). Walked
-    /// once when the section appears and again on each Refresh tap; held in `@State` so the readout is stable
-    /// between taps (a fresh walk on every redraw would be wasteful and jittery). Empty until the first walk.
-    @State private var memoryBreakdown: [MemoryBreakdown.Category] = []
+    /// The VM-category breakdown shown under "Peak memory" (wave-membreakdown — the leak-locator). Holds the
+    /// lines currently displayed; `breakdownIsLive` says whether they are the AT-PEAK breakdown (read from the
+    /// persisted peak file — the breakdown that explains the peak number and matches what's pulled off-device)
+    /// or a fresh LIVE walk of the present moment. Defaults to the at-peak breakdown so the readout maps to the
+    /// "Peak memory" number directly above it. Held in `@State` so the readout is stable between taps.
+    @State private var breakdownLines: [(name: String, mb: Double)] = []
+    /// false = showing the at-peak breakdown (matches the peak number); true = showing a live walk of now.
+    @State private var breakdownIsLive = false
     #endif
     #endif
 
@@ -77,17 +81,26 @@ struct SettingsView: View {
                 // by the kernel's VM user-tag (the same breakdown Instruments' VM Tracker shows) so the leak's
                 // CATEGORY is visible on-device without a profiler: a stuck pile under "IOSurface" means GPU /
                 // CoreImage image buffers aren't released; under "CGImage" a retained CGImage; under "malloc
-                // heap" a retained Swift object. The watchdog also persists this to Documents (at-peak +
-                // periodically) so the parent can pull it with devicectl. Numbers only. Refresh re-walks.
+                // heap" a retained Swift object.
+                //
+                // TWO MODES, clearly labelled so the readout never lies about WHICH MOMENT it measures:
+                //  - PEAK (default): the breakdown captured at the session peak, read from the persisted peak
+                //    file — it EXPLAINS the "Peak memory" number above and is byte-identical to what the parent
+                //    pulls with devicectl. This is what survives a Jetsam kill.
+                //  - CURRENT (live): a fresh VM walk of right now. After a crash + relaunch the app is idle, so
+                //    this ranks completely differently from the peak — useful only to inspect a pile that is
+                //    still stuck while the app stays foregrounded.
+                // Numbers only.
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Memory breakdown")
+                    Text(breakdownIsLive ? "Memory breakdown — current (live)" : "Memory breakdown — at peak")
                         .font(.subheadline.weight(.semibold))
-                    if memoryBreakdown.isEmpty {
-                        Text("Tap Refresh to walk the VM regions.")
+                    if breakdownLines.isEmpty {
+                        Text(breakdownIsLive ? "Tap to walk the VM regions."
+                                             : "No peak recorded yet — burst, then reopen.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(Array(memoryBreakdown.prefix(6).enumerated()), id: \.offset) { _, cat in
+                        ForEach(Array(breakdownLines.prefix(8).enumerated()), id: \.offset) { _, cat in
                             HStack {
                                 Text(cat.name)
                                 Spacer()
@@ -96,16 +109,17 @@ struct SettingsView: View {
                             .font(.caption.monospaced())
                         }
                     }
-                    Button("Refresh breakdown") {
-                        memoryBreakdown = MemoryWatchdog.shared.currentBreakdown.categories
+                    HStack(spacing: 12) {
+                        Button("At peak") { showPeakBreakdown() }
+                            .disabled(!breakdownIsLive)
+                        Button("Current (live)") { showLiveBreakdown() }
+                            .disabled(breakdownIsLive)
                     }
                     .font(.footnote)
                     .padding(.top, 2)
                 }
                 .onAppear {
-                    if memoryBreakdown.isEmpty {
-                        memoryBreakdown = MemoryWatchdog.shared.currentBreakdown.categories
-                    }
+                    if breakdownLines.isEmpty { showPeakBreakdown() }
                 }
 
                 // Live peak-memory HUD on the viewfinder (wave-lazy-render). When ON, a small "peak NNN MB"
@@ -284,5 +298,21 @@ struct SettingsView: View {
             importResult = "Import failed: \(error.localizedDescription)"
         }
     }
+
+    #if DEBUG
+    /// Load the AT-PEAK breakdown (from the persisted peak file) into the readout — the breakdown that
+    /// explains the "Peak memory" number above it and is identical to what's pulled off-device. Default view.
+    private func showPeakBreakdown() {
+        breakdownIsLive = false
+        breakdownLines = MemoryWatchdog.shared.peakBreakdown().map { (name: $0.name, mb: $0.mb) }
+    }
+
+    /// Walk the VM regions LIVE and show the present moment's breakdown — useful only to inspect a pile that
+    /// is still stuck while the app stays foregrounded (after a crash + relaunch this is just the idle app).
+    private func showLiveBreakdown() {
+        breakdownIsLive = true
+        breakdownLines = MemoryWatchdog.shared.currentBreakdown.categories.map { (name: $0.name, mb: $0.mb) }
+    }
+    #endif
     #endif
 }
