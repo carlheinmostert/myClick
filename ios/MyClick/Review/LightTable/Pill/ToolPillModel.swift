@@ -80,6 +80,7 @@ struct PillTool: Identifiable {
     let swipeGlyph: String?         // the up/down swipe indicator next to SHRED/DEVELOP only; nil for toggles
     let kind: Kind
     let isOn: () -> Bool            // LIVE read for toggles (on/off state cue); ignored for holdToCommit
+    let isEnabled: () -> Bool       // LIVE read — a DISABLED finalizer is inert (no hold starts, no cue shows)
     let holdCuePrefix: String?      // "shred " -> "shred 7?" during the hold; nil for toggles
     let holdCueCount: (() -> Int)?  // LIVE N for the hold cue; nil for toggles
     let activate: () -> Void        // toggle: flip the state. holdToCommit: commit (called ONLY at full ring).
@@ -89,6 +90,7 @@ struct PillTool: Identifiable {
          swipeGlyph: String? = nil,
          kind: Kind,
          isOn: @escaping () -> Bool = { false },
+         isEnabled: @escaping () -> Bool = { true },
          holdCuePrefix: String? = nil,
          holdCueCount: (() -> Int)? = nil,
          activate: @escaping () -> Void) {
@@ -97,14 +99,17 @@ struct PillTool: Identifiable {
         self.swipeGlyph = swipeGlyph
         self.kind = kind
         self.isOn = isOn
+        self.isEnabled = isEnabled
         self.holdCuePrefix = holdCuePrefix
         self.holdCueCount = holdCueCount
         self.activate = activate
     }
 
-    /// The live hold cue string ("shred 7?"), or nil for a toggle / a hold tool with no count. Pure assembly
-    /// of `holdCuePrefix` + `holdCueCount()` + "?", so the view just reads it.
+    /// The live hold cue string ("shred 7?"), or nil for a toggle, a hold tool with no count prefix, OR a
+    /// DISABLED finalizer (Fix 4a — nothing to develop / shred shows no "develop 0?" cue: the cue is inert when
+    /// `isEnabled()` is false). Pure assembly of `holdCuePrefix` + `holdCueCount()` + "?", so the view just reads it.
     var holdCue: String? {
+        guard isEnabled() else { return nil }
         guard let prefix = holdCuePrefix else { return nil }
         let n = holdCueCount?() ?? 0
         return "\(prefix)\(n)?"

@@ -31,4 +31,26 @@ final class HoldToCommitTests: XCTestCase {
         XCTAssertNil(markers.holdCue)
         XCTAssertNil(markers.swipeGlyph)   // toggles carry NO swipe glyph
     }
+
+    func test_disabledFinalizer_showsNoHoldCue_inert() {
+        // Fix 4a: a finalizer with nothing to act on (no kept frames / no undecided negatives) is INERT — its
+        // hold cue resolves to nil, so the pill never shows "develop 0?" / "shred 0?". (The view's `startHold`
+        // also guards on the same `isEnabled`, so no ring fills and no commit is reachable.)
+        var count = 0
+        let develop = PillTool(id: "develop", glyph: "square.and.arrow.down", swipeGlyph: "arrow.down",
+                               kind: .holdToCommit, isEnabled: { count > 0 },
+                               holdCuePrefix: "develop ", holdCueCount: { count }, activate: {})
+        XCTAssertNil(develop.holdCue)        // disabled (count 0) -> NO cue, never "develop 0?"
+        count = 3
+        XCTAssertEqual(develop.holdCue, "develop 3?")   // enabled again -> live cue returns
+    }
+
+    func test_finalizer_defaultsEnabled_whenNoIsEnabledProvided() {
+        // Back-compat: a finalizer constructed without an explicit `isEnabled` defaults to enabled, so the cue
+        // assembles as before (no behaviour change for tools that don't opt into the inert gate).
+        let shred = PillTool(id: "shred", glyph: "trash", swipeGlyph: "arrow.up", kind: .holdToCommit,
+                             holdCuePrefix: "shred ", holdCueCount: { 5 }, activate: {})
+        XCTAssertTrue(shred.isEnabled())
+        XCTAssertEqual(shred.holdCue, "shred 5?")
+    }
 }

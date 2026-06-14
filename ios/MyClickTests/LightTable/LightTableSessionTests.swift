@@ -1,6 +1,7 @@
 import XCTest
 import CoreGraphics
 @testable import MyClick
+import RecognitionKit
 
 @MainActor
 final class LightTableSessionTests: XCTestCase {
@@ -571,6 +572,92 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertEqual(saver.savedSizes.count, 1)
         XCTAssertEqual(saver.savedSizes.first, CGSize(width: 1024, height: 1024))   // FULL-RES, not 512
     }
+
+    // MARK: - strip single-tap manual-obscure placement (Fix 3)
+
+    /// A deterministic, Vision-free `ManualFaceCapture` (empty detectors -> always tier-3 default ellipse), so
+    /// the placement tests are stable and never touch CoreML/Vision.
+    private func tierThreeCapture() -> ManualFaceCapture {
+        ManualFaceCapture(faceDetector: EmptyFaceDetector(), bodyDetector: EmptyBodyDetector())
+    }
+
+    func test_placeManualMaskCentered_addsHiddenManualFace_andPersists() throws {
+        // A strip single-tap (mode ON) drops a coarse CENTERED manual mask without opening the loupe, reusing
+        // the loupe's obscurer + capture model. The new face is hidden + manual (blur-only — only adds obscuring).
+        let s = try store()
+        let id = try s.putUndecided(original: img(64), render: img(64), faces: [])
+        let session = LightTableSession(store: s, obscurer: PassthroughObscurer(), manualCapture: tierThreeCapture())
+        try session.load()
+        XCTAssertEqual(session.visibleFrames.first?.faces.count, 0)
+
+        let placed = session.placeManualMaskCentered(on: id)
+        XCTAssertTrue(placed)
+        let faces = try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces)
+        XCTAssertEqual(faces.count, 1)                 // exactly one mask added
+        XCTAssertTrue(faces[0].isHidden)               // hidden -> it IS obscured in the render
+        XCTAssertEqual(faces[0].source, "manual")      // a manual (blur-only) mask, never a recognised face
+        XCTAssertNil(session.lastError)                // success path surfaces no error
+    }
+
+    func test_placeManualMaskCentered_persistsAcrossReload_loupeSeesSameRegion() throws {
+        // The mask is PERSISTED (render + faces), so a fresh session (a reopen, or the loupe seeding from the
+        // frame's faces) sees the SAME region — the strip mask and the loupe mask are one and the same.
+        let s = try store()
+        let id = try s.putUndecided(original: img(64), render: img(64), faces: [])
+        let session = LightTableSession(store: s, obscurer: PassthroughObscurer(), manualCapture: tierThreeCapture())
+        try session.load()
+        XCTAssertTrue(session.placeManualMaskCentered(on: id))
+        let placedRect = try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces.first?.rect)
+
+        let reopened = LightTableSession(store: s)
+        try reopened.load()
+        let reloadedFaces = try XCTUnwrap(reopened.visibleFrames.first { $0.id == id }?.faces)
+        XCTAssertEqual(reloadedFaces.count, 1)
+        XCTAssertTrue(reloadedFaces[0].isHidden)
+        XCTAssertEqual(reloadedFaces[0].rect, placedRect)   // same persisted region the loupe would edit
+    }
+
+    func test_placeManualMaskCentered_failClosed_whenReobscureFails() throws {
+        // FAIL-CLOSED: if re-obscuring fails, NOTHING is placed or persisted (the clear original is never
+        // surfaced, the frame keeps its previous render), the call returns false, and the failure is surfaced.
+        let s = try store()
+        let id = try s.putUndecided(original: img(64), render: img(64), faces: [])
+        let session = LightTableSession(store: s, obscurer: FailingObscurer(), manualCapture: tierThreeCapture())
+        try session.load()
+
+        let placed = session.placeManualMaskCentered(on: id)
+        XCTAssertFalse(placed)
+        XCTAssertEqual(session.visibleFrames.first { $0.id == id }?.faces.count, 0)   // no mask added
+        XCTAssertNotNil(session.lastError)                                            // surfaced, not swallowed
+    }
+
+    func test_placeManualMaskCentered_unknownFrame_isNoOp() throws {
+        let s = try store()
+        let session = LightTableSession(store: s, obscurer: PassthroughObscurer())
+        try session.load()
+        XCTAssertFalse(session.placeManualMaskCentered(on: UUID()))   // no such frame -> clean false, no crash
+    }
+}
+
+/// A trivial obscurer that returns the image unchanged — enough to drive the persist path without invoking the
+/// real CoreImage segmentation pipeline in a unit test (the placement's CONTRACT is the hidden-face set + the
+/// persist, not the blur bytes, which the real obscurer covers elsewhere).
+private struct PassthroughObscurer: ImageObscuring {
+    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? { image }
+}
+
+/// An obscurer that always FAILS, to drive the fail-closed branch of strip placement.
+private struct FailingObscurer: ImageObscuring {
+    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? { nil }
+}
+
+/// Empty detectors so `ManualFaceCapture` always falls to tier 3 (a default ellipse on the tap) — deterministic
+/// and Vision-free for the strip-placement tests.
+private struct EmptyFaceDetector: FaceDetecting {
+    func detectFaces(in image: CGImage) throws -> [FaceBox] { [] }
+}
+private struct EmptyBodyDetector: HumanBodyDetecting {
+    func detectBodies(in image: CGImage) -> [CGRect] { [] }
 }
 
 /// A fake `FaceCorrecting` that returns a pre-set outcome and records what it was asked to teach (item 52),

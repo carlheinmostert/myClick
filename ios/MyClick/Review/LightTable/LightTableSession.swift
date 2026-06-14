@@ -85,12 +85,23 @@ final class LightTableSession: ObservableObject {
     /// step 1). Returns [] when no correction collaborator is wired.
     private let rosterMembersProvider: () -> [(id: UUID, name: String)]
 
+    /// The obscurer + reverse-detector used by STRIP single-tap manual placement (Fix 3) — the SAME pair the
+    /// loupe's `LightTableInspectEditor` and the review tray use, so a strip-placed mask is byte-identical to one
+    /// placed in the loupe (and so the loupe, on a later open, just edits the same persisted region). Injectable
+    /// for tests; the production defaults are the real Segmentation obscurer + the real tiered face capture.
+    private let obscurer: any ImageObscuring
+    private let manualCapture: ManualFaceCapture
+
     init(store: EncryptedPocketStore,
          correction: (any FaceCorrecting)? = nil,
-         rosterMembers: @escaping () -> [(id: UUID, name: String)] = { [] }) {
+         rosterMembers: @escaping () -> [(id: UUID, name: String)] = { [] },
+         obscurer: any ImageObscuring = SegmentationObscurer(),
+         manualCapture: ManualFaceCapture = ManualFaceCapture()) {
         self.store = store
         self.correction = correction
         self.rosterMembersProvider = rosterMembers
+        self.obscurer = obscurer
+        self.manualCapture = manualCapture
     }
 
     /// Frames the surface should show — excludes those mid-undo-window. This is the WHOLE table (undecided
@@ -287,6 +298,62 @@ final class LightTableSession: ObservableObject {
             // Keep the hydrated full render in sync only when the frame is in-window (it holds one). If it is
             // dehydrated, leave it nil — the persisted disk render is the new one, and a future hydrate brings it.
             if frames[i].render != nil { frames[i].render = render }
+        }
+    }
+
+    /// Whether a frame can accept a strip-placed manual mask: a recognised id whose original is still decryptable.
+    /// Pure read used by the view to gate the single-tap (so a tap on a frame we can't decrypt is a clean no-op,
+    /// never a fake or a leak).
+    func canPlaceManualMask(on id: UUID) -> Bool { frames.contains { $0.id == id } }
+
+    /// STRIP single-tap manual-obscure placement (Fix 3 — Carl's locked "option B"). Drops a COARSE, CENTERED
+    /// manual mask on the frame WITHOUT opening the loupe, reusing the EXACT model the loupe uses so the loupe
+    /// (on a later double-tap) edits the SAME persisted region:
+    ///   1. decrypt the in-memory original (Flow A — never written),
+    ///   2. reverse-detect a hidden, blur-only manual `ReviewFace` at the image CENTRE (the tiered
+    ///      `ManualFaceCapture` chain — a real face there is snapped to, else a default ellipse; always obscures),
+    ///   3. re-obscure the original with the full hidden-face set, and
+    ///   4. persist the re-obscured render + faces via `applyFaceFix` (rewrites the render + thumbnail blobs).
+    ///
+    /// FAIL-CLOSED, end to end: a decrypt failure or a re-obscure failure places NOTHING and persists NOTHING —
+    /// the clear original is never surfaced and the frame keeps its previous obscured render. The new mask is
+    /// `isHidden: true` from birth (blur-only, no embedding — manual masks hide, they never recognise), so the
+    /// placement can only ADD obscuring, never reveal a face. A centre placement (not a tap-located one) is the
+    /// deliberate coarse default: the zoomed-out strip thumbnail is `scaledToFill` (cropped), so a precise tap
+    /// un-projection isn't reliable there — the user fine-tunes position in the loupe (double-tap), where the
+    /// same persisted region is already shown. Returns true if a mask was placed + persisted, false on any
+    /// fail-closed bail (the caller surfaces nothing extra; `lastError` carries the reason on a real failure).
+    @discardableResult
+    func placeManualMaskCentered(on id: UUID) -> Bool {
+        guard frames.contains(where: { $0.id == id }) else { return false }
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't open that photo to add a blur. Nothing was changed."
+            print("[LightTable] strip place: could not decrypt original for \(id): \(error). No mask placed.")
+            return false
+        }
+        // Reverse-detect at the image CENTRE, reusing the loupe's tiered capture (snaps to a real face there if
+        // present, else a default ellipse — always something obscured). The face is hidden + blur-only by
+        // construction (`ManualFaceCapture` returns `.manual`, isHidden true), so this only ever adds obscuring.
+        let centre = CGPoint(x: CGFloat(original.width) / 2, y: CGFloat(original.height) / 2)
+        let newFace = manualCapture.face(atImagePoint: centre, in: original)
+        var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
+        faces.append(newFace)
+        let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
+        guard let render = obscurer.obscure(original, blurring: hiddenRects) else {
+            lastError = "Couldn't add the blur to that photo. Nothing was changed."
+            print("[LightTable] strip place: re-obscure failed for \(id). No mask placed (fail-closed).")
+            return false
+        }
+        do {
+            try applyFaceFix(id: id, render: render, faces: faces)
+            return true
+        } catch {
+            lastError = "Couldn't save the blur to that photo. Nothing was changed."
+            print("[LightTable] strip place: applyFaceFix failed for \(id): \(error). No mask persisted.")
+            return false
         }
     }
 

@@ -15,6 +15,14 @@
 //   - HOLD = DESTRUCTIVE ONLY: a single TAP can only flip a `.toggle`; a `.holdToCommit` finalizer commits
 //     ONLY when the ring sweep reaches full (`HoldCommit.committed`). Release-early cancels; a surface change
 //     mid-hold remints the pill (`.id(surface)` at the host) and resets the gesture (no action).
+//   - FAN vs COMMIT ARE MUTUALLY EXCLUSIVE (the collapsed pill never does both at once):
+//       * MULTI-TOOL surface (`tools.count > 1`): the COLLAPSED pill's only action is the FAN (press/long-press
+//         opens the tray). Toggles then flip on a tap of a TRAY ITEM and finalizers commit by holding a TRAY
+//         ITEM — so a hold-to-commit can never be interrupted by the fan long-press (the collapsed pill carries
+//         no hold gesture; only the tray slot does).
+//       * SINGLE-TOOL surface (`tools.count == 1`): the pill IS the tool directly — tap-flip a toggle or
+//         hold-to-commit a finalizer ON THE PILL, with NO fan gesture attached (nothing to fan to).
+//     Either way a TAP can never fire a finalizer (the destructive guard holds on both the pill and the tray).
 //   - DEVICE-TRUE GEOMETRY: snapping measures against the host's `safeFrame` (device-true, threaded from the
 //     viewfinder root) in the host's NAMED coordinate space — never a nested GeometryReader (which lies on
 //     device). The host reads/writes the persisted rest via the `restFor` / `onRestChanged` closures.
@@ -86,6 +94,22 @@ struct FloatingToolPill: View {
     /// The first tool registered is the primary; the rest live in the fan-out tray.
     private var primaryTool: PillTool? { tools.first }
 
+    /// A SINGLE-tool surface: the pill IS that tool directly (tap-flip / hold-to-commit on the pill itself) with
+    /// NO fan. A MULTI-tool surface fans instead (the collapsed pill only opens the tray; the tools live there).
+    /// This is the structural split that makes FAN and COMMIT mutually exclusive on the collapsed pill — a
+    /// multi-tool pill carries no hold gesture to be interrupted by the fan, and a single-tool pill has no fan.
+    private var isSingleTool: Bool { tools.count == 1 }
+
+    /// The kind the COLLAPSED pill's primary gesture drives, or nil for "no primary gesture on the pill". Only a
+    /// single-tool surface drives a tool from the pill itself (and only while not fanned — it can't fan anyway);
+    /// a multi-tool surface returns nil so the collapsed pill carries no tap/hold (the FAN owns its press). This
+    /// is what stops the fan long-press from interrupting a hold-to-commit: on a multi-tool pill there is no hold
+    /// on the collapsed body to interrupt; the hold lives on the fanned tray slot.
+    private var collapsedPrimaryKind: PillTool.Kind? {
+        guard isSingleTool, !fanned else { return nil }
+        return primaryTool?.kind
+    }
+
     var body: some View {
         // THE RENDER GATE: surfaces with no tools render nothing at all (no empty chip). This is what keeps
         // the viewfinder pill invisible until a tool is registered there — a one-line future change.
@@ -107,16 +131,13 @@ struct FloatingToolPill: View {
         // The whole overlay never blocks the host where the pill is not — only the pill's own circle (and the
         // tray slots) take touches; everything else falls through. `allowsHitTesting` stays true so the pill's
         // own gestures fire, but the pill is a small circle so the rest of the surface is untouched.
+        //
+        // NO `onChange(of: surface)` reset here (removed — Fix 4b): the host mounts this view with `.id(surface)`,
+        // so a surface change REMINTS a fresh `FloatingToolPill` (all `@State` reinitialised: no in-flight hold,
+        // no fan, `dimmed = true`) rather than mutating this instance. A stored-property change to `surface`
+        // therefore never occurs on a live instance, so the old reset handler could never fire — `.onAppear`
+        // below re-arms the dim for the new surface's restored rest, which is the only thing that was needed.
         .onAppear { scheduleDim() }
-        .onChange(of: surface) { _, _ in
-            // A surface change remints this view at the host (`.id(surface)`), but guard anyway: reset any
-            // in-flight hold / fan and re-arm the dim for the new surface's restored rest.
-            cancelHold()
-            collapseFan()
-            dragTranslation = .zero
-            dimmed = true
-            scheduleDim()
-        }
     }
 
     // MARK: the pill button (identity + state cue + ring + gestures)
@@ -129,8 +150,10 @@ struct FloatingToolPill: View {
                 .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 1))
 
             // The hold-to-commit RING sweep (single accent, no colour-coding). Trims 0 -> 1 as the hold fills;
-            // releasing before full cancels and the ring resets.
-            if holdingToolID != nil {
+            // releasing before full cancels and the ring resets. ONLY on a SINGLE-tool pill — a multi-tool hold
+            // happens on the FANNED TRAY SLOT, which draws its own ring (so the collapsed pill stays a plain
+            // fan handle and the ring never double-renders).
+            if isSingleTool, holdingToolID != nil {
                 Circle()
                     .trim(from: 0, to: holdProgress)
                     .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
@@ -138,12 +161,14 @@ struct FloatingToolPill: View {
                     .padding(2)
             }
 
-            // The identity + the primary tool's swipe glyph + the on/off state cue.
+            // The identity + (single-tool only) the primary tool's swipe glyph + the on/off state cue. On a
+            // multi-tool surface the collapsed pill is just the fan handle (the stable sliders identity), so the
+            // per-tool swipe glyph / state cue belong to the TRAY SLOTS, not the pill.
             VStack(spacing: 1) {
                 Image(systemName: PillIdentity.glyph)
                     .font(.system(size: 19, weight: .medium))
                     .foregroundStyle(.white)
-                if let swipe = primaryTool?.swipeGlyph {
+                if isSingleTool, let swipe = primaryTool?.swipeGlyph {
                     // The up/down swipe indicator next to SHRED (up = discard) / DEVELOP (down = finish). Only
                     // these two carry it; toggles pass `swipeGlyph == nil` so nothing is drawn.
                     Image(systemName: swipe)
@@ -152,11 +177,13 @@ struct FloatingToolPill: View {
                 }
             }
             // The toggle STATE CUE: a small dot, FILLED when the primary toggle is ON, hollow when OFF. A
-            // monochrome on/off cue layered on the stable sliders identity — never a colour change.
+            // monochrome on/off cue layered on the stable sliders identity — never a colour change. Single-tool
+            // only (a multi-tool pill's per-tool state lives on the tray slots).
             .overlay(alignment: .topTrailing) { stateCue }
 
             // The hold cue ("shred 7?" / "develop 3?") floats just inside the pill while a finalizer is held.
-            if let id = holdingToolID, let cue = tools.first(where: { $0.id == id })?.holdCue {
+            // Single-tool only (the multi-tool hold + its cue live on the tray slot).
+            if isSingleTool, let id = holdingToolID, let cue = tools.first(where: { $0.id == id })?.holdCue {
                 Text(cue)
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.white)
@@ -169,8 +196,11 @@ struct FloatingToolPill: View {
         .frame(width: pillDiameter, height: pillDiameter)
         .contentShape(Circle())          // TIGHT hit shape — a pinch starting nearby misses the pill
         .opacity(dimmed && !dragging ? dimOpacity : 1)
+        // PRIMARY GESTURE on the COLLAPSED pill — ONLY on a SINGLE-tool surface (`collapsedPrimaryKind` is nil
+        // for a multi-tool surface, which attaches nothing here so the FAN below owns the press). This is the
+        // structural half of FAN-vs-COMMIT exclusivity: a multi-tool pill carries no hold to be interrupted.
         .modifier(PrimaryGestureModifier(
-            kind: (fanned ? nil : primaryTool?.kind),
+            kind: collapsedPrimaryKind,
             tool: primaryTool,
             dimmed: dimmed,
             onWake: { wake() },
@@ -186,13 +216,17 @@ struct FloatingToolPill: View {
             onHoldEnded: { tool in finishHold(tool) }
         ))
         .highPriorityGesture(dragGesture)
-        .simultaneousGesture(fanGesture)
+        // FAN long-press — ONLY on a MULTI-tool surface (single-tool has nothing to fan to, and attaching the
+        // fan there would fight the pill's own tap/hold). The OTHER half of FAN-vs-COMMIT exclusivity: the
+        // collapsed multi-tool pill has no hold gesture for this long-press to pop the tray during.
+        .simultaneousGesture(fanGesture, including: isSingleTool ? .subviews : .all)
         .animation(.easeOut(duration: 0.18), value: dimmed)
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: restingCenter)
     }
 
     @ViewBuilder private var stateCue: some View {
-        if let primary = primaryTool, primary.kind == .toggle {
+        // Single-tool only: the collapsed multi-tool pill is a fan handle, so per-tool state lives on the tray.
+        if isSingleTool, let primary = primaryTool, primary.kind == .toggle {
             Circle()
                 .fill(primary.isOn() ? Color.white : Color.clear)
                 .overlay(Circle().stroke(.white.opacity(0.8), lineWidth: 1))
@@ -230,16 +264,26 @@ struct FloatingToolPill: View {
             }
     }
 
-    /// LONG-PRESS to fan out the tray (only when there is more than one tool). A simultaneous gesture so it
-    /// doesn't fight the tap / hold; it sets `fanned` and arms an auto-collapse.
+    /// PRESS or LONG-PRESS to fan out the tray — ONLY on a MULTI-tool surface (the host attaches this gesture
+    /// only then, via `including:` above; the inner guard is belt-and-braces). On a multi-tool collapsed pill
+    /// this is the pill's ONLY action: a quick tap OR a long-press opens the tray, and the tools (toggles +
+    /// finalizers) live as tray slots that own their own tap/hold. Because the collapsed pill carries no hold
+    /// gesture here, this can never interrupt a hold-to-commit (the commit happens on a tray slot, away from the
+    /// pill body). A surface change / re-snap collapses it again. When already fanned a press is a no-op fan-keep
+    /// (the tray slots, positioned away from the pill, take the real taps), and it re-arms the auto-collapse.
     private var fanGesture: some Gesture {
-        LongPressGesture(minimumDuration: fanLongPressDuration)
-            .onEnded { _ in
-                guard tools.count > 1 else { return }
-                if dimmed { wake() }
-                fanned = true
-                scheduleFanCollapse()
-            }
+        let tapToFan = TapGesture().onEnded { fan() }
+        let holdToFan = LongPressGesture(minimumDuration: fanLongPressDuration).onEnded { _ in fan() }
+        return tapToFan.exclusively(before: holdToFan)
+    }
+
+    /// Open the fan tray (multi-tool surfaces only). Wakes a dimmed pill, sets `fanned`, and arms the
+    /// auto-collapse. No-op on a single-tool surface (which never attaches `fanGesture`).
+    private func fan() {
+        guard tools.count > 1 else { return }
+        if dimmed { wake() }
+        fanned = true
+        scheduleFanCollapse()
     }
 
     // MARK: the fan-out tray
@@ -273,7 +317,10 @@ struct FloatingToolPill: View {
     }
 
     private func traySlot(_ tool: PillTool) -> some View {
-        ZStack {
+        // INERT FINALIZER cue (Fix 4a): a finalizer with nothing to act on (no kept frames / no undecided
+        // negatives) reads DIMMED, and its hold no-ops in `startHold` — so the slot looks and behaves inert.
+        let inert = (tool.kind == .holdToCommit) && !tool.isEnabled()
+        return ZStack {
             Circle().fill(.black.opacity(0.6))
                 .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 1))
             Image(systemName: tool.glyph)
@@ -288,6 +335,7 @@ struct FloatingToolPill: View {
             }
         }
         .frame(width: 42, height: 42)
+        .opacity(inert ? 0.35 : 1)
         .overlay(alignment: .topTrailing) {
             if tool.kind == .toggle {
                 Circle().fill(tool.isOn() ? Color.white : Color.clear)
@@ -313,6 +361,10 @@ struct FloatingToolPill: View {
     // MARK: hold lifecycle
 
     private func startHold(_ tool: PillTool) {
+        // INERT FINALIZER (Fix 4a): a disabled finalizer (nothing to develop / no undecided to shred) starts no
+        // hold at all — no ring fills, no cue shows, and a release can therefore never reach `HoldCommit` full.
+        // The destructive commit is structurally unreachable when there's nothing to act on.
+        guard tool.isEnabled() else { return }
         holdingToolID = tool.id
         holdProgress = 0
         cancelDim()

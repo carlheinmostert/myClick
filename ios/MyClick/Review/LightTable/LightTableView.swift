@@ -901,7 +901,19 @@ struct LightTableView: View {
             // that surface's own persisted rest and resetting any in-flight hold/drag. The pill reads/writes
             // the rest via the construction-free `AppSettings.storedPillRest` statics (the Light Table holds no
             // `AppSettings` instance, and this view is itself reminted on each reopen).
-            .overlay {
+            .overlay(alignment: .topLeading) {
+                // ONE DEVICE-TRUE COORDINATE BASIS for the pill (Fix 2 — the sim-invisible coordinate mismatch).
+                // The TABLE's body GeometryReader REPORTS `geo.size` as the phantom-inflated container on device
+                // (the same nested-reader lie the loupe corrects — `-LoupeDiagnostic` caught ~583.5 vs the real
+                // ~402), so applying the pill's `.position` and naming its drag coordinate space against `geo`
+                // would place the pill in inflated coords while `pillSafeFrame` resolves against the device-true
+                // `deviceScreenSize` — a divergence that only shows on a real device. The fix is the SAME
+                // discipline the loupe uses: lay the pill out inside a frame sized to the device-true geometry
+                // (`pillLayoutSize`), anchored topLeading, and put the named coordinate space on THAT frame. Then
+                // the pill's resting `.position`, its drag coordinate space, the start-inside hit test, AND
+                // `pillSafeFrame` ALL share one basis. DEVICE-VERIFY PENDING: the sim reports `geo == device`, so
+                // this correction is invisible there and can only be confirmed on real glass (drag the pill, check
+                // it stays under the finger + snaps to the true edge). Do not try to verify it on the sim.
                 FloatingToolPill(
                     surface: currentPillSurface,
                     tools: lightTableTools(for: currentPillSurface),
@@ -915,9 +927,13 @@ struct LightTableView: View {
                     onRestChanged: { AppSettings.storedSetPillRest($1, for: $0) }
                 )
                 .id(currentPillSurface)
+                // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
+                .frame(width: pillLayoutSize(geo: geo).width, height: pillLayoutSize(geo: geo).height,
+                       alignment: .topLeading)
+                // The pill measures its own rect + drag-start in this named space — now device-true sized, the
+                // same basis `pillSafeFrame` (and so `restingCenter`) is expressed in. ONE basis, end to end.
+                .coordinateSpace(name: Self.tablePillSpace)
             }
-            // The pill measures its own rect + drag-start in this named space (the table's outer surface).
-            .coordinateSpace(name: Self.tablePillSpace)
             .onAppear {
                 // Capture the laser-curtain geometry from the measured surface so the gesture handlers (which
                 // compute the fed-through fraction every tick, with no geo in scope) and `beamYLocal` agree
@@ -1171,6 +1187,19 @@ struct LightTableView: View {
                 if isCurrent, scale > 1.1 { openInspect(frame) }
             })
             .onTapGesture(count: 2) { if isCurrent { openInspect(frame) } }
+            // STRIP single-tap MANUAL-OBSCURE placement (Fix 3 — Carl's locked "option B"). While the shared
+            // `manualObscureMode` is ON, a SINGLE tap on the centred frame drops a coarse, CENTERED manual mask
+            // (the same persisted region the loupe edits); a DOUBLE tap opens the loupe to fine-tune it. SwiftUI
+            // disambiguates the two `onTapGesture` counts on this one view — a double tap fires ONLY `count: 2`
+            // (so the placement DEFERS to the double-tap and a double tap zooms cleanly with no stray mask), a
+            // lone tap fires `count: 1` after the double-tap window. GATED on `manualObscureMode`: with the mode
+            // OFF a single tap is a pure no-op (browse/pan only — never a stray mask, the same browse-safe gate
+            // the loupe enforces). Fail-closed lives in `placeManualMaskCentered` (decrypt/obscure failure places
+            // nothing and never surfaces the clear original).
+            .onTapGesture(count: 1) {
+                guard isCurrent, session.manualObscureMode else { return }
+                session.placeManualMaskCentered(on: frame.id)
+            }
             // INSTANT EXIT (the build-359 video fix — the "ghost"). A frame removed from the model must
             // vanish THE SAME FRAME it leaves: SwiftUI's default exit is a ~half-second opacity fade during
             // which the dying view keeps animating (finishCut un-hides the torn plate when it clears the
@@ -1559,7 +1588,9 @@ struct LightTableView: View {
         case .table, .loupeAtFit, .loupeZoomed:
             return [
                 // SHRED TABLE — table-wide swipe-up cut (undecided negatives only; the drying line is sacred).
+                // INERT with no undecided negatives to shred (Fix 4a): the hold no-ops and shows no "shred 0?".
                 PillTool(id: "shred", glyph: "trash", swipeGlyph: "arrow.up", kind: .holdToCommit,
+                         isEnabled: { !session.negativeFrames.isEmpty },
                          holdCuePrefix: "shred ", holdCueCount: { session.negativeFrames.count },
                          activate: { shredTable() }),
                 // MANUAL OBSCURE — shared on/off toggle; while ON, touches place a manual mask (the mode gate).
@@ -1567,7 +1598,9 @@ struct LightTableView: View {
                          isOn: { session.manualObscureMode },
                          activate: { session.manualObscureMode.toggle() }),
                 // DEVELOP — table-wide swipe-down finish into Apple Photos (stamped-only by construction).
+                // INERT with no kept frames to develop (Fix 4a): the hold no-ops and shows no "develop 0?".
                 PillTool(id: "develop", glyph: "square.and.arrow.down", swipeGlyph: "arrow.down", kind: .holdToCommit,
+                         isEnabled: { !session.keptFrames.isEmpty },
                          holdCuePrefix: "develop ", holdCueCount: { session.keptFrames.count },
                          activate: { developTable() }),
                 // MARKERS — shared toggle showing the obscuring FOOTPRINT only (fail-closed; never reveals faces).
@@ -1585,8 +1618,21 @@ struct LightTableView: View {
     /// insets. The `.table` surface additionally insets the TOP power/undo band and the BOTTOM drying-line band
     /// so a snapped pill never lands on top of those controls; the loupe surfaces use the full safe frame (the
     /// loupe owns the whole screen).
+    /// The DEVICE-TRUE layout size the pill's overlay frame + named coordinate space are sized to (Fix 2). One
+    /// basis with `pillSafeFrame`. Uses the SAME tolerance-aware resolver the loupe uses
+    /// (`LoupeFrame.loupeScreenSize`): the host-captured `deviceScreenSize` wins ONLY when it positively differs
+    /// from the nested `geo.size` (the ~181pt device divergence — the phantom-inflated container), and the nested
+    /// reader wins for non-host callers (previews / repro harnesses, where `deviceScreenSize == .zero`) and on the
+    /// sim (where the two agree). On device the nested `geo.size` is the phantom width, so positioning the pill
+    /// against it would diverge from the device-true safe frame — sizing the pill's container to THIS keeps the
+    /// whole chain on one basis. DEVICE-VERIFY PENDING (same as `pillSafeFrame`): invisible on the sim, where the
+    /// two sizes coincide.
+    private func pillLayoutSize(geo: GeometryProxy) -> CGSize {
+        LoupeFrame.loupeScreenSize(hostSize: deviceScreenSize, nestedSize: geo.size)
+    }
+
     private func pillSafeFrame(geo: GeometryProxy) -> CGRect {
-        let size = deviceScreenSize == .zero ? geo.size : deviceScreenSize
+        let size = pillLayoutSize(geo: geo)
         let insets = effectiveSafeArea(geo.safeAreaInsets)
         var frame = CGRect(x: insets.leading,
                            y: insets.top,
