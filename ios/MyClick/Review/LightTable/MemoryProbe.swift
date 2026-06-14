@@ -138,6 +138,11 @@ final class MemoryWatchdog {
         lock.lock(); defer { lock.unlock() }; return tracker.peakMB
     }
 
+    /// The LIVE current footprint in binary MB (read fresh, one Mach call). Paired with `peakMB` in the HUD
+    /// as "current / peak": if `current` keeps climbing and never falls between shots, the growth is a real
+    /// retained-per-photo leak (not a transient spike the peak merely caught).
+    var currentMB: Double { MemoryProbe.physFootprintMB() ?? 0 }
+
     /// Reset the tracked peak DOWN to the current footprint (the Settings "Reset" button) and rewrite the
     /// file, so a stale high-water mark is cleared and a fresh measurement starts from now.
     func reset() {

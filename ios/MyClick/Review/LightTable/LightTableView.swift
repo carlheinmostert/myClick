@@ -699,6 +699,25 @@ struct LightTableView: View {
     /// site rather than re-threading geometry through the position-driven strip.
     private func coverFlowScale(effectiveX: CGFloat) -> CGFloat { 1.0 }
 
+    /// The dev peak-memory HUD ("current / peak"), shown on the Light Table too. Gated on the Settings >
+    /// Developer "Peak memory HUD" toggle (read straight from UserDefaults — the Light Table holds no
+    /// `AppSettings`) and `#if DEBUG` (the watchdog is DEBUG-only). Re-reads the toggle each ~0.5s tick.
+    @ViewBuilder private var memoryHUD: some View {
+        #if DEBUG
+        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+            if AppSettings.storedShowPeakMemory() {
+                Text("\(Int(MemoryWatchdog.shared.currentMB.rounded())) / \(Int(MemoryWatchdog.shared.peakMB.rounded())) MB")
+                    .font(.system(size: 7, weight: .regular, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(.black.opacity(0.4), in: Capsule())
+            }
+        }
+        .padding(.leading, 14).padding(.bottom, 52)
+        .allowsHitTesting(false)
+        #endif
+    }
+
     var body: some View {
         // PIN the surface to the MEASURED screen size. The filmstrip is intentionally wider than the
         // screen (neighbours spill past both edges); on a real device that spill was expanding the surface
@@ -852,6 +871,9 @@ struct LightTableView: View {
             }
             // The hard pin: exactly the screen, never wider (the fix for the off-screen left-anchored chrome).
             .frame(width: geo.size.width, height: geo.size.height)
+            // LIVE PEAK-MEMORY HUD on the Light Table too (Carl's request) — same "current / peak" readout as
+            // the viewfinder, so memory can be watched while scrolling the table (the ±5 hydration window).
+            .overlay(alignment: .bottomLeading) { memoryHUD }
             .onAppear {
                 // Capture the laser-curtain geometry from the measured surface so the gesture handlers (which
                 // compute the fed-through fraction every tick, with no geo in scope) and `beamYLocal` agree

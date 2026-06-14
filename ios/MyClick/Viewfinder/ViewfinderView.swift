@@ -320,7 +320,9 @@ struct ViewfinderView: View {
         .overlay(alignment: .bottomLeading) {
             if settings.showPeakMemory {
                 TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-                    Text("peak \(Int(MemoryWatchdog.shared.peakMB.rounded())) MB")
+                    // "current / peak" — current is the LIVE footprint, peak the high-water mark. If current
+                    // keeps climbing and never falls between shots, the growth is a real per-photo leak.
+                    Text("\(Int(MemoryWatchdog.shared.currentMB.rounded())) / \(Int(MemoryWatchdog.shared.peakMB.rounded())) MB")
                         .font(.system(size: 7, weight: .regular, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 6).padding(.vertical, 3)

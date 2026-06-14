@@ -990,6 +990,11 @@ private actor PocketWriter {
     /// written is the obscured image; the raw original is held only as encrypted scratch by the store.
     func persist(original: CGImage, blurRects: [CGRect],
                  faces: [FaceRecord]) -> (id: UUID, render: CGImage)? {
+        // BURST-MEMORY LEAK FIX: the shared CoreImage context that does the heavy 12 MP obscure render caches
+        // intermediate GPU buffers by default. Over a rapid burst those ratchet up and never release (the
+        // "current never comes down" leak Carl observed). Drop them after each capture's obscure. The returned
+        // `render` is a concrete already-rendered CGImage, so clearing the context's caches never invalidates it.
+        defer { sharedObscurerContext.clearCaches() }
         guard let render = obscurer.obscure(original, blurring: blurRects) else {
             os_log("failed to obscure capture for the Light Table pocket; not persisted",
                    log: .default, type: .error)

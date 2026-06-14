@@ -191,6 +191,12 @@ final class AppSettings: ObservableObject {
         return defaults.bool(forKey: pauseDetectionDuringBurstKey)
     }
 
+    /// Construction-free reader for the peak-memory HUD toggle, so surfaces without an `AppSettings` in hand
+    /// (the Light Table) can gate the HUD too. Absent key reads back as `false` (HUD OFF by default).
+    static func storedShowPeakMemory(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: showPeakMemoryKey)
+    }
+
     #if MYCLICK_DEVELOPER
     /// Construction-time reader for call sites that build the recognition pipeline before an `AppSettings`
     /// instance is in hand (the app root creates the `ViewfinderModel` `@StateObject` alongside settings).
