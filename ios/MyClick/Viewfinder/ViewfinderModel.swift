@@ -649,7 +649,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
                     // shutter button lives on the main actor, so doing the heavy pocket write here would
                     // gate the next press on segmentation + crypto + IO. A write failure is logged loud
                     // (no silent drop) but does not block the in-memory tray.
-                    self.persistToPocket(item)
+                    //
+                    // BURST-MEMORY LEAK FIX (tray decoded-original hold): once the pocket has the frame
+                    // (obscured render + encrypted original on disk), the ~48 MB full-res decode the tray's
+                    // `.ready` item still holds in RAM is redundant — and over a rapid burst those stack up
+                    // and tip the process over Jetsam. `persistToPocket` therefore releases the tray
+                    // original by id ONLY AFTER its write SUCCEEDS. CRITICAL GUARD: if the pocket is
+                    // unavailable (the ReviewView fallback path — `lightTable`/`pocketWriter` nil) or the
+                    // write fails, it does NOT release — the original stays so the fallback can still
+                    // render/save it (there is no pocket to re-fetch from). The healthy Light Table path
+                    // re-fetches the original from the pocket (`decryptOriginal`) for teach/save, so the
+                    // dropped tray original costs nothing recoverable there.
+                    self.persistToPocket(item, releasingTrayOriginalFor: captureID)
                 }
                 // Lever 3: the obscured render is in hand and the tray's `.ready` item now owns the single
                 // decoded original; this capture's heavy work is done, so free the permit for the next queued
@@ -722,8 +733,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// level and not silently swallowed; the in-memory review tray is unaffected. Called from
     /// `MainActor.run`; the fail-closed guards read `item` here on the main actor before handing the
     /// (value-type-safe) inputs to the background task.
+    ///
+    /// `releasingTrayOriginalFor` is the capture's tray id: ONLY when this write SUCCEEDS does the tray's
+    /// in-RAM decoded original for that id get released (the burst-memory leak fix — the pocket now holds
+    /// both the obscured render and the encrypted original, so the ~48 MB decode in the tray is redundant).
+    /// The two early-returns below — pocket unavailable (`lightTable`/`pocketWriter` nil, the ReviewView
+    /// fallback path) and a non-`.ready`/no-original item — both leave WITHOUT releasing, which is exactly
+    /// the fail-safe: when there is no pocket to re-fetch from, the original must stay so the fallback can
+    /// still render/save it. A write FAILURE (persist returns nil) likewise does not release.
     @MainActor
-    private func persistToPocket(_ item: ReviewItem) {
+    private func persistToPocket(_ item: ReviewItem, releasingTrayOriginalFor captureID: UUID) {
         guard let session = lightTable, let writer = pocketWriter else { return }
         guard item.status == .ready, let original = item.original else { return }
         let blurRects = item.blurRects
@@ -734,10 +753,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // never waits (the heavy work is deferred); only the cheap in-memory append hops back to the main
         // actor afterwards, reusing the render and the id the store assigned (no full reload — that heavy
         // re-decrypt was the regression).
-        Task {
+        Task { [weak self] in
             guard let result = await writer.persist(original: original, blurRects: blurRects, faces: faces)
-            else { return }
-            await MainActor.run { session.appendPersisted(id: result.id, render: result.render, faces: faces) }
+            else { return }   // write failed (logged loud in PocketWriter); do NOT release — keep the original
+            await MainActor.run {
+                session.appendPersisted(id: result.id, render: result.render, faces: faces)
+                // The pocket now durably holds the obscured render AND the encrypted original for this
+                // capture, so the tray's in-RAM decoded original is redundant — drop it to stop a burst
+                // stacking ~48 MB decodes. Keeps the item `.ready` + its faces + the ring/badge counts
+                // (releaseOriginal does not touch count or readyCount); the Light Table re-fetches the
+                // original from the pocket for teach/save.
+                self?.reviewQueue.releaseOriginal(id: captureID)
+            }
         }
     }
 

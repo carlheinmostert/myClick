@@ -569,4 +569,59 @@ final class ReviewQueueTests: XCTestCase {
         XCTAssertEqual(q.identify(faceID: UUID(), asPersonID: alice.id), .noop)
         XCTAssertEqual(correction.taughtCount, 0)
     }
+
+    // MARK: - releaseOriginal (burst-memory leak fix: drop the tray decode after pocket-persist succeeds)
+
+    func test_releaseOriginal_nullsOriginal_keepsReadyAndFaces_andCounts() {
+        // Once a `.ready` capture is durably in the pocket, the tray's in-RAM decoded original is
+        // redundant and is released — but the item stays `.ready`, keeps its decided faces, and the
+        // ring/badge counts (count + readyCount) must NOT change (only the ~48 MB decode is freed).
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        let ready = ReviewItem(id: id, original: solid(),
+                               faces: [ReviewFace(rect: CGRect(x: 0, y: 0, width: 2, height: 2),
+                                                  isMatch: false, isHidden: true)])
+        q.enqueue(ready)
+        let countBefore = q.count, readyBefore = q.readyCount
+        q.releaseOriginal(id: id)
+        XCTAssertNil(q.current?.original, "the decoded original is dropped once the pocket has the frame")
+        XCTAssertEqual(q.current?.status, .ready, "the card stays ready — still a counted, saveable card")
+        XCTAssertEqual(q.current?.faces.count, 1, "the decided faces are kept")
+        XCTAssertEqual(q.count, countBefore, "releasing the original does not change the tray size")
+        XCTAssertEqual(q.readyCount, readyBefore, "the ready ring/badge count is unaffected")
+    }
+
+    func test_releaseOriginal_preservesRecognitionUnavailableBanner() {
+        // The "recognition was wholly unavailable" banner flag must survive the release (it drives a
+        // review-screen banner; it is not recoverable from the pocket).
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        var ready = ReviewItem(id: id, original: solid(), faces: [])
+        ready.recognitionUnavailable = true
+        q.enqueue(ready)
+        q.releaseOriginal(id: id)
+        XCTAssertEqual(q.current?.recognitionUnavailable, true, "the banner state is preserved across release")
+    }
+
+    func test_releaseOriginal_isNoop_forAbsentId() {
+        // Idempotent + fail-closed: a release for an id not in the tray does nothing (no crash, no
+        // mutation). This covers the case where the card was discarded before the pocket write returned.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        q.enqueue(item())
+        let countBefore = q.count
+        q.releaseOriginal(id: UUID())   // a different, absent id
+        XCTAssertEqual(q.count, countBefore)
+        XCTAssertNotNil(q.current?.original, "an unrelated card's original is untouched")
+    }
+
+    func test_releaseOriginal_isNoop_forNonReadyCard() {
+        // Only a `.ready` card is ever released (the success path's persist-succeeded call). A
+        // `.processing` placeholder keeps its original for the eventual resolve; release must skip it.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        q.enqueuePlaceholder(id: id, original: solid())
+        q.releaseOriginal(id: id)
+        XCTAssertEqual(q.current?.status, .processing)
+        XCTAssertNotNil(q.current?.original, "a processing placeholder keeps its original for the resolve")
+    }
 }

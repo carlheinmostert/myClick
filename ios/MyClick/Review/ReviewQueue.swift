@@ -101,6 +101,27 @@ final class ReviewQueue: ObservableObject {
         clampIndex()
     }
 
+    /// Release the in-memory decoded original from a `.ready` tray item once it has been SUCCESSFULLY
+    /// persisted to the encrypted pocket (the Light Table's on-disk store). After persist succeeds the
+    /// obscured render AND the encrypted original both live on disk, so the ~48 MB full-res decode held
+    /// here in RAM is redundant — and during a rapid burst it is exactly what stacks up (~48 MB per
+    /// `.ready` shot) and tips the process over Jetsam. Dropping it the instant the pocket has the frame
+    /// bounds the resident decoded originals to the in-flight cap.
+    ///
+    /// This rebuilds the item with `original: nil` but KEEPS it `.ready` and KEEPS its decided faces — so
+    /// it does NOT change `items.count` or `readyCount` (the ring/badge are unaffected) and the item is
+    /// still a fully-decided, counted, saveable card. On the healthy Light Table path the teach + save
+    /// re-fetch the original from the pocket via `decryptOriginal`, NOT from here, so this loses nothing
+    /// recoverable. No-op (idempotent, no exception-driven control flow) if the id is gone or the item is
+    /// not `.ready` — only the success path's persist-succeeded call ever reaches a `.ready` item with an
+    /// original. Mirrors how `markFailed` rebuilds an item, but stays `.ready` and keeps the faces.
+    func releaseOriginal(id: UUID) {
+        guard let i = items.firstIndex(where: { $0.id == id }), items[i].status == .ready else { return }
+        var dropped = ReviewItem(id: items[i].id, original: nil, faces: items[i].faces, status: .ready)
+        dropped.recognitionUnavailable = items[i].recognitionUnavailable   // keep the banner state intact
+        items[i] = dropped
+    }
+
     /// Obscured render of an item (for display and save). Nil if rendering fails.
     func obscured(_ item: ReviewItem) -> CGImage? { obscuredImage(for: item, using: obscurer) }
 
