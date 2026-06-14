@@ -93,11 +93,31 @@ final class MemoryWatchdog {
     static let shared = MemoryWatchdog()
 
     /// The fixed filename written into Documents, so the persisted peak is found again on the next launch.
+    /// Carries BOTH the peak number AND the at-peak VM-category breakdown (wave-membreakdown), so a Jetsam
+    /// kill leaves the breakdown that explains the kill readable on relaunch.
     static let filename = "memory-peak.json"
+
+    /// The companion file holding the CURRENT (latest-tick) VM-category breakdown (wave-membreakdown). After a
+    /// rapid-fire burst + delete that does NOT crash, this file shows the still-stuck breakdown live — pulled
+    /// off-device with `devicectl ... copy from` without a profiler. Rewritten periodically (see
+    /// `breakdownWriteEveryNTicks`), not every tick, to keep the cost negligible.
+    static let currentBreakdownFilename = "memory-current-breakdown.json"
 
     /// How often the watchdog samples the footprint. Cheap (one Mach call + a compare), so 0.5s is plenty
     /// fine-grained to catch a burst's peak without measurable cost.
     private let sampleInterval: TimeInterval = 0.5
+
+    /// How many top categories the at-peak and current breakdowns persist. ~8 is enough to capture the
+    /// dominant image/GPU buckets plus a couple of trailing lines, while staying a tiny JSON.
+    private let breakdownTopN = 8
+
+    /// Write the CURRENT breakdown every Nth tick rather than every tick — the VM walk is a few dozen Mach
+    /// round-trips, cheap but not free, and the current breakdown only needs to be roughly live (a stuck pile
+    /// after a burst sits there for as long as the app is foregrounded). At 0.5s/tick, every 4th tick is ~2s.
+    private let breakdownWriteEveryNTicks = 4
+
+    /// Tick counter for the periodic current-breakdown write. Touched only on the timer (main runloop).
+    private var tickCount = 0
 
     private var tracker: MemoryPeakTracker
     private var timer: Timer?
@@ -105,11 +125,33 @@ final class MemoryWatchdog {
     /// thread). Both are main-thread today, but the lock keeps the peak honest if a reader is ever moved off.
     private let lock = NSLock()
 
-    /// The persisted shape — a single number plus a timestamp, so the file is human-readable and a future
-    /// reader can tell when the high-water mark was set.
+    /// One persisted category line — a name and its resident MB. Numbers only (no image content). Shared by
+    /// both the at-peak and current-breakdown files.
+    private struct PersistedCategory: Codable {
+        let name: String
+        let mb: Double
+    }
+
+    /// The persisted peak shape — the peak number, a timestamp, the total resident at peak, and the top-N VM
+    /// category breakdown AT THE MOMENT OF THE PEAK (wave-membreakdown). The breakdown is what survives a
+    /// Jetsam kill: on the next launch the file still shows which bucket (IOSurface / CoreImage / malloc /
+    /// CGImage ...) held the footprint when the kill scored, localising the leak. `breakdown` is optional so an
+    /// older file written before this field existed still decodes.
     private struct Persisted: Codable {
         let peakMB: Double
         let updatedAt: String
+        var totalResidentMB: Double?
+        var breakdown: [PersistedCategory]?
+    }
+
+    /// The persisted CURRENT-breakdown shape (wave-membreakdown) — the latest-tick footprint, total resident,
+    /// timestamp, and top-N category breakdown. Read after a burst + delete that did NOT crash to see the
+    /// still-stuck breakdown. Numbers only.
+    private struct PersistedCurrent: Codable {
+        let footprintMB: Double
+        let totalResidentMB: Double
+        let updatedAt: String
+        let breakdown: [PersistedCategory]
     }
 
     private init() {
@@ -143,6 +185,12 @@ final class MemoryWatchdog {
     /// retained-per-photo leak (not a transient spike the peak merely caught).
     var currentMB: Double { MemoryProbe.physFootprintMB() ?? 0 }
 
+    /// The LIVE current VM-category breakdown (wave-membreakdown), walked fresh. Used by the Settings >
+    /// Developer readout so the leak's category ("IOSurface 1180 MB / malloc 240 MB / CoreImage 95 MB ...") is
+    /// visible on-device without a profiler. A fresh walk, not the persisted snapshot, so the readout's Refresh
+    /// shows the current state. Numbers only.
+    var currentBreakdown: MemoryBreakdown.Snapshot { MemoryBreakdown.snapshot() }
+
     /// Reset the tracked peak DOWN to the current footprint (the Settings "Reset" button) and rewrite the
     /// file, so a stale high-water mark is cleared and a fresh measurement starts from now.
     func reset() {
@@ -151,23 +199,40 @@ final class MemoryWatchdog {
         tracker.reset(to: current)
         let peak = tracker.peakMB
         lock.unlock()
-        Self.writePersistedPeak(peak)
+        // Capture the breakdown at the reset point so the peak file is never left with a stale breakdown that
+        // outlives a peak the developer just cleared.
+        Self.writePersistedPeak(peak, breakdown: MemoryBreakdown.snapshot())
     }
 
     /// One sample: read the footprint, raise the peak if it grew, and persist only when it actually changed.
+    /// On a NEW PEAK the at-peak VM-category breakdown is snapshotted into the peak file too, so a Jetsam kill
+    /// leaves the AT-PEAK breakdown readable on relaunch (wave-membreakdown). On every Nth tick the CURRENT
+    /// breakdown is written to its own file, so a burst + delete that did NOT crash still leaves the stuck
+    /// breakdown on disk.
     private func sample() {
         guard let mb = MemoryProbe.physFootprintMB() else { return }
         lock.lock()
         let changed = tracker.record(mb)
         let peak = tracker.peakMB
         lock.unlock()
-        if changed { Self.writePersistedPeak(peak) }
+
+        // A new high-water mark: capture the breakdown at this peak (it is the moment Jetsam would score).
+        if changed { Self.writePersistedPeak(peak, breakdown: MemoryBreakdown.snapshot()) }
+
+        // Periodic current-breakdown write (every Nth tick), so the live stuck breakdown is on disk even with
+        // no crash and no new peak.
+        tickCount &+= 1
+        if tickCount % breakdownWriteEveryNTicks == 0 {
+            Self.writeCurrentBreakdown(footprintMB: mb,
+                                       snapshot: MemoryBreakdown.snapshot(),
+                                       topN: breakdownTopN)
+        }
     }
 
-    /// Write the current peak to disk (used at start and on reset).
+    /// Write the current peak to disk (used at start and on reset), with the breakdown captured now.
     private func persistCurrentPeak() {
         lock.lock(); let peak = tracker.peakMB; lock.unlock()
-        Self.writePersistedPeak(peak)
+        Self.writePersistedPeak(peak, breakdown: MemoryBreakdown.snapshot())
     }
 
     /// The Documents URL the peak is persisted to. `nil` only if Documents is somehow unavailable.
@@ -176,18 +241,50 @@ final class MemoryWatchdog {
             .appendingPathComponent(filename)
     }
 
-    /// Persist the peak atomically. Loud on failure (print) — a silent write failure would lose the
-    /// survives-a-kill property without warning. Numbers only.
-    private static func writePersistedPeak(_ peakMB: Double) {
+    /// The Documents URL the current-breakdown companion file is persisted to.
+    private static func currentBreakdownURL() -> URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent(currentBreakdownFilename)
+    }
+
+    /// Map a `MemoryBreakdown.Snapshot`'s top-N categories to the persisted (rounded, numbers-only) shape.
+    private static func persistedCategories(from snapshot: MemoryBreakdown.Snapshot, topN: Int) -> [PersistedCategory] {
+        snapshot.top(topN).map { PersistedCategory(name: $0.name, mb: ($0.mb * 10).rounded() / 10) }
+    }
+
+    /// Persist the peak atomically, with the at-peak VM-category breakdown alongside it. Loud on failure
+    /// (print) — a silent write failure would lose the survives-a-kill property without warning. Numbers only
+    /// (category names + MB; never image content).
+    private static func writePersistedPeak(_ peakMB: Double, breakdown: MemoryBreakdown.Snapshot) {
         guard let url = fileURL() else { return }
         let record = Persisted(peakMB: (peakMB * 10).rounded() / 10,
-                               updatedAt: ISO8601DateFormatter().string(from: Date()))
+                               updatedAt: ISO8601DateFormatter().string(from: Date()),
+                               totalResidentMB: (breakdown.totalMB * 10).rounded() / 10,
+                               breakdown: persistedCategories(from: breakdown, topN: 8))
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(record).write(to: url, options: .atomic)
         } catch {
             print("[MemoryWatchdog] failed to persist peak: \(error)")
+        }
+    }
+
+    /// Persist the CURRENT breakdown atomically to its companion file. Numbers only. Loud on failure.
+    private static func writeCurrentBreakdown(footprintMB: Double,
+                                              snapshot: MemoryBreakdown.Snapshot,
+                                              topN: Int) {
+        guard let url = currentBreakdownURL() else { return }
+        let record = PersistedCurrent(footprintMB: (footprintMB * 10).rounded() / 10,
+                                      totalResidentMB: (snapshot.totalMB * 10).rounded() / 10,
+                                      updatedAt: ISO8601DateFormatter().string(from: Date()),
+                                      breakdown: persistedCategories(from: snapshot, topN: topN))
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(record).write(to: url, options: .atomic)
+        } catch {
+            print("[MemoryWatchdog] failed to persist current breakdown: \(error)")
         }
     }
 

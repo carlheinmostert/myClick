@@ -37,6 +37,11 @@ struct SettingsView: View {
     /// is just a refresh nudge. `#if DEBUG` because the watchdog itself is DEBUG-only (the row degrades to
     /// an "unavailable" line in a release-with-MYCLICK_DEVELOPER build, where DEBUG is absent).
     @State private var peakMemoryRefresh = 0
+
+    /// The live VM-category breakdown shown under "Peak memory" (wave-membreakdown — the leak-locator). Walked
+    /// once when the section appears and again on each Refresh tap; held in `@State` so the readout is stable
+    /// between taps (a fresh walk on every redraw would be wasteful and jittery). Empty until the first walk.
+    @State private var memoryBreakdown: [MemoryBreakdown.Category] = []
     #endif
     #endif
 
@@ -67,6 +72,41 @@ struct SettingsView: View {
                     peakMemoryRefresh &+= 1
                 }
                 .font(.footnote)
+
+                // VM-category breakdown (wave-membreakdown — the leak-locator). Splits the resident footprint
+                // by the kernel's VM user-tag (the same breakdown Instruments' VM Tracker shows) so the leak's
+                // CATEGORY is visible on-device without a profiler: a stuck pile under "IOSurface" means GPU /
+                // CoreImage image buffers aren't released; under "CGImage" a retained CGImage; under "malloc
+                // heap" a retained Swift object. The watchdog also persists this to Documents (at-peak +
+                // periodically) so the parent can pull it with devicectl. Numbers only. Refresh re-walks.
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Memory breakdown")
+                        .font(.subheadline.weight(.semibold))
+                    if memoryBreakdown.isEmpty {
+                        Text("Tap Refresh to walk the VM regions.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(Array(memoryBreakdown.prefix(6).enumerated()), id: \.offset) { _, cat in
+                            HStack {
+                                Text(cat.name)
+                                Spacer()
+                                Text("\(Int(cat.mb.rounded())) MB").monospacedDigit()
+                            }
+                            .font(.caption.monospaced())
+                        }
+                    }
+                    Button("Refresh breakdown") {
+                        memoryBreakdown = MemoryWatchdog.shared.currentBreakdown.categories
+                    }
+                    .font(.footnote)
+                    .padding(.top, 2)
+                }
+                .onAppear {
+                    if memoryBreakdown.isEmpty {
+                        memoryBreakdown = MemoryWatchdog.shared.currentBreakdown.categories
+                    }
+                }
 
                 // Live peak-memory HUD on the viewfinder (wave-lazy-render). When ON, a small "peak NNN MB"
                 // readout rides the bottom-LEFT of the viewfinder and updates ~twice a second, so a rapid-fire
@@ -161,7 +201,7 @@ struct SettingsView: View {
             } header: {
                 Text("Developer")
             } footer: {
-                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment. Camera diagnostic shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result. Shutter latency appends the capture time to the build readout. Pause detection during burst skips the live preview face overlay while a capture burst is being obscured, freeing memory for the obscure pass (captured photos are still fully obscured); turn it off to A/B against the old behaviour. Peak memory is the highest process footprint seen this session — the metric the system uses to decide a memory kill — and it survives a kill so the value is still there after a crash; Reset clears it to the current footprint. Match threshold is the recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open. Capture threshold is the quality bar a frame must clear to fill an enrolment slot. Lower = fills faster (and accepts softer shots); higher = stricter. Applies live while enrolling. Export roster writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json. Internal builds only.")
+                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment. Camera diagnostic shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result. Shutter latency appends the capture time to the build readout. Pause detection during burst skips the live preview face overlay while a capture burst is being obscured, freeing memory for the obscure pass (captured photos are still fully obscured); turn it off to A/B against the old behaviour. Peak memory is the highest process footprint seen this session — the metric the system uses to decide a memory kill — and it survives a kill so the value is still there after a crash; Reset clears it to the current footprint. Memory breakdown splits the current footprint by category (IOSurface, malloc heap, CoreImage, CGImage, and so on) the same way Instruments' VM Tracker does, so you can see WHICH kind of memory is stuck after a burst without a profiler; Refresh re-walks it. The breakdown is also written to files in the app's Documents (at the peak and periodically) so it can be pulled off the device. Match threshold is the recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open. Capture threshold is the quality bar a frame must clear to fill an enrolment slot. Lower = fills faster (and accepts softer shots); higher = stricter. Applies live while enrolling. Export roster writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json. Internal builds only.")
             }
             #endif
         }
