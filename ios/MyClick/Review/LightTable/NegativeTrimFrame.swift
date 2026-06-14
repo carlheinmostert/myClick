@@ -26,7 +26,12 @@ import SwiftUI
 /// black instead of the backdrop. The black the strip needs comes from the rebate bands themselves and
 /// the thin frame-line the parent draws between butted plates.)
 struct NegativeTrimFrame<Content: View>: View {
+    /// The text of the single corner chip. As of wave-lt-count this carries the plain `index / total`
+    /// numbering (the old non-unique `3B · NN` film code was removed). Pass "" to draw no chip.
     let frameNumber: String
+    /// DEPRECATED / unrendered (wave-lt-count): the old design plumbed a second `index / total` here but
+    /// nothing ever drew it — the one visible chip is `frameNumber`. Kept on the API so existing call sites
+    /// and harnesses compile unchanged; callers now pass "".
     let positionLabel: String
     var trimHidden: Bool = false
     /// Where the frame-number chip rides on the picture. Defaults to TOP-TRAILING — the strip's external look,
@@ -69,7 +74,11 @@ struct NegativeTrimFrame<Content: View>: View {
                 // The negative image: inset vertically (between the rebates) AND horizontally (the gutter =
                 // the black frame-line between pictures). Its frame number rides the photo's TOP-RIGHT corner.
                 content()
-                    .overlay(alignment: chipAlignment) { numberChip }
+                    // The single number chip. `frameNumber` now carries the plain `index / total` label
+                    // (wave-lt-count repurposed it; the non-unique `3B · NN` film code is gone and
+                    // `positionLabel` is no longer rendered). Suppressed when empty so a blank string draws
+                    // no chip at all.
+                    .overlay(alignment: chipAlignment) { if !frameNumber.isEmpty { numberChip } }
                     .padding(.vertical, rebate)
                     .padding(.horizontal, gutter)
                 // The two black rebate bands with their punched-through perforations.

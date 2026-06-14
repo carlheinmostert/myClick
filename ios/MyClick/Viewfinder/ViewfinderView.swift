@@ -128,26 +128,30 @@ struct ViewfinderView: View {
     /// raw original (`ViewfinderModel.lastThumbnail`), so no unblurred stranger ever shows on the camera
     /// screen — with a neutral glyph until the first capture resolves.
     ///
-    /// Progress is a DETERMINATE ring traced around the rim: it fills as photos finish (ready out of
-    /// ready+processing) and gently rotates while any capture is still in flight, then completes and goes
-    /// still once nothing is processing — so a glance reads both "how far along" and, via the badge, the
-    /// exact persistent count. The circular thumbnail is orientation-invariant and the count is text, so
-    /// nothing here counter-rotates (build-56 rule: text labels don't rotate). Tapping opens the review
-    /// screen (cooking placeholders and failed cards review fine — both are non-saveable, guarded states).
+    /// Progress is a DETERMINATE 360° progress bar traced around the rim: it starts empty at the top and
+    /// fills clockwise as photos in the current processing batch finish (ready out of ready+processing),
+    /// completing and fading out once nothing is processing — so a glance reads "how far along this batch
+    /// is" while the badge reads the exact on-table total. The circular thumbnail is orientation-invariant
+    /// and the count is text, so nothing here counter-rotates (build-56 rule: text labels don't rotate).
+    /// Tapping opens the review screen (cooking placeholders and failed cards review fine — both are
+    /// non-saveable, guarded states).
     ///
-    /// The IN-FLIGHT ring fraction is driven by the in-memory burst (`queue.readyCount` out of ready +
-    /// `processingCount`), but the BADGE shows `reviewCount` — the persistent Light Table pocket count, the
-    /// source of truth that survives relaunch, shred, and develop (issue #153), not the in-memory tray.
-    private var reviewCount: Int { model.lightTable?.visibleFrames.count ?? 0 }
+    /// The BADGE shows the SHARED on-table count (`model.onTableCount`) — the persistent Light Table pocket
+    /// (`visibleFrames`) PLUS any captured-but-still-processing placeholders — so it jumps to the full total
+    /// the instant shots are fired and decrements only on shred / develop. The SAME number drives the Light
+    /// Table's own `/ total`, so the badge and the table always agree (issue #153 / wave-lt-count). The ring
+    /// fraction is separately driven by the in-memory burst (`queue.readyCount` out of ready +
+    /// `processingCount`) — it tracks the current batch's PROGRESS, not the on-table total.
+    private var reviewCount: Int { model.onTableCount }
 
     @ViewBuilder private var reviewPill: some View {
         let d: CGFloat = 56
         let ready = queue.readyCount
         let processing = model.processingCount
         let total = ready + processing
-        // Done-fraction of the current burst, with `ready` and `processing` disjoint. The ring is shown
-        // only while processing; the sweep is floored to a small sliver so there is always a visible
-        // moving segment (a "just started" comet) even at zero done, growing to a full ring as shots land.
+        // Done-fraction of the current processing batch, with `ready` and `processing` disjoint: how many
+        // of the in-flight shots have finished obscuring. The ring is shown only while processing and fills
+        // this fraction clockwise from the top (a clean determinate progress bar, not a chasing comet).
         let fraction = total > 0 ? Double(ready) / Double(total) : 1.0
         Button {
             // Bump the open counter FIRST so the `.id(lightTableOpenCount)` below mints a fresh Light Table
@@ -175,23 +179,25 @@ struct ViewfinderView: View {
                 // Thin white rim so the circle reads against any scene.
                 Circle().stroke(.white.opacity(0.9), lineWidth: 2)
                     .frame(width: d, height: d)
-                // Determinate progress ring — only while work is in flight (in-memory burst).
+                // Determinate progress bar — only while a batch is processing. A clean 360° ring that
+                // starts empty at the top and fills CLOCKWISE as photos finish (`fraction` = done / batch),
+                // not a chasing comet: the arc is anchored at the top (no rotation) and only its trim length
+                // grows. White/neutral (no colour-coding); it animates smoothly to each new fraction and the
+                // whole ring fades out once nothing is processing.
                 if processing > 0 {
-                    let sweep = max(0.06, fraction)
-                    TimelineView(.animation) { tl in
-                        // Continuous gentle rotation (~1.4s/turn) so the arc "chases" the rim while busy.
-                        let spin = tl.date.timeIntervalSinceReferenceDate
-                            .truncatingRemainder(dividingBy: 1.4) / 1.4 * 360
-                        Circle()
-                            .trim(from: 0, to: sweep)
-                            .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                            .frame(width: d + 6, height: d + 6)
-                            .rotationEffect(.degrees(-90 + spin))   // start at the top, then rotate
-                    }
+                    Circle()
+                        .trim(from: 0, to: fraction)
+                        .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .frame(width: d + 6, height: d + 6)
+                        .rotationEffect(.degrees(-90))            // anchor the fill start at the top
+                        .animation(.easeInOut(duration: 0.25), value: fraction)
+                        .transition(.opacity)
                 }
-                // Count badge — the PERSISTENT Light Table pocket count (`reviewCount`), the source of truth
-                // that survives relaunch / shred / develop (issue #153), not the in-memory `ready` tally
-                // that the ring already tracks. Shown only when the pocket actually holds something.
+                // Count badge — the SHARED on-table TOTAL (`reviewCount` = `model.onTableCount`): the
+                // persistent pocket frames PLUS any still-processing captures (wave-lt-count). It jumps to the
+                // full total the instant shots are fired (not the old grows-as-each-finishes count), stays put
+                // while they process, and decrements only on shred / develop. The SAME number drives the Light
+                // Table's `/ total`, so the two always agree. Shown only when the table actually holds something.
                 if reviewCount > 0 {
                     Text("\(reviewCount)").monospacedDigit()
                         .font(.caption2.bold())
@@ -367,6 +373,9 @@ struct ViewfinderView: View {
                                        // by THIS safe area and lay out against THIS size, not the nested lies.
                                        deviceSafeArea: deviceSafeArea,
                                        deviceScreenSize: deviceScreenSize,
+                                       // In-flight captures not yet in the pocket, so the table's `index / total`
+                                       // total matches the viewfinder badge's shared on-table count (wave-lt-count).
+                                       processingCount: model.processingCount,
                                        onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { model.showReview = false } })
                             // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new
                             // `LightTableView` with `activated == false` every reopen, so `onAppear` →

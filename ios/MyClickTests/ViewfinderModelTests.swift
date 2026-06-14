@@ -50,6 +50,34 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertNil(ViewfinderModel.glyphAngle(for: .portraitUpsideDown))
     }
 
+    // MARK: - shared on-table count (wave-lt-count): badge total includes still-processing captures
+
+    @MainActor
+    func test_onTableCount_includesStillProcessingCaptures_immediately() {
+        // The viewfinder badge reads `model.onTableCount` = persistent pocket frames + in-flight captures.
+        // The instant a shot is fired, `processingCount` bumps (before any pocket write), so the badge jumps
+        // to the full total at once — this pins the in-flight half of the formula independently of the pocket.
+        let model = ViewfinderModel(store: tempStore())
+        let base = model.lightTable?.onTableCount ?? 0       // persistent table count (0 on a fresh store)
+        XCTAssertEqual(model.onTableCount, base)
+
+        model.processingCount = 3                            // three shots fired, none persisted yet
+        XCTAssertEqual(model.onTableCount, base + 3)         // badge jumps to the full total immediately
+
+        model.processingCount = 0                            // batch finished processing
+        XCTAssertEqual(model.onTableCount, base)
+    }
+
+    @MainActor
+    func test_onTableCount_isPocketCountPlusProcessing() throws {
+        // The badge total is exactly the persistent on-table count plus the in-flight count — the same
+        // composition the Light Table's `/ total` uses, so the two surfaces can never disagree.
+        let model = ViewfinderModel(store: tempStore())
+        model.processingCount = 2
+        let expected = (model.lightTable?.onTableCount ?? 0) + 2
+        XCTAssertEqual(model.onTableCount, expected)
+    }
+
     // MARK: - Roster snapshot refresh + lock
 
     @MainActor
