@@ -38,6 +38,10 @@ struct SettingsView: View {
             // MYCLICK_DEVELOPER flag, so end users never see capture internals (ADR-0004).
             #if MYCLICK_DEVELOPER
             Section {
+                // Build number (issue #71). Moved here off the viewfinder corner (Carl's request) where it
+                // overlapped the Light Table button. Stamped from the git commit count at build time.
+                LabeledContent("Build", value: "\(BuildInfo.number)")
+
                 Toggle("Capture quality readout", isOn: $settings.showCaptureDebug)
                 Toggle("Camera diagnostic", isOn: $settings.showCameraDiagnostic)
                 Toggle("Shutter latency", isOn: $settings.showShutterLatency)

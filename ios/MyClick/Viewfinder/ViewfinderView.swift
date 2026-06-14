@@ -295,21 +295,19 @@ struct ViewfinderView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            // Build-number readout, bottom-right, in a small monospaced font (issue #71: ~40% smaller
-            // than the prior .caption2 ~11pt). The shutter latency ("120ms") is a timing diagnostic, so
-            // it is appended ONLY when the Developer "Shutter latency" toggle is on (default OFF); the
-            // plain build number shows on its own otherwise.
-            let latency = settings.showShutterLatency
-                ? (model.lastCaptureMs.map { "  \($0)ms" } ?? "")
-                : ""
-            Text(BuildInfo.label + latency)
-                .font(.system(size: 7, weight: .regular, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.85))
-                .padding(.horizontal, 6).padding(.vertical, 3)
-                .background(.black.opacity(0.4), in: Capsule())
-                // Text labels are NOT counter-rotated (build 56, Carl: text labels shouldn't rotate);
-                // only icon glyphs (e.g. the flip-camera button) spin to stay upright.
-                .padding(.trailing, 14).padding(.bottom, 52)
+            // The build number moved to Settings > Developer (Carl's request) so it no longer overlaps the
+            // Light Table button in this corner. The shutter-latency timing diagnostic stays here, but ONLY
+            // when the Developer "Shutter latency" toggle is on (default OFF) — so the default viewfinder
+            // corner is clean. Text labels are NOT counter-rotated (build 56, Carl: text labels shouldn't
+            // rotate); only icon glyphs (e.g. the flip-camera button) spin to stay upright.
+            if settings.showShutterLatency, let ms = model.lastCaptureMs {
+                Text("\(ms)ms")
+                    .font(.system(size: 7, weight: .regular, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(.black.opacity(0.4), in: Capsule())
+                    .padding(.trailing, 14).padding(.bottom, 52)
+            }
         }
         // DIAGNOSTIC camera-state readout (camera-flip jam fix, issue #4). Gated behind BOTH the
         // MYCLICK_DEVELOPER compile flag AND its OWN runtime Settings > Developer toggle
