@@ -859,6 +859,12 @@ struct LightTableView: View {
                 screenHeight = geo.size.height
                 stripCentreOffset = centreOffset
                 try? session.load()
+                // The table is now on screen — activate the hydration window (wave-lazy-render). `load()` above
+                // brought frames in thumbnail-only; this hydrates the ±radius window around the current index so
+                // the inspected frame + its neighbours have full renders ready. (While the surface is NOT mounted
+                // — during a capture burst on the viewfinder — the window is inactive and nothing hydrates, which
+                // is what keeps burst memory flat.)
+                session.setSurfaceActive(true)
                 playActivation()
                 #if DEBUG
                 // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Under `-LoupeDiagnostic`, auto-open the loupe
@@ -877,6 +883,11 @@ struct LightTableView: View {
                 }
                 #endif
             }
+            // The table left the screen — deactivate the hydration window (wave-lazy-render) so closing the
+            // surface drops every in-memory full render back to O(0). `switchOff` powers down via `onPowerOff`;
+            // this disappear hook is belt-and-braces for any other dismissal (e.g. the view being torn down by
+            // the host) so a closed table never holds full renders.
+            .onDisappear { session.setSurfaceActive(false) }
             // Re-measure on a size change (rotation / split view) so the beam stays placed correctly.
             .onChange(of: geo.size) { _, size in
                 screenHeight = size.height
@@ -1157,7 +1168,10 @@ struct LightTableView: View {
     private func plate(_ frame: LightTableFrame, at index: Int) -> some View {
         NegativeTrimFrame(frameNumber: positionTop(at: index),
                           positionLabel: positionBottom(at: index)) {
-            Image(decorative: frame.render, scale: 1, orientation: .up)
+            // The strip plate draws the frame's DISPLAY image (wave-lazy-render): the hydrated full render when
+            // in-window, else the always-held thumbnail. A thumbnail on a ~320pt plate reads crisply; if the
+            // frame hydrates while on screen the plate swaps to the full render with no layout change.
+            Image(decorative: frame.displayRender, scale: 1, orientation: .up)
                 .resizable()
                 .scaledToFill()
         }
@@ -1181,11 +1195,16 @@ struct LightTableView: View {
     @MainActor
     private func wholePlateRender(of frame: LightTableFrame) -> CGImage {
         let index = session.negativeFrames.firstIndex(where: { $0.id == frame.id }) ?? session.currentIndex
+        // The FULL-RES image to tear (wave-lazy-render): the hydrated render when in-window (the cut frame is the
+        // current centred one, so it normally is), else a synchronous on-demand decrypt of the persisted render,
+        // and only if BOTH are unavailable the thumbnail placeholder — never the raw original (privacy /
+        // fail-closed). The cut tears at full res so the flying strips carry the real picture.
+        let source = frame.render ?? (try? session.render(of: frame.id)) ?? frame.thumbnail
         // The plate exactly as it sits on the table — same NegativeTrimFrame as `plate(_:at:)`, but the
         // image is ALWAYS intact here (no shred opacity gate): the snapshot is the source the strips replace.
         let plateView = NegativeTrimFrame(frameNumber: positionTop(at: index),
                                           positionLabel: positionBottom(at: index)) {
-            Image(decorative: frame.render, scale: 1, orientation: .up)
+            Image(decorative: source, scale: 1, orientation: .up)
                 .resizable()
                 .scaledToFill()
         }
@@ -1196,7 +1215,7 @@ struct LightTableView: View {
         if let cg = renderer.cgImage { return cg }
         // Snapshot failed (rare): tear the bare photo instead. The visual loses the frame for this one cut,
         // but the negative still disintegrates and nothing intact is left behind — never a blank frame.
-        return frame.render
+        return source
     }
 
     /// The LASER CUT composition (issue #153 item 4) — a SIBLING of the strip, present only while a cut is
@@ -1826,7 +1845,12 @@ struct LightTableView: View {
     private func takeBackBegan(_ id: UUID) {
         guard !reduceMotion else { return }          // RM: no live phase — the release does the whole move
         guard let kept = session.keptFrames.first(where: { $0.id == id }) else { return }
-        liveTakeBack = LiveTakeBack(id: id, render: kept.render)
+        // The rise overlay shows this kept print full-res (wave-lazy-render). Kept (drying-line) frames are
+        // out-of-window, so normally dehydrated — decrypt the render on demand, falling back to the thumbnail if
+        // that fails (never the raw original). The print rises and then becomes a strip plate, where it re-reads
+        // its `displayRender`, so a thumbnail here is at worst a brief lower-res moment, never a privacy leak.
+        let printRender = kept.render ?? (try? session.render(of: id)) ?? kept.thumbnail
+        liveTakeBack = LiveTakeBack(id: id, render: printRender)
         // The carry starts dead-centre (a straight-up lift); `takeBackProgress` carries it left/right with the
         // finger (issue #153 item 27). The reel does not move — splice-where-you-are.
         takeBackCarryX = 0
@@ -1891,8 +1915,16 @@ struct LightTableView: View {
         }
         // The hand-driven open is in flight. Hold the print render so the overlay keeps its pixels across the
         // hand-off, and hide the real plate the model move is about to insert.
-        let render = liveTakeBack?.render
-            ?? session.keptFrames.first(where: { $0.id == id })?.render
+        let render: CGImage?
+        if let live = liveTakeBack?.render {
+            render = live
+        } else if let kept = session.keptFrames.first(where: { $0.id == id }) {
+            // Kept frames are out-of-window (dehydrated): decrypt the render on demand, falling back to the
+            // thumbnail (never the raw original).
+            render = kept.render ?? (try? session.render(of: id)) ?? kept.thumbnail
+        } else {
+            render = nil
+        }
         // Unexpected-nil insurance (a race where the print already left the line): if there is no render to
         // fly, the model move can't run — but we must NOT strand the live open. Close it down before bailing,
         // or the strip keeps `takeBackOpenShift` applying (a half-open gap) the same way the cancellation path

@@ -21,6 +21,7 @@ final class AppSettings: ObservableObject {
     private static let captureThresholdKey = "captureThreshold"
     private static let acknowledgedResponsibilityVersionKey = "acknowledgedResponsibilityVersion"
     private static let pauseDetectionDuringBurstKey = "pauseDetectionDuringBurst"
+    private static let showPeakMemoryKey = "showPeakMemory"
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
     private static let minFaceRatioOverrideKey = "minFaceRatioOverride"
@@ -100,6 +101,15 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(pauseDetectionDuringBurst, forKey: Self.pauseDetectionDuringBurstKey) }
     }
 
+    /// Developer-only: show a LIVE peak-memory readout at the bottom-left of the viewfinder (wave-lazy-render —
+    /// the burst-memory measurement HUD). Reads `MemoryWatchdog.shared` (the `phys_footprint` high-water mark
+    /// the system scores for a memory kill) and updates ~twice a second, so Carl can watch a rapid-fire burst's
+    /// footprint live and confirm the lazy-render fix keeps it flat. Gated on this toggle AND `#if DEBUG` (the
+    /// watchdog is DEBUG-only). Default OFF — the default viewfinder corner stays clean.
+    @Published var showPeakMemory: Bool {
+        didSet { defaults.set(showPeakMemory, forKey: Self.showPeakMemoryKey) }
+    }
+
     #if MYCLICK_DEVELOPER
     /// Developer-only: a live override for the recognition match cut-off, surfaced as a slider in
     /// Settings > Developer. Lets Carl tune the threshold on-device without a rebuild. UserDefaults-backed
@@ -134,6 +144,7 @@ final class AppSettings: ObservableObject {
         self.showCaptureDebug = defaults.bool(forKey: Self.captureDebugKey)   // absent key -> false
         self.showShutterLatency = defaults.bool(forKey: Self.shutterLatencyKey) // absent key -> false
         self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
+        self.showPeakMemory = defaults.bool(forKey: Self.showPeakMemoryKey) // absent key -> false
         // Absent key -> use the 0.5 default (UserDefaults.double returns 0.0 for a missing key, which would
         // mean "capture every frame"), so seed explicitly from the constant on first run.
         if defaults.object(forKey: Self.captureThresholdKey) == nil {

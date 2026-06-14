@@ -5,7 +5,41 @@ import SwiftUI
 @MainActor
 final class LightTableSession: ObservableObject {
     @Published private(set) var frames: [LightTableFrame] = []
-    @Published var currentIndex: Int = 0
+    /// The inspected/centred negative's index in the strip. Moving it slides the HYDRATION WINDOW
+    /// (wave-lazy-render): on every change the session hydrates frames entering `currentIndex ±
+    /// hydrationWindowRadius` (loads their full render from the pocket, async) and dehydrates those leaving it
+    /// (drops the in-memory full render — the disk pocket still holds it). So in-memory full renders are O(window)
+    /// ≈ 11, regardless of whether the table holds 28 or 800 photos.
+    @Published var currentIndex: Int = 0 {
+        didSet { if currentIndex != oldValue { reconcileHydrationWindow() } }
+    }
+
+    /// How many frames either side of `currentIndex` keep a HYDRATED full render in memory (wave-lazy-render).
+    /// The inspected frame plus this many either side = up to `2·radius + 1` full renders held at once (≈ 11 at
+    /// radius 5). Pre-hydrating ±radius means scrolling WITHIN the window is instant (no disk stall); memory stays
+    /// bounded because frames beyond it are dehydrated. A named constant so the memory/latency trade is tunable.
+    static let hydrationWindowRadius = 5
+
+    /// The set of in-flight async hydration loads, keyed by frame id, so a frame that leaves the window before
+    /// its load finishes can be skipped on completion (and a re-entry doesn't double-load).
+    private var hydrating: Set<UUID> = []
+
+    /// Whether the Light Table SURFACE is on screen (wave-lazy-render). Hydration only runs while it is — so a
+    /// rapid CAPTURE burst, with the user on the viewfinder (surface inactive), hydrates NOTHING: captured frames
+    /// land thumbnail-only and burst memory stays flat. The view sets this true when it warms up and false when it
+    /// powers down; powering down dehydrates every frame (drops all in-memory full renders). Default false so a
+    /// freshly-constructed session (the camera's, alive for the whole app lifetime) holds no full renders until
+    /// the table is actually opened.
+    private var surfaceActive = false
+
+    /// Mark the Light Table surface active / inactive (wave-lazy-render). Activating hydrates the window around
+    /// the current index; deactivating dehydrates EVERY frame so closing the table releases all full renders back
+    /// to O(0). Called by `LightTableView` on warm-up / power-down (and on disappear, belt-and-braces).
+    func setSurfaceActive(_ active: Bool) {
+        guard active != surfaceActive else { return }
+        surfaceActive = active
+        if active { reconcileHydrationWindow() } else { dehydrateAll() }
+    }
     /// A user-facing message for the most recent failed action; nil when there's nothing to surface.
     /// The view shows it as a banner and clears it (tap or auto-dismiss).
     @Published var lastError: String?
@@ -77,6 +111,9 @@ final class LightTableSession: ObservableObject {
 
     func load() throws {
         frames = try store.loadAll().map(LightTableFrame.init).sorted { $0.displayOrder < $1.displayOrder }
+        // `clampIndex()` re-reconciles the hydration window: frames load thumbnail-only above (no full renders
+        // decoded on load, even for an 800-photo table); when the surface is active the window then hydrates a
+        // bounded ±radius set around the current index asynchronously.
         clampIndex()
     }
 
@@ -95,15 +132,25 @@ final class LightTableSession: ObservableObject {
     /// knows the store-assigned value it passes it; otherwise (the default) we mint an end-of-order key one
     /// stride past the current in-memory maximum so the append lands last in the strip, exactly as the store's
     /// own end-of-order assignment will on the next real `load()` (which reconciles to the store's exact value).
+    ///
+    /// THUMBNAIL-ONLY ON APPEND (wave-lazy-render — the burst-crash fix). The full obscured `render` the caller
+    /// produced is downscaled to a thumbnail and the frame lands holding ONLY that — its full render is NOT kept
+    /// in memory. During a rapid CAPTURE burst the Light Table is not being scrolled (the user is on the
+    /// viewfinder), so no hydration runs and the captured frames pile up as thumbnails only — bounded memory,
+    /// no accumulation of 48 MB full renders. The full render is already persisted to the pocket by the store
+    /// write that preceded this call, so opening + scrolling the table hydrates it on demand from disk.
     func appendPersisted(id: UUID, render: CGImage, state: PocketState = .undecided,
                          createdAt: Date = Date(), faces: [FaceRecord] = [],
                          displayOrder: Double? = nil) {
         let order = displayOrder
             ?? PocketOrder.appendOrder(after: frames.map(\.displayOrder), now: createdAt.timeIntervalSince1970)
-        let item = PocketItem(id: id, render: render, state: state, createdAt: createdAt,
-                              faces: faces, displayOrder: order)
+        let item = PocketItem(id: id, thumbnail: EncryptedPocketStore.thumbnail(of: render), state: state,
+                              createdAt: createdAt, faces: faces, displayOrder: order)
         frames.append(LightTableFrame(item))
         frames.sort { $0.displayOrder < $1.displayOrder }
+        // `clampIndex()` re-reconciles the window. A fresh append can shift which frames fall inside it if the
+        // table is OPEN (e.g. a capture while inspecting); during a burst on the viewfinder the surface is
+        // inactive so this hydrates NOTHING — the burst frames stay thumbnail-only and memory stays flat.
         clampIndex()
     }
 
@@ -195,14 +242,25 @@ final class LightTableSession: ObservableObject {
     /// The original, for entering inspect / face-fix on a persisted frame.
     func original(of id: UUID) throws -> CGImage { try store.decryptOriginal(id) }
 
-    /// Persist a manual face-fix (re-obscured render + corrected faces).
+    /// The FULL-RES obscured render for a persisted frame, decrypted on demand (wave-lazy-render). The loupe and
+    /// the animation snapshots use this when a frame's full render is not already hydrated. Never the raw
+    /// original (privacy / fail-closed).
+    func render(of id: UUID) throws -> CGImage { try store.decryptRender(id) }
+
+    /// Persist a manual face-fix (re-obscured render + corrected faces). The store re-writes BOTH the full render
+    /// blob and the thumbnail blob; here we patch the in-memory frame to match — the new thumbnail always (so the
+    /// strip plate reflects the fix even when dehydrated) and the hydrated full render only if the frame is
+    /// currently in-window (wave-lazy-render). A face-fix is always performed on the inspected frame, which is
+    /// in-window, so the full render is normally patched too.
     func applyFaceFix(id: UUID, render: CGImage, faces: [ReviewFace]) throws {
         let records = faces.map(FaceBridge.record)
         try store.update(id, render: render, faces: records)
-        // Patch the in-memory frame so the table shows the new render without a re-decode.
         if let i = frames.firstIndex(where: { $0.id == id }) {
-            frames[i].render = render
+            frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: render)
             frames[i].faces = records
+            // Keep the hydrated full render in sync only when the frame is in-window (it holds one). If it is
+            // dehydrated, leave it nil — the persisted disk render is the new one, and a future hydrate brings it.
+            if frames[i].render != nil { frames[i].render = render }
         }
     }
 
@@ -243,7 +301,88 @@ final class LightTableSession: ObservableObject {
     /// `currentIndex` pages the NEGATIVES strip, so it is clamped against `negativeFrames` (not the whole
     /// `visibleFrames` table). Called after every load / keep / unkeep / shred / develop so the centred
     /// negative is always a valid undecided frame.
+    ///
+    /// NOTE: this is called after EVERY membership change (load / keep / unkeep / shred / develop / append), so
+    /// it always re-reconciles the hydration window (wave-lazy-render): a keep/shred shifts which frames sit
+    /// inside `currentIndex ± radius` even when the index value itself doesn't move. If the clamp DOES move the
+    /// index, the `didSet` reconcile and this one coincide — both idempotent, so the double call is harmless.
     private func clampIndex() {
         if currentIndex >= negativeFrames.count { currentIndex = max(0, negativeFrames.count - 1) }
+        reconcileHydrationWindow()
+    }
+
+    // MARK: - hydration window (wave-lazy-render — the rapid-fire-burst memory fix)
+
+    /// THE PURE WINDOW FUNCTION (wave-lazy-render). Given a strip `count`, the centred `index`, and the window
+    /// `radius`, return the set of strip positions whose full render should be HYDRATED: `index ± radius`,
+    /// clamped to `[0, count)`. Pure + deterministic so the window policy is unit-testable with no store, no
+    /// images, no async — the session below maps these positions to frame ids and drives the load/drop. An empty
+    /// strip (`count == 0`) or a negative index yields the empty set.
+    static func hydrationWindow(count: Int, index: Int, radius: Int) -> Set<Int> {
+        guard count > 0 else { return [] }
+        let lo = max(0, index - radius)
+        let hi = min(count - 1, index + radius)
+        guard lo <= hi else { return [] }
+        return Set(lo...hi)
+    }
+
+    /// Reconcile the in-memory hydration window to the current index (wave-lazy-render). HYDRATE frames newly
+    /// inside `currentIndex ± hydrationWindowRadius` of the NEGATIVES strip (kick off an async render load),
+    /// DEHYDRATE frames now outside it (drop their in-memory full render — the disk pocket still holds it, so this
+    /// writes nothing). A no-op while the surface is inactive (the burst case): captured frames stay
+    /// thumbnail-only and burst memory stays flat. The window indexes the `negativeFrames` strip (the same strip
+    /// `currentIndex` pages); kept (drying-line) frames are dehydrated — the take-back snapshot loads their render
+    /// on demand. Idempotent: re-running with the same index hydrates/dehydrates nothing new.
+    private func reconcileHydrationWindow() {
+        guard surfaceActive else { return }
+        let negatives = negativeFrames
+        let windowPositions = Self.hydrationWindow(count: negatives.count, index: currentIndex,
+                                                   radius: Self.hydrationWindowRadius)
+        let windowIDs = Set(windowPositions.map { negatives[$0].id })
+
+        // DEHYDRATE: any frame holding a full render that is no longer in the window (negatives outside it, and
+        // every kept frame) drops it. The pocket on disk is untouched.
+        for i in frames.indices where frames[i].render != nil && !windowIDs.contains(frames[i].id) {
+            frames[i].render = nil
+        }
+        // HYDRATE: in-window negatives that are not yet hydrated (and not already loading) kick off an async load.
+        for id in windowIDs {
+            guard let i = frames.firstIndex(where: { $0.id == id }),
+                  frames[i].render == nil, !hydrating.contains(id) else { continue }
+            hydrate(id)
+        }
+    }
+
+    /// Load one frame's full render from the pocket asynchronously and patch it into the in-memory frame — but
+    /// only if the frame is STILL in the window when the load completes (wave-lazy-render). The decrypt runs off
+    /// the main actor (it is AES-decrypt + JPEG-decode of a 12-megapixel image); the patch hops back to the main
+    /// actor. On a load failure (e.g. the frame raced a shred) the frame simply stays on its thumbnail placeholder
+    /// — never the raw original (privacy / fail-closed).
+    private func hydrate(_ id: UUID) {
+        hydrating.insert(id)
+        let store = self.store
+        Task.detached(priority: .userInitiated) {
+            let render = try? store.decryptRender(id)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.hydrating.remove(id)
+                guard let render else { return }   // load failed / shredded — keep the thumbnail placeholder
+                // Only adopt the render if the frame is STILL in the window (the index may have moved past it
+                // while the load ran). Re-derive the window rather than trusting a stale set.
+                guard self.surfaceActive else { return }
+                let negatives = self.negativeFrames
+                let windowPositions = Self.hydrationWindow(count: negatives.count, index: self.currentIndex,
+                                                           radius: Self.hydrationWindowRadius)
+                let stillInWindow = windowPositions.contains { negatives[$0].id == id }
+                guard stillInWindow, let i = self.frames.firstIndex(where: { $0.id == id }) else { return }
+                self.frames[i].render = render
+            }
+        }
+    }
+
+    /// Drop EVERY in-memory full render (wave-lazy-render) — the surface powered down, so the window is empty.
+    /// The disk pocket is untouched; reopening re-hydrates the window.
+    private func dehydrateAll() {
+        for i in frames.indices where frames[i].render != nil { frames[i].render = nil }
     }
 }

@@ -241,7 +241,18 @@ struct LightTableInspectEditor: View {
     /// against `original.width/height`: identical in the common case, but a divergence (e.g. an orientation
     /// transpose where the decrypted original's W/H differ from the drawn render's) silently mis-scaled the
     /// face-fix tap, the exact "something is lying about dimensions" the item-22 audit names. One size, here.
-    private var displayedImage: CGImage { display ?? frame.render }
+    ///
+    /// FULL-RES INVARIANT UNDER LAZY HYDRATION (wave-lazy-render). `editFaces[].rect` live in FULL-RES pixels, so
+    /// the coordinate basis MUST be the full-res extent — NEVER the thumbnail. The resolution order guarantees it:
+    /// `display` (full-res, re-obscured from the decrypted original — set synchronously in `seed()` whenever the
+    /// frame is editable) ?? the hydrated full render (the inspected frame is in-window, so normally hydrated) ??
+    /// an on-demand decrypt of the persisted full render ?? — only on the view-only failure path, where NO
+    /// coordinate edit can happen — the thumbnail as a last-resort placeholder. So whenever the loupe is editable,
+    /// `displayedImageSize` is the genuine full-res extent and the marker projection / tap un-projection hold; the
+    /// thumbnail is reachable only when editing is already impossible (privacy: never the raw original).
+    private var displayedImage: CGImage {
+        display ?? frame.render ?? (try? session.render(of: frame.id)) ?? frame.thumbnail
+    }
     private var displayedImageSize: CGSize {
         CGSize(width: displayedImage.width, height: displayedImage.height)
     }
@@ -593,13 +604,14 @@ struct LightTableInspectEditor: View {
 
     /// A non-interactive neighbour negative at the region size — a static render in a complete negative
     /// frame, mounted only so the loupe-slide has something to drag into view. No markers, no photo zoom, no
-    /// decrypt (it shows the persisted render, exactly as it hangs in the strip).
+    /// decrypt: it shows the frame's display image (the hydrated full render when in-window — a peeking
+    /// neighbour at `currentIndex ± 1` normally is — else the thumbnail placeholder; never the raw original).
     @ViewBuilder
     private func staticFrame(_ f: LightTableFrame, in size: CGSize) -> some View {
         NegativeTrimFrame(frameNumber: frameNumberFor(f), positionLabel: positionLabelFor(f),
                           chipAlignment: .topTrailing, chipTopInset: loupeChipTopInset) {
             GeometryReader { ap in
-                Image(decorative: f.render, scale: 1, orientation: .up)
+                Image(decorative: f.displayRender, scale: 1, orientation: .up)
                     .resizable()
                     .scaledToFit()
                     .frame(width: ap.size.width, height: ap.size.height)
@@ -1491,7 +1503,7 @@ struct LightTableInspectEditor: View {
             displayedImageSource: (display != nil ? "original-reobscured" : "persisted-render"),
             displayedImagePixels: LoupeDiagnostic.s(displayedImageSize),
             originalPixels: original.map { LoupeDiagnostic.s(CGSize(width: $0.width, height: $0.height)) },
-            persistedRenderPixels: LoupeDiagnostic.s(CGSize(width: frame.render.width, height: frame.render.height)),
+            persistedRenderPixels: LoupeDiagnostic.s(displayedImageSize),
             aspectFitRect: LoupeDiagnostic.r(fit),
             fitZoom: Double(fitZoom),
             zoom: Double(zoom),

@@ -32,6 +32,12 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     let wrappedContentKey: Data
     let originalBlob: String
     let renderBlob: String
+    /// The encrypted SMALL-THUMBNAIL blob (wave-lazy-render). Generated cheaply at persist time so `loadAll`
+    /// brings in thumbnails only — never the full 12-megapixel render for every frame (the burst-crash leak).
+    /// OPTIONAL so legacy journals written before thumbnails existed decode cleanly: a nil `thumbnailBlob` is a
+    /// legacy record whose thumbnail `loadAll` derives on the fly by downscaling the full render blob (a
+    /// one-time cost per legacy item, paid on load, not held).
+    var thumbnailBlob: String? = nil
     var faces: [FaceRecord]
     var displayOrder: Double? = nil
 

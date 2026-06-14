@@ -23,7 +23,7 @@ final class LightTableFrameTests: XCTestCase {
                             space: cs, bitmapInfo: CGImageAlphaInfo.none.rawValue)!
         let img = ctx.makeImage()!
         let id = UUID()
-        let item = PocketItem(id: id, render: img, state: .stamped,
+        let item = PocketItem(id: id, thumbnail: img, state: .stamped,
                               createdAt: Date(timeIntervalSince1970: 0),
                               faces: [FaceRecord(rect: .zero, isMatch: false, isHidden: true,
                                                  source: "detected", shape: "rect")],
@@ -33,5 +33,10 @@ final class LightTableFrameTests: XCTestCase {
         XCTAssertTrue(frame.isKept)             // stamped
         XCTAssertEqual(frame.faces.count, 1)
         XCTAssertEqual(frame.displayOrder, 42)  // the strip-order key carries through (issue #153 item 2)
+        // A frame from a pocket item starts THUMBNAIL-ONLY (wave-lazy-render) — the full render is hydrated
+        // lazily, so it is nil until the frame enters the hydration window. `displayRender` falls back to the
+        // thumbnail.
+        XCTAssertNil(frame.render)
+        XCTAssertEqual(frame.displayRender.width, img.width)
     }
 }

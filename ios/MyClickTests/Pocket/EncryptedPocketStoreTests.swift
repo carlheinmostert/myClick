@@ -25,13 +25,62 @@ final class EncryptedPocketStoreTests: XCTestCase {
         try EncryptedPocketStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
     }
 
-    func test_putUndecided_thenLoadAll_returnsRenderAndState() throws {
+    func test_putUndecided_thenLoadAll_returnsThumbnailAndState() throws {
         let store = try makeStore()
         let id = try store.putUndecided(original: solid(16, 50), render: solid(16, 200), faces: [])
         let items = try store.loadAll()
         XCTAssertEqual(items.map(\.id), [id])
         XCTAssertEqual(items.first?.state, .undecided)
-        XCTAssertEqual(items.first?.render.width, 16)
+        // loadAll brings in THUMBNAILS only (wave-lazy-render); these 16px renders are under the 512 cap so the
+        // thumbnail is the render unchanged — its width tracks the render.
+        XCTAssertEqual(items.first?.thumbnail.width, 16)
+    }
+
+    func test_loadAll_bringsThumbnailsNotFullRenders_forLargeImages() throws {
+        // The burst-crash fix (wave-lazy-render): loadAll must NOT decode the full render into memory — it brings
+        // a small thumbnail (longest side <= the cap) regardless of how large the render is. decryptRender brings
+        // the full-res render on demand.
+        let store = try makeStore()
+        let id = try store.putUndecided(original: solid(2000, 50), render: solid(2000, 200), faces: [])
+        let item = try store.loadAll().first { $0.id == id }
+        XCTAssertNotNil(item)
+        // The loaded thumbnail is bounded to the cap (2000px render -> 512px thumbnail).
+        XCTAssertLessThanOrEqual(max(item!.thumbnail.width, item!.thumbnail.height),
+                                 EncryptedPocketStore.thumbnailMaxDimension)
+        // The full render is recoverable on demand at its original size.
+        XCTAssertEqual(try store.decryptRender(id).width, 2000)
+    }
+
+    func test_decryptRender_returnsFullResObscuredRender() throws {
+        let store = try makeStore()
+        let id = try store.putUndecided(original: solid(30, 90), render: solid(40, 200), faces: [])
+        let render = try store.decryptRender(id)
+        XCTAssertEqual(render.width, 40)         // the persisted render's full extent, not the original's
+        XCTAssertEqual(render.height, 40)
+    }
+
+    func test_decryptRender_afterShred_throws() throws {
+        let store = try makeStore()
+        let id = try store.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
+        try store.shred(id)
+        XCTAssertThrowsError(try store.decryptRender(id))   // record + key gone
+    }
+
+    func test_legacyRecordWithoutThumbnailBlob_derivesThumbnailOnLoad() throws {
+        // A journal written before thumbnail blobs existed (thumbnailBlob == nil) must still load: loadAll derives
+        // the thumbnail from the full render once, on the fly. We simulate the legacy state by stripping the
+        // thumbnail blob ref from the journal (the blob file may linger; reconcile would prune it, but loadAll
+        // tolerates its absence either way).
+        let key = InMemoryStoreKeyProvider()
+        let store = try EncryptedPocketStore(directory: dir, keyProvider: key)
+        let id = try store.putUndecided(original: solid(16, 1), render: solid(16, 2), faces: [])
+        let journalURL = dir.appendingPathComponent("journal.enc")
+        let journal = PocketJournal(url: journalURL, storeKey: try key.storeKey())
+        var records = try journal.load()
+        for i in records.indices { records[i].thumbnailBlob = nil }
+        try journal.save(records)
+        let item = try store.loadAll().first { $0.id == id }
+        XCTAssertEqual(item?.thumbnail.width, 16)        // derived from the render
     }
 
     func test_undecided_survivesAcrossStoreInstances() throws {

@@ -48,7 +48,7 @@ struct LoupeShapeReproHarness: View {
                         if stripCompare {
                             VStack {
                                 HStack {
-                                    ReproStripThumbnail(render: frame.render)
+                                    ReproStripThumbnail(render: frame.displayRender)
                                         .frame(width: 96, height: 150)
                                         .border(.white.opacity(0.4))
                                     Spacer()

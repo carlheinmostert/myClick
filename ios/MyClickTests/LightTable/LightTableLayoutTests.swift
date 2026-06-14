@@ -2143,4 +2143,43 @@ final class LightTableLayoutTests: XCTestCase {
         ])
         XCTAssertTrue(spy.calls.isEmpty, "a drag that never crosses the beam must emit no haptic calls")
     }
+
+    // MARK: - loupe coordinate invariant at FULL-RES extent (item 22 / wave-lazy-render)
+
+    /// The loupe projects a face rect (stored in FULL-RES pixels) to display points and un-projects taps back,
+    /// using `aspectFitRect` against the displayed image's size. With lazy hydration the displayed image MUST be
+    /// the full-res extent — never the 512-capped thumbnail. This pins the round-trip: projecting a full-res face
+    /// rect through the FULL-RES fit and un-projecting it returns the original rect; doing the same against the
+    /// THUMBNAIL extent (the bug the invariant forbids) drifts. The loupe's `displayRect` is exactly this scale
+    /// (`fit.size / imageSize`), so the pure `aspectFitRect` basis is the load-bearing seam.
+    func test_loupe_fullResExtent_roundTripsFaceRect_thumbnailWouldDrift() {
+        // A portrait full-res capture and the matching 512-capped thumbnail (preserving aspect).
+        let fullRes = CGSize(width: 3024, height: 4032)
+        let thumb = CGSize(width: 384, height: 512)            // 4032 -> 512 cap, width scales to 384
+        let aperture = CGSize(width: 402, height: 700)
+        // A face stored in FULL-RES pixels.
+        let faceFullRes = CGRect(x: 1200, y: 1500, width: 300, height: 400)
+
+        // Project against the FULL-RES extent (the correct basis), then un-project — the round trip is exact.
+        let fitFull = aspectFitRect(imageSize: fullRes, in: aperture)
+        let sxFull = fitFull.width / fullRes.width
+        let syFull = fitFull.height / fullRes.height
+        let displayedFull = CGRect(x: faceFullRes.minX * sxFull, y: faceFullRes.minY * syFull,
+                                   width: faceFullRes.width * sxFull, height: faceFullRes.height * syFull)
+        let backFull = CGRect(x: displayedFull.minX / sxFull, y: displayedFull.minY / syFull,
+                              width: displayedFull.width / sxFull, height: displayedFull.height / syFull)
+        XCTAssertEqual(backFull.minX, faceFullRes.minX, accuracy: 0.01)   // exact round-trip at full-res
+        XCTAssertEqual(backFull.minY, faceFullRes.minY, accuracy: 0.01)
+        XCTAssertEqual(backFull.width, faceFullRes.width, accuracy: 0.01)
+
+        // Now project the SAME full-res face rect against the THUMBNAIL extent (the forbidden basis): the face
+        // lands far outside the thumbnail's own pixel bounds — concrete proof that measuring against the thumbnail
+        // mis-scales the marker, which is exactly why the loupe must use the full-res extent.
+        let fitThumb = aspectFitRect(imageSize: thumb, in: aperture)
+        let sxThumb = fitThumb.width / thumb.width
+        let displayedAgainstThumb = faceFullRes.minX * sxThumb
+        // The face's x (1200 full-res px) scaled by the thumbnail scale would place it far past where the same
+        // physical point sits under the correct full-res scale — the markers would drift.
+        XCTAssertNotEqual(displayedAgainstThumb, displayedFull.minX, accuracy: 1.0)
+    }
 }

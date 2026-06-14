@@ -438,6 +438,139 @@ final class LightTableSessionTests: XCTestCase {
                                         in: img(), asPersonID: UUID()),
                        .noop)
     }
+
+    // MARK: - hydration window (wave-lazy-render — the rapid-fire-burst memory fix)
+
+    /// A saver that records the pixel dimensions of every image it is handed, so a test can assert what size was
+    /// written to Photos (full-res vs thumbnail).
+    private final class DimensionRecordingSaver: PhotoSaving {
+        var savedSizes: [CGSize] = []
+        func save(_ image: CGImage) async throws {
+            savedSizes.append(CGSize(width: image.width, height: image.height))
+        }
+    }
+
+    /// A bigger test image so the thumbnail (cap 512) is strictly smaller than the full render — needed to tell a
+    /// full-res develop apart from a thumbnail develop.
+    func bigImg(_ s: Int = 1024) -> CGImage {
+        let cs = CGColorSpaceCreateDeviceGray()
+        let ctx = CGContext(data: nil, width: s, height: s, bitsPerComponent: 8, bytesPerRow: s,
+                            space: cs, bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        ctx.fill(CGRect(x: 0, y: 0, width: s, height: s)); return ctx.makeImage()!
+    }
+
+    func test_hydrationWindow_pure_clampsToBounds() {
+        // index 3, radius 5, count 28 -> [0...8] (lower clamps to 0).
+        XCTAssertEqual(LightTableSession.hydrationWindow(count: 28, index: 3, radius: 5),
+                       Set(0...8))
+        // index 25, radius 5, count 28 -> [20...27] (upper clamps to count-1).
+        XCTAssertEqual(LightTableSession.hydrationWindow(count: 28, index: 25, radius: 5),
+                       Set(20...27))
+        // index 10, radius 5, count 28 -> [5...15] (full window, both sides in range).
+        XCTAssertEqual(LightTableSession.hydrationWindow(count: 28, index: 10, radius: 5),
+                       Set(5...15))
+        // empty strip -> empty set.
+        XCTAssertEqual(LightTableSession.hydrationWindow(count: 0, index: 0, radius: 5), [])
+    }
+
+    func test_load_bringsFramesInThumbnailOnly_noFullRenders() throws {
+        // After load, frames hold a (bounded) thumbnail and NO full render until the window hydrates them async.
+        let s = try store()
+        for _ in 0..<3 { _ = try s.putUndecided(original: bigImg(), render: bigImg(), faces: []) }
+        let session = LightTableSession(store: s)
+        try session.load()
+        // Every frame has a bounded thumbnail.
+        for f in session.frames {
+            XCTAssertLessThanOrEqual(max(f.thumbnail.width, f.thumbnail.height),
+                                     EncryptedPocketStore.thumbnailMaxDimension)
+        }
+        // The surface is NOT active (no setSurfaceActive(true)), so NOTHING hydrates: every full render is nil.
+        XCTAssertTrue(session.frames.allSatisfy { $0.render == nil })
+    }
+
+    func test_appendPersisted_landsThumbnailOnly_noHydration_whileSurfaceInactive() throws {
+        // THE BURST CASE (wave-lazy-render): a capture while the table is NOT on screen (surface inactive) lands
+        // the frame thumbnail-only and hydrates NOTHING — so a burst of captures never decodes full renders.
+        let s = try store()
+        let session = LightTableSession(store: s)
+        for _ in 0..<10 {
+            session.appendPersisted(id: UUID(), render: bigImg(), faces: [])
+        }
+        XCTAssertEqual(session.frames.count, 10)
+        // No full renders held; every frame is thumbnail-only and bounded.
+        XCTAssertTrue(session.frames.allSatisfy { $0.render == nil })
+        XCTAssertTrue(session.frames.allSatisfy {
+            max($0.thumbnail.width, $0.thumbnail.height) <= EncryptedPocketStore.thumbnailMaxDimension
+        })
+    }
+
+    func test_render_decryptsFullResOnDemand() throws {
+        // The hydration load path: session.render(of:) returns the FULL-RES persisted render, not the thumbnail.
+        let s = try store()
+        let id = try s.putUndecided(original: bigImg(), render: bigImg(1024), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        XCTAssertEqual(try session.render(of: id).width, 1024)   // full-res, not the 512-capped thumbnail
+    }
+
+    func test_setSurfaceActive_hydratesWindow_thenDehydratesAllOnDeactivate() throws {
+        // Activating the surface hydrates the window around currentIndex; deactivating drops every full render.
+        let s = try store()
+        var ids: [UUID] = []
+        for _ in 0..<3 { ids.append(try s.putUndecided(original: bigImg(), render: bigImg(), faces: [])) }
+        let session = LightTableSession(store: s); try session.load()
+
+        session.setSurfaceActive(true)
+        // Hydration is async; spin the runloop briefly to let the detached loads land.
+        let exp = expectation(description: "hydrated")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { exp.fulfill() }
+        wait(for: [exp], timeout: 1.0)
+        // With 3 frames, index 0, radius 5: the whole strip is in-window, so all hydrate to full-res renders.
+        XCTAssertTrue(session.frames.allSatisfy { $0.render != nil })
+
+        session.setSurfaceActive(false)
+        XCTAssertTrue(session.frames.allSatisfy { $0.render == nil })   // dehydrated on close
+    }
+
+    func test_hydrationWindow_dehydratesFramesLeavingTheWindow() throws {
+        // A strip larger than the window: moving currentIndex far enough drops the renders of frames that fall
+        // out of currentIndex ± radius (and the disk pocket is untouched — they re-hydrate on a move back).
+        let s = try store()
+        for _ in 0..<20 { _ = try s.putUndecided(original: bigImg(), render: bigImg(), faces: []) }
+        let session = LightTableSession(store: s); try session.load()
+        session.setSurfaceActive(true)
+        session.currentIndex = 0
+        func settle() {
+            let e = expectation(description: "settle")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { e.fulfill() }
+            wait(for: [e], timeout: 1.0)
+        }
+        settle()
+        // Frame at index 0 is in-window and hydrated; frame at index 19 is far outside, dehydrated.
+        XCTAssertNotNil(session.negativeFrames[0].render)
+        XCTAssertNil(session.negativeFrames[19].render)
+
+        // Move to the far end: index 0 leaves the window (dehydrates), index 19 enters it (hydrates).
+        session.currentIndex = 19
+        settle()
+        XCTAssertNil(session.negativeFrames[0].render)
+        XCTAssertNotNil(session.negativeFrames[19].render)
+    }
+
+    func test_develop_writesFullResToPhotos_notThumbnail() async throws {
+        // CORRECTNESS — SAVED PHOTOS STAY FULL-RES (wave-lazy-render). Develop commits from the disk pocket's full
+        // render, never the in-memory thumbnail. The saved image's dimensions must equal the ORIGINAL capture
+        // render (1024), not the 512-capped thumbnail.
+        let s = try store()
+        let keep = try s.putUndecided(original: bigImg(1024), render: bigImg(1024), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        session.setSurfaceActive(true)   // even with the window active (thumbnails + maybe hydrated renders)...
+        try session.keep(keep)
+
+        let saver = DimensionRecordingSaver()
+        try await session.develop(using: saver)
+        XCTAssertEqual(saver.savedSizes.count, 1)
+        XCTAssertEqual(saver.savedSizes.first, CGSize(width: 1024, height: 1024))   // FULL-RES, not 512
+    }
 }
 
 /// A fake `FaceCorrecting` that returns a pre-set outcome and records what it was asked to teach (item 52),

@@ -309,6 +309,28 @@ struct ViewfinderView: View {
                     .padding(.trailing, 14).padding(.bottom, 52)
             }
         }
+        #if DEBUG
+        // LIVE PEAK-MEMORY HUD (wave-lazy-render — the burst-memory measurement readout). Mirrors the
+        // bottom-trailing latency readout's weight (~7pt monospaced white on a faint dark capsule) but rides the
+        // bottom-LEADING corner, so the two diagnostics never collide. Reads `MemoryWatchdog.shared` (the
+        // `phys_footprint` high-water mark the system scores) and ticks ~twice a second via a periodic
+        // `TimelineView`, so Carl can watch a rapid-fire burst's footprint live. Gated on BOTH `#if DEBUG` (the
+        // watchdog is DEBUG-only) and the Settings > Developer "Peak memory HUD" toggle (default OFF), so the
+        // default viewfinder corner stays clean. Non-hit-testing — it never blocks the shutter.
+        .overlay(alignment: .bottomLeading) {
+            if settings.showPeakMemory {
+                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                    Text("peak \(Int(MemoryWatchdog.shared.peakMB.rounded())) MB")
+                        .font(.system(size: 7, weight: .regular, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(.black.opacity(0.4), in: Capsule())
+                }
+                .padding(.leading, 14).padding(.bottom, 52)
+                .allowsHitTesting(false)
+            }
+        }
+        #endif
         // DIAGNOSTIC camera-state readout (camera-flip jam fix, issue #4). Gated behind BOTH the
         // MYCLICK_DEVELOPER compile flag AND its OWN runtime Settings > Developer toggle
         // (`showCameraDiagnostic`, issue #102), separate from the capture-quality readout toggle, so the

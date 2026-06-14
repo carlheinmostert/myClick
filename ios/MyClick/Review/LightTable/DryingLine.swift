@@ -582,7 +582,7 @@ private struct HungPrint: View {
                 .offset(y: 4)
                 .zIndex(1)
 
-            Image(decorative: frame.render, scale: 1, orientation: .up)
+            Image(decorative: frame.displayRender, scale: 1, orientation: .up)
                 .resizable()
                 .scaledToFill()
                 .frame(width: size.width, height: size.height)

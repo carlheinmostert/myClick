@@ -40,4 +40,16 @@ final class PocketReconcileTests: XCTestCase {
         try s.reconcile()
         XCTAssertEqual(try s.loadAll().count, 1)
     }
+
+    func test_reconcile_keepsThumbnailBlob_ofHealthyItem() throws {
+        // wave-lazy-render: a healthy item's thumbnail blob is REFERENCED, so reconcile must not prune it as an
+        // orphan — and the item still loads its thumbnail (not re-derived) afterwards.
+        let s = try EncryptedPocketStore(directory: dir, keyProvider: key)
+        let id = try s.putUndecided(original: solid(), render: solid(), faces: [])
+        let thumb = dir.appendingPathComponent("\(id).thumb.enc")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: thumb.path))   // written at persist time
+        try s.reconcile()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: thumb.path))   // not pruned
+        XCTAssertEqual(try s.loadAll().count, 1)
+    }
 }

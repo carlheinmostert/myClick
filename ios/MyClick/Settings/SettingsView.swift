@@ -67,6 +67,11 @@ struct SettingsView: View {
                     peakMemoryRefresh &+= 1
                 }
                 .font(.footnote)
+
+                // Live peak-memory HUD on the viewfinder (wave-lazy-render). When ON, a small "peak NNN MB"
+                // readout rides the bottom-LEFT of the viewfinder and updates ~twice a second, so a rapid-fire
+                // burst's footprint can be watched live on device. DEBUG-only (the watchdog is). Default OFF.
+                Toggle("Peak memory HUD", isOn: $settings.showPeakMemory)
                 #endif
 
                 Toggle("Capture quality readout", isOn: $settings.showCaptureDebug)

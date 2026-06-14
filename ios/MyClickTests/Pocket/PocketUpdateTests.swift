@@ -29,7 +29,11 @@ final class PocketUpdateTests: XCTestCase {
         let item = try store.loadAll().first { $0.id == id }
         XCTAssertEqual(item?.faces.count, 1)
         XCTAssertEqual(item?.faces.first?.source, "manual")
-        XCTAssertEqual(item?.render.width, 24)        // the new render is what loads
+        // The new render's thumbnail loads (these test images are < the 512 thumbnail cap, so the thumbnail is
+        // the image unchanged — its width tracks the updated render).
+        XCTAssertEqual(item?.thumbnail.width, 24)
+        // And the FULL-RES render decrypts to the updated render on demand (wave-lazy-render hydration path).
+        XCTAssertEqual(try store.decryptRender(id).width, 24)
     }
 
     func test_update_missingItem_throws() throws {
