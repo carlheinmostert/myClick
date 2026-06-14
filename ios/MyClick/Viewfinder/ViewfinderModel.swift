@@ -100,7 +100,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Small (the serial CapturePipeline actor already drains one at a time; this bounds how many originals
     /// are HELD around it). 3 keeps a little overlap for pipelining without letting a long burst balloon the
     /// footprint. A named constant so the cap is auditable in one place.
-    static let maxInFlightCaptures = 3
+    static let maxInFlightCaptures = 1
     /// A 1x1 stand-in `CGImage` used ONLY to satisfy `enqueuePlaceholder`'s non-optional `original` on the rare
     /// path where a capture's compressed bytes could not even be proxy-decoded (corrupt/empty representation). The
     /// placeholder is enqueued and IMMEDIATELY marked failed on that path, so this pixel is never rendered or held —
