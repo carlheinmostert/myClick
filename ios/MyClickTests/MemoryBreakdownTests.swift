@@ -35,8 +35,14 @@ final class MemoryBreakdownTests: XCTestCase {
         let summed = snapshot.categories.reduce(UInt64(0)) { $0 + $1.bytes }
         XCTAssertEqual(summed, snapshot.totalBytes, "category bytes must sum to the reported total")
 
-        // `byCategory()` is just the category list of the snapshot.
-        XCTAssertEqual(MemoryBreakdown.byCategory().map(\.name), snapshot.categories.map(\.name))
+        // `byCategory()` is the snapshot's category list. Assert ITS OWN invariants (non-empty, descending by
+        // bytes) rather than exact equality to the SEPARATE `snapshot` walk above: two live VM walks happen at
+        // different instants, so the tiny tail categories legitimately reorder between them — equality there is
+        // not an API contract and flakes in CI (it passed only when the two walks happened to coincide).
+        let byCategory = MemoryBreakdown.byCategory()
+        XCTAssertFalse(byCategory.isEmpty, "byCategory() must return the mapped VM regions")
+        let byCategoryBytes = byCategory.map(\.bytes)
+        XCTAssertEqual(byCategoryBytes, byCategoryBytes.sorted(by: >), "byCategory() must be sorted by bytes descending")
     }
 
     /// The malloc heap bucket is present in a live walk — every Darwin process has malloc-tagged regions, and
