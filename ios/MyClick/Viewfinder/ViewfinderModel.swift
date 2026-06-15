@@ -672,7 +672,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 // original. nil leaves the previous thumbnail in place rather than clearing to a glyph.
                 let thumb = self.makeThumbnail(from: item, render: render)
                 await MainActor.run {
-                    self.processingCount -= 1
+                    // NOTE: `processingCount -= 1` deliberately does NOT happen here (#256). On the success
+                    // path the badge is the SUM `lightTable.onTableCount + processingCount`, and the Light
+                    // Table count only goes UP later, inside `persistToPocket`'s `appendPersisted`. If we
+                    // decremented the in-flight count HERE — before the on-table count had risen — the combined
+                    // badge would dip by 1 and snap back up on every shot, reading as jitter across a burst.
+                    // We keep the resolve / thumbnail / timing here (they are safe to land early — they do not
+                    // feed the badge sum) and move the in-flight decrement to AFTER the persist appends, so the
+                    // hand-off is on-table +1 THEN processing -1 = a steady, monotone badge (see below).
                     self.lastCaptureMs = ms
                     if let thumb { self.lastThumbnail = thumb }
                     self.reviewQueue.resolve(id: captureID, with: item)
@@ -708,6 +715,21 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 // unavailable (the ReviewView fallback — `lightTable`/`pocketStore` nil) or the write fails, it
                 // does NOT release — the original stays so the fallback can still render/save it.
                 await self.persistToPocket(item, render: render, releasingTrayOriginalFor: captureID)
+                // MONOTONE-BADGE HAND-OFF (#256): decrement the in-flight count ONLY NOW — after `persistToPocket`
+                // has run, so on the common success path `appendPersisted` has ALREADY bumped the Light Table
+                // count. The badge sum is `onTableCount + processingCount`, so doing on-table +1 (in persist)
+                // THEN processing -1 (here) means the combined value goes up-then-steady, never dipping -1/+1 the
+                // way it did when this decrement sat in the early `MainActor.run` above. Exactly-once-per-path is
+                // preserved: this is the SOLE decrement on the whole success branch (the early block above no
+                // longer decrements). If the persist itself failed to append (pocket unavailable, non-`.ready`,
+                // or a write error — the early-returns inside `persistToPocket`), the on-table count did NOT
+                // rise, so a rare dip is possible in that edge case; that is acceptable (the processing genuinely
+                // finished and the in-flight count MUST come back down so the burst-suspend lever, which reads
+                // `processingCount > 0`, can release). `persistToPocket` never throws (write failures are caught
+                // inside it), so this decrement always runs on the success branch.
+                await MainActor.run {
+                    self.processingCount -= 1
+                }
                 await self.captureBackpressure.release()
             } catch {
                 // One generic, calm signal in the tray (the failed card carries the user-facing copy);
