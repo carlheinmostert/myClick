@@ -471,6 +471,11 @@ struct ViewfinderView: View {
                                        // In-flight captures not yet in the pocket, so the table's `index / total`
                                        // total matches the viewfinder badge's shared on-table count (wave-lt-count).
                                        processingCount: model.processingCount,
+                                       // Feed the Light Table's heads-up status strip: the mic mute state and
+                                       // the glyph counter-rotation, so its HUD matches the pill (the toggle
+                                       // states come from the shared LightTableSession inside the table itself).
+                                       micEnabled: settings.micEnabled,
+                                       glyphRotation: model.glyphRotation,
                                        onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { model.showReview = false } })
                             // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new
                             // `LightTableView` with `activated == false` every reopen, so `onAppear` →

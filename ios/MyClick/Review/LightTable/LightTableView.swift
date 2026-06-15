@@ -70,6 +70,12 @@ struct LightTableView: View {
     /// — so the host passes this in; `total = session.onTableCount + processingCount`. Defaults to 0 for non-host
     /// callers (previews / repro harnesses) which have no live capture pipeline.
     var processingCount: Int = 0
+    /// The microphone mute state (`AppSettings.micEnabled`), threaded in by the host so the Light Table's
+    /// heads-up status strip can show the mic glyph. Defaults muted for non-host callers (previews / rigs).
+    var micEnabled: Bool = false
+    /// The device-orientation glyph counter-rotation (`ViewfinderModel.glyphRotation`), threaded in by the
+    /// host so the status-strip glyphs stay upright in landscape, matching the pill. Defaults to no rotation.
+    var glyphRotation: Angle = .zero
     var onPowerOff: () -> Void              // the light switch: dismiss; the table persists
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1030,6 +1036,26 @@ struct LightTableView: View {
                         .opacity(roomLit ? 1 : 0)
                         .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
                 }
+            }
+            // HEADS-UP STATUS STRIP — the camera's environment state on the Light Table: mic mute PLUS the
+            // floating tool pill's two toggles, Manual obscure and Markers. Fed from the SHARED
+            // `LightTableSession` state the pill itself reads (`manualObscureMode` / `showMarkers`), so the HUD
+            // and the pill can NEVER disagree — one source of truth, not a mirrored copy. TOP-CENTRE on purpose:
+            // the power switch owns top-leading and the undo disc top-trailing on the strip surface, and the
+            // loupe's exit xmark + frame chip own top-trailing — the centre band is the one spot clear on BOTH
+            // surfaces. It is an `.overlay` on the ZStack (the loupe is a ZStack CHILD), so it mirrors onto the
+            // loupe automatically. `CameraStatusStrip` is non-hit-testing, so it never steals a touch and the
+            // pill overlay below stays genuinely-outermost for hit-testing (the #255 ordering intent is kept).
+            // The glyphs counter-rotate by the host's `glyphRotation`, exactly like the pill's tool glyphs, so
+            // the HUD stays upright in landscape too.
+            .overlay(alignment: .top) {
+                CameraStatusStrip(
+                    glyphs: CameraStatus.glyphs(for: .lightTable,
+                                                micEnabled: micEnabled,
+                                                manualObscureOn: session.manualObscureMode,
+                                                markersOn: session.showMarkers),
+                    glyphRotation: glyphRotation)
+                    .padding(.top, 8)
             }
             // THE FLOATING TOOL PILL — the GENUINELY-OUTERMOST overlay, applied LAST so it floats ABOVE the
             // strip, the loupe (mounted INSIDE the ZStack), AND the drying line. It never zooms / pans with the
