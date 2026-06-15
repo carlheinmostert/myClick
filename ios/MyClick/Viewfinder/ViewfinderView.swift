@@ -161,10 +161,9 @@ struct ViewfinderView: View {
     /// separate, not-yet-built feature, OUT OF SCOPE here — adding it later is one more `PillTool` in this array.
     private func viewfinderTools() -> [PillTool] {
         [
-            PillTool(id: "mic", glyph: settings.micEnabled ? "mic.fill" : "mic.slash.fill", label: "Mic",
-                     kind: .toggle,
-                     isOn: { settings.micEnabled },
-                     activate: { settings.micEnabled.toggle() }),
+            PillTool.toggle(spec: .mic,
+                            isOn: { settings.micEnabled },
+                            activate: { settings.micEnabled.toggle() }),
         ]
     }
 

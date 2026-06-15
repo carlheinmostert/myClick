@@ -146,7 +146,7 @@ struct ToggleSpec: Equatable {
     /// Shared by the viewfinder card, the Light Table card (item 5), and the status HUD on both surfaces.
     static let mic = ToggleSpec(
         id: "mic",
-        name: "Mute",
+        name: "Microphone",
         onGlyph: "mic.fill",
         offGlyph: "mic.slash.fill",
         onMeaning: "On — microphone live",

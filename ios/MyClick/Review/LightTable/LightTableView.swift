@@ -1639,13 +1639,15 @@ struct LightTableView: View {
         case .table, .loupeAtFit, .loupeZoomed:
             return [
                 // MANUAL OBSCURE — shared on/off toggle; while ON, touches place a manual mask (the mode gate).
-                PillTool(id: "manualObscure", glyph: "hand.draw", label: "Manual obscure", kind: .toggle,
-                         isOn: { session.manualObscureMode },
-                         activate: { session.manualObscureMode.toggle() }),
+                PillTool.toggle(spec: .manualObscure,
+                                isOn: { session.manualObscureMode },
+                                activate: { session.manualObscureMode.toggle() }),
                 // MARKERS — shared toggle showing the obscuring FOOTPRINT only (fail-closed; never reveals faces).
-                PillTool(id: "markers", glyph: "viewfinder", label: "Markers", kind: .toggle,
-                         isOn: { session.showMarkers },
-                         activate: { session.showMarkers.toggle() }),
+                // The glyph + name + state line all come from the single-source `ToggleSpec.markers` (the dashed
+                // footprint), so the card and the HUD finally agree (item 8 — the old card "viewfinder" glyph is gone).
+                PillTool.toggle(spec: .markers,
+                                isOn: { session.showMarkers },
+                                activate: { session.showMarkers.toggle() }),
                 // DEVELOP ALL — the privacy-leak boundary: finish the kept prints into Apple Photos (stamped-only
                 // by construction). INERT with no kept frames (the tile can't arm + shows no hint). The confirm
                 // hint names the count AND the destination because this is the irretrievable leak step.

@@ -49,14 +49,6 @@ struct ToolCard: View {
     private var toggles: [PillTool] { ToolCardSections.toggles(tools) }
     private var actions: [PillTool] { ToolCardSections.actions(tools) }
 
-    /// The card's title — surface-specific, plain English.
-    private var title: String {
-        switch surface {
-        case .viewfinder:                          return "Camera tools"
-        case .table, .loupeAtFit, .loupeZoomed:    return "Table tools"
-        }
-    }
-
     var body: some View {
         ZStack(alignment: .bottom) {
             // SCRIM — a dim wash behind the card; tapping it dismisses (Apple-sheet behaviour). Non-animated
@@ -76,15 +68,8 @@ struct ToolCard: View {
         VStack(spacing: 0) {
             grabHandle
 
-            HStack {
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.7))
-                Spacer()
-            }
-            .padding(.horizontal, 22)
-            .padding(.bottom, 14)
-
+            // No card title (item 6 — Carl: the surface-name label read as inappropriate and earned nothing;
+            // the labelled tiles speak for themselves and the divider carries the toggles-vs-actions grouping).
             // TOGGLES — one-tap, instant, reversible. A row of labelled tiles.
             if !toggles.isEmpty {
                 tileRow(toggles) { tool in
@@ -177,18 +162,33 @@ private struct ToggleTile: View {
                         .fill(on ? Color.white : Color.white.opacity(0.10))
                         .overlay(Circle().stroke(.white.opacity(on ? 0 : 0.4), lineWidth: 1))
                     Image(systemName: tool.glyph)
-                        .font(.system(size: 22, weight: .medium))
+                        // Tighter chip (item 10): a bigger glyph in a slightly smaller circle — less dead space,
+                        // the glyph fills the chip with confidence instead of swimming, and the layout reads denser.
+                        .font(.system(size: 28, weight: .medium))
                         .foregroundStyle(on ? Color.black : Color.white)
                         .rotationEffect(glyphRotation)
                 }
-                .frame(width: 58, height: 58)
+                .frame(width: 54, height: 54)
 
-                Text(tool.label)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .lineLimit(1)
+                // NAME + CURRENT STATE (item 9), two lines where it needs them — e.g. "Markers" / "On — footprint
+                // shown". The state line is the toggle's single-source `ToggleSpec.meaning`, the SAME words the HUD
+                // speaks, so the card and the HUD can never describe the same toggle differently.
+                VStack(spacing: 2) {
+                    Text(tool.label)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(1)
+                    if let meaning = tool.stateMeaning {
+                        Text(meaning)
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
-            .frame(width: 78)
+            .frame(width: 88)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("toolcard.toggle.\(tool.id)")
