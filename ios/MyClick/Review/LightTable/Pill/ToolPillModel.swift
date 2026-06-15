@@ -57,80 +57,135 @@ struct PillRest: Codable, Equatable {
 }
 
 /// The resting identity of the whole pill: a SLIDERS / adjustments glyph (monochrome, single-accent — no
-/// multi-colour, the app UI is monochrome). Stable across surfaces; the per-tool glyphs only appear in the
-/// fanned-out tray.
+/// multi-colour, the app UI is monochrome). Stable across surfaces; the per-tool glyphs only appear inside
+/// the TOOL CARD the pill now opens. The pill telegraphs "opens a panel" with a subtle chevron-up badge
+/// (`chevronGlyph`) layered over the identity — see `FloatingToolPill`.
 enum PillIdentity {
     static let glyph = "slider.horizontal.3"
+    /// The chevron-up badge layered on the pill that telegraphs "tapping me opens a panel" (the tool card
+    /// rises from the bottom). A small SF Symbol drawn at the pill's top — monochrome, like everything else.
+    static let chevronGlyph = "chevron.up"
 }
 
-/// One tool the pill presents. The pill is STATELESS about behaviour — it only presents the tool and routes
-/// the gesture to it. Two kinds:
-///   - `.toggle`        — a single TAP flips a reversible on/off state. Reads `isOn` LIVE (a closure, never a
-///                        cached bool) so a shared toggle (manual-obscure / markers, shared across strip +
-///                        loupe) always reflects the one source of truth.
-///   - `.holdToCommit`  — a DESTRUCTIVE / irreversible finalizer (shred, develop). A single tap is NEVER
-///                        enough: the user presses and holds while a ring sweeps the pill; the action commits
-///                        ONLY at the full ring (release early cancels). `holdCuePrefix` + `holdCueCount`
-///                        build the "shred 7?" / "develop 3?" cue shown during the hold.
+/// One tool the pill presents inside the TOOL CARD. The pill/card is STATELESS about behaviour — it only
+/// presents the tool and routes the gesture to it. Two kinds:
+///   - `.toggle`  — a single TAP flips a reversible on/off state. Reads `isOn` LIVE (a closure, never a cached
+///                  bool) so a shared toggle (manual-obscure / markers / mic, shared across surfaces and with
+///                  the status HUD) always reflects the one source of truth. Lives ABOVE the card's divider.
+///   - `.action`  — a DESTRUCTIVE / irreversible finalizer (delete-all, develop-all). A single tap is NEVER
+///                  enough: the first tap ARMS the tile (it fills/inverts, a ring races a ~3s countdown), and
+///                  ONLY a SECOND tap within that window CONFIRMS and runs it; the window expiring auto-
+///                  DISARMS (it never fires on its own). `confirmCuePrefix` + `confirmCueCount` build the
+///                  "Tap again to develop all 3 to Photos" hint shown while armed. Lives BELOW the divider.
+///                  This REPLACES the retired press-and-hold-ring `.holdToCommit` UX; the underlying `activate`
+///                  closures (shred / develop logic) are preserved unchanged — only the confirm UX changed.
 struct PillTool: Identifiable {
-    enum Kind: Equatable { case toggle, holdToCommit }
+    enum Kind: Equatable { case toggle, action }
 
-    let id: String                  // stable id: "shred" / "manualObscure" / "develop" / "markers"
-    let glyph: String               // SF Symbol shown for this tool when the pill is fanned into a tray
-    let swipeGlyph: String?         // the up/down swipe indicator next to SHRED/DEVELOP only; nil for toggles
+    let id: String                    // stable id: "shred" / "manualObscure" / "develop" / "markers" / "mic"
+    let glyph: String                 // SF Symbol shown for this tool's tile in the card
+    let label: String                 // the human name under the tile (Apple-style labelled control)
     let kind: Kind
-    let isOn: () -> Bool            // LIVE read for toggles (on/off state cue); ignored for holdToCommit
-    let isEnabled: () -> Bool       // LIVE read — a DISABLED finalizer is inert (no hold starts, no cue shows)
-    let holdCuePrefix: String?      // "shred " -> "shred 7?" during the hold; nil for toggles
-    let holdCueCount: (() -> Int)?  // LIVE N for the hold cue; nil for toggles
-    let activate: () -> Void        // toggle: flip the state. holdToCommit: commit (called ONLY at full ring).
+    let isOn: () -> Bool              // LIVE read for toggles (on/off state cue); ignored for actions
+    let isEnabled: () -> Bool         // LIVE read — a DISABLED action is inert (cannot arm, no confirm hint)
+    let confirmCuePrefix: String?     // "Tap again to develop all " -> the live armed hint; nil for toggles
+    let confirmCueSuffix: String?     // " to Photos" trailer after the count; nil when no trailer
+    let confirmCueCount: (() -> Int)? // LIVE N woven into the confirm hint (the stakes count); nil for toggles
+    let activate: () -> Void          // toggle: flip the state. action: run it (called ONLY on the 2nd/confirm tap).
 
     init(id: String,
          glyph: String,
-         swipeGlyph: String? = nil,
+         label: String,
          kind: Kind,
          isOn: @escaping () -> Bool = { false },
          isEnabled: @escaping () -> Bool = { true },
-         holdCuePrefix: String? = nil,
-         holdCueCount: (() -> Int)? = nil,
+         confirmCuePrefix: String? = nil,
+         confirmCueSuffix: String? = nil,
+         confirmCueCount: (() -> Int)? = nil,
          activate: @escaping () -> Void) {
         self.id = id
         self.glyph = glyph
-        self.swipeGlyph = swipeGlyph
+        self.label = label
         self.kind = kind
         self.isOn = isOn
         self.isEnabled = isEnabled
-        self.holdCuePrefix = holdCuePrefix
-        self.holdCueCount = holdCueCount
+        self.confirmCuePrefix = confirmCuePrefix
+        self.confirmCueSuffix = confirmCueSuffix
+        self.confirmCueCount = confirmCueCount
         self.activate = activate
     }
 
-    /// The live hold cue string ("shred 7?"), or nil for a toggle, a hold tool with no count prefix, OR a
-    /// DISABLED finalizer (Fix 4a — nothing to develop / shred shows no "develop 0?" cue: the cue is inert when
-    /// `isEnabled()` is false). Pure assembly of `holdCuePrefix` + `holdCueCount()` + "?", so the view just reads it.
-    var holdCue: String? {
+    /// The live CONFIRM HINT shown while this action is armed ("Tap again to develop all 3 to Photos"), or nil
+    /// for a toggle, an action with no prefix, OR a DISABLED action (nothing to act on shows no hint — the tile
+    /// can't arm either, see `startArm`). Pure assembly of prefix + count + suffix, so the view just reads it.
+    /// The COUNT and STAKES are named here on purpose: develop crosses the privacy-leak boundary (photos leave
+    /// the on-device pocket for Apple Photos / iCloud, irretrievably), so its hint must state how many and where.
+    var confirmCue: String? {
         guard isEnabled() else { return nil }
-        guard let prefix = holdCuePrefix else { return nil }
-        let n = holdCueCount?() ?? 0
-        return "\(prefix)\(n)?"
+        guard let prefix = confirmCuePrefix else { return nil }
+        let n = confirmCueCount?() ?? 0
+        return "\(prefix)\(n)\(confirmCueSuffix ?? "")"
     }
 }
 
 /// Whether a single TAP may invoke a tool of this kind. The destructive guard, expressed purely: a tap can
-/// only fire a `.toggle`; a `.holdToCommit` finalizer NEVER fires on a tap (it requires the full hold ring).
+/// flip a `.toggle` directly; an `.action` NEVER fires on a single tap (the first tap only ARMS it — the
+/// arm-confirm gate, see `ActionGate`, is what eventually fires it on the second tap).
 enum PillTapDispatch {
     static func activatesOnTap(kind: PillTool.Kind) -> Bool {
         switch kind {
-        case .toggle:       return true
-        case .holdToCommit: return false
+        case .toggle: return true
+        case .action: return false
         }
     }
 }
 
-/// The hold-to-commit progress law: the destructive action commits ONLY when the ring sweep reaches full.
-/// Release-early-cancels is structural here — anything below 1.0 is a cancel, exactly 1.0 (or beyond) commits.
-enum HoldCommit {
-    static func committed(progress: CGFloat) -> Bool { progress >= 1.0 }
+/// The pure split of a surface's tool set into the tool card's two sections — TOGGLES (above the divider) and
+/// ACTIONS (below). Order WITHIN each section is preserved from the vended array. Pure so the card just reads
+/// it and the surface compositions are testable with no SwiftUI host.
+enum ToolCardSections {
+    static func toggles(_ tools: [PillTool]) -> [PillTool] { tools.filter { $0.kind == .toggle } }
+    static func actions(_ tools: [PillTool]) -> [PillTool] { tools.filter { $0.kind == .action } }
+    /// The divider is drawn only when BOTH sections are non-empty (a toggles-only viewfinder card has nothing
+    /// to divide).
+    static func showsDivider(_ tools: [PillTool]) -> Bool {
+        !toggles(tools).isEmpty && !actions(tools).isEmpty
+    }
+}
+
+/// THE ARM-CONFIRM GATE — the pure state machine behind a card ACTION tile (develop-all / delete-all). It
+/// REPLACES the retired press-and-hold ring (`HoldCommit`): instead of holding while a ring sweeps, the user
+/// TAPS to arm and TAPS AGAIN within a countdown window to confirm. The action NEVER fires on its own — only
+/// the second (confirm) tap fires it; the window elapsing auto-DISARMS. The view owns the wall-clock timer +
+/// the racing ring + the haptics + reduce-motion; this enum owns only the pure decisions, so it is testable
+/// with no host.
+///
+/// INVARIANTS (each load-bearing, mirrored by the tests):
+///   - Only ONE action may be armed at a time. Arming a different tile, flipping a toggle, or closing the card
+///     all DISARM (the view enforces single-arm by tracking one `armedID`; `armResult` decides the transition).
+///   - A DISABLED action cannot arm (nothing to develop / delete is inert).
+///   - The window expiring fires NOTHING — it only returns to idle (`.disarm`).
+enum ActionGate {
+    /// The default arm window (seconds) — how long an armed action stays confirmable before it auto-disarms,
+    /// and the exact span the ring races over. ~3s, per the spec. The view drives the ring + the timeout off
+    /// this so the ring reaching full and the window closing are the same instant.
+    static let armWindowSeconds: Double = 3.0
+
+    /// What a TAP on an action tile should do, given whether THIS tile is the currently-armed one and whether
+    /// it is enabled. Pure: the view passes its live state in and acts on the returned transition.
+    enum TapResult: Equatable {
+        case ignore   // disabled action — inert, no arm, no fire
+        case arm      // first tap on an idle (or different) tile — arm it, start the countdown + light haptic
+        case fire     // second tap on the already-armed tile — run `activate`, firm haptic, return to idle
+    }
+
+    /// The transition for a tap on an action tile. A disabled tile is inert; tapping the already-armed tile
+    /// CONFIRMS (fires); tapping any other (idle / different) enabled tile ARMS it (which implicitly disarms
+    /// whatever was armed — single-arm is the caller's job, but the decision is the same: arm this one).
+    static func tap(isArmed: Bool, isEnabled: Bool) -> TapResult {
+        guard isEnabled else { return .ignore }
+        return isArmed ? .fire : .arm
+    }
 }
 
 /// Pure snapping / persistence geometry for the pill. Kept free of SwiftUI so the snap law and the

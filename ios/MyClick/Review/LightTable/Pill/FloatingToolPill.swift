@@ -3,31 +3,28 @@
 // THE FLOATING TOOL PILL — a reusable, draggable, edge-snapping, auto-dimming overlay (AssistiveTouch-style)
 // that floats ABOVE a surface's content/zoom transform, so it looks and behaves identically whether the
 // surface is zoomed out or zoomed in (it never zooms / pans with the content). One implementation, used on
-// three Light Table surfaces (strip / loupe-at-fit / loupe-zoomed) and component-ready for the viewfinder.
+// three Light Table surfaces (strip / loupe-at-fit / loupe-zoomed) AND the viewfinder.
+//
+// THE PILL IS A TRIGGER, NOT A TRAY. A TAP opens the TOOL CARD (`ToolCard`) — an Apple-Camera-style panel that
+// rises from the bottom with labelled toggles + gated actions. A DRAG still repositions the pill (the existing
+// snap / persist behaviour, unchanged). While the card is open the pill fades out and returns on close. The
+// pill's glyph carries a subtle chevron-up to telegraph "tapping me opens a panel". This REPLACES the old
+// fan-out tray (a cramped vertical stack of bare glyphs) and the per-tool hold-to-commit on the pill body.
 //
 // CONTRACTS THIS VIEW HOLDS (each load-bearing):
-//   - RENDER GATE: `tools.isEmpty -> EmptyView`. This is the structural answer to "no empty pill in the
-//     viewfinder" — the viewfinder passes `[]` until a tool is registered, so nothing renders there today.
+//   - RENDER GATE: `tools.isEmpty -> EmptyView`. A surface with no tools renders nothing (no empty chip).
 //   - GESTURE INDEPENDENCE: the drag is a `.highPriorityGesture` whose FIRST line guards
 //     `pillRect.contains(value.startLocation)`. The pill owns a touch only when it STARTED inside the tight
 //     `.contentShape(Circle())`; otherwise it passes through to the host's gesture set (the loupe pinch/pan,
 //     the strip pan, the viewfinder tap-to-focus/pinch). A two-finger pinch starting nearby reliably misses.
-//   - HOLD = DESTRUCTIVE ONLY: a single TAP can only flip a `.toggle`; a `.holdToCommit` finalizer commits
-//     ONLY when the ring sweep reaches full (`HoldCommit.committed`). Release-early cancels; a surface change
-//     mid-hold remints the pill (`.id(surface)` at the host) and resets the gesture (no action).
-//   - FAN vs COMMIT ARE MUTUALLY EXCLUSIVE (the collapsed pill never does both at once):
-//       * MULTI-TOOL surface (`tools.count > 1`): the COLLAPSED pill's only action is the FAN (press/long-press
-//         opens the tray). Toggles then flip on a tap of a TRAY ITEM and finalizers commit by holding a TRAY
-//         ITEM — so a hold-to-commit can never be interrupted by the fan long-press (the collapsed pill carries
-//         no hold gesture; only the tray slot does).
-//       * SINGLE-TOOL surface (`tools.count == 1`): the pill IS the tool directly — tap-flip a toggle or
-//         hold-to-commit a finalizer ON THE PILL, with NO fan gesture attached (nothing to fan to).
-//     Either way a TAP can never fire a finalizer (the destructive guard holds on both the pill and the tray).
+//   - TAP = OPEN, DRAG = MOVE: a tap on the pill opens the card; a drag past the threshold repositions + snaps.
+//     The two never fight — the tap fires only `.onEnded` with no drag, the drag claims the touch past 8pt.
+//   - ARM-CONFIRM IS THE ONLY DESTRUCTIVE PATH: a card ACTION (develop-all / delete-all) arms on a tap and
+//     fires ONLY on a second tap within the ~3s window (`ActionGate`). Only ONE action is armed at a time;
+//     arming another, tapping any toggle, or closing the card all disarm. The action NEVER fires on its own.
 //   - DEVICE-TRUE GEOMETRY: snapping measures against the host's `safeFrame` (device-true, threaded from the
-//     viewfinder root) in the host's NAMED coordinate space — never a nested GeometryReader (which lies on
-//     device). The host reads/writes the persisted rest via the `restFor` / `onRestChanged` closures.
-//   - MONOCHROME: a single accent (the app's `.tint`/white), no colour-coding. The on/off state cue is a
-//     fill-vs-hollow ring, not a hue.
+//     host root) in the host's NAMED coordinate space — never a nested GeometryReader (which lies on device).
+//   - MONOCHROME: a single accent (white), no colour-coding. "On" / "armed" reads as a fill + ring, not a hue.
 
 import SwiftUI
 
@@ -46,15 +43,18 @@ struct FloatingToolPill: View {
     let restFor: (PillSurface) -> PillRest
     /// Persist a new rest for a surface after a snap (the host wires this to `AppSettings`).
     let onRestChanged: (PillSurface, PillRest) -> Void
+    /// The device-orientation glyph counter-rotation, threaded into the card so its tile glyphs (and the pill's
+    /// own chevron) stay upright in landscape. Defaults to none for callers that don't thread it (previews/rigs).
+    var glyphRotation: Angle = .zero
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // MARK: feel constants (first pass — tunable on device)
 
     private let pillDiameter: CGFloat = 52
     private let snapMargin: CGFloat = 10
-    private let holdCommitDuration: Double = 0.9   // press-and-hold time for a destructive finalizer
     private let dimDelay: Double = 2.0             // idle time before the snapped pill ghosts
     private let dimOpacity: Double = 0.34
-    private let fanLongPressDuration: Double = 0.4
 
     private var pillSize: CGSize { CGSize(width: pillDiameter, height: pillDiameter) }
 
@@ -65,16 +65,18 @@ struct FloatingToolPill: View {
     @State private var dimmed = true                // AssistiveTouch ghost when snapped + idle
     @State private var dimTask: Task<Void, Never>?
 
-    // MARK: hold-to-commit state
+    // MARK: card + arm-confirm state
 
-    @State private var holdingToolID: String?
-    @State private var holdProgress: CGFloat = 0
-    @State private var holdTask: Task<Void, Never>?
-
-    // MARK: fan-out tray state
-
-    @State private var fanned = false
-    @State private var fanCollapseTask: Task<Void, Never>?
+    /// Whether the tool card is open. A tap on the pill opens it; the scrim / handle / a fired-or-cancelled
+    /// action closes it. While open the pill fades out (`cardOpen` drives the opacity) and returns on close.
+    @State private var cardOpen = false
+    /// The single currently-armed action's id, or nil. The arm-confirm gate's single-arm rule lives here: only
+    /// one tile is ever armed; arming another, tapping a toggle, or closing the card clears it (`disarm`).
+    @State private var armedActionID: String?
+    /// The armed action's countdown ring fraction (0 -> 1). Driven by `armTask` over `ActionGate.armWindowSeconds`;
+    /// pinned to 1 immediately under reduce-motion (a static full ring). 0 at rest.
+    @State private var armProgress: CGFloat = 0
+    @State private var armTask: Task<Void, Never>?
 
     /// The pill's CENTRE in the host's coordinate space: the persisted rest resolved against the safe frame,
     /// plus the live drag translation. Pure resolution — the rest's pinned axis is recomputed from the edge.
@@ -90,29 +92,8 @@ struct FloatingToolPill: View {
         return CGRect(x: c.x - pillDiameter / 2, y: c.y - pillDiameter / 2, width: pillDiameter, height: pillDiameter)
     }
 
-    /// The single primary tool a tap flips (toggle) or a hold commits (finalizer) when the pill is NOT fanned.
-    /// The first tool registered is the primary; the rest live in the fan-out tray.
-    private var primaryTool: PillTool? { tools.first }
-
-    /// A SINGLE-tool surface: the pill IS that tool directly (tap-flip / hold-to-commit on the pill itself) with
-    /// NO fan. A MULTI-tool surface fans instead (the collapsed pill only opens the tray; the tools live there).
-    /// This is the structural split that makes FAN and COMMIT mutually exclusive on the collapsed pill — a
-    /// multi-tool pill carries no hold gesture to be interrupted by the fan, and a single-tool pill has no fan.
-    private var isSingleTool: Bool { tools.count == 1 }
-
-    /// The kind the COLLAPSED pill's primary gesture drives, or nil for "no primary gesture on the pill". Only a
-    /// single-tool surface drives a tool from the pill itself (and only while not fanned — it can't fan anyway);
-    /// a multi-tool surface returns nil so the collapsed pill carries no tap/hold (the FAN owns its press). This
-    /// is what stops the fan long-press from interrupting a hold-to-commit: on a multi-tool pill there is no hold
-    /// on the collapsed body to interrupt; the hold lives on the fanned tray slot.
-    private var collapsedPrimaryKind: PillTool.Kind? {
-        guard isSingleTool, !fanned else { return nil }
-        return primaryTool?.kind
-    }
-
     var body: some View {
-        // THE RENDER GATE: surfaces with no tools render nothing at all (no empty chip). This is what keeps
-        // the viewfinder pill invisible until a tool is registered there — a one-line future change.
+        // THE RENDER GATE: surfaces with no tools render nothing at all (no empty chip).
         if tools.isEmpty {
             EmptyView()
         } else {
@@ -122,117 +103,69 @@ struct FloatingToolPill: View {
 
     private var pillBody: some View {
         ZStack {
-            if fanned, tools.count > 1 {
-                fanTray
-            }
             pillButton
                 .position(restingCenter)
+                // The pill fades out while the card is open and returns on close. It also still ghost-dims when
+                // snapped + idle (the AssistiveTouch behaviour); the card-open fade wins (lower opacity) so the
+                // pill never peeks through its own card.
+                .opacity(cardOpen ? 0 : (dimmed && !dragging ? dimOpacity : 1))
+                .allowsHitTesting(!cardOpen)        // while the card owns the screen, the pill takes no touches
+
+            // THE TOOL CARD — rises from the bottom on a pill tap. Covers the whole surface (its scrim dims the
+            // rest); dismissing it closes the card and disarms any armed action. One card, both surfaces.
+            if cardOpen {
+                ToolCard(
+                    surface: surface,
+                    tools: tools,
+                    glyphRotation: glyphRotation,
+                    armedActionID: armedActionID,
+                    armProgress: armProgress,
+                    reduceMotion: reduceMotion,
+                    onToggleTap: { tool in handleToggleTap(tool) },
+                    onActionTap: { tool in handleActionTap(tool) },
+                    onDismiss: { closeCard() }
+                )
+            }
         }
-        // The whole overlay never blocks the host where the pill is not — only the pill's own circle (and the
-        // tray slots) take touches; everything else falls through. `allowsHitTesting` stays true so the pill's
-        // own gestures fire, but the pill is a small circle so the rest of the surface is untouched.
-        //
-        // NO `onChange(of: surface)` reset here (removed — Fix 4b): the host mounts this view with `.id(surface)`,
-        // so a surface change REMINTS a fresh `FloatingToolPill` (all `@State` reinitialised: no in-flight hold,
-        // no fan, `dimmed = true`) rather than mutating this instance. A stored-property change to `surface`
-        // therefore never occurs on a live instance, so the old reset handler could never fire — `.onAppear`
-        // below re-arms the dim for the new surface's restored rest, which is the only thing that was needed.
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: cardOpen)
+        // NO `onChange(of: surface)` reset: the host mounts this view with `.id(surface)`, so a surface change
+        // REMINTS a fresh `FloatingToolPill` (all `@State` reinitialised). `.onAppear` re-arms the dim.
         .onAppear { scheduleDim() }
     }
 
-    // MARK: the pill button (identity + state cue + ring + gestures)
+    // MARK: the pill button (identity + chevron-up + gestures)
 
     private var pillButton: some View {
         ZStack {
-            // The resting body: a translucent dark disc with the sliders identity glyph, monochrome.
+            // The resting body: a translucent dark disc, monochrome.
             Circle()
                 .fill(.black.opacity(0.55))
                 .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 1))
 
-            // The hold-to-commit RING sweep (single accent, no colour-coding). Trims 0 -> 1 as the hold fills;
-            // releasing before full cancels and the ring resets. ONLY on a SINGLE-tool pill — a multi-tool hold
-            // happens on the FANNED TRAY SLOT, which draws its own ring (so the collapsed pill stays a plain
-            // fan handle and the ring never double-renders).
-            if isSingleTool, holdingToolID != nil {
-                Circle()
-                    .trim(from: 0, to: holdProgress)
-                    .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .padding(2)
-            }
-
-            // The identity + (single-tool only) the primary tool's swipe glyph + the on/off state cue. On a
-            // multi-tool surface the collapsed pill is just the fan handle (the stable sliders identity), so the
-            // per-tool swipe glyph / state cue belong to the TRAY SLOTS, not the pill.
-            VStack(spacing: 1) {
+            // The identity glyph (sliders / adjustments) with a subtle CHEVRON-UP above it telegraphing "opens
+            // a panel". Both counter-rotate by `glyphRotation` so they stay upright in landscape, like the HUD.
+            VStack(spacing: 0) {
+                Image(systemName: PillIdentity.chevronGlyph)
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .padding(.bottom, 1)
                 Image(systemName: PillIdentity.glyph)
-                    .font(.system(size: 19, weight: .medium))
+                    .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(.white)
-                if isSingleTool, let swipe = primaryTool?.swipeGlyph {
-                    // The up/down swipe indicator next to SHRED (up = discard) / DEVELOP (down = finish). Only
-                    // these two carry it; toggles pass `swipeGlyph == nil` so nothing is drawn.
-                    Image(systemName: swipe)
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.85))
-                }
             }
-            // The toggle STATE CUE: a small dot, FILLED when the primary toggle is ON, hollow when OFF. A
-            // monochrome on/off cue layered on the stable sliders identity — never a colour change. Single-tool
-            // only (a multi-tool pill's per-tool state lives on the tray slots).
-            .overlay(alignment: .topTrailing) { stateCue }
-
-            // The hold cue ("shred 7?" / "develop 3?") floats just inside the pill while a finalizer is held.
-            // Single-tool only (the multi-tool hold + its cue live on the tray slot).
-            if isSingleTool, let id = holdingToolID, let cue = tools.first(where: { $0.id == id })?.holdCue {
-                Text(cue)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(.black.opacity(0.6), in: Capsule())
-                    .offset(y: pillDiameter / 2 + 12)
-                    .fixedSize()
-            }
+            .rotationEffect(glyphRotation)
+            .animation(.easeInOut(duration: 0.25), value: glyphRotation)
         }
         .frame(width: pillDiameter, height: pillDiameter)
         .contentShape(Circle())          // TIGHT hit shape — a pinch starting nearby misses the pill
-        .opacity(dimmed && !dragging ? dimOpacity : 1)
-        // PRIMARY GESTURE on the COLLAPSED pill — ONLY on a SINGLE-tool surface (`collapsedPrimaryKind` is nil
-        // for a multi-tool surface, which attaches nothing here so the FAN below owns the press). This is the
-        // structural half of FAN-vs-COMMIT exclusivity: a multi-tool pill carries no hold to be interrupted.
-        .modifier(PrimaryGestureModifier(
-            kind: collapsedPrimaryKind,
-            tool: primaryTool,
-            dimmed: dimmed,
-            onWake: { wake() },
-            onToggle: { tool in
-                guard PillTapDispatch.activatesOnTap(kind: tool.kind) else { return }
-                tool.activate(); scheduleDim()
-            },
-            onHoldChanged: { tool in
-                if dimmed { wake(); return }
-                guard holdingToolID == nil else { return }
-                startHold(tool)
-            },
-            onHoldEnded: { tool in finishHold(tool) }
-        ))
+        // A TAP opens the card (waking a dimmed pill on the first tap instead). The drag below claims the touch
+        // past 8pt, so a deliberate reposition never trips this tap.
+        .onTapGesture { handlePillTap() }
         .highPriorityGesture(dragGesture)
-        // FAN long-press — ONLY on a MULTI-tool surface (single-tool has nothing to fan to, and attaching the
-        // fan there would fight the pill's own tap/hold). The OTHER half of FAN-vs-COMMIT exclusivity: the
-        // collapsed multi-tool pill has no hold gesture for this long-press to pop the tray during.
-        .simultaneousGesture(fanGesture, including: isSingleTool ? .subviews : .all)
         .animation(.easeOut(duration: 0.18), value: dimmed)
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: restingCenter)
-    }
-
-    @ViewBuilder private var stateCue: some View {
-        // Single-tool only: the collapsed multi-tool pill is a fan handle, so per-tool state lives on the tray.
-        if isSingleTool, let primary = primaryTool, primary.kind == .toggle {
-            Circle()
-                .fill(primary.isOn() ? Color.white : Color.clear)
-                .overlay(Circle().stroke(.white.opacity(0.8), lineWidth: 1))
-                .frame(width: 9, height: 9)
-                .offset(x: 2, y: -2)
-        }
+        .accessibilityIdentifier("toolpill.\(surface.rawValue)")
+        .accessibilityLabel("Open tools")
     }
 
     // MARK: gestures
@@ -264,141 +197,102 @@ struct FloatingToolPill: View {
             }
     }
 
-    /// PRESS or LONG-PRESS to fan out the tray — ONLY on a MULTI-tool surface (the host attaches this gesture
-    /// only then, via `including:` above; the inner guard is belt-and-braces). On a multi-tool collapsed pill
-    /// this is the pill's ONLY action: a quick tap OR a long-press opens the tray, and the tools (toggles +
-    /// finalizers) live as tray slots that own their own tap/hold. Because the collapsed pill carries no hold
-    /// gesture here, this can never interrupt a hold-to-commit (the commit happens on a tray slot, away from the
-    /// pill body). A surface change / re-snap collapses it again. When already fanned a press is a no-op fan-keep
-    /// (the tray slots, positioned away from the pill, take the real taps), and it re-arms the auto-collapse.
-    private var fanGesture: some Gesture {
-        let tapToFan = TapGesture().onEnded { fan() }
-        let holdToFan = LongPressGesture(minimumDuration: fanLongPressDuration).onEnded { _ in fan() }
-        return tapToFan.exclusively(before: holdToFan)
-    }
+    // MARK: card lifecycle
 
-    /// Open the fan tray (multi-tool surfaces only). Wakes a dimmed pill, sets `fanned`, and arms the
-    /// auto-collapse. No-op on a single-tool surface (which never attaches `fanGesture`).
-    private func fan() {
-        guard tools.count > 1 else { return }
-        if dimmed { wake() }
-        fanned = true
-        scheduleFanCollapse()
-    }
-
-    // MARK: the fan-out tray
-
-    /// A small vertical tray of the tools, laid out from the pill toward screen-centre (away from the snapped
-    /// edge). Each slot shows the tool's glyph; tapping a toggle flips it, pressing-and-holding a finalizer
-    /// commits it. The primary still flips on a plain tap of the pill when collapsed.
-    private var fanTray: some View {
-        let edge = restFor(surface).edge
-        let c = restingCenter
-        // Lay the tray out perpendicular-to / away-from the snapped edge so it never spills off-screen.
-        return VStack(spacing: 8) {
-            ForEach(tools) { tool in
-                traySlot(tool)
-            }
+    /// A tap on the pill: a dimmed pill WAKES first (one tap to wake, like AssistiveTouch); an awake pill opens
+    /// the card.
+    private func handlePillTap() {
+        if dimmed {
+            wake()
+            return
         }
-        .padding(8)
-        .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 18))
-        .position(trayPosition(center: c, edge: edge))
-        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+        openCard()
     }
 
-    private func trayPosition(center c: CGPoint, edge: PillEdge) -> CGPoint {
-        let offset: CGFloat = 86
-        switch edge {
-        case .leading:  return CGPoint(x: c.x + offset, y: c.y)
-        case .trailing: return CGPoint(x: c.x - offset, y: c.y)
-        case .top:      return CGPoint(x: c.x, y: c.y + offset)
-        case .bottom:   return CGPoint(x: c.x, y: c.y - offset)
-        }
-    }
-
-    private func traySlot(_ tool: PillTool) -> some View {
-        // INERT FINALIZER cue (Fix 4a): a finalizer with nothing to act on (no kept frames / no undecided
-        // negatives) reads DIMMED, and its hold no-ops in `startHold` — so the slot looks and behaves inert.
-        let inert = (tool.kind == .holdToCommit) && !tool.isEnabled()
-        return ZStack {
-            Circle().fill(.black.opacity(0.6))
-                .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 1))
-            Image(systemName: tool.glyph)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(.white)
-            if tool.kind == .holdToCommit, holdingToolID == tool.id {
-                Circle()
-                    .trim(from: 0, to: holdProgress)
-                    .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .padding(2)
-            }
-        }
-        .frame(width: 42, height: 42)
-        .opacity(inert ? 0.35 : 1)
-        .overlay(alignment: .topTrailing) {
-            if tool.kind == .toggle {
-                Circle().fill(tool.isOn() ? Color.white : Color.clear)
-                    .overlay(Circle().stroke(.white.opacity(0.8), lineWidth: 1))
-                    .frame(width: 8, height: 8).offset(x: 1, y: -1)
-            }
-        }
-        .contentShape(Circle())
-        .modifier(PrimaryGestureModifier(
-            kind: tool.kind,
-            tool: tool,
-            dimmed: false,                  // tray slots are always awake (the fan undimmed the pill)
-            onWake: {},
-            onToggle: { t in t.activate(); scheduleFanCollapse() },
-            onHoldChanged: { t in
-                guard holdingToolID == nil else { return }
-                startHold(t)
-            },
-            onHoldEnded: { t in finishHold(t); scheduleFanCollapse() }
-        ))
-    }
-
-    // MARK: hold lifecycle
-
-    private func startHold(_ tool: PillTool) {
-        // INERT FINALIZER (Fix 4a): a disabled finalizer (nothing to develop / no undecided to shred) starts no
-        // hold at all — no ring fills, no cue shows, and a release can therefore never reach `HoldCommit` full.
-        // The destructive commit is structurally unreachable when there's nothing to act on.
-        guard tool.isEnabled() else { return }
-        holdingToolID = tool.id
-        holdProgress = 0
+    private func openCard() {
         cancelDim()
-        holdTask?.cancel()
-        holdTask = Task { @MainActor in
-            let steps = 30
-            let stepNanos = UInt64(holdCommitDuration / Double(steps) * 1_000_000_000)
-            for i in 1...steps {
-                try? await Task.sleep(nanoseconds: stepNanos)
-                if Task.isCancelled { return }
-                withAnimation(.linear(duration: holdCommitDuration / Double(steps))) {
-                    holdProgress = CGFloat(i) / CGFloat(steps)
-                }
-            }
-        }
+        cardOpen = true
     }
 
-    /// Release: commit ONLY if the ring reached full (`HoldCommit.committed`); otherwise cancel. Either way
-    /// the hold state is torn down.
-    private func finishHold(_ tool: PillTool) {
-        let committed = HoldCommit.committed(progress: holdProgress)
-        cancelHold()
-        if committed { tool.activate() }
+    /// Close the card and DISARM any armed action (closing the card is one of the three disarm triggers).
+    private func closeCard() {
+        disarm()
+        cardOpen = false
         scheduleDim()
     }
 
-    private func cancelHold() {
-        holdTask?.cancel()
-        holdTask = nil
-        holdingToolID = nil
-        holdProgress = 0
+    // MARK: card tool dispatch
+
+    /// A toggle tile was tapped: flip it LIVE and DISARM any armed action (tapping a toggle is a disarm trigger
+    /// — the spec). The card stays open so the user can flip several toggles in a row.
+    private func handleToggleTap(_ tool: PillTool) {
+        guard PillTapDispatch.activatesOnTap(kind: tool.kind) else { return }
+        disarm()
+        tool.activate()
     }
 
-    // MARK: dim + fan lifecycle
+    /// An action tile was tapped: run the pure arm-confirm gate. First tap ARMS (with a light haptic + a racing
+    /// ring); a second tap on the SAME armed tile CONFIRMS (firm haptic, runs the action, closes the card); a
+    /// tap on a DIFFERENT action arms it instead (single-arm — the prior one disarms). A disabled action is inert.
+    private func handleActionTap(_ tool: PillTool) {
+        let isThisArmed = (armedActionID == tool.id)
+        switch ActionGate.tap(isArmed: isThisArmed, isEnabled: tool.isEnabled()) {
+        case .ignore:
+            return
+        case .arm:
+            arm(tool)
+        case .fire:
+            disarm()
+            Haptics.shutter()           // the firmer "it ran" confirm haptic (the app's existing seam)
+            tool.activate()
+            closeCard()                 // the action ran; fold the card away
+        }
+    }
+
+    /// ARM an action: it becomes the single armed tile, a light haptic fires, and the ring races a ~3s
+    /// countdown. Under reduce-motion the ring is pinned FULL (static, no sweep) — the fill + hint carry the
+    /// signal. The window elapsing auto-DISARMS (it fires NOTHING — only the confirm tap fires).
+    private func arm(_ tool: PillTool) {
+        disarm()                        // single-arm: clear any prior armed tile + its timer
+        armedActionID = tool.id
+        Haptics.tap()                   // the light "armed" haptic (the app's existing seam)
+        if reduceMotion {
+            // Reduce-motion: no sweep — show the ring static-full and just run the disarm timeout silently.
+            armProgress = 1
+            armTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(ActionGate.armWindowSeconds))
+                guard !Task.isCancelled else { return }
+                disarm()
+            }
+            return
+        }
+        armProgress = 0
+        armTask = Task { @MainActor in
+            let steps = 60
+            let total = ActionGate.armWindowSeconds
+            let stepNanos = UInt64(total / Double(steps) * 1_000_000_000)
+            for i in 1...steps {
+                try? await Task.sleep(nanoseconds: stepNanos)
+                if Task.isCancelled { return }
+                withAnimation(.linear(duration: total / Double(steps))) {
+                    armProgress = CGFloat(i) / CGFloat(steps)
+                }
+            }
+            // The window elapsed with no confirm tap: auto-disarm. Fires nothing.
+            if !Task.isCancelled { disarm() }
+        }
+    }
+
+    /// Tear down the armed state + its timer. Called on confirm, on the window elapsing, on arming another, on
+    /// a toggle tap, and on closing the card — every disarm trigger routes here.
+    private func disarm() {
+        armTask?.cancel()
+        armTask = nil
+        armedActionID = nil
+        armProgress = 0
+    }
+
+    // MARK: dim lifecycle
 
     private func wake() {
         dimmed = false
@@ -410,7 +304,7 @@ struct FloatingToolPill: View {
         dimTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(dimDelay * 1_000_000_000))
             if Task.isCancelled { return }
-            guard !dragging, holdingToolID == nil, !fanned else { return }
+            guard !dragging, !cardOpen else { return }
             withAnimation { dimmed = true }
         }
     }
@@ -418,62 +312,5 @@ struct FloatingToolPill: View {
     private func cancelDim() {
         dimTask?.cancel()
         dimTask = nil
-    }
-
-    private func scheduleFanCollapse() {
-        fanCollapseTask?.cancel()
-        fanCollapseTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            if Task.isCancelled { return }
-            collapseFan()
-        }
-    }
-
-    private func collapseFan() {
-        fanCollapseTask?.cancel()
-        fanCollapseTask = nil
-        withAnimation { fanned = false }
-        scheduleDim()
-    }
-}
-
-/// Attaches the right gesture to a pill / tray-slot body based on a tool's `Kind`, chosen at the modifier
-/// level so no gesture type-erasure is needed. A `.toggle` gets a wake-or-flip TAP; a `.holdToCommit` gets a
-/// press-and-hold that drives the ring and commits ONLY at full (release-early cancels). A `nil` kind (the
-/// pill is fanned, or there is no primary) attaches nothing — the tray slots own their own gestures then.
-///
-/// HOLD = DESTRUCTIVE ONLY is enforced here structurally: only `.holdToCommit` reaches the hold path, and the
-/// commit fires only from `onHoldEnded` at full ring; a `.toggle` can never start a hold.
-private struct PrimaryGestureModifier: ViewModifier {
-    let kind: PillTool.Kind?
-    let tool: PillTool?
-    let dimmed: Bool
-    let onWake: () -> Void
-    let onToggle: (PillTool) -> Void
-    let onHoldChanged: (PillTool) -> Void
-    let onHoldEnded: (PillTool) -> Void
-
-    func body(content: Content) -> some View {
-        switch kind {
-        case .toggle:
-            content.gesture(TapGesture().onEnded {
-                guard let tool else { return }
-                if dimmed { onWake(); return }
-                onToggle(tool)
-            })
-        case .holdToCommit:
-            content.gesture(DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    guard let tool else { return }
-                    if dimmed { onWake(); return }
-                    onHoldChanged(tool)
-                }
-                .onEnded { _ in
-                    guard let tool else { return }
-                    onHoldEnded(tool)
-                })
-        case .none:
-            content
-        }
     }
 }

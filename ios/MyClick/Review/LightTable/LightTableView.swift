@@ -1099,7 +1099,10 @@ struct LightTableView: View {
                     // hence one stable space for every surface.
                     coordinateSpaceName: Self.tablePillSpace,
                     restFor: { AppSettings.storedPillRest(for: $0) },
-                    onRestChanged: { AppSettings.storedSetPillRest($1, for: $0) }
+                    onRestChanged: { AppSettings.storedSetPillRest($1, for: $0) },
+                    // The tool card's tile glyphs (and the pill's chevron) counter-rotate by this so they stay
+                    // upright in landscape, exactly like the status HUD glyphs above.
+                    glyphRotation: glyphRotation
                 )
                 .id(currentPillSurface)
                 // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
@@ -1618,34 +1621,47 @@ struct LightTableView: View {
         PillSurface.lightTable(inspecting: inspecting != nil, zoom: loupeZoom, fitZoom: 1)
     }
 
-    /// The 4 Light Table tools — wired to EXISTING behaviours, registered in the order they appear on the pill
-    /// (the first is the tap/hold primary; the rest fan out on long-press). Every LT surface vends all four;
-    /// the viewfinder vends none (handled in `ViewfinderView`). The toggles read LIVE session truth via their
-    /// `isOn` closures (shared across strip + loupe), never a cached bool.
+    /// The 4 Light Table tools — wired to EXISTING behaviours, presented in the TOOL CARD the pill opens. The
+    /// card SPLITS them by kind: the two `.toggle`s (Manual obscure, Markers) fill the card's TOGGLES section,
+    /// the two `.action`s (Develop all, Delete all) its ACTIONS section. Every LT surface vends all four; the
+    /// viewfinder vends only its mic toggle (handled in `ViewfinderView`). The toggles read LIVE session truth
+    /// via their `isOn` closures (shared across strip + loupe AND the status HUD), never a cached bool.
+    ///
+    /// The two ACTIONS keep their EXISTING `activate` logic (the per-photo cut / keep generalised to the whole
+    /// table — `shredTable()` / `developTable()`); only the confirm UX changed (arm-confirm, not hold-to-commit).
+    /// DEVELOP IS THE PRIVACY-LEAK BOUNDARY: developing writes kept prints OUT of the on-device pocket into Apple
+    /// Photos -> iCloud, irretrievably. So its confirm hint NAMES the stakes and the count — "Tap again to
+    /// develop all N to Photos" — the heaviest, most explicit copy on the surface. "Delete all" is on-device
+    /// data-loss only (it discards the undecided negatives; the kept drying line is sacred and untouched), so
+    /// its copy is about LOSING shots, not LEAKING them.
     private func lightTableTools(for surface: PillSurface) -> [PillTool] {
         switch surface {
         case .table, .loupeAtFit, .loupeZoomed:
             return [
-                // SHRED TABLE — table-wide swipe-up cut (undecided negatives only; the drying line is sacred).
-                // INERT with no undecided negatives to shred (Fix 4a): the hold no-ops and shows no "shred 0?".
-                PillTool(id: "shred", glyph: "trash", swipeGlyph: "arrow.up", kind: .holdToCommit,
-                         isEnabled: { !session.negativeFrames.isEmpty },
-                         holdCuePrefix: "shred ", holdCueCount: { session.negativeFrames.count },
-                         activate: { shredTable() }),
                 // MANUAL OBSCURE — shared on/off toggle; while ON, touches place a manual mask (the mode gate).
-                PillTool(id: "manualObscure", glyph: "hand.draw", kind: .toggle,
+                PillTool(id: "manualObscure", glyph: "hand.draw", label: "Manual obscure", kind: .toggle,
                          isOn: { session.manualObscureMode },
                          activate: { session.manualObscureMode.toggle() }),
-                // DEVELOP — table-wide swipe-down finish into Apple Photos (stamped-only by construction).
-                // INERT with no kept frames to develop (Fix 4a): the hold no-ops and shows no "develop 0?".
-                PillTool(id: "develop", glyph: "square.and.arrow.down", swipeGlyph: "arrow.down", kind: .holdToCommit,
-                         isEnabled: { !session.keptFrames.isEmpty },
-                         holdCuePrefix: "develop ", holdCueCount: { session.keptFrames.count },
-                         activate: { developTable() }),
                 // MARKERS — shared toggle showing the obscuring FOOTPRINT only (fail-closed; never reveals faces).
-                PillTool(id: "markers", glyph: "viewfinder", kind: .toggle,
+                PillTool(id: "markers", glyph: "viewfinder", label: "Markers", kind: .toggle,
                          isOn: { session.showMarkers },
                          activate: { session.showMarkers.toggle() }),
+                // DEVELOP ALL — the privacy-leak boundary: finish the kept prints into Apple Photos (stamped-only
+                // by construction). INERT with no kept frames (the tile can't arm + shows no hint). The confirm
+                // hint names the count AND the destination because this is the irretrievable leak step.
+                PillTool(id: "develop", glyph: "square.and.arrow.down", label: "Develop all", kind: .action,
+                         isEnabled: { !session.keptFrames.isEmpty },
+                         confirmCuePrefix: "Tap again to develop all ",
+                         confirmCueSuffix: " to Photos",
+                         confirmCueCount: { session.keptFrames.count },
+                         activate: { developTable() }),
+                // DELETE ALL — table-wide cut of the UNDECIDED negatives only (the drying line is sacred). This
+                // is on-device data-loss, NOT a leak, so its copy is about losing shots. INERT with no negatives.
+                PillTool(id: "shred", glyph: "trash", label: "Delete all", kind: .action,
+                         isEnabled: { !session.negativeFrames.isEmpty },
+                         confirmCuePrefix: "Tap again to delete all ",
+                         confirmCueCount: { session.negativeFrames.count },
+                         activate: { shredTable() }),
             ]
         case .viewfinder:
             return []

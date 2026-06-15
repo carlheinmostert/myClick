@@ -1,0 +1,197 @@
+// MyClick/Review/LightTable/Pill/ToolCard.swift
+//
+// THE TOOL CARD — an Apple-Camera-style panel that rises from the bottom of the screen when the floating
+// tool pill is TAPPED. It REPLACES the old fan-out tray (a cramped vertical stack of bare glyphs) with a
+// labelled, two-section sheet, used identically on BOTH surfaces (the camera viewfinder and the Light Table).
+//
+// LAYOUT (the locked spec):
+//   - A grab handle + a scrim behind the card (tap the scrim or the handle to dismiss).
+//   - TOGGLES section at the top: one-tap, instant, reversible controls (mic / manual-obscure / markers),
+//     each a labelled tile whose fill shows on/off.
+//   - A hairline DIVIDER.
+//   - ACTIONS section below: tap-to-ARM, tap-again-to-CONFIRM destructive finalizers (develop-all / delete-all),
+//     each an `ActionTile` running the arm-confirm gate (the retired hold-to-commit UX is gone — see ActionTile).
+//   The viewfinder card has NO actions today (toggles-only): its actions section is simply omitted.
+//
+// MONOCHROME (the app UI rule): a single accent (white on dark), no colour-coding. "On" / "armed" reads as a
+// FILL + a ring, never a hue. Destructive actions earn their weight from the confirm step, never from red.
+//
+// ORIENTATION: every tile glyph counter-rotates by the host's `glyphRotation` so the icons stay upright in
+// landscape, matching the pill and the status HUD. The card itself is bottom-anchored in both orientations.
+
+import SwiftUI
+
+struct ToolCard: View {
+    /// The surface this card serves — only used for the card's title copy (the controls themselves come from
+    /// `tools`). Viewfinder reads "Camera tools"; the Light Table reads "Table tools".
+    let surface: PillSurface
+    /// Every tool the surface vends, in registration order. The card SPLITS them by `kind`: `.toggle`s fill the
+    /// top section, `.action`s the bottom. The pill passes the same array it always vended.
+    let tools: [PillTool]
+    /// The device-orientation glyph counter-rotation, threaded from the host so tile glyphs stay upright in
+    /// landscape (matches the pill + HUD). `.zero` in portrait.
+    let glyphRotation: Angle
+    /// The id of the single currently-armed action (or nil). Owned by the pill (single-arm is enforced there);
+    /// the card reads it to render the armed tile and passes taps back up via `onActionTap`.
+    let armedActionID: String?
+    /// The wall-clock progress (0 -> 1) the armed action's ring has raced so far, driven by the pill's timer.
+    /// Ignored for non-armed tiles. Under reduce-motion the pill pins this full (a static ring) — see ActionTile.
+    let armProgress: CGFloat
+    /// Whether reduce-motion is on — threaded so the armed ring is STATIC (full, no sweep) instead of racing.
+    let reduceMotion: Bool
+    /// A TOGGLE tile was tapped — flip it (the pill calls `tool.activate()` and disarms any armed action).
+    let onToggleTap: (PillTool) -> Void
+    /// An ACTION tile was tapped — the pill runs the arm-confirm gate (arm / fire) and updates `armedActionID`.
+    let onActionTap: (PillTool) -> Void
+    /// Dismiss the card (scrim tap, handle tap, or a swipe-down on the handle).
+    let onDismiss: () -> Void
+
+    private var toggles: [PillTool] { ToolCardSections.toggles(tools) }
+    private var actions: [PillTool] { ToolCardSections.actions(tools) }
+
+    /// The card's title — surface-specific, plain English.
+    private var title: String {
+        switch surface {
+        case .viewfinder:                          return "Camera tools"
+        case .table, .loupeAtFit, .loupeZoomed:    return "Table tools"
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            // SCRIM — a dim wash behind the card; tapping it dismisses (Apple-sheet behaviour). Non-animated
+            // colour, monochrome. It fills the whole surface so any tap outside the card closes the card.
+            Color.black.opacity(0.35)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { onDismiss() }
+                .transition(.opacity)
+
+            card
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private var card: some View {
+        VStack(spacing: 0) {
+            grabHandle
+
+            HStack {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+                Spacer()
+            }
+            .padding(.horizontal, 22)
+            .padding(.bottom, 14)
+
+            // TOGGLES — one-tap, instant, reversible. A row of labelled tiles.
+            if !toggles.isEmpty {
+                tileRow(toggles) { tool in
+                    ToggleTile(tool: tool, glyphRotation: glyphRotation) { onToggleTap(tool) }
+                }
+            }
+
+            // The hairline DIVIDER between the reversible toggles and the gated actions. Only drawn when BOTH
+            // sections exist — a toggles-only viewfinder card has nothing to divide, so the divider is omitted.
+            if ToolCardSections.showsDivider(tools) {
+                Divider()
+                    .overlay(Color.white.opacity(0.14))
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 16)
+            }
+
+            // ACTIONS — tap-to-arm, tap-again-to-confirm. Omitted entirely on a toggles-only surface (the
+            // viewfinder today): no empty actions section, no placeholder — the card simply ends after toggles.
+            if !actions.isEmpty {
+                tileRow(actions) { tool in
+                    ActionTile(tool: tool,
+                               glyphRotation: glyphRotation,
+                               isArmed: armedActionID == tool.id,
+                               armProgress: armProgress,
+                               reduceMotion: reduceMotion) { onActionTap(tool) }
+                }
+            }
+        }
+        .padding(.top, 8)
+        .padding(.bottom, 28)
+        .frame(maxWidth: .infinity)
+        .background(
+            // The card material — a deep frosted slab, the same dark monochrome family as the pill + HUD. A
+            // faint top hairline lifts it off the scrim. Rounded only at the TOP (it sits flush to the bottom edge).
+            UnevenRoundedRectangle(topLeadingRadius: 26, bottomLeadingRadius: 0,
+                                   bottomTrailingRadius: 0, topTrailingRadius: 26)
+                .fill(.black.opacity(0.86))
+                .overlay(
+                    UnevenRoundedRectangle(topLeadingRadius: 26, bottomLeadingRadius: 0,
+                                           bottomTrailingRadius: 0, topTrailingRadius: 26)
+                        .stroke(.white.opacity(0.12), lineWidth: 1)
+                )
+        )
+        .ignoresSafeArea(edges: .bottom)
+    }
+
+    /// The grab handle — a short rounded bar at the top of the card. Tapping it, or a downward drag on it,
+    /// dismisses the card (the standard sheet affordance). Monochrome.
+    private var grabHandle: some View {
+        Capsule()
+            .fill(.white.opacity(0.35))
+            .frame(width: 40, height: 5)
+            .padding(.bottom, 14)
+            .contentShape(Rectangle().inset(by: -16))   // a generous touch target around the thin bar
+            .onTapGesture { onDismiss() }
+            .gesture(
+                DragGesture(minimumDistance: 12)
+                    .onEnded { value in if value.translation.height > 24 { onDismiss() } }
+            )
+            .accessibilityLabel("Close tools")
+    }
+
+    /// A horizontal row of labelled tiles, evenly spread. Generic over the tile builder so the toggles and the
+    /// actions sections share one layout. Tiles wrap to the next line is NOT needed — the surfaces vend at most
+    /// two per section — so a single centred `HStack` reads cleanly.
+    private func tileRow<Tile: View>(_ items: [PillTool], @ViewBuilder tile: @escaping (PillTool) -> Tile) -> some View {
+        HStack(alignment: .top, spacing: 18) {
+            ForEach(items) { item in
+                tile(item)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 22)
+    }
+}
+
+/// A labelled TOGGLE tile — an icon chip with the control's name underneath, Apple-style. The chip FILLS when
+/// the toggle is on (monochrome: a white fill + dark glyph) and is hollow when off. One tap flips it.
+private struct ToggleTile: View {
+    let tool: PillTool
+    let glyphRotation: Angle
+    let onTap: () -> Void
+
+    var body: some View {
+        let on = tool.isOn()
+        return Button(action: onTap) {
+            VStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .fill(on ? Color.white : Color.white.opacity(0.10))
+                        .overlay(Circle().stroke(.white.opacity(on ? 0 : 0.4), lineWidth: 1))
+                    Image(systemName: tool.glyph)
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundStyle(on ? Color.black : Color.white)
+                        .rotationEffect(glyphRotation)
+                }
+                .frame(width: 58, height: 58)
+
+                Text(tool.label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
+            }
+            .frame(width: 78)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("toolcard.toggle.\(tool.id)")
+        .accessibilityLabel("\(tool.label), \(on ? "on" : "off")")
+    }
+}

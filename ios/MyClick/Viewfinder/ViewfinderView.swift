@@ -98,25 +98,6 @@ struct ViewfinderView: View {
         .accessibilityIdentifier("viewfinder.shutter")
     }
 
-    /// The microphone toggle — the camera-toolbar control that flips the mic between muted (default)
-    /// and on. Muted keeps a polite mixing audio session so other audio (music, YouTube) keeps
-    /// playing while the camera is open; the actual audio-session switch is applied in `applyMicrophone`
-    /// via the onChange below. Sits in the slot that previously balanced the flip button, so the
-    /// shutter stays centred. Same 56x56 frame for that balance.
-    @ViewBuilder private var micButton: some View {
-        Button { settings.micEnabled.toggle() } label: {
-            Image(systemName: settings.micEnabled ? "mic.fill" : "mic.slash.fill")
-                .font(.title2)
-                .foregroundStyle(settings.micEnabled ? Color.brandAccent : .white)
-                .frame(width: 56, height: 56)
-                // Counter-rotate the glyph (not the frame) so it stays upright in landscape, matching
-                // the flip button (build 56: icon glyphs rotate, text does not).
-                .rotationEffect(model.glyphRotation)
-                .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
-        }
-        .accessibilityLabel(settings.micEnabled ? "Microphone on" : "Microphone muted")
-    }
-
     /// The flip-camera button — shared by both layouts. Disabled WHILE a switch is reconfiguring the
     /// session (camera-flip jam fix, issue #4) so a rapid double-tap can't churn the swap mid-flight;
     /// `CameraSession` also drops the second tap at the source, this just reflects busy in the chrome.
@@ -172,10 +153,20 @@ struct ViewfinderView: View {
     /// The named coordinate space the viewfinder's floating tool pill measures against.
     static let viewfinderPillSpace = "viewfinderPillSpace"
 
-    /// The viewfinder's pill tools. EMPTY today — Normal Mode (the only viewfinder tool on the roadmap) is a
-    /// separate, not-yet-built feature, OUT OF SCOPE here. With `[]` the pill renders `EmptyView` (no empty
-    /// chip). Adding the viewfinder's first tool later is a ONE-LINE change: return a single `PillTool` here.
-    private func viewfinderTools() -> [PillTool] { [] }
+    /// The viewfinder's pill tools — TOGGLES ONLY today (the card has no actions on this surface). The MIC
+    /// toggle moved here off the old bottom-bar button: tapping the card's Mic tile flips `settings.micEnabled`
+    /// exactly as the removed button did (the `onChange` below applies it live via `model.applyMicrophone`).
+    /// The status HUD strip (`CameraStatusStrip`) still shows the mic state always-on — the card is the CONTROL,
+    /// the HUD is the always-on INDICATOR. Normal Mode (the only OTHER viewfinder tool on the roadmap) is a
+    /// separate, not-yet-built feature, OUT OF SCOPE here — adding it later is one more `PillTool` in this array.
+    private func viewfinderTools() -> [PillTool] {
+        [
+            PillTool(id: "mic", glyph: settings.micEnabled ? "mic.fill" : "mic.slash.fill", label: "Mic",
+                     kind: .toggle,
+                     isOn: { settings.micEnabled },
+                     activate: { settings.micEnabled.toggle() }),
+        ]
+    }
 
     /// The device-true safe frame the viewfinder pill snaps inside, in `viewfinderPillSpace`. Built from the
     /// pill-overlay's own reader, with the bottom inset pulled up to clear the fixed control bar (flip /
@@ -330,9 +321,12 @@ struct ViewfinderView: View {
                     Spacer()
                     shutterButton
                     Spacer()
-                    // The mic toggle sits in the slot that previously balanced the flip button, so the
-                    // shutter stays centred. Same 56x56 frame; the glyph counter-rotates to stay upright.
-                    micButton
+                    // A NEUTRAL BALANCER in the trailing slot so the shutter stays centred. The mic control
+                    // used to live here (the audio-mute branch put it in this slot); it now lives ONLY on the
+                    // tool card (the pill's Mic toggle — see `viewfinderTools()`), so this slot is empty again.
+                    // The status HUD strip (`CameraStatusStrip`) still shows the mic state always-on. Same
+                    // 56x56 footprint as the flip button keeps the shutter dead-centre.
+                    Color.clear.frame(width: 56, height: 56)
                 }
                 .padding(.horizontal, 28)
                 .padding(.bottom, 40)
@@ -492,11 +486,10 @@ struct ViewfinderView: View {
                 .transition(.opacity)
             }
         }
-        // THE FLOATING TOOL PILL on the viewfinder — component-ready but TOOL-LESS today. `viewfinderTools()`
-        // returns `[]`, so the pill's render gate yields `EmptyView` and NOTHING is drawn (no empty chip). The
-        // viewfinder's own Normal Mode tool is a separate, not-yet-built feature; when it lands, registering it
-        // is a ONE-LINE change to `viewfinderTools()` and the pill auto-appears. The pill is only mounted while
-        // the Light Table is NOT covering the viewfinder (the table vends its own pill), so the two never stack.
+        // THE FLOATING TOOL PILL on the viewfinder — a TAP opens the TOOL CARD (now with the Mic toggle on it;
+        // see `viewfinderTools()`). The card is toggles-only on this surface (no actions yet). The pill is only
+        // mounted while the Light Table is NOT covering the viewfinder (the table vends its own pill + card), so
+        // the two never stack. A DRAG still repositions the pill (its snap / persist behaviour is unchanged).
         .overlay {
             if !model.showReview {
                 GeometryReader { proxy in
@@ -506,7 +499,10 @@ struct ViewfinderView: View {
                         safeFrame: pillSafeFrame(proxy: proxy),
                         coordinateSpaceName: Self.viewfinderPillSpace,
                         restFor: { settings.pillRest(for: $0) },
-                        onRestChanged: { settings.setPillRest($1, for: $0) }
+                        onRestChanged: { settings.setPillRest($1, for: $0) },
+                        // The card's Mic tile glyph (and the pill chevron) counter-rotate by this so they stay
+                        // upright in landscape, matching the flip / shutter glyphs and the status HUD.
+                        glyphRotation: model.glyphRotation
                     )
                 }
             }
