@@ -223,6 +223,9 @@ struct LightTableInspectEditor: View {
     /// that instant. The drag applies its CUMULATIVE translation to this committed anchor every tick, so the
     /// region follows the finger continuously with no per-tick compounding. nil == the drag is panning/sliding.
     @State private var activeHandle: MarkerHandleKind?
+    /// The continuous Core Haptics engine for the handle move/resize buzz (item 12). Lazy + fail-silent on a
+    /// device without haptics AND on the simulator (every verb no-ops), so the editor never special-cases either.
+    @State private var handleHaptics: CutHapticsDriving = CutHapticsEngine()
     @State private var handleDragAnchorRect: CGRect = .zero
 
     // The SAME obscurer + reverse-detector the review tray uses.
@@ -873,6 +876,7 @@ struct LightTableInspectEditor: View {
                         applyHandleDrag(handle, translation: value.translation, fit: fit, phase: .end)
                     }
                     activeHandle = nil
+                    handleHaptics.stop()        // item 12: end the continuous handle buzz on release
                     return
                 }
                 if zoom > fitZoom + 0.001 {
@@ -931,6 +935,13 @@ struct LightTableInspectEditor: View {
         guard let sel = selectedFace, sel.source == .manual else { return }
         activeHandle = kind
         handleDragAnchorRect = sel.rect
+        // HANDLE HAPTICS (item 12). A crisp confirm tap the INSTANT you catch a handle — you can't SEE it under
+        // your fingertip, so you FEEL the grab — then a gentle CONTINUOUS buzz that rides until you let go (the
+        // same Core Haptics seam the shred feed uses), so a move/resize feels alive in the hand. Both no-op on a
+        // device without haptics (the engine is fail-silent), so nothing has to special-case the simulator.
+        Haptics.tap()
+        handleHaptics.prepare()
+        handleHaptics.start(intensity: 0.45, sharpness: 0.3)
     }
 
     /// Apply the live, cumulative drag translation to the committed anchor rect through the zoom into image
