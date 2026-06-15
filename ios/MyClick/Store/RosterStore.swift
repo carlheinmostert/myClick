@@ -176,6 +176,46 @@ final class RosterStore {
         }
     }
 
+    /// Raised when a variant rename would collide with a DIFFERENT set the person already carries (the
+    /// base set, or another named variant). A loud, typed refusal — never a silent merge of two distinct
+    /// looks into one, which would conflate templates the user meant to keep apart.
+    struct VariantNameClashError: Error {
+        let personID: UUID
+        let name: String
+    }
+
+    /// Rename one of a person's eyewear-variant SETS in place — the inline-rename behind the person card's
+    /// look chip (item 53: a look minted with a sensible default is renamed inline, no blank form, no Save
+    /// button). Every capture tagged `from` is re-tagged `to`; the captures' embeddings, scores, sidecars,
+    /// and ids are untouched (only the variant label moves), so recognition and the 1:1 sidecar lifecycle
+    /// are unaffected — nothing is dropped, so no sidecar is shredded. Fail-loud:
+    ///
+    ///   - The base set (`from == nil`) is NOT renamable: it is the mandatory no-glasses set and carries no
+    ///     name. A nil `from` is a no-op (there is no named base label to move).
+    ///   - An unknown person id is a no-op (no exception-driven control flow for the not-found case).
+    ///   - A `to` that already names a DIFFERENT set the person carries throws `VariantNameClashError` and
+    ///     touches nothing — two distinct looks must never silently fold into one. Renaming a set to its own
+    ///     current name is a no-op (idempotent), never a clash.
+    func renameVariant(personID: UUID, from: String, to rawName: String) throws {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != from else { return }
+        try queue.sync {
+            guard let i = people.firstIndex(where: { $0.id == personID }) else { return }
+            let existingLabels = Set(people[i].captures.compactMap(\.variant))
+            guard !existingLabels.contains(trimmed) else {
+                throw VariantNameClashError(personID: personID, name: trimmed)
+            }
+            people[i].captures = people[i].captures.map { capture in
+                guard capture.variant == from else { return capture }
+                return QualityCapture(id: capture.id, pose: capture.pose, embedding: capture.embedding,
+                                      score: capture.score, yaw: capture.yaw, pitch: capture.pitch,
+                                      variant: trimmed, occludesEyes: capture.occludesEyes,
+                                      isCorrection: capture.isCorrection, capturedAt: capture.capturedAt)
+            }
+            try save()
+        }
+    }
+
     /// The minimum composite `score` (0...1) a corrected crop must clear to be folded into the roster
     /// (PROTOCOL §4.7 step 2: "must pass the same quality gate as enrolment ... a poor crop is refused, so a
     /// bad capture cannot poison the set"). Mirrors the enrolment harvest's accept threshold

@@ -60,7 +60,8 @@ struct EllipseObscurer: ImageObscuring {
             kCIInputMaskImageKey: mask,
         ])
 
-        return sharedObscurerContext.createCGImage(composited, from: extent)
+        // Heap-backed (not GPU/IOSurface-backed) — the burst-memory fix; see `renderObscured` in ObscurerSupport.
+        return renderObscured(composited, from: extent)
     }
 
     /// Build a single soft-edged white-on-black mask: a filled ellipse per box (expanded outward),

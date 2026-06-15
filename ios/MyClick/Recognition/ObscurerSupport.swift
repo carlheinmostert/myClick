@@ -1,5 +1,6 @@
 import CoreImage
 import CoreGraphics
+import Foundation
 
 /// Shared infrastructure for the three obscurers (`FaceObscurer`, `EllipseObscurer`,
 /// `SegmentationObscurer`). Kept in one place so the resource and the duplicated math live together.
@@ -7,7 +8,60 @@ import CoreGraphics
 /// One `CIContext` reused by every obscurer. Apple recommends creating a `CIContext` once and
 /// reusing it — three separate instances (one per obscurer) miss GPU-resource sharing for no benefit.
 /// `.workingColorSpace: NSNull()` preserves colours: no working-colour-space conversion of pixels.
-let sharedObscurerContext = CIContext(options: [.workingColorSpace: NSNull()])
+/// `.cacheIntermediates: false` (burst CoreImage leak fix): each obscure is a one-shot full-res render that
+/// reuses nothing, so CoreImage's default intermediate cache only accumulates across a burst (the device VM
+/// breakdown named "CoreImage" as the ~2 GB stuck pile). Disabling it stops the accumulation at the source —
+/// belt-and-braces with the per-capture `clearCaches()` in the pocket-writer.
+let sharedObscurerContext = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
+
+/// BURST-MEMORY ROOT-CAUSE FIX (the GPU/IOSurface accumulator). `sharedObscurerContext.createCGImage` is
+/// Metal-backed, so the obscured render it returns is an **IOSurface/GPU-backed** CGImage — its ~48 MB live in
+/// GPU memory (the `CoreImage` + `IOSurface` VM categories), NOT the malloc heap. Across a rapid-fire save burst
+/// the live path reads that surface several times (encode the render, encode the original, draw the thumbnail)
+/// and nothing returns the surface per photo, so they pile up resident while malloc stays flat — the exact
+/// device signature (CoreImage ~1.7 GB + IOSurface ~1.2 GB, malloc ~50 MB), and the reason `.cacheIntermediates:
+/// false` + `clearCaches()` cannot help (those own intermediate scratch, never the live OUTPUT image).
+///
+/// `renderObscured` renders the composited obscured CIImage and then COPIES it into caller-owned heap memory
+/// (a CPU `CGContext`), returning the heap-backed copy so the GPU IOSurface frees the instant the rendered
+/// image goes out of scope. The copy is colorimetric (pixel-identical) and fail-closed-preserving (nil still
+/// propagates), and it only ever carries the already-OBSCURED image — never the raw original, nothing to disk.
+/// Cost: one transient ~48 MB malloc bitmap per photo (proven bounded + drainable here) in place of a pinned
+/// IOSurface. The `-ObscurerGPUBacked` launch arg (DEBUG only) forces the old IOSurface path so the
+/// `-CaptureBurstProbe` A/B split can reproduce the climb and prove the CPU copy is what flattens it.
+#if DEBUG
+let obscurerForceGPUBacked = ProcessInfo.processInfo.arguments.contains("-ObscurerGPUBacked")
+#else
+let obscurerForceGPUBacked = false
+#endif
+
+/// Render a composited obscured `CIImage` to a HEAP-backed `CGImage` (the burst-memory fix). See the note above.
+/// Returns nil only when the render itself fails (fail-closed — the caller never surfaces the clear input).
+func renderObscured(_ ci: CIImage, from rect: CGRect) -> CGImage? {
+    guard let gpu = sharedObscurerContext.createCGImage(ci, from: rect) else { return nil }
+    if obscurerForceGPUBacked { return gpu }
+    return cpuBackedCopy(gpu)
+}
+
+/// Copy a (possibly IOSurface/GPU-backed) `CGImage` into a fresh HEAP-backed one via a CPU `CGContext` draw.
+/// The draw is colorimetric, so the pixels are identical; the returned image's backing store is malloc, so it
+/// frees deterministically per photo instead of pinning a GPU IOSurface. Uses the source image's own colour
+/// space when it has one (no colour shift on the saved render) and falls back to device RGB. Returns the input
+/// unchanged only if a context cannot be built — never silently drops coverage.
+func cpuBackedCopy(_ image: CGImage) -> CGImage {
+    let w = image.width, h = image.height
+    let space = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+    guard w > 0, h > 0,
+          let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: space,
+                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            ?? CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                         space: CGColorSpaceCreateDeviceRGB(),
+                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return image }
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return ctx.makeImage() ?? image
+}
 
 /// Blur radius + feather radius derived from a set of face boxes, computed in a single O(n) pass.
 ///

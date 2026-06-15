@@ -1,0 +1,1009 @@
+import CoreGraphics
+import Foundation
+
+/// PURE LAYOUT MATH for the Light Table — the sim-testable seams of the darkroom surface, lifted OUT of the
+/// SwiftUI view bodies into stateless namespaces so a future wave regression-checks the geometry for free.
+///
+/// Every function here is byte-identical to the expression the view used to inline; the views now delegate to
+/// these (a one-line forward each), so nothing user-visible moves. The split is purely so the law of the strip,
+/// the laser feed, the fit-to-width line, the loupe clamps, and the take-back lift can be exercised without a
+/// running view — the same discipline as `ScrollTransform` / `ScrubberLayout` elsewhere in the review surface.
+///
+/// These mirror the constants and arithmetic in `LightTableView` and `LightTableInspectEditor` and
+/// `DryingLine`; the constants live with the views (where Carl tunes them) and are PASSED IN, so this file
+/// holds no tunables of its own — it is the math, not the feel.
+
+// MARK: - the law of the strip (heal geometry + rest position)
+
+/// The position-driven strip's geometry: where each negative rests, and the DIRECTION-AWARE one-sided heal that
+/// closes the gap behind a leaving frame. Extracted from `LightTableView.restX` / `healShift` (issue #18 — the
+/// permanent gate for the build-358 one-sided-heal fix).
+enum StripGeometry {
+    /// The resting (no-drag) x-offset of the frame at absolute `index`: its slot distance from centre times the
+    /// page step, plus the live horizontal strip translation. Mirrors `LightTableView.restX`. Negative indices
+    /// (frames left of centre) and a non-zero `stripOffsetX` (paging) flow through the same expression.
+    static func restX(index: Int, currentIndex: Int, pageStep: CGFloat, stripOffsetX: CGFloat) -> CGFloat {
+        CGFloat(index - currentIndex) * pageStep + stripOffsetX
+    }
+
+    /// The DRAG-TIME HEAL shift for the frame at absolute `index` — direction-aware and ONE-SIDED (the build-358
+    /// fix). Mirrors `LightTableView.healShift`. The successor side (the right tail, unless the LAST negative is
+    /// leaving — then the left tail) advances a FULL `pageStep` at `heal == 1`; the non-successor side never
+    /// moves; the centre (`delta == 0`) never moves; and the whole tail on the moving side shifts identically
+    /// (rigidity). `frameCount` is `session.negativeFrames.count` (so "is the leaver the last negative?" is
+    /// `currentIndex == frameCount - 1`); `heal` is the effective heal (live heal OR the release-leg boost).
+    static func healShift(index: Int, currentIndex: Int, frameCount: Int, pageStep: CGFloat, heal: Double) -> CGFloat {
+        guard heal > 0 else { return 0 }
+        let delta = index - currentIndex
+        guard delta != 0 else { return 0 }
+        let successorIsRight = currentIndex < frameCount - 1
+        if successorIsRight {
+            guard delta > 0 else { return 0 }            // the left side holds still — already at rest
+            return -CGFloat(heal) * pageStep              // the right tail advances together, a full step
+        } else {
+            guard delta < 0 else { return 0 }            // last negative leaving: the LEFT tail steps in
+            return CGFloat(heal) * pageStep
+        }
+    }
+}
+
+// MARK: - room staging (the switch-on park / throw-in offset)
+
+/// The ROOM OPEN/CLOSE staging geometry — where the whole rigid reel sits as one body during the warm-up
+/// (parked off-screen, the film ABSENT) versus at rest (thrown in, dead-centre). Extracted from
+/// `LightTableView.rollInOffsetX` (issue #153 item 18 — the strip must be COMPLETELY ABSENT through the
+/// warm-up, including the outer cross-dissolve). The view delegates to this so the park distance is pinned:
+/// a future wave can prove the strip clears the glass without a running view.
+enum RoomStaging {
+    /// The roll-in x-offset of the WHOLE reel container. At rest (`filmIn`) the reel sits dead-centre (0); during
+    /// the warm-up (`!filmIn`) it parks fully off-screen right at `screenWidth + pageStep` — a full screen-width
+    /// past dead-centre PLUS one page step, so even the LEFT-spilling neighbour (centre at `-pageStep`) clears
+    /// the right edge of the glass. Mirrors `LightTableView.rollInOffsetX`.
+    static func rollInOffsetX(filmIn: Bool, screenWidth: CGFloat, pageStep: CGFloat) -> CGFloat {
+        filmIn ? 0 : screenWidth + pageStep
+    }
+
+    /// Is the parked reel COMPLETELY off the right edge of the glass (issue #153 item 18)? The reel is a band of
+    /// plates centred at `screenWidth/2`, offset by the park; the LEFT-MOST visible content during the park is
+    /// the left-spilling neighbour, whose centre sits one `pageStep` left of the reel centre and whose own left
+    /// edge is a further `plateWidth/2` left. The reel is absent iff that left-spilling neighbour's LEFT edge is
+    /// at or past the screen's right edge. With the park at `screenWidth + pageStep` this holds for any
+    /// `plateWidth <= screenWidth + pageStep` (always true — `pageStep == plateWidth + filmGap >= plateWidth`),
+    /// so the warm-up provably shows no film on any device. Pure predicate over the staged geometry.
+    ///
+    /// BOUNDARY NOTE (issue #153 item 18): the supported fleet clears with MARGIN, not merely flush. Production
+    /// `plateWidth` is 320 and the min supported screen width is 375 (iPhone 12+), so the left neighbour's left
+    /// edge sits a comfortable `screenWidth - plateWidth` past the right edge. Only at `screenWidth == plateWidth`
+    /// (the untargeted 320pt case) does the predicate sit exactly on its `>=` boundary — flush, zero margin. A
+    /// future plate-width bump that pushed `plateWidth` past the min supported screen width would cross that
+    /// boundary and silently re-expose the reel during warm-up; keep `plateWidth <= 375`.
+    static func isReelFullyOffScreen(screenWidth: CGFloat, pageStep: CGFloat, plateWidth: CGFloat) -> Bool {
+        let park = rollInOffsetX(filmIn: false, screenWidth: screenWidth, pageStep: pageStep)
+        let reelCentreX = screenWidth / 2 + park
+        let leftNeighbourLeftEdge = reelCentreX - pageStep - plateWidth / 2
+        return leftNeighbourLeftEdge >= screenWidth
+    }
+
+    /// Is the "shredded — undo" capsule shown (issue #153 item 21)? It shows ONLY when a shred is pending AND the
+    /// loupe is closed. The `inspecting == nil` half is the load-bearing fence: the capsule's top-level overlay
+    /// renders ABOVE the inspect surface, so an ungated capsule would float over the loupe (breaking "the loupe
+    /// stands alone") and, tapped, would `cancelShred` a frame back into the reel the live loupe reads from. The
+    /// view's overlay condition forwards to this so the gate is one regression-checkable predicate, not a body
+    /// detail. Mirrors `LightTableView`'s `if inspecting == nil, let id = pendingUndo` overlay.
+    static func undoCapsuleVisible(hasPendingUndo: Bool, inspecting: Bool) -> Bool {
+        hasPendingUndo && !inspecting
+    }
+
+    /// THE TAKE-BACK WINDOW'S REMAINING FRACTION (issue #153 item 32 — the undo moves to a top-right disc whose
+    /// DRAINING RING reads the window closing). Carl moved the undo out of the thumb's shred lane to a round icon
+    /// top-right, paired with the power switch top-left; the 4-second take-back window now renders as a circular
+    /// progress stroke that EMPTIES as the window runs out — shape and motion carry the meaning, one quiet colour,
+    /// no colour-coding. This is the pure law of that stroke: given `elapsed` seconds since the shred was armed and
+    /// the total `window` length, it returns the fraction of ring that should still be drawn — 1.0 the instant the
+    /// shred is armed (full ring, the whole window ahead), draining LINEARLY to 0.0 exactly as the window closes and
+    /// the shred auto-confirms. Clamped to 0…1 so a late tick (or a degenerate non-positive `window`) can never draw
+    /// a ring longer than full or shorter than empty. The view animates a trim from 1 → 0 with a linear curve of the
+    /// SAME `window` duration the auto-confirm task waits, so the ring reaching empty and the window elapsing are the
+    /// same instant; this function pins that mapping so the stroke and the timer can never drift apart.
+    static func undoWindowRemaining(elapsed: Double, window: Double) -> Double {
+        guard window > 0 else { return 0 }
+        let remaining = (window - elapsed) / window
+        return min(max(remaining, 0), 1)
+    }
+}
+
+// MARK: - the laser feed (geographic cut progress)
+
+/// The laser-curtain cut's GEOGRAPHY — how much of the plate has fed up past the beam, clamped 0…1. Extracted
+/// from `LightTableView.feedFraction` so the geographic-cut clamp is pinned (issue #18 — laser-curtain item 4).
+enum LaserFeed {
+    /// The plate's TOP-edge y in the strip's local frame for a centre that follows the finger by `dragY`
+    /// (negative when up): `dragY - plateHeight/2`. Mirrors `LightTableView.plateTopLocal`.
+    static func plateTopLocal(dragY: CGFloat, plateHeight: CGFloat) -> CGFloat {
+        dragY - plateHeight / 2
+    }
+
+    /// The FED-THROUGH fraction — cut progress BY GEOGRAPHY, no mapping constant: `(beamY - plateTopY) /
+    /// plateHeight`, clamped 0…1. 0 while the plate top is still below the beam; 1 once the whole plate has fed
+    /// up past it. Mirrors `LightTableView.feedFraction`.
+    static func feedFraction(dragY: CGFloat, beamYLocal: CGFloat, plateHeight: CGFloat) -> Double {
+        let top = plateTopLocal(dragY: dragY, plateHeight: plateHeight)
+        let f = (beamYLocal - top) / plateHeight
+        return min(max(Double(f), 0), 1)
+    }
+
+    /// The APERTURE-PASSED CUTOFF (issue #153 item 2 — the empty-band fix). The plate is a film frame: a black
+    /// rebate band of height `rebate` top AND bottom, with the PICTURE aperture between them. As the plate feeds
+    /// up through the beam, the picture passes first; below the beam the remainder shrinks to JUST the bottom
+    /// rebate band — a pictureless black sprocket sliver that the cut composition keeps drawing for the rest of
+    /// the release leg (the rig's "empty film band" parked at strip height for ~0.7s).
+    ///
+    /// This returns the feed fraction at which the picture aperture's BOTTOM edge has fully crossed up past the
+    /// beam, so past it the below-beam render is pure rebate and must clear. Geometry: with the plate centre at
+    /// `beam + height/2 - progress*height`, the plate bottom edge is `progress*height` below that-plus-half, and
+    /// the aperture bottom sits `rebate` above the plate bottom. Setting the aperture bottom == beam gives
+    /// `progress == (height - rebate) / height == 1 - rebate/height`. Independent of the beam y (it cancels), so
+    /// it is a pure function of the plate geometry. Clamped to [0,1] for degenerate insets.
+    static func aperturePassedFraction(plateHeight: CGFloat, rebate: CGFloat) -> Double {
+        guard plateHeight > 0 else { return 1 }
+        let f = (plateHeight - rebate) / plateHeight
+        return min(max(Double(f), 0), 1)
+    }
+}
+
+// MARK: - the laser kerf (12 edge-inset beams cut 13 narrower shreds; issue #153 item 24)
+
+/// THE LASER KERF GEOMETRY (issue #153 item 24, Carl 2026-06-11 — supersedes the old fixed 16-column split).
+/// The trimmer no longer cuts the plate into 16 flush columns; it fires a row of `beamCount` laser beams that
+/// each VAPORISE a channel the width of the beam, leaving the shreds between them PHYSICALLY NARROWER than a
+/// clean geometric split. Carl's three physics, honoured exactly:
+///   (a) DOUBLE the beams — `beamCount == 12` (the view passes its `laserDotCount`), so the comb reads as a
+///       real trimmer's beam row, not a sparse handful.
+///   (b) EDGE-INSET — the far-left and far-right beams are inset from the plate edges by `edgeInset`, never on
+///       the very edge ("then it means it's sort of trimming the edge, which is not natural"). So the 12 beams
+///       cut 12 channels STRICTLY INSIDE the plate → 13 shreds, and the two outermost shreds keep their
+///       UNCUT outer edges (plate edge … first/last beam's outer kerf wall).
+///   (c) KERF — each beam removes a channel `kerfWidth` wide (tied to the beam/dot diameter), so above the beam
+///       the slices are separated by kerf-wide GAPS (the vaporised channel) and each shred is narrower than a
+///       clean split by the kerf it lost on each cut side. Conservation: the 13 shreds + 12 channels tile the
+///       plate exactly (`sum(shreds) + sum(channels) == plateWidth`), so nothing is invented and nothing lost.
+///
+/// All geometry is in PLATE-POINT space (origin top-left of the plate, x in `0…plateWidth`); the renderer maps
+/// these to image pixels for the crop and to on-screen offsets for the lift. Pure so the suite pins the count
+/// (13 shreds / 12 channels), the kerf-width conservation, the edge insets, and the symmetry without a view.
+enum Kerf {
+    /// The x-centres of the `beamCount` beams across the plate, edge-inset on both sides: the first beam sits at
+    /// `edgeInset`, the last at `plateWidth - edgeInset`, the rest spread evenly between (issue #153 item 24a/b).
+    /// A single beam degenerately sits dead-centre; zero beams returns empty. The dots, the channels, and the
+    /// shred walls all derive from THIS, so the comb, the cut, and the crop can never drift apart.
+    static func beamCentresX(plateWidth: CGFloat, beamCount: Int, edgeInset: CGFloat) -> [CGFloat] {
+        guard beamCount > 0 else { return [] }
+        guard beamCount > 1 else { return [plateWidth / 2] }
+        let span = plateWidth - 2 * edgeInset            // first-centre … last-centre distance
+        let step = span / CGFloat(beamCount - 1)
+        return (0..<beamCount).map { edgeInset + CGFloat($0) * step }
+    }
+
+    /// The `beamCount` CHANNEL rects — the vaporised gaps, one per beam, each `kerfWidth` wide and centred on its
+    /// beam, full plate height (issue #153 item 24c). These are the kerf the laser removes; above the beam the
+    /// shreds are separated by exactly these. Returned in left-to-right order.
+    static func channelRects(plateWidth: CGFloat, plateHeight: CGFloat,
+                             beamCount: Int, edgeInset: CGFloat, kerfWidth: CGFloat) -> [CGRect] {
+        let half = kerfWidth / 2
+        return beamCentresX(plateWidth: plateWidth, beamCount: beamCount, edgeInset: edgeInset).map { cx in
+            CGRect(x: cx - half, y: 0, width: kerfWidth, height: plateHeight)
+        }
+    }
+
+    /// The `beamCount + 1` SHRED rects — the slices LEFT BEHIND between (and outside) the channels, each narrower
+    /// than a clean geometric split by the kerf it lost on its cut side(s) (issue #153 item 24c). Shred 0 runs
+    /// from the plate's left edge to the first beam's left kerf wall (its outer edge UNCUT, item 24b); shred k
+    /// (1…beamCount-1) runs between beam k-1's right wall and beam k's left wall; the last shred runs from the
+    /// final beam's right wall to the plate's right edge (outer edge UNCUT). With the 12 beams edge-inset there
+    /// are 13 shreds. Conservation holds by construction: the shreds and channels alternate and tile `0…plateWidth`.
+    /// Clamped to non-negative widths so a pathological kerf wider than the channel spacing can't invert a rect.
+    static func shredRects(plateWidth: CGFloat, plateHeight: CGFloat,
+                           beamCount: Int, edgeInset: CGFloat, kerfWidth: CGFloat) -> [CGRect] {
+        let centres = beamCentresX(plateWidth: plateWidth, beamCount: beamCount, edgeInset: edgeInset)
+        guard !centres.isEmpty else {
+            return [CGRect(x: 0, y: 0, width: max(0, plateWidth), height: plateHeight)]
+        }
+        let half = kerfWidth / 2
+        var rects: [CGRect] = []
+        rects.reserveCapacity(centres.count + 1)
+        // Each shred's LEFT wall is the previous channel's right edge (or the plate's left edge for shred 0);
+        // its RIGHT wall is the next channel's left edge (or the plate's right edge for the last shred).
+        var leftWall: CGFloat = 0
+        for cx in centres {
+            let rightWall = cx - half
+            rects.append(CGRect(x: leftWall, y: 0, width: max(0, rightWall - leftWall), height: plateHeight))
+            leftWall = cx + half                         // next shred starts past this beam's right kerf wall
+        }
+        rects.append(CGRect(x: leftWall, y: 0, width: max(0, plateWidth - leftWall), height: plateHeight))
+        return rects
+    }
+}
+
+// MARK: - the shred pass-through formation (item 26 — straight-through, no wave stagger)
+
+/// THE SHRED FEED FORMATION (issue #153 item 26, Carl 2026-06-11). Once the kerf (`Kerf`, item 24) has decided
+/// WHERE the 13 shreds are, this decides HOW they leave — and the answer is: in rigid formation, all together.
+///
+/// Carl, verbatim: "when the shredder hits, currently there's a wave distribution of the shreds through the
+/// lasers, which is not actually aligned to physics. If this was a real-world example, the shreds would move to
+/// the other side at the same height, literally across the screen, not in this wave pattern."
+///
+/// WHAT WAS WRONG. The cut used to apply a PER-SHRED stagger: each shred's effective progress was the global
+/// progress MINUS a per-index delay (`delay(i) == i * staggerStep`), so shred 0 led, shred 12 trailed, and the
+/// extra lift `staggered(i) * extraLift` differed across the comb — the shreds fanned up in a diagonal WAVE,
+/// higher on one side than the other at the same instant. That is not how a strip of film fed straight up
+/// through a horizontal laser row behaves: the whole strip is rigid, so every shred crosses the beam line at
+/// the same moment and rises by the same amount. The stagger was a borrowed paper-shredder flourish, not the
+/// physics of this room.
+///
+/// WHAT IT IS NOW. There is NO per-shred phase. Every shred shares the SAME global feed progress, so they all
+/// lift by the SAME amount and emerge on the far side AT THE SAME HEIGHT — a rigid comb that translates straight
+/// up, separated only by the kerf channels (`Kerf`, item 24, unchanged: same channels, widths, sparks). The
+/// only horizontal structure is the kerf; the vertical motion is uniform. This namespace is the (tiny but
+/// load-bearing) law that the lift is a pure function of the GLOBAL progress and is INDEPENDENT of the shred
+/// index — pinned so a future wave can never silently reintroduce a per-index phase.
+///
+/// THE KNIT IS PRESERVED BY CONSTRUCTION. At `progress == 0` the extra lift is `0` for every shred (it always
+/// was — `0 * extraLift == 0`), so the rest comb is pixel-identical to before; the parent's pull-back heal still
+/// closes the strip whole. Retiring the stagger only changes the IN-FLIGHT distribution, never the rest state.
+enum ShredFormation {
+    /// The EXTRA upward lift (past the feed itself) of EVERY shred at the given global feed `progress` — a single
+    /// value for the whole comb, INDEPENDENT of the shred index (item 26: rigid formation, same height). Linear in
+    /// progress and floored at 0 (a degenerate negative progress can't push the comb downward). `progress` is the
+    /// fed-through fraction (0 at first beam contact, 1 once the whole plate has passed); `extraLift` is the past-
+    /// the-beam over-travel that carries the shreds off the screen top. Because there is no `i`, two shreds at the
+    /// same progress lift identically — the regression the test pins against the old per-index `staggeredProgress`.
+    static func extraLift(progress: Double, extraLift: CGFloat) -> CGFloat {
+        max(0, CGFloat(progress)) * extraLift
+    }
+
+    /// The shred FADE at the given global feed `progress` — `1 - progress`, clamped to [0, 1], the SAME for every
+    /// shred (item 26: the comb fades as one body, not in a per-index wave). At `progress == 0` the comb is fully
+    /// opaque (the knit/rest state); at `progress == 1` it has faded out as it clears the screen top.
+    static func opacity(progress: Double) -> Double {
+        min(max(1 - progress, 0), 1)
+    }
+}
+
+// MARK: - the fit-to-width drying line (the scrubber)
+
+/// The drying line's FIT-TO-WIDTH scrubber layout — the compressed centre-to-centre pitch, the centred run, and
+/// the x->index focus mapping. Extracted from `DryingLine.compressedPitch` / `centreX` / `index` (issue #18 —
+/// item 3). Reimplemented INLINE in `DryingLine` for the fixed-thumb peg look, so it is NOT `ScrubberLayout`
+/// (which subtracts the thumb width and clamps differently); this namespace holds exactly the line's own math.
+enum DryingLineLayout {
+    /// The compressed centre-to-centre pitch: the even-span division (first-centre … last-centre divided by the
+    /// gaps), capped at `restingPitch` so a few prints don't fan to the edges. Below the thumb width it overlaps.
+    /// `count <= 1` returns `restingPitch` (no div-by-zero). Mirrors `DryingLine.compressedPitch`.
+    static func compressedPitch(count: Int, width: CGFloat, edgeInset: CGFloat, restingPitch: CGFloat) -> CGFloat {
+        guard count > 1 else { return restingPitch }
+        let span = width - 2 * edgeInset                 // first-centre … last-centre distance
+        let even = max(0, span) / CGFloat(count - 1)
+        return min(restingPitch, even)
+    }
+
+    /// The x of the CENTRE of print `i`. The run is CENTRED: total run width is `(count-1)*pitch`, the first
+    /// centre at `(width - run)/2`, each subsequent centre stepping by `pitch`. Mirrors `DryingLine.centreX`.
+    static func centreX(_ i: Int, count: Int, pitch: CGFloat, width: CGFloat) -> CGFloat {
+        let run = CGFloat(max(0, count - 1)) * pitch
+        let first = (width - run) / 2
+        return first + pitch * CGFloat(i)
+    }
+
+    /// Map a horizontal touch x to the nearest print index by rounding to the nearest centre with the SAME pitch
+    /// the layout uses. Clamped to `[0, count-1]`; `count == 0` or `pitch <= 0` returns 0. Mirrors
+    /// `DryingLine.index(forX:…)`.
+    static func index(forX x: CGFloat, count: Int, pitch: CGFloat, width: CGFloat) -> Int {
+        guard count > 0 else { return 0 }
+        guard pitch > 0 else { return 0 }
+        let run = CGFloat(max(0, count - 1)) * pitch
+        let first = (width - run) / 2
+        let i = Int(((x - first) / pitch).rounded())
+        return min(max(0, i), count - 1)
+    }
+}
+
+// MARK: - the loupe (inspect zoom / dismiss / pan clamps)
+
+/// The full-screen loupe's PURE clamps — the photo-zoom clamp (fit…max), the below-fit dismiss mapping, the
+/// release-threshold verdict, and the pan clamp at a given zoom. Extracted from `LightTableInspectEditor`'s
+/// gesture handlers (issue #18 — loupe rebuild). The handlers mutate `@State`; these are the math underneath,
+/// so the clamps are exercised without a running pinch.
+enum InspectClamp {
+    /// Clamp a raw photo zoom (committed × gesture magnification) to `[fit, maxZoom]`. Mirrors the
+    /// `zoom = min(maxPhotoZoom, raw)` / `animateToZoom`'s `min(maxPhotoZoom, max(fitZoom, target))` clamp.
+    static func clampedZoom(_ raw: CGFloat, fitZoom: CGFloat, maxZoom: CGFloat) -> CGFloat {
+        min(maxZoom, max(fitZoom, raw))
+    }
+
+    /// BELOW FIT the whole frame dismisses: map the residual pinch (`raw < fit`) onto the frame scale, floored
+    /// so the frame can't vanish under the finger and capped at the full-frame fit. Mirrors the
+    /// `frameScale = max(frameDismissFloor, min(frameFitScale, raw))` mapping. (Only meaningful for `raw < fit`;
+    /// at/above fit the photo zooms instead and the frame stays at fit.)
+    static func dismissFrameScale(_ raw: CGFloat, floor: CGFloat, fitScale: CGFloat) -> CGFloat {
+        max(floor, min(fitScale, raw))
+    }
+
+    /// The release verdict for a below-fit dismiss: released BELOW `releaseThreshold` exits to the table; at/above
+    /// it springs back to the full frame. Mirrors the `raw < frameDismissReleaseThreshold` branch.
+    static func dismissShouldExit(_ raw: CGFloat, releaseThreshold: CGFloat) -> Bool {
+        raw < releaseThreshold
+    }
+
+    /// Clamp the pan so the zoomed photo stays DOCKED — its visible edges can never retreat INSIDE the aperture
+    /// on either axis (issue #153 item 34, Carl: "the top edge is not docked or stuck to the edge of the film…
+    /// up and down I can do, which is disconcerting"). At fit (or below) the pan is zero. Returned rather than
+    /// mutated in place (the view writes the result into its `pan` state), so the clamp is pure.
+    ///
+    /// THE EXTENT MUST BE THE PHOTO'S, NOT THE APERTURE'S (the item-34 root cause). The photo is drawn at the
+    /// aspect-fit rect `fitContent` (centred in the aperture, LETTERBOXED on its short axis — `fitContent.width <
+    /// aperture.width` for a tall fit, or `fitContent.height < aperture.height` for a wide one), THEN magnified by
+    /// `.scaleEffect(zoom)`. So the photo's real on-screen extent is `fitContent.dimension * zoom`, NOT
+    /// `aperture.dimension * zoom`. The previous clamp used the APERTURE as the content extent, which on the
+    /// letterboxed axis OVERSTATED the photo's height/width: at a zoom where the photo had not yet outgrown the
+    /// aperture on that axis (`fitContent.dim * zoom <= aperture.dim`) the formula still reported a positive
+    /// overflow and ALLOWED a pan, so the photo's letterboxed edge drifted in off the aperture wall — Carl's
+    /// "vertical peel" (the photo was width-fit, so the vertical was the letterboxed axis; the horizontal docked
+    /// fine because there `fitContent.width == aperture.width` and the old aperture-extent happened to be right).
+    ///
+    /// THE DOCK LAW. The visible window is the aperture; the content is centred (`pan == 0`) at `fitContent`. The
+    /// overflow each axis is HALF the amount the zoomed content extends past the aperture — `max(0, (fitContent.dim
+    /// * zoom - aperture.dim) / 2)` — and the pan is clamped to `±overflow`. When the zoomed content does NOT
+    /// exceed the aperture on an axis the overflow is 0, so the pan on that axis is pinned to 0 and the content
+    /// stays centred/docked (the floor); once it exceeds, the pan can travel exactly until the content edge meets
+    /// the aperture edge and no further. Both axes obey the same law, so a letterboxed photo docks on the
+    /// letterboxed axis exactly as it already did on the filled one.
+    static func clampedPan(_ pan: CGSize, fitContent: CGSize, aperture: CGSize, zoom: CGFloat, fitZoom: CGFloat) -> CGSize {
+        guard zoom > fitZoom + 0.001 else { return .zero }
+        let overflowX = max(0, (fitContent.width * zoom - aperture.width) / 2)
+        let overflowY = max(0, (fitContent.height * zoom - aperture.height) / 2)
+        return CGSize(width: min(overflowX, max(-overflowX, pan.width)),
+                      height: min(overflowY, max(-overflowY, pan.height)))
+    }
+
+    /// BACK-COMPAT FORWARD for the aperture-as-content callers (the photo exactly fills the aperture, no
+    /// letterbox) — forwards with `fitContent == aperture`, byte-identical to the historical formula. The live
+    /// loupe now passes the real `fitContent` (the aspect-fit rect size) so the letterboxed axis docks; this
+    /// overload survives only for the no-letterbox regression baseline the suite already pins.
+    static func clampedPan(_ pan: CGSize, aperture: CGSize, zoom: CGFloat, fitZoom: CGFloat) -> CGSize {
+        clampedPan(pan, fitContent: aperture, aperture: aperture, zoom: zoom, fitZoom: fitZoom)
+    }
+}
+
+// MARK: - the loupe film-frame region (the overscan fix, issue #153 item 13)
+
+/// The full-screen loupe's FILM-FRAME REGION — the screen-shaped negative laid out INSIDE the safe area so BOTH
+/// perforation rows are fully visible, pinned just inside the top/bottom safe edges. Extracted from
+/// `LightTableInspectEditor.frameRegion` (wave-4 item 13 / Carl test item 11 — the bottom-perforation overscan).
+///
+/// THE BUG THIS PINS. The loupe is mounted as `LightTableView`'s `inspectOverlay`, one level below the top-level
+/// surface inside the table's ZStack. A GeometryReader nested THERE reports `safeAreaInsets == .zero` (the parent
+/// already consumed the safe area), so the old `frameRegion` — which read the loupe's OWN nested GeometryReader —
+/// inset by only `safeEdgeMargin`, filled almost the whole screen, and clipped the BOTTOM sprocket-hole row at the
+/// glass edge. The fix threads `LightTableView`'s MEASURED insets (top 101 / bottom 34 on the rig sim) down into
+/// the editor and feeds them here, so the region clears the real insets on every device. Pure so the suite proves
+/// the full rebate band (and its hole row) stays strictly inside the screen with real insets, without a view.
+enum LoupeFrame {
+    /// The film-frame region on screen: full screen WIDTH (the 35mm strip runs edge to edge; the rebate's holes
+    /// tile across the width), inset vertically by the REAL safe insets plus a small `safeEdgeMargin` so the
+    /// perforation rows clear the Dynamic Island / home indicator rather than tucking under them. Returned as a
+    /// rect (origin + size) so the reel is positioned at its centre. Mirrors `LightTableInspectEditor.frameRegion`.
+    static func region(screen: CGSize, safeTop: CGFloat, safeBottom: CGFloat, edgeMargin: CGFloat) -> CGRect {
+        let top = safeTop + edgeMargin
+        let bottom = safeBottom + edgeMargin
+        let height = max(0, screen.height - top - bottom)
+        return CGRect(x: 0, y: top, width: screen.width, height: height)
+    }
+
+    /// THE SAFE-AREA PREFERENCE for the loupe (issue #153 items 12 + 14 — the device-only invisible-chrome /
+    /// collapsed-region bug). The loupe is mounted inside a safe-area-RESPECTING `.overlay`; the table's own body
+    /// GeometryReader (and the loupe one level below it) reports `top == 0` ON DEVICE (the parent consumed the
+    /// safe area), while the SIMULATOR reports the real insets — the divergence that hid the bug. The host
+    /// captures the DEVICE-TRUE insets at the viewfinder root and threads them in; this picks the host value
+    /// whenever it carries a real top inset (any notch/Island device has `hostTop > 0`), else falls back to the
+    /// nested reader (the sim path, and any non-host caller that passed nothing). Pure tuple-in/tuple-out so the
+    /// preference order is regression-checkable without a running view; the view forwards to it one-line.
+    /// Returns the chosen (top, bottom) pair.
+    static func loupeSafeArea(hostTop: CGFloat, hostBottom: CGFloat,
+                              nestedTop: CGFloat, nestedBottom: CGFloat) -> (top: CGFloat, bottom: CGFloat) {
+        hostTop > 0 ? (hostTop, hostBottom) : (nestedTop, nestedBottom)
+    }
+
+    /// THE TRUE-SCREEN-SIZE PREFERENCE for the loupe (issue #153 item 22 — the horizontal-overflow root cause,
+    /// build-394 device truth). The companion to `loupeSafeArea`: the loupe must lay out against the REAL glass
+    /// size, not the size its OWN nested GeometryReader reports. The `-LoupeDiagnostic` dump caught the device
+    /// lie cold — on Carl's iPhone 17 Pro the nested reader reported the screen as `583.5 x 892` where the real
+    /// glass is `~402 x 874`: the WIDTH was inflated ~45% (height near-honest), so the film region, the aperture,
+    /// the aspect-fit, AND the chrome all computed against a phantom width. Measured consequence: the photo's midX
+    /// sat ~43pt left of the aperture centre (the "overflow"), and the top-right exit disc ran off past the 402pt
+    /// edge (x 562…608). The host captures the device-TRUE size at the viewfinder root (the same root that
+    /// captures `deviceSafeArea`, where the size is still real) and threads it in; this picks the HOST size
+    /// whenever it is a real positive size that DISAGREES with the nested reader (the device path), else falls
+    /// back to the nested reader (the sim path, where the nested size IS the real glass, and any non-host caller
+    /// that passed `.zero`). Pure size-in/size-out so the preference order is regression-checkable without a
+    /// running view; the view forwards to it one-line.
+    ///
+    /// "DISAGREES" is a tolerance, not exact equality: a sub-point float difference between two readers of the
+    /// same real glass must NOT trip the host path (that would make the sim, where host is `.zero`, prefer the
+    /// zero and collapse). The host is only chosen when it is positively sized AND differs from the nested width
+    /// or height by more than `agreeTolerance` — the 181.5pt device divergence clears it by a mile; a rounding
+    /// wobble does not. When the host is `.zero` (non-host caller / preview) it is never positively sized, so the
+    /// nested reader always wins there.
+    static func loupeScreenSize(hostSize: CGSize, nestedSize: CGSize,
+                                agreeTolerance: CGFloat = 1) -> CGSize {
+        guard hostSize.width > 0, hostSize.height > 0 else { return nestedSize }
+        let disagrees = abs(hostSize.width - nestedSize.width) > agreeTolerance
+            || abs(hostSize.height - nestedSize.height) > agreeTolerance
+        return disagrees ? hostSize : nestedSize
+    }
+
+    /// The INTER-FRAME BLACK BAND's vertical inset from a frame's top/bottom edge (issue #153 item 13 — the
+    /// divider-to-the-perforations fix). The perforation row is centred in the `rebate` band, so its INNER edge
+    /// (nearest the picture) sits `(rebate + holeHeight) / 2` from the frame's outer edge. The loupe's
+    /// inter-frame black ribbon insets by THIS, not by the full `rebate`, so the black between photos reaches
+    /// all the way up to the sprocket holes — matching the external strip — while stopping flush against them
+    /// (never behind, so the holes still reveal the backdrop). Pure so the band's reach is regression-checkable:
+    /// it must clear the picture band (>= rebate) AND stop at/above the hole row's inner edge (never deeper).
+    static func interFrameBandInset(rebate: CGFloat, holeHeight: CGFloat) -> CGFloat {
+        (rebate + holeHeight) / 2
+    }
+}
+
+// MARK: - the loupe projection chain (face-fix coordinates under zoom, issue #153 item 17)
+
+/// The loupe's FORWARD + INVERSE projection between IMAGE pixels and the on-screen APERTURE point, threaded
+/// through the EXACT live zoom/pan transform the picture is drawn with. This is the product's core-promise
+/// surface: a tap on a blur region while zoomed must un-project back to the same image pixel the region was
+/// projected from, or the face-fix tools miss (issue #153 item 17 — tapping a blur while zoomed wrongly added
+/// a new region on top and the three control buttons ignored touches). The view drew the photo with
+/// `aspectFit` inside the aperture, then `.scaleEffect(zoom, anchor:)`, then `.offset(pan)`; hit-testing has
+/// to invert that whole chain, not just the fit rect. Lifting it here gives a round-trip the suite pins at
+/// several zoom/pan/anchor combinations, so the projection can never silently drift off the faces again.
+///
+/// The transform the view applies to the aperture content (all in APERTURE-LOCAL points, origin top-left of
+/// the picture window):
+///   1. fit-space point `q` — image pixels mapped linearly into the aspect-fit rect `fit` (centred in the
+///      aperture). `q = fit.origin + (imgPt / imageSize) * fit.size`.
+///   2. displayed point `p` — `q` scaled about the pinch anchor `anchorPt` (= anchor·aperture) by `zoom`, then
+///      panned: `p = anchorPt + (q - anchorPt) * zoom + pan`.
+/// The inverse un-projects a displayed aperture point back to image pixels by reversing 2 then 1.
+enum LoupeProjection {
+    /// FORWARD: an image-pixel point -> the displayed APERTURE-local point, through the fit rect and the live
+    /// zoom/pan (anchored at `anchorPt`, in aperture points). Used to place markers/handles exactly where a tap
+    /// would land, so projection and un-projection share ONE transform (no drift).
+    static func displayPoint(fromImage imgPt: CGPoint, imageSize: CGSize, fit: CGRect,
+                             zoom: CGFloat, pan: CGSize, anchorPt: CGPoint) -> CGPoint {
+        guard imageSize.width > 0, imageSize.height > 0 else { return anchorPt }
+        // 1. image pixels -> fit-space aperture point.
+        let q = CGPoint(x: fit.minX + imgPt.x / imageSize.width * fit.width,
+                        y: fit.minY + imgPt.y / imageSize.height * fit.height)
+        // 2. fit-space -> displayed point (scale about anchor, then pan).
+        return CGPoint(x: anchorPt.x + (q.x - anchorPt.x) * zoom + pan.width,
+                       y: anchorPt.y + (q.y - anchorPt.y) * zoom + pan.height)
+    }
+
+    /// INVERSE: a displayed APERTURE-local point (a tap) -> the FIT-SPACE aperture point, reversing the live
+    /// zoom/pan (anchored at `anchorPt`). This is the un-projection the tap router runs before the fit rect maps
+    /// the point to image pixels. `zoom` is floored away from 0 so a degenerate zoom can't divide-by-zero.
+    static func fitPoint(fromDisplay p: CGPoint, zoom: CGFloat, pan: CGSize, anchorPt: CGPoint) -> CGPoint {
+        let z = max(zoom, 0.0001)
+        return CGPoint(x: anchorPt.x + (p.x - anchorPt.x - pan.width) / z,
+                       y: anchorPt.y + (p.y - anchorPt.y - pan.height) / z)
+    }
+
+    /// A fit-space aperture point -> IMAGE pixels through the aspect-fit rect (the second half of the inverse).
+    /// Returns nil if the point falls outside the picture (the letterbox margin), so the tap router can deselect
+    /// rather than add a face off the photo. Separated from `fitPoint` so the caller can decide on a miss.
+    /// The containment test is INCLUSIVE of the far (max) edges — `CGRect.contains` is half-open and would drop a
+    /// tap on the picture's right/bottom edge (e.g. a face touching the photo border maps to exactly `fit.maxX`/
+    /// `fit.maxY`), which is on the picture, not in the letterbox. The letterbox margin still misses.
+    static func imagePoint(fromFit q: CGPoint, fit: CGRect, imageSize: CGSize) -> CGPoint? {
+        guard fit.width > 0, fit.height > 0,
+              q.x >= fit.minX, q.x <= fit.maxX, q.y >= fit.minY, q.y <= fit.maxY else { return nil }
+        return CGPoint(x: (q.x - fit.minX) / fit.width * imageSize.width,
+                       y: (q.y - fit.minY) / fit.height * imageSize.height)
+    }
+
+    /// The full INVERSE in one call: a displayed aperture tap -> image pixels (or nil if it missed the picture).
+    /// The tap router uses this; it is exactly `imagePoint(fromFit: fitPoint(...))`, so the round-trip with
+    /// `displayPoint` is total over the picture region.
+    static func imagePoint(fromDisplay p: CGPoint, fit: CGRect, imageSize: CGSize,
+                           zoom: CGFloat, pan: CGSize, anchorPt: CGPoint) -> CGPoint? {
+        let q = fitPoint(fromDisplay: p, zoom: zoom, pan: pan, anchorPt: anchorPt)
+        return imagePoint(fromFit: q, fit: fit, imageSize: imageSize)
+    }
+}
+
+// MARK: - the photo tap router (item 33 — a tap on an EXISTING region acts on it, never adds on top)
+
+/// THE LOUPE PHOTO-TAP DECISION (issue #153 item 33, Carl: "if I am in zoomed-in mode and I'm on a photo where
+/// a face was obscured because it was unknown, I cannot select it. Normally I can select it or tap it to show
+/// the face"). Once `handlePhotoTap` has un-projected the tap to an image-pixel point (through the live zoom/pan
+/// — `LoupeProjection`), THIS decides what the tap does. Lifting the decision out of the view body makes the
+/// DETECTED branch a regression-checkable seam: the suite pins that a tap inside a detected region routes to
+/// `.toggleDetected`, so the dead-toggle Carl found can never silently return.
+///
+/// THE PRIORITY, byte-for-byte the view's old inline order (manual SELECT is unchanged):
+///   1. A tap that MISSED the picture (un-projection returned nil — the letterbox margin): if something is
+///      selected, `.deselect`; else `.none`. (The view passes `imagePoint == nil` for this.)
+///   2. A tap INSIDE an existing region (topmost wins — `editFaces` reversed, so a later-added manual ellipse
+///      over an older detected box takes the tap): a `.manual` region routes to `.selectManual(id)` (its handle
+///      row appears); a `.detected` region routes to `.toggleDetected(id)` (reveal/re-obscure). This is the
+///      branch that was effectively dead on device when the un-projection drifted under zoom — the tap missed
+///      the region and fell through to the add path; with the projection fixed AND the decision pinned here, a
+///      detected hit always toggles.
+///   3. No region hit but something IS selected: `.deselect` (swallow the add — a tap off any region clears the
+///      selection first).
+///   4. Genuinely empty picture tap, nothing selected: `.addManual` (the caller reverse-detects a new blur).
+///
+/// Pure over the geometry: it takes the already-un-projected image point and the faces' (id, rect, source), so
+/// it has no view/zoom dependency — the zoom lives entirely in the un-projection the caller ran first.
+enum PhotoTapRouter {
+    /// One face as the router sees it — just the fields the decision needs (id, image-space rect, source).
+    struct Region {
+        let id: UUID
+        let rect: CGRect
+        let isManual: Bool
+    }
+
+    /// The action a photo tap resolves to. The view maps each onto its existing handler (`toggleDetected` /
+    /// `select` / clear-selection / `addManualFace`), so the routing is the ONLY thing this seam owns.
+    enum Action: Equatable {
+        case toggleDetected(UUID)
+        case selectManual(UUID)
+        case deselect
+        case addManual
+        case none
+    }
+
+    /// Resolve the tap. `imagePoint` is the un-projected tap in image pixels, or nil if it fell off the picture
+    /// (the letterbox margin). `regions` is `editFaces` IN ORDER (oldest first); the router walks them topmost-
+    /// first so a later manual ellipse wins an overlap. `hasSelection` is whether a face is currently selected.
+    static func route(imagePoint: CGPoint?, regions: [Region], hasSelection: Bool) -> Action {
+        guard let p = imagePoint else { return hasSelection ? .deselect : .none }
+        // Topmost existing region wins (reversed == last-added first), any source.
+        if let hit = regions.reversed().first(where: { $0.rect.contains(p) }) {
+            return hit.isManual ? .selectManual(hit.id) : .toggleDetected(hit.id)
+        }
+        // No region under the finger: a present selection clears first (swallow the add), else add a new blur.
+        return hasSelection ? .deselect : .addManual
+    }
+}
+
+// MARK: - the face-fix marker drag (item 14 — real move/resize handles under live zoom)
+
+/// The manual-blur marker's MOVE + RESIZE drag math (issue #153 item 14 — Carl: "the resize and drag icons are
+/// not responsive to my drag and resize efforts"). The handles were tap-nudge buttons that reported one net
+/// translation on release AND were starved by the container's `.highPriorityGesture` (the known repo gotcha:
+/// a parent high-priority drag swallows a descendant drag). The fix makes the CONTAINER's own drag own the
+/// handle interaction — when a drag STARTS inside a selected handle's screen rect it routes its live delta
+/// here continuously, instead of into pan/slide. This namespace is the pure law underneath that routing.
+///
+/// THE ZOOM MAPPING IS DIVIDE-BY-ZOOM, NEVER MULTIPLY. The handles live INSIDE the aperture content, which is
+/// drawn with `.scaleEffect(zoom)`. A finger that travels `Δscreen` points across the glass moves the photo's
+/// own surface by only `Δscreen / zoom` points (the content is magnified, so a screen step is a smaller step
+/// in unzoomed display space). That unzoomed-display delta then maps to image pixels through the fit rect's
+/// pixels-per-point. So: image-delta = (screenΔ / zoom) × (imagePixels / fitPoints). At 8x a big finger sweep
+/// is a small, precise image nudge — the loupe's whole reason to exist. Multiplying by zoom would do the
+/// opposite and fling the region off the photo.
+///
+/// CONTINUOUS, FROM A COMMITTED ANCHOR. `DragGesture.translation` is cumulative from the drag's start, so move
+/// and resize apply the WHOLE translation to the rect captured when the drag began (`anchorRect`), every tick —
+/// the region follows the finger continuously, and there is no per-tick compounding (the bug the old `.onEnded`
+/// avoided by only firing once; here we get continuity AND no drift by anchoring).
+enum MarkerDrag {
+    /// Map a cumulative SCREEN-space drag translation to an IMAGE-pixel delta, through the live zoom and the
+    /// aspect-fit rect. Divide by `zoom` (the content is magnified on screen), then scale by the fit rect's
+    /// image-pixels-per-display-point. `zoom` is floored away from 0 so a degenerate zoom can't divide-by-zero;
+    /// a degenerate fit rect yields a zero delta (nothing to map onto).
+    static func imageDelta(screenTranslation t: CGSize, zoom: CGFloat, fit: CGRect, imageSize: CGSize) -> CGSize {
+        guard fit.width > 0, fit.height > 0 else { return .zero }
+        let z = max(zoom, 0.0001)
+        let unzoomedX = t.width / z
+        let unzoomedY = t.height / z
+        return CGSize(width: unzoomedX * imageSize.width / fit.width,
+                      height: unzoomedY * imageSize.height / fit.height)
+    }
+
+    /// MOVE: translate `anchorRect` (the rect at the drag's START) by the image-space delta, then clamp the
+    /// whole region back inside the image bounds (shift-in, size preserved — the same `ManualFaceCapture.clamp`
+    /// rule the editor persists with). Pure; the caller writes the result into the working face.
+    static func movedRect(anchorRect: CGRect, imageDelta d: CGSize, imageSize: CGSize) -> CGRect {
+        var r = anchorRect
+        r.origin.x += d.width
+        r.origin.y += d.height
+        return clampInside(r, imageSize: imageSize)
+    }
+
+    /// RESIZE: grow `anchorRect` from its held TOP-LEFT corner by the image-space delta — the origin stays put,
+    /// the size changes — with a `minSide` floor on both axes so the region can't collapse under the finger,
+    /// then clamp inside the image. Anchoring at the top-left matches the marker's existing resize semantics
+    /// (the dashed oval grows toward the bottom-right as the finger drags down/right).
+    static func resizedRect(anchorRect: CGRect, imageDelta d: CGSize, minSide: CGFloat, imageSize: CGSize) -> CGRect {
+        var r = anchorRect
+        r.size.width = max(minSide, anchorRect.width + d.width)
+        r.size.height = max(minSide, anchorRect.height + d.height)
+        return clampInside(r, imageSize: imageSize)
+    }
+
+    /// Keep a rect fully inside the image bounds (shift-in, size preserved when it fits) — the byte-identical
+    /// rule of `ManualFaceCapture.clamp`, duplicated here so the pure drag math has no view/model dependency and
+    /// the move/resize results match what the editor ultimately persists.
+    static func clampInside(_ rect: CGRect, imageSize: CGSize) -> CGRect {
+        let w = min(rect.width, imageSize.width), h = min(rect.height, imageSize.height)
+        let x = min(max(0, rect.minX), imageSize.width - w)
+        let y = min(max(0, rect.minY), imageSize.height - h)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    /// Does a screen-space point fall inside a handle's screen rect (inflated by `slop` so a near-miss on the
+    /// small glyph still grabs the handle)? The container drag uses this on its START location to decide whether
+    /// the drag owns a handle (move/resize) or falls through to pan/slide. A null/empty rect never matches.
+    static func hitsHandle(_ point: CGPoint, handleRect: CGRect, slop: CGFloat) -> Bool {
+        guard handleRect.width > 0, handleRect.height > 0 else { return false }
+        return handleRect.insetBy(dx: -slop, dy: -slop).contains(point)
+    }
+
+    /// Which handle a container drag's START location grabs — the SINGLE-OWNER ROUTING DECISION (item 14). The
+    /// container owns the gesture, so a drag that begins inside a visible handle's screen rect is dispatched to
+    /// move/resize; a drag that begins anywhere else (`.none`) falls through to the existing pan/slide behaviour
+    /// byte-for-byte. This is the whole un-starving fix expressed as one pure predicate: the routing is decided
+    /// by GEOMETRY at the drag start, never by gesture priority, so a descendant handle drag can never be starved.
+    ///
+    /// RESIZE IS CHECKED FIRST. The move and resize glyphs sit side by side in the handle row and their slop-
+    /// inflated rects can OVERLAP; in the overlap zone the more specific intent (resize) wins, so a drag that
+    /// could be either always grows the region rather than ambiguously moving it. A `.null` rect (no handle
+    /// rendered — nothing selected) never matches, so the decision is `.none` and the drag pans/slides as before.
+    ///
+    /// ZOOM-INDEPENDENT BY CONSTRUCTION. Both the handle rects and the drag-start location are resolved in the
+    /// loupe's CONTAINER coordinate space (`frame(in: .named(loupeSpace))` / a `.named(loupeSpace)` drag), which
+    /// sits ABOVE the aperture's `scaleEffect(zoom)`/`offset(pan)` — so the same screen point routes the same way
+    /// at fit, 2x, or 8x. The decision takes no zoom argument precisely because it must not depend on one; the
+    /// pixels-per-point mapping that DOES depend on zoom happens later, in `imageDelta`, once the handle is owned.
+    enum HandleTarget: Hashable { case move, resize, none }
+
+    /// Resolve the routing decision for a drag-start `point` against the selected face's MOVE and RESIZE handle
+    /// rects (each in container space; `.null` when no handle is rendered). Resize is tested first (see above), so
+    /// an overlapping start grabs resize; then move; else `.none` (fall through to pan/slide). Pure over `hitsHandle`.
+    static func routedHandle(start point: CGPoint, moveRect: CGRect, resizeRect: CGRect, slop: CGFloat) -> HandleTarget {
+        if hitsHandle(point, handleRect: resizeRect, slop: slop) { return .resize }
+        if hitsHandle(point, handleRect: moveRect, slop: slop) { return .move }
+        return .none
+    }
+
+    /// THE DRAG PHASE the container reports each time it applies a handle drag — `.changed` on every continuous
+    /// `onChanged` tick, `.end` once on release (`onEnded`). The whole Lane-A memory fix turns on this single
+    /// distinction, so it is a named type the policy predicate keys off, not a loose boolean at the call site.
+    enum DragPhase: Hashable { case changed, end }
+
+    /// THE RE-OBSCURE DEFERRAL LAW (issue #153 item 14, Lane A — the Jetsam fix). Should the EXPENSIVE re-obscure
+    /// render run on this handle-drag tick? It must run EXACTLY ONCE per drag — at the END — and NEVER on a
+    /// `.changed` tick.
+    ///
+    /// WHY THIS IS LOAD-BEARING. The re-obscure (`SegmentationObscurer.obscure`) runs a full-resolution Vision
+    /// person-segmentation pass plus a chain of Core Image filters and allocates a fresh full-res CGImage off the
+    /// decrypted 3024×4032 original. Run once it is fine; run on EVERY `onChanged` tick of a continuous handle drag
+    /// it piles full-res buffers at finger speed while the main runloop never drains — the device-confirmed
+    /// JetsamEvent (2026-06-11, MyClick rpages ~1.7GB, killed signal 9). The dashed-ellipse outline, the marker
+    /// layer, and the handle row are PURE SwiftUI view transforms over `editFaces[i].rect`, so they track the
+    /// finger live with zero image work; only the obscured PIXELS need the heavy pass, and only the final rect's
+    /// pixels matter — every intermediate render would be immediately overwritten by the next tick. So the law is:
+    /// track the geometry every tick, re-obscure once on release. Pinned as a pure predicate so a future edit can
+    /// never silently reintroduce a per-tick re-obscure (the exact regression that crashed the phone).
+    static func shouldReObscure(phase: DragPhase) -> Bool {
+        phase == .end
+    }
+
+    /// THE PER-TICK HANDLE-DRAG STEP — the ONE pure law that both the live editor (`LightTableInspectEditor`'s
+    /// private `applyHandleDrag`) and the memory rig (`InspectHandleDragRig`) drive, so the two can never diverge
+    /// (issue #153 item 14, Lane A — the Jetsam fix; rig DRAG-MEMORY, wave-7). Given the handle kind, the rect at
+    /// the drag's START (`anchorRect`), the cumulative screen translation, the live zoom + aspect-fit rect, and the
+    /// image size, it returns the new working rect AND whether THIS tick should run the heavy re-obscure.
+    ///
+    /// The two outputs map exactly to the editor's two responsibilities on every `onChanged`/`onEnded` tick:
+    ///   - `rect`: the geometry the editor writes straight into `editFaces[i].rect` — a pure view transform, so the
+    ///     dashed ellipse / marker layer / handle row track the finger with ZERO image work on every tick.
+    ///   - `reObscure`: false on `.changed` (track only), true once on `.end` — the deferral that keeps the heavy
+    ///     full-res pipeline from piling buffers at finger speed (the bug that killed the phone). The editor calls
+    ///     `refreshDisplay()` iff this is true; the rig increments the obscure pipeline likewise, so a single shared
+    ///     predicate governs the count both surfaces produce.
+    /// MOVE translates the anchor; RESIZE grows from the held top-left, floored at `minSide`; both clamp inside the
+    /// image — byte-identical to the editor's `MarkerDrag.movedRect` / `resizedRect` calls (this just packages the
+    /// same three calls — `imageDelta` → `moved`/`resized` → `shouldReObscure` — into one law the rig can also run).
+    static func handleStep(kind: HandleTarget, anchorRect: CGRect, screenTranslation: CGSize,
+                           zoom: CGFloat, fit: CGRect, imageSize: CGSize, minSide: CGFloat,
+                           phase: DragPhase) -> (rect: CGRect, reObscure: Bool) {
+        let d = imageDelta(screenTranslation: screenTranslation, zoom: zoom, fit: fit, imageSize: imageSize)
+        let rect: CGRect
+        switch kind {
+        case .move:   rect = movedRect(anchorRect: anchorRect, imageDelta: d, imageSize: imageSize)
+        case .resize: rect = resizedRect(anchorRect: anchorRect, imageDelta: d, minSide: minSide, imageSize: imageSize)
+        case .none:   rect = anchorRect
+        }
+        return (rect, shouldReObscure(phase: phase))
+    }
+}
+
+// MARK: - the take-back lift mapping
+
+/// The drying-line take-back's LIFT NORMALISATION — the upward drag mapped to a 0…1 fraction toward the commit
+/// threshold (driving the strip's gap-open), and the commit verdict on release. Extracted from `DryingLine`'s
+/// `lineDrag` (issue #18 — item 4 continuous take-back).
+enum TakeBackLift {
+    /// The live lift normalised 0…1 toward the commit threshold. The lift is clamped non-positive in the gesture
+    /// (an up-drag, `lift <= 0`), so `-lift` is the upward travel; this divides by the threshold and clamps to 1.
+    /// Mirrors `let fraction = min(-takeBackLift / takeBackThreshold, 1)`. Reverses as the finger drops back down.
+    static func liftFraction(lift: CGFloat, threshold: CGFloat) -> CGFloat {
+        min(-lift / threshold, 1)
+    }
+
+    /// The release verdict: a release with upward travel past the threshold COMMITS the take-back (the host
+    /// completes the open); short of it the lift springs back and the gap closes. `translationHeight` is the
+    /// drag's vertical translation (negative when up). Mirrors `value.translation.height < -takeBackThreshold`.
+    static func shouldCommit(translationHeight: CGFloat, threshold: CGFloat) -> Bool {
+        translationHeight < -threshold
+    }
+
+    /// SPLICE-WHERE-YOU-ARE (issue #153 item 1) — the insertion slot in the PRE-insert `negativeFrames` for a
+    /// returning take-back print, steered by the finger's horizontal drift during the lift. The reel never
+    /// repositions: the print splices ADJACENT to the current centre and becomes the new centre.
+    ///   - straight up, or drift toward the LEFT peeking plate (`driftX <= threshold`): insert BEFORE the
+    ///     current centre — slot == `currentIndex` — so the print lands dead-centre and the old centre steps to
+    ///     its right.
+    ///   - drift RIGHT past the threshold (`driftX > threshold`): insert AFTER the current centre — slot ==
+    ///     `currentIndex + 1` — so the print lands to the right of the old centre.
+    /// The slot is floored at 0 (the head can't splice below the first negative). The returning print becomes
+    /// the new centre by the host setting `currentIndex` to the print's resolved slot after `unkeepSplice`.
+    ///
+    /// RETAINED AS A REGRESSION BASELINE — no longer wired into the view. Production now resolves the splice slot
+    /// through `TakeBackCarry.spliceSlot` (the full hand-carry, item 27); this older single-axis version survives
+    /// only so the byte-true guard test can pin the new path's straight-up result against it. Keep it for that
+    /// cross-check; do not mistake it for a live code path.
+    static func spliceSlot(currentIndex: Int, driftX: CGFloat, threshold: CGFloat) -> Int {
+        let slot = driftX > threshold ? currentIndex + 1 : currentIndex
+        return max(0, slot)
+    }
+
+    /// SCRUB-TO-FETCH PIVOT (issue #153 item 3 — Carl: "when you want to select something from the scrub, there
+    /// needs to be an action… swipe up to put it back"). While a scrub's floating preview is up, decide whether
+    /// the SAME drag has pivoted into an upward take-back of the previewed print. The hysteresis is deliberate
+    /// so wobbly scrubbing never lifts: ALL of —
+    ///   - sustained upward travel since the pivot anchor past `travelThreshold` (`upTravel <= -travelThreshold`,
+    ///     `upTravel` negative when up),
+    ///   - an upward velocity past `upVelocityThreshold` (`upVelocity <= -upVelocityThreshold`),
+    ///   - a CALM horizontal velocity below `horizontalCalm` (`abs(horizontalVelocity) < horizontalCalm`),
+    /// — must hold. Any one failing leaves the gesture scrubbing.
+    static func shouldPivotToTakeBack(upTravel: CGFloat, upVelocity: CGFloat, horizontalVelocity: CGFloat,
+                                      travelThreshold: CGFloat, upVelocityThreshold: CGFloat,
+                                      horizontalCalm: CGFloat) -> Bool {
+        upTravel <= -travelThreshold
+            && upVelocity <= -upVelocityThreshold
+            && abs(horizontalVelocity) < horizontalCalm
+    }
+}
+
+// MARK: - the take-back HAND-CARRY (Carl item 27 — carry the print in BOTH axes; the gap opens on the hover side)
+
+/// THE TAKE-BACK HAND-CARRY (issue #153 item 27, Carl: "We need to be able to move it off [the washing line] and
+/// move it horizontally, and then that side of the center picture must open up"). Today the lifted print rises
+/// STRAIGHT UP into a slot-snapped x and a horizontal drift only flips an invisible binary splice-side toggle —
+/// so a left carry never moves the print left (the asymmetry Carl found). This namespace is the pure law of the
+/// FULL carry: the print follows the finger in x as well as y, the strip parts LIVE on whichever side of the
+/// centre frame the print currently hovers, crossing the centre line mid-carry SWAPS the gap side smoothly, and
+/// a straight-up lift (no horizontal drift) stays BYTE-TRUE to today's centre splice.
+///
+/// COORDINATES. `carryX` is the print's horizontal position relative to dead-centre, in the strip's centred
+/// frame (0 == dead-centre, positive == right of centre). The view feeds the finger's horizontal drift during
+/// the lift straight in as `carryX` (the print is carried 1:1 with the hand). `pageStep` is the centre-to-centre
+/// plate stride; one slot to the right of centre sits at `+pageStep`, one to the left at `-pageStep`.
+///
+/// THE SIDE. A small `deadband` around dead-centre keeps a near-straight lift reading as `.centre` — and the
+/// `.centre` geometry is byte-identical to today (the centre + its right tail part right, vacating the centre
+/// slot, the print splices at the current centre). Past the deadband the carry reads `.left` or `.right`, and
+/// the gap MIRRORS Carl's law (item 27): a RIGHT carry parts the centre LEFT (its left tail slides left,
+/// vacating the slot just right of centre — room opens on the right, where the print is); a LEFT carry parts
+/// the centre RIGHT (its right tail slides right, vacating the slot just left of centre — room opens on the
+/// left). The two directions are exact reflections about the centre line, and `.left` shares the byte-true
+/// `.centre` geometry (both part the right tail right) so a near-straight lift never jolts as it settles.
+enum TakeBackCarry {
+    /// Which side of the centre frame the carried print is hovering over.
+    enum Side: Equatable { case left, centre, right }
+
+    /// The hover side from the carry position, with a `deadband` of stillness around dead-centre so a
+    /// near-straight lift reads `.centre` (and so splices byte-true to today). Past `+deadband` it is `.right`;
+    /// past `-deadband` it is `.left`. Exactly at the deadband edges it is still `.centre` (inclusive), so the
+    /// side only flips once the finger has clearly committed to a direction — no jitter at the boundary.
+    static func side(carryX: CGFloat, deadband: CGFloat) -> Side {
+        if carryX > deadband { return .right }
+        if carryX < -deadband { return .left }
+        return .centre
+    }
+
+    /// The insertion slot in the PRE-insert `negativeFrames` for the returning print, resolved from the hover
+    /// side. `.centre` and `.left` insert BEFORE the current centre (slot == `currentIndex`) — the returning
+    /// print becomes the new centre and the old centre steps to its right; `.right` inserts AFTER the current
+    /// centre (slot == `currentIndex + 1`) — the print lands one slot right and becomes the new centre, the old
+    /// centre to its left. Floored at 0 (the head can't splice below the first negative). This is the SAME slot
+    /// semantics the byte-true straight-up path uses today; the difference Lane C adds is that a `.right` carry
+    /// now carries the print right (via `overlayX`) and parts the centre LEFT (via `gapOpenShift`), where the
+    /// asymmetric old path moved the print a full step but a `.left` carry moved it nowhere — the asymmetry fix.
+    static func spliceSlot(currentIndex: Int, carryX: CGFloat, deadband: CGFloat) -> Int {
+        let slot = side(carryX: carryX, deadband: deadband) == .right ? currentIndex + 1 : currentIndex
+        return max(0, slot)
+    }
+
+    /// THE SIGNED GAP-OPEN SHIFT for the frame at absolute `index` (issue #153 item 27). The strip parts to make
+    /// room on the HOVER side, proportional to `open` (0…1, the lift fraction), MIRRORED about the centre line:
+    ///   - `.centre` / `.left`: the centre + its RIGHT tail slide RIGHT — frames at `index >= currentIndex` move
+    ///     `+open * pageStep`, vacating the slot at (and left of) the centre. The print splices at `currentIndex`
+    ///     and becomes the new centre. This branch is byte-identical to today's `takeBackOpenShift` (frames
+    ///     at/after the centre part right), so a straight-up lift is unchanged and a left carry opens the gap on
+    ///     the LEFT exactly as Carl asked ("print left of centre -> parts right").
+    ///   - `.right`: the centre + its LEFT tail slide LEFT — frames at `index <= currentIndex` move
+    ///     `-open * pageStep`, vacating the slot just right of centre. The print splices at `currentIndex + 1`.
+    ///     The exact reflection of the centre case — "print right of centre -> the centre picture parts LEFT".
+    /// At `open == 1` the parting tail sits exactly one full step out on its side, pixel-identical to where the
+    /// post-`unkeepSplice` `restX` places it once the print becomes the centre (proven in the hand-off tests),
+    /// so the release hand-off is a no-op slide. `open <= 0` (closed / lowered back) returns 0 on every frame —
+    /// the reversible close that preserves item 9 (lowering without release reverses everything, streamed).
+    static func gapOpenShift(index: Int, currentIndex: Int, side: Side,
+                             open: CGFloat, pageStep: CGFloat) -> CGFloat {
+        guard open > 0 else { return 0 }
+        switch side {
+        case .centre, .left:
+            return index >= currentIndex ? open * pageStep : 0       // centre + right tail part right
+        case .right:
+            return index <= currentIndex ? -open * pageStep : 0      // centre + left tail part left
+        }
+    }
+
+    /// THE CONTINUOUS GAP-OPEN SHIFT across the centre line (issue #153 item 27 — "crossing the centre line
+    /// mid-carry SWAPS the gap side SMOOTHLY"). The `side:`-keyed `gapOpenShift` above is a hard three-way switch:
+    /// crossing the deadband edge flipped a held frame's shift from `+open*pageStep` to `-open*pageStep` in one
+    /// tick — a `2 * open * pageStep` TELEPORT of the strip beneath the carried print (the snap the review caught).
+    /// This carryX-keyed overload removes that discontinuity by BLENDING the left/centre pattern into the right
+    /// pattern across a `transition` band on the right approach, so a single fixed frame's shift moves continuously
+    /// as the finger crosses — no jump.
+    ///
+    /// THE BLEND. Left of (and through) the deadband the shift is byte-identical to the `.centre`/`.left` pattern
+    /// (so a straight-up lift and a left carry are unchanged — the byte-true cases Carl PASSED). Once `carryX`
+    /// passes `+deadband` it linearly crosses to the pure `.right` pattern over `transition` points, reaching it at
+    /// `carryX == deadband + transition`. Per frame, the live shift is `(1 - t)·leftPattern + t·rightPattern` with
+    /// `t = clamp((carryX - deadband) / transition, 0, 1)`:
+    ///   - `carryX <= deadband` (t == 0): the centre + its right tail part RIGHT — byte-true to `gapOpenShift(.left)`.
+    ///   - `carryX >= deadband + transition` (t == 1): the centre + its left tail part LEFT — byte-true to `(.right)`.
+    ///   - mid-band, the HELD CENTRE frame passes through 0 at the band midpoint — "0 at the instant it is exactly
+    ///     mirrored" — and EVERY frame moves by less than one step between any two carry positions (continuity).
+    /// The endpoints are pixel-identical to the `side:` switch, so the seamless full-open hand-off to `restX` and
+    /// every byte-true pin still hold; only the live crossing in between is now a continuous slide, not a snap.
+    /// `open <= 0` returns 0 everywhere — the reversible close (item 9) is preserved.
+    static func gapOpenShift(index: Int, currentIndex: Int, carryX: CGFloat,
+                             deadband: CGFloat, transition: CGFloat,
+                             open: CGFloat, pageStep: CGFloat) -> CGFloat {
+        guard open > 0 else { return 0 }
+        let leftPattern = index >= currentIndex ? open * pageStep : 0     // centre + right tail part right
+        let rightPattern = index <= currentIndex ? -open * pageStep : 0   // centre + left tail part left
+        // Below the deadband edge the carry is still left/centre — byte-true, no blend. The blend only spans the
+        // right approach, where the snap lived. `transition <= 0` collapses to the hard switch (t jumps 0->1).
+        guard carryX > deadband, transition > 0 else { return leftPattern }
+        let t = min(max((carryX - deadband) / transition, 0), 1)
+        return (1 - t) * leftPattern + t * rightPattern
+    }
+
+    /// THE RISE OVERLAY'S HORIZONTAL OFFSET — the carried print's x in the strip's centred frame, tracking the
+    /// finger (`carryX`) so the print follows the hand in x as well as y (issue #153 item 27 — "carried like a
+    /// physical print"). Clamped to `±maxStep * pageStep` so a wild horizontal fling can't carry the print past
+    /// the slot it would splice into (it can travel up to `maxStep` slots out — one step each way is the normal
+    /// reach). At `carryX == 0` this is 0 (dead-centre) — the straight-up rise is byte-true. The vertical half of
+    /// the carry stays the lift-driven rise the view already computes; this is purely the horizontal track.
+    static func overlayX(carryX: CGFloat, pageStep: CGFloat, maxStep: CGFloat) -> CGFloat {
+        let limit = maxStep * pageStep
+        return min(limit, max(-limit, carryX))
+    }
+}
+
+// MARK: - the laser-cut haptic (Carl item 29 — a prolonged buzz while the plate feeds through the beam)
+
+/// THE LASER-CUT HAPTIC DECISION (issue #153 item 29, Carl, verbatim: "when we shred a picture, once it hits
+/// the lasers and during my continuous swipe-up, is it possible to give haptic feedback? A kind of buzzing
+/// feel that will simulate the idea of lasers cutting paper. It needs to be prolonged. As long as I'm sliding
+/// up, it needs to be felt. The moment I leave it, it could be stopped. Meaning I let the piece of paper go.").
+///
+/// This is the PURE LAW of WHEN the laser-cut buzz plays and HOW HARD — lifted out of the gesture handler into a
+/// stateless namespace exactly like the rest of `LightTableLayout`, so the sim (which cannot play haptics) can
+/// regression-check the call sequence against a spy. The view tracks the live feed (`feedFraction`, the plate
+/// fed up past the beam) and the feed VELOCITY (positive when feeding up) and feeds them here every tick; the
+/// returned `Action` is dispatched straight into the `CutHapticsDriving` engine seam. The engine itself (Core
+/// Haptics — Apple-only; no third-party SDKs) is untestable on the sim, so the SEAM is the testable surface and
+/// this is the math that drives it.
+///
+/// THE PHYSICS, honoured exactly:
+///   - START at first beam contact while feeding up — the buzz begins the instant the plate's leading edge
+///     crosses the beam line (`feedFraction > 0`) and the finger is feeding up, not before. Below the beam
+///     there is nothing to cut, so there is nothing to feel.
+///   - SUSTAIN continuously while the plate stays in the beam and the finger is not pulling it back — Carl's
+///     "as long as I'm sliding up, it needs to be felt". A momentary HOLD in contact keeps the buzz (the paper
+///     is still in the laser); only leaving the beam or letting go stops it.
+///   - VELOCITY BITES — faster feed = the lasers cut harder. The intensity and sharpness ride the up-feed
+///     velocity (`intensity`/`sharpness`), so a slow careful feed is a soft hum and a fast rip bites.
+///   - SILENT KNIT — pulling the plate back DOWN through the beam (the un-cut, magic-reversible) must NOT feel
+///     like cutting. Feeding downward past a small calm band stops the buzz; re-crossing up restarts it.
+/// The INSTANT STOP on finger release (commit OR let-go) and on gesture cancellation is owned by the VIEW
+/// (it calls the driver's `stop()` directly from `onEnded` / `resetInFlightGestures`), not by this tick math —
+/// a per-tick decision only ever runs while the finger is down, so "released" is out of its domain by
+/// construction. This namespace decides the WITHIN-DRAG behaviour: contact-start, sustain, velocity, silent knit.
+enum CutHaptics {
+    /// The per-tick haptic action the feed state implies. `start`/`update` carry the velocity-derived
+    /// `intensity` and `sharpness` (both 0…1, Core Haptics' parameter range); `stop` silences a playing buzz;
+    /// `none` is the no-op (already silent, nothing to do — so an idle finger below the beam emits nothing).
+    enum Action: Equatable {
+        case start(intensity: Float, sharpness: Float)
+        case update(intensity: Float, sharpness: Float)
+        case stop
+        case none
+    }
+
+    /// The up-feed velocity (pt/s) BELOW which the feed reads as a HOLD rather than a pull-back — the calm band
+    /// around stationary. Within `±feedKnitCalm` the plate is effectively held in the beam and the buzz
+    /// SUSTAINS (the paper is still in the laser); feeding DOWN past `-feedKnitCalm` is the knit and silences it.
+    /// Small so a genuine pull-back stops promptly but a micro-jitter at the top of the feed doesn't flicker the
+    /// buzz off. First-pass; Carl tunes on device.
+    static let feedKnitCalm: CGFloat = 30
+
+    /// The base buzz intensity at (near) zero up-feed velocity — the floor a just-in-contact, barely-moving feed
+    /// still feels, so the laser is felt the instant the paper touches it even before it picks up speed. 0…1.
+    /// First-pass; Carl tunes (`cutHapticBaseIntensity`).
+    static let cutHapticBaseIntensity: Float = 0.45
+    /// The base sharpness at zero velocity — a softer, hummier buzz at a slow feed; it sharpens as the feed
+    /// quickens (a slow cut tears softly, a fast cut bites crisply). 0…1. First-pass (`cutHapticBaseSharpness`).
+    static let cutHapticBaseSharpness: Float = 0.35
+    /// How much velocity adds to intensity/sharpness, per pt/s of up-feed. The mapping is
+    /// `base + velocityGain * upVelocity`, clamped to 1, so faster feed = the lasers bite harder (Carl: "faster
+    /// feed = the lasers bite harder"). Sized so a brisk feed (~600 pt/s) reaches full bite. First-pass
+    /// (`cutHapticVelocityGain`).
+    static let cutHapticVelocityGain: Float = 0.001
+
+    /// The velocity-driven intensity for a feed at `upVelocity` (pt/s, positive when feeding up): the base floor
+    /// plus the velocity gain, clamped to [base, 1]. A downward (negative) velocity contributes nothing past the
+    /// base (the knit is silenced elsewhere, not by a sub-base intensity), so the floor holds. Pure.
+    static func intensity(upVelocity: CGFloat,
+                          base: Float = cutHapticBaseIntensity,
+                          gain: Float = cutHapticVelocityGain) -> Float {
+        let added = gain * Float(max(0, upVelocity))
+        return min(1, max(base, base + added))
+    }
+
+    /// The velocity-driven sharpness for a feed at `upVelocity` — same shape as `intensity` off the sharpness
+    /// base/gain, so a quicker feed is both stronger AND crisper (the bite). Clamped to [base, 1]. Pure.
+    static func sharpness(upVelocity: CGFloat,
+                          base: Float = cutHapticBaseSharpness,
+                          gain: Float = cutHapticVelocityGain) -> Float {
+        let added = gain * Float(max(0, upVelocity))
+        return min(1, max(base, base + added))
+    }
+
+    /// THE PER-TICK DECISION (issue #153 item 29). Given the live feed geometry (`feedFraction`, 0 below the
+    /// beam … 1 fully fed through), the up-feed `velocity` (pt/s, positive when feeding up), and whether the
+    /// buzz is currently `playing`, decide the haptic action for this tick:
+    ///   - BELOW THE BEAM (`feedFraction <= 0`): nothing to cut — `stop` if a buzz is playing (the plate just
+    ///     dropped back below the beam), else `none`.
+    ///   - IN CONTACT, PULLING BACK (`velocity < -knitCalm`): the silent KNIT — `stop` if playing, else `none`.
+    ///     The un-cut must not feel like cutting.
+    ///   - IN CONTACT, FEEDING UP OR HELD (`velocity >= -knitCalm`): the buzz — `start` if not yet playing (first
+    ///     beam contact, or re-crossing up after a knit), else `update` to ride the new velocity. Intensity and
+    ///     sharpness come from the velocity mapping above, so the laser bites harder the faster the feed.
+    /// Pure: the view holds the `playing` flag (mirroring the engine) and the velocity; this decides the action.
+    static func action(feedFraction: Double, velocity: CGFloat, playing: Bool,
+                       knitCalm: CGFloat = feedKnitCalm) -> Action {
+        guard feedFraction > 0 else { return playing ? .stop : .none }   // below the beam — nothing to cut
+        guard velocity >= -knitCalm else { return playing ? .stop : .none }  // pulling back — silent knit
+        let i = intensity(upVelocity: velocity)
+        let s = sharpness(upVelocity: velocity)
+        return playing ? .update(intensity: i, sharpness: s) : .start(intensity: i, sharpness: s)
+    }
+}

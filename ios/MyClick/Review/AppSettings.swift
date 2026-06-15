@@ -20,6 +20,9 @@ final class AppSettings: ObservableObject {
     private static let cameraDiagnosticKey = "showCameraDiagnostic"
     private static let captureThresholdKey = "captureThreshold"
     private static let acknowledgedResponsibilityVersionKey = "acknowledgedResponsibilityVersion"
+    private static let pauseDetectionDuringBurstKey = "pauseDetectionDuringBurst"
+    private static let showPeakMemoryKey = "showPeakMemory"
+    private static let pillRestsKey = "pillRests"
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
     private static let minFaceRatioOverrideKey = "minFaceRatioOverride"
@@ -29,6 +32,12 @@ final class AppSettings: ObservableObject {
     /// `EnrolmentModel` default; an absent UserDefaults key seeds from this so a first run never reads the
     /// nonsense 0.0 that `UserDefaults.double` returns for a missing key.
     static let captureThresholdDefault: Double = 0.5
+
+    /// The intended-fix default for the live-detection burst suspend (wave-suspend-detect). DEFAULT TRUE:
+    /// pausing the live preview overlay detection while a capture burst is being obscured is the lever, so a
+    /// fresh install gets it ON. Turning it OFF restores the old every-burst-runs-detection behaviour (the
+    /// A/B baseline). A constant so the default lives in one place and the "absent key" seed below matches it.
+    static let pauseDetectionDuringBurstDefault: Bool = true
 
     /// The review next-card style. Standardised on Exposé (issue #71): the "Next-card style" setting was
     /// removed, so this is now a fixed value rather than a stored/user-selectable preference.
@@ -77,6 +86,41 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(acknowledgedResponsibilityVersion, forKey: Self.acknowledgedResponsibilityVersionKey) }
     }
 
+    /// The live-detection burst suspend lever (wave-suspend-detect, the rapid-fire MEMORY fix). When TRUE
+    /// (the default), the live PREVIEW overlay detect -> embed -> match pass is SKIPPED while a capture
+    /// burst is in flight (`processingCount > 0`), so its Vision + MobileFaceNet working set is freed for
+    /// the obscure pass that is tipping the process over the Jetsam ceiling. The preview IMAGE keeps
+    /// drawing (framing is unaffected); only the recognition OVERLAY pauses, and the overlay boxes are
+    /// cleared so no stale box floats over a moving scene. When FALSE, behaviour is exactly as before (the
+    /// A/B baseline). NOT dev-gated as a property — the camera reads it in every build (mirrored to the
+    /// camera queue via `ViewfinderModel`), exactly like `captureThreshold`; only its Settings UI is
+    /// MYCLICK_DEVELOPER-gated so it can be A/B tested on an internal build. It NEVER affects capture-time
+    /// obscuring: every captured photo still gets the full detection + obscure pass (fail-closed). Seeds
+    /// from `pauseDetectionDuringBurstDefault` (TRUE) on a fresh install. UserDefaults-backed (survives
+    /// relaunch) and `@Published` so a live flip applies without a re-arm.
+    @Published var pauseDetectionDuringBurst: Bool {
+        didSet { defaults.set(pauseDetectionDuringBurst, forKey: Self.pauseDetectionDuringBurstKey) }
+    }
+
+    /// Developer-only: show a LIVE peak-memory readout at the bottom-left of the viewfinder (wave-lazy-render —
+    /// the burst-memory measurement HUD). Reads `MemoryWatchdog.shared` (the `phys_footprint` high-water mark
+    /// the system scores for a memory kill) and updates ~twice a second, so Carl can watch a rapid-fire burst's
+    /// footprint live and confirm the lazy-render fix keeps it flat. Gated on this toggle AND `#if DEBUG` (the
+    /// watchdog is DEBUG-only). Default OFF — the default viewfinder corner stays clean.
+    @Published var showPeakMemory: Bool {
+        didSet { defaults.set(showPeakMemory, forKey: Self.showPeakMemoryKey) }
+    }
+
+    /// The FLOATING TOOL PILL's resting position PER SURFACE (the draggable, edge-snapping adjustments pill —
+    /// see `FloatingToolPill`). Keyed by `PillSurface.rawValue`, each entry a normalized `PillRest` (anchor +
+    /// snapped edge). One combined dictionary persisted under a single key (JSON-encoded), so adding a fourth
+    /// surface later doesn't add another UserDefaults key. Each surface remembers where its pill rests
+    /// INDEPENDENTLY — moving the strip pill never touches the loupe pill. Absent / un-decodable -> an empty
+    /// dictionary, and `pillRest(for:)` then falls back to `PillRest.defaultRest(for:)` (no nil / zero leak).
+    @Published var pillRests: [String: PillRest] {
+        didSet { defaults.set(try? JSONEncoder().encode(pillRests), forKey: Self.pillRestsKey) }
+    }
+
     #if MYCLICK_DEVELOPER
     /// Developer-only: a live override for the recognition match cut-off, surfaced as a slider in
     /// Settings > Developer. Lets Carl tune the threshold on-device without a rebuild. UserDefaults-backed
@@ -111,6 +155,15 @@ final class AppSettings: ObservableObject {
         self.showCaptureDebug = defaults.bool(forKey: Self.captureDebugKey)   // absent key -> false
         self.showShutterLatency = defaults.bool(forKey: Self.shutterLatencyKey) // absent key -> false
         self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
+        self.showPeakMemory = defaults.bool(forKey: Self.showPeakMemoryKey) // absent key -> false
+        // Absent / un-decodable key -> an empty map; `pillRest(for:)` then falls back to the per-surface
+        // default, so a first run shows the pill at its sensible resting edge rather than at (0,0).
+        if let data = defaults.data(forKey: Self.pillRestsKey),
+           let decoded = try? JSONDecoder().decode([String: PillRest].self, from: data) {
+            self.pillRests = decoded
+        } else {
+            self.pillRests = [:]
+        }
         // Absent key -> use the 0.5 default (UserDefaults.double returns 0.0 for a missing key, which would
         // mean "capture every frame"), so seed explicitly from the constant on first run.
         if defaults.object(forKey: Self.captureThresholdKey) == nil {
@@ -121,6 +174,14 @@ final class AppSettings: ObservableObject {
         // Absent key -> 0 ("never acknowledged"), which is exactly the state that forces the first-enrol
         // acknowledgment, so the integer default is correct here with no explicit seeding.
         self.acknowledgedResponsibilityVersion = defaults.integer(forKey: Self.acknowledgedResponsibilityVersionKey)
+        // Absent key -> the TRUE default (UserDefaults.bool returns false for a missing key, which would
+        // ship the lever OFF on every fresh install — the opposite of the intended fix), so seed explicitly
+        // from the constant on first run.
+        if defaults.object(forKey: Self.pauseDetectionDuringBurstKey) == nil {
+            self.pauseDetectionDuringBurst = Self.pauseDetectionDuringBurstDefault
+        } else {
+            self.pauseDetectionDuringBurst = defaults.bool(forKey: Self.pauseDetectionDuringBurstKey)
+        }
         #if MYCLICK_DEVELOPER
         // Absent key -> use the calibrated default (UserDefaults.double returns 0.0 for a missing key,
         // which would be a nonsense threshold), so seed explicitly from the constant on first run.
@@ -137,6 +198,62 @@ final class AppSettings: ObservableObject {
             self.minFaceRatioOverride = defaults.double(forKey: Self.minFaceRatioOverrideKey)
         }
         #endif
+    }
+
+    /// Reader for the live-detection burst-suspend lever for call sites without an `AppSettings` instance in
+    /// hand — the `ViewfinderModel` re-sources it at camera-open (`start()`) the same way it re-sources the
+    /// threshold. NOT dev-gated: the camera honours this lever in every build (only its Settings UI is
+    /// MYCLICK_DEVELOPER-gated). Reads the persisted value from `UserDefaults.standard`, falling back to the
+    /// TRUE default when unset (an absent key must not read back as `false`, which would ship the lever OFF).
+    static func storedPauseDetectionDuringBurst(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: pauseDetectionDuringBurstKey) == nil { return pauseDetectionDuringBurstDefault }
+        return defaults.bool(forKey: pauseDetectionDuringBurstKey)
+    }
+
+    /// Construction-free reader for the peak-memory HUD toggle, so surfaces without an `AppSettings` in hand
+    /// (the Light Table) can gate the HUD too. Absent key reads back as `false` (HUD OFF by default).
+    static func storedShowPeakMemory(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: showPeakMemoryKey)
+    }
+
+    // MARK: - Floating tool pill rest (per-surface position persistence)
+
+    /// The persisted resting position for one surface's pill, falling back to the surface's layout-safe
+    /// default when nothing is stored yet. The viewfinder reads this through its live `AppSettings` instance.
+    func pillRest(for surface: PillSurface) -> PillRest {
+        pillRests[surface.rawValue] ?? .defaultRest(for: surface)
+    }
+
+    /// Persist a new resting position for one surface's pill. Mutating the `@Published` dictionary fires the
+    /// `didSet` writer, so the rest survives relaunch; only THIS surface's entry changes (others untouched).
+    func setPillRest(_ rest: PillRest, for surface: PillSurface) {
+        pillRests[surface.rawValue] = rest
+    }
+
+    /// Construction-free reader for a surface's pill rest, so the Light Table (which does NOT hold an
+    /// `AppSettings` instance, and whose view is `.id`-reminted on every surface change) can read the same
+    /// store the viewfinder writes. Decodes the combined dictionary straight from UserDefaults; an absent /
+    /// un-decodable key, or a missing surface entry, falls back to `PillRest.defaultRest(for:)`.
+    static func storedPillRest(for surface: PillSurface, defaults: UserDefaults = .standard) -> PillRest {
+        guard let data = defaults.data(forKey: pillRestsKey),
+              let decoded = try? JSONDecoder().decode([String: PillRest].self, from: data),
+              let rest = decoded[surface.rawValue] else {
+            return .defaultRest(for: surface)
+        }
+        return rest
+    }
+
+    /// Construction-free writer for a surface's pill rest — the Light Table's `onRestChanged` calls this on
+    /// every snap. Reads the combined dictionary, patches this surface's entry, and re-encodes, so it agrees
+    /// byte-for-byte with the instance `setPillRest` path (same key, same `[String: PillRest]` shape).
+    static func storedSetPillRest(_ rest: PillRest, for surface: PillSurface, defaults: UserDefaults = .standard) {
+        var map: [String: PillRest] = [:]
+        if let data = defaults.data(forKey: pillRestsKey),
+           let decoded = try? JSONDecoder().decode([String: PillRest].self, from: data) {
+            map = decoded
+        }
+        map[surface.rawValue] = rest
+        defaults.set(try? JSONEncoder().encode(map), forKey: pillRestsKey)
     }
 
     #if MYCLICK_DEVELOPER

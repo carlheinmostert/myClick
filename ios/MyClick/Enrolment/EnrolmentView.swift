@@ -27,6 +27,24 @@ struct EnrolmentView: View {
     /// instead of 20: the variant pass's 10 templates never landed because the second commit short-circuited.
     private let isNameTaken: (String, UUID) -> Bool
 
+    /// Whether this is the ADD-A-LOOK journey (item 53): a recapture scoped to a brand-NEW variant whose minted
+    /// default name the journey's first screen surfaces editably (inline rename under a dashed underline). False
+    /// for a plain whole-set recapture (read-only person name in the app bar) and for a new enrolment (the
+    /// person-name field). Set only by the recapture init; the new-enrolment init leaves it false.
+    private var addingNewLook: Bool = false
+    /// The minted default LOOK name the add-a-look journey was SCOPED to — the `scopedTo` string handed to the
+    /// recapture init (item 53). Captured at init and held SYNCHRONOUSLY so `.onAppear` can seed the inline name
+    /// field from it directly, NOT from `model.activeVariant` (whose published assignment is deferred a runloop by
+    /// `scopeRecapture`'s `DispatchQueue.main.async`, so it still reads nil at onAppear — the root cause of the
+    /// blank field). Empty for the non-add-a-look inits (unused there).
+    private let scopedLookName: String
+    /// The inline-editable LOOK name shown on the add-a-look journey's first screen (item 53). Seeded from the
+    /// minted default the journey was scoped to (`scopedLookName`, in hand at init); committed (renaming the
+    /// active variant) when the field loses focus or on submit — no Save button (house rule). Only used when
+    /// `addingNewLook` is true.
+    @State private var editedLookName = ""
+    @FocusState private var lookNameFocused: Bool
+
     /// Whether the "add an eyewear variant" picker is expanded on the review screen (Refs #92). Collapsed by
     /// default so the review screen stays quiet; expands to the quick-picks + custom-name field on tap.
     @State private var addingVariant = false
@@ -64,6 +82,10 @@ struct EnrolmentView: View {
     /// The selector token for the bare base set (its variant is `nil`, which the token must not be).
     private static let baseSetToken = "\u{0000}base"
 
+    /// The width of the frontal smile companion tile under the compass review grid — roughly one grid
+    /// column so the tenth, frontal, look reads at the same scale as the nine compass cells above it.
+    private static let smileCompanionWidth: CGFloat = 104
+
     /// New-enrolment initialiser. The name starts as a "Member XXXX" default the user can rename inline.
     /// There is no Confirm step — the person is auto-saved on every trigger (see `commit()`); "Next" in the
     /// app bar saves the current person and begins a fresh one without leaving the screen.
@@ -75,6 +97,7 @@ struct EnrolmentView: View {
          onSave: @escaping (EnrolledPerson) -> Void) {
         _model = StateObject(wrappedValue: EnrolmentModel(pipeline: pipeline, sidecars: sidecars))
         self.isNameTaken = isNameTaken
+        self.scopedLookName = ""   // new enrolment has no add-a-look scope; the field below is unused here
         self.onSave = onSave
     }
 
@@ -85,9 +108,23 @@ struct EnrolmentView: View {
     /// `scopedTo` selects WHICH set to re-record (feedback item 3): `nil` (the default) re-records the bare
     /// base set; a variant name re-records just that eyewear set. Either way every OTHER set is preserved
     /// untouched and merged back, so a recapture replaces only the chosen set — never the old full-overwrite.
+    ///
+    /// `targetingPose` is the person-card pose-tile tap (item 53): the look the operator tapped to redo. It
+    /// is a BEST-EFFORT pre-target — `scopeRecapture` re-arms the session into a fresh empty-grid harvest,
+    /// where `recapture(pose)` is deliberately a no-op (the mid-harvest stray-tap guard, finding 10), so a
+    /// pre-target there gracefully DECLINES and the operator re-records the scoped set's looks the normal
+    /// way. We keep the call (never invent a new single-pose state machine) so the intent is explicit and
+    /// the tile tap always lands inside the right set's sweep; nil for the whole-set recapture row.
+    /// `addingNewLook` distinguishes the ADD-A-LOOK journey (item 53) from a plain whole-set recapture. When
+    /// true the session was scoped to a brand-NEW variant minted with a default name, so the journey's first
+    /// screen surfaces that LOOK name under a dashed underline for inline rename (house rule: mint-with-default,
+    /// rename inline, no blank form) — committing the edit renames the active variant via the model. A plain
+    /// recapture (false) keeps the read-only person name in the app bar, exactly as before.
     init(pipeline: RecognitionPipeline,
          recapturing person: EnrolledPerson,
          scopedTo variant: String? = nil,
+         targetingPose: EnrolmentPose? = nil,
+         addingNewLook: Bool = false,
          sidecars: CaptureSidecarStoring? = nil,
          onSave: @escaping (EnrolledPerson) -> Void) {
         let m = EnrolmentModel(pipeline: pipeline, existingID: person.id, name: person.name,
@@ -95,8 +132,17 @@ struct EnrolmentView: View {
         // Scope the session to the chosen set before the camera arms: preserve the other sets aside and point
         // the fresh pass at this set's eyewear context so the replacements are tagged identically.
         m.scopeRecapture(existing: person.captures, variant: variant)
+        // Best-effort pre-target the tapped look. Under the fresh-harvest guard this gracefully declines
+        // (kept by design); when the set is later complete the same machinery honours a single-look redo.
+        if let targetingPose { m.recapture(targetingPose) }
         _model = StateObject(wrappedValue: m)
         self.isNameTaken = { _, _ in false }   // same person; their own name is not a clash
+        self.addingNewLook = addingNewLook
+        // Hold the minted scoped name SYNCHRONOUSLY (item 53): `.onAppear` seeds the inline look-name field from
+        // THIS, not from the deferred `model.activeVariant`, so the add-a-look first screen shows the minted "New
+        // look" ready to edit instead of a blank form. Empty when no variant was scoped (a plain whole-set or
+        // base-set recapture), which never reads the field (`addingNewLook` is false there).
+        self.scopedLookName = variant ?? ""
         self.onSave = onSave
     }
 
@@ -147,7 +193,23 @@ struct EnrolmentView: View {
         // Seed the harvest loop's live capture threshold from the persisted setting on appear, then mirror
         // every change so dragging the Settings > Developer slider takes effect immediately — the camera
         // queue reads the model's lock-guarded value each frame, so there is no re-arm.
-        .onAppear { model.setCaptureThreshold(settings.captureThreshold) }
+        .onAppear {
+            model.setCaptureThreshold(settings.captureThreshold)
+            // Seed the inline LOOK-name field from the minted default the journey was SCOPED to — the
+            // `scopedTo` string passed into this view at init (item 53). It MUST seed from this synchronous,
+            // in-hand value, NOT from `model.activeVariant`: `scopeRecapture` sets the working variant under the
+            // lock synchronously but assigns the published `activeVariant` on a deferred `DispatchQueue.main.async`
+            // hop, so at this `.onAppear` that published mirror has NOT landed yet and reads nil — which seeded the
+            // field to "" and surfaced the blank form Carl saw (the house-rule violation this fixes). The minted
+            // default name is already in hand here (it was passed into `EnrolmentView(scopedTo:)`), so we seed from
+            // it directly; `model.activeVariant` then catches up to the same value a runloop later. A later inline
+            // rename still commits through `renameActiveVariant` (no Save button).
+            if addingNewLook, editedLookName.isEmpty { editedLookName = scopedLookName }
+        }
+        // Commit the inline LOOK name when its field loses focus (no Save button — house rule).
+        .onChange(of: lookNameFocused) { _, focused in
+            if addingNewLook, !focused { commitLookName() }
+        }
         .onChange(of: settings.captureThreshold) { _, newValue in
             model.setCaptureThreshold(newValue)
         }
@@ -378,6 +440,10 @@ struct EnrolmentView: View {
     /// The pre-arm one-liner about what the pass will do. Base set, named variant, and recapture each read
     /// differently so the operator knows exactly what this pass records.
     private var startGuidance: String {
+        if addingNewLook {
+            // The add-a-look journey RECORDS a new set; it doesn't replace anything (item 53). Honest copy.
+            return "We'll catch a few quick looks for this new set — just move naturally."
+        }
         if model.isRecapture {
             return "We'll catch a few quick looks and replace the old ones — just move naturally."
         }
@@ -521,15 +587,32 @@ struct EnrolmentView: View {
                 setSelectorRow
             }
 
+            // The review grid adopts the SHARED compass ordering (Carl item 54): Front dead-centre, every
+            // other look in its geometric 3x3 cell (`CompassGrid.orderedCellPoses`), no shuffle — the
+            // IDENTICAL law the person card's pose-grid uses, so a look sits in the same place on both
+            // surfaces. (Before this, the grid iterated raw pose order, which put Front top-left and
+            // scattered the rest.) The frontal `smile` rides below the compass as its companion tile, since
+            // a 3x3 holds the nine angular cells and the smile is the tenth, frontal, look.
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
                       spacing: 14) {
-                ForEach(EnrolmentModel.allPoses) { pose in
+                ForEach(CompassGrid.orderedCellPoses) { pose in
                     ReviewThumb(pose: pose,
                                 review: reviewSnapshot(for: pose),
                                 devStat: selectedSetIsActive ? devWindowStat(for: pose) : nil) {
                         expandedPose = pose   // tap-to-expand; Retake lives on the expanded look
                     }
                 }
+            }
+            // The frontal smile companion, in its own row beneath the compass (the tenth look — see above).
+            HStack {
+                Spacer()
+                ReviewThumb(pose: CompassGrid.centreCompanionPose,
+                            review: reviewSnapshot(for: CompassGrid.centreCompanionPose),
+                            devStat: selectedSetIsActive ? devWindowStat(for: CompassGrid.centreCompanionPose) : nil) {
+                    expandedPose = CompassGrid.centreCompanionPose
+                }
+                .frame(width: Self.smileCompanionWidth)
+                Spacer()
             }
             // The expanded look: the chosen slot's wider snapshot, larger, with its score and the
             // per-pose Retake for the SELECTED set (a non-active set's redo swaps that set active and
@@ -867,7 +950,22 @@ struct EnrolmentView: View {
 
     private var nameField: some View {
         VStack(spacing: 1) {
-            if model.isRecapture {
+            if addingNewLook {
+                // ADD-A-LOOK journey (item 53): the FIRST screen surfaces the minted default LOOK name under a
+                // dashed underline so it is renamable inline — never a blank form, never a Save button (house
+                // rule). Committing renames the active variant in the model, so every capture this pass goes on
+                // to record is tagged with the chosen name. The person's name lives on the person card, not here.
+                TextField("", text: $editedLookName)
+                    .multilineTextAlignment(.center)
+                    .font(.headline)
+                    .textFieldStyle(.plain)
+                    .fixedSize()
+                    .focused($lookNameFocused)
+                    .submitLabel(.done)
+                    .onSubmit { commitLookName() }
+                    .accessibilityIdentifier("look-name-field")
+                DashedUnderline().frame(width: 150)
+            } else if model.isRecapture {
                 Text(model.name).font(.headline)
             } else {
                 TextField("", text: $model.name)
@@ -878,6 +976,22 @@ struct EnrolmentView: View {
                 DashedUnderline().frame(width: 150)
             }
         }
+    }
+
+    /// Commit the edited LOOK name on the add-a-look journey (item 53): rename the active variant in the model
+    /// (so the pass tags its captures with the chosen name), reverting a blank/unchanged edit. The model
+    /// refuses a name that already names another of this person's sets, so a clash silently keeps the prior
+    /// name and the field reverts to it — no blank form, no silent merge.
+    private func commitLookName() {
+        let trimmed = editedLookName.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A blank/whitespace edit reverts to the name the pass is actually recording under — `model.activeVariant`
+        // once its deferred assignment has landed, else the synchronous minted `scopedLookName` (never to empty, so
+        // the field can never fall back to a blank form even if a clear happens before the async hop lands).
+        guard !trimmed.isEmpty else { editedLookName = model.activeVariant ?? scopedLookName; return }
+        model.renameActiveVariant(to: trimmed)
+        // Follow whatever the model accepted (a refused clash leaves the prior name) so the field never shows a
+        // name the pass isn't actually recording under.
+        editedLookName = model.activeVariant ?? trimmed
     }
 
     private var startingPlaceholder: some View {

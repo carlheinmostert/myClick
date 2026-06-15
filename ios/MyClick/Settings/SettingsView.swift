@@ -30,6 +30,23 @@ struct SettingsView: View {
     /// Outcome of the most recent import — a plain sentence (added N, skipped M duplicates) or a loud
     /// failure reason. No silent fallback; the dev always sees what happened.
     @State private var importResult: String?
+
+    #if DEBUG
+    /// The session peak-memory readout (wave-suspend-detect — the measurement instrument). Bumped on the
+    /// Reset tap so the `Peak memory` row re-reads the watchdog; the watchdog is the source of truth, this
+    /// is just a refresh nudge. `#if DEBUG` because the watchdog itself is DEBUG-only (the row degrades to
+    /// an "unavailable" line in a release-with-MYCLICK_DEVELOPER build, where DEBUG is absent).
+    @State private var peakMemoryRefresh = 0
+
+    /// The VM-category breakdown shown under "Peak memory" (wave-membreakdown — the leak-locator). Holds the
+    /// lines currently displayed; `breakdownIsLive` says whether they are the AT-PEAK breakdown (read from the
+    /// persisted peak file — the breakdown that explains the peak number and matches what's pulled off-device)
+    /// or a fresh LIVE walk of the present moment. Defaults to the at-peak breakdown so the readout maps to the
+    /// "Peak memory" number directly above it. Held in `@State` so the readout is stable between taps.
+    @State private var breakdownLines: [(name: String, mb: Double)] = []
+    /// false = showing the at-peak breakdown (matches the peak number); true = showing a live walk of now.
+    @State private var breakdownIsLive = false
+    #endif
     #endif
 
     var body: some View {
@@ -38,9 +55,90 @@ struct SettingsView: View {
             // MYCLICK_DEVELOPER flag, so end users never see capture internals (ADR-0004).
             #if MYCLICK_DEVELOPER
             Section {
+                // Build number (issue #71). Moved here off the viewfinder corner (Carl's request) where it
+                // overlapped the Light Table button. Stamped from the git commit count at build time.
+                LabeledContent("Build", value: "\(BuildInfo.number)")
+
+                #if DEBUG
+                // Session peak memory (wave-suspend-detect — the measurement instrument). The highest
+                // process `phys_footprint` seen this session, the metric Jetsam scores. The watchdog
+                // persists it so a value SURVIVES a Jetsam kill — after a crash the row shows the last-
+                // written peak on relaunch. Reset lowers the tracked peak to the current footprint so a
+                // fresh A/B measurement starts from now. DEBUG-only (the watchdog is DEBUG-gated); in a
+                // release-with-MYCLICK_DEVELOPER build this row is simply absent.
+                LabeledContent("Peak memory") {
+                    Text("\(Int(MemoryWatchdog.shared.peakMB.rounded())) MB")
+                        .monospacedDigit()
+                        .id(peakMemoryRefresh)   // re-read after a Reset tap
+                }
+                Button("Reset peak memory") {
+                    MemoryWatchdog.shared.reset()
+                    peakMemoryRefresh &+= 1
+                }
+                .font(.footnote)
+
+                // VM-category breakdown (wave-membreakdown — the leak-locator). Splits the resident footprint
+                // by the kernel's VM user-tag (the same breakdown Instruments' VM Tracker shows) so the leak's
+                // CATEGORY is visible on-device without a profiler: a stuck pile under "IOSurface" means GPU /
+                // CoreImage image buffers aren't released; under "CGImage" a retained CGImage; under "malloc
+                // heap" a retained Swift object.
+                //
+                // TWO MODES, clearly labelled so the readout never lies about WHICH MOMENT it measures:
+                //  - PEAK (default): the breakdown captured at the session peak, read from the persisted peak
+                //    file — it EXPLAINS the "Peak memory" number above and is byte-identical to what the parent
+                //    pulls with devicectl. This is what survives a Jetsam kill.
+                //  - CURRENT (live): a fresh VM walk of right now. After a crash + relaunch the app is idle, so
+                //    this ranks completely differently from the peak — useful only to inspect a pile that is
+                //    still stuck while the app stays foregrounded.
+                // Numbers only.
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(breakdownIsLive ? "Memory breakdown — current (live)" : "Memory breakdown — at peak")
+                        .font(.subheadline.weight(.semibold))
+                    if breakdownLines.isEmpty {
+                        Text(breakdownIsLive ? "Tap to walk the VM regions."
+                                             : "No peak recorded yet — burst, then reopen.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(Array(breakdownLines.prefix(8).enumerated()), id: \.offset) { _, cat in
+                            HStack {
+                                Text(cat.name)
+                                Spacer()
+                                Text("\(Int(cat.mb.rounded())) MB").monospacedDigit()
+                            }
+                            .font(.caption.monospaced())
+                        }
+                    }
+                    HStack(spacing: 12) {
+                        Button("At peak") { showPeakBreakdown() }
+                            .disabled(!breakdownIsLive)
+                        Button("Current (live)") { showLiveBreakdown() }
+                            .disabled(breakdownIsLive)
+                    }
+                    .font(.footnote)
+                    .padding(.top, 2)
+                }
+                .onAppear {
+                    if breakdownLines.isEmpty { showPeakBreakdown() }
+                }
+
+                // Live peak-memory HUD on the viewfinder (wave-lazy-render). When ON, a small "peak NNN MB"
+                // readout rides the bottom-LEFT of the viewfinder and updates ~twice a second, so a rapid-fire
+                // burst's footprint can be watched live on device. DEBUG-only (the watchdog is). Default OFF.
+                Toggle("Peak memory HUD", isOn: $settings.showPeakMemory)
+                #endif
+
                 Toggle("Capture quality readout", isOn: $settings.showCaptureDebug)
                 Toggle("Camera diagnostic", isOn: $settings.showCameraDiagnostic)
                 Toggle("Shutter latency", isOn: $settings.showShutterLatency)
+
+                // Pause live detection during a burst (wave-suspend-detect — the rapid-fire MEMORY lever).
+                // ON (the default) skips the LIVE PREVIEW overlay detection while a capture burst is being
+                // obscured, freeing its Vision + MobileFaceNet working set for the obscure pass that tips
+                // the process over the Jetsam ceiling; the preview image keeps drawing and capture-time
+                // obscuring is untouched (every captured photo is still fully obscured). OFF restores the
+                // old every-burst-runs-detection behaviour — the A/B baseline. Applies live.
+                Toggle("Pause detection during burst", isOn: $settings.pauseDetectionDuringBurst)
 
                 // Match threshold override (dev-only). Live value label + slider over the calibrated
                 // working band, plus a one-tap reset to the 0.40 default. Re-sourced by the camera on its
@@ -117,7 +215,7 @@ struct SettingsView: View {
             } header: {
                 Text("Developer")
             } footer: {
-                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment. Camera diagnostic shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result. Shutter latency appends the capture time to the build readout. Match threshold is the recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open. Capture threshold is the quality bar a frame must clear to fill an enrolment slot. Lower = fills faster (and accepts softer shots); higher = stricter. Applies live while enrolling. Export roster writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json. Internal builds only.")
+                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment. Camera diagnostic shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result. Shutter latency appends the capture time to the build readout. Pause detection during burst skips the live preview face overlay while a capture burst is being obscured, freeing memory for the obscure pass (captured photos are still fully obscured); turn it off to A/B against the old behaviour. Peak memory is the highest process footprint seen this session — the metric the system uses to decide a memory kill — and it survives a kill so the value is still there after a crash; Reset clears it to the current footprint. Memory breakdown splits the current footprint by category (IOSurface, malloc heap, CoreImage, CGImage, and so on) the same way Instruments' VM Tracker does, so you can see WHICH kind of memory is stuck after a burst without a profiler; Refresh re-walks it. The breakdown is also written to files in the app's Documents (at the peak and periodically) so it can be pulled off the device. Match threshold is the recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open. Capture threshold is the quality bar a frame must clear to fill an enrolment slot. Lower = fills faster (and accepts softer shots); higher = stricter. Applies live while enrolling. Export roster writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json. Internal builds only.")
             }
             #endif
         }
@@ -200,5 +298,21 @@ struct SettingsView: View {
             importResult = "Import failed: \(error.localizedDescription)"
         }
     }
+
+    #if DEBUG
+    /// Load the AT-PEAK breakdown (from the persisted peak file) into the readout — the breakdown that
+    /// explains the "Peak memory" number above it and is identical to what's pulled off-device. Default view.
+    private func showPeakBreakdown() {
+        breakdownIsLive = false
+        breakdownLines = MemoryWatchdog.shared.peakBreakdown().map { (name: $0.name, mb: $0.mb) }
+    }
+
+    /// Walk the VM regions LIVE and show the present moment's breakdown — useful only to inspect a pile that
+    /// is still stuck while the app stays foregrounded (after a crash + relaunch this is just the idle app).
+    private func showLiveBreakdown() {
+        breakdownIsLive = true
+        breakdownLines = MemoryWatchdog.shared.currentBreakdown.categories.map { (name: $0.name, mb: $0.mb) }
+    }
+    #endif
     #endif
 }

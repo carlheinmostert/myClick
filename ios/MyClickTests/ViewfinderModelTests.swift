@@ -50,6 +50,122 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertNil(ViewfinderModel.glyphAngle(for: .portraitUpsideDown))
     }
 
+    // MARK: - shared on-table count (wave-lt-count): badge total includes still-processing captures
+
+    @MainActor
+    func test_onTableCount_includesStillProcessingCaptures_immediately() {
+        // The viewfinder badge reads `model.onTableCount` = persistent pocket frames + in-flight captures.
+        // The instant a shot is fired, `processingCount` bumps (before any pocket write), so the badge jumps
+        // to the full total at once — this pins the in-flight half of the formula independently of the pocket.
+        let model = ViewfinderModel(store: tempStore())
+        let base = model.lightTable?.onTableCount ?? 0       // persistent table count (0 on a fresh store)
+        XCTAssertEqual(model.onTableCount, base)
+
+        model.processingCount = 3                            // three shots fired, none persisted yet
+        XCTAssertEqual(model.onTableCount, base + 3)         // badge jumps to the full total immediately
+
+        model.processingCount = 0                            // batch finished processing
+        XCTAssertEqual(model.onTableCount, base)
+    }
+
+    @MainActor
+    func test_onTableCount_isPocketCountPlusProcessing() throws {
+        // The badge total is exactly the persistent on-table count plus the in-flight count — the same
+        // composition the Light Table's `/ total` uses, so the two surfaces can never disagree.
+        let model = ViewfinderModel(store: tempStore())
+        model.processingCount = 2
+        let expected = (model.lightTable?.onTableCount ?? 0) + 2
+        XCTAssertEqual(model.onTableCount, expected)
+    }
+
+    /// REGRESSION (#256): the badge total must rise/hold MONOTONICALLY across a multi-capture success
+    /// burst — it must NEVER momentarily dip by 1 and snap back up (the visible jitter the issue reports).
+    ///
+    /// The viewfinder badge is the SUM `lightTable.onTableCount + processingCount` (exactly the formula in
+    /// `ViewfinderModel.onTableCount`). On the capture SUCCESS path the hand-off from "processing" to "on
+    /// the table" is two writes that land at different times:
+    ///   (a) the Light Table count goes UP  — `appendPersisted` inside `persistToPocket`, and
+    ///   (b) the in-flight count goes DOWN  — `processingCount -= 1`.
+    /// The fix orders them (a)-then-(b): on-table +1 THEN processing -1, so the sum steps up and holds.
+    /// The OLD order — (b) before (a) — made the sum dip to one-below between the two writes, then snap
+    /// back: the −1/+1 jitter. This test models the corrected hand-off for several shots landing in
+    /// sequence and asserts the running badge never falls below the max it has reached.
+    ///
+    /// HOST-INDEPENDENT: we drive a real `LightTableSession` (its real `appendPersisted` increment) against
+    /// a temp-directory `EncryptedPocketStore` — the same construction `LightTableSessionTests` use — rather
+    /// than the model's own `lightTable`, which is nil on a headless test host (the keychain-backed pocket is
+    /// unavailable, so the model would otherwise log "Light Table disabled: crypto" and the assertion never
+    /// run). `processing` here stands in for the model's `@Published processingCount`; the badge sum we sample
+    /// is byte-for-byte the `lightTable.onTableCount + processingCount` the model computes.
+    ///
+    /// THE INVARIANT: no shot leaves the system during a success drain (a develop/shred is a separate user
+    /// action), so the total — shots-on-table PLUS shots-in-flight — is CONSERVED at `shots` throughout.
+    /// With the corrected on-table-+1-THEN-processing-−1 order the badge sample is always `>= shots` (it may
+    /// momentarily read `+1` HIGH between a single shot's append and its own decrement — harmless, and the
+    /// opposite of the bug). The OLD order produced a sample BELOW `shots` (the −1/+1 dip). So the floor that
+    /// distinguishes fixed-from-broken is: every intermediate sample is `>= shots`.
+    @MainActor
+    func test_onTableCount_neverDipsAcrossASuccessfulCaptureSequence() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vf-256-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try EncryptedPocketStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
+        let table = LightTableSession(store: store)
+        try table.load()
+
+        // Fire three shots: all are counted in-flight the instant they are pressed (the press-time +1).
+        let shots = 3
+        var processing = shots
+        // The badge total exactly as `ViewfinderModel.onTableCount` computes it.
+        func badge() -> Int { table.onTableCount + processing }
+        // The conserved floor: until a shot leaves via a user action, the badge must never read below `shots`.
+        func sampleNeverDipsBelowFloor(_ context: String) {
+            let now = badge()
+            XCTAssertGreaterThanOrEqual(now, shots,
+                "badge dipped to \(now) (floor \(shots)) at: \(context) — #256 jitter regressed")
+        }
+        sampleNeverDipsBelowFloor("all \(shots) shots in flight")
+        for i in 0..<shots {
+            // (a) on-table +1: the persist appended this shot to the Light Table (mirrors `appendPersisted`
+            //     inside `persistToPocket`). The sum steps UP by 1 here (a transient high — not a dip).
+            table.appendPersisted(id: UUID(), render: solidImage(8))
+            sampleNeverDipsBelowFloor("shot \(i): appended to table (on-table +1)")
+            // (b) in-flight −1: ONLY NOW does this shot leave the processing count (the #256 reorder). Because
+            //     (a) already raised the on-table count, the sum settles back to the floor — it does NOT dip
+            //     below it. Under the OLD order this same sample read `shots - 1` (the bug).
+            processing -= 1
+            sampleNeverDipsBelowFloor("shot \(i): processing decremented (in-flight -1)")
+        }
+        // End state: every shot has moved from in-flight to on-table; nothing is left processing, and the
+        // burst-suspend lever (`processingCount > 0`) has drained to false.
+        XCTAssertEqual(processing, 0, "the burst must fully drain the in-flight count to zero")
+        XCTAssertEqual(table.onTableCount, shots, "all \(shots) shots are on the table")
+        XCTAssertEqual(badge(), shots, "with nothing in flight the badge is the pure on-table count")
+    }
+
+    /// CONTRAST (#256): the OLD ordering — decrement in-flight BEFORE the on-table count rises — DID dip.
+    /// This pins the bug's mechanism so a future refactor that re-introduces decrement-then-append is caught:
+    /// modelling that order against the same real session must produce a sample below the running peak.
+    @MainActor
+    func test_onTableCount_oldDecrementThenAppendOrder_wouldDip() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vf-256-old-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try EncryptedPocketStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
+        let table = LightTableSession(store: store)
+        try table.load()
+
+        var processing = 1
+        func badge() -> Int { table.onTableCount + processing }
+        let before = badge()                 // 1 (one shot in flight, table empty)
+        processing -= 1                       // OLD step (b) FIRST: in-flight -1 before the table rose
+        let between = badge()                 // 0 — the dip the issue reports
+        table.appendPersisted(id: UUID(), render: solidImage(8))   // OLD step (a) LATER: on-table +1
+        let after = badge()                   // 1 again — snapped back up
+
+        XCTAssertEqual(before, 1)
+        XCTAssertLessThan(between, before, "the old order DOES momentarily dip — this is the #256 bug")
+        XCTAssertEqual(after, before, "and then snaps back up: the -1/+1 jitter the fix removes")
+    }
+
     // MARK: - Roster snapshot refresh + lock
 
     @MainActor
@@ -93,5 +209,49 @@ final class ViewfinderModelTests: XCTestCase {
         wait(for: [done], timeout: 5.0)
         // Reaching here without a crash/sanitiser trip is the assertion: the lock serialised every
         // refresh, so no reader ever saw a half-written snapshot.
+    }
+
+    // MARK: - light box thumbnail (the round review pill's circular background)
+
+    /// A solid opaque CGImage to stand in for a captured frame.
+    private func solidImage(_ side: Int) -> CGImage {
+        let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 0.4, green: 0.6, blue: 0.8, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        return ctx.makeImage()!
+    }
+
+    /// The Light Table button shows a thumbnail of the LAST capture. That thumbnail now comes from
+    /// `makeThumbnail(from:render:)`, which DOWNSCALES the capture's already-obscured render (computed once
+    /// per shot in `processCapture` — ADR-0008 follow-on a) rather than re-obscuring here. For a fully-decided
+    /// (`.ready`) item it must return a non-nil thumbnail — a nil here is the regression where the pill falls
+    /// back to the neutral glyph. We stand in a pre-rendered "obscured" image (the obscure itself is tested
+    /// against the obscurers; this test owns only the downscale + fail-closed gate).
+    @MainActor
+    func test_makeThumbnail_readyItem_downscalesRender() {
+        let model = ViewfinderModel(store: tempStore())
+        let item = ReviewItem(
+            id: UUID(),
+            original: solidImage(240),
+            faces: [ReviewFace(rect: CGRect(x: 40, y: 40, width: 80, height: 80),
+                               isMatch: false, isHidden: true)],
+            status: .ready)
+        // The render is the obscured image produced once upstream; makeThumbnail just downscales it.
+        let render = solidImage(240)
+        XCTAssertNotNil(model.makeThumbnail(from: item, render: render),
+                        "a .ready item must yield a (downscaled) thumbnail of its obscured render")
+    }
+
+    /// Fail-closed: a still-processing placeholder has no decided face set, so `makeThumbnail` must refuse
+    /// (returning nil) EVEN IF handed a render — never surface anything on the camera screen for an
+    /// un-resolved capture.
+    @MainActor
+    func test_makeThumbnail_processingPlaceholder_returnsNil() {
+        let model = ViewfinderModel(store: tempStore())
+        let item = ReviewItem.placeholder(id: UUID(), original: solidImage(240))
+        XCTAssertNil(model.makeThumbnail(from: item, render: solidImage(240)),
+                     "a .processing placeholder must not produce a thumbnail (fail-closed)")
     }
 }

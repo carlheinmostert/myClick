@@ -1,0 +1,481 @@
+import SwiftUI
+
+/// The Light Table's model: a persistent, pocket-backed session. No camera, no
+/// view chrome. Power on/off is view presentation; this owns the frames + decisions.
+@MainActor
+final class LightTableSession: ObservableObject {
+    @Published private(set) var frames: [LightTableFrame] = []
+    /// The inspected/centred negative's index in the strip. Moving it slides the HYDRATION WINDOW
+    /// (wave-lazy-render): on every change the session hydrates frames entering `currentIndex ±
+    /// hydrationWindowRadius` (loads their full render from the pocket, async) and dehydrates those leaving it
+    /// (drops the in-memory full render — the disk pocket still holds it). So in-memory full renders are O(window)
+    /// ≈ 11, regardless of whether the table holds 28 or 800 photos.
+    @Published var currentIndex: Int = 0 {
+        didSet { if currentIndex != oldValue { reconcileHydrationWindow() } }
+    }
+
+    /// How many frames either side of `currentIndex` keep a HYDRATED full render in memory (wave-lazy-render).
+    /// The inspected frame plus this many either side = up to `2·radius + 1` full renders held at once (≈ 11 at
+    /// radius 5). Pre-hydrating ±radius means scrolling WITHIN the window is instant (no disk stall); memory stays
+    /// bounded because frames beyond it are dehydrated. A named constant so the memory/latency trade is tunable.
+    static let hydrationWindowRadius = 5
+
+    /// The set of in-flight async hydration loads, keyed by frame id, so a frame that leaves the window before
+    /// its load finishes can be skipped on completion (and a re-entry doesn't double-load).
+    private var hydrating: Set<UUID> = []
+
+    /// Whether the Light Table SURFACE is on screen (wave-lazy-render). Hydration only runs while it is — so a
+    /// rapid CAPTURE burst, with the user on the viewfinder (surface inactive), hydrates NOTHING: captured frames
+    /// land thumbnail-only and burst memory stays flat. The view sets this true when it warms up and false when it
+    /// powers down; powering down dehydrates every frame (drops all in-memory full renders). Default false so a
+    /// freshly-constructed session (the camera's, alive for the whole app lifetime) holds no full renders until
+    /// the table is actually opened.
+    private var surfaceActive = false
+
+    /// Mark the Light Table surface active / inactive (wave-lazy-render). Activating hydrates the window around
+    /// the current index; deactivating dehydrates EVERY frame so closing the table releases all full renders back
+    /// to O(0). Called by `LightTableView` on warm-up / power-down (and on disappear, belt-and-braces).
+    func setSurfaceActive(_ active: Bool) {
+        guard active != surfaceActive else { return }
+        surfaceActive = active
+        if active {
+            reconcileHydrationWindow()
+        } else {
+            dehydrateAll()
+            // Closing the table resets MANUAL OBSCURE mode to OFF so a reopen never lands in placement mode
+            // (browsing is the safe default). `showMarkers` is sticky — its default-ON footprint is harmless
+            // and a user who hid it for one session can keep it hidden without it costing privacy.
+            manualObscureMode = false
+        }
+    }
+    /// A user-facing message for the most recent failed action; nil when there's nothing to surface.
+    /// The view shows it as a banner and clears it (tap or auto-dismiss).
+    @Published var lastError: String?
+
+    /// Light Table "manual obscure mode" — the floating tool pill's MANUAL OBSCURE toggle. SHARED across the
+    /// strip and the loupe (one mode for the whole Light Table, NOT one per surface), which is why it lives
+    /// on the session both surfaces already hold rather than as view `@State` (the loupe is `.id`-reminted on
+    /// every page/open). While ON, an empty-image touch PLACES a manual obscure mask; while OFF it just
+    /// browses / pans / zooms. The mode GATE is the fix for the existing bug where a manual mask drops
+    /// accidentally while browsing zoomed (placement used to have no mode and competed with pan). Read LIVE by
+    /// the pill toggle (never cached). Defaults OFF (browsing is the common case); reset to OFF whenever the
+    /// surface deactivates so reopening the table never starts in placement mode.
+    @Published var manualObscureMode: Bool = false
+
+    /// Light Table "markers visible" — the floating tool pill's MARKERS toggle. SHARED across strip + loupe.
+    /// Shows the obscuring FOOTPRINT (the marker stroke around where a face was caught) only; it NEVER reveals
+    /// the face underneath (fail-closed, and distinct from the per-face "Show anyway" reveal). It gates the
+    /// stroke's visibility, never a face's `isHidden`, so hiding markers can't un-obscure anyone. Read LIVE by
+    /// the pill toggle. Defaults ON (the footprint is informative and privacy-safe).
+    @Published var showMarkers: Bool = true
+
+    private var pendingShred: Set<UUID> = []
+    private let store: EncryptedPocketStore
+
+    /// The "Who is this?" teach collaborator (item 52, PROTOCOL §4.7) — the SAME `FaceCorrecting` the
+    /// in-memory review tray drives, threaded here so the LIVE review surface (`LightTableInspectEditor`)
+    /// can identify-and-teach a wrongly-obscured face against the pocket frame's decrypted original, not
+    /// only the degraded `ReviewView` fallback. nil disables identify entirely (the inspect editor then
+    /// keeps the plain reveal toggle, and `rosterMembers` is empty) — so existing constructions and tests
+    /// that don't wire it are unchanged. When present it teaches the named member's profile from a corrected
+    /// crop via the d1 core, exactly as `ReviewQueue` does.
+    private let correction: (any FaceCorrecting)?
+    /// Live snapshot of the roster members (id + name) for the inspect editor's "Who is this?" picker — only
+    /// EXISTING people, so the picker can never offer "add a new person" (the never-mint guarantee, §4.7
+    /// step 1). Returns [] when no correction collaborator is wired.
+    private let rosterMembersProvider: () -> [(id: UUID, name: String)]
+
+    /// The obscurer + reverse-detector used by STRIP single-tap manual placement (Fix 3) — the SAME pair the
+    /// loupe's `LightTableInspectEditor` and the review tray use, so a strip-placed mask is byte-identical to one
+    /// placed in the loupe (and so the loupe, on a later open, just edits the same persisted region). Injectable
+    /// for tests; the production defaults are the real Segmentation obscurer + the real tiered face capture.
+    private let obscurer: any ImageObscuring
+    private let manualCapture: ManualFaceCapture
+
+    init(store: EncryptedPocketStore,
+         correction: (any FaceCorrecting)? = nil,
+         rosterMembers: @escaping () -> [(id: UUID, name: String)] = { [] },
+         obscurer: any ImageObscuring = SegmentationObscurer(),
+         manualCapture: ManualFaceCapture = ManualFaceCapture()) {
+        self.store = store
+        self.correction = correction
+        self.rosterMembersProvider = rosterMembers
+        self.obscurer = obscurer
+        self.manualCapture = manualCapture
+    }
+
+    /// Frames the surface should show — excludes those mid-undo-window. This is the WHOLE table (undecided
+    /// + kept), the count the home pill on the viewfinder reads; its semantics are load-bearing for tests
+    /// and UI and must not change. The darkroom split below derives from it.
+    var visibleFrames: [LightTableFrame] { frames.filter { !pendingShred.contains($0.id) } }
+    var keeperCount: Int { visibleFrames.filter { $0.isKept }.count }
+
+    /// The frames STILL ON THE TABLE, in CAPTURE ORDER (wave-lt-count). This is exactly `visibleFrames`
+    /// (undecided + kept, excluding the mid-undo-window shreds) — `frames` is kept sorted by `displayOrder`
+    /// (= capture order) by load / append / splice, so this preserves that order. A frame leaves this set
+    /// only when it is shredded (`confirmShred`) or developed (`develop` removes the stamped frames); a keep
+    /// leaves it here (it just moves to the drying line). `onTableCount` is the persistent half of the shared
+    /// on-table total the viewfinder badge and the Light Table `/ total` both read; `onTableIndex1Based(of:)`
+    /// gives a frame's plain capture-order position within it for the `index / total` label.
+    var onTableFrames: [LightTableFrame] { visibleFrames }
+    var onTableCount: Int { visibleFrames.count }
+
+    /// This frame's 1-based position in capture order among the photos still on the table, or nil if it is
+    /// not on the table (shredded / developed / mid-undo). Used for the `index / total` numbering label.
+    func onTableIndex1Based(of id: UUID) -> Int? {
+        onTableFrames.firstIndex(where: { $0.id == id }).map { $0 + 1 }
+    }
+
+    /// The plain `index / total` numbering string the Light Table plate / loupe chip shows (wave-lt-count).
+    /// Pure and testable, separate from the SwiftUI view that renders it: `index` is the frame's 1-based
+    /// capture-order position on the table, `total` the SHARED on-table count (persistent + still-processing).
+    static func onTableLabel(index: Int, total: Int) -> String { "\(index) / \(total)" }
+
+    /// The NEGATIVES strip: undecided frames only (mirroring `visibleFrames`'s pendingShred exclusion), IN
+    /// STRIP ORDER. `currentIndex` pages THIS array — a kept print has left the strip, so it can't be the
+    /// centred negative. Shrinks on a keep, grows on a take-back; `clampIndex()` keeps the index in range. The
+    /// order is `frames`' order, which `load`/`appendPersisted`/`unkeepSplice` keep sorted by `displayOrder`
+    /// (issue #153 item 2), so the strip reads the same after a reopen.
+    var negativeFrames: [LightTableFrame] {
+        frames.filter { $0.state == .undecided && !pendingShred.contains($0.id) }
+    }
+
+    /// The DRYING LINE: kept (stamped) frames, hanging as pegged prints (again excluding pendingShred), in the
+    /// same strip order. The clothesline scrubs through these; switch-off develops them and clears the line.
+    var keptFrames: [LightTableFrame] {
+        frames.filter { $0.state == .stamped && !pendingShred.contains($0.id) }
+    }
+
+    func load() throws {
+        frames = try store.loadAll().map(LightTableFrame.init).sorted { $0.displayOrder < $1.displayOrder }
+        // `clampIndex()` re-reconciles the hydration window: frames load thumbnail-only above (no full renders
+        // decoded on load, even for an 800-photo table); when the surface is active the window then hydrates a
+        // bounded ±radius set around the current index asynchronously.
+        clampIndex()
+    }
+
+    /// Append ONE just-persisted capture to the in-memory `frames` without re-reading the disk. The
+    /// store write (`putUndecided`) is the source of truth on disk; this keeps the open surface's
+    /// in-memory view in sync cheaply. Mirrors the in-place-patch discipline below — a single new
+    /// capture must NOT trigger a full `load()` (which re-decrypts + re-decodes the WHOLE pocket on the
+    /// main actor, O(table size); that heavy reload on the capture hot path is exactly the shutter
+    /// regression this method exists to avoid). The render passed is the obscured image the store
+    /// already wrote — never the raw original. `createdAt` orders the frame in the strip; on the next
+    /// real `load()` it reconciles to the store's exact value, so a best-effort capture-time stamp is
+    /// acceptable here. `state` is `.undecided` for a fresh capture (it lands in the negatives strip).
+    /// Re-clamps `currentIndex` against the grown strip. @MainActor: it mutates the @Published `frames`.
+    ///
+    /// `displayOrder` (issue #153 item 2) lands the new frame at the END of the strip order. When the caller
+    /// knows the store-assigned value it passes it; otherwise (the default) we mint an end-of-order key one
+    /// stride past the current in-memory maximum so the append lands last in the strip, exactly as the store's
+    /// own end-of-order assignment will on the next real `load()` (which reconciles to the store's exact value).
+    ///
+    /// THUMBNAIL-ONLY ON APPEND (wave-lazy-render — the burst-crash fix). The full obscured `render` the caller
+    /// produced is downscaled to a thumbnail and the frame lands holding ONLY that — its full render is NOT kept
+    /// in memory. During a rapid CAPTURE burst the Light Table is not being scrolled (the user is on the
+    /// viewfinder), so no hydration runs and the captured frames pile up as thumbnails only — bounded memory,
+    /// no accumulation of 48 MB full renders. The full render is already persisted to the pocket by the store
+    /// write that preceded this call, so opening + scrolling the table hydrates it on demand from disk.
+    func appendPersisted(id: UUID, render: CGImage, state: PocketState = .undecided,
+                         createdAt: Date = Date(), faces: [FaceRecord] = [],
+                         displayOrder: Double? = nil) {
+        let order = displayOrder
+            ?? PocketOrder.appendOrder(after: frames.map(\.displayOrder), now: createdAt.timeIntervalSince1970)
+        let item = PocketItem(id: id, thumbnail: EncryptedPocketStore.thumbnail(of: render), state: state,
+                              createdAt: createdAt, faces: faces, displayOrder: order)
+        frames.append(LightTableFrame(item))
+        frames.sort { $0.displayOrder < $1.displayOrder }
+        // `clampIndex()` re-reconciles the window. A fresh append can shift which frames fall inside it if the
+        // table is OPEN (e.g. a capture while inspecting); during a burst on the viewfinder the surface is
+        // inactive so this hydrates NOTHING — the burst frames stay thumbnail-only and memory stays flat.
+        clampIndex()
+    }
+
+    // Mutators persist via the store, then patch the in-memory `frames` array in place rather than
+    // calling `load()` — `load()` re-decrypts and re-decodes every frame on the main actor (O(table
+    // size) per gesture). Patching keeps the visible state in sync without touching the disk-backed
+    // frames that didn't change.
+
+    func keep(_ id: UUID) throws {
+        try store.stamp(id)
+        if let i = frames.firstIndex(where: { $0.id == id }) { frames[i].state = .stamped }
+        // The kept frame just left the negatives strip (it now hangs on the line), so the strip shrank —
+        // re-clamp `currentIndex` against the smaller `negativeFrames`.
+        clampIndex()
+    }
+
+    func unkeep(_ id: UUID) throws {
+        try store.unstamp(id)
+        if let i = frames.firstIndex(where: { $0.id == id }) { frames[i].state = .undecided }
+        // The taken-back frame re-entered the negatives strip, so it grew — re-clamp (the caller then
+        // sets `currentIndex` to the returned frame's slot to fly it back to centre).
+        clampIndex()
+    }
+
+    /// SPLICE-WHERE-YOU-ARE take-back (issue #153 item 1): bring the kept print back into the negatives strip
+    /// at a CHOSEN strip position rather than its original capture slot. The returning frame is spliced between
+    /// the two negatives whose strip-order keys straddle `order` — so it lands adjacent to wherever the user is
+    /// viewing — and that new `displayOrder` is PERSISTED (in memory + on disk via the store) so the curated
+    /// order survives a reopen. `order` is computed by the caller from the surrounding negatives' keys
+    /// (`PocketOrder.spliceOrder`). Returns the index the spliced frame now occupies in `negativeFrames`, so
+    /// the host can fly it to centre.
+    @discardableResult
+    func unkeepSplice(_ id: UUID, order: Double) throws -> Int? {
+        try store.unstamp(id)
+        try store.setOrder(id, order)
+        if let i = frames.firstIndex(where: { $0.id == id }) {
+            frames[i].state = .undecided
+            frames[i].displayOrder = order
+        }
+        // Re-sort so the spliced frame sits at its new strip position; the negatives projection follows.
+        frames.sort { $0.displayOrder < $1.displayOrder }
+        clampIndex()
+        return negativeFrames.firstIndex(where: { $0.id == id })
+    }
+
+    /// The strip-order keys of the two negatives that would straddle a splice at `targetIndex` in the CURRENT
+    /// `negativeFrames` (before the returning print joins): the key just below and just above the slot. The
+    /// take-back uses these to compute the spliced `displayOrder` (issue #153 item 1) so the returning print
+    /// lands between them. `targetIndex` is clamped to `[0, count]` — `count` means "after the last negative".
+    func spliceNeighbourOrders(at targetIndex: Int) -> (lower: Double?, upper: Double?) {
+        let negs = negativeFrames
+        let i = min(max(0, targetIndex), negs.count)
+        let lower = i > 0 ? negs[i - 1].displayOrder : nil
+        let upper = i < negs.count ? negs[i].displayOrder : nil
+        return (lower, upper)
+    }
+
+    /// Start the undo window: the frame leaves the strip but is not yet shredded.
+    func requestShred(_ id: UUID) {
+        pendingShred.insert(id)
+        objectWillChange.send()
+        clampIndex()
+    }
+
+    /// Undo: bring the frame back; nothing was destroyed.
+    func cancelShred(_ id: UUID) {
+        pendingShred.remove(id)
+        objectWillChange.send()
+    }
+
+    /// The window elapsed: make the crypto-shred permanent.
+    func confirmShred(_ id: UUID) throws {
+        pendingShred.remove(id)
+        try store.shred(id)
+        frames.removeAll { $0.id == id }
+        clampIndex()
+    }
+
+    /// Develop: print the grease-penciled keepers to Apple Photos (the store's commit).
+    /// Keepers leave the table (originals shredded); undecided frames stay.
+    func develop(using saver: PhotoSaving) async throws {
+        try await store.commit(using: saver)
+        // Commit develops the stamped frames and shreds their originals; undecided frames stay — so
+        // dropping the stamped frames from `frames` mirrors the store without a full reload.
+        frames.removeAll { $0.state == .stamped }
+        clampIndex()
+    }
+
+    /// The original, for entering inspect / face-fix on a persisted frame.
+    func original(of id: UUID) throws -> CGImage { try store.decryptOriginal(id) }
+
+    /// The FULL-RES obscured render for a persisted frame, decrypted on demand (wave-lazy-render). The loupe and
+    /// the animation snapshots use this when a frame's full render is not already hydrated. Never the raw
+    /// original (privacy / fail-closed).
+    func render(of id: UUID) throws -> CGImage { try store.decryptRender(id) }
+
+    /// Persist a manual face-fix (re-obscured render + corrected faces). The store re-writes BOTH the full render
+    /// blob and the thumbnail blob; here we patch the in-memory frame to match — the new thumbnail always (so the
+    /// strip plate reflects the fix even when dehydrated) and the hydrated full render only if the frame is
+    /// currently in-window (wave-lazy-render). A face-fix is always performed on the inspected frame, which is
+    /// in-window, so the full render is normally patched too.
+    func applyFaceFix(id: UUID, render: CGImage, faces: [ReviewFace]) throws {
+        let records = faces.map(FaceBridge.record)
+        try store.update(id, render: render, faces: records)
+        if let i = frames.firstIndex(where: { $0.id == id }) {
+            frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: render)
+            frames[i].faces = records
+            // Keep the hydrated full render in sync only when the frame is in-window (it holds one). If it is
+            // dehydrated, leave it nil — the persisted disk render is the new one, and a future hydrate brings it.
+            if frames[i].render != nil { frames[i].render = render }
+        }
+    }
+
+    /// Whether a frame can accept a strip-placed manual mask: a recognised id whose original is still decryptable.
+    /// Pure read used by the view to gate the single-tap (so a tap on a frame we can't decrypt is a clean no-op,
+    /// never a fake or a leak).
+    func canPlaceManualMask(on id: UUID) -> Bool { frames.contains { $0.id == id } }
+
+    /// STRIP single-tap manual-obscure placement (Fix 3 — Carl's locked "option B"). Drops a COARSE, CENTERED
+    /// manual mask on the frame WITHOUT opening the loupe, reusing the EXACT model the loupe uses so the loupe
+    /// (on a later double-tap) edits the SAME persisted region:
+    ///   1. decrypt the in-memory original (Flow A — never written),
+    ///   2. reverse-detect a hidden, blur-only manual `ReviewFace` at the image CENTRE (the tiered
+    ///      `ManualFaceCapture` chain — a real face there is snapped to, else a default ellipse; always obscures),
+    ///   3. re-obscure the original with the full hidden-face set, and
+    ///   4. persist the re-obscured render + faces via `applyFaceFix` (rewrites the render + thumbnail blobs).
+    ///
+    /// FAIL-CLOSED, end to end: a decrypt failure or a re-obscure failure places NOTHING and persists NOTHING —
+    /// the clear original is never surfaced and the frame keeps its previous obscured render. The new mask is
+    /// `isHidden: true` from birth (blur-only, no embedding — manual masks hide, they never recognise), so the
+    /// placement can only ADD obscuring, never reveal a face. A centre placement (not a tap-located one) is the
+    /// deliberate coarse default: the zoomed-out strip thumbnail is `scaledToFill` (cropped), so a precise tap
+    /// un-projection isn't reliable there — the user fine-tunes position in the loupe (double-tap), where the
+    /// same persisted region is already shown. Returns true if a mask was placed + persisted, false on any
+    /// fail-closed bail (the caller surfaces nothing extra; `lastError` carries the reason on a real failure).
+    @discardableResult
+    func placeManualMaskCentered(on id: UUID) -> Bool {
+        guard frames.contains(where: { $0.id == id }) else { return false }
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't open that photo to add a blur. Nothing was changed."
+            print("[LightTable] strip place: could not decrypt original for \(id): \(error). No mask placed.")
+            return false
+        }
+        // Reverse-detect at the image CENTRE, reusing the loupe's tiered capture (snaps to a real face there if
+        // present, else a default ellipse — always something obscured). The face is hidden + blur-only by
+        // construction (`ManualFaceCapture` returns `.manual`, isHidden true), so this only ever adds obscuring.
+        let centre = CGPoint(x: CGFloat(original.width) / 2, y: CGFloat(original.height) / 2)
+        let newFace = manualCapture.face(atImagePoint: centre, in: original)
+        var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
+        faces.append(newFace)
+        let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
+        guard let render = obscurer.obscure(original, blurring: hiddenRects) else {
+            lastError = "Couldn't add the blur to that photo. Nothing was changed."
+            print("[LightTable] strip place: re-obscure failed for \(id). No mask placed (fail-closed).")
+            return false
+        }
+        do {
+            try applyFaceFix(id: id, render: render, faces: faces)
+            return true
+        } catch {
+            lastError = "Couldn't save the blur to that photo. Nothing was changed."
+            print("[LightTable] strip place: applyFaceFix failed for \(id): \(error). No mask persisted.")
+            return false
+        }
+    }
+
+    // MARK: - "Who is this?" correction on the live surface (item 52, PROTOCOL §4.7)
+
+    /// The EXISTING roster members the inspect editor's "Who is this?" picker offers (id + name). Only ever
+    /// existing people — there is NO "add a new person" entry — so a correction can only re-label among
+    /// already-consented members and never mints a biometric for a non-consenting subject (§4.7 step 1).
+    /// Empty when no correction collaborator is wired (the inspect editor then keeps the plain reveal toggle).
+    func rosterMembers() -> [(id: UUID, name: String)] { rosterMembersProvider() }
+
+    /// Identify a wrongly-obscured face as roster member `personID`, teaching that member's profile from the
+    /// tapped face crop on the IN-MEMORY decrypted `original` (item 52, PROTOCOL §4.7). The exact ReviewQueue
+    /// teach contract, run against the inspect editor's working copy: teach FIRST (its outcome gates the
+    /// un-blur), then for every CONFIRMED-face outcome the caller un-blurs the face in this frame; the one
+    /// exception is `.notConfirmed` (proximity guard, spec §14) where nothing is taught AND nothing is
+    /// un-blurred. The un-blur lives in the editor (it owns `editFaces` / the re-obscure / the persist), so
+    /// this returns only the outcome — the same enum `ReviewView` maps to its honest notes — and the editor
+    /// drives the reveal + persist. A guarded no-op (`.noop`) when no correction collaborator is wired.
+    func identify(faceRect: CGRect, in original: CGImage, asPersonID personID: UUID) -> ReviewQueue.IdentifyOutcome {
+        guard let correction else { return .noop }
+        let name = rosterMembersProvider().first(where: { $0.id == personID })?.name ?? ""
+        // Teach against the in-memory original (Flow A — never written): crop -> confirm the tapped face ->
+        // score -> align -> embed -> zero the crop -> fold into the member's set. The outcome decides whether
+        // the editor un-blurs (every confirmed-face case) or leaves the blur in place (`.faceNotConfirmed`).
+        switch correction.teach(personID: personID, faceRect: faceRect, in: original) {
+        case .taught:           return .taughtAndUnblurred
+        case .faceNotConfirmed: return .notConfirmed(name: name)
+        case .storageFailed:    return .storageFailed(name: name)
+        case .tooPoorToLearn, .unknownPerson:
+            // `.unknownPerson` should never occur (the picker only offers existing members); reported the
+            // same honest way rather than crashing (fail-loud, no silent swallow). Either way the profile was
+            // not improved this time — but the face still un-blurs.
+            return .unblurredOnly(name: name)
+        }
+    }
+
+    /// `currentIndex` pages the NEGATIVES strip, so it is clamped against `negativeFrames` (not the whole
+    /// `visibleFrames` table). Called after every load / keep / unkeep / shred / develop so the centred
+    /// negative is always a valid undecided frame.
+    ///
+    /// NOTE: this is called after EVERY membership change (load / keep / unkeep / shred / develop / append), so
+    /// it always re-reconciles the hydration window (wave-lazy-render): a keep/shred shifts which frames sit
+    /// inside `currentIndex ± radius` even when the index value itself doesn't move. If the clamp DOES move the
+    /// index, the `didSet` reconcile and this one coincide — both idempotent, so the double call is harmless.
+    private func clampIndex() {
+        if currentIndex >= negativeFrames.count { currentIndex = max(0, negativeFrames.count - 1) }
+        reconcileHydrationWindow()
+    }
+
+    // MARK: - hydration window (wave-lazy-render — the rapid-fire-burst memory fix)
+
+    /// THE PURE WINDOW FUNCTION (wave-lazy-render). Given a strip `count`, the centred `index`, and the window
+    /// `radius`, return the set of strip positions whose full render should be HYDRATED: `index ± radius`,
+    /// clamped to `[0, count)`. Pure + deterministic so the window policy is unit-testable with no store, no
+    /// images, no async — the session below maps these positions to frame ids and drives the load/drop. An empty
+    /// strip (`count == 0`) or a negative index yields the empty set.
+    static func hydrationWindow(count: Int, index: Int, radius: Int) -> Set<Int> {
+        guard count > 0 else { return [] }
+        let lo = max(0, index - radius)
+        let hi = min(count - 1, index + radius)
+        guard lo <= hi else { return [] }
+        return Set(lo...hi)
+    }
+
+    /// Reconcile the in-memory hydration window to the current index (wave-lazy-render). HYDRATE frames newly
+    /// inside `currentIndex ± hydrationWindowRadius` of the NEGATIVES strip (kick off an async render load),
+    /// DEHYDRATE frames now outside it (drop their in-memory full render — the disk pocket still holds it, so this
+    /// writes nothing). A no-op while the surface is inactive (the burst case): captured frames stay
+    /// thumbnail-only and burst memory stays flat. The window indexes the `negativeFrames` strip (the same strip
+    /// `currentIndex` pages); kept (drying-line) frames are dehydrated — the take-back snapshot loads their render
+    /// on demand. Idempotent: re-running with the same index hydrates/dehydrates nothing new.
+    private func reconcileHydrationWindow() {
+        guard surfaceActive else { return }
+        let negatives = negativeFrames
+        let windowPositions = Self.hydrationWindow(count: negatives.count, index: currentIndex,
+                                                   radius: Self.hydrationWindowRadius)
+        let windowIDs = Set(windowPositions.map { negatives[$0].id })
+
+        // DEHYDRATE: any frame holding a full render that is no longer in the window (negatives outside it, and
+        // every kept frame) drops it. The pocket on disk is untouched.
+        for i in frames.indices where frames[i].render != nil && !windowIDs.contains(frames[i].id) {
+            frames[i].render = nil
+        }
+        // HYDRATE: in-window negatives that are not yet hydrated (and not already loading) kick off an async load.
+        for id in windowIDs {
+            guard let i = frames.firstIndex(where: { $0.id == id }),
+                  frames[i].render == nil, !hydrating.contains(id) else { continue }
+            hydrate(id)
+        }
+    }
+
+    /// Load one frame's full render from the pocket asynchronously and patch it into the in-memory frame — but
+    /// only if the frame is STILL in the window when the load completes (wave-lazy-render). The decrypt runs off
+    /// the main actor (it is AES-decrypt + JPEG-decode of a 12-megapixel image); the patch hops back to the main
+    /// actor. On a load failure (e.g. the frame raced a shred) the frame simply stays on its thumbnail placeholder
+    /// — never the raw original (privacy / fail-closed).
+    private func hydrate(_ id: UUID) {
+        hydrating.insert(id)
+        let store = self.store
+        Task.detached(priority: .userInitiated) {
+            let render = try? store.decryptRender(id)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.hydrating.remove(id)
+                guard let render else { return }   // load failed / shredded — keep the thumbnail placeholder
+                // Only adopt the render if the frame is STILL in the window (the index may have moved past it
+                // while the load ran). Re-derive the window rather than trusting a stale set.
+                guard self.surfaceActive else { return }
+                let negatives = self.negativeFrames
+                let windowPositions = Self.hydrationWindow(count: negatives.count, index: self.currentIndex,
+                                                           radius: Self.hydrationWindowRadius)
+                let stillInWindow = windowPositions.contains { negatives[$0].id == id }
+                guard stillInWindow, let i = self.frames.firstIndex(where: { $0.id == id }) else { return }
+                self.frames[i].render = render
+            }
+        }
+    }
+
+    /// Drop EVERY in-memory full render (wave-lazy-render) — the surface powered down, so the window is empty.
+    /// The disk pocket is untouched; reopening re-hydrates the window.
+    private func dehydrateAll() {
+        for i in frames.indices where frames[i].render != nil { frames[i].render = nil }
+    }
+}

@@ -59,6 +59,13 @@ final class ReviewQueue: ObservableObject {
     /// `ViewfinderModel.processingCount` already tracks (issue #40).
     var readyCount: Int { items.lazy.filter { $0.status == .ready }.count }
 
+    #if DEBUG
+    /// DEBUG burst-leak diagnosis: how many tray items still hold a full-res decoded original in memory.
+    /// `releaseOriginal` should keep this near the in-flight cap; if it climbs with a burst the originals are
+    /// being retained (a copy survives `releaseOriginal`). Read by `RetentionProbe`.
+    var liveOriginalCount: Int { items.lazy.filter { $0.original != nil }.count }
+    #endif
+
     func enqueue(_ item: ReviewItem) { items.append(item) }
 
     // MARK: - Asynchronous capture pipeline (issue #40)
@@ -83,8 +90,13 @@ final class ReviewQueue: ObservableObject {
     /// exception-driven control flow. The `currentIndex` is re-clamped in case the array changed.
     func resolve(id: UUID, with resolved: ReviewItem) {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
-        var ready = resolved
-        ready.status = .ready
+        // BURST-MEMORY LEAK FIX: keep the SLOT's id (the `captureID` this card was enqueued under), NOT the
+        // pipeline's freshly-minted `ReviewItem(id: UUID(), …)`. `releaseOriginal`/`markFailed` are keyed by the
+        // captureID; if resolve adopts the pipeline's UUID the card can no longer be found by captureID, so the
+        // post-persist `releaseOriginal(captureID)` silently no-ops and the ~48 MB decoded original is never
+        // freed — across a burst that stacks ~one full-res original per shot (≈1.5 GB CoreImage) into a Jetsam.
+        var ready = ReviewItem(id: id, original: resolved.original, faces: resolved.faces, status: .ready)
+        ready.recognitionUnavailable = resolved.recognitionUnavailable
         items[i] = ready
         clampIndex()
     }
@@ -99,6 +111,27 @@ final class ReviewQueue: ObservableObject {
         // holding it. Rebuild the item with a nil original and `.failed` status.
         items[i] = ReviewItem(id: items[i].id, original: nil, faces: [], status: .failed)
         clampIndex()
+    }
+
+    /// Release the in-memory decoded original from a `.ready` tray item once it has been SUCCESSFULLY
+    /// persisted to the encrypted pocket (the Light Table's on-disk store). After persist succeeds the
+    /// obscured render AND the encrypted original both live on disk, so the ~48 MB full-res decode held
+    /// here in RAM is redundant — and during a rapid burst it is exactly what stacks up (~48 MB per
+    /// `.ready` shot) and tips the process over Jetsam. Dropping it the instant the pocket has the frame
+    /// bounds the resident decoded originals to the in-flight cap.
+    ///
+    /// This rebuilds the item with `original: nil` but KEEPS it `.ready` and KEEPS its decided faces — so
+    /// it does NOT change `items.count` or `readyCount` (the ring/badge are unaffected) and the item is
+    /// still a fully-decided, counted, saveable card. On the healthy Light Table path the teach + save
+    /// re-fetch the original from the pocket via `decryptOriginal`, NOT from here, so this loses nothing
+    /// recoverable. No-op (idempotent, no exception-driven control flow) if the id is gone or the item is
+    /// not `.ready` — only the success path's persist-succeeded call ever reaches a `.ready` item with an
+    /// original. Mirrors how `markFailed` rebuilds an item, but stays `.ready` and keeps the faces.
+    func releaseOriginal(id: UUID) {
+        guard let i = items.firstIndex(where: { $0.id == id }), items[i].status == .ready else { return }
+        var dropped = ReviewItem(id: items[i].id, original: nil, faces: items[i].faces, status: .ready)
+        dropped.recognitionUnavailable = items[i].recognitionUnavailable   // keep the banner state intact
+        items[i] = dropped
     }
 
     /// Obscured render of an item (for display and save). Nil if rendering fails.

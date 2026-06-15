@@ -80,6 +80,67 @@ final class RosterStoreTests: XCTestCase {
         XCTAssertEqual(s.all().first?.captures.count, 1, "the existing person is untouched")
     }
 
+    // MARK: - renameVariant (the person card's inline look rename, item 53)
+
+    private func variantCapture(_ value: Float, pose: String, variant: String?) -> QualityCapture {
+        QualityCapture(pose: pose, embedding: Embedding(values: (0..<512).map { _ in value }),
+                       score: 0.8, yaw: 0, pitch: 0, variant: variant)
+    }
+
+    func test_renameVariant_retagsOnlyThatSet_keepingIdsAndOtherSets() throws {
+        let s = tempStore()
+        let glassesID = UUID()
+        let p = EnrolledPerson(name: "A", captures: [
+            variantCapture(0.1, pose: "straight", variant: nil),                       // bare
+            QualityCapture(id: glassesID, pose: "straight",
+                           embedding: Embedding(values: (0..<512).map { _ in Float(0.2) }),
+                           score: 0.8, yaw: 0, pitch: 0, variant: "New look"),         // the look to rename
+        ])
+        try s.add(p)
+        try s.renameVariant(personID: p.id, from: "New look", to: "Reading glasses")
+        let stored = s.all().first
+        XCTAssertEqual(stored?.eyewearVariants, ["Reading glasses"], "the look's label moved")
+        let renamed = stored?.captures.first { $0.id == glassesID }
+        XCTAssertEqual(renamed?.variant, "Reading glasses", "the captured look kept its id, only the label changed")
+        XCTAssertEqual(renamed?.score, 0.8, "the capture's other fields are untouched")
+        XCTAssertTrue(stored?.captures.contains { $0.variant == nil } ?? false, "the bare set rides untouched")
+    }
+
+    func test_renameVariant_clashWithAnotherLook_throwsAndTouchesNothing() throws {
+        let s = tempStore()
+        let p = EnrolledPerson(name: "A", captures: [
+            variantCapture(0.1, pose: "straight", variant: "Reading glasses"),
+            variantCapture(0.2, pose: "straight", variant: "Sunglasses"),
+        ])
+        try s.add(p)
+        XCTAssertThrowsError(
+            try s.renameVariant(personID: p.id, from: "Sunglasses", to: "Reading glasses"),
+            "renaming a look onto another existing look's name must fail loud, never merge two looks"
+        ) { error in
+            XCTAssertTrue(error is RosterStore.VariantNameClashError)
+        }
+        XCTAssertEqual(s.all().first?.eyewearVariants.sorted(), ["Reading glasses", "Sunglasses"],
+                       "the failed rename touched nothing")
+    }
+
+    func test_renameVariant_toOwnName_isIdempotentNoOp() throws {
+        let s = tempStore()
+        let p = EnrolledPerson(name: "A", captures: [
+            variantCapture(0.1, pose: "straight", variant: "Reading glasses"),
+        ])
+        try s.add(p)
+        // Renaming a look to its own current name is a no-op, never a self-clash.
+        try s.renameVariant(personID: p.id, from: "Reading glasses", to: "Reading glasses")
+        XCTAssertEqual(s.all().first?.eyewearVariants, ["Reading glasses"])
+    }
+
+    func test_renameVariant_unknownPerson_isNoOp() throws {
+        let s = tempStore()
+        try s.add(person("A"))
+        try s.renameVariant(personID: UUID(), from: "x", to: "y")   // no throw, no change
+        XCTAssertEqual(s.all().count, 1)
+    }
+
     // MARK: - Upsert (idempotent enrolment auto-save)
 
     func test_upsert_newIdAppends() throws {

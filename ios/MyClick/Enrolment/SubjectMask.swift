@@ -72,7 +72,10 @@ final class SubjectBlurCompositor {
 
     /// One shared CIContext (Apple's guidance: create once, reuse). `.workingColorSpace: NSNull()`
     /// matches the obscurers so no working-colour-space conversion shifts pixels.
-    private static let context = CIContext(options: [.workingColorSpace: NSNull()])
+    // `.cacheIntermediates: false` (burst CoreImage leak fix): one-shot mask renders reuse nothing, so the
+    // default intermediate cache only accumulates — part of the ~2 GB "CoreImage" pile the device VM breakdown
+    // named. Disable it; nothing here benefits from caching.
+    private static let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
 
     /// Canonical mask side. The cached mask is rendered once at this size and scaled to each
     /// frame's subject region; 512 keeps the scaled feather smooth at preview resolutions.

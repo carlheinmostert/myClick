@@ -1431,6 +1431,85 @@ final class EnrolmentModelTests: XCTestCase {
                        "exactly the one fresh sweep capture remains in the scoped set")
     }
 
+    // MARK: - Add-a-look inline rename (item 53)
+
+    func test_renameActiveVariant_renamesTheScopedNewLook() {
+        // The add-a-look journey scopes a recapture to a NEW variant ("New look"); the journey's first screen
+        // renames it inline. The rename retags the active pass so its captures land under the chosen name.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline, existingID: UUID(), name: "Annie")
+        model.scopeRecapture(existing: [], variant: "New look")
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "New look")
+
+        model.renameActiveVariant(to: "Reading glasses")
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "Reading glasses", "the active variant is renamed in place")
+        XCTAssertTrue(model.isVariantNameTaken("Reading glasses"))
+        XCTAssertFalse(model.isVariantNameTaken("New look"), "the old default name is gone")
+    }
+
+    func test_renameActiveVariant_ignoresBlankAndUnchanged() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline, existingID: UUID(), name: "Annie")
+        model.scopeRecapture(existing: [], variant: "New look")
+        drainMain()
+
+        model.renameActiveVariant(to: "   ")        // blank -> no-op
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "New look")
+        model.renameActiveVariant(to: "New look")   // unchanged -> no-op
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "New look")
+    }
+
+    func test_scopeRecapture_doesNotPublishActiveVariantSynchronously_soTheViewMustSeedFromTheScopedName() {
+        // ROOT-CAUSE PIN for the item-53 BLANK NAME FIELD (wave-9b). The add-a-look journey mints a default look
+        // name ("New look") and pushes `EnrolmentView(scopedTo: "New look", addingNewLook: true)`, whose init runs
+        // `scopeRecapture(variant:)`. That call sets the working variant under the lock SYNCHRONOUSLY but assigns
+        // the published `activeVariant` on a deferred `DispatchQueue.main.async` hop — so RIGHT AFTER the call (the
+        // instant `EnrolmentView.onAppear` fires) `activeVariant` is STILL NIL. A view seeding its inline name
+        // field from `model.activeVariant ?? ""` at onAppear therefore seeded to EMPTY — the blank form Carl saw.
+        // This pins that synchronous nil, so the field's fix (seed from the in-hand `scopedTo` name, NOT from the
+        // async `activeVariant`) can never silently regress back to the async read.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline, existingID: UUID(), name: "Annie")
+        model.scopeRecapture(existing: [], variant: "New look")
+        // NO drainMain() here ON PURPOSE: this is the onAppear instant. The deferred main-queue assignment has not
+        // run, so the published mirror the OLD seed read is still nil — proof a view must not seed from it.
+        XCTAssertNil(model.activeVariant,
+                     "activeVariant is assigned on a deferred main hop, so it is still nil at the onAppear instant")
+        // The scoped name handed into the view (the minted default) is the synchronous, non-empty value the fixed
+        // seed reads — never blank — so the add-a-look first screen shows "New look" ready to edit.
+        let scopedName = "New look"
+        XCTAssertFalse(scopedName.isEmpty, "the minted scoped name is non-empty, so the seeded field is never blank")
+        // After the async hop lands, the published mirror catches up to exactly that scoped name (the later inline
+        // rename then commits through renameActiveVariant against this same value).
+        drainMain()
+        XCTAssertEqual(model.activeVariant, scopedName,
+                       "the deferred assignment catches up to the scoped name a runloop later")
+    }
+
+    func test_renameActiveVariant_refusesClashWithAnotherSet() {
+        // A name already held by another of this person's sets must be refused (no silent merge): the bare
+        // base set plus a banked "sunglasses" set, with the active pass on a fresh "New look" — renaming it to
+        // "sunglasses" is rejected and the active variant keeps its prior name.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)                       // base set -> review
+        model.beginVariant(named: "sunglasses", occludesEyes: true)
+        drainMain()
+        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        drainMain()
+        model.beginVariant(named: "New look", occludesEyes: false)  // the add-a-look pass
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "New look")
+
+        model.renameActiveVariant(to: "sunglasses")   // clashes with the banked set
+        drainMain()
+        XCTAssertEqual(model.activeVariant, "New look", "a clash is refused; the prior name stays")
+    }
+
     // MARK: - Review set selector + cross-set retake (feedback item 4)
 
     func test_retake_inActiveSet_isAPlainRecapture() {

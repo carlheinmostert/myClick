@@ -22,6 +22,29 @@ struct SegmentationObscurer: ImageObscuring {
     var headTopExpand: Double = 0.40
     var headWidthExpand: Double = 0.10
 
+    /// Extra full-res pixels of silhouette dilation ON TOP of the per-pixel-block worst case, as a safety
+    /// margin against rounding in the upscale + the morphology kernel's own discretisation. Small (a couple
+    /// of pixels) — it only ever grows coverage, so the cost is a hair more blur at the silhouette edge.
+    var silhouetteDilationSafetyMargin: Double = 2.0
+
+    /// The outward dilation radius (full-res px) applied to the upscaled silhouette so it is a guaranteed
+    /// SUPERSET of a full-res segmentation. Sized to the worst-case per-pixel block of the downscale the
+    /// segmenter performs: when the still's longest side exceeds `PersonSegmenter.maxSegmentationLongestSide`
+    /// the segmentation INPUT is shrunk by `scale = maxSegmentationLongestSide / longest`, so each low-res
+    /// mask pixel covers `1/scale` full-res px and the upscaled edge can be off by up to that much. We grow by
+    /// `ceil(1/scale)` + a safety margin. Returns 0 when the still is small enough that the segmenter does not
+    /// downscale (the mask is already full-res — no dilation needed). Static + pure so the coverage test can
+    /// drive it directly.
+    static func silhouetteDilationRadius(imageWidth: CGFloat, imageHeight: CGFloat,
+                                         maxLongestSide: CGFloat = PersonSegmenter.maxSegmentationLongestSide,
+                                         safetyMargin: Double = 2.0) -> Double {
+        let longest = max(imageWidth, imageHeight)
+        guard longest > maxLongestSide else { return 0 }
+        let scale = maxLongestSide / longest          // the segmenter's downscale factor (0 < scale < 1)
+        let blockPx = (1.0 / scale).rounded(.up)      // worst-case full-res px per low-res mask pixel
+        return Double(blockPx) + safetyMargin
+    }
+
     init(segmenter: PersonSegmenting = PersonSegmenter(),
          fallback: ImageObscuring = EllipseObscurer(),
          ellipse: EllipseObscurer = EllipseObscurer(),
@@ -33,10 +56,24 @@ struct SegmentationObscurer: ImageObscuring {
     }
 
     func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? {
+        // COVERAGE SAFETY for the downscaled segmentation (the burst-memory fix). The segmenter runs on a
+        // downscaled INPUT to keep its working set small, so the upscaled mask is COARSE; the dilation radius
+        // is sized from the still's dimensions so the dilated mask is a guaranteed superset of the full-res
+        // one (see `silhouetteDilationRadius`). Production always derives the radius from the image size here.
+        let dilation = Self.silhouetteDilationRadius(imageWidth: CGFloat(image.width),
+                                                     imageHeight: CGFloat(image.height),
+                                                     safetyMargin: silhouetteDilationSafetyMargin)
+        return render(image, blurring: boxes, dilation: dilation)
+    }
+
+    /// The obscure render with an EXPLICIT silhouette-dilation radius. `obscure` derives the radius from the
+    /// image size (production); the coverage test drives it directly to model the 12MP downscale at a small
+    /// fixture size where the size-derived radius would be 0.
+    private func render(_ image: CGImage, blurring boxes: [CGRect], dilation: Double) -> CGImage? {
         guard !boxes.isEmpty else { return image }
 
         // Segmentation failed -> fall back (ellipse, which itself never shrinks coverage).
-        guard let silhouette = segmenter.silhouetteMask(for: image) else {
+        guard let rawSilhouette = segmenter.silhouetteMask(for: image) else {
             return fallback.obscure(image, blurring: boxes)
         }
 
@@ -44,6 +81,22 @@ struct SegmentationObscurer: ImageObscuring {
         let extent = CGRect(x: 0, y: 0, width: width, height: height)
         let h = CGFloat(height)
         let base = CIImage(cgImage: image)
+
+        // DILATE (grow outward) the upscaled silhouette by the worst-case per-pixel block size before use:
+        // `CIMorphologyMaximum` grows the white region by the radius, which can ONLY add coverage, never
+        // remove it. The result is a guaranteed SUPERSET of the full-res silhouette — coverage >= the full-res
+        // mask, never less (the privacy invariant, asserted in SegmentationDownscaleCoverageTests). A radius
+        // of 0 (the still was small enough not to be downscaled) leaves the silhouette untouched.
+        let silhouette: CIImage
+        if dilation > 0,
+           let grown = CIFilter(name: "CIMorphologyMaximum", parameters: [
+               kCIInputImageKey: rawSilhouette.clampedToExtent(),
+               kCIInputRadiusKey: dilation,
+           ])?.outputImage {
+            silhouette = grown.cropped(to: extent)
+        } else {
+            silhouette = rawSilhouette
+        }
 
         // Union of head-region rectangles (box grown upward for hair, slightly wider).
         guard var headRegions = MaskCanvas.black(extent: extent) else {
@@ -90,6 +143,17 @@ struct SegmentationObscurer: ImageObscuring {
             kCIInputBackgroundImageKey: base,
             kCIInputMaskImageKey: mask,
         ])
-        return sharedObscurerContext.createCGImage(composited, from: extent)
+        // Heap-backed (not GPU/IOSurface-backed) so the render frees per photo instead of piling up across a
+        // save burst — the burst-memory root-cause fix. See `renderObscured` in ObscurerSupport.
+        return renderObscured(composited, from: extent)
     }
+
+    #if DEBUG
+    /// TEST SEAM (coverage proof only): render with a FORCED silhouette-dilation radius, so the coverage test
+    /// can model the 12MP downscale at a small fixture size — where the size-derived radius would be 0. Not
+    /// used in production; `obscure` always derives the radius from the image size.
+    func renderForCoverageTest(_ image: CGImage, blurring boxes: [CGRect], forcedDilation: Double) -> CGImage? {
+        render(image, blurring: boxes, dilation: forcedDilation)
+    }
+    #endif
 }
