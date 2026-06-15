@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// Which surface the status strip is on. The strip DISCRIMINATES BY MODE (Carl): the viewfinder cares
-/// about the microphone; the light table (review) cares about mute too AND, once defined, about
-/// manual-capture state. Adding a surface here is how a new mode opts into its own relevant glyphs.
+/// about the microphone; the light table (review) cares about mute too AND about the floating tool
+/// pill's toggles — the "Manual obscure" toggle (default off) and "Markers" (default on), see the
+/// 2026-06-14 tool-pill handover. Adding a surface here is how a new mode opts into its own glyphs.
 enum CameraSurface {
     case viewfinder
     case lightTable
@@ -38,8 +39,9 @@ enum CameraStatus {
             // Taking pictures: only the mic state is relevant.
             return [.microphone(enabled: micEnabled)]
         case .lightTable:
-            // Reviewing: mute still matters here. Manual-capture state joins it once that toggle is
-            // defined (its meaning on the light table is an open design question — follow-up).
+            // Reviewing: mute still matters here. The tool pill's "Manual obscure" (and "Markers")
+            // toggle state joins it once that branch (feat/floating-tool-pill) lands and we can read
+            // its shared toggle state — wiring deferred until then to avoid guessing the interface.
             return [.microphone(enabled: micEnabled)]
         }
     }
