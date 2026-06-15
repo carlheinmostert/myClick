@@ -118,20 +118,15 @@ final class MobileFaceNetEmbedder {
     // MARK: - Loading
 
     private func loadIfNeeded() throws {
-        var loadResult: Error?
         lock.sync {
             guard model == nil, loadError == nil else { return }
             do {
                 try loadLocked()
             } catch {
                 loadError = error
-                loadResult = error
             }
         }
         if let e = loadError {
-            throw e
-        }
-        if let e = loadResult {
             throw e
         }
     }

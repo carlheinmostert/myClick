@@ -87,20 +87,23 @@ struct EllipseObscurer: ImageObscuring {
             .cropped(to: extent)
     }
 
-    /// A white filled ellipse inscribed in `rect`, on a transparent canvas cropped to `extent`.
+    /// A white filled ellipse inscribed in `rect`, on a canvas cropped to `extent`.
+    /// Falls back to a solid-white rectangle over `rect` if the CIRadialGradient filter is
+    /// unavailable — the face box is still covered (fail-closed).
     private func filledEllipse(in rect: CGRect, extent: CGRect) -> CIImage {
-        // CIRadialGradient gives a soft disc; squash via a transform to fit the rect's aspect,
-        // and threshold-free feathering happens later. Use a simple radial: white inside, black out.
         let cx = rect.midX, cy = rect.midY
         let rx = max(rect.width / 2, 1), ry = max(rect.height / 2, 1)
         // Build a unit circle radial, then scale to (rx, ry) and translate to (cx, cy).
-        let gradient = CIFilter(name: "CIRadialGradient", parameters: [
+        guard let gradient = CIFilter(name: "CIRadialGradient", parameters: [
             "inputCenter": CIVector(x: 0, y: 0),
             "inputRadius0": 0.92,
             "inputRadius1": 1.0,
             "inputColor0": CIColor.white,
             "inputColor1": CIColor.black,
-        ])!.outputImage!
+        ])?.outputImage else {
+            // Solid white rectangle over the face box — still fail-closed (face is blurred).
+            return CIImage(color: .white).cropped(to: rect)
+        }
         let transform = CGAffineTransform(translationX: cx, y: cy)
             .scaledBy(x: rx, y: ry)
         return gradient.transformed(by: transform).cropped(to: extent)
