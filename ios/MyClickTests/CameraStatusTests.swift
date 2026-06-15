@@ -20,11 +20,19 @@ final class CameraStatusTests: XCTestCase {
     }
 
     func test_toolPillGlyphsReflectState() {
+        // Item 7/8: colour-free, one source of truth. State reads STRUCTURALLY — the FILLED symbol (on)
+        // vs the OUTLINE symbol (off), plus the `on` flag — never a hue, and with no per-toggle "attention"
+        // exception (the old `isAccent` highlight is gone). The same one rule for every toggle.
         XCTAssertEqual(StatusGlyph.manualObscure(on: false).systemName, "hand.draw")
         XCTAssertEqual(StatusGlyph.manualObscure(on: true).systemName, "hand.draw.fill")
-        XCTAssertTrue(StatusGlyph.manualObscure(on: true).isAccent)      // placement armed = attention
-        XCTAssertTrue(StatusGlyph.markers(on: false).isAccent)           // footprint hidden = attention
-        XCTAssertFalse(StatusGlyph.markers(on: true).isAccent)           // default on = quiet
+        XCTAssertTrue(StatusGlyph.manualObscure(on: true).on)
+        XCTAssertFalse(StatusGlyph.manualObscure(on: false).on)
+        // Markers standardised on the dashed-rectangle footprint (retiring the card's old viewfinder glyph),
+        // following the same on -> filled / off -> outline rule.
+        XCTAssertEqual(StatusGlyph.markers(on: true).systemName, "rectangle.dashed")
+        XCTAssertEqual(StatusGlyph.markers(on: false).systemName, "rectangle.slash")
+        XCTAssertTrue(StatusGlyph.markers(on: true).on)
+        XCTAssertFalse(StatusGlyph.markers(on: false).on)
         // Stable ids across states so the strip animates each symbol in place.
         XCTAssertEqual(StatusGlyph.manualObscure(on: false).id, StatusGlyph.manualObscure(on: true).id)
         XCTAssertEqual(StatusGlyph.markers(on: false).id, StatusGlyph.markers(on: true).id)
@@ -41,9 +49,9 @@ final class CameraStatusTests: XCTestCase {
         let muted = StatusGlyph.microphone(enabled: false)
         let on = StatusGlyph.microphone(enabled: true)
         XCTAssertEqual(muted.systemName, "mic.slash.fill")
-        XCTAssertFalse(muted.isAccent)
+        XCTAssertFalse(muted.on)
         XCTAssertEqual(on.systemName, "mic.fill")
-        XCTAssertTrue(on.isAccent)
+        XCTAssertTrue(on.on)
         // Stable id across states so SwiftUI animates the symbol in place rather than crossfading rows.
         XCTAssertEqual(muted.id, on.id)
     }

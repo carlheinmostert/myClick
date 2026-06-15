@@ -228,41 +228,48 @@ final class AppSettings: ObservableObject {
 
     // MARK: - Floating tool pill rest (per-surface position persistence)
 
-    /// The persisted resting position for one surface's pill, falling back to the surface's layout-safe
-    /// default when nothing is stored yet. The viewfinder reads this through its live `AppSettings` instance.
-    func pillRest(for surface: PillSurface) -> PillRest {
-        pillRests[surface.rawValue] ?? .defaultRest(for: surface)
+    /// The persisted resting position for one surface's pill IN A GIVEN ORIENTATION (item 13), falling back to
+    /// the surface's layout-safe default when nothing is stored for that surface+orientation yet. Keyed by the
+    /// composite `PillRestKey`, so portrait and landscape remember independent positions. The viewfinder reads
+    /// this through its live `AppSettings` instance.
+    func pillRest(for surface: PillSurface, orientation: PillOrientation) -> PillRest {
+        pillRests[PillRestKey.make(surface: surface, orientation: orientation)] ?? .defaultRest(for: surface)
     }
 
-    /// Persist a new resting position for one surface's pill. Mutating the `@Published` dictionary fires the
-    /// `didSet` writer, so the rest survives relaunch; only THIS surface's entry changes (others untouched).
-    func setPillRest(_ rest: PillRest, for surface: PillSurface) {
-        pillRests[surface.rawValue] = rest
+    /// Persist a new resting position for one surface's pill IN A GIVEN ORIENTATION (item 13). Mutating the
+    /// `@Published` dictionary fires the `didSet` writer, so the rest survives relaunch; only THIS
+    /// surface+orientation entry changes (the other orientation, and other surfaces, are untouched).
+    func setPillRest(_ rest: PillRest, for surface: PillSurface, orientation: PillOrientation) {
+        pillRests[PillRestKey.make(surface: surface, orientation: orientation)] = rest
     }
 
-    /// Construction-free reader for a surface's pill rest, so the Light Table (which does NOT hold an
-    /// `AppSettings` instance, and whose view is `.id`-reminted on every surface change) can read the same
-    /// store the viewfinder writes. Decodes the combined dictionary straight from UserDefaults; an absent /
-    /// un-decodable key, or a missing surface entry, falls back to `PillRest.defaultRest(for:)`.
-    static func storedPillRest(for surface: PillSurface, defaults: UserDefaults = .standard) -> PillRest {
+    /// Construction-free reader for a surface's pill rest IN A GIVEN ORIENTATION (item 13), so the Light Table
+    /// (which does NOT hold an `AppSettings` instance, and whose view is `.id`-reminted on every surface change)
+    /// can read the same store the viewfinder writes. Decodes the combined dictionary straight from UserDefaults;
+    /// an absent / un-decodable key, or a missing surface+orientation entry, falls back to
+    /// `PillRest.defaultRest(for:)`.
+    static func storedPillRest(for surface: PillSurface, orientation: PillOrientation,
+                               defaults: UserDefaults = .standard) -> PillRest {
         guard let data = defaults.data(forKey: pillRestsKey),
               let decoded = try? JSONDecoder().decode([String: PillRest].self, from: data),
-              let rest = decoded[surface.rawValue] else {
+              let rest = decoded[PillRestKey.make(surface: surface, orientation: orientation)] else {
             return .defaultRest(for: surface)
         }
         return rest
     }
 
-    /// Construction-free writer for a surface's pill rest — the Light Table's `onRestChanged` calls this on
-    /// every snap. Reads the combined dictionary, patches this surface's entry, and re-encodes, so it agrees
-    /// byte-for-byte with the instance `setPillRest` path (same key, same `[String: PillRest]` shape).
-    static func storedSetPillRest(_ rest: PillRest, for surface: PillSurface, defaults: UserDefaults = .standard) {
+    /// Construction-free writer for a surface's pill rest IN A GIVEN ORIENTATION (item 13) — the Light Table's
+    /// `onRestChanged` calls this on every snap. Reads the combined dictionary, patches this surface+orientation
+    /// entry, and re-encodes, so it agrees byte-for-byte with the instance `setPillRest` path (same composite
+    /// key, same `[String: PillRest]` shape).
+    static func storedSetPillRest(_ rest: PillRest, for surface: PillSurface, orientation: PillOrientation,
+                                  defaults: UserDefaults = .standard) {
         var map: [String: PillRest] = [:]
         if let data = defaults.data(forKey: pillRestsKey),
            let decoded = try? JSONDecoder().decode([String: PillRest].self, from: data) {
             map = decoded
         }
-        map[surface.rawValue] = rest
+        map[PillRestKey.make(surface: surface, orientation: orientation)] = rest
         defaults.set(try? JSONEncoder().encode(map), forKey: pillRestsKey)
     }
 

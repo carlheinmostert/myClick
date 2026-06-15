@@ -10,49 +10,43 @@ enum CameraSurface {
 }
 
 /// One glyph in the heads-up status strip. BOTH states of a toggle yield a glyph (the strip reflects
-/// the current STATE, not just the non-default state, per Carl's correction) — only the symbol and
-/// tint change between states. `id` is stable across states so SwiftUI animates the symbol in place.
+/// the current STATE, not just the non-default state, per Carl's correction) — only the symbol changes
+/// between states. `id` is stable across states so SwiftUI animates the symbol in place.
+///
+/// ONE SOURCE OF TRUTH (item 8). A `StatusGlyph` is DERIVED from a `ToggleSpec` (the single catalogue the
+/// card reads too), so the HUD glyph and the card tile for the same toggle can never drift again — they
+/// resolve the same symbol + the same plain-English meaning from one definition.
+///
+/// NO COLOUR (item 7). The old `isAccent` highlight is GONE. Colour no longer encodes state anywhere on the
+/// HUD. State reads STRUCTURALLY instead — one consistent rule for every toggle on both surfaces:
+///   - ON  -> the FILLED symbol variant, drawn at FULL opacity.
+///   - OFF -> the OUTLINE symbol variant, drawn slightly DIMMER.
+/// "True always looks one way, false always the other, everywhere." The words (the accessibility `label`,
+/// sourced from the spec's `meaning`) carry the state too, so the colour-free design is never ambiguous.
 struct StatusGlyph: Equatable, Identifiable {
     let id: String
     let systemName: String
-    let isAccent: Bool
+    /// Whether this glyph's toggle is ON — drives the structural ON/OFF treatment (full vs dimmed), NOT a hue.
+    let on: Bool
     let label: String
 
-    // Tint convention: `isAccent` highlights the ATTENTION-WORTHY state (the one you'd want to notice
-    // at a glance), not simply the non-default one — mic claiming audio, manual-obscure placement
-    // armed, markers hidden. The SF Symbol names are provisional/design-tunable (the brand sprint /
-    // design will finalise them), as elsewhere in this codebase.
-
-    /// The microphone glyph. Muted (default) reads as a slashed mic in plain white ("other audio keeps
-    /// playing"); on reads as a filled mic in the accent colour.
-    static func microphone(enabled: Bool) -> StatusGlyph {
-        enabled
-            ? StatusGlyph(id: "mic", systemName: "mic.fill", isAccent: true,
-                          label: "Microphone on")
-            : StatusGlyph(id: "mic", systemName: "mic.slash.fill", isAccent: false,
-                          label: "Microphone muted, other audio keeps playing")
+    /// Build a HUD glyph for a toggle's current state from its single-source-of-truth `ToggleSpec` (item 8).
+    /// The symbol comes from `spec.glyph(on:)` (filled when on, outline when off — the one rule, item 7), the
+    /// accessibility label from `spec.meaning(on:)` prefixed with the control name, and the id is the spec's id
+    /// (so the SAME toggle has the SAME id on the card and the HUD). One definition, two consumers.
+    static func from(_ spec: ToggleSpec, on: Bool) -> StatusGlyph {
+        StatusGlyph(id: spec.id,
+                    systemName: spec.glyph(on: on),
+                    on: on,
+                    label: "\(spec.name): \(spec.meaning(on: on))")
     }
 
-    /// The tool pill's "Manual obscure" toggle (default OFF). ON makes tap-to-place modal, so it is the
-    /// attention-worthy state (accent): a stray tap will drop a mask. OFF is the quiet default.
-    static func manualObscure(on: Bool) -> StatusGlyph {
-        on
-            ? StatusGlyph(id: "manualObscure", systemName: "hand.draw.fill", isAccent: true,
-                          label: "Manual obscure on, tap a photo to place a mask")
-            : StatusGlyph(id: "manualObscure", systemName: "hand.draw", isAccent: false,
-                          label: "Manual obscure off")
-    }
-
-    /// The tool pill's "Markers" toggle (default ON — shows the obscuring footprint, never the faces).
-    /// ON is the quiet default; OFF (no footprint drawn) is the attention-worthy state (accent), since
-    /// it changes what you see on the table.
-    static func markers(on: Bool) -> StatusGlyph {
-        on
-            ? StatusGlyph(id: "markers", systemName: "rectangle.dashed", isAccent: false,
-                          label: "Markers on, obscuring footprint shown")
-            : StatusGlyph(id: "markers", systemName: "rectangle.slash", isAccent: true,
-                          label: "Markers off, obscuring footprint hidden")
-    }
+    /// The microphone / mute glyph — a thin convenience over `from(.mic, on:)`.
+    static func microphone(enabled: Bool) -> StatusGlyph { .from(.mic, on: enabled) }
+    /// The "Manual obscure" glyph — a thin convenience over `from(.manualObscure, on:)`.
+    static func manualObscure(on: Bool) -> StatusGlyph { .from(.manualObscure, on: on) }
+    /// The "Markers" glyph — a thin convenience over `from(.markers, on:)`.
+    static func markers(on: Bool) -> StatusGlyph { .from(.markers, on: on) }
 }
 
 /// The PURE "which glyphs, in which order" rule — Carl's mode discrimination, kept as a unit-testable
@@ -86,6 +80,9 @@ enum CameraStatus {
 /// The caller supplies the already-filtered glyph set (via `CameraStatus.glyphs(for:...)`) and the
 /// counter-rotation that keeps icon glyphs upright when the phone turns (build 56 rule: icons rotate
 /// to stay upright, text does not — these are icons).
+///
+/// MONOCHROME (item 7). Every glyph is plain white; state reads from the FILLED-vs-OUTLINE symbol and a
+/// full-vs-dimmed opacity, never from the brand accent (held entirely in reserve now).
 struct CameraStatusStrip: View {
     let glyphs: [StatusGlyph]
     var glyphRotation: Angle = .zero
@@ -95,7 +92,10 @@ struct CameraStatusStrip: View {
             ForEach(glyphs) { glyph in
                 Image(systemName: glyph.systemName)
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(glyph.isAccent ? Color.brandAccent : .white.opacity(0.9))
+                    // NO colour: state is the filled/outline symbol (from the spec) plus full-vs-dimmed
+                    // opacity. ON = full white; OFF = a quieter white. Consistent for every toggle, both
+                    // surfaces — the brand accent encodes nothing here any more.
+                    .foregroundStyle(.white.opacity(glyph.on ? 0.95 : 0.55))
                     .rotationEffect(glyphRotation)
                     .animation(.easeInOut(duration: 0.25), value: glyphRotation)
                     .accessibilityLabel(glyph.label)

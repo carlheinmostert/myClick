@@ -39,10 +39,12 @@ struct FloatingToolPill: View {
     /// The host's NAMED coordinate space the pill measures its own rect + drag start against (the loupe's
     /// `loupeContainer`, the table's `tablePillSpace`, the viewfinder's `viewfinderPillSpace`).
     let coordinateSpaceName: String
-    /// Read the persisted rest for a surface (the host wires this to `AppSettings`).
-    let restFor: (PillSurface) -> PillRest
-    /// Persist a new rest for a surface after a snap (the host wires this to `AppSettings`).
-    let onRestChanged: (PillSurface, PillRest) -> Void
+    /// Read the persisted rest for a surface IN A GIVEN ORIENTATION (item 13) — the host wires this to
+    /// `AppSettings`. Orientation is threaded so portrait + landscape keep independent positions.
+    let restFor: (PillSurface, PillOrientation) -> PillRest
+    /// Persist a new rest for a surface IN A GIVEN ORIENTATION after a snap (item 13) — the host wires this to
+    /// `AppSettings`.
+    let onRestChanged: (PillSurface, PillOrientation, PillRest) -> Void
     /// The device-orientation glyph counter-rotation, threaded into the card so its tile glyphs (and the pill's
     /// own chevron) stay upright in landscape. Defaults to none for callers that don't thread it (previews/rigs).
     var glyphRotation: Angle = .zero
@@ -78,10 +80,16 @@ struct FloatingToolPill: View {
     @State private var armProgress: CGFloat = 0
     @State private var armTask: Task<Void, Never>?
 
-    /// The pill's CENTRE in the host's coordinate space: the persisted rest resolved against the safe frame,
-    /// plus the live drag translation. Pure resolution — the rest's pinned axis is recomputed from the edge.
+    /// The CURRENT device orientation (item 13), derived purely from the device-true `safeFrame` shape (never
+    /// `UIDevice.orientation`, which lies during transitions / face-up). Drives which per-orientation rest the
+    /// pill reads + writes, so portrait and landscape positions stay independent.
+    private var orientation: PillOrientation { PillOrientation.from(safeFrame: safeFrame) }
+
+    /// The pill's CENTRE in the host's coordinate space: the persisted rest (for this surface AND orientation)
+    /// resolved against the safe frame, plus the live drag translation. Pure resolution — the rest's pinned axis
+    /// is recomputed from the edge.
     private var restingCenter: CGPoint {
-        let base = PillSnap.resolve(restFor(surface), in: safeFrame, pillSize: pillSize, margin: snapMargin)
+        let base = PillSnap.resolve(restFor(surface, orientation), in: safeFrame, pillSize: pillSize, margin: snapMargin)
         return CGPoint(x: base.x + dragTranslation.width, y: base.y + dragTranslation.height)
     }
 
@@ -158,8 +166,8 @@ struct FloatingToolPill: View {
         }
         .frame(width: pillDiameter, height: pillDiameter)
         .contentShape(Circle())          // TIGHT hit shape — a pinch starting nearby misses the pill
-        // A TAP opens the card (waking a dimmed pill on the first tap instead). The drag below claims the touch
-        // past 8pt, so a deliberate reposition never trips this tap.
+        // A TAP opens the card — ALWAYS, even from the dimmed/ghost rest (item 2: no wake-step, one tap opens).
+        // The drag below claims the touch past 8pt, so a deliberate reposition never trips this tap.
         .onTapGesture { handlePillTap() }
         .highPriorityGesture(dragGesture)
         .animation(.easeOut(duration: 0.18), value: dimmed)
@@ -190,7 +198,7 @@ struct FloatingToolPill: View {
                                        y: value.startLocation.y + value.translation.height)
                 let snapped = PillSnap.snap(point: released, in: safeFrame, pillSize: pillSize, margin: snapMargin)
                 let rest = PillSnap.normalize(point: snapped.point, edge: snapped.edge, in: safeFrame)
-                onRestChanged(surface, rest)
+                onRestChanged(surface, orientation, rest)
                 // The resolved rest now equals the snapped point, so clear the live translation (no jump).
                 dragTranslation = .zero
                 scheduleDim()
@@ -199,13 +207,11 @@ struct FloatingToolPill: View {
 
     // MARK: card lifecycle
 
-    /// A tap on the pill: a dimmed pill WAKES first (one tap to wake, like AssistiveTouch); an awake pill opens
-    /// the card.
+    /// A tap on the pill ALWAYS opens the card (item 2 — the wake-step is killed). The pill still auto-dims to a
+    /// ghost when idle, but the dim is now PURELY COSMETIC: a single tap opens the card regardless of the dim
+    /// state, so the user never pays a tap just to un-ghost it. (Previously a dimmed pill ate the first tap to
+    /// "wake"; that two-tap-to-open behaviour is gone.)
     private func handlePillTap() {
-        if dimmed {
-            wake()
-            return
-        }
         openCard()
     }
 
@@ -293,11 +299,6 @@ struct FloatingToolPill: View {
     }
 
     // MARK: dim lifecycle
-
-    private func wake() {
-        dimmed = false
-        scheduleDim()
-    }
 
     private func scheduleDim() {
         cancelDim()

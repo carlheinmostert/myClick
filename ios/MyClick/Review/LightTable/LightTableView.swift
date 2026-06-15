@@ -1098,8 +1098,8 @@ struct LightTableView: View {
                     // always lives in the TABLE's coordinate space, even when the loupe surface is showing —
                     // hence one stable space for every surface.
                     coordinateSpaceName: Self.tablePillSpace,
-                    restFor: { AppSettings.storedPillRest(for: $0) },
-                    onRestChanged: { AppSettings.storedSetPillRest($1, for: $0) },
+                    restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
+                    onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
                     // The tool card's tile glyphs (and the pill's chevron) counter-rotate by this so they stay
                     // upright in landscape, exactly like the status HUD glyphs above.
                     glyphRotation: glyphRotation

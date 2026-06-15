@@ -498,8 +498,8 @@ struct ViewfinderView: View {
                         tools: viewfinderTools(),
                         safeFrame: pillSafeFrame(proxy: proxy),
                         coordinateSpaceName: Self.viewfinderPillSpace,
-                        restFor: { settings.pillRest(for: $0) },
-                        onRestChanged: { settings.setPillRest($1, for: $0) },
+                        restFor: { settings.pillRest(for: $0, orientation: $1) },
+                        onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) },
                         // The card's Mic tile glyph (and the pill chevron) counter-rotate by this so they stay
                         // upright in landscape, matching the flip / shutter glyphs and the status HUD.
                         glyphRotation: model.glyphRotation

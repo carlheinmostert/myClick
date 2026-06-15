@@ -35,6 +35,41 @@ enum PillSurface: String, CaseIterable {
 /// (AssistiveTouch-style: a snapped pill auto-dims to a ghost clinging to its edge).
 enum PillEdge: String, Codable { case leading, trailing, top, bottom }
 
+/// The device ORIENTATION a pill rest belongs to (item 13). The pill now remembers its position per
+/// orientation as well as per surface: parking it in portrait must NOT move it in landscape, and vice versa
+/// — the two layouts have completely different safe frames (the trailing edge a third of the way down lands
+/// in different places), so one shared rest would jump the pill on every rotation. Only the COARSE distinction
+/// matters (portrait vs landscape); we don't split the two landscape variants — a normalized anchor still
+/// survives a left<->right flip within "landscape" because it re-resolves against the current safe frame.
+enum PillOrientation: String, CaseIterable {
+    case portrait
+    case landscape
+
+    /// Derive the coarse orientation from a safe frame's shape. Wider-than-tall (or square) reads as landscape;
+    /// taller reads as portrait. Pure + testable so the host's "which orientation am I in" is a thin call into
+    /// this, fed the SAME device-true frame the pill snaps inside (never `UIDevice.orientation`, which lies
+    /// during transitions and face-up). A degenerate frame defaults to portrait (the app's primary orientation).
+    static func from(safeFrame: CGRect) -> PillOrientation {
+        guard safeFrame.width > 0, safeFrame.height > 0 else { return .portrait }
+        return safeFrame.width >= safeFrame.height ? .landscape : .portrait
+    }
+}
+
+/// The composite persistence key for one pill rest (item 13) — BOTH the surface AND the orientation. A pure
+/// string builder so the instance path (`AppSettings.setPillRest`) and the construction-free statics
+/// (`storedSetPillRest`) agree byte-for-byte on the key, and so a test can pin the exact shape. Format is
+/// "<surface>.<orientation>", e.g. "table.portrait" / "loupeZoomed.landscape".
+///
+/// MIGRATION NOTE: the previous shape keyed by `PillSurface.rawValue` alone ("table"). Those legacy entries
+/// simply don't match a composite key, so a pill with an old saved rest falls back to its per-surface default
+/// once — harmless, a one-time reposition on first launch after this ships. We don't migrate them (the rest is
+/// a convenience position, not user data worth a migration path).
+enum PillRestKey {
+    static func make(surface: PillSurface, orientation: PillOrientation) -> String {
+        "\(surface.rawValue).\(orientation.rawValue)"
+    }
+}
+
 /// The persisted resting state for one surface: a NORMALIZED anchor point (each component 0...1 of the safe
 /// frame) plus the snapped edge. Normalized so the rest survives a screen-size / safe-area change between
 /// sessions (a different device, a rotation): we store "30% down the trailing edge", not an absolute point
@@ -67,6 +102,76 @@ enum PillIdentity {
     static let chevronGlyph = "chevron.up"
 }
 
+/// THE SINGLE SOURCE OF TRUTH FOR A TOGGLE'S IDENTITY (item 8 — the structural fix behind the Markers/HUD
+/// drift). Before this, the HUD (`StatusGlyph`) and the card (`PillTool`) each defined their OWN glyph + label
+/// for the same toggle, so they silently drifted (HUD Markers = dashed rectangle; card Markers = viewfinder).
+/// Now every toggle is defined ONCE here — its id, its name, its ON/OFF glyph pair, and the plain-English
+/// MEANING of each state — and BOTH surfaces read this table, so they can never disagree again.
+///
+/// MONOCHROME / NO COLOUR (item 7). There is NO `isAccent` here on purpose: after this wave, NOTHING in the
+/// card or the HUD uses the brand accent to encode a toggle's state. The single, consistent rule is structural,
+/// applied to EVERY toggle on BOTH surfaces:
+///   - ON  -> the FILLED symbol variant, drawn at full strength (card: white chip fill + dark glyph; HUD: the
+///            filled glyph at full opacity).
+///   - OFF -> the OUTLINE symbol variant, drawn normal (card: hollow chip + white glyph; HUD: the outline glyph).
+/// "True always looks one way, false always the other, everywhere" — the words (`meaning`) carry the state too,
+/// so the colour-free design is never ambiguous.
+///
+/// The SF Symbol names remain provisional placeholders (the brand sprint finalises them); the point of this
+/// type is that there is ONE place to change them and both surfaces follow. Markers is standardised on the
+/// dashed rectangle (reads as the obscuring "footprint"), retiring the card's old `viewfinder` glyph.
+struct ToggleSpec: Equatable {
+    /// Stable id, shared with the tool + the HUD glyph ("manualObscure" / "markers" / "mic").
+    let id: String
+    /// The short control NAME shown on the card tile and used as the HUD's accessibility name root.
+    let name: String
+    /// The SF Symbol for the ON state — by convention the FILLED variant (item 7: ON = filled/inverted).
+    let onGlyph: String
+    /// The SF Symbol for the OFF state — by convention the OUTLINE variant (item 7: OFF = outline/normal).
+    let offGlyph: String
+    /// Plain-English meaning of the ON state, e.g. "On — footprint shown". Drives the card tile's second line
+    /// (item 9: the tile shows the current STATE, not just the name) AND the HUD glyph's accessibility label.
+    let onMeaning: String
+    /// Plain-English meaning of the OFF state, e.g. "Off". Same two consumers as `onMeaning`.
+    let offMeaning: String
+
+    /// The glyph to draw for a given state — filled when on, outline when off (the one consistent rule).
+    func glyph(on: Bool) -> String { on ? onGlyph : offGlyph }
+    /// The plain-English meaning for a given state — the card's second label line + the HUD a11y label.
+    func meaning(on: Bool) -> String { on ? onMeaning : offMeaning }
+
+    // MARK: the catalogue — every toggle defined exactly once
+
+    /// The microphone / mute toggle. ON = the mic is claiming audio; OFF = muted (other audio keeps playing).
+    /// Shared by the viewfinder card, the Light Table card (item 5), and the status HUD on both surfaces.
+    static let mic = ToggleSpec(
+        id: "mic",
+        name: "Mute",
+        onGlyph: "mic.fill",
+        offGlyph: "mic.slash.fill",
+        onMeaning: "On — microphone live",
+        offMeaning: "Off — muted, other audio plays")
+
+    /// The Light Table "Manual obscure" toggle (default OFF). ON makes a tap-on-photo drop a manual mask.
+    static let manualObscure = ToggleSpec(
+        id: "manualObscure",
+        name: "Manual obscure",
+        onGlyph: "hand.draw.fill",
+        offGlyph: "hand.draw",
+        onMeaning: "On — tap a photo to place a mask",
+        offMeaning: "Off")
+
+    /// The Light Table "Markers" toggle (default ON). Standardised on the dashed rectangle (the obscuring
+    /// FOOTPRINT), retiring the card's old `viewfinder` glyph so the HUD and the card finally agree (item 8).
+    static let markers = ToggleSpec(
+        id: "markers",
+        name: "Markers",
+        onGlyph: "rectangle.dashed",          // ON: footprint shown (the "filled"/active variant for this pair)
+        offGlyph: "rectangle.slash",          // OFF: footprint hidden
+        onMeaning: "On — footprint shown",
+        offMeaning: "Off — footprint hidden")
+}
+
 /// One tool the pill presents inside the TOOL CARD. The pill/card is STATELESS about behaviour — it only
 /// presents the tool and routes the gesture to it. Two kinds:
 ///   - `.toggle`  — a single TAP flips a reversible on/off state. Reads `isOn` LIVE (a closure, never a cached
@@ -83,8 +188,12 @@ struct PillTool: Identifiable {
     enum Kind: Equatable { case toggle, action }
 
     let id: String                    // stable id: "shred" / "manualObscure" / "develop" / "markers" / "mic"
-    let glyph: String                 // SF Symbol shown for this tool's tile in the card
-    let label: String                 // the human name under the tile (Apple-style labelled control)
+    /// The toggle's single-source-of-truth identity (item 8), or nil for an ACTION. When present, the tile's
+    /// glyph + name + state meaning ALL resolve from it (and the HUD reads the SAME spec), so the card and the
+    /// HUD can never drift. Nil for actions, which carry their own static `glyph` + `label`.
+    let spec: ToggleSpec?
+    private let staticGlyph: String   // the action's fixed SF Symbol; toggles override via `spec`
+    private let staticLabel: String   // the action's fixed name; toggles override via `spec.name`
     let kind: Kind
     let isOn: () -> Bool              // LIVE read for toggles (on/off state cue); ignored for actions
     let isEnabled: () -> Bool         // LIVE read — a DISABLED action is inert (cannot arm, no confirm hint)
@@ -93,10 +202,25 @@ struct PillTool: Identifiable {
     let confirmCueCount: (() -> Int)? // LIVE N woven into the confirm hint (the stakes count); nil for toggles
     let activate: () -> Void          // toggle: flip the state. action: run it (called ONLY on the 2nd/confirm tap).
 
+    /// The SF Symbol to draw for this tile RIGHT NOW. A toggle resolves it LIVE from its spec (item 7: ON =
+    /// filled, OFF = outline); an action uses its fixed glyph. So a toggle's icon flips with its state and the
+    /// HUD's matching glyph (same spec) flips identically — one rule, both surfaces.
+    var glyph: String { spec?.glyph(on: isOn()) ?? staticGlyph }
+    /// The human NAME under the tile. A toggle reads its spec's name (so renaming a toggle touches one place);
+    /// an action uses its fixed label.
+    var label: String { spec?.name ?? staticLabel }
+    /// The plain-English CURRENT-STATE line shown under a toggle's name (item 9), e.g. "On — footprint shown".
+    /// nil for an action (actions show no state line — they carry an armed confirm hint instead). Reads the
+    /// SAME `ToggleSpec.meaning` the HUD uses for its accessibility label, so words + HUD never disagree.
+    var stateMeaning: String? { spec.map { $0.meaning(on: isOn()) } }
+
+    /// The general initializer — used by ACTIONS (and by tests that build bare toggles). A toggle built this way
+    /// carries no spec and shows no state line; production toggles use `PillTool.toggle(spec:...)` below.
     init(id: String,
          glyph: String,
          label: String,
          kind: Kind,
+         spec: ToggleSpec? = nil,
          isOn: @escaping () -> Bool = { false },
          isEnabled: @escaping () -> Bool = { true },
          confirmCuePrefix: String? = nil,
@@ -104,15 +228,32 @@ struct PillTool: Identifiable {
          confirmCueCount: (() -> Int)? = nil,
          activate: @escaping () -> Void) {
         self.id = id
-        self.glyph = glyph
-        self.label = label
+        self.staticGlyph = glyph
+        self.staticLabel = label
         self.kind = kind
+        self.spec = spec
         self.isOn = isOn
         self.isEnabled = isEnabled
         self.confirmCuePrefix = confirmCuePrefix
         self.confirmCueSuffix = confirmCueSuffix
         self.confirmCueCount = confirmCueCount
         self.activate = activate
+    }
+
+    /// The TOGGLE factory — the only way production builds a toggle, so every toggle carries its `ToggleSpec`
+    /// (item 8) and so the card's icon/name/state-line and the HUD's glyph/label come from the ONE catalogue.
+    /// `isOn` reads the live session truth; `activate` flips it. The id comes from the spec (one id, both
+    /// surfaces). No glyph/label argument exists here on purpose — they are NOT a call-site choice any more.
+    static func toggle(spec: ToggleSpec,
+                       isOn: @escaping () -> Bool,
+                       activate: @escaping () -> Void) -> PillTool {
+        PillTool(id: spec.id,
+                 glyph: spec.offGlyph,           // unused fallback; `glyph`/`label` resolve through `spec`
+                 label: spec.name,
+                 kind: .toggle,
+                 spec: spec,
+                 isOn: isOn,
+                 activate: activate)
     }
 
     /// The live CONFIRM HINT shown while this action is armed ("Tap again to develop all 3 to Photos"), or nil
