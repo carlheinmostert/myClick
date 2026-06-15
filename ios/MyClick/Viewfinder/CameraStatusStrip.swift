@@ -18,6 +18,11 @@ struct StatusGlyph: Equatable, Identifiable {
     let isAccent: Bool
     let label: String
 
+    // Tint convention: `isAccent` highlights the ATTENTION-WORTHY state (the one you'd want to notice
+    // at a glance), not simply the non-default one — mic claiming audio, manual-obscure placement
+    // armed, markers hidden. The SF Symbol names are provisional/design-tunable (the brand sprint /
+    // design will finalise them), as elsewhere in this codebase.
+
     /// The microphone glyph. Muted (default) reads as a slashed mic in plain white ("other audio keeps
     /// playing"); on reads as a filled mic in the accent colour.
     static func microphone(enabled: Bool) -> StatusGlyph {
@@ -27,22 +32,51 @@ struct StatusGlyph: Equatable, Identifiable {
             : StatusGlyph(id: "mic", systemName: "mic.slash.fill", isAccent: false,
                           label: "Microphone muted, other audio keeps playing")
     }
+
+    /// The tool pill's "Manual obscure" toggle (default OFF). ON makes tap-to-place modal, so it is the
+    /// attention-worthy state (accent): a stray tap will drop a mask. OFF is the quiet default.
+    static func manualObscure(on: Bool) -> StatusGlyph {
+        on
+            ? StatusGlyph(id: "manualObscure", systemName: "hand.draw.fill", isAccent: true,
+                          label: "Manual obscure on, tap a photo to place a mask")
+            : StatusGlyph(id: "manualObscure", systemName: "hand.draw", isAccent: false,
+                          label: "Manual obscure off")
+    }
+
+    /// The tool pill's "Markers" toggle (default ON — shows the obscuring footprint, never the faces).
+    /// ON is the quiet default; OFF (no footprint drawn) is the attention-worthy state (accent), since
+    /// it changes what you see on the table.
+    static func markers(on: Bool) -> StatusGlyph {
+        on
+            ? StatusGlyph(id: "markers", systemName: "rectangle.dashed", isAccent: false,
+                          label: "Markers on, obscuring footprint shown")
+            : StatusGlyph(id: "markers", systemName: "rectangle.slash", isAccent: true,
+                          label: "Markers off, obscuring footprint hidden")
+    }
 }
 
 /// The PURE "which glyphs, in which order" rule — Carl's mode discrimination, kept as a unit-testable
 /// table rather than logic buried in a view body (the same pattern as `CameraSession.orientation(for:)`
 /// and `ViewfinderModel.glyphAngle(for:)`). Each surface returns only the glyphs RELEVANT to it.
 enum CameraStatus {
-    static func glyphs(for surface: CameraSurface, micEnabled: Bool) -> [StatusGlyph] {
+    /// `manualObscureOn` / `markersOn` are the floating tool pill's two Light Table toggle states
+    /// (defaults match the pill spec: Manual obscure OFF, Markers ON). They are ignored by the
+    /// viewfinder, which has no such tools, so the viewfinder call site need not pass them.
+    static func glyphs(for surface: CameraSurface,
+                       micEnabled: Bool,
+                       manualObscureOn: Bool = false,
+                       markersOn: Bool = true) -> [StatusGlyph] {
         switch surface {
         case .viewfinder:
             // Taking pictures: only the mic state is relevant.
             return [.microphone(enabled: micEnabled)]
         case .lightTable:
-            // Reviewing: mute still matters here. The tool pill's "Manual obscure" (and "Markers")
-            // toggle state joins it once that branch (feat/floating-tool-pill) lands and we can read
-            // its shared toggle state — wiring deferred until then to avoid guessing the interface.
-            return [.microphone(enabled: micEnabled)]
+            // Reviewing: mute, plus the tool pill's Manual obscure and Markers toggles. INTEGRATION
+            // POINT for feat/floating-tool-pill: mount `CameraStatusStrip` on the Light Table view and
+            // feed `manualObscureOn` / `markersOn` from the pill's shared (strip+loupe) toggle state.
+            return [.microphone(enabled: micEnabled),
+                    .manualObscure(on: manualObscureOn),
+                    .markers(on: markersOn)]
         }
     }
 }

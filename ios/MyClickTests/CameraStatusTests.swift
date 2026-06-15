@@ -12,6 +12,24 @@ final class CameraStatusTests: XCTestCase {
         XCTAssertEqual(CameraStatus.glyphs(for: .viewfinder, micEnabled: true).map(\.id), ["mic"])
     }
 
+    func test_lightTableShowsMuteManualObscureAndMarkers() {
+        // Carl's spec: the Light Table reflects mute + the tool pill's Manual obscure + Markers.
+        let ids = CameraStatus.glyphs(for: .lightTable, micEnabled: false,
+                                      manualObscureOn: true, markersOn: false).map(\.id)
+        XCTAssertEqual(ids, ["mic", "manualObscure", "markers"])
+    }
+
+    func test_toolPillGlyphsReflectState() {
+        XCTAssertEqual(StatusGlyph.manualObscure(on: false).systemName, "hand.draw")
+        XCTAssertEqual(StatusGlyph.manualObscure(on: true).systemName, "hand.draw.fill")
+        XCTAssertTrue(StatusGlyph.manualObscure(on: true).isAccent)      // placement armed = attention
+        XCTAssertTrue(StatusGlyph.markers(on: false).isAccent)           // footprint hidden = attention
+        XCTAssertFalse(StatusGlyph.markers(on: true).isAccent)           // default on = quiet
+        // Stable ids across states so the strip animates each symbol in place.
+        XCTAssertEqual(StatusGlyph.manualObscure(on: false).id, StatusGlyph.manualObscure(on: true).id)
+        XCTAssertEqual(StatusGlyph.markers(on: false).id, StatusGlyph.markers(on: true).id)
+    }
+
     func test_bothMicStatesYieldAGlyph() {
         // The strip reflects STATE, not just the non-default state (Carl's correction): a glyph in
         // either state, so you can always see whether the mic is muted.
