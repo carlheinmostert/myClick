@@ -1604,15 +1604,17 @@ struct LightTableView: View {
         for id in ids { session.cancelShred(id) }
     }
 
-    /// THE DEVELOP TOOL (pill finalizer). Table-wide version of the per-photo swipe-down keep's culmination:
-    /// finish the kept prints into Apple Photos and crypto-shred their originals — the EXISTING develop the
-    /// switch-off runs (`session.develop(using:)`, whose `commit()` is structurally stamped-only, so no
-    /// undecided negative is ever written out). Irreversible, so the pill gates it behind hold-to-commit.
-    private func developTable() {
+    /// THE KEEP-ALL TOOL (item L — pill action). Table-wide version of the per-photo swipe-down keep: move every
+    /// undecided negative onto the drying line in one pass. SAFE + reversible + NOT a leak — nothing leaves the
+    /// device. The develop-to-Photos still happens ONLY at the power switch (`switchOff` -> `session.develop`),
+    /// so this tool never writes anything out; it just empties the strip onto the line. The per-print take-back
+    /// still works on each kept print afterwards. Any pending single shred is flushed first so the two batch
+    /// paths never overlap on one id. Wrapped in `withAnimation` so the strip visibly empties onto the line.
+    private func keepTable() {
         commitPendingShred()
-        Task { @MainActor in
-            do { try await session.develop(using: saver) }
-            catch { session.lastError = "Couldn't dry your prints into Photos. They're still on the line — try again." }
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) {
+            do { try session.keepAll() }
+            catch { session.lastError = "Couldn't move all your prints to the line. Try again." }
         }
     }
 
@@ -1625,19 +1627,18 @@ struct LightTableView: View {
         PillSurface.lightTable(inspecting: inspecting != nil, zoom: loupeZoom, fitZoom: 1)
     }
 
-    /// The 4 Light Table tools — wired to EXISTING behaviours, presented in the TOOL CARD the pill opens. The
-    /// card SPLITS them by kind: the two `.toggle`s (Manual obscure, Markers) fill the card's TOGGLES section,
-    /// the two `.action`s (Develop all, Delete all) its ACTIONS section. Every LT surface vends all four; the
-    /// viewfinder vends only its mic toggle (handled in `ViewfinderView`). The toggles read LIVE session truth
-    /// via their `isOn` closures (shared across strip + loupe AND the status HUD), never a cached bool.
+    /// The Light Table tools — wired to EXISTING behaviours, presented in the TOOL CARD the pill opens. The
+    /// card SPLITS them by kind: the three `.toggle`s (Mic, Manual obscure, Face Markers) fill the card's
+    /// TOGGLES section, the two `.action`s (Keep all, Shred all) its ACTIONS section. Every LT surface vends all
+    /// of them; the viewfinder vends only its mic toggle (handled in `ViewfinderView`). The toggles read LIVE
+    /// session truth via their `isOn` closures (shared across strip + loupe AND the status HUD), never a cached bool.
     ///
-    /// The two ACTIONS keep their EXISTING `activate` logic (the per-photo cut / keep generalised to the whole
-    /// table — `shredTable()` / `developTable()`); only the confirm UX changed (arm-confirm, not hold-to-commit).
-    /// DEVELOP IS THE PRIVACY-LEAK BOUNDARY: developing writes kept prints OUT of the on-device pocket into Apple
-    /// Photos -> iCloud, irretrievably. So its confirm hint NAMES the stakes and the count — "Tap again to
-    /// develop all N to Photos" — the heaviest, most explicit copy on the surface. "Delete all" is on-device
-    /// data-loss only (it discards the undecided negatives; the kept drying line is sacred and untouched), so
-    /// its copy is about LOSING shots, not LEAKING them.
+    /// The two ACTIONS (item L): KEEP ALL is the SAFE, reversible bulk keep (`keepTable()` -> `session.keepAll`)
+    /// — one tap, no leak; nothing leaves the device. SHRED ALL is the destructive bulk cut (`shredTable()`) and
+    /// keeps the two-tap arm-confirm gate; it discards the undecided negatives only (the kept drying line is
+    /// sacred and untouched), so its copy is about LOSING shots, not leaking them. NEITHER develops: the
+    /// develop-to-Photos privacy-leak boundary now lives ONLY at the power switch (`switchOff` -> `session.develop`),
+    /// which is the deliberate "I'm done — print them" action.
     private func lightTableTools(for surface: PillSurface) -> [PillTool] {
         switch surface {
         case .table, .loupeAtFit, .loupeZoomed:
@@ -1662,20 +1663,24 @@ struct LightTableView: View {
                 PillTool.toggle(spec: .markers,
                                 isOn: { session.showMarkers },
                                 activate: { session.showMarkers.toggle() }),
-                // DEVELOP ALL — the privacy-leak boundary: finish the kept prints into Apple Photos (stamped-only
-                // by construction). INERT with no kept frames (the tile can't arm + shows no hint). The confirm
-                // hint names the count AND the destination because this is the irretrievable leak step.
-                PillTool(id: "develop", glyph: "square.and.arrow.down", label: "Develop all", kind: .action,
-                         isEnabled: { !session.keptFrames.isEmpty },
-                         confirmCuePrefix: "Tap again to develop all ",
-                         confirmCueSuffix: " to Photos",
-                         confirmCueCount: { session.keptFrames.count },
-                         activate: { developTable() }),
-                // DELETE ALL — table-wide cut of the UNDECIDED negatives only (the drying line is sacred). This
-                // is on-device data-loss, NOT a leak, so its copy is about losing shots. INERT with no negatives.
-                PillTool(id: "shred", glyph: "trash", label: "Delete all", kind: .action,
+                // KEEP ALL (item L) — the bulk swipe-down keep: move every undecided negative onto the drying
+                // line (the washing-line icon, item M). SAFE + reversible (`requiresConfirm: false` -> one tap,
+                // soft haptic), and NOT a leak: nothing leaves the device. The develop-to-Photos still happens
+                // only at the power switch (`switchOff` -> `session.develop`), so this button never writes out.
+                // INERT with no undecided negatives left to keep.
+                PillTool(id: "keep", glyph: "tray.and.arrow.down", label: "Keep all", kind: .action,
+                         cardIcon: .keepAll,
+                         requiresConfirm: false,
                          isEnabled: { !session.negativeFrames.isEmpty },
-                         confirmCuePrefix: "Tap again to delete all ",
+                         activate: { keepTable() }),
+                // SHRED ALL (item N, renamed from "Delete all") — table-wide cut of the UNDECIDED negatives only
+                // (the drying line is sacred). On-device data-loss, NOT a leak, so its copy is about losing shots.
+                // Keeps the two-tap arm-confirm gate (destructive). The laser-shred icon is item N. INERT with no
+                // negatives.
+                PillTool(id: "shred", glyph: "trash", label: "Shred all", kind: .action,
+                         cardIcon: .shredAll,
+                         isEnabled: { !session.negativeFrames.isEmpty },
+                         confirmCuePrefix: "Tap again to shred all ",
                          confirmCueCount: { session.negativeFrames.count },
                          activate: { shredTable() }),
             ]

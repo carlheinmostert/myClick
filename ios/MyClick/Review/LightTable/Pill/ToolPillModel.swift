@@ -102,6 +102,24 @@ enum PillIdentity {
     static let chevronGlyph = "chevron.up"
 }
 
+/// A RICH, CUSTOM-DRAWN CARD GLYPH (items D / H / M / N). The status HUD + the merged toolbar render a toggle
+/// with its small, crisp SF Symbol (`onGlyph`/`offGlyph`) — those read at status-strip size. The TOOL CARD,
+/// which is the "teacher" surface with room to breathe, instead draws a bespoke illustrative glyph for the
+/// tools Carl called out: a face being blurred under a fingertip (manual obscure), a face boxed by a marker
+/// under a fingertip (face markers), photos pegged to a washing line (keep all), and a photo fed up through a
+/// dotted laser into strips (shred all). One enum names them; `ToolIconView` draws them. A tool with no
+/// `cardIcon` falls back to its SF Symbol on the card too, so this is purely additive.
+///
+/// CARD vs HUD is a DESIGNED relationship, not drift: both still resolve from ONE catalogue entry (the
+/// `ToggleSpec` owns BOTH its `onGlyph`/`offGlyph` for the small surfaces AND its `cardIcon` for the card), so
+/// renaming or re-iconing a toggle still touches exactly one place.
+enum ToolIconKind: Equatable {
+    case manualObscure   // a face being blurred under a fingertip
+    case faceMarkers     // a face inside a marker box, under a fingertip
+    case keepAll         // photos pegged to a washing line
+    case shredAll        // a photo fed up through a dotted laser into strips
+}
+
 /// THE SINGLE SOURCE OF TRUTH FOR A TOGGLE'S IDENTITY (item 8 — the structural fix behind the Markers/HUD
 /// drift). Before this, the HUD (`StatusGlyph`) and the card (`PillTool`) each defined their OWN glyph + label
 /// for the same toggle, so they silently drifted (HUD Markers = dashed rectangle; card Markers = viewfinder).
@@ -134,6 +152,9 @@ struct ToggleSpec: Equatable {
     let onMeaning: String
     /// Plain-English meaning of the OFF state, e.g. "Off". Same two consumers as `onMeaning`.
     let offMeaning: String
+    /// The rich, custom-drawn CARD glyph for this toggle (items D / H), or nil to fall back to the SF Symbol on
+    /// the card too. The small surfaces (HUD / merged toolbar) ignore this and always use `onGlyph`/`offGlyph`.
+    var cardIcon: ToolIconKind? = nil
 
     /// The glyph to draw for a given state — filled when on, outline when off (the one consistent rule).
     func glyph(on: Bool) -> String { on ? onGlyph : offGlyph }
@@ -159,17 +180,19 @@ struct ToggleSpec: Equatable {
         onGlyph: "hand.draw.fill",
         offGlyph: "hand.draw",
         onMeaning: "On — tap a photo to place a mask",
-        offMeaning: "Off")
+        offMeaning: "Off",
+        cardIcon: .manualObscure)        // card draws a face being blurred under a fingertip (item D)
 
     /// The Light Table "Markers" toggle (default ON). Standardised on the dashed rectangle (the obscuring
     /// FOOTPRINT), retiring the card's old `viewfinder` glyph so the HUD and the card finally agree (item 8).
     static let markers = ToggleSpec(
         id: "markers",
-        name: "Markers",
+        name: "Face Markers",                 // renamed from "Markers" (item G) — these are the recognised-face boxes
         onGlyph: "rectangle.dashed",          // ON: footprint shown (the "filled"/active variant for this pair)
         offGlyph: "rectangle.slash",          // OFF: footprint hidden
         onMeaning: "On — footprint shown",
-        offMeaning: "Off — footprint hidden")
+        offMeaning: "Off — footprint hidden",
+        cardIcon: .faceMarkers)               // card draws a face boxed by a marker under a fingertip (item H)
 }
 
 /// One tool the pill presents inside the TOOL CARD. The pill/card is STATELESS about behaviour — it only
@@ -194,7 +217,15 @@ struct PillTool: Identifiable {
     let spec: ToggleSpec?
     private let staticGlyph: String   // the action's fixed SF Symbol; toggles override via `spec`
     private let staticLabel: String   // the action's fixed name; toggles override via `spec.name`
+    /// The rich custom CARD glyph (items D / H / M / N), or nil to draw the SF Symbol. For a toggle this is
+    /// copied from its `ToggleSpec.cardIcon`; an action sets it directly. The HUD / toolbar ignore it.
+    let cardIcon: ToolIconKind?
     let kind: Kind
+    /// Whether an ACTION needs the two-tap arm-confirm gate before it fires. TRUE for destructive / irreversible
+    /// finalizers (Shred all crypto-shreds; develop crossed the leak boundary) — the default. FALSE for a SAFE,
+    /// reversible bulk action (Keep all just moves prints onto the on-device drying line, undoable per-print and
+    /// never a leak), which fires on a SINGLE tap. Ignored for toggles (always one tap).
+    let requiresConfirm: Bool
     let isOn: () -> Bool              // LIVE read for toggles (on/off state cue); ignored for actions
     let isEnabled: () -> Bool         // LIVE read — a DISABLED action is inert (cannot arm, no confirm hint)
     let confirmCuePrefix: String?     // "Tap again to develop all " -> the live armed hint; nil for toggles
@@ -221,6 +252,8 @@ struct PillTool: Identifiable {
          label: String,
          kind: Kind,
          spec: ToggleSpec? = nil,
+         cardIcon: ToolIconKind? = nil,
+         requiresConfirm: Bool = true,
          isOn: @escaping () -> Bool = { false },
          isEnabled: @escaping () -> Bool = { true },
          confirmCuePrefix: String? = nil,
@@ -232,6 +265,8 @@ struct PillTool: Identifiable {
         self.staticLabel = label
         self.kind = kind
         self.spec = spec
+        self.cardIcon = cardIcon
+        self.requiresConfirm = requiresConfirm
         self.isOn = isOn
         self.isEnabled = isEnabled
         self.confirmCuePrefix = confirmCuePrefix
@@ -252,6 +287,7 @@ struct PillTool: Identifiable {
                  label: spec.name,
                  kind: .toggle,
                  spec: spec,
+                 cardIcon: spec.cardIcon,        // the rich card glyph travels with the spec (items D / H)
                  isOn: isOn,
                  activate: activate)
     }

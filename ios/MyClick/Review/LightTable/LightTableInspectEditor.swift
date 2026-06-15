@@ -661,7 +661,14 @@ struct LightTableInspectEditor: View {
                 // draws — the obscuring FOOTPRINT only. It NEVER touches a face's `isHidden`, and the
                 // obscured render (`blurRects` = hidden faces, refreshed independently) is unaffected by it,
                 // so hiding markers can NEVER reveal a face. Distinct from the per-face "Show anyway" reveal.
-                if session.showMarkers {
+                //
+                // ITEM E (the just-placed mask must be visible): the SELECTED manual mask ALWAYS draws its dashed
+                // outline, even with Face Markers toggled OFF. Otherwise placing a manual mask while markers are
+                // off shows nothing — no outline, and (since the handles sit on the selected manual face) the
+                // edit affordances looked absent too. The footprint toggle governs the AMBIENT markers; the one
+                // you are actively placing/editing is exempt so you can always see + grab it.
+                let isActiveManualMask = (face.source == .manual && selectedFaceId == face.id)
+                if session.showMarkers || isActiveManualMask {
                     MarkerShape(face: face,
                                 rect: r,
                                 selected: selectedFaceId == face.id,

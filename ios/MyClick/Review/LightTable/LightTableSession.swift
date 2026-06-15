@@ -204,6 +204,24 @@ final class LightTableSession: ObservableObject {
         clampIndex()
     }
 
+    /// KEEP ALL (item L): stamp every still-undecided negative onto the drying line in one pass — the bulk form
+    /// of `keep(_:)`, wired to the Light Table card's "Keep all" action. Like a single keep it does NOT develop:
+    /// nothing leaves the device, the encrypted originals stay in the pocket, and the develop-to-Photos still
+    /// happens only at table close (the power switch's `develop`). Reversible per-print via the existing
+    /// take-back. Enumerates `negativeFrames` (undecided-only BY CONSTRUCTION — `keptFrames` and the
+    /// mid-undo-window shreds are excluded), so a kept print is never re-stamped and a pending shred is left to
+    /// finish. Fail-loud: a `stamp` throw propagates (matching the per-frame `keep`); the next reload reconciles.
+    func keepAll() throws {
+        let ids = negativeFrames.map(\.id)   // undecided-only by construction — the drying line is untouched
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            try store.stamp(id)
+            if let i = frames.firstIndex(where: { $0.id == id }) { frames[i].state = .stamped }
+        }
+        // The whole strip emptied onto the line; re-clamp `currentIndex` against the now-smaller `negativeFrames`.
+        clampIndex()
+    }
+
     func unkeep(_ id: UUID) throws {
         try store.unstamp(id)
         if let i = frames.firstIndex(where: { $0.id == id }) { frames[i].state = .undecided }

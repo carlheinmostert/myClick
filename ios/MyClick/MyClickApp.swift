@@ -108,60 +108,68 @@ struct MyClickApp: App {
                     // model's `showReview`, which flips inside the same warm-up / warm-down animation.
                     .toolbar(viewfinder.showReview ? .hidden : .visible, for: .navigationBar)
                     .toolbar {
+                        // ONE nav-bar item holding all three glyphs in a tight HStack (Carl, build 465):
+                        // three separate `ToolbarItem`s were spaced ~22pt apart by the system, which read as a
+                        // loose, drifting cluster. Collapsing them into a single trailing item with an
+                        // `HStack(spacing: 8)` cuts the gaps by roughly two-thirds while keeping each glyph's
+                        // own tap target, destination, and counter-rotation. Not floating — still a normal
+                        // nav-bar cluster, just denser.
                         ToolbarItem(placement: .topBarTrailing) {
-                            NavigationLink {
-                                RosterListView(
-                                    store: viewfinder.store,
-                                    // Production: the calibrated `Matcher.defaultThreshold` constant via
-                                    // RecognitionConfig. Developer builds: the live Settings > Developer
-                                    // slider override, so enrolment-side matching tracks the same value the
-                                    // camera uses. The override branch is compiled out of release.
-                                    pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
-                                    onChange: { viewfinder.refreshRoster() }
-                                )
-                            } label: {
-                                // Icon-only People glyph (issue #9, Carl: both orientations). The old
-                                // "People" Text clipped when counter-rotated inside the fixed-width nav-bar
-                                // chip (build 55). An SF Symbol fits its square slot cleanly at any rotation,
-                                // so the clip disappears by construction and it stays consistent with the
-                                // build-56 rule (glyphs counter-rotate, text labels don't). Counter-rotated
-                                // via the shared glyphRotation so it stays upright as the device turns.
-                                Image(systemName: "person.2")
-                                    .rotationEffect(viewfinder.glyphRotation)
-                                    .animation(.easeInOut(duration: 0.25), value: viewfinder.glyphRotation)
-                            }
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            // "Clicks" entry point (issue #71). Sits next to People and signals the future
-                            // shared-face-data "Clicks" feature. Placeholder only — tapping it shows a
-                            // "coming soon" note rather than opening anything, since no Clicks feature is
-                            // built yet. Glyph counter-rotates like the rest of the chrome (build-56 rule).
-                            Button {
-                                showClicksComingSoon = true
-                            } label: {
-                                Image(systemName: "person.line.dotted.person")
-                                    .rotationEffect(viewfinder.glyphRotation)
-                                    .animation(.easeInOut(duration: 0.25), value: viewfinder.glyphRotation)
-                            }
-                            .accessibilityLabel("Clicks")
-                            .accessibilityHint("Shared face-data circles. Coming soon.")
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            NavigationLink {
-                                // SettingsView's developer section (MYCLICK_DEVELOPER only) needs the live
-                                // RosterStore so "Export roster" dumps exactly what's enrolled now — hand it
-                                // the SAME shared store the recognition pipeline reads (viewfinder.store).
-                                // The init parameter only exists under the flag, so the call site is gated
-                                // to match: public release builds get the parameterless SettingsView.
-                                #if MYCLICK_DEVELOPER
-                                SettingsView(settings: settings, rosterStore: viewfinder.store)
-                                #else
-                                SettingsView(settings: settings)
-                                #endif
-                            } label: {
-                                Image(systemName: "gearshape")
-                                    .rotationEffect(viewfinder.glyphRotation)
-                                    .animation(.easeInOut(duration: 0.25), value: viewfinder.glyphRotation)
+                            HStack(spacing: 8) {
+                                NavigationLink {
+                                    RosterListView(
+                                        store: viewfinder.store,
+                                        // Production: the calibrated `Matcher.defaultThreshold` constant via
+                                        // RecognitionConfig. Developer builds: the live Settings > Developer
+                                        // slider override, so enrolment-side matching tracks the same value the
+                                        // camera uses. The override branch is compiled out of release.
+                                        pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
+                                        onChange: { viewfinder.refreshRoster() }
+                                    )
+                                } label: {
+                                    // Icon-only People glyph (issue #9, Carl: both orientations). The old
+                                    // "People" Text clipped when counter-rotated inside the fixed-width nav-bar
+                                    // chip (build 55). An SF Symbol fits its square slot cleanly at any rotation,
+                                    // so the clip disappears by construction and it stays consistent with the
+                                    // build-56 rule (glyphs counter-rotate, text labels don't). Counter-rotated
+                                    // via the shared glyphRotation so it stays upright as the device turns.
+                                    Image(systemName: "person.2")
+                                        .rotationEffect(viewfinder.glyphRotation)
+                                        .animation(.easeInOut(duration: 0.25), value: viewfinder.glyphRotation)
+                                }
+                                .accessibilityLabel("People")
+
+                                // "Clicks" entry point (issue #71). Sits next to People and signals the future
+                                // shared-face-data "Clicks" feature. Placeholder only — tapping it shows a
+                                // "coming soon" note rather than opening anything, since no Clicks feature is
+                                // built yet. Glyph counter-rotates like the rest of the chrome (build-56 rule).
+                                Button {
+                                    showClicksComingSoon = true
+                                } label: {
+                                    Image(systemName: "person.line.dotted.person")
+                                        .rotationEffect(viewfinder.glyphRotation)
+                                        .animation(.easeInOut(duration: 0.25), value: viewfinder.glyphRotation)
+                                }
+                                .accessibilityLabel("Clicks")
+                                .accessibilityHint("Shared face-data circles. Coming soon.")
+
+                                NavigationLink {
+                                    // SettingsView's developer section (MYCLICK_DEVELOPER only) needs the live
+                                    // RosterStore so "Export roster" dumps exactly what's enrolled now — hand it
+                                    // the SAME shared store the recognition pipeline reads (viewfinder.store).
+                                    // The init parameter only exists under the flag, so the call site is gated
+                                    // to match: public release builds get the parameterless SettingsView.
+                                    #if MYCLICK_DEVELOPER
+                                    SettingsView(settings: settings, rosterStore: viewfinder.store)
+                                    #else
+                                    SettingsView(settings: settings)
+                                    #endif
+                                } label: {
+                                    Image(systemName: "gearshape")
+                                        .rotationEffect(viewfinder.glyphRotation)
+                                        .animation(.easeInOut(duration: 0.25), value: viewfinder.glyphRotation)
+                                }
+                                .accessibilityLabel("Settings")
                             }
                         }
                     }

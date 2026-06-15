@@ -182,12 +182,20 @@ private struct ToggleTile: View {
                     Circle()
                         .fill(on ? Color.white : Color.white.opacity(0.10))
                         .overlay(Circle().stroke(.white.opacity(on ? 0 : 0.4), lineWidth: 1))
-                    Image(systemName: tool.glyph)
-                        // Tighter chip (item 10): a bigger glyph in a slightly smaller circle — less dead space,
-                        // the glyph fills the chip with confidence instead of swimming, and the layout reads denser.
-                        .font(.system(size: 28, weight: .medium))
-                        .foregroundStyle(on ? Color.black : Color.white)
-                        .rotationEffect(glyphRotation)
+                    // The rich custom card glyph (items D / H) when the toggle vends one, else its SF Symbol.
+                    // The tint inverts with the chip (dark glyph on the white ON fill, white on the hollow OFF
+                    // chip) so the monochrome on/off inversion (item 7) holds for the drawn icons too.
+                    if let icon = tool.cardIcon {
+                        ToolIconView(kind: icon, on: on, tint: on ? .black : .white, size: 30)
+                            .rotationEffect(glyphRotation)
+                    } else {
+                        Image(systemName: tool.glyph)
+                            // Tighter chip (item 10): a bigger glyph in a slightly smaller circle — less dead space,
+                            // the glyph fills the chip with confidence instead of swimming, and the layout reads denser.
+                            .font(.system(size: 28, weight: .medium))
+                            .foregroundStyle(on ? Color.black : Color.white)
+                            .rotationEffect(glyphRotation)
+                    }
                 }
                 .frame(width: 54, height: 54)
 

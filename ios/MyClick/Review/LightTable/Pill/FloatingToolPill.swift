@@ -241,6 +241,16 @@ struct FloatingToolPill: View {
     /// ring); a second tap on the SAME armed tile CONFIRMS (firm haptic, runs the action, closes the card); a
     /// tap on a DIFFERENT action arms it instead (single-arm — the prior one disarms). A disabled action is inert.
     private func handleActionTap(_ tool: PillTool) {
+        // A SAFE, reversible action (Keep all — moves prints onto the on-device drying line, undoable, never a
+        // leak) fires on a SINGLE tap with no arm step. Only destructive / leak-crossing actions earn the gate.
+        if !tool.requiresConfirm {
+            guard tool.isEnabled() else { return }
+            disarm()                    // tapping any action also clears a different armed tile
+            Haptics.keepLanded()        // the soft "kept" haptic, not the firm destructive confirm
+            tool.activate()
+            closeCard()                 // the bulk keep ran; fold the card away so the table shows the result
+            return
+        }
         let isThisArmed = (armedActionID == tool.id)
         switch ActionGate.tap(isArmed: isThisArmed, isEnabled: tool.isEnabled()) {
         case .ignore:
