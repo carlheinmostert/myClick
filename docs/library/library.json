@@ -322,6 +322,12 @@
           "file": "docs/HANDOFF_2026-06-11_enrolment-wave.md",
           "title": "Handoff 2026-06-11 — Enrolment wave",
           "desc": "Fresh-session handoff for Enrolment: the consolidated spec, the five built slices + feedback batch 1 (all on staging), every tunable dial awaiting device/bench validation, the feedback-stack working agreement with Carl, what is NOT built (b2 preview blur, Mode B lightroom), and the build/verify gotchas."
+        },
+        {
+          "file": "docs/HANDOFF_2026-06-14_burst-fix-and-tool-pill.md",
+          "title": "Handover brief — burst fix + tool pill (2026-06-14)",
+          "desc": "Fresh-session handoff (2026-06-14): two features built, suite-green (769 tests), both device-test-pending. The rapid-fire-with-a-face Jetsam crash fixed (build 444 — three stacked accumulators, the dominant one a GPU/IOSurface-backed obscured render now copied to heap), plus the floating tool pill (shred / manual obscure / develop / markers across viewfinder + Light Table strip + loupe) and two viewfinder fixes. Bundled on feat/floating-tool-pill @ 4ce3fd0; the A/B memory bench and landscape geometry are the unverified parts. Branch/worktree map and device-test checklist.",
+          "badge": "live"
         }
       ]
     }
