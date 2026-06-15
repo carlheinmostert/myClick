@@ -74,11 +74,11 @@ final class EncryptedPocketStoreTests: XCTestCase {
         let key = InMemoryStoreKeyProvider()
         let store = try EncryptedPocketStore(directory: dir, keyProvider: key)
         let id = try store.putUndecided(original: solid(16, 1), render: solid(16, 2), faces: [])
-        let journalURL = dir.appendingPathComponent("journal.enc")
-        let journal = PocketJournal(url: journalURL, storeKey: try key.storeKey())
-        var records = try journal.load()
-        for i in records.indices { records[i].thumbnailBlob = nil }
-        try journal.save(records)
+        // Rewrite the item's sidecar (ADR-0008) with no thumbnail blob ref — the legacy shape.
+        let journal = PocketJournal(directory: dir, storeKey: try key.storeKey())
+        var record = try XCTUnwrap(try journal.loadOne(id))
+        record.thumbnailBlob = nil
+        try journal.upsert(record)
         let item = try store.loadAll().first { $0.id == id }
         XCTAssertEqual(item?.thumbnail.width, 16)        // derived from the render
     }
@@ -116,6 +116,37 @@ final class EncryptedPocketStoreTests: XCTestCase {
         let original = try store.decryptOriginal(id)
         XCTAssertEqual(original.width, 20)
         XCTAssertEqual(original.height, 20)
+    }
+
+    // MARK: - migration off the monolithic journal (ADR-0008 §Migration)
+
+    func test_init_migratesLegacyJournal_toSidecars_itemsLoadIdentically() throws {
+        // Build a real store (blobs + sidecars), then collapse it back into the legacy `journal.enc` shape and
+        // remove the sidecars — exactly the on-disk state a pre-ADR-0008 device holds. A fresh store over that
+        // directory must migrate on init: write one sidecar per record, delete `journal.enc`, and load the same
+        // items (same ids, same order) backed by the same blobs.
+        let key = InMemoryStoreKeyProvider()
+        let seed = try EncryptedPocketStore(directory: dir, keyProvider: key)
+        let a = try seed.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
+        let b = try seed.putUndecided(original: solid(8, 3), render: solid(8, 4), faces: [])
+        let beforeIDs = try seed.loadAll().map(\.id)               // [a, b], the curated order
+
+        // Collapse sidecars -> legacy journal.enc, then delete the sidecars (simulate the old format).
+        let storeKey = try key.storeKey()
+        let records = try PocketJournal(directory: dir, storeKey: storeKey).load()
+        let legacyPlain = try JSONEncoder().encode(records)
+        try BlobCrypto.seal(legacyPlain, with: storeKey).write(to: dir.appendingPathComponent("journal.enc"))
+        for id in [a, b] {
+            try FileManager.default.removeItem(at: dir.appendingPathComponent("\(id).meta.enc"))
+        }
+
+        // Fresh store -> init runs the migration.
+        let migrated = try EncryptedPocketStore(directory: dir, keyProvider: key)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("journal.enc").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(a).meta.enc").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(b).meta.enc").path))
+        XCTAssertEqual(try migrated.loadAll().map(\.id), beforeIDs)   // same items, same order
+        XCTAssertEqual(try migrated.decryptRender(a).width, 8)        // blobs still recoverable post-migration
     }
 
     // MARK: - persistent strip order (issue #153 item 2)
@@ -161,20 +192,15 @@ final class EncryptedPocketStoreTests: XCTestCase {
         let older = try store.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
         let newer = try store.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
 
-        // Strip BOTH order keys on disk (legacy state) and back-date `older` so createdAt orders them.
-        let journalURL = dir.appendingPathComponent("journal.enc")
-        let journal = PocketJournal(url: journalURL, storeKey: try key.storeKey())
-        var records = try journal.load()
-        for i in records.indices {
-            records[i].displayOrder = nil
-        }
-        if let oi = records.firstIndex(where: { $0.id == older }) {
-            records[oi] = backdated(records[oi], to: Date(timeIntervalSince1970: 1))
-        }
-        if let ni = records.firstIndex(where: { $0.id == newer }) {
-            records[ni] = backdated(records[ni], to: Date(timeIntervalSince1970: 2))
-        }
-        try journal.save(records)
+        // Strip BOTH order keys on disk (legacy state) and back-date `older` so createdAt orders them. Each
+        // edit rewrites that item's own sidecar (ADR-0008).
+        let journal = PocketJournal(directory: dir, storeKey: try key.storeKey())
+        var olderRecord = backdated(try XCTUnwrap(try journal.loadOne(older)), to: Date(timeIntervalSince1970: 1))
+        olderRecord.displayOrder = nil
+        try journal.upsert(olderRecord)
+        var newerRecord = backdated(try XCTUnwrap(try journal.loadOne(newer)), to: Date(timeIntervalSince1970: 2))
+        newerRecord.displayOrder = nil
+        try journal.upsert(newerRecord)
 
         // Legacy load sorts by createdAt.
         XCTAssertEqual(try store.loadAll().map(\.id), [older, newer])
@@ -183,7 +209,7 @@ final class EncryptedPocketStoreTests: XCTestCase {
         try store.setOrder(newer, 0.5)   // below `older`'s createdAt fallback (1.0)
         XCTAssertEqual(try store.loadAll().map(\.id), [newer, older])
         // And the migrated record now carries a concrete key on disk.
-        let migrated = try journal.load().first { $0.id == newer }!
+        let migrated = try XCTUnwrap(try journal.loadOne(newer))
         XCTAssertEqual(migrated.displayOrder, 0.5)
     }
 
@@ -191,7 +217,8 @@ final class EncryptedPocketStoreTests: XCTestCase {
     private func backdated(_ r: PocketRecord, to date: Date) -> PocketRecord {
         PocketRecord(id: r.id, state: r.state, createdAt: date, decidedAt: r.decidedAt,
                      savedToPhotos: r.savedToPhotos, wrappedContentKey: r.wrappedContentKey,
-                     originalBlob: r.originalBlob, renderBlob: r.renderBlob, faces: r.faces,
+                     originalBlob: r.originalBlob, renderBlob: r.renderBlob,
+                     thumbnailBlob: r.thumbnailBlob, faces: r.faces,
                      displayOrder: r.displayOrder)
     }
 }

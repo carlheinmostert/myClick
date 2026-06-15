@@ -14,8 +14,13 @@ final class EncryptedPocketStore {
         self.directory = directory
         self.storeKey = try keyProvider.storeKey()
         self.blobs = try EncryptedBlobStore(directory: directory)
-        self.journal = PocketJournal(
-            url: directory.appendingPathComponent("journal.enc"), storeKey: storeKey)
+        // The sidecar journal works off the DIRECTORY (one `<id>.meta.enc` per item), not a single hardcoded
+        // `journal.enc` URL (ADR-0008).
+        self.journal = PocketJournal(directory: directory, storeKey: storeKey)
+        // One-time migration off any legacy monolithic `journal.enc` left by a pre-ADR-0008 build (idempotent +
+        // crash-safe — see `migrateLegacyJournalIfPresent`). Runs on init so a fresh instance over an old store
+        // sees sidecars immediately; `reconcile` (also run on launch) then prunes torn/orphan files.
+        try journal.migrateLegacyJournalIfPresent()
     }
 
     /// The thumbnail's longest-side cap in pixels (wave-lazy-render). Small enough that holding one per frame
@@ -24,13 +29,25 @@ final class EncryptedPocketStore {
     static let thumbnailMaxDimension = 512
 
     /// Persist a captured frame as an undecided pocket item. Returns its id. The new capture lands at the END
-    /// of the strip order (`displayOrder`, issue #153 item 2) — just past the latest item present — so a fresh
-    /// shot always appends, and a reopen restores the same order the user curated.
+    /// of the strip order (`displayOrder`, issue #153 item 2) so a fresh shot always appends, and a reopen
+    /// restores the same order the user curated.
+    ///
+    /// O(1) ORDER (ADR-0008): the order is the capture TIMESTAMP (`now.timeIntervalSince1970`), NOT a scan of
+    /// every existing record. The order space IS the `createdAt` timestamp space (`PocketOrder`), and successive
+    /// captures have strictly increasing `now`, so timestamp-as-order appends each shot just past the last with
+    /// no `journal.load()` — the whole point of the per-sidecar move (a burst no longer pays O(N) per write to
+    /// compute the next order). Take-back splices stay within the existing range via midpoints below `now`
+    /// (`PocketOrder.spliceOrder`), so they still slot between neighbours.
     ///
     /// THUMBNAIL AT PERSIST TIME (wave-lazy-render): a small downscale of the obscured render is encrypted to
     /// its own blob now, so `loadAll` can bring in thumbnails ONLY (never the full 12-megapixel render for every
     /// frame — the burst-crash leak). The full render is persisted too (for hydration + the full-res develop);
     /// it is simply not decoded into memory on load.
+    ///
+    /// ATOMICITY (ADR-0008 §Atomicity): the three blobs are written FIRST, then the sidecar LAST via
+    /// `journal.upsert` — the sidecar is the COMMIT MARKER. A crash between the blob writes and the sidecar
+    /// leaves orphan blobs (no sidecar) that `reconcile` deletes; the item is "present" only once its sidecar
+    /// exists and references existing blobs.
     @discardableResult
     func putUndecided(original: CGImage, render: CGImage, faces: [FaceRecord]) throws -> UUID {
         let id = UUID()
@@ -38,6 +55,7 @@ final class EncryptedPocketStore {
         let originalName = "\(id).orig.enc"
         let renderName = "\(id).render.enc"
         let thumbName = "\(id).thumb.enc"
+        // Blobs first (ADR-0008 §Atomicity) — the sidecar below is the commit marker.
         try blobs.write(try BlobCrypto.seal(ImageCodec.encodePNG(original), with: contentKey),
                         name: originalName)
         try blobs.write(try BlobCrypto.seal(ImageCodec.encodeJPEG(render), with: contentKey),
@@ -46,14 +64,14 @@ final class EncryptedPocketStore {
         try blobs.write(try BlobCrypto.seal(ImageCodec.encodeJPEG(thumb), with: contentKey),
                         name: thumbName)
         let now = Date()
-        let order = PocketOrder.appendOrder(
-            after: (try journal.load()).map(\.effectiveOrder), now: now.timeIntervalSince1970)
+        // The capture timestamp IS the append order — O(1), no scan of existing records (ADR-0008).
+        let order = now.timeIntervalSince1970
         let record = PocketRecord(
             id: id, state: .undecided, createdAt: now, decidedAt: nil, savedToPhotos: false,
             wrappedContentKey: try BlobCrypto.wrap(contentKey, under: storeKey),
             originalBlob: originalName, renderBlob: renderName, thumbnailBlob: thumbName,
             faces: faces, displayOrder: order)
-        try journal.upsert(record)
+        try journal.upsert(record)     // commit marker, written LAST
         return id
     }
 
@@ -94,7 +112,7 @@ final class EncryptedPocketStore {
     /// closed). Throws loud if the blob is missing / the key is gone (e.g. a shred raced the load); the caller
     /// then shows the thumbnail placeholder, never the original.
     func decryptRender(_ id: UUID) throws -> CGImage {
-        guard let record = try journal.load().first(where: { $0.id == id }) else {
+        guard let record = try journal.loadOne(id) else {     // O(1) — one sidecar, not the whole table
             throw StoreError.itemNotFound(id)
         }
         let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
@@ -124,7 +142,7 @@ final class EncryptedPocketStore {
     /// first order mutation. Privacy-inert: only the ordering metadata changes; the blobs and content key are
     /// untouched.
     func setOrder(_ id: UUID, _ order: Double) throws {
-        guard var record = try journal.load().first(where: { $0.id == id }) else {
+        guard var record = try journal.loadOne(id) else {     // O(1) — rewrite ONE sidecar, not the whole table
             throw StoreError.itemNotFound(id)
         }
         record.displayOrder = order
@@ -134,20 +152,21 @@ final class EncryptedPocketStore {
     func stamp(_ id: UUID) throws { try setState(id, .stamped, decidedAt: Date()) }
     func unstamp(_ id: UUID) throws { try setState(id, .undecided, decidedAt: nil) }
 
-    /// Crypto-shred: drop the journal record (its wrapped content key with it),
-    /// then delete the now-unrecoverable blob files (original, render, and the thumbnail).
+    /// Crypto-shred: delete the item's SIDECAR (`<id>.meta.enc` — its wrapped content key goes with it), then
+    /// delete the now-unrecoverable blob files (original, render, and the thumbnail). Removing the sidecar is the
+    /// shred (ADR-0008): without the wrapped content key the blobs cannot be opened even before they are erased.
     func shred(_ id: UUID) throws {
-        guard let record = try journal.load().first(where: { $0.id == id }) else {
+        guard let record = try journal.loadOne(id) else {     // O(1) — read ONE sidecar to find its blob refs
             throw StoreError.itemNotFound(id)
         }
-        try journal.remove(id)
+        try journal.remove(id)                                // delete the sidecar = drop the wrapped content key
         try blobs.delete(name: record.originalBlob)
         try blobs.delete(name: record.renderBlob)
         if let thumbBlob = record.thumbnailBlob { try blobs.delete(name: thumbBlob) }
     }
 
     private func setState(_ id: UUID, _ state: PocketState, decidedAt: Date?) throws {
-        guard var record = try journal.load().first(where: { $0.id == id }) else {
+        guard var record = try journal.loadOne(id) else {     // O(1) — rewrite ONE sidecar
             throw StoreError.itemNotFound(id)
         }
         record.state = state
@@ -160,7 +179,7 @@ final class EncryptedPocketStore {
     /// the strip plate reflects the fix even when the frame is dehydrated (wave-lazy-render). A legacy record
     /// with no thumbnail blob gains one here (lazy migration on its first face-fix write).
     func update(_ id: UUID, render: CGImage, faces: [FaceRecord]) throws {
-        guard var record = try journal.load().first(where: { $0.id == id }) else {
+        guard var record = try journal.loadOne(id) else {     // O(1) — rewrite ONE sidecar
             throw StoreError.itemNotFound(id)
         }
         let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
@@ -175,17 +194,18 @@ final class EncryptedPocketStore {
 
     /// Decrypt an item's original on demand (for re-review / manual face-fix).
     func decryptOriginal(_ id: UUID) throws -> CGImage {
-        guard let record = try journal.load().first(where: { $0.id == id }) else {
+        guard let record = try journal.loadOne(id) else {     // O(1) — one sidecar
             throw StoreError.itemNotFound(id)
         }
         let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
         return try ImageCodec.decode(try BlobCrypto.open(try blobs.read(name: record.originalBlob), with: key))
     }
 
-    /// Switch off the Light Table: write each stamped item's render to Photos and
-    /// crypto-shred its original; leave undecided items in place. Journaled and
-    /// idempotent — `savedToPhotos` is persisted before the shred, so a re-run after
-    /// an interruption neither saves twice nor loses a frame.
+    /// Switch off the Light Table: write each stamped item's render to Photos and crypto-shred its original;
+    /// leave undecided items in place. Enumerates all sidecars (`journal.load`), then journals per item — the
+    /// per-item saved-to-Photos flag is persisted to that item's OWN sidecar (`upsert`) BEFORE the shred, so an
+    /// interrupted commit re-running on the next launch neither saves a photo twice nor loses one (ADR-0008
+    /// §Atomicity — the same per-item journaling, now one file each instead of a shared journal).
     func commit(using saver: PhotoSaving) async throws {
         for record in try journal.load() where record.state == .stamped {
             if !record.savedToPhotos {
@@ -195,35 +215,44 @@ final class EncryptedPocketStore {
                 try await saver.save(render)
                 var updated = record
                 updated.savedToPhotos = true
-                try journal.upsert(updated)     // persist "saved" BEFORE shredding
+                try journal.upsert(updated)     // persist "saved" to this item's sidecar BEFORE shredding
             }
             try shred(record.id)
         }
     }
 
-    /// Verify the pocket on launch: prune records whose blobs vanished, and delete
-    /// orphan blob files with no record. The pocket persists — it is not emptied.
+    /// Verify the pocket on launch (ADR-0008 §Reconcile): enumerate the SIDECARS, drop any whose blobs vanished
+    /// (a torn write), and delete orphan blob files with no sidecar. The pocket persists — it is not emptied.
+    /// Sidecar-driven instead of journal-driven, but the same reconcile: torn writes and orphans heal
+    /// per item, no global lock.
     func reconcile() throws {
+        // Migration is idempotent and crash-safe; re-running it here too means a launch that calls reconcile
+        // without re-init (or after a torn init) still retires any legacy journal (ADR-0008 §Migration).
+        try journal.migrateLegacyJournalIfPresent()
+
         let records = try journal.load()
         var kept: [PocketRecord] = []
         for record in records {
             // The original + render blobs are load-bearing (the original is needed to re-review, the render to
-            // develop + hydrate); a record missing either is pruned. The thumbnail blob is NOT load-bearing — a
-            // legacy or thumbnail-lost record re-derives its thumbnail from the render on load — so its absence
-            // does not prune the record.
+            // develop + hydrate); a record missing either is a torn write and is dropped — delete its blobs AND
+            // its sidecar (ADR-0008). The thumbnail blob is NOT load-bearing — a legacy or thumbnail-lost record
+            // re-derives its thumbnail from the render on load — so its absence does not drop the record.
             if blobs.exists(name: record.originalBlob) && blobs.exists(name: record.renderBlob) {
                 kept.append(record)
             } else {
                 try blobs.delete(name: record.originalBlob)
                 try blobs.delete(name: record.renderBlob)
                 if let thumbBlob = record.thumbnailBlob { try blobs.delete(name: thumbBlob) }
+                try journal.remove(record.id)     // drop the dangling sidecar
             }
         }
-        if kept.count != records.count { try journal.save(kept) }
 
+        // Orphan blobs: any `*.enc` that is NOT a metadata sidecar (`*.meta.enc`) and is referenced by no kept
+        // record — a torn write that wrote blobs but never its commit-marker sidecar (ADR-0008 §Atomicity).
         let referenced = Set(kept.flatMap { [$0.originalBlob, $0.renderBlob] + ($0.thumbnailBlob.map { [$0] } ?? []) })
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        for name in names where name.hasSuffix(".enc") && name != "journal.enc"
+        for name in names where name.hasSuffix(".enc")
+            && !name.hasSuffix(PocketJournal.sidecarSuffix)
             && !referenced.contains(name) {
             try blobs.delete(name: name)
         }

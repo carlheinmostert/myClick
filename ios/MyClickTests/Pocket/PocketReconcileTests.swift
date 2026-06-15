@@ -24,14 +24,21 @@ final class PocketReconcileTests: XCTestCase {
         try FileManager.default.removeItem(at: dir.appendingPathComponent("\(id).render.enc"))
         try s.reconcile()
         XCTAssertEqual(try s.loadAll().count, 0)
+        // ADR-0008: a sidecar referencing a missing blob is dropped — the `<id>.meta.enc` file itself is gone.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(id).meta.enc").path))
     }
 
-    func test_reconcile_deletesOrphanBlob() throws {
+    func test_reconcile_deletesOrphanBlob_butNotSidecars() throws {
         let s = try EncryptedPocketStore(directory: dir, keyProvider: key)
+        let healthy = try s.putUndecided(original: solid(), render: solid(), faces: [])
+        // A torn write: blobs on disk, no commit-marker sidecar (ADR-0008 §Atomicity).
         let orphan = dir.appendingPathComponent("\(UUID()).orig.enc")
         try Data([1, 2, 3]).write(to: orphan)
         try s.reconcile()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))               // orphan blob gone
+        // The healthy item's sidecar is a `*.meta.enc`, NOT a blob — reconcile must never treat it as an orphan.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(healthy).meta.enc").path))
+        XCTAssertEqual(try s.loadAll().count, 1)
     }
 
     func test_reconcile_keepsHealthyItem() throws {
