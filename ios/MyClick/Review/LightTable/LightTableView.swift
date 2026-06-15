@@ -895,45 +895,6 @@ struct LightTableView: View {
                     bulkUndoDisc
                 }
             }
-            // THE FLOATING TOOL PILL — the OUTERMOST overlay, so it floats ABOVE both the strip and the loupe
-            // (which the loupe `inspectOverlay` mounts INSIDE the ZStack, below this), and so it never zooms /
-            // pans with the content. `.id(currentPillSurface)` remints it on every surface change, restoring
-            // that surface's own persisted rest and resetting any in-flight hold/drag. The pill reads/writes
-            // the rest via the construction-free `AppSettings.storedPillRest` statics (the Light Table holds no
-            // `AppSettings` instance, and this view is itself reminted on each reopen).
-            .overlay(alignment: .topLeading) {
-                // ONE DEVICE-TRUE COORDINATE BASIS for the pill (Fix 2 — the sim-invisible coordinate mismatch).
-                // The TABLE's body GeometryReader REPORTS `geo.size` as the phantom-inflated container on device
-                // (the same nested-reader lie the loupe corrects — `-LoupeDiagnostic` caught ~583.5 vs the real
-                // ~402), so applying the pill's `.position` and naming its drag coordinate space against `geo`
-                // would place the pill in inflated coords while `pillSafeFrame` resolves against the device-true
-                // `deviceScreenSize` — a divergence that only shows on a real device. The fix is the SAME
-                // discipline the loupe uses: lay the pill out inside a frame sized to the device-true geometry
-                // (`pillLayoutSize`), anchored topLeading, and put the named coordinate space on THAT frame. Then
-                // the pill's resting `.position`, its drag coordinate space, the start-inside hit test, AND
-                // `pillSafeFrame` ALL share one basis. DEVICE-VERIFY PENDING: the sim reports `geo == device`, so
-                // this correction is invisible there and can only be confirmed on real glass (drag the pill, check
-                // it stays under the finger + snaps to the true edge). Do not try to verify it on the sim.
-                FloatingToolPill(
-                    surface: currentPillSurface,
-                    tools: lightTableTools(for: currentPillSurface),
-                    safeFrame: pillSafeFrame(geo: geo),
-                    // The pill is ONE overlay on the TABLE's GeometryReader, above BOTH the strip and the loupe
-                    // (the loupe `inspectOverlay` is mounted INSIDE this ZStack, below this overlay). So the pill
-                    // always lives in the TABLE's coordinate space, even when the loupe surface is showing —
-                    // hence one stable space for every surface.
-                    coordinateSpaceName: Self.tablePillSpace,
-                    restFor: { AppSettings.storedPillRest(for: $0) },
-                    onRestChanged: { AppSettings.storedSetPillRest($1, for: $0) }
-                )
-                .id(currentPillSurface)
-                // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
-                .frame(width: pillLayoutSize(geo: geo).width, height: pillLayoutSize(geo: geo).height,
-                       alignment: .topLeading)
-                // The pill measures its own rect + drag-start in this named space — now device-true sized, the
-                // same basis `pillSafeFrame` (and so `restingCenter`) is expressed in. ONE basis, end to end.
-                .coordinateSpace(name: Self.tablePillSpace)
-            }
             .onAppear {
                 // Capture the laser-curtain geometry from the measured surface so the gesture handlers (which
                 // compute the fed-through fraction every tick, with no geo in scope) and `beamYLocal` agree
@@ -1069,6 +1030,58 @@ struct LightTableView: View {
                         .opacity(roomLit ? 1 : 0)
                         .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
                 }
+            }
+            // THE FLOATING TOOL PILL — the GENUINELY-OUTERMOST overlay, applied LAST so it floats ABOVE the
+            // strip, the loupe (mounted INSIDE the ZStack), AND the drying line. It never zooms / pans with the
+            // content. `.id(currentPillSurface)` remints it on every surface change, restoring that surface's
+            // own persisted rest and resetting any in-flight hold/drag. The pill reads/writes the rest via the
+            // construction-free `AppSettings.storedPillRest` statics (the Light Table holds no `AppSettings`
+            // instance, and this view is itself reminted on each reopen).
+            //
+            // #255 — Z-ORDER + HIT-TEST FIX. This overlay USED to be applied BEFORE the `DryingLine` overlay
+            // (above, alignment `.bottom`). SwiftUI paints — and hit-tests — overlays in source order, last on
+            // top, so the drying line ended up ABOVE the pill: it painted over the pill's bottom-band corner AND
+            // its full-band `.contentShape(Rectangle())` + `.gesture(lineDrag)` swallowed every touch that fell
+            // over the pill there (the same "the line eats the control beneath it" trap that killed the bottom
+            // undo capsule in item 21). The pill (its sliders glyph reads as the settings/adjustments control on
+            // this surface) was therefore both occluded and untappable wherever it overlapped the line's lane.
+            // Moving the pill overlay to be the LAST one on the GeometryReader restores the intent stated above —
+            // genuinely outermost — so it sits ABOVE the drying line in BOTH paint and hit order and owns its own
+            // touches again. Orientation-independent by construction: overlay order doesn't change on rotation,
+            // and the pill's resting position re-resolves against the CURRENT safe frame (`pillSafeFrame` /
+            // `restingCenter`) every layout pass, so it stays on top + tappable in portrait AND landscape.
+            .overlay(alignment: .topLeading) {
+                // ONE DEVICE-TRUE COORDINATE BASIS for the pill (Fix 2 — the sim-invisible coordinate mismatch).
+                // The TABLE's body GeometryReader REPORTS `geo.size` as the phantom-inflated container on device
+                // (the same nested-reader lie the loupe corrects — `-LoupeDiagnostic` caught ~583.5 vs the real
+                // ~402), so applying the pill's `.position` and naming its drag coordinate space against `geo`
+                // would place the pill in inflated coords while `pillSafeFrame` resolves against the device-true
+                // `deviceScreenSize` — a divergence that only shows on a real device. The fix is the SAME
+                // discipline the loupe uses: lay the pill out inside a frame sized to the device-true geometry
+                // (`pillLayoutSize`), anchored topLeading, and put the named coordinate space on THAT frame. Then
+                // the pill's resting `.position`, its drag coordinate space, the start-inside hit test, AND
+                // `pillSafeFrame` ALL share one basis. DEVICE-VERIFY PENDING: the sim reports `geo == device`, so
+                // this correction is invisible there and can only be confirmed on real glass (drag the pill, check
+                // it stays under the finger + snaps to the true edge). Do not try to verify it on the sim.
+                FloatingToolPill(
+                    surface: currentPillSurface,
+                    tools: lightTableTools(for: currentPillSurface),
+                    safeFrame: pillSafeFrame(geo: geo),
+                    // The pill is ONE overlay on the TABLE's GeometryReader, above BOTH the strip and the loupe
+                    // (the loupe `inspectOverlay` is mounted INSIDE this ZStack, below this overlay). So the pill
+                    // always lives in the TABLE's coordinate space, even when the loupe surface is showing —
+                    // hence one stable space for every surface.
+                    coordinateSpaceName: Self.tablePillSpace,
+                    restFor: { AppSettings.storedPillRest(for: $0) },
+                    onRestChanged: { AppSettings.storedSetPillRest($1, for: $0) }
+                )
+                .id(currentPillSurface)
+                // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
+                .frame(width: pillLayoutSize(geo: geo).width, height: pillLayoutSize(geo: geo).height,
+                       alignment: .topLeading)
+                // The pill measures its own rect + drag-start in this named space — now device-true sized, the
+                // same basis `pillSafeFrame` (and so `restingCenter`) is expressed in. ONE basis, end to end.
+                .coordinateSpace(name: Self.tablePillSpace)
             }
         }
     }
