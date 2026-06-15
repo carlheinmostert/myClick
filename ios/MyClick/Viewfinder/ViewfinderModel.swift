@@ -31,10 +31,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
         didSet { liveDetectionSuspend.setBurstInFlight(processingCount > 0) }
     }
     /// A small, ALREADY-OBSCURED thumbnail of the most recently finished capture — the background of
-    /// the round light box button. Built off the main thread from a resolved (`.ready`) item's hidden
-    /// faces via the fast ellipse obscurer, then downscaled (issue #40 follow-up). FAIL-CLOSED: this is
-    /// only ever the obscured render, never the raw original, so no unblurred stranger can appear on the
-    /// live camera screen. `nil` until the first capture resolves (the button shows a glyph until then).
+    /// the round light box button. Built off the main thread by DOWNSCALING the capture's obscured render
+    /// — the same render the pocket stores, computed once per shot with the segmentation obscurer (ADR-0008
+    /// follow-on a); it is no longer re-obscured here. FAIL-CLOSED: this is only ever the obscured render,
+    /// never the raw original, so no unblurred stranger can appear on the live camera screen. `nil` until
+    /// the first capture resolves (the button shows a glyph until then).
     @Published private(set) var lastThumbnail: CGImage?
     /// Bumped at the INSTANT the shutter is pressed (issue #40) — before any processing — so the view
     /// can fire an immediate shutter blink the moment of the press. Decoupled from `processingCount`,
@@ -120,7 +121,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Small (the serial CapturePipeline actor already drains one at a time; this bounds how many originals
     /// are HELD around it). 3 keeps a little overlap for pipelining without letting a long burst balloon the
     /// footprint. A named constant so the cap is auditable in one place.
-    static let maxInFlightCaptures = 1
+    /// History: pinned to 1 while the burst memory leak was unfixed (it was the de-facto memory bound). Now that
+    /// the leak is fixed (originals release per shot) AND each shot obscures only ONCE (the render is reused for
+    /// the pocket + thumbnail), 3 concurrent captures stay well within the iPhone-12 footprint ceiling — restored
+    /// to 3 for parallel obscuring (device-verified). Conservative on purpose; raise only with a fresh device check.
+    static let maxInFlightCaptures = 3
     /// A 1x1 stand-in `CGImage` used ONLY to satisfy `enqueuePlaceholder`'s non-optional `original` on the rare
     /// path where a capture's compressed bytes could not even be proxy-decoded (corrupt/empty representation). The
     /// placeholder is enqueued and IMMEDIATELY marked failed on that path, so this pixel is never rendered or held —
@@ -143,10 +148,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
     private let pipelineLock = NSLock()
     private let rosterLock = NSLock()
     private var rosterSnapshot: [EnrolledPerson] = []
-    /// Fast, no-ML obscurer used ONLY to build the light box thumbnail (not the saved photo, which uses
-    /// the segmentation obscurer). An ellipse over each hidden face is more than enough to keep a 56pt
-    /// thumbnail safe, and it is cheap enough to run off the main thread on every capture.
-    private let thumbnailObscurer = EllipseObscurer()
+    /// THE single saved/review-path obscurer (the real person-segmentation cutout), used to render each
+    /// capture's obscured image EXACTLY ONCE per shot (ADR-0008 follow-on a). That one render is reused for
+    /// BOTH the Light Table pocket blob AND the round light box thumbnail — the pocket write no longer
+    /// re-obscures, and the thumbnail no longer runs a second (ellipse) obscure. Obscuring is the dominant
+    /// per-shot cost in a rapid-fire burst, so collapsing the two obscures into one roughly halves the heavy
+    /// work each shot does. One shared instance (not a fresh one per shot): `SegmentationObscurer` is
+    /// stateless and the heavy `CIContext` it uses is the process-wide `sharedObscurerContext`, so reuse
+    /// costs nothing and avoids per-shot allocation. The render is held ONLY transiently in the capture
+    /// task's scope (compute -> thumbnail -> persist -> out of scope), never stored on the `ReviewItem` or
+    /// anywhere that accumulates across a burst, so the burst-memory bound is unchanged: at cap-of-1 exactly
+    /// one render is alive at a time, exactly as the decoded original is.
+    private let captureObscurer: ImageObscuring = SegmentationObscurer()
 
     // MARK: Temporal stabilization of the live recognised-face boxes
     //
@@ -630,10 +643,41 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 // a timing rig can prove the pipeline still runs (and is FREE to trail the burst) while NO
                 // feedback fired here: feedback is press-synchronous only (item 55).
                 ShutterEventLog.shared?.record(.pipelineCompleted)
-                // Build the light box thumbnail off the main thread (we are on the Task here, not main),
-                // from the resolved item's OBSCURED render — never the raw original. nil leaves the
-                // previous thumbnail in place rather than clearing to a glyph.
-                let thumb = self.makeThumbnail(from: item)
+
+                // OBSCURE ONCE PER SHOT (ADR-0008 follow-on a). The pipeline returns a decided face set
+                // (`blurRects`) but NO rendered image. Render the obscured image HERE, exactly once, with the
+                // real saved/review-path segmentation obscurer (`captureObscurer`) — then reuse that single
+                // render for BOTH the thumbnail (downscaled) AND the pocket blob (stored as-is). This replaces
+                // the old two-obscures-per-shot waste: `makeThumbnail`'s ellipse obscure + `PocketWriter`'s
+                // segmentation obscure both ran full-res on the same original. The render is a value local to
+                // this task scope: it flows into the thumbnail and the persist below and goes out of scope as
+                // the task ends, so no EXTRA long-lived full-res copy is retained (it is NOT stored on the
+                // ReviewItem — that would re-introduce the burst-memory accumulation the cap-of-1 just fixed).
+                // `item.original` is non-nil for a freshly-run capture (the pipeline always builds the item
+                // with the input frame as its original), but we guard rather than force-unwrap so a contract
+                // change can only ever fail CLOSED (mark failed), never crash on a privacy-critical path.
+                //
+                // FAIL-CLOSED: if there is no original, or the obscure returns nil, the capture FAILS — we mark
+                // the card failed and persist/display NOTHING, exactly as the old `PocketWriter.persist` did when
+                // its obscure returned nil (it returned nil, and `persistToPocket` did not append). The raw
+                // original is never surfaced or written. We drop into the same terminal cleanup as the decode-nil
+                // branch: mark failed, decrement the in-flight count, release the permit. No exception-driven
+                // control flow — we ASK whether the obscure succeeded.
+                guard let frame = item.original,
+                      let render = self.captureObscurer.obscure(frame, blurring: item.blurRects) else {
+                    os_log("capture pipeline failed: obscure produced no render; capture marked failed",
+                           log: .default, type: .error)
+                    await MainActor.run {
+                        self.processingCount -= 1
+                        self.reviewQueue.markFailed(id: captureID)
+                    }
+                    await self.captureBackpressure.release()
+                    return
+                }
+                // Build the light box thumbnail off the main thread (we are on the Task here, not main) by
+                // DOWNSCALING the render we just computed — it is already the OBSCURED image, never the raw
+                // original. nil leaves the previous thumbnail in place rather than clearing to a glyph.
+                let thumb = self.makeThumbnail(from: item, render: render)
                 await MainActor.run {
                     self.processingCount -= 1
                     self.lastCaptureMs = ms
@@ -653,20 +697,22 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 // suspends on the `PocketWriter` actor), so the shutter — which is press-synchronous and decoupled
                 // from this Task (item 55) — is never gated; only the in-memory append hops back to main.
                 //
-                // BURST-MEMORY ROOT-CAUSE FIX (persist holds the permit): the persist does a SECOND full-res
-                // segmentation + PNG-encode + encrypt of the ~48 MB original and is SLOWER than capture. It used
-                // to be spawned fire-and-forget AFTER the permit was released, so a rapid burst queued an
-                // UNBOUNDED number of persist tasks, EACH pinning its 48 MB original while it waited its turn on
-                // the serial writer — ~100 shots ≈ 4.8 GB of originals (compressed, invisible to the resident VM
-                // walk, surfacing as purgeable) → Jetsam. We now AWAIT the persist BEFORE releasing the permit, so
-                // at most `maxInFlightCaptures` decoded originals are alive across the WHOLE obscure+persist
+                // BURST-MEMORY ROOT-CAUSE FIX (persist holds the permit): the persist still does a full-res
+                // PNG/JPEG-encode + encrypt of the ~48 MB original and is SLOWER than capture. It used to be
+                // spawned fire-and-forget AFTER the permit was released, so a rapid burst queued an UNBOUNDED
+                // number of persist tasks, EACH pinning its 48 MB original while it waited its turn on the serial
+                // writer — ~100 shots ≈ 4.8 GB of originals (compressed, invisible to the resident VM walk,
+                // surfacing as purgeable) → Jetsam. We now AWAIT the persist BEFORE releasing the permit, so at
+                // most `maxInFlightCaptures` decoded originals are alive across the WHOLE obscure+persist
                 // lifecycle; the rest of the burst waits holding only ~5 MB compressed blobs. The drain is a touch
                 // slower under heavy fire, but bounded — captures still queue freely (compressed), nothing drops.
+                // (ADR-0008 follow-on a: the persist no longer RE-obscures — it receives the `render` we computed
+                // once above and stores it, so the heavy segmentation runs exactly once per shot.)
                 //
                 // releaseOriginal runs INSIDE persistToPocket only after the write SUCCEEDS. If the pocket is
                 // unavailable (the ReviewView fallback — `lightTable`/`pocketWriter` nil) or the write fails, it
                 // does NOT release — the original stays so the fallback can still render/save it.
-                await self.persistToPocket(item, releasingTrayOriginalFor: captureID)
+                await self.persistToPocket(item, render: render, releasingTrayOriginalFor: captureID)
                 await self.captureBackpressure.release()
             } catch {
                 // One generic, calm signal in the tray (the failed card carries the user-facing copy);
@@ -712,27 +758,35 @@ final class ViewfinderModel: NSObject, ObservableObject {
     }
 
     /// Persist a finished capture into the Light Table's encrypted pocket (issue #153), OFF the main
-    /// thread. Writes the OBSCURED render (rendered with the same person-segmentation obscurer the review
-    /// tray uses) alongside the encrypted original, with the per-face metadata bridged into the store's
-    /// string-typed `FaceRecord`. Only a `.ready` item with both an original and a renderable obscured
-    /// image is written — there is nothing safe to persist for a `.processing`/`.failed` item.
+    /// thread. Writes the OBSCURED `render` — the one already computed once in the capture task with the
+    /// saved/review-path segmentation obscurer (ADR-0008 follow-on a) — alongside the encrypted original,
+    /// with the per-face metadata bridged into the store's string-typed `FaceRecord`. Only a `.ready` item
+    /// with an original is written — there is nothing safe to persist for a `.processing`/`.failed` item.
     ///
-    /// THREADING (issue #40 follow-up — the shutter regression this fixes): the heavy work — a SECOND
-    /// person-segmentation pass + AES-encrypt + two blob writes — runs in a detached background task, NOT
-    /// on the main actor. The SwiftUI shutter button lives on the main actor, so running segmentation /
-    /// crypto / IO here would gate the next press on this finishing. `EncryptedPocketStore` is not
-    /// @MainActor, so `putUndecided` is safe to call off the main actor; only the cheap in-memory append
-    /// hops back to the main actor afterwards. We deliberately do NOT call `session.load()` (which
-    /// re-decrypts + re-decodes the WHOLE pocket on the main actor, O(table size)) — instead we append the
-    /// single new frame in place via `appendPersisted`, reusing the render we already produced. The store
-    /// write is the source of truth on disk; the append keeps the open surface in sync cheaply.
+    /// OBSCURE ONCE (ADR-0008 follow-on a): this used to re-obscure the original a SECOND time inside
+    /// `PocketWriter.persist`. The render is now produced exactly once in `processCapture` and threaded in
+    /// here, so the heavy person-segmentation pass runs once per shot. The render is the SAME quality as
+    /// before (same obscurer), so the persisted image is byte-for-byte the kind of image the pocket always
+    /// held — only the duplicate work is gone.
     ///
-    /// FAIL-CLOSED is unchanged: only a `.ready` item with a decided face set is ever persisted, and the
-    /// RENDER written is the obscured image (never the raw original — the original is held as encrypted
-    /// scratch in the pocket and crypto-shredded on Develop / cut). A write failure is logged at error
-    /// level and not silently swallowed; the in-memory review tray is unaffected. Called from
-    /// `MainActor.run`; the fail-closed guards read `item` here on the main actor before handing the
-    /// (value-type-safe) inputs to the background task.
+    /// THREADING (issue #40 follow-up — the shutter regression this fixes): the heavy work — AES-encrypt +
+    /// three blob writes — runs on the `PocketWriter` actor, NOT on the main actor. The SwiftUI shutter
+    /// button lives on the main actor, so running crypto / IO here would gate the next press on this
+    /// finishing. `EncryptedPocketStore` is not @MainActor, so `putUndecided` is safe to call off the main
+    /// actor; only the cheap in-memory append hops back to the main actor afterwards. We deliberately do NOT
+    /// call `session.load()` (which re-decrypts + re-decodes the WHOLE pocket on the main actor, O(table
+    /// size)) — instead we append the single new frame in place via `appendPersisted`, reusing the render we
+    /// already produced. The store write is the source of truth on disk; the append keeps the open surface in
+    /// sync cheaply.
+    ///
+    /// FAIL-CLOSED is unchanged: only a `.ready` item with an in-memory original is ever persisted, and the
+    /// RENDER written is the obscured image passed in (never the raw original — the original is held as
+    /// encrypted scratch in the pocket and crypto-shredded on Develop / cut). The render itself is already
+    /// fail-closed: `processCapture` aborts the whole capture if the obscure returned nil, so by the time we
+    /// reach here `render` is a guaranteed-obscured image. A write failure is logged at error level and not
+    /// silently swallowed; the in-memory review tray is unaffected. Called from `MainActor.run`; the
+    /// fail-closed guards read `item` here on the main actor before handing the (value-type-safe) inputs to
+    /// the background task.
     ///
     /// `releasingTrayOriginalFor` is the capture's tray id: ONLY when this write SUCCEEDS does the tray's
     /// in-RAM decoded original for that id get released (the burst-memory leak fix — the pocket now holds
@@ -742,20 +796,21 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// the fail-safe: when there is no pocket to re-fetch from, the original must stay so the fallback can
     /// still render/save it. A write FAILURE (persist returns nil) likewise does not release.
     @MainActor
-    private func persistToPocket(_ item: ReviewItem, releasingTrayOriginalFor captureID: UUID) async {
+    private func persistToPocket(_ item: ReviewItem, render: CGImage,
+                                 releasingTrayOriginalFor captureID: UUID) async {
         guard let session = lightTable, let writer = pocketWriter else { return }
         guard item.status == .ready, let original = item.original else { return }
-        let blurRects = item.blurRects
         let faces = item.faces.map(FaceBridge.record)
-        // Serialized on the `PocketWriter` actor: rapid-fire captures queue their obscure + encrypt + write one
-        // at a time. Serial is REQUIRED — `journal.upsert` is a read-modify-write, so concurrent writes would
-        // lose a record (a dropped capture). AWAITED by the caller WITHIN the capture permit (the burst-memory
-        // root-cause fix): only `maxInFlightCaptures` originals are alive across obscure+persist, instead of an
-        // unbounded fan-out of fire-and-forget tasks each pinning a 48 MB original. The heavy work suspends on the
-        // writer actor (off main), so the main actor — and the press-synchronous shutter — stay free during it;
-        // only the cheap in-memory append below resumes on main (reusing the render + the store-assigned id, no
-        // full reload — that heavy re-decrypt was the original #40 regression).
-        guard let result = await writer.persist(original: original, blurRects: blurRects, faces: faces)
+        // Serialized on the `PocketWriter` actor: rapid-fire captures queue their encrypt + write one at a time.
+        // Serial is REQUIRED — `journal.upsert` is a read-modify-write, so concurrent writes would lose a record
+        // (a dropped capture). AWAITED by the caller WITHIN the capture permit (the burst-memory root-cause fix):
+        // only `maxInFlightCaptures` originals are alive across obscure+persist, instead of an unbounded fan-out
+        // of fire-and-forget tasks each pinning a 48 MB original. The heavy work suspends on the writer actor (off
+        // main), so the main actor — and the press-synchronous shutter — stay free during it; only the cheap
+        // in-memory append below resumes on main (reusing the render + the store-assigned id, no full reload —
+        // that heavy re-decrypt was the original #40 regression). The writer no longer re-obscures: it stores the
+        // `render` we computed once above (ADR-0008 follow-on a).
+        guard let result = await writer.persist(original: original, render: render, faces: faces)
         else { return }   // write failed (logged loud in PocketWriter); do NOT release — keep the original
         // Resumed on the main actor (this func is @MainActor; the await hopped to the writer actor and back).
         session.appendPersisted(id: result.id, render: result.render, faces: faces)
@@ -770,27 +825,23 @@ final class ViewfinderModel: NSObject, ObservableObject {
     }
 
     /// Build the round light box button's background: a small, OBSCURED thumbnail of a finished capture.
-    /// Privacy is fail-closed here — the only image that can ever come back is the obscured render:
-    ///  - when the item has hidden faces, we blur them with the fast ellipse obscurer and a nil result
-    ///    aborts the update (we keep the previous safe thumbnail rather than risk showing the original);
-    ///  - when nothing is hidden (every detected face is a recognised member, or there were no faces),
-    ///    the original already IS the safe render — exactly what the review screen would show — so it is
-    ///    used directly. Either way the result is downscaled to a thumbnail. Runs off the main thread.
-    func makeThumbnail(from item: ReviewItem) -> CGImage? {
-        // Only a resolved item has decided faces. A placeholder/failed item has `faces == []`, which
-        // would fall into the `hidden.isEmpty` branch below and surface the RAW original — exactly the
-        // leak `obscuredImage` guards with the same check. Enforce the contract here too (fail-closed).
-        guard item.status == .ready, let original = item.original else { return nil }
-        let hidden = item.faces.filter(\.isHidden).map(\.rect)
-        let safe: CGImage
-        if hidden.isEmpty {
-            safe = original
-        } else if let obscured = thumbnailObscurer.obscure(original, blurring: hidden) {
-            safe = obscured
-        } else {
-            return nil   // fail-closed: could not obscure -> do not surface anything
-        }
-        return Self.downscaled(safe, maxDimension: 180)
+    ///
+    /// OBSCURE ONCE (ADR-0008 follow-on a): `render` is the capture's obscured image, already computed
+    /// exactly once in `processCapture` with the real segmentation obscurer. This method no longer obscures
+    /// — it simply DOWNSCALES that render to a thumbnail. The old version ran a SECOND (ellipse) obscure of
+    /// the original here; that duplicate work is gone.
+    ///
+    /// Privacy is fail-closed here on two counts: (1) the input `render` is ALREADY the obscured image —
+    /// `processCapture` aborts the whole capture if the obscure returned nil, so a non-obscured original
+    /// never reaches this method; (2) we still gate on `.ready`, so a `.processing`/`.failed` placeholder
+    /// (which has no decided faces) yields nil and the pill keeps its previous safe thumbnail rather than
+    /// surfacing anything. The raw `item.original` is never used here. Runs off the main thread.
+    func makeThumbnail(from item: ReviewItem, render: CGImage) -> CGImage? {
+        // Only a resolved item is safe to thumbnail. A placeholder/failed item has no decided face set, so
+        // its (non-existent) render must never reach the pill — keep the previous safe thumbnail instead.
+        guard item.status == .ready else { return nil }
+        // `render` is the obscured image; downscale it directly (no second obscure pass).
+        return Self.downscaled(render, maxDimension: 180)
     }
 
     /// Downscale a CGImage so its longer side is at most `maxDimension` px (a no-op if already smaller).
@@ -1014,29 +1065,28 @@ actor CaptureBackpressure {
 /// actor, and one `persist(...)` at a time. The shutter never waits; captures serialize safely behind it.
 private actor PocketWriter {
     private let store: EncryptedPocketStore
-    /// The pocket render uses the same person-segmentation obscurer the review tray uses, so the stored
-    /// render matches the tray render. `ReviewItem` carries no pre-rendered obscured image (the tray
-    /// renders on demand), so the capture must be re-obscured — but here, off the main actor and serial.
-    private let obscurer: ImageObscuring = SegmentationObscurer()
 
     init(store: EncryptedPocketStore) { self.store = store }
 
-    /// Obscure + encrypt + write one capture into the pocket; returns the new id and the obscured render
+    /// Encrypt + write one capture into the pocket; returns the new id and the (passed-in) obscured render
     /// so the caller can cheaply append it to the in-memory surface. Returns nil (logged loud, never a
-    /// silent drop) if the frame could not be made safe or the write failed. FAIL-CLOSED: the RENDER
-    /// written is the obscured image; the raw original is held only as encrypted scratch by the store.
-    func persist(original: CGImage, blurRects: [CGRect],
+    /// silent drop) if the write failed.
+    ///
+    /// OBSCURE ONCE (ADR-0008 follow-on a): the writer no longer re-obscures. The `render` is the image
+    /// already computed once in `processCapture` with the saved/review-path segmentation obscurer; the
+    /// writer just stores it. This removes the SECOND full-res segmentation pass per shot — the dominant
+    /// duplicate cost in a rapid-fire burst. FAIL-CLOSED is preserved upstream: `processCapture` aborts the
+    /// whole capture (marks the card failed, persists nothing) if the obscure returned nil, so a non-obscured
+    /// image can never reach here; the raw original is held only as encrypted scratch by the store.
+    func persist(original: CGImage, render: CGImage,
                  faces: [FaceRecord]) -> (id: UUID, render: CGImage)? {
-        // BURST-MEMORY LEAK FIX: the shared CoreImage context that does the heavy 12 MP obscure render caches
-        // intermediate GPU buffers by default. Over a rapid burst those ratchet up and never release (the
-        // "current never comes down" leak Carl observed). Drop them after each capture's obscure. The returned
-        // `render` is a concrete already-rendered CGImage, so clearing the context's caches never invalidates it.
+        // BURST-MEMORY LEAK FIX: the shared CoreImage context that did the heavy 12 MP obscure render caches
+        // intermediate GPU buffers by default. The obscure now happens in `processCapture` (one shared
+        // `captureObscurer` on the same `sharedObscurerContext`), so we still drop the context's intermediate
+        // caches after each capture's write to keep them from ratcheting up across a burst (the "current never
+        // comes down" leak). The `render` is a concrete already-rendered CGImage, so clearing the context's
+        // caches never invalidates it.
         defer { sharedObscurerContext.clearCaches() }
-        guard let render = obscurer.obscure(original, blurring: blurRects) else {
-            os_log("failed to obscure capture for the Light Table pocket; not persisted",
-                   log: .default, type: .error)
-            return nil
-        }
         do {
             let id = try store.putUndecided(original: original, render: render, faces: faces)
             return (id, render)

@@ -56,7 +56,11 @@ final class EncryptedPocketStore {
         let renderName = "\(id).render.enc"
         let thumbName = "\(id).thumb.enc"
         // Blobs first (ADR-0008 §Atomicity) — the sidecar below is the commit marker.
-        try blobs.write(try BlobCrypto.seal(ImageCodec.encodePNG(original), with: contentKey),
+        // ORIGINAL stored as high-quality JPEG, not PNG (burst persist-cost cut). The source is already the
+        // camera's lossy capture, so a lossless PNG bought no fidelity while costing a slow 12 MP encode and a
+        // ~10x-larger blob; q0.95 is visually lossless for re-review / develop. decode() is format-agnostic, so
+        // legacy PNG originals still load unchanged.
+        try blobs.write(try BlobCrypto.seal(ImageCodec.encodeJPEG(original, quality: 0.95), with: contentKey),
                         name: originalName)
         try blobs.write(try BlobCrypto.seal(ImageCodec.encodeJPEG(render), with: contentKey),
                         name: renderName)
