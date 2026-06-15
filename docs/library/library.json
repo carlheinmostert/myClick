@@ -290,6 +290,12 @@
           "desc": "Autonomous overnight session record (2026-06-08): the Light Table's encrypted pocket taken from spec to built, tested foundation (ADR-0006, plan, PR #170, 27/27 tests). Decision log, honest limitations, and what's next."
         },
         {
+          "file": "docs/HANDOVER_2026-06-15_burst-and-open-work.md",
+          "title": "Handover — burst overhaul merged; open issues + QA debt (2026-06-15)",
+          "desc": "Fresh-session handover (2026-06-15): the rapid-fire burst overhaul is merged to staging (PR #257) — the memory leak fixed (real cause: an id mismatch in ReviewQueue.resolve, NOT cpuBackedCopy), ADR-0008 per-item metadata sidecars, and 4 capture perf optimisations (~0.38s/save, ~711MB peak, device-verified; was 2.1GB -> Jetsam). Carries the whole Light Table wave. Lists the open issues this touched (#220/#255/#256 -> to-test, #247 resolved by sidecars, #166 NOT fixed) and the QA debt to pick up: the pill + viewfinder LANDSCAPE device tests, the burst on an iPhone-12 floor device, and the enrolment test-debt (EnrolmentModelTests CI-quarantined, the recognition bench, the device-only test plan). Plus the cpuBackedCopy-removal call and reusable tooling notes (xctrace, the homegrown memory probes).",
+          "badge": "live"
+        },
+        {
           "file": "docs/HANDOFF_2026-06-09_light-table-strip-mechanics.md",
           "title": "Handoff — Light Table strip mechanics (build 355)",
           "desc": "Fresh-session handoff (2026-06-09): the Light Table is on build 355 (PR #195, pushed), mid-feedback-loop on the locked 'the film opens/closes for every entry and exit' model — keep closes the strip, cut shreds the WHOLE negative, take-back opens a gap to insert. Also: hand-driven gestures (the .highPriorityGesture pan fix), film-strip redesign, shutter async-serial fix, reopen fix, device-only layout fixes. Working agreement, deploy recipe, the simulator's hard limits, constraints, follow-ups, gotchas.",
