@@ -4,7 +4,20 @@ import CoreGraphics
 
 /// The encrypted pocket — the persistent backing store for undecided Light Table
 /// frames. Headless: no camera, no UI. Per ADR-0006 / PROTOCOL.md §8.8-8.9.
-final class EncryptedPocketStore {
+///
+/// SENDABLE (burst-perf optimisation #4 — concurrent pocket writes): every stored member is an
+/// IMMUTABLE value type — `let directory: URL`, `let storeKey: SymmetricKey` (both `Sendable`), and the two
+/// helpers (`blobs: EncryptedBlobStore`, `journal: PocketJournal`) are plain structs whose own members are
+/// likewise immutable value types (a `URL`, a `SymmetricKey`). The class holds NO mutable state, so there is
+/// nothing for concurrent calls to race ON the store object itself. ON DISK, concurrent `putUndecided` calls
+/// only ever touch DISTINCT `<id>.{orig,render,thumb,meta}.enc` files — each capture mints a fresh `UUID`, so
+/// two overlapping writes never name the same path (ADR-0008: per-item sealed sidecars retired the shared
+/// monolithic journal precisely so "writes for different items never contend"). Hence the store is safe to
+/// cross a `Task.detached` boundary and be called concurrently from `persistToPocket`. (`shred`/`commit`/
+/// `setOrder`/`setState`/`update` are user-action paths that are never invoked concurrently with a capture
+/// burst — only `putUndecided` runs during a burst — so the distinct-file argument is sufficient for the
+/// concurrency this optimisation introduces.)
+final class EncryptedPocketStore: @unchecked Sendable {
     private let blobs: EncryptedBlobStore
     private let journal: PocketJournal
     private let storeKey: SymmetricKey

@@ -104,12 +104,6 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// `processingCount`. The only reader is the SwiftUI viewfinder pill (`reviewCount`), which is on the
     /// main actor, so the isolation costs nothing at the call site.
     @MainActor var onTableCount: Int { (lightTable?.onTableCount ?? 0) + processingCount }
-    /// Serializes Light Table pocket writes OFF the main actor (issue #153 / #40 follow-up). Each capture's
-    /// obscure + encrypt + journal write runs here, ONE AT A TIME: the shutter never waits (the work is
-    /// deferred), and — critically — the journal's read-modify-write can't interleave across rapid-fire
-    /// captures, which would otherwise lose a record (a silently dropped photo). Nil when the pocket store
-    /// could not be opened. See `PocketWriter` + `persistToPocket`.
-    private let pocketWriter: PocketWriter?
     /// The burst-memory backpressure gate (rapid-fire capture crash fix). Bounds how many captures may hold
     /// a full-res un-obscured original in the ACTIVE heavy pipeline (detect -> segment -> composite) at once.
     /// A rapid-fire burst beyond `maxInFlightCaptures` is captured and queued safely (the placeholder lands
@@ -314,7 +308,6 @@ final class ViewfinderModel: NSObject, ObservableObject {
                               correction: correction,
                               rosterMembers: { store.all().map { (id: $0.id, name: $0.name) } })
         }
-        self.pocketWriter = openedStore.map { PocketWriter(store: $0) }
         super.init()
         // The teach -> live-roster-refresh hook (finding 9): the viewfinder + capture pipeline must see a
         // corrected template on the very next frame/shot. `refreshRoster()` is lock-guarded, so firing it
@@ -693,9 +686,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 // save) — never the raw original; the original is held encrypted in the pocket for re-review and
                 // crypto-shredded on Develop / cut. Only a fully-decided `.ready` item with both an in-memory
                 // original and a renderable obscured image is written; a `.processing`/`.failed` item has nothing
-                // safe to persist. The obscure + AES-encrypt + disk write run OFF the main actor (the heavy work
-                // suspends on the `PocketWriter` actor), so the shutter — which is press-synchronous and decoupled
-                // from this Task (item 55) — is never gated; only the in-memory append hops back to main.
+                // safe to persist. The AES-encrypt + disk write run OFF the main actor in a `Task.detached`, AND
+                // concurrently across the in-flight burst (burst-perf optimisation #4 — per-item sidecars mean
+                // distinct captures write distinct files, so the old serial `PocketWriter` actor is gone), so the
+                // shutter — which is press-synchronous and decoupled from this Task (item 55) — is never gated;
+                // only the in-memory append hops back to main.
                 //
                 // BURST-MEMORY ROOT-CAUSE FIX (persist holds the permit): the persist still does a full-res
                 // PNG/JPEG-encode + encrypt of the ~48 MB original and is SLOWER than capture. It used to be
@@ -710,7 +705,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 // once above and stores it, so the heavy segmentation runs exactly once per shot.)
                 //
                 // releaseOriginal runs INSIDE persistToPocket only after the write SUCCEEDS. If the pocket is
-                // unavailable (the ReviewView fallback — `lightTable`/`pocketWriter` nil) or the write fails, it
+                // unavailable (the ReviewView fallback — `lightTable`/`pocketStore` nil) or the write fails, it
                 // does NOT release — the original stays so the fallback can still render/save it.
                 await self.persistToPocket(item, render: render, releasingTrayOriginalFor: captureID)
                 await self.captureBackpressure.release()
@@ -769,15 +764,25 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// before (same obscurer), so the persisted image is byte-for-byte the kind of image the pocket always
     /// held — only the duplicate work is gone.
     ///
-    /// THREADING (issue #40 follow-up — the shutter regression this fixes): the heavy work — AES-encrypt +
-    /// three blob writes — runs on the `PocketWriter` actor, NOT on the main actor. The SwiftUI shutter
-    /// button lives on the main actor, so running crypto / IO here would gate the next press on this
-    /// finishing. `EncryptedPocketStore` is not @MainActor, so `putUndecided` is safe to call off the main
-    /// actor; only the cheap in-memory append hops back to the main actor afterwards. We deliberately do NOT
-    /// call `session.load()` (which re-decrypts + re-decodes the WHOLE pocket on the main actor, O(table
-    /// size)) — instead we append the single new frame in place via `appendPersisted`, reusing the render we
-    /// already produced. The store write is the source of truth on disk; the append keeps the open surface in
-    /// sync cheaply.
+    /// THREADING (issue #40 follow-up + burst-perf optimisation #4 — concurrent pocket writes): the heavy
+    /// work — AES-encrypt + four blob/sidecar writes — runs in a `Task.detached`, OFF the main actor AND
+    /// concurrently across captures, NOT serialized behind one actor. The SwiftUI shutter button lives on the
+    /// main actor, so running crypto / IO here would gate the next press on this finishing.
+    /// `EncryptedPocketStore` is `Sendable` (all-immutable members; see its declaration), so `putUndecided` is
+    /// safe to call off the main actor; only the cheap in-memory append hops back to the main actor afterwards.
+    ///
+    /// WHY CONCURRENT IS SAFE NOW (ADR-0008): this write used to be serialized on a single `PocketWriter`
+    /// actor because the OLD monolithic `journal.enc` was a read-modify-write of one shared file — two
+    /// overlapping captures would each load the journal, append their own record, and the second clobber the
+    /// first (a SILENTLY dropped capture). ADR-0008 retired that shared journal for PER-ITEM sealed sidecars:
+    /// each `putUndecided` mints a fresh `UUID` and writes only its own `<id>.{orig,render,thumb,meta}.enc`
+    /// files. Distinct ids => distinct files => no shared mutable state, on disk or in memory — so the serial
+    /// actor is no longer needed and the writes for the in-flight burst (cap 3) now OVERLAP instead of queueing
+    /// one at a time. (Only `putUndecided` runs during a burst; shred/commit/reorder are user-action paths,
+    /// never concurrent with a burst.) We deliberately do NOT call `session.load()` (which re-decrypts +
+    /// re-decodes the WHOLE pocket on the main actor, O(table size)) — instead we append the single new frame
+    /// in place via `appendPersisted`, reusing the render we already produced. The store write is the source of
+    /// truth on disk; the append keeps the open surface in sync cheaply.
     ///
     /// FAIL-CLOSED is unchanged: only a `.ready` item with an in-memory original is ever persisted, and the
     /// RENDER written is the obscured image passed in (never the raw original — the original is held as
@@ -791,29 +796,51 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// `releasingTrayOriginalFor` is the capture's tray id: ONLY when this write SUCCEEDS does the tray's
     /// in-RAM decoded original for that id get released (the burst-memory leak fix — the pocket now holds
     /// both the obscured render and the encrypted original, so the ~48 MB decode in the tray is redundant).
-    /// The two early-returns below — pocket unavailable (`lightTable`/`pocketWriter` nil, the ReviewView
+    /// The two early-returns below — pocket unavailable (`lightTable`/`pocketStore` nil, the ReviewView
     /// fallback path) and a non-`.ready`/no-original item — both leave WITHOUT releasing, which is exactly
     /// the fail-safe: when there is no pocket to re-fetch from, the original must stay so the fallback can
     /// still render/save it. A write FAILURE (persist returns nil) likewise does not release.
     @MainActor
     private func persistToPocket(_ item: ReviewItem, render: CGImage,
                                  releasingTrayOriginalFor captureID: UUID) async {
-        guard let session = lightTable, let writer = pocketWriter else { return }
+        guard let session = lightTable, let store = pocketStore else { return }
         guard item.status == .ready, let original = item.original else { return }
         let faces = item.faces.map(FaceBridge.record)
-        // Serialized on the `PocketWriter` actor: rapid-fire captures queue their encrypt + write one at a time.
-        // Serial is REQUIRED — `journal.upsert` is a read-modify-write, so concurrent writes would lose a record
-        // (a dropped capture). AWAITED by the caller WITHIN the capture permit (the burst-memory root-cause fix):
-        // only `maxInFlightCaptures` originals are alive across obscure+persist, instead of an unbounded fan-out
-        // of fire-and-forget tasks each pinning a 48 MB original. The heavy work suspends on the writer actor (off
-        // main), so the main actor — and the press-synchronous shutter — stay free during it; only the cheap
-        // in-memory append below resumes on main (reusing the render + the store-assigned id, no full reload —
-        // that heavy re-decrypt was the original #40 regression). The writer no longer re-obscures: it stores the
-        // `render` we computed once above (ADR-0008 follow-on a).
-        guard let result = await writer.persist(original: original, render: render, faces: faces)
-        else { return }   // write failed (logged loud in PocketWriter); do NOT release — keep the original
-        // Resumed on the main actor (this func is @MainActor; the await hopped to the writer actor and back).
-        session.appendPersisted(id: result.id, render: result.render, faces: faces)
+        // CONCURRENT, OFF-MAIN write (burst-perf optimisation #4). The heavy AES-seal + four-file write runs in a
+        // `Task.detached`, so it (a) does NOT run on the main actor — the press-synchronous shutter stays free —
+        // and (b) is NOT serialized behind a single actor — the in-flight burst's writes (cap 3) OVERLAP. This is
+        // safe because ADR-0008's per-item sidecars mean each `putUndecided` mints a fresh id and writes only its
+        // own `<id>.*` files: distinct ids => distinct files => no shared mutable state, so concurrent writes for
+        // different captures never contend (no lost record, the bug the old serial `PocketWriter` actor guarded).
+        // `EncryptedPocketStore` is `Sendable` (all-immutable members) so it crosses the detached boundary; the
+        // value-type inputs (`original`/`render` are immutable `CGImage`s, `faces` an array of value structs) are
+        // `Sendable` too. AWAITED here WITHIN the capture permit (the burst-memory root-cause fix): only
+        // `maxInFlightCaptures` originals are alive across obscure+persist, instead of an unbounded fan-out of
+        // fire-and-forget tasks each pinning a 48 MB original. `putUndecided` no longer re-obscures — it stores
+        // the `render` we computed once above (ADR-0008 follow-on a).
+        //
+        // The defer-clear of the shared CoreImage context (moved here from the old `PocketWriter`) runs INSIDE the
+        // detached task per write: the obscure happened upstream on `sharedObscurerContext`, so we still drop its
+        // intermediate GPU caches after each write to stop them ratcheting up across a burst (the "current never
+        // comes down" leak). `render` is a concrete already-rendered CGImage, so clearing the context's caches
+        // never invalidates it.
+        //
+        // FAIL-CLOSED on a write failure: the detached task returns nil (logged loud, never a silent drop), we do
+        // NOT release the original (so the tray fallback can still render/save it, and reconcile can recover), and
+        // the caller's permit is released exactly once on its own path regardless — no permit leak.
+        let writtenID: UUID? = await Task.detached(priority: .userInitiated) {
+            defer { sharedObscurerContext.clearCaches() }
+            do {
+                return try store.putUndecided(original: original, render: render, faces: faces)
+            } catch {
+                os_log("failed to persist capture to the Light Table pocket: %{public}@",
+                       log: .default, type: .error, String(describing: error))
+                return nil
+            }
+        }.value
+        guard let writtenID else { return }   // write failed (logged loud above); do NOT release — keep the original
+        // Resumed on the main actor (this func is @MainActor; the await hopped to the detached task and back).
+        session.appendPersisted(id: writtenID, render: render, faces: faces)
         // The pocket now durably holds the obscured render AND the encrypted original for this capture, so the
         // tray's in-RAM decoded original is redundant — drop it. Keeps the item `.ready` + its faces + the
         // ring/badge counts (releaseOriginal touches neither count nor readyCount); the Light Table re-fetches
@@ -1049,51 +1076,6 @@ actor CaptureBackpressure {
             cont.resume()
         } else {
             available += 1
-        }
-    }
-}
-
-/// Serializes Light Table pocket writes off the main actor (issue #153 / #40 follow-up).
-///
-/// The shutter is decoupled from processing (issue #40): rapid presses queue freely and each resolves on
-/// its own task. Persisting a finished capture into the encrypted pocket is heavy (a person-segmentation
-/// obscure + AES-encrypt + two blob writes + a journal mutation) and must NOT run on the main actor, or it
-/// would gate the next press. But it also must NOT run concurrently: `PocketJournal.upsert` is a
-/// read-modify-write of the whole journal file, so two overlapping captures would each load the journal,
-/// append their own record, and the second save would clobber the first — a SILENTLY dropped capture
-/// (orphaned blobs, no Light Table frame). An `actor` gives us exactly the right guarantee: off the main
-/// actor, and one `persist(...)` at a time. The shutter never waits; captures serialize safely behind it.
-private actor PocketWriter {
-    private let store: EncryptedPocketStore
-
-    init(store: EncryptedPocketStore) { self.store = store }
-
-    /// Encrypt + write one capture into the pocket; returns the new id and the (passed-in) obscured render
-    /// so the caller can cheaply append it to the in-memory surface. Returns nil (logged loud, never a
-    /// silent drop) if the write failed.
-    ///
-    /// OBSCURE ONCE (ADR-0008 follow-on a): the writer no longer re-obscures. The `render` is the image
-    /// already computed once in `processCapture` with the saved/review-path segmentation obscurer; the
-    /// writer just stores it. This removes the SECOND full-res segmentation pass per shot — the dominant
-    /// duplicate cost in a rapid-fire burst. FAIL-CLOSED is preserved upstream: `processCapture` aborts the
-    /// whole capture (marks the card failed, persists nothing) if the obscure returned nil, so a non-obscured
-    /// image can never reach here; the raw original is held only as encrypted scratch by the store.
-    func persist(original: CGImage, render: CGImage,
-                 faces: [FaceRecord]) -> (id: UUID, render: CGImage)? {
-        // BURST-MEMORY LEAK FIX: the shared CoreImage context that did the heavy 12 MP obscure render caches
-        // intermediate GPU buffers by default. The obscure now happens in `processCapture` (one shared
-        // `captureObscurer` on the same `sharedObscurerContext`), so we still drop the context's intermediate
-        // caches after each capture's write to keep them from ratcheting up across a burst (the "current never
-        // comes down" leak). The `render` is a concrete already-rendered CGImage, so clearing the context's
-        // caches never invalidates it.
-        defer { sharedObscurerContext.clearCaches() }
-        do {
-            let id = try store.putUndecided(original: original, render: render, faces: faces)
-            return (id, render)
-        } catch {
-            os_log("failed to persist capture to the Light Table pocket: %{public}@",
-                   log: .default, type: .error, String(describing: error))
-            return nil
         }
     }
 }

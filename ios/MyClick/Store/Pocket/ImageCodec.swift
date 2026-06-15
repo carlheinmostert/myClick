@@ -25,7 +25,7 @@ enum ImageCodec {
     private static func encode(_ image: CGImage, type: UTType, quality: Double?) throws -> Data {
         // Leaf-level autoreleasepool (the burst-memory fix): CGImageDestinationAddImage/Finalize spawn
         // autoreleased ImageIO/CoreGraphics temporaries while it pulls a 12 MP source through the codec.
-        // The per-photo save runs inside a Swift Task that hops the PocketWriter actor + MainActor, and Swift
+        // The per-photo save runs inside a Swift Task (a detached pocket-write task + MainActor hops), and Swift
         // installs NO autorelease pool per await-resumption, so without this those temporaries only drain at a
         // far-off top-level pool — accumulating across a burst. The pool must sit HERE, in the synchronous leaf
         // (an `autoreleasepool` cannot span an `await`). The returned `Data` is a value copy, safe out of the pool.
