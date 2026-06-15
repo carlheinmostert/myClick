@@ -78,16 +78,47 @@ struct PillRest: Codable, Equatable {
     var anchorUnit: CGPoint   // each component clamped to 0...1, within the safe frame
     var edge: PillEdge
 
-    /// A layout-safe default resting position per surface, used when nothing is persisted yet. The pill
-    /// starts clinging to the TRAILING edge, a third of the way down — clear of the top power/undo band and
-    /// the bottom drying-line band on the Light Table, and clear of the viewfinder's bottom control bar.
+    /// A layout-safe default resting position, used when nothing is persisted yet. The MERGED TOOLBAR (item A)
+    /// free-floats and DEFAULTS TO TOP-CENTRE (Carl): `anchorUnit` is the bar's CENTRE as a 0...1 fraction of
+    /// the safe frame, and the bar resolves it via `PillFloat` (both axes, clamped on-screen). `y == 0` clamps
+    /// to just below the safe top. `edge` is vestigial for the free-float bar but kept for the persisted struct
+    /// shape (and the legacy edge-snap helpers + their tests). Same default on every surface — top-centre, clear
+    /// of the LT power/undo band and the viewfinder shutter band (both already inset out of each `pillSafeFrame`).
     static func defaultRest(for surface: PillSurface) -> PillRest {
-        switch surface {
-        case .viewfinder:   return PillRest(anchorUnit: CGPoint(x: 1, y: 0.34), edge: .trailing)
-        case .table:        return PillRest(anchorUnit: CGPoint(x: 1, y: 0.30), edge: .trailing)
-        case .loupeAtFit:   return PillRest(anchorUnit: CGPoint(x: 1, y: 0.34), edge: .trailing)
-        case .loupeZoomed:  return PillRest(anchorUnit: CGPoint(x: 1, y: 0.34), edge: .trailing)
-        }
+        PillRest(anchorUnit: CGPoint(x: 0.5, y: 0.0), edge: .top)
+    }
+}
+
+/// FREE-FLOAT geometry for the merged toolbar (item A). Unlike the legacy edge-snapping `PillSnap` (which pins
+/// one axis to the nearest edge), the bar floats anywhere the user drops it — both axes of its centre are
+/// meaningful — clamped only so the whole bar stays on-screen. Pure + host-free so the clamp / normalize /
+/// resolve round-trip is unit-testable. All points are in the surface's own space; `safe` is the device-true
+/// safe frame the host threads in (already inset out of the shutter / power bands).
+enum PillFloat {
+    /// Clamp a desired CENTRE so the whole bar (half its size + margin) stays inside the safe frame. A
+    /// degenerate frame returns its centre, harmlessly.
+    static func clampCentre(_ c: CGPoint, in safe: CGRect, size: CGSize, margin: CGFloat) -> CGPoint {
+        guard safe.width > 0, safe.height > 0 else { return CGPoint(x: safe.midX, y: safe.midY) }
+        let hw = size.width / 2 + margin
+        let hh = size.height / 2 + margin
+        // If the bar is wider/taller than the frame, fall back to the frame centre on that axis (no valid clamp).
+        let x = safe.width  >= hw * 2 ? min(max(safe.minX + hw, c.x), safe.maxX - hw) : safe.midX
+        let y = safe.height >= hh * 2 ? min(max(safe.minY + hh, c.y), safe.maxY - hh) : safe.midY
+        return CGPoint(x: x, y: y)
+    }
+
+    /// Normalize a clamped centre to 0...1 of the safe frame for persistence (BOTH axes — free float).
+    static func normalize(centre c: CGPoint, in safe: CGRect) -> CGPoint {
+        guard safe.width > 0, safe.height > 0 else { return .zero }
+        return CGPoint(x: min(max(0, (c.x - safe.minX) / safe.width), 1),
+                       y: min(max(0, (c.y - safe.minY) / safe.height), 1))
+    }
+
+    /// Resolve a normalized free-float anchor back to a clamped on-screen centre for the current frame + size.
+    static func resolve(anchorUnit u: CGPoint, in safe: CGRect, size: CGSize, margin: CGFloat) -> CGPoint {
+        guard safe.width > 0, safe.height > 0 else { return CGPoint(x: safe.midX, y: safe.midY) }
+        let raw = CGPoint(x: safe.minX + u.x * safe.width, y: safe.minY + u.y * safe.height)
+        return clampCentre(raw, in: safe, size: size, margin: margin)
     }
 }
 

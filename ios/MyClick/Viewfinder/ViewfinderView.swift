@@ -365,16 +365,9 @@ struct ViewfinderView: View {
                     .padding(.trailing, 14).padding(.bottom, 52)
             }
         }
-        // Heads-up status strip — a small, always-on row of glyphs showing the camera's environment
-        // state, filtered to the glyphs RELEVANT to the viewfinder (today: the mic state). Top-leading
-        // keeps it out of the way: the build label is bottom-trailing and the People/Settings controls
-        // are in the nav bar at top-trailing. CameraStatusStrip is non-hit-testing, so it never blocks a tap.
-        .overlay(alignment: .topLeading) {
-            CameraStatusStrip(
-                glyphs: CameraStatus.glyphs(for: .viewfinder, micEnabled: settings.micEnabled),
-                glyphRotation: model.glyphRotation)
-                .padding(.leading, 14).padding(.top, 8)
-        }
+        // The old always-on status strip is GONE (item A) — its mic indicator now lives on the merged toolbar
+        // (`FloatingToolPill`), where the same glyph is BOTH the live state read AND a one-tap shortcut. One
+        // bar, no separate HUD: the floating toolbar is the status display.
         #if DEBUG
         // LIVE PEAK-MEMORY HUD (wave-lazy-render — the burst-memory measurement readout). Mirrors the
         // bottom-trailing latency readout's weight (~7pt monospaced white on a faint dark capsule) but rides the

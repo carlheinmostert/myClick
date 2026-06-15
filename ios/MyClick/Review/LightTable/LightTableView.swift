@@ -1041,26 +1041,11 @@ struct LightTableView: View {
                         .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
                 }
             }
-            // HEADS-UP STATUS STRIP — the camera's environment state on the Light Table: mic mute PLUS the
-            // floating tool pill's two toggles, Manual obscure and Markers. Fed from the SHARED
-            // `LightTableSession` state the pill itself reads (`manualObscureMode` / `showMarkers`), so the HUD
-            // and the pill can NEVER disagree — one source of truth, not a mirrored copy. TOP-CENTRE on purpose:
-            // the power switch owns top-leading and the undo disc top-trailing on the strip surface, and the
-            // loupe's exit xmark + frame chip own top-trailing — the centre band is the one spot clear on BOTH
-            // surfaces. It is an `.overlay` on the ZStack (the loupe is a ZStack CHILD), so it mirrors onto the
-            // loupe automatically. `CameraStatusStrip` is non-hit-testing, so it never steals a touch and the
-            // pill overlay below stays genuinely-outermost for hit-testing (the #255 ordering intent is kept).
-            // The glyphs counter-rotate by the host's `glyphRotation`, exactly like the pill's tool glyphs, so
-            // the HUD stays upright in landscape too.
-            .overlay(alignment: .top) {
-                CameraStatusStrip(
-                    glyphs: CameraStatus.glyphs(for: .lightTable,
-                                                micEnabled: micEnabled,
-                                                manualObscureOn: session.manualObscureMode,
-                                                markersOn: session.showMarkers),
-                    glyphRotation: glyphRotation)
-                    .padding(.top, 8)
-            }
+            // The old always-on status strip is GONE (item A): the mic / manual-obscure / face-markers
+            // indicators now live on the merged toolbar (`FloatingToolPill`, the genuinely-outermost overlay
+            // below), where each glyph is BOTH the live state read AND a one-tap shortcut — fed from the same
+            // shared `LightTableSession` state, so there is still exactly one source of truth. One bar, no
+            // separate HUD.
             // THE FLOATING TOOL PILL — the GENUINELY-OUTERMOST overlay, applied LAST so it floats ABOVE the
             // strip, the loupe (mounted INSIDE the ZStack), AND the drying line. It never zooms / pans with the
             // content. `.id(currentPillSurface)` remints it on every surface change, restoring that surface's
