@@ -639,6 +639,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
                     self.lastCaptureMs = ms
                     if let thumb { self.lastThumbnail = thumb }
                     self.reviewQueue.resolve(id: captureID, with: item)
+                    #if DEBUG
+                    RetentionProbe.log("resolved", liveOriginals: self.reviewQueue.liveOriginalCount,
+                                       tray: self.reviewQueue.count)
+                    #endif
                 }
                 // Persist the capture into the Light Table's encrypted pocket so it survives backgrounding /
                 // relaunch. The render written is the OBSCURED image (the same one the review tray shows / would
@@ -760,6 +764,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // ring/badge counts (releaseOriginal touches neither count nor readyCount); the Light Table re-fetches
         // the original from the pocket for teach/save.
         reviewQueue.releaseOriginal(id: captureID)
+        #if DEBUG
+        RetentionProbe.log("released", liveOriginals: reviewQueue.liveOriginalCount, tray: reviewQueue.count)
+        #endif
     }
 
     /// Build the round light box button's background: a small, OBSCURED thumbnail of a finished capture.
@@ -1050,3 +1057,45 @@ private final class CorrectionTeachRelay {
     var handler: () -> Void = {}
     func fire() { handler() }
 }
+
+#if DEBUG
+/// DEBUG burst-memory leak diagnosis. Appends one JSONL line per capture event to
+/// `Documents/retention-probe.jsonl`: how many tray items still hold a full-res decoded original, plus the
+/// CoreImage / IOSurface / phys_footprint at that instant. A real burst then shows whether `releaseOriginal`
+/// actually frees the decoded originals or a retained COPY survives — and where. Numbers only, never pixels.
+/// Gated by the `-RetentionProbe` launch arg so normal runs and the suite never write it. The first event of a
+/// process TRUNCATES the file so each run is clean.
+enum RetentionProbe {
+    static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("-RetentionProbe") }
+    @MainActor private static var started = false
+
+    @MainActor
+    static func log(_ stage: String, liveOriginals: Int, tray: Int) {
+        guard enabled else { return }
+        let snap = MemoryBreakdown.snapshot()
+        func mb(_ name: String) -> Int { Int((snap.categories.first { $0.name == name }?.mb ?? 0).rounded()) }
+        let foot = Int((MemoryProbe.physFootprintMB() ?? 0).rounded())
+        // Monotonic timestamp (seconds since boot) so the gap between consecutive `released` events measures the
+        // per-shot save cadence — flat gaps across a burst prove the ADR-0008 sidecar write is O(1) (no
+        // progressive slowdown); growing gaps would mean the metadata write still scales with the table.
+        let t = (ProcessInfo.processInfo.systemUptime * 1000).rounded() / 1000
+        let line = "{\"t\":\(t),\"stage\":\"\(stage)\",\"liveOriginals\":\(liveOriginals),\"tray\":\(tray)," +
+            "\"coreImageMB\":\(mb("CoreImage")),\"ioSurfaceMB\":\(mb("IOSurface")),\"footprintMB\":\(foot)}\n"
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+              let data = line.data(using: .utf8) else { return }
+        let url = docs.appendingPathComponent("retention-probe.jsonl")
+        if !started {
+            started = true
+            try? data.write(to: url)   // fresh file for this run
+            return
+        }
+        if let h = try? FileHandle(forWritingTo: url) {
+            defer { try? h.close() }
+            h.seekToEndOfFile()
+            h.write(data)
+        } else {
+            try? data.write(to: url)
+        }
+    }
+}
+#endif

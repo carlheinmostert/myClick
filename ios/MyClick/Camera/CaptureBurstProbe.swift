@@ -128,7 +128,7 @@ enum BurstFaceFixture {
 
     /// Build the seeded still once. Returns nil only if the bitmap context can't be created (never expected at
     /// this size on a real device); the harness records that as a failed run rather than fabricating a result.
-    static func make() -> CGImage? {
+    static func make(variant: Int = 0) -> CGImage? {
         let w = pixelWidth, h = pixelHeight
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
                                   bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -136,7 +136,12 @@ enum BurstFaceFixture {
         // CoreGraphics origin is bottom-left; we draw in that space and the downstream pipeline treats the
         // produced CGImage as upright (orientation `.up`), exactly like a captured still.
         // Cool grey ground so the warm skin tone stands out (helps the detector + segmenter separate person).
-        ctx.setFillColor(CGColor(red: 0.36, green: 0.42, blue: 0.50, alpha: 1))
+        // PER-VARIANT TINT (`-ProbeDistinctFrames`): shift the ground a few percent per variant so every frame's
+        // pixels differ — forcing CoreImage to upload a DISTINCT 12 MP texture per capture (the leak repro).
+        // variant 0 is the canonical fixture; the face/torso geometry is identical across variants so detection
+        // and segmentation behave the same.
+        let t = Double(variant) * 0.004
+        ctx.setFillColor(CGColor(red: min(1, 0.36 + t), green: 0.42, blue: max(0, 0.50 - t), alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
 
         let cx = Double(w) * 0.5
@@ -209,8 +214,8 @@ enum BurstFaceFixture {
     /// output's `fileDataRepresentation()`), so the burst can hold it compressed exactly as production does.
     /// JPEG (not HEIC) for a deterministic, dependency-free encode that decodes identically on any device.
     /// Returns nil if the fixture or the encode fails (the harness records that as a failed run).
-    static func makeCompressed() -> Data? {
-        guard let image = make() else { return nil }
+    static func makeCompressed(variant: Int = 0) -> Data? {
+        guard let image = make(variant: variant) else { return nil }
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
             return nil
@@ -273,8 +278,9 @@ struct CaptureBurstProbeHarness: View {
 final class CaptureBurstProbeDriver: NSObject, ObservableObject {
     @Published var readout = "starting…"
 
-    /// The number of captures the burst fires, ~120ms apart — real rapid-fire cadence.
-    private let capturesToFire = 20
+    /// The number of captures the burst fires, ~120ms apart — real rapid-fire cadence. `-ProbeCaptureCount N`
+    /// overrides the default so a probe run can match a real burst length (e.g. 33).
+    private let capturesToFire: Int
     private let interCaptureMs = 120
 
     /// The REAL still pipeline: the same tiled detector + `DefaultRecognitionPipeline` the viewfinder builds
@@ -289,17 +295,54 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
     /// The REAL enrolled roster, snapshotted once, so the embed -> match step runs against real templates.
     private let roster: [EnrolledPerson]
 
-    /// The seeded capture all shots process, held COMPRESSED (one shared `CapturedFrame.compressed`, encoded
-    /// once from the full-res fixture — mirroring the output's `fileDataRepresentation()`). Each "capture"
-    /// treats it as a fresh frame it holds compressed until its render lands and decodes on demand, so the
-    /// in-flight accounting and the footprint match the production compressed-hold path.
-    private let seeded: CapturedFrame?
+    /// The seeded captures the burst processes, each held COMPRESSED (a `CapturedFrame.compressed`, encoded from
+    /// a full-res fixture — mirroring the output's `fileDataRepresentation()`). DEFAULT: ONE shared frame reused
+    /// for every capture, so CoreImage uploads its 12 MP source ONCE and reuses that texture (the faithful
+    /// same-source baseline — why this probe stayed flat while the real camera climbed). `-ProbeDistinctFrames`
+    /// instead seeds ONE DISTINCT fixture PER capture (each perturbed so its pixels differ), so the burst
+    /// decodes + obscures N DISTINCT 12 MP sources exactly like a real camera burst. This is the minimisation
+    /// for the device leak: a real 33-shot burst climbs to ~2 GB of stuck CoreImage/IOSurface while the
+    /// same-source probe stays flat — the difference being whether CoreImage holds N distinct input textures.
+    /// Empty = the fixture build/encode failed (run() records a failed run).
+    private let seededFrames: [CapturedFrame]
 
     /// The SAME backpressure gate the real shutter path uses, at the SAME cap, so the probe measures the
     /// production cap's effect on `maxInFlight` — not a private accounting that would be blind to the fix.
     /// On the BASELINE build (no `CaptureBackpressure` yet) this probe ran without a gate and `maxInFlight`
     /// climbed with the burst; this build paces through the real gate so `maxInFlight` is bounded by the cap.
-    private let backpressure = CaptureBackpressure(maxInFlight: ViewfinderModel.maxInFlightCaptures)
+    private let backpressure = CaptureBackpressure(maxInFlight: CaptureBurstProbeDriver.resolvedMaxInFlight)
+
+    /// The in-flight cap the burst runs at. Defaults to the PRODUCTION cap (`maxInFlightCaptures`, currently 1)
+    /// so the faithful default A/B is unchanged — one obscured render alive at a time, exactly as the live
+    /// shutter path (the Light Table strip holds only a 512 px thumbnail per frame, NEVER the full render, so
+    /// renders never accumulate in normal use). `-ProbeMaxInFlight N` (DEBUG, probe-only) LIFTS the cap so
+    /// several obscured renders are alive AT ONCE — the concurrent-render scenario the `cpuBackedCopy` GPU→heap
+    /// fix was designed for and that the production cap of 1 otherwise masks. With the cap lifted the A/B can
+    /// settle whether the fix is load-bearing: under `-ObscurerGPUBacked` the N live renders pin N IOSurfaces
+    /// (peak climbs); under the default heap copy they sit in compressible malloc and the peak stays lower.
+    static var resolvedMaxInFlight: Int {
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-ProbeMaxInFlight"), i + 1 < args.count,
+           let n = Int(args[i + 1]), n > 0 {
+            return n
+        }
+        return ViewfinderModel.maxInFlightCaptures
+    }
+
+    /// True when `-ProbeDistinctFrames` is set: seed a DISTINCT fixture per capture (the real-camera leak repro)
+    /// instead of reusing one shared frame. DEBUG, probe-only.
+    static var distinctFrames: Bool { ProcessInfo.processInfo.arguments.contains("-ProbeDistinctFrames") }
+
+    /// The burst length, overridable with `-ProbeCaptureCount N` so a run can match a real burst (e.g. 33).
+    /// Falls back to `def` when the arg is absent or unparseable. DEBUG, probe-only.
+    static func resolvedCaptureCount(default def: Int) -> Int {
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-ProbeCaptureCount"), i + 1 < args.count,
+           let n = Int(args[i + 1]), n > 0 {
+            return n
+        }
+        return def
+    }
 
     // In-flight accounting + timing, touched ONLY under `lock`: captures run on a concurrency-bounded task
     // group off the main actor while the sampler reads the snapshots on the main thread.
@@ -321,23 +364,35 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
 
     override init() {
         self.roster = RosterStore.production().all()
-        // Encode the full-res fixture ONCE to compressed JPEG `Data` (mirroring the capture output's
-        // `fileDataRepresentation()`) and hold it as a `.compressed` `CapturedFrame`, so the burst drives the
-        // production compressed-hold path — each capture holds ~3-5MB of bytes through the wait and decodes the
-        // full-res `CGImage` only after a permit is acquired. Orientation `.up`: the fixture is drawn upright,
-        // exactly as the app treats a captured still (see `BurstFaceFixture`). Nil (encode failed) is recorded
-        // as a failed run by `run()` rather than fabricating a result.
-        self.seeded = BurstFaceFixture.makeCompressed().map { CapturedFrame.compressed(data: $0, orientation: .up) }
+        let count = CaptureBurstProbeDriver.resolvedCaptureCount(default: 20)
+        self.capturesToFire = count
+        // Build the compressed seeded fixture(s), each held as a `.compressed` `CapturedFrame` so the burst
+        // drives the production compressed-hold path (hold ~3-5MB bytes through the wait, decode the full-res
+        // `CGImage` only after a permit). Orientation `.up`: the fixtures are drawn upright, as the app treats a
+        // captured still. DEFAULT: ONE shared frame reused for every capture (CoreImage uploads its source once).
+        // `-ProbeDistinctFrames`: ONE DISTINCT fixture per capture, each perturbed so CoreImage must upload N
+        // distinct 12 MP textures — the minimisation for the distinct-frame leak. Encode failures drop out, so an
+        // empty array is recorded as a failed run by `run()` rather than fabricating a result.
+        if CaptureBurstProbeDriver.distinctFrames {
+            self.seededFrames = (0..<count).compactMap { v in
+                BurstFaceFixture.makeCompressed(variant: v).map { CapturedFrame.compressed(data: $0, orientation: .up) }
+            }
+        } else {
+            self.seededFrames = BurstFaceFixture.makeCompressed().map {
+                [CapturedFrame.compressed(data: $0, orientation: .up)]
+            } ?? []
+        }
         super.init()
     }
 
     func run() {
-        guard let seeded else {
-            readout = "FIXTURE FAILED — could not build/encode the seeded still; nothing measured"
+        guard !seededFrames.isEmpty else {
+            readout = "FIXTURE FAILED — could not build/encode the seeded still(s); nothing measured"
             return
         }
         peakFootprintMB = MemoryProbe.physFootprintMB() ?? 0
-        readout = "firing \(capturesToFire) captures ~\(interCaptureMs)ms apart with a face in frame…"
+        let mode = seededFrames.count > 1 ? "\(seededFrames.count) DISTINCT" : "shared"
+        readout = "firing \(capturesToFire) captures (\(mode) frames) ~\(interCaptureMs)ms apart with a face…"
         scheduleSample()
         DispatchQueue.main.asyncAfter(deadline: .now() + maxRunSeconds) { [weak self] in self?.finish() }
 
@@ -345,6 +400,8 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
         // rapid-fire cadence) as its own child task, so multiple captures' originals are in flight at once —
         // exactly the stack-up the crash is about. The serial `CapturePipeline` actor still drains the heavy
         // work one at a time; that serialisation is the system under test, not something the probe defeats.
+        // With `-ProbeDistinctFrames` each capture takes a DISTINCT seeded frame (wrapping if fewer encoded),
+        // so the burst decodes + obscures N distinct 12 MP sources like a real camera burst.
         Task { [weak self] in
             guard let self else { return }
             await withTaskGroup(of: Void.self) { group in
@@ -352,7 +409,8 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
                     if i > 0 {
                         try? await Task.sleep(nanoseconds: UInt64(self.interCaptureMs) * 1_000_000)
                     }
-                    group.addTask { await self.processOneCapture(captured: seeded) }
+                    let frame = self.seededFrames[i % self.seededFrames.count]
+                    group.addTask { await self.processOneCapture(captured: frame) }
                 }
                 await group.waitForAll()
             }
@@ -424,6 +482,10 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
             if let mb = MemoryProbe.physFootprintMB(), mb > self.peakFootprintMB {
                 self.peakFootprintMB = mb
                 self.peakBreakdownSnap = MemoryBreakdown.snapshot()   // capture the GPU/heap split AT the peak
+                // INCREMENTAL WRITE (concurrent-render stress test): with the cap lifted, the GPU-forced run can
+                // climb toward a Jetsam kill that would otherwise leave NO result. Persist the peak-so-far on
+                // every new high so even a killed run yields the climb. finish() still writes the final copy.
+                self.writeResult(partial: true)
             }
             self.scheduleSample()
         }
@@ -439,6 +501,20 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
             peakBreakdownSnap = MemoryBreakdown.snapshot()
         }
 
+        let result = writeResult(partial: false)
+        readout = "done — peakMem=\(result.peakResidentMB)MB, maxInFlight=\(result.maxInFlight)\n"
+            + "captures=\(result.capturesCompleted)/\(result.capturesRequested), "
+            + "avgObscure=\(result.avgObscureMs)ms\n"
+            + "wrote \(CaptureBurstProbe.filename)"
+    }
+
+    /// Build the numbers-only `Result` from the current sampled state and write it. Called both incrementally
+    /// (on every new footprint peak, so a Jetsam-killed GPU run still leaves the climb-so-far) and once
+    /// authoritatively from `finish()`. Reads the in-flight counters under `lock`; the breakdown snapshot is
+    /// main-thread-only, matching the sampler and `finish()` that call this. `partial` is informational only —
+    /// the written shape is identical so the pull side never has to special-case a mid-run file.
+    @discardableResult
+    private func writeResult(partial: Bool) -> CaptureBurstProbe.Result {
         lock.lock()
         let done = completed
         let maxIn = maxInFlight
@@ -463,10 +539,7 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
             capturedAt: ISO8601DateFormatter().string(from: Date())
         )
         CaptureBurstProbe.write(result)
-        readout = "done — peakMem=\(result.peakResidentMB)MB, maxInFlight=\(result.maxInFlight)\n"
-            + "captures=\(result.capturesCompleted)/\(result.capturesRequested), "
-            + "avgObscure=\(result.avgObscureMs)ms\n"
-            + "wrote \(CaptureBurstProbe.filename)"
+        return result
     }
 }
 #endif

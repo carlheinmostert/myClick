@@ -59,6 +59,13 @@ final class ReviewQueue: ObservableObject {
     /// `ViewfinderModel.processingCount` already tracks (issue #40).
     var readyCount: Int { items.lazy.filter { $0.status == .ready }.count }
 
+    #if DEBUG
+    /// DEBUG burst-leak diagnosis: how many tray items still hold a full-res decoded original in memory.
+    /// `releaseOriginal` should keep this near the in-flight cap; if it climbs with a burst the originals are
+    /// being retained (a copy survives `releaseOriginal`). Read by `RetentionProbe`.
+    var liveOriginalCount: Int { items.lazy.filter { $0.original != nil }.count }
+    #endif
+
     func enqueue(_ item: ReviewItem) { items.append(item) }
 
     // MARK: - Asynchronous capture pipeline (issue #40)
@@ -83,8 +90,13 @@ final class ReviewQueue: ObservableObject {
     /// exception-driven control flow. The `currentIndex` is re-clamped in case the array changed.
     func resolve(id: UUID, with resolved: ReviewItem) {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
-        var ready = resolved
-        ready.status = .ready
+        // BURST-MEMORY LEAK FIX: keep the SLOT's id (the `captureID` this card was enqueued under), NOT the
+        // pipeline's freshly-minted `ReviewItem(id: UUID(), …)`. `releaseOriginal`/`markFailed` are keyed by the
+        // captureID; if resolve adopts the pipeline's UUID the card can no longer be found by captureID, so the
+        // post-persist `releaseOriginal(captureID)` silently no-ops and the ~48 MB decoded original is never
+        // freed — across a burst that stacks ~one full-res original per shot (≈1.5 GB CoreImage) into a Jetsam.
+        var ready = ReviewItem(id: id, original: resolved.original, faces: resolved.faces, status: .ready)
+        ready.recognitionUnavailable = resolved.recognitionUnavailable
         items[i] = ready
         clampIndex()
     }
