@@ -23,6 +23,7 @@ final class AppSettings: ObservableObject {
     private static let pauseDetectionDuringBurstKey = "pauseDetectionDuringBurst"
     private static let showPeakMemoryKey = "showPeakMemory"
     private static let pillRestsKey = "pillRests"
+    private static let micKey = "micEnabled"
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
     private static let minFaceRatioOverrideKey = "minFaceRatioOverride"
@@ -150,6 +151,13 @@ final class AppSettings: ObservableObject {
     }
     #endif
 
+    /// Whether the microphone is claimed. Defaults to FALSE (muted): the camera then uses a polite
+    /// mixing audio session so other apps' audio (music, YouTube, podcasts) keeps playing while the
+    /// camera is open. The viewfinder mic toggle drives this; ViewfinderView applies it to the camera.
+    @Published var micEnabled: Bool {
+        didSet { defaults.set(micEnabled, forKey: Self.micKey) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.showCaptureDebug = defaults.bool(forKey: Self.captureDebugKey)   // absent key -> false
@@ -198,6 +206,8 @@ final class AppSettings: ObservableObject {
             self.minFaceRatioOverride = defaults.double(forKey: Self.minFaceRatioOverrideKey)
         }
         #endif
+        // Absent key -> muted, so a fresh install never seizes the audio channel.
+        self.micEnabled = (defaults.object(forKey: Self.micKey) as? Bool) ?? false
     }
 
     /// Reader for the live-detection burst-suspend lever for call sites without an `AppSettings` instance in

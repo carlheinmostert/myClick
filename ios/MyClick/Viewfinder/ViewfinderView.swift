@@ -98,6 +98,25 @@ struct ViewfinderView: View {
         .accessibilityIdentifier("viewfinder.shutter")
     }
 
+    /// The microphone toggle — the camera-toolbar control that flips the mic between muted (default)
+    /// and on. Muted keeps a polite mixing audio session so other audio (music, YouTube) keeps
+    /// playing while the camera is open; the actual audio-session switch is applied in `applyMicrophone`
+    /// via the onChange below. Sits in the slot that previously balanced the flip button, so the
+    /// shutter stays centred. Same 56x56 frame for that balance.
+    @ViewBuilder private var micButton: some View {
+        Button { settings.micEnabled.toggle() } label: {
+            Image(systemName: settings.micEnabled ? "mic.fill" : "mic.slash.fill")
+                .font(.title2)
+                .foregroundStyle(settings.micEnabled ? Color.brandAccent : .white)
+                .frame(width: 56, height: 56)
+                // Counter-rotate the glyph (not the frame) so it stays upright in landscape, matching
+                // the flip button (build 56: icon glyphs rotate, text does not).
+                .rotationEffect(model.glyphRotation)
+                .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
+        }
+        .accessibilityLabel(settings.micEnabled ? "Microphone on" : "Microphone muted")
+    }
+
     /// The flip-camera button — shared by both layouts. Disabled WHILE a switch is reconfiguring the
     /// session (camera-flip jam fix, issue #4) so a rapid double-tap can't churn the swap mid-flight;
     /// `CameraSession` also drops the second tap at the source, this just reflects busy in the chrome.
@@ -311,9 +330,9 @@ struct ViewfinderView: View {
                     Spacer()
                     shutterButton
                     Spacer()
-                    // A spacer the size of the flip button keeps the shutter centred now that the
-                    // live-preview toggle (which used to sit opposite the flip) has been removed.
-                    Color.clear.frame(width: 56, height: 56)
+                    // The mic toggle sits in the slot that previously balanced the flip button, so the
+                    // shutter stays centred. Same 56x56 frame; the glyph counter-rotates to stay upright.
+                    micButton
                 }
                 .padding(.horizontal, 28)
                 .padding(.bottom, 40)
@@ -352,6 +371,16 @@ struct ViewfinderView: View {
                     .background(.black.opacity(0.4), in: Capsule())
                     .padding(.trailing, 14).padding(.bottom, 52)
             }
+        }
+        // Heads-up status strip — a small, always-on row of glyphs showing the camera's environment
+        // state, filtered to the glyphs RELEVANT to the viewfinder (today: the mic state). Top-leading
+        // keeps it out of the way: the build label is bottom-trailing and the People/Settings controls
+        // are in the nav bar at top-trailing. CameraStatusStrip is non-hit-testing, so it never blocks a tap.
+        .overlay(alignment: .topLeading) {
+            CameraStatusStrip(
+                glyphs: CameraStatus.glyphs(for: .viewfinder, micEnabled: settings.micEnabled),
+                glyphRotation: model.glyphRotation)
+                .padding(.leading, 14).padding(.top, 8)
         }
         #if DEBUG
         // LIVE PEAK-MEMORY HUD (wave-lazy-render — the burst-memory measurement readout). Mirrors the
@@ -480,6 +509,9 @@ struct ViewfinderView: View {
         .coordinateSpace(name: Self.viewfinderPillSpace)
         .onAppear {
             model.start()
+            // Apply the persisted mic state so the polite (muted) audio session is in force from the
+            // first frame — this is what keeps other audio playing when the camera opens.
+            model.applyMicrophone(enabled: settings.micEnabled)
             // Seed the live-detection burst-suspend lever into the model from the persisted setting
             // (wave-suspend-detect). `start()` already re-sources it from UserDefaults, but pushing the
             // live `@Published` value here keeps the model in step if the toggle was flipped while the
@@ -499,6 +531,12 @@ struct ViewfinderView: View {
             #endif
         }
         .onDisappear { model.stop() }
+        // Apply a live flip of the mic toggle to the running camera's audio session immediately, so
+        // turning the mic on/off takes effect without re-opening the camera (the onAppear above applies
+        // the persisted state on open; this covers a flip while the camera is live).
+        .onChange(of: settings.micEnabled) { _, enabled in
+            model.applyMicrophone(enabled: enabled)
+        }
         // Apply a live flip of the burst-suspend lever to the running camera (wave-suspend-detect), so an
         // A/B flip in Settings > Developer takes effect immediately without re-opening the camera.
         .onChange(of: settings.pauseDetectionDuringBurst) { _, newValue in
