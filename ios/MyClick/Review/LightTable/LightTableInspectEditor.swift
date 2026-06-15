@@ -84,6 +84,14 @@ struct LightTableInspectEditor: View {
     /// `zoom` into it on every change.
     var loupeZoomBinding: Binding<CGFloat>? = nil
     var onClose: () -> Void
+    /// Item I — the loupe's vertical DECISION swipe at fit, consistent with the strip's swipe-up-cut /
+    /// swipe-down-keep. A decisive swipe UP asks the host to SHRED the current frame (the strip's 4s undo window);
+    /// a decisive swipe DOWN asks it to KEEP the frame onto the drying line. The host performs the keep/cut on
+    /// the current frame and advances the loupe (the live `frame` recomputes) or closes it when none remain.
+    /// Zoom-out is double-tap only (the earlier swipe-down-to-zoom-out is retracted). Default no-ops so previews
+    /// / rigs that don't wire them stay harmless.
+    var onKeepCurrent: () -> Void = {}
+    var onCutCurrent: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -223,6 +231,10 @@ struct LightTableInspectEditor: View {
     /// that instant. The drag applies its CUMULATIVE translation to this committed anchor every tick, so the
     /// region follows the finger continuously with no per-tick compounding. nil == the drag is panning/sliding.
     @State private var activeHandle: MarkerHandleKind?
+    /// Item I — the live vertical offset of the centre frame while a cut/keep decision swipe is in flight at fit
+    /// (the photo lifts toward a cut or drops toward a keep, following the finger). 0 at rest; released past the
+    /// commit threshold fires the decision, otherwise springs back to 0.
+    @State private var decisionDrag: CGFloat = 0
     /// The continuous Core Haptics engine for the handle move/resize buzz (item 12). Lazy + fail-silent on a
     /// device without haptics AND on the simulator (every verb no-ops), so the editor never special-cases either.
     @State private var handleHaptics: CutHapticsDriving = CutHapticsEngine()
@@ -523,6 +535,7 @@ struct LightTableInspectEditor: View {
             }
             centreFrame(in: size)
                 .offset(x: slide)
+                .offset(y: decisionDrag)            // item I: lifts toward a cut / drops toward a keep
         }
         .frame(width: size.width, height: size.height)
         // Clip the over-wide ribbon (and the peeking neighbours) to the region so the only black that shows is
@@ -868,9 +881,16 @@ struct LightTableInspectEditor: View {
                                  height: committedPan.height + value.translation.height)
                     clampPan(aperture: aperture)
                 } else if !dismissing {
-                    // AT FIT -> the loupe-slide. Horizontal only; ignore a clearly-vertical drag.
-                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                    slide = rubberBanded(value.translation.width)
+                    // AT FIT -> HORIZONTAL is the loupe-slide; VERTICAL is the cut/keep decision swipe (item I).
+                    // One axis at a time: whichever dominates this tick owns the gesture and the other resets,
+                    // so the frame never slides and lifts at once.
+                    if abs(value.translation.height) > abs(value.translation.width) {
+                        decisionDrag = value.translation.height   // 1:1 follow — up toward a cut, down toward a keep
+                        slide = 0
+                    } else {
+                        slide = rubberBanded(value.translation.width)
+                        decisionDrag = 0
+                    }
                 }
             }
             .onEnded { value in
@@ -889,7 +909,20 @@ struct LightTableInspectEditor: View {
                 if zoom > fitZoom + 0.001 {
                     committedPan = pan
                 } else if !dismissing {
-                    guard abs(value.translation.width) > abs(value.translation.height) else { snapSlideBack(); return }
+                    // VERTICAL release at fit -> the cut/keep decision (item I): up past the threshold cuts, down
+                    // past it keeps; short of it the frame springs back. Decided on the FINAL translation's
+                    // dominant axis so a diagonal commits the way it ended.
+                    if abs(value.translation.height) > abs(value.translation.width) {
+                        let commitV = region.size.height * decisionCommitFraction
+                        if value.translation.height <= -commitV {
+                            commitDecision(.cut)
+                        } else if value.translation.height >= commitV {
+                            commitDecision(.keep)
+                        } else {
+                            snapDecisionBack()
+                        }
+                        return
+                    }
                     let commit = region.size.width * slideCommitFraction
                     if value.translation.width <= -commit, neighbour(at: session.currentIndex + 1) != nil {
                         commitSlide(direction: 1, in: region.size)
@@ -902,6 +935,29 @@ struct LightTableInspectEditor: View {
             }
 
         return magnify.simultaneously(with: drag)
+    }
+
+    // MARK: the vertical cut/keep decision swipe (item I — consistent with the strip)
+
+    /// How far (as a fraction of the frame region's height) the vertical swipe must travel before it commits a
+    /// cut or keep. ~22% — a deliberate flick, clear of an accidental nudge while inspecting.
+    private let decisionCommitFraction: CGFloat = 0.22
+
+    private enum Decision { case keep, cut }
+
+    /// Fire the decision on the current frame: the host keeps / cuts it and advances the loupe (or closes it when
+    /// none remain), so the live `frame` swaps to the next one and the reset offset is unseen. Up = cut, down = keep.
+    private func commitDecision(_ kind: Decision) {
+        switch kind {
+        case .keep: onKeepCurrent()
+        case .cut:  onCutCurrent()
+        }
+        decisionDrag = 0
+    }
+
+    /// Released short of the threshold — spring the lifted/dropped frame back to centre, nothing decided.
+    private func snapDecisionBack() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { decisionDrag = 0 }
     }
 
     // MARK: marker-drag routing (item 14 — the container drag drives the handles continuously)

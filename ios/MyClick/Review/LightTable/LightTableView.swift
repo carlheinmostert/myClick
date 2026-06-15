@@ -1481,7 +1481,41 @@ struct LightTableView: View {
                                 // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
                                 // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
                                 loupeZoomBinding: $loupeZoom,
-                                onClose: { closeInspect() })
+                                onClose: { closeInspect() },
+                                // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
+                                // cut model the strip uses, then advancing the loupe (or closing when empty).
+                                onKeepCurrent: { keepCurrentFromLoupe() },
+                                onCutCurrent: { cutCurrentFromLoupe() })
+    }
+
+    /// Item I — the loupe swipe-DOWN keep: stamp the current frame onto the drying line (no leak; develop still
+    /// only at the power switch) and advance. Closes the loupe when the strip empties. Reuses `session.keep`, so
+    /// the per-print take-back still works afterwards.
+    private func keepCurrentFromLoupe() {
+        guard let f = current else { return }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { try? session.keep(f.id) }
+        Haptics.keepLanded()
+        if session.negativeFrames.isEmpty { closeInspect() }
+    }
+
+    /// Item I — the loupe swipe-UP cut: crypto-shred the current frame behind the SAME 4s undo window the strip's
+    /// per-photo cut uses (a second cut, or returning to the strip, surfaces the undo disc). Advances the loupe,
+    /// or closes it when the strip empties. On-device data-loss only — never a leak (the drying line is untouched).
+    private func cutCurrentFromLoupe() {
+        guard let f = current else { return }
+        commitPendingShred()              // finalize any prior single pending shred so the windows never overlap
+        let id = f.id
+        session.requestShred(id)          // leaves the strip; not yet destroyed
+        pendingUndo = id
+        undoTask?.cancel()
+        undoTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(undoWindowSeconds))
+            guard !Task.isCancelled, pendingUndo == id else { return }
+            try? session.confirmShred(id)
+            pendingUndo = nil
+        }
+        Haptics.cutTear()
+        if session.negativeFrames.isEmpty { closeInspect() }
     }
 
     private func openInspect(_ frame: LightTableFrame) {

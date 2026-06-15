@@ -68,6 +68,10 @@ struct ToolCard: View {
                 .offset(y: dragOffset)               // follows the finger while collapsing (item 4)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
         }
+        // Lay the whole sheet out against the FULL surface, bottom-anchored, so the card autosizes to its
+        // content height and always sits flush to the bottom edge (item C — the card was not sizing to its two
+        // tile rows on the Light Table). The card's own VStack is content-sized; this just pins the stage.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 
     /// Scrim opacity factor (1 at rest, fading toward 0 as the card is dragged down) — a continuous cue that
@@ -126,19 +130,27 @@ struct ToolCard: View {
         .ignoresSafeArea(edges: .bottom)
     }
 
-    /// The grab handle — a short rounded bar at the top of the card. Tapping it, or a downward drag on it,
-    /// dismisses the card (the standard sheet affordance). Monochrome.
+    /// The grab handle — a short rounded bar at the top of the card, sitting in a FULL-WIDTH drag band so the
+    /// drag-to-collapse is reliable (item K — Carl on device: "I have to try more than once, and then it
+    /// stutters on the way down"). The fixes:
+    ///   - a wide, tall, transparent hit band (the whole card top, not just the 40pt bar) so the gesture is
+    ///     easy to start;
+    ///   - a `.highPriorityGesture` so the drag WINS over any ancestor/scrim gesture instead of intermittently
+    ///     losing the touch (the "try more than once" symptom);
+    ///   - `dragOffset` is set directly with NO implicit animation, so the card tracks the finger 1:1 on the
+    ///     way down (the "stutters" symptom — an animated offset chasing the finger). The spring runs ONLY on a
+    ///     release that snaps back.
+    /// Tapping the band also dismisses (the standard sheet affordance). Monochrome.
     private var grabHandle: some View {
         Capsule()
             .fill(.white.opacity(0.35))
             .frame(width: 40, height: 5)
-            .padding(.bottom, 14)
-            .contentShape(Rectangle().inset(by: -16))   // a generous touch target around the thin bar
+            .frame(maxWidth: .infinity)                  // span the card width...
+            .padding(.top, 10)
+            .padding(.bottom, 16)
+            .contentShape(Rectangle())                   // ...so the whole top band is the drag/tap target
             .onTapGesture { onDismiss() }
-            // INTERACTIVE drag-to-collapse (item 4): the card FOLLOWS the finger downward as you pull the
-            // handle; releasing past a decisive pull (or on a downward fling) dismisses, otherwise it springs
-            // back up. Only downward travel counts — an upward pull does nothing (the card is already up).
-            .gesture(
+            .highPriorityGesture(
                 DragGesture(minimumDistance: 4)
                     .onChanged { value in dragOffset = max(0, value.translation.height) }
                     .onEnded { value in
