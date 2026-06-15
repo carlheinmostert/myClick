@@ -168,6 +168,25 @@ struct ViewfinderView: View {
         .anchorPreference(key: ShutterCenterKey.self, value: .bounds) { $0 }
     }
 
+    /// The microphone toggle — the camera-toolbar control that flips the mic between muted (default)
+    /// and on. Muted keeps a polite mixing audio session so other audio (music, YouTube) keeps
+    /// playing while the camera is open; the actual audio-session switch is applied in `applyMicrophone`
+    /// via the onChange below. Sits in the slot that previously balanced the flip button, so the
+    /// shutter stays centred. Same 56x56 frame for that balance.
+    @ViewBuilder private var micButton: some View {
+        Button { settings.micEnabled.toggle() } label: {
+            Image(systemName: settings.micEnabled ? "mic.fill" : "mic.slash.fill")
+                .font(.title2)
+                .foregroundStyle(settings.micEnabled ? Color.brandAccent : .white)
+                .frame(width: 56, height: 56)
+                // Counter-rotate the glyph (not the frame) so it stays upright in landscape, matching
+                // the flip button (build 56: icon glyphs rotate, text does not).
+                .rotationEffect(model.glyphRotation)
+                .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
+        }
+        .accessibilityLabel(settings.micEnabled ? "Microphone on" : "Microphone muted")
+    }
+
     /// The flip-camera button — shared by both layouts.
     @ViewBuilder private var flipButton: some View {
         Button { model.flipCamera() } label: {
@@ -221,7 +240,7 @@ struct ViewfinderView: View {
                     Spacer()
                     shutterButton
                     Spacer()
-                    Color.clear.frame(width: 56, height: 56)   // balances the flip button so the shutter stays centred
+                    micButton   // mirrors the flip button's slot so the shutter stays centred
                 }
                 .padding(.horizontal, 28)
                 .padding(.bottom, 40)
@@ -269,6 +288,16 @@ struct ViewfinderView: View {
                 // only icon glyphs (e.g. the flip-camera button) spin to stay upright.
                 .padding(.trailing, 14).padding(.bottom, 52)
         }
+        // Heads-up status strip — a small, always-on row of glyphs showing the camera's environment
+        // state, filtered to the glyphs RELEVANT to the viewfinder (today: the mic state). Top-leading
+        // keeps it out of the way: the build label is bottom-trailing, the "to review" pill is top-
+        // centre, and the People/Settings controls are in the nav bar at top-trailing. Non-hit-testing.
+        .overlay(alignment: .topLeading) {
+            CameraStatusStrip(
+                glyphs: CameraStatus.glyphs(for: .viewfinder, micEnabled: settings.micEnabled),
+                glyphRotation: model.glyphRotation)
+                .padding(.leading, 14).padding(.top, 8)
+        }
         .overlay(alignment: .top) {
             if queue.count > 0 {
                 Button {
@@ -290,7 +319,15 @@ struct ViewfinderView: View {
         .fullScreenCover(isPresented: $showReview) {
             ReviewView(queue: queue, settings: settings)
         }
-        .onAppear { model.start() }
+        .onAppear {
+            model.start()
+            // Apply the persisted mic state so the polite (muted) audio session is in force from the
+            // first frame — this is what keeps other audio playing when the camera opens.
+            model.applyMicrophone(enabled: settings.micEnabled)
+        }
+        .onChange(of: settings.micEnabled) { _, enabled in
+            model.applyMicrophone(enabled: enabled)
+        }
         .onDisappear { model.stop() }
         .onChange(of: model.lastError) { _, newValue in showError = (newValue != nil) }
         .alert("Capture failed", isPresented: $showError) {

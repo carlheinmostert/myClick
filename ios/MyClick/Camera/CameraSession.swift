@@ -22,6 +22,12 @@ final class CameraSession: NSObject {
     private(set) var position: AVCaptureDevice.Position
     private var videoInput: AVCaptureDeviceInput?
 
+    /// Whether the microphone is claimed. Default false (MUTED): the audio session uses a mixing
+    /// category that claims no microphone, so other apps' audio (music, YouTube, podcasts) keeps
+    /// playing while the camera is open. This is the whole point of the mute default — see
+    /// `applyAudioSession()`.
+    private(set) var microphoneEnabled = false
+
     /// Cached window-scene interface orientation, used to choose the upright
     /// `CGImagePropertyOrientation`. Updated on the MAIN thread (configure + device-orientation
     /// notifications) and read on the camera background `queue`, so all access goes through the lock.
@@ -50,11 +56,62 @@ final class CameraSession: NSObject {
 
         session.beginConfiguration()
         session.sessionPreset = .photo
+        // Manage the audio session OURSELVES (do not let the capture session auto-configure it). With
+        // this left true (the default), starting an AVCaptureSession seizes the app's audio session and
+        // interrupts whatever else is playing — even though we capture NO audio — which is exactly why
+        // opening the camera stops YouTube. False here + the explicit mixing category in
+        // applyAudioSession() = polite by default: other audio keeps playing.
+        session.automaticallyConfiguresApplicationAudioSession = false
         addInput(for: position)
         videoOutput.setSampleBufferDelegate(self, queue: queue)
         if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
         if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
         session.commitConfiguration()
+        // Seed the polite (muted) audio session so other audio keeps playing the moment the camera
+        // appears. microphoneEnabled is false by default, so this lands on the ambient/mixing branch.
+        applyAudioSession()
+    }
+
+    // MARK: - Audio session (the mute default that lets other audio keep playing)
+
+    /// Switch the microphone on/off. MUTED (the default) keeps a polite, mixing audio session so
+    /// music / YouTube / podcasts keep playing while the camera is open; ON claims a record-capable
+    /// session (needed once video-with-sound capture exists). Returns whether the session was applied
+    /// so the caller can surface a failure with NO silent fallback. Call on the main thread.
+    @discardableResult
+    func setMicrophoneEnabled(_ enabled: Bool) -> Bool {
+        microphoneEnabled = enabled
+        return applyAudioSession()
+    }
+
+    /// Apply the audio-session category for the current `microphoneEnabled` state. Returns false (no
+    /// silent fallback) if the session could not be configured, so the UI can revert + tell the user.
+    @discardableResult
+    private func applyAudioSession() -> Bool {
+        let audio = AVAudioSession.sharedInstance()
+        do {
+            if microphoneEnabled {
+                // Mic ON: a record-capable session. We still pass .mixWithOthers so we are as polite
+                // as a recording session can be, but capturing the mic interrupts other audio by
+                // nature. (Requires NSMicrophoneUsageDescription, declared in project.yml.)
+                try audio.setCategory(.playAndRecord, mode: .videoRecording,
+                                      options: [.mixWithOthers, .defaultToSpeaker, .allowBluetooth])
+                try audio.setActive(true)
+            } else {
+                // MUTED (default): an ambient (mixing, non-interrupting) session that claims no
+                // microphone, then hand the channel back so anything we may have interrupted resumes.
+                // This is what keeps YouTube playing when the camera opens.
+                try audio.setCategory(.ambient, options: [])
+                // Best-effort hand-back: deactivating a session that was never active can throw on
+                // some states, and that must NOT be treated as a failure (it would pop a spurious
+                // "couldn't update the microphone" alert on launch). The category above is what makes
+                // us non-interrupting; this only nudges others to resume.
+                try? audio.setActive(false, options: [.notifyOthersOnDeactivation])
+            }
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Notification handler for device-orientation changes. Posted on the main thread.

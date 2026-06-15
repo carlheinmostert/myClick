@@ -119,6 +119,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Flip between the rear (photograph others) and front (selfie) cameras.
     func flipCamera() { camera.switchCamera() }
 
+    /// Apply the desired microphone state to the camera. MUTED (the default) keeps a polite mixing
+    /// audio session so other audio keeps playing; ON claims a record-capable session. Surfaces a
+    /// failure with no silent fallback (the toggle stays where the user left it; the alert explains).
+    /// Call on the main thread (ViewfinderView drives it from onAppear / the toggle).
+    func applyMicrophone(enabled: Bool) {
+        if !camera.setMicrophoneEnabled(enabled) {
+            lastError = enabled
+                ? "Couldn't switch the microphone on."
+                : "Couldn't update the microphone setting."
+        }
+    }
+
     /// Re-snapshot the roster (call after enrolment changes it).
     func refreshRoster() {
         let r = store.all()
