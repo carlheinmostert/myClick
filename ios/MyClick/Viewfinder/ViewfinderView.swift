@@ -468,6 +468,9 @@ struct ViewfinderView: View {
                                        // the glyph counter-rotation, so its HUD matches the pill (the toggle
                                        // states come from the shared LightTableSession inside the table itself).
                                        micEnabled: settings.micEnabled,
+                                       // The Light Table card's Mute toggle flips the SAME setting the viewfinder
+                                       // does; the onChange(of: settings.micEnabled) below applies the audio session.
+                                       onMicToggle: { settings.micEnabled.toggle() },
                                        glyphRotation: model.glyphRotation,
                                        onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { model.showReview = false } })
                             // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new

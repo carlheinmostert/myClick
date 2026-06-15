@@ -73,6 +73,10 @@ struct LightTableView: View {
     /// The microphone mute state (`AppSettings.micEnabled`), threaded in by the host so the Light Table's
     /// heads-up status strip can show the mic glyph. Defaults muted for non-host callers (previews / rigs).
     var micEnabled: Bool = false
+    /// Flip the mic mute from the Light Table card's Mute toggle (item 5). The host wires this to
+    /// `settings.micEnabled.toggle()`; its `onChange(of:)` then applies the audio-session change, exactly as the
+    /// viewfinder's mic toggle does. A no-op for non-host callers (previews / rigs).
+    var onMicToggle: () -> Void = {}
     /// The device-orientation glyph counter-rotation (`ViewfinderModel.glyphRotation`), threaded in by the
     /// host so the status-strip glyphs stay upright in landscape, matching the pill. Defaults to no rotation.
     var glyphRotation: Angle = .zero
@@ -1638,6 +1642,16 @@ struct LightTableView: View {
         switch surface {
         case .table, .loupeAtFit, .loupeZoomed:
             return [
+                // MUTE — the SAME mic toggle the viewfinder has, surfaced here too (item 5): the status strip
+                // already shows the mute glyph, so the card gives you the control. Flipping it runs through the
+                // host's onChange (settings.micEnabled), which applies the audio session. Placed first to match
+                // the HUD glyph order (mic, manual obscure, markers).
+                // TODO: on the camera "mute" = don't claim the mic so other audio keeps playing; on review it
+                // will mean mute the CLIP being played back — split capture-mute from playback-mute once video
+                // playback exists. For now it is one shared mute control everywhere.
+                PillTool.toggle(spec: .mic,
+                                isOn: { micEnabled },
+                                activate: { onMicToggle() }),
                 // MANUAL OBSCURE — shared on/off toggle; while ON, touches place a manual mask (the mode gate).
                 PillTool.toggle(spec: .manualObscure,
                                 isOn: { session.manualObscureMode },

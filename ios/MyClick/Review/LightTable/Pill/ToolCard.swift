@@ -46,23 +46,33 @@ struct ToolCard: View {
     /// Dismiss the card (scrim tap, handle tap, or a swipe-down on the handle).
     let onDismiss: () -> Void
 
+    /// Live downward-drag offset while the user pulls the card down to collapse it (item 4). 0 at rest; the
+    /// card follows the finger downward, then either dismisses past a threshold / on a fling, or springs back.
+    @State private var dragOffset: CGFloat = 0
+
     private var toggles: [PillTool] { ToolCardSections.toggles(tools) }
     private var actions: [PillTool] { ToolCardSections.actions(tools) }
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            // SCRIM — a dim wash behind the card; tapping it dismisses (Apple-sheet behaviour). Non-animated
-            // colour, monochrome. It fills the whole surface so any tap outside the card closes the card.
-            Color.black.opacity(0.35)
+            // SCRIM — a dim wash behind the card; tapping it dismisses (Apple-sheet behaviour). Monochrome. It
+            // fills the whole surface so any tap outside the card closes it, and it FADES as the card is pulled
+            // down (item 4), so the drag-to-collapse reads as one continuous, reversible gesture.
+            Color.black.opacity(0.35 * scrimFade)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture { onDismiss() }
                 .transition(.opacity)
 
             card
+                .offset(y: dragOffset)               // follows the finger while collapsing (item 4)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
+
+    /// Scrim opacity factor (1 at rest, fading toward 0 as the card is dragged down) — a continuous cue that
+    /// pulling further dismisses. Clamped so a small drag barely dims it and a big one fully clears the scrim.
+    private var scrimFade: Double { Double(max(0, 1 - max(0, dragOffset) / 320)) }
 
     private var card: some View {
         VStack(spacing: 0) {
@@ -125,9 +135,20 @@ struct ToolCard: View {
             .padding(.bottom, 14)
             .contentShape(Rectangle().inset(by: -16))   // a generous touch target around the thin bar
             .onTapGesture { onDismiss() }
+            // INTERACTIVE drag-to-collapse (item 4): the card FOLLOWS the finger downward as you pull the
+            // handle; releasing past a decisive pull (or on a downward fling) dismisses, otherwise it springs
+            // back up. Only downward travel counts — an upward pull does nothing (the card is already up).
             .gesture(
-                DragGesture(minimumDistance: 12)
-                    .onEnded { value in if value.translation.height > 24 { onDismiss() } }
+                DragGesture(minimumDistance: 4)
+                    .onChanged { value in dragOffset = max(0, value.translation.height) }
+                    .onEnded { value in
+                        let flung = value.predictedEndTranslation.height > 200
+                        if value.translation.height > 90 || flung {
+                            onDismiss()
+                        } else {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragOffset = 0 }
+                        }
+                    }
             )
             .accessibilityLabel("Close tools")
     }
