@@ -239,6 +239,12 @@ struct PersonDetailView: View {
     @State private var confirmRemoveTaught = false
     /// A FAILED taught-look removal, surfaced loudly (never silently): nil = no failure pending.
     @State private var removeFailure: String?
+    /// The "Remove this look" confirmation (item B) — prune the SELECTED named variant set whole, keeping
+    /// the bare set and every other look. Shown only for a variant set; never for the protected bare base.
+    @State private var confirmRemoveLook = false
+    /// A FAILED look removal, surfaced loudly (never silently): nil = no failure pending. Distinct from
+    /// `removeFailure` (the taught-seat removal) so the two destructive paths never cross wires.
+    @State private var removeLookFailure: String?
 
     /// Everything the expanded-look sheet shows for one tapped constellation cell: the look's label, the
     /// set it belongs to, and up to two SEATS (PROTOCOL §4.7) — the enrolled sweep capture and the taught
@@ -363,6 +369,19 @@ struct PersonDetailView: View {
                           systemImage: "arrow.triangle.2.circlepath.camera")
                 }
                 .accessibilityIdentifier("recapture-set")
+
+                // REMOVE THIS LOOK (item B): prune the SELECTED named variant set whole — keep the bare set
+                // and every other look. Shown ONLY for a named variant; the bare base set is the recognition
+                // foundation and is NOT removable here (to redo it you Recapture; to drop everything you
+                // "Remove from roster" below). Destructive, with an honest confirm that names the shred.
+                if !selectedSet.isBase {
+                    Button(role: .destructive) {
+                        confirmRemoveLook = true
+                    } label: {
+                        Label("Remove this look", systemImage: "trash")
+                    }
+                    .accessibilityIdentifier("remove-this-look")
+                }
             }
 
             Section {
@@ -436,6 +455,24 @@ struct PersonDetailView: View {
             }
         }) { cell in
             expandedCellSheet(cell)
+        }
+        // REMOVE THIS LOOK confirm (item B): honest, founder-voice wording that names the shred and what
+        // survives. The destructive button reads "Remove look"; Cancel is the safe default. The title/message
+        // name the selected variant, its picture count, and that the bare set + other looks stay on the person.
+        .confirmationDialog(removeLookDialogTitle,
+                            isPresented: $confirmRemoveLook, titleVisibility: .visible) {
+            Button("Remove look", role: .destructive) { removeSelectedLook() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(removeLookDialogMessage)
+        }
+        // A FAILED look removal fails loud (no silent fallback): the look is still on file and we say so.
+        .alert("Couldn't remove this look",
+               isPresented: Binding(get: { removeLookFailure != nil },
+                                    set: { if !$0 { removeLookFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(removeLookFailure ?? "")
         }
     }
 
@@ -1001,6 +1038,55 @@ struct PersonDetailView: View {
             action()
         }
         .frame(maxWidth: .infinity)
+    }
+
+    // MARK: - Remove this look (item B: prune a whole named-variant set, keep the bare set + other looks)
+
+    /// The confirm title for "Remove this look", naming the selected variant in the founder voice, e.g.
+    /// "Remove the Glasses look?". Capitalised to read as the named look. Empty-safe (the row is only shown
+    /// for a variant set, so `selectedSet.variant` is non-nil there; this falls back gracefully regardless).
+    private var removeLookDialogTitle: String {
+        guard let variant = selectedSet.variant else { return "Remove this look?" }
+        return "Remove the \(variant.capitalized) look?"
+    }
+
+    /// The confirm message for "Remove this look": honest about the shred (its pictures are deleted from
+    /// THIS phone) and honest about what survives (the bare set and any other looks stay on the person).
+    /// Names the picture count so the user knows exactly how much is going. Founder voice — plain, warm,
+    /// honest about deletion.
+    private var removeLookDialogMessage: String {
+        guard let variant = selectedSet.variant else {
+            return "Its pictures are deleted from this phone. Bare and any other looks stay on \(person.name)."
+        }
+        let n = selectedSet.count
+        let pictures = n == 1 ? "Its 1 picture is" : "Its \(n) pictures are"
+        return "\(pictures) deleted from this phone. Bare and any other looks stay on \(person.name)."
+    }
+
+    /// Remove the SELECTED named-variant look whole — the steward-control path behind "Remove this look"
+    /// (item B): `RosterStore.removeVariant` drops every capture of that variant and crypto-shreds each
+    /// one's sidecar via the existing replace/remove shred path, keeping the bare set + every other look +
+    /// any taught corrections elsewhere. After it lands, refresh the person from the store, reload the
+    /// decrypted crops, and SELECT the bare set (the foundation, always present) so the card lands on a
+    /// look that still exists. A store error is surfaced loudly (the alert above), never swallowed; the bare
+    /// set is never targeted here (the row is hidden for it, and the store refuses it belt-and-braces).
+    private func removeSelectedLook() {
+        guard let variant = selectedSetVariant else { return }   // never the protected bare set
+        do {
+            try store.removeVariant(personID: person.id, variant: variant)
+            if let updated = store.all().first(where: { $0.id == person.id }) {
+                person = updated
+            }
+            // Land back on the bare base set — always present (it is non-removable), so this never selects a
+            // look that no longer exists. (Falls back to the first remaining set if, defensively, no base.)
+            selectedSetVariant = person.captureSets.first(where: \.isBase)?.variant
+                ?? person.captureSets.first?.variant
+            reloadCrops()
+            seedLookName()
+            onChange()
+        } catch {
+            removeLookFailure = "Nothing was removed — the roster could not be updated. (\(String(describing: error)))"
+        }
     }
 
     /// Remove a taught (correction) capture — the steward-control path: `RosterStore.removeCapture`

@@ -358,6 +358,74 @@ final class RosterStore {
         }
     }
 
+    /// Raised when a look-removal targets the mandatory no-glasses BASE set (`variant == nil`). The bare
+    /// set is the recognition foundation and is non-removable from the person card: you redo it by
+    /// recapturing it, and you drop the whole person via "Remove from roster". A loud, typed refusal so
+    /// the card can never crypto-shred the foundation set out from under a person and leave them with zero
+    /// looks. (The card never offers "Remove this look" for the bare set, so this is a belt-and-braces
+    /// store guard, not the normal path.)
+    struct BaseSetNotRemovableError: Error { let personID: UUID }
+
+    /// Raised when a look-removal names a variant the person does not carry. A loud, typed refusal — a
+    /// removal that did not happen is never reported as success.
+    struct UnknownVariantError: Error {
+        let personID: UUID
+        let variant: String
+    }
+
+    /// Raised when removing a variant WOULD leave the person with zero captures. This cannot happen through
+    /// the card (the bare set is non-removable and always present, so a variant removal always leaves the
+    /// bare set behind), but a malformed person carrying ONLY one variant and no bare set could trip it.
+    /// We refuse loudly and persist NOTHING rather than ever writing a zero-capture person to disk.
+    struct WouldLeaveZeroLooksError: Error { let personID: UUID }
+
+    /// Remove ONE whole NAMED-VARIANT look from an EXISTING person — the steward-control path behind the
+    /// person card's "Remove this look" (item B). EVERY capture tagged with that variant (its sweep
+    /// captures AND any taught corrections in that set) leaves the roster, and each one's encrypted
+    /// face-crop sidecar is crypto-shredded with it — via the SAME shred-diff (`shredRemovedSidecars`)
+    /// every capture-dropping mutation funnels through (ADR-0007's 1:1 lifecycle, the existing replace/
+    /// remove shred path; no new deletion path). The bare base set, every OTHER variant, and every taught
+    /// correction outside the removed set ride through untouched. Fail-loud, four ways:
+    ///
+    ///   - **Existing person only.** An unknown `personID` throws `UnknownPersonError` and touches nothing.
+    ///   - **Base set protected.** `variant == nil` throws `BaseSetNotRemovableError` and touches nothing —
+    ///     the no-glasses foundation set is never removable here (to redo it, recapture; to drop everything,
+    ///     delete the person). The card never offers it for the bare set; this is the belt-and-braces guard.
+    ///   - **Variant must exist.** A `variant` the person does not carry throws `UnknownVariantError` and
+    ///     touches nothing — a removal that did not happen is never reported as success.
+    ///   - **Never leaves zero looks.** Because the bare set is non-removable and always present, removing a
+    ///     variant can never empty the person; this asserts that invariant (fail loud) rather than ever
+    ///     persisting a zero-capture person.
+    ///
+    /// Persists via `save()` BEFORE shredding (shred-after-save, never before: a failed save must not have
+    /// already destroyed sidecars whose captures are still on disk).
+    func removeVariant(personID: UUID, variant: String?) throws {
+        // Base-set protection first (cheap, no lock): the foundation set is never removable here.
+        guard let variant else {
+            throw BaseSetNotRemovableError(personID: personID)
+        }
+        try queue.sync {
+            guard let i = people.firstIndex(where: { $0.id == personID }) else {
+                throw UnknownPersonError(id: personID)
+            }
+            let before = people[i].captures
+            guard before.contains(where: { $0.variant == variant }) else {
+                throw UnknownVariantError(personID: personID, variant: variant)
+            }
+            let after = before.filter { $0.variant != variant }
+            // The bare set is always present and non-removable, so dropping a variant can never empty the
+            // person. Assert it rather than ever persisting a zero-capture record (fail loud, never silent).
+            guard !after.isEmpty else {
+                throw WouldLeaveZeroLooksError(personID: personID)
+            }
+            people[i].captures = after
+            try save()
+            // Sidecar lifecycle (ADR-0007): every removed capture's crop is crypto-shredded with it, via the
+            // same diff every capture-dropping mutation uses — the existing replace/remove shred path.
+            shredRemovedSidecars(before: before, after: after)
+        }
+    }
+
     /// Replace an existing person's labelled captures in place, keeping their `id` and `name`.
     /// This is the persistence half of "recapture": re-running guided enrolment for someone who
     /// already exists overwrites their captures (there is no stored image to re-process). A no-op
