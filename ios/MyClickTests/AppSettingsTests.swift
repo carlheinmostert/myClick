@@ -190,4 +190,17 @@ final class AppSettingsTests: XCTestCase {
                        TiledFaceDetector.defaultMinFaceRatioInTile, accuracy: 1e-9)
     }
     #endif
+
+    func test_micDefaultsToMuted() {
+        // A fresh install must never seize the audio channel: muted by default.
+        XCTAssertFalse(AppSettings(defaults: suite()).micEnabled)
+    }
+
+    func test_micPersistsAcrossInstances() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.micEnabled = true
+        let b = AppSettings(defaults: d)
+        XCTAssertTrue(b.micEnabled)
+    }
 }

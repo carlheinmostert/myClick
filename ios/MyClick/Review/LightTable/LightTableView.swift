@@ -70,6 +70,16 @@ struct LightTableView: View {
     /// — so the host passes this in; `total = session.onTableCount + processingCount`. Defaults to 0 for non-host
     /// callers (previews / repro harnesses) which have no live capture pipeline.
     var processingCount: Int = 0
+    /// The microphone mute state (`AppSettings.micEnabled`), threaded in by the host so the Light Table's
+    /// heads-up status strip can show the mic glyph. Defaults muted for non-host callers (previews / rigs).
+    var micEnabled: Bool = false
+    /// Flip the mic mute from the Light Table card's Mute toggle (item 5). The host wires this to
+    /// `settings.micEnabled.toggle()`; its `onChange(of:)` then applies the audio-session change, exactly as the
+    /// viewfinder's mic toggle does. A no-op for non-host callers (previews / rigs).
+    var onMicToggle: () -> Void = {}
+    /// The device-orientation glyph counter-rotation (`ViewfinderModel.glyphRotation`), threaded in by the
+    /// host so the status-strip glyphs stay upright in landscape, matching the pill. Defaults to no rotation.
+    var glyphRotation: Angle = .zero
     var onPowerOff: () -> Void              // the light switch: dismiss; the table persists
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -99,6 +109,9 @@ struct LightTableView: View {
 
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
+    /// AH16 — the manual mask to select when the loupe opens (set by a strip Blur placement so the loupe shows
+    /// it with its dashed outline + handles). nil for a plain double-tap open. Cleared on close.
+    @State private var loupeInitialSelection: UUID?
     @State private var drag: CGSize = .zero
     /// The axis the current table drag is locked to. Once the dominant direction is clear (past a small
     /// threshold) the gesture commits to ONE straight axis for the rest of the drag — pure vertical
@@ -1031,6 +1044,11 @@ struct LightTableView: View {
                         .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
                 }
             }
+            // The old always-on status strip is GONE (item A): the mic / manual-obscure / face-markers
+            // indicators now live on the merged toolbar (`FloatingToolPill`, the genuinely-outermost overlay
+            // below), where each glyph is BOTH the live state read AND a one-tap shortcut — fed from the same
+            // shared `LightTableSession` state, so there is still exactly one source of truth. One bar, no
+            // separate HUD.
             // THE FLOATING TOOL PILL — the GENUINELY-OUTERMOST overlay, applied LAST so it floats ABOVE the
             // strip, the loupe (mounted INSIDE the ZStack), AND the drying line. It never zooms / pans with the
             // content. `.id(currentPillSurface)` remints it on every surface change, restoring that surface's
@@ -1072,8 +1090,14 @@ struct LightTableView: View {
                     // always lives in the TABLE's coordinate space, even when the loupe surface is showing —
                     // hence one stable space for every surface.
                     coordinateSpaceName: Self.tablePillSpace,
-                    restFor: { AppSettings.storedPillRest(for: $0) },
-                    onRestChanged: { AppSettings.storedSetPillRest($1, for: $0) }
+                    restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
+                    onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
+                    // The tool card's tile glyphs (and the pill's chevron) counter-rotate by this so they stay
+                    // upright in landscape, exactly like the status HUD glyphs above.
+                    glyphRotation: glyphRotation,
+                    // Lift the tool card's content up by the pill frame's vertical overhang (AH15) so its bottom
+                    // row sits on the VISIBLE bottom, not below it — the bar stays put; only the card moves.
+                    cardBottomInset: pillVerticalOverhang(geo: geo)
                 )
                 .id(currentPillSurface)
                 // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
@@ -1211,7 +1235,13 @@ struct LightTableView: View {
             // nothing and never surfaces the clear original).
             .onTapGesture(count: 1) {
                 guard isCurrent, session.manualObscureMode else { return }
-                session.placeManualMaskCentered(on: frame.id)
+                // AH16 — place the coarse mask, then OPEN THE LOUPE with it selected, so the dashed outline +
+                // move/resize/delete handles appear and the user can fine-tune it. Carl chose "open the loupe to
+                // edit" over cramming handles onto the strip thumbnail. A fail-closed bail (nil) opens nothing.
+                if let newMaskId = session.placeManualMaskCentered(on: frame.id) {
+                    loupeInitialSelection = newMaskId
+                    openInspect(frame)
+                }
             }
             // INSTANT EXIT (the build-359 video fix — the "ghost"). A frame removed from the model must
             // vanish THE SAME FRAME it leaves: SwiftUI's default exit is a ~half-second opacity fade during
@@ -1448,7 +1478,42 @@ struct LightTableView: View {
                                 // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
                                 // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
                                 loupeZoomBinding: $loupeZoom,
-                                onClose: { closeInspect() })
+                                initialSelection: loupeInitialSelection,   // AH16 — select a just-placed strip mask
+                                onClose: { closeInspect() },
+                                // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
+                                // cut model the strip uses, then advancing the loupe (or closing when empty).
+                                onKeepCurrent: { keepCurrentFromLoupe() },
+                                onCutCurrent: { cutCurrentFromLoupe() })
+    }
+
+    /// Item I — the loupe swipe-DOWN keep: stamp the current frame onto the drying line (no leak; develop still
+    /// only at the power switch) and advance. Closes the loupe when the strip empties. Reuses `session.keep`, so
+    /// the per-print take-back still works afterwards.
+    private func keepCurrentFromLoupe() {
+        guard let f = current else { return }
+        // No haptic here — the loupe's swipe already fired the "line-clip" cue as it crossed the threshold (AH10).
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { try? session.keep(f.id) }
+        if session.negativeFrames.isEmpty { closeInspect() }
+    }
+
+    /// Item I — the loupe swipe-UP cut: crypto-shred the current frame behind the SAME 4s undo window the strip's
+    /// per-photo cut uses (a second cut, or returning to the strip, surfaces the undo disc). Advances the loupe,
+    /// or closes it when the strip empties. On-device data-loss only — never a leak (the drying line is untouched).
+    private func cutCurrentFromLoupe() {
+        guard let f = current else { return }
+        commitPendingShred()              // finalize any prior single pending shred so the windows never overlap
+        let id = f.id
+        session.requestShred(id)          // leaves the strip; not yet destroyed
+        pendingUndo = id
+        undoTask?.cancel()
+        undoTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(undoWindowSeconds))
+            guard !Task.isCancelled, pendingUndo == id else { return }
+            try? session.confirmShred(id)
+            pendingUndo = nil
+        }
+        // No haptic here — the loupe's swipe already fired the "shred-laser" cue as it crossed the threshold (AH10).
+        if session.negativeFrames.isEmpty { closeInspect() }
     }
 
     private func openInspect(_ frame: LightTableFrame) {
@@ -1469,6 +1534,7 @@ struct LightTableView: View {
 
     private func closeInspect() {
         inspecting = nil
+        loupeInitialSelection = nil   // AH16 — a later plain double-tap open carries no stale selection
     }
 
     // MARK: switch-on choreography (item 6) — beat 1 warm-up empty, beat 2 the reel rolls in
@@ -1571,15 +1637,17 @@ struct LightTableView: View {
         for id in ids { session.cancelShred(id) }
     }
 
-    /// THE DEVELOP TOOL (pill finalizer). Table-wide version of the per-photo swipe-down keep's culmination:
-    /// finish the kept prints into Apple Photos and crypto-shred their originals — the EXISTING develop the
-    /// switch-off runs (`session.develop(using:)`, whose `commit()` is structurally stamped-only, so no
-    /// undecided negative is ever written out). Irreversible, so the pill gates it behind hold-to-commit.
-    private func developTable() {
+    /// THE KEEP-ALL TOOL (item L — pill action). Table-wide version of the per-photo swipe-down keep: move every
+    /// undecided negative onto the drying line in one pass. SAFE + reversible + NOT a leak — nothing leaves the
+    /// device. The develop-to-Photos still happens ONLY at the power switch (`switchOff` -> `session.develop`),
+    /// so this tool never writes anything out; it just empties the strip onto the line. The per-print take-back
+    /// still works on each kept print afterwards. Any pending single shred is flushed first so the two batch
+    /// paths never overlap on one id. Wrapped in `withAnimation` so the strip visibly empties onto the line.
+    private func keepTable() {
         commitPendingShred()
-        Task { @MainActor in
-            do { try await session.develop(using: saver) }
-            catch { session.lastError = "Couldn't dry your prints into Photos. They're still on the line — try again." }
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) {
+            do { try session.keepAll() }
+            catch { session.lastError = "Couldn't move all your prints to the line. Try again." }
         }
     }
 
@@ -1592,34 +1660,62 @@ struct LightTableView: View {
         PillSurface.lightTable(inspecting: inspecting != nil, zoom: loupeZoom, fitZoom: 1)
     }
 
-    /// The 4 Light Table tools — wired to EXISTING behaviours, registered in the order they appear on the pill
-    /// (the first is the tap/hold primary; the rest fan out on long-press). Every LT surface vends all four;
-    /// the viewfinder vends none (handled in `ViewfinderView`). The toggles read LIVE session truth via their
-    /// `isOn` closures (shared across strip + loupe), never a cached bool.
+    /// The Light Table tools — wired to EXISTING behaviours, presented in the TOOL CARD the pill opens. The
+    /// card SPLITS them by kind: the three `.toggle`s (Mic, Manual obscure, Face Markers) fill the card's
+    /// TOGGLES section, the two `.action`s (Keep all, Shred all) its ACTIONS section. Every LT surface vends all
+    /// of them; the viewfinder vends only its mic toggle (handled in `ViewfinderView`). The toggles read LIVE
+    /// session truth via their `isOn` closures (shared across strip + loupe AND the status HUD), never a cached bool.
+    ///
+    /// The two ACTIONS (item L): KEEP ALL is the SAFE, reversible bulk keep (`keepTable()` -> `session.keepAll`)
+    /// — one tap, no leak; nothing leaves the device. SHRED ALL is the destructive bulk cut (`shredTable()`) and
+    /// keeps the two-tap arm-confirm gate; it discards the undecided negatives only (the kept drying line is
+    /// sacred and untouched), so its copy is about LOSING shots, not leaking them. NEITHER develops: the
+    /// develop-to-Photos privacy-leak boundary now lives ONLY at the power switch (`switchOff` -> `session.develop`),
+    /// which is the deliberate "I'm done — print them" action.
     private func lightTableTools(for surface: PillSurface) -> [PillTool] {
         switch surface {
         case .table, .loupeAtFit, .loupeZoomed:
             return [
-                // SHRED TABLE — table-wide swipe-up cut (undecided negatives only; the drying line is sacred).
-                // INERT with no undecided negatives to shred (Fix 4a): the hold no-ops and shows no "shred 0?".
-                PillTool(id: "shred", glyph: "trash", swipeGlyph: "arrow.up", kind: .holdToCommit,
-                         isEnabled: { !session.negativeFrames.isEmpty },
-                         holdCuePrefix: "shred ", holdCueCount: { session.negativeFrames.count },
-                         activate: { shredTable() }),
+                // MUTE — the SAME mic toggle the viewfinder has, surfaced here too (item 5): the status strip
+                // already shows the mute glyph, so the card gives you the control. Flipping it runs through the
+                // host's onChange (settings.micEnabled), which applies the audio session. Placed first to match
+                // the HUD glyph order (mic, manual obscure, markers).
+                // TODO: on the camera "mute" = don't claim the mic so other audio keeps playing; on review it
+                // will mean mute the CLIP being played back — split capture-mute from playback-mute once video
+                // playback exists. For now it is one shared mute control everywhere.
+                PillTool.toggle(spec: .mic,
+                                isOn: { micEnabled },
+                                activate: { onMicToggle() }),
                 // MANUAL OBSCURE — shared on/off toggle; while ON, touches place a manual mask (the mode gate).
-                PillTool(id: "manualObscure", glyph: "hand.draw", kind: .toggle,
-                         isOn: { session.manualObscureMode },
-                         activate: { session.manualObscureMode.toggle() }),
-                // DEVELOP — table-wide swipe-down finish into Apple Photos (stamped-only by construction).
-                // INERT with no kept frames to develop (Fix 4a): the hold no-ops and shows no "develop 0?".
-                PillTool(id: "develop", glyph: "square.and.arrow.down", swipeGlyph: "arrow.down", kind: .holdToCommit,
-                         isEnabled: { !session.keptFrames.isEmpty },
-                         holdCuePrefix: "develop ", holdCueCount: { session.keptFrames.count },
-                         activate: { developTable() }),
+                PillTool.toggle(spec: .manualObscure,
+                                isOn: { session.manualObscureMode },
+                                activate: { session.manualObscureMode.toggle() }),
                 // MARKERS — shared toggle showing the obscuring FOOTPRINT only (fail-closed; never reveals faces).
-                PillTool(id: "markers", glyph: "viewfinder", kind: .toggle,
-                         isOn: { session.showMarkers },
-                         activate: { session.showMarkers.toggle() }),
+                // The glyph + name + state line all come from the single-source `ToggleSpec.markers` (the dashed
+                // footprint), so the card and the HUD finally agree (item 8 — the old card "viewfinder" glyph is gone).
+                PillTool.toggle(spec: .markers,
+                                isOn: { session.showMarkers },
+                                activate: { session.showMarkers.toggle() }),
+                // KEEP ALL (item L) — the bulk swipe-down keep: move every undecided negative onto the drying
+                // line (the washing-line icon, item M). SAFE + reversible (`requiresConfirm: false` -> one tap,
+                // soft haptic), and NOT a leak: nothing leaves the device. The develop-to-Photos still happens
+                // only at the power switch (`switchOff` -> `session.develop`), so this button never writes out.
+                // INERT with no undecided negatives left to keep.
+                PillTool(id: "keep", glyph: "tray.and.arrow.down", label: "Keep all", kind: .action,
+                         cardIcon: .keepAll,
+                         requiresConfirm: false,
+                         isEnabled: { !session.negativeFrames.isEmpty },
+                         activate: { keepTable() }),
+                // SHRED ALL (item N, renamed from "Delete all") — table-wide cut of the UNDECIDED negatives only
+                // (the drying line is sacred). On-device data-loss, NOT a leak, so its copy is about losing shots.
+                // Keeps the two-tap arm-confirm gate (destructive). The laser-shred icon is item N. INERT with no
+                // negatives.
+                PillTool(id: "shred", glyph: "trash", label: "Shred all", kind: .action,
+                         cardIcon: .shredAll,
+                         isEnabled: { !session.negativeFrames.isEmpty },
+                         confirmCuePrefix: "Tap again to shred all ",
+                         confirmCueCount: { session.negativeFrames.count },
+                         activate: { shredTable() }),
             ]
         case .viewfinder:
             return []
@@ -1644,22 +1740,26 @@ struct LightTableView: View {
         LoupeFrame.loupeScreenSize(hostSize: deviceScreenSize, nestedSize: geo.size)
     }
 
+    /// How much TALLER the pill's device-true layout frame is than the visible container it's anchored in
+    /// (`pillLayoutSize.height − geo.height`). The pill frame is sized to the device-true screen
+    /// (`pillLayoutSize`, which prefers `deviceScreenSize` over the nested-reader lie), but it is anchored at the
+    /// host's topLeading inside the table's actual (smaller) visible area — so its BOTTOM hangs this many points
+    /// below the visible bottom, dragging the bottom-anchored tool card's second row off-screen (AH15) and
+    /// stopping the bar reaching the visible bottom (AH3). Shifting the pill overlay UP by this lands the frame
+    /// bottom on the visible bottom. Reproduced + verified on the sim with `-FakeOverhang`. 0 when they agree (the
+    /// natural sim), positive on device — the earlier `deviceSafeArea.top − geo.top` form wrongly computed 0,
+    /// which is why build 470 didn't fix it.
+    private func pillVerticalOverhang(geo: GeometryProxy) -> CGFloat {
+        max(0, pillLayoutSize(geo: geo).height - geo.size.height)
+    }
+
     private func pillSafeFrame(geo: GeometryProxy) -> CGRect {
-        let size = pillLayoutSize(geo: geo)
-        let insets = effectiveSafeArea(geo.safeAreaInsets)
-        var frame = CGRect(x: insets.leading,
-                           y: insets.top,
-                           width: max(0, size.width - insets.leading - insets.trailing),
-                           height: max(0, size.height - insets.top - insets.bottom))
-        if currentPillSurface == .table {
-            // Keep the strip pill clear of the top control band (power switch + undo disc, ~52pt) and the
-            // bottom drying-line band (~120pt) — the two zones the pill must not cover at rest.
-            let topBand: CGFloat = 52
-            let bottomBand: CGFloat = 120
-            frame = CGRect(x: frame.minX, y: frame.minY + topBand,
-                           width: frame.width, height: max(0, frame.height - topBand - bottomBand))
-        }
-        return frame
+        // AH3 — the merged toolbar floats across the FULL Light Table, edge to edge: no safe-area inset and no
+        // power/undo or drying-line band insets. The only boundary is the screen, so the user can drop the bar
+        // anywhere (over the power switch, the line, the chrome). The default spawn spot still clears the dynamic
+        // island (PillRest.defaultRest). Sized to the device-true layout — the same basis the coordinate space
+        // and restingCentre use.
+        CGRect(origin: .zero, size: pillLayoutSize(geo: geo))
     }
 
     /// CLEAR EVERY IN-FLIGHT GESTURE / ANIMATION (the cancellation path the release-only handlers never cover).

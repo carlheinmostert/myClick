@@ -29,6 +29,11 @@ protocol CutHapticsDriving: AnyObject {
     /// Warm the engine ahead of the cut (called when the up-drag arms the curtain), so first beam contact has
     /// no spin-up latency. Idempotent and fail-silent.
     func prepare()
+    /// Pre-build AND start a SILENT continuous player (intensity 0) so a later `start`/`update` only MODULATES
+    /// it — zero player-creation latency on the gesture (AH22 — the manual-mask handle buzz started late and
+    /// trailed). Call when the editable element is selected; tear it down with `stop()` on deselect. Idempotent
+    /// (no-op if already warm), fail-silent.
+    func warm()
     /// Begin the continuous buzz at the given intensity/sharpness (0…1). Called at first beam contact while
     /// feeding up. A second `start` while already playing is treated as an `update` (no double-buzz).
     func start(intensity: Float, sharpness: Float)
@@ -60,6 +65,7 @@ extension CutHapticsDriving {
 /// Every verb is a silent no-op, so the gesture behaves identically with no haptics present.
 final class NoOpCutHaptics: CutHapticsDriving {
     func prepare() {}
+    func warm() {}
     func start(intensity: Float, sharpness: Float) {}
     func update(intensity: Float, sharpness: Float) {}
     func stop() {}
@@ -130,6 +136,13 @@ final class CutHapticsEngine: CutHapticsDriving {
         // Warm the engine ahead of the cut so first beam contact has no spin-up latency. Just creating/starting
         // it is the warm-up; we don't pre-build the player (the start intensity isn't known until contact).
         _ = ensureEngine()
+    }
+
+    func warm() {
+        // AH22 — build + start a SILENT player (intensity 0) NOW, so the gesture's first `start` routes through
+        // `update` (the `player != nil` branch) and the buzz ramps up with no makeAdvancedPlayer/start latency.
+        // No-op if already warm (or unsupported). `start(0,0)` runs the player imperceptibly until we modulate it.
+        if player == nil { start(intensity: 0, sharpness: 0) }
     }
 
     func start(intensity: Float, sharpness: Float) {

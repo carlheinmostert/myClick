@@ -23,6 +23,7 @@ final class AppSettings: ObservableObject {
     private static let pauseDetectionDuringBurstKey = "pauseDetectionDuringBurst"
     private static let showPeakMemoryKey = "showPeakMemory"
     private static let pillRestsKey = "pillRests"
+    private static let micKey = "micEnabled"
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
     private static let minFaceRatioOverrideKey = "minFaceRatioOverride"
@@ -150,6 +151,13 @@ final class AppSettings: ObservableObject {
     }
     #endif
 
+    /// Whether the microphone is claimed. Defaults to FALSE (muted): the camera then uses a polite
+    /// mixing audio session so other apps' audio (music, YouTube, podcasts) keeps playing while the
+    /// camera is open. The viewfinder mic toggle drives this; ViewfinderView applies it to the camera.
+    @Published var micEnabled: Bool {
+        didSet { defaults.set(micEnabled, forKey: Self.micKey) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.showCaptureDebug = defaults.bool(forKey: Self.captureDebugKey)   // absent key -> false
@@ -198,6 +206,8 @@ final class AppSettings: ObservableObject {
             self.minFaceRatioOverride = defaults.double(forKey: Self.minFaceRatioOverrideKey)
         }
         #endif
+        // Absent key -> muted, so a fresh install never seizes the audio channel.
+        self.micEnabled = (defaults.object(forKey: Self.micKey) as? Bool) ?? false
     }
 
     /// Reader for the live-detection burst-suspend lever for call sites without an `AppSettings` instance in
@@ -216,43 +226,74 @@ final class AppSettings: ObservableObject {
         defaults.bool(forKey: showPeakMemoryKey)
     }
 
+    // MARK: - Light Table toggle persistence (AH11)
+
+    private static let manualObscureKey = "lt.manualObscureMode"
+    private static let showMarkersKey = "lt.showMarkers"
+
+    /// The Light Table's Blur (manual-obscure) toggle, persisted so it survives a kill (AH11). Absent key ->
+    /// OFF (never start in placement mode — the browse-safe default).
+    static func storedManualObscureMode(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: manualObscureKey)
+    }
+    static func storeManualObscureMode(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: manualObscureKey)
+    }
+
+    /// The Light Table's Face Markers toggle, persisted (AH11). Absent key -> ON (the sticky default — an
+    /// absent key must NOT read back as `false`, which would hide the markers on a first run).
+    static func storedShowMarkers(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: showMarkersKey) == nil { return true }
+        return defaults.bool(forKey: showMarkersKey)
+    }
+    static func storeShowMarkers(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: showMarkersKey)
+    }
+
     // MARK: - Floating tool pill rest (per-surface position persistence)
 
-    /// The persisted resting position for one surface's pill, falling back to the surface's layout-safe
-    /// default when nothing is stored yet. The viewfinder reads this through its live `AppSettings` instance.
-    func pillRest(for surface: PillSurface) -> PillRest {
-        pillRests[surface.rawValue] ?? .defaultRest(for: surface)
+    /// The persisted resting position for one surface's pill IN A GIVEN ORIENTATION (item 13), falling back to
+    /// the surface's layout-safe default when nothing is stored for that surface+orientation yet. Keyed by the
+    /// composite `PillRestKey`, so portrait and landscape remember independent positions. The viewfinder reads
+    /// this through its live `AppSettings` instance.
+    func pillRest(for surface: PillSurface, orientation: PillOrientation) -> PillRest {
+        pillRests[PillRestKey.make(surface: surface, orientation: orientation)] ?? .defaultRest(for: surface)
     }
 
-    /// Persist a new resting position for one surface's pill. Mutating the `@Published` dictionary fires the
-    /// `didSet` writer, so the rest survives relaunch; only THIS surface's entry changes (others untouched).
-    func setPillRest(_ rest: PillRest, for surface: PillSurface) {
-        pillRests[surface.rawValue] = rest
+    /// Persist a new resting position for one surface's pill IN A GIVEN ORIENTATION (item 13). Mutating the
+    /// `@Published` dictionary fires the `didSet` writer, so the rest survives relaunch; only THIS
+    /// surface+orientation entry changes (the other orientation, and other surfaces, are untouched).
+    func setPillRest(_ rest: PillRest, for surface: PillSurface, orientation: PillOrientation) {
+        pillRests[PillRestKey.make(surface: surface, orientation: orientation)] = rest
     }
 
-    /// Construction-free reader for a surface's pill rest, so the Light Table (which does NOT hold an
-    /// `AppSettings` instance, and whose view is `.id`-reminted on every surface change) can read the same
-    /// store the viewfinder writes. Decodes the combined dictionary straight from UserDefaults; an absent /
-    /// un-decodable key, or a missing surface entry, falls back to `PillRest.defaultRest(for:)`.
-    static func storedPillRest(for surface: PillSurface, defaults: UserDefaults = .standard) -> PillRest {
+    /// Construction-free reader for a surface's pill rest IN A GIVEN ORIENTATION (item 13), so the Light Table
+    /// (which does NOT hold an `AppSettings` instance, and whose view is `.id`-reminted on every surface change)
+    /// can read the same store the viewfinder writes. Decodes the combined dictionary straight from UserDefaults;
+    /// an absent / un-decodable key, or a missing surface+orientation entry, falls back to
+    /// `PillRest.defaultRest(for:)`.
+    static func storedPillRest(for surface: PillSurface, orientation: PillOrientation,
+                               defaults: UserDefaults = .standard) -> PillRest {
         guard let data = defaults.data(forKey: pillRestsKey),
               let decoded = try? JSONDecoder().decode([String: PillRest].self, from: data),
-              let rest = decoded[surface.rawValue] else {
+              let rest = decoded[PillRestKey.make(surface: surface, orientation: orientation)] else {
             return .defaultRest(for: surface)
         }
         return rest
     }
 
-    /// Construction-free writer for a surface's pill rest — the Light Table's `onRestChanged` calls this on
-    /// every snap. Reads the combined dictionary, patches this surface's entry, and re-encodes, so it agrees
-    /// byte-for-byte with the instance `setPillRest` path (same key, same `[String: PillRest]` shape).
-    static func storedSetPillRest(_ rest: PillRest, for surface: PillSurface, defaults: UserDefaults = .standard) {
+    /// Construction-free writer for a surface's pill rest IN A GIVEN ORIENTATION (item 13) — the Light Table's
+    /// `onRestChanged` calls this on every snap. Reads the combined dictionary, patches this surface+orientation
+    /// entry, and re-encodes, so it agrees byte-for-byte with the instance `setPillRest` path (same composite
+    /// key, same `[String: PillRest]` shape).
+    static func storedSetPillRest(_ rest: PillRest, for surface: PillSurface, orientation: PillOrientation,
+                                  defaults: UserDefaults = .standard) {
         var map: [String: PillRest] = [:]
         if let data = defaults.data(forKey: pillRestsKey),
            let decoded = try? JSONDecoder().decode([String: PillRest].self, from: data) {
             map = decoded
         }
-        map[surface.rawValue] = rest
+        map[PillRestKey.make(surface: surface, orientation: orientation)] = rest
         defaults.set(try? JSONEncoder().encode(map), forKey: pillRestsKey)
     }
 

@@ -591,7 +591,7 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertEqual(session.visibleFrames.first?.faces.count, 0)
 
         let placed = session.placeManualMaskCentered(on: id)
-        XCTAssertTrue(placed)
+        XCTAssertNotNil(placed)                        // returns the new mask's id (AH16 — caller selects it)
         let faces = try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces)
         XCTAssertEqual(faces.count, 1)                 // exactly one mask added
         XCTAssertTrue(faces[0].isHidden)               // hidden -> it IS obscured in the render
@@ -606,7 +606,7 @@ final class LightTableSessionTests: XCTestCase {
         let id = try s.putUndecided(original: img(64), render: img(64), faces: [])
         let session = LightTableSession(store: s, obscurer: PassthroughObscurer(), manualCapture: tierThreeCapture())
         try session.load()
-        XCTAssertTrue(session.placeManualMaskCentered(on: id))
+        XCTAssertNotNil(session.placeManualMaskCentered(on: id))
         let placedRect = try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces.first?.rect)
 
         let reopened = LightTableSession(store: s)
@@ -626,7 +626,7 @@ final class LightTableSessionTests: XCTestCase {
         try session.load()
 
         let placed = session.placeManualMaskCentered(on: id)
-        XCTAssertFalse(placed)
+        XCTAssertNil(placed)                                                          // fail-closed -> no id
         XCTAssertEqual(session.visibleFrames.first { $0.id == id }?.faces.count, 0)   // no mask added
         XCTAssertNotNil(session.lastError)                                            // surfaced, not swallowed
     }
@@ -635,7 +635,7 @@ final class LightTableSessionTests: XCTestCase {
         let s = try store()
         let session = LightTableSession(store: s, obscurer: PassthroughObscurer())
         try session.load()
-        XCTAssertFalse(session.placeManualMaskCentered(on: UUID()))   // no such frame -> clean false, no crash
+        XCTAssertNil(session.placeManualMaskCentered(on: UUID()))   // no such frame -> clean nil, no crash
     }
 }
 

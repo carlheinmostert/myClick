@@ -42,10 +42,9 @@ final class LightTableSession: ObservableObject {
             reconcileHydrationWindow()
         } else {
             dehydrateAll()
-            // Closing the table resets MANUAL OBSCURE mode to OFF so a reopen never lands in placement mode
-            // (browsing is the safe default). `showMarkers` is sticky — its default-ON footprint is harmless
-            // and a user who hid it for one session can keep it hidden without it costing privacy.
-            manualObscureMode = false
+            // AH11 — Blur (manual obscure) and Face Markers now PERSIST across table-close AND app-kill, so we
+            // no longer reset Blur to OFF on close: the user's last toggle state is remembered (seeded in init,
+            // written on every change). Carl: "if I kill the app it must remember my settings."
         }
     }
     /// A user-facing message for the most recent failed action; nil when there's nothing to surface.
@@ -60,17 +59,24 @@ final class LightTableSession: ObservableObject {
     /// accidentally while browsing zoomed (placement used to have no mode and competed with pan). Read LIVE by
     /// the pill toggle (never cached). Defaults OFF (browsing is the common case); reset to OFF whenever the
     /// surface deactivates so reopening the table never starts in placement mode.
-    @Published var manualObscureMode: Bool = false
+    @Published var manualObscureMode: Bool = false {
+        didSet { AppSettings.storeManualObscureMode(manualObscureMode, defaults: settingsDefaults) }   // AH11
+    }
 
     /// Light Table "markers visible" — the floating tool pill's MARKERS toggle. SHARED across strip + loupe.
     /// Shows the obscuring FOOTPRINT (the marker stroke around where a face was caught) only; it NEVER reveals
     /// the face underneath (fail-closed, and distinct from the per-face "Show anyway" reveal). It gates the
     /// stroke's visibility, never a face's `isHidden`, so hiding markers can't un-obscure anyone. Read LIVE by
     /// the pill toggle. Defaults ON (the footprint is informative and privacy-safe).
-    @Published var showMarkers: Bool = true
+    @Published var showMarkers: Bool = true {
+        didSet { AppSettings.storeShowMarkers(showMarkers, defaults: settingsDefaults) }   // AH11
+    }
 
     private var pendingShred: Set<UUID> = []
     private let store: EncryptedPocketStore
+    /// Where the AH11 toggle persistence reads/writes — `.standard` in production, an injected throwaway suite
+    /// in the toggle tests so their default assertions stay isolated from one another.
+    private let settingsDefaults: UserDefaults
 
     /// The "Who is this?" teach collaborator (item 52, PROTOCOL §4.7) — the SAME `FaceCorrecting` the
     /// in-memory review tray drives, threaded here so the LIVE review surface (`LightTableInspectEditor`)
@@ -96,12 +102,17 @@ final class LightTableSession: ObservableObject {
          correction: (any FaceCorrecting)? = nil,
          rosterMembers: @escaping () -> [(id: UUID, name: String)] = { [] },
          obscurer: any ImageObscuring = SegmentationObscurer(),
-         manualCapture: ManualFaceCapture = ManualFaceCapture()) {
+         manualCapture: ManualFaceCapture = ManualFaceCapture(),
+         defaults: UserDefaults = .standard) {
         self.store = store
         self.correction = correction
         self.rosterMembersProvider = rosterMembers
         self.obscurer = obscurer
         self.manualCapture = manualCapture
+        self.settingsDefaults = defaults
+        // AH11 — seed the persisted toggle state so a relaunch restores what the user last left.
+        self.manualObscureMode = AppSettings.storedManualObscureMode(defaults: defaults)
+        self.showMarkers = AppSettings.storedShowMarkers(defaults: defaults)
     }
 
     /// Frames the surface should show — excludes those mid-undo-window. This is the WHOLE table (undecided
@@ -201,6 +212,24 @@ final class LightTableSession: ObservableObject {
         if let i = frames.firstIndex(where: { $0.id == id }) { frames[i].state = .stamped }
         // The kept frame just left the negatives strip (it now hangs on the line), so the strip shrank —
         // re-clamp `currentIndex` against the smaller `negativeFrames`.
+        clampIndex()
+    }
+
+    /// KEEP ALL (item L): stamp every still-undecided negative onto the drying line in one pass — the bulk form
+    /// of `keep(_:)`, wired to the Light Table card's "Keep all" action. Like a single keep it does NOT develop:
+    /// nothing leaves the device, the encrypted originals stay in the pocket, and the develop-to-Photos still
+    /// happens only at table close (the power switch's `develop`). Reversible per-print via the existing
+    /// take-back. Enumerates `negativeFrames` (undecided-only BY CONSTRUCTION — `keptFrames` and the
+    /// mid-undo-window shreds are excluded), so a kept print is never re-stamped and a pending shred is left to
+    /// finish. Fail-loud: a `stamp` throw propagates (matching the per-frame `keep`); the next reload reconciles.
+    func keepAll() throws {
+        let ids = negativeFrames.map(\.id)   // undecided-only by construction — the drying line is untouched
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            try store.stamp(id)
+            if let i = frames.firstIndex(where: { $0.id == id }) { frames[i].state = .stamped }
+        }
+        // The whole strip emptied onto the line; re-clamp `currentIndex` against the now-smaller `negativeFrames`.
         clampIndex()
     }
 
@@ -321,18 +350,19 @@ final class LightTableSession: ObservableObject {
     /// placement can only ADD obscuring, never reveal a face. A centre placement (not a tap-located one) is the
     /// deliberate coarse default: the zoomed-out strip thumbnail is `scaledToFill` (cropped), so a precise tap
     /// un-projection isn't reliable there — the user fine-tunes position in the loupe (double-tap), where the
-    /// same persisted region is already shown. Returns true if a mask was placed + persisted, false on any
-    /// fail-closed bail (the caller surfaces nothing extra; `lastError` carries the reason on a real failure).
+    /// same persisted region is already shown. Returns the NEW mask's id on success (AH16: the caller opens the
+    /// loupe with it selected, so the dashed outline + handles appear), or nil on any fail-closed bail (the
+    /// caller surfaces nothing extra; `lastError` carries the reason on a real failure).
     @discardableResult
-    func placeManualMaskCentered(on id: UUID) -> Bool {
-        guard frames.contains(where: { $0.id == id }) else { return false }
+    func placeManualMaskCentered(on id: UUID) -> UUID? {
+        guard frames.contains(where: { $0.id == id }) else { return nil }
         let original: CGImage
         do {
             original = try store.decryptOriginal(id)
         } catch {
             lastError = "Couldn't open that photo to add a blur. Nothing was changed."
             print("[LightTable] strip place: could not decrypt original for \(id): \(error). No mask placed.")
-            return false
+            return nil
         }
         // Reverse-detect at the image CENTRE, reusing the loupe's tiered capture (snaps to a real face there if
         // present, else a default ellipse — always something obscured). The face is hidden + blur-only by
@@ -345,15 +375,15 @@ final class LightTableSession: ObservableObject {
         guard let render = obscurer.obscure(original, blurring: hiddenRects) else {
             lastError = "Couldn't add the blur to that photo. Nothing was changed."
             print("[LightTable] strip place: re-obscure failed for \(id). No mask placed (fail-closed).")
-            return false
+            return nil
         }
         do {
             try applyFaceFix(id: id, render: render, faces: faces)
-            return true
+            return newFace.id
         } catch {
             lastError = "Couldn't save the blur to that photo. Nothing was changed."
             print("[LightTable] strip place: applyFaceFix failed for \(id): \(error). No mask persisted.")
-            return false
+            return nil
         }
     }
 
