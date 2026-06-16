@@ -79,6 +79,14 @@ struct EnrolmentView: View {
     /// The Retake action lives on this expanded view and applies to the SELECTED set.
     @State private var expandedPose: EnrolmentPose?
 
+    /// The on-device voice that reads each guided-capture prompt aloud (pose nudge, "Find <name> again",
+    /// the get-ready countdown), so the instruction lands by ear when the operator can't see the screen —
+    /// especially front-camera self-enrolment. Held for the view's life; activated on appear, fed every
+    /// prompt-stream change, deactivated on disappear. Inert when the `spokenPosePrompts` setting is off or
+    /// VoiceOver is running. `@State` because it is a reference type that is not an `ObservableObject` (it
+    /// publishes nothing the view needs to observe — it only consumes the model's published stream).
+    @State private var voice = EnrolmentVoice()
+
     /// The selector token for the bare base set (its variant is `nil`, which the token must not be).
     private static let baseSetToken = "\u{0000}base"
 
@@ -109,12 +117,12 @@ struct EnrolmentView: View {
     /// base set; a variant name re-records just that eyewear set. Either way every OTHER set is preserved
     /// untouched and merged back, so a recapture replaces only the chosen set — never the old full-overwrite.
     ///
-    /// `targetingPose` is the person-card pose-tile tap (item 53): the look the operator tapped to redo. It
-    /// is a BEST-EFFORT pre-target — `scopeRecapture` re-arms the session into a fresh empty-grid harvest,
-    /// where `recapture(pose)` is deliberately a no-op (the mid-harvest stray-tap guard, finding 10), so a
-    /// pre-target there gracefully DECLINES and the operator re-records the scoped set's looks the normal
-    /// way. We keep the call (never invent a new single-pose state machine) so the intent is explicit and
-    /// the tile tap always lands inside the right set's sweep; nil for the whole-set recapture row.
+    /// `targetingPose` is the person-card pose-tile tap (item 53): the SINGLE look the operator tapped to redo.
+    /// When set, the session redoes EXACTLY that one look and keeps every other look in the set AND every
+    /// other set — the identical outcome of a review-grid cell tap — via `seedSingleLookRecapture`, which
+    /// seeds the scoped set's existing sweeps back into the grid (so `recapture(pose)` is honoured, not the
+    /// empty-harvest no-op) and preserves everything else aside to merge back with NO data loss. When nil the
+    /// init runs the WHOLE-SET `scopeRecapture` instead (the "Recapture bare looks" row's redo-them-all).
     /// `addingNewLook` distinguishes the ADD-A-LOOK journey (item 53) from a plain whole-set recapture. When
     /// true the session was scoped to a brand-NEW variant minted with a default name, so the journey's first
     /// screen surfaces that LOOK name under a dashed underline for inline rename (house rule: mint-with-default,
@@ -129,12 +137,16 @@ struct EnrolmentView: View {
          onSave: @escaping (EnrolledPerson) -> Void) {
         let m = EnrolmentModel(pipeline: pipeline, existingID: person.id, name: person.name,
                                sidecars: sidecars)
-        // Scope the session to the chosen set before the camera arms: preserve the other sets aside and point
-        // the fresh pass at this set's eyewear context so the replacements are tagged identically.
-        m.scopeRecapture(existing: person.captures, variant: variant)
-        // Best-effort pre-target the tapped look. Under the fresh-harvest guard this gracefully declines
-        // (kept by design); when the set is later complete the same machinery honours a single-look redo.
-        if let targetingPose { m.recapture(targetingPose) }
+        if let targetingPose {
+            // SINGLE-LOOK redo (a card pose-tile tap): seed the scoped set complete + preserve everything
+            // else, then drop+hunt just this look. Reuses the review-grid single-slot machinery — no whole-set
+            // overwrite, no data loss.
+            m.seedSingleLookRecapture(existing: person.captures, variant: variant, pose: targetingPose)
+        } else {
+            // WHOLE-SET redo (the "Recapture <set> looks" row): re-record every look in the scoped set, keep
+            // every OTHER set untouched. The fresh empty-grid harvest, where the finding-10 guard stays intact.
+            m.scopeRecapture(existing: person.captures, variant: variant)
+        }
         _model = StateObject(wrappedValue: m)
         self.isNameTaken = { _, _ in false }   // same person; their own name is not a clash
         self.addingNewLook = addingNewLook
@@ -205,6 +217,12 @@ struct EnrolmentView: View {
             // it directly; `model.activeVariant` then catches up to the same value a runloop later. A later inline
             // rename still commits through `renameActiveVariant` (no Save button).
             if addingNewLook, editedLookName.isEmpty { editedLookName = scopedLookName }
+            // Spoken pose prompts (whole guided sweep — initial enrolment and recapture, both cameras).
+            // Honour the persisted toggle, then begin a fresh speaking session: `activate` forgets any prior
+            // prompt so the first one always speaks, and lazily claims the audio session.
+            voice.setEnabled(settings.spokenPosePrompts)
+            voice.activate()
+            speakCurrentPrompt()
         }
         // Commit the inline LOOK name when its field loses focus (no Save button — house rule).
         .onChange(of: lookNameFocused) { _, focused in
@@ -213,6 +231,19 @@ struct EnrolmentView: View {
         .onChange(of: settings.captureThreshold) { _, newValue in
             model.setCaptureThreshold(newValue)
         }
+        // Spoken pose prompts: mute/unmute live when the Settings toggle flips, without leaving enrolment.
+        .onChange(of: settings.spokenPosePrompts) { _, on in
+            voice.setEnabled(on)
+            if on { voice.activate(); speakCurrentPrompt() }
+        }
+        // Feed the voice every change in the model's published prompt stream. A prompt is spoken ONCE per
+        // distinct change (the pure `SpeechGate` dedupes), with a new pose cancelling/replacing the prior
+        // utterance — no per-frame babble. Driving it from `onChange` (not the camera queue) means it only
+        // fires when a published value actually changes.
+        .onChange(of: model.nudge) { _, _ in speakCurrentPrompt() }
+        .onChange(of: model.subjectLockLost) { _, _ in speakCurrentPrompt() }
+        .onChange(of: model.countdown) { _, _ in speakCurrentPrompt() }
+        .onChange(of: model.name) { _, _ in speakCurrentPrompt() }
         // Auto-save trigger #1 (completion / retake-return): when the flow reaches review — all cells
         // filled, or a re-taken cell refilled — commit the person immediately. Idempotent upsert.
         // Any phase change also resets the review set selector to follow the ACTIVE set and closes an
@@ -228,7 +259,20 @@ struct EnrolmentView: View {
         .onDisappear {
             commit()
             model.stop()
+            // Stop any in-flight utterance and release the (ducking) audio session as the sweep is left.
+            voice.deactivate()
         }
+    }
+
+    /// Push the model's CURRENT published prompt signals into the voice coordinator, which resolves them to
+    /// a single prompt and speaks it only if it CHANGED from the last spoken one (the `SpeechGate` dedupe).
+    /// Called from every prompt-stream `onChange` and once on appear, so the spoken line always tracks the
+    /// on-screen one without per-frame chatter.
+    private func speakCurrentPrompt() {
+        voice.update(countdown: model.countdown,
+                     subjectLockLost: model.subjectLockLost,
+                     name: model.name,
+                     nudge: model.nudge)
     }
 
     // MARK: - Auto-save (no Confirm button)
@@ -284,6 +328,7 @@ struct EnrolmentView: View {
                 ConstellationOverlay(thumbnails: model.thumbnails,
                                      windowingPose: model.windowingPose,
                                      activeRecaptureSlot: activeRecaptureSlot,
+                                     activeTargetPose: model.activeTargetPose,
                                      onTapFilled: { model.recapture($0) })
                     .allowsHitTesting(model.isCapturing)
             }
@@ -1053,15 +1098,27 @@ private struct ConstellationOverlay: View {
     let thumbnails: [EnrolmentPose: CGImage]
     let windowingPose: EnrolmentPose?
     let activeRecaptureSlot: EnrolmentPose?
+    /// DIRECTED CAPTURE (item C): the single active target the sweep is currently asking for. Its EMPTY cell
+    /// pulses (motion-only) as the voice-off cue the operator follows; every other empty cell stays quiet
+    /// dashed. nil during review/recapture (the recapture pulse comes from `activeRecaptureSlot`).
+    let activeTargetPose: EnrolmentPose?
     let onTapFilled: (EnrolmentPose) -> Void
 
     var body: some View {
         // The shared `PoseConstellationLayout` places each cell at its true angle (one geometry for this
         // overlay AND the person screen's sidecar gallery); this overlay only decides what a cell shows.
         PoseConstellationLayout { pose in
+            // A cell pulses (motion, never colour) when it is the directed active target the sweep is
+            // asking for, OR has an open best-of-window settling on it, OR is the active recapture slot.
+            // When the subject lands on-angle the active target IS the windowing pose, so the same cell keeps
+            // pulsing seamlessly as a "locking in" cue; on commit it advances and the next target's cell
+            // begins pulsing. The pulse is a `scaleEffect` (orientation-agnostic) over the shared layout, so
+            // it works identically in portrait and landscape with no extra orientation work.
             ConstellationCell(pose: pose,
                               image: thumbnails[pose],
-                              isPulsing: windowingPose == pose || activeRecaptureSlot == pose,
+                              isPulsing: windowingPose == pose
+                                          || activeRecaptureSlot == pose
+                                          || activeTargetPose == pose,
                               onTap: { onTapFilled(pose) })
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.7), value: thumbnails.count)
@@ -1077,8 +1134,9 @@ private struct ConstellationOverlay: View {
 private struct ConstellationCell: View {
     let pose: EnrolmentPose
     let image: CGImage?
-    /// Quiet pulse driver: true while this cell is the active recapture target OR has an open best-of-window
-    /// settling on a look. Same motion-only cue for both — no colour.
+    /// Quiet pulse driver (motion-only, no colour): true while this cell is the DIRECTED active target the
+    /// sweep is asking for (item C), the active recapture target, OR has an open best-of-window settling on a
+    /// look. One cue for all three — the operator's eye is led to the one cell that matters right now.
     let isPulsing: Bool
     let onTap: () -> Void
 

@@ -129,7 +129,12 @@ enum CameraAccessState: Equatable {
 
 /// Where the enrolment flow is right now. Capture (harvest or single-slot recapture) vs review.
 enum EnrolmentPhase: Equatable {
-    /// Filling whichever grid cells are still empty, in any order, as the subject moves.
+    /// DIRECTED capture (item C): at any instant there is exactly ONE active target pose (the directed
+    /// cursor; `EnrolmentModel.directedOrder`), and only a frame matching THAT pose can fill its slot. A
+    /// matching-but-non-target pose is rejected — the loop never accidentally banks a different slot. On a
+    /// good capture the cursor advances to the next still-empty pose, which is announced (voice) and pulses
+    /// (motion). This is a strict NARROWING of the old opportunistic harvest, not a new phase: the same
+    /// best-of-window + subject-lock machinery runs, gated to one slot per frame.
     case harvesting
     /// Hunting for exactly one look (a redo): every other angle is ignored until this cell fills.
     case recapturing(EnrolmentPose)
@@ -263,6 +268,14 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// camera settling on a look before the thumbnail pops in at window-end. Set on the camera queue when a
     /// window opens/commits/clears and mirrored to main here; display-only.
     @Published private(set) var windowingPose: EnrolmentPose?
+
+    /// DIRECTED CAPTURE (item C): the SINGLE active target pose the sweep is currently hunting — the one
+    /// empty cell that pulses (motion-only, the voice-off cue) and the one the voice announces on advance.
+    /// nil during review/teardown and during a `.recapturing` redo (there the pulse comes from
+    /// `windowingPose`/the recapture slot, not a doubled active target). Set on the camera queue whenever
+    /// the directed cursor moves and mirrored to main here; display-only — the canonical cursor under the
+    /// lock (`activeTargetIndex` over `directedSequence`) is what the capture decision reads.
+    @Published private(set) var activeTargetPose: EnrolmentPose?
 
     #if MYCLICK_DEVELOPER
     /// DEV-ONLY: milliseconds the last armed frame spent in the subject-only blur composite (graph build
@@ -566,6 +579,27 @@ final class EnrolmentModel: NSObject, ObservableObject {
     private var workingPhase: EnrolmentPhase = .harvesting
     private var qualityStreak = 0
     private var framesSinceProgress = 0
+
+    // MARK: Directed-capture cursor (item C; guarded by `lock`)
+
+    /// The ordered sweep the directed cursor walks (a copy of `directedOrder`, reset on every fresh sweep so
+    /// it is always the canonical sequence). Held as instance state — rather than reading the static
+    /// directly — so the cursor logic is self-contained and the field reads consistently under the lock.
+    private var directedSequence: [EnrolmentPose] = EnrolmentModel.directedOrder
+    /// The cursor into `directedSequence`: the index from which `activeTarget(filled:)` scans forward for the
+    /// first still-empty, not-skipped-this-sweep pose. Advances past a just-filled (or skipped) target.
+    private var activeTargetIndex = 0
+    /// When (per the injected monotonic `now`) the current active target last CHANGED, for the skip clock.
+    /// The skip timeout is measured from here; reset whenever the active target moves or the lock is lost (so
+    /// a child stepping out of frame and back resumes on the same target rather than finding it skipped).
+    private var activeTargetEnteredAt: Double = 0
+    /// Poses skipped on the CURRENT sweep (the skip-after-timeout backstop). A skipped pose is not
+    /// re-selected as the active target on the same sweep — it surfaces as a review gap instead. Cleared on
+    /// every fresh-sweep reset alongside the cursor.
+    private var skippedThisSweep: Set<EnrolmentPose> = []
+    /// The last active-target pose pushed to main, so the per-frame directed maintenance only hops to main
+    /// (publishing `activeTargetPose` + the announce nudge) on a real change. Guarded by `lock`.
+    private var lastPublishedActiveTarget: EnrolmentPose?
     /// The live composite capture threshold the harvest loop reads each frame. Lock-guarded because it is
     /// written from the UI (the Settings slider, mirrored via `setCaptureThreshold`) and read on the camera
     /// background queue. Seeds to the 0.5 default; the enrolment view pushes the persisted AppSettings value
@@ -688,6 +722,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         workingPhase = .harvesting
         qualityStreak = 0
         framesSinceProgress = 0
+        resetDirectedCursorLocked()     // a fresh sweep: directed cursor back to the top of the sequence
         clearSubjectLockStateLocked()   // scoped recapture re-arms: a fresh subject acquisition (spec §10)
         recaptureCameFromReview = false
         lock.unlock()
@@ -697,7 +732,73 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.thumbnails = [:]
             self.completedThumbnails = [:]   // mirror the snapshot store: no banked-pass thumbnails to start
             self.subjectLockLost = false
+            self.activeTargetPose = nil      // republished by the first armed harvest frame
         }
+    }
+
+    /// Seed a SINGLE-LOOK recapture from the person card (item 53, the data-loss fix). A card pose-tile tap
+    /// must redo EXACTLY that one look and keep every other look in the set AND every other set — the
+    /// identical outcome a review-grid cell tap gives. Plain `scopeRecapture` cannot do this: it drops the
+    /// scoped set's sweeps and re-arms an EMPTY grid, where `recapture(pose)` is the mid-harvest stray-tap
+    /// no-op (finding 10), so a tile tap there forced a whole-set redo.
+    ///
+    /// The fix reuses the EXISTING single-slot machinery instead of inventing a new state machine: we SEED
+    /// the scoped set's sweep captures back into the per-slot grid so it reads COMPLETE, put the model at
+    /// `.review` (where `recapture(pose)` is honoured AND its commit returns to review — the review-grid
+    /// contract), preserve every OTHER capture aside (other sets + this set's deliberate corrections) so they
+    /// ride untouched into the saved person, then drop+hunt just `pose`. The seeded grid means the
+    /// finding-10 guard stays intact for the genuine empty-harvest stray-tap case — this path simply isn't
+    /// empty.
+    ///
+    /// - Parameters:
+    ///   - existing: the existing person's full capture set (every set), read once to split.
+    ///   - variant: which set the tapped tile belongs to (`nil` = the bare base set).
+    ///   - pose: the look the operator tapped to redo.
+    func seedSingleLookRecapture(existing: [QualityCapture], variant: String?, pose: EnrolmentPose) {
+        // The scoped set's SWEEP captures seed the grid (one per pose; the best wins a slot if a set ever
+        // carried duplicates). Everything else — other sets, and this set's deliberate corrections (which
+        // always carry variant=nil; finding 8) — is preserved aside and merged back at save time, exactly
+        // like `scopeRecapture`'s preserved pool. The eyes-occluded bit rides from the scoped set so the
+        // one re-recorded look is tagged identically to the looks it sits beside.
+        var seeded: [EnrolmentPose: QualityCapture] = [:]
+        for capture in existing where capture.variant == variant && !capture.isCorrection {
+            guard let slot = EnrolmentPose.allCases.first(where: { $0.name == capture.pose }) else { continue }
+            // Keep the best (highest score) if a set somehow carried two sweeps for one pose.
+            if let held = seeded[slot], held.score >= capture.score { continue }
+            seeded[slot] = capture
+        }
+        let preserved = existing.filter { $0.variant != variant || $0.isCorrection }
+        let occludes = existing.first { $0.variant == variant }?.occludesEyes ?? false
+        lock.lock()
+        preservedCaptures = preserved
+        completedCaptures.removeAll()   // preserved sets ride alongside; nothing is banked
+        captures = seeded               // the grid reads COMPLETE, so `recapture(pose)` is honoured
+        reviews.removeAll()             // seeded captures carry no in-session snapshot (they came from disk)
+        completedReviews.removeAll()
+        windowStats.removeAll()
+        captureWindow = nil
+        workingVariant = variant
+        workingOccludesEyes = occludes
+        workingPhase = .review          // at review: `recapture(pose)` is honoured and its commit returns here
+        qualityStreak = 0
+        framesSinceProgress = 0
+        clearSubjectLockStateLocked()
+        recaptureCameFromReview = false
+        lock.unlock()
+        DispatchQueue.main.async {
+            self.activeVariant = variant
+            self.completedVariants = []
+            self.thumbnails = [:]
+            self.completedThumbnails = [:]
+            self.phase = .review
+            self.subjectLockLost = false
+            self.activeTargetPose = nil   // single-look redo pulses via the recapture slot, not the cursor
+        }
+        // Now drop + hunt just the tapped look. From `.review` this is honoured (not the empty-harvest
+        // no-op), records `recaptureCameFromReview = true`, and on commit returns to review with the one
+        // fresh capture in place and every seeded + preserved capture intact. The directed cursor is NOT
+        // reset here — single-look redo rides the `.recapturing` branch, which never consults it.
+        recapture(pose)
     }
 
     /// Rename the ACTIVE variant pass in place (item 53 — the add-a-look journey's inline look-name edit). The
@@ -721,6 +822,25 @@ final class EnrolmentModel: NSObject, ObservableObject {
     }
 
     static let allPoses = EnrolmentPose.allCases
+
+    /// The DIRECTED sweep order (item C): the order the voice-led director walks the cells, chosen so the
+    /// subject moves smoothly rather than jumping across the face — start frontal (straight, then smile),
+    /// drop to the chin (down, down-right), sweep right and up (right, up-right, up), then across the top
+    /// and down the left side (up-left, left, down-left). This is PRESENTATION ONLY: it sets which slot is
+    /// the active target when, never how a capture is stored. The persisted/save order is the unchanged
+    /// canonical `allPoses` (rawValue order, read by `currentPerson()`/`finishedPerson()`), so the directed
+    /// sweep never reorders the stored template set. Must contain every pose exactly once.
+    static let directedOrder: [EnrolmentPose] = [
+        .straight, .smile, .down, .downRight, .right, .upRight, .up, .upLeft, .left, .downLeft
+    ]
+
+    /// SKIP-AFTER-TIMEOUT backstop (item C): a directed target nobody can hit must never trap the sweep. If
+    /// the active target stays unfilled this long while no best-of-window is open, the cursor skips past it
+    /// (the slot stays empty and surfaces as a retakeable review gap). Long enough that a parent re-aiming a
+    /// wriggly toddler isn't skipped, short enough the flow never deadlocks.
+    // TODO(tune-on-device): directed skip timeout; tune with Carl — too short skips a re-aiming parent, too
+    // long feels stuck.
+    static let directedSkipSeconds: Double = 12.0
 
     static func isComplete(filledCount: Int) -> Bool { filledCount >= allPoses.count }
 
@@ -973,6 +1093,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
             cancelledSlot = w.slot
             qualityStreak = 0
         }
+        // DIRECTED skip-clock guard (item C): a lock-lost frame is not the subject's fault, so it must not
+        // count toward the skip-after-timeout. Restamp the directed skip clock on every lock-lost frame so a
+        // child who steps out of frame and returns resumes on the SAME active target rather than finding it
+        // skipped (mirrors how `framesSinceProgress` resets on a no-progress frame).
+        if lockLostThisFrame { activeTargetEnteredAt = time }
         let lostForUI = subjectReacquisitionRequired
         let publishLost = (lastPublishedLockLost != lostForUI)
         if publishLost { lastPublishedLockLost = lostForUI }
@@ -1131,12 +1256,42 @@ final class EnrolmentModel: NSObject, ObservableObject {
                 self.countdown = current > 0 ? current : nil
             }
             // Reached zero without cancellation: clear the task handle, re-arm the subject lock for a
-            // fresh acquisition (the first clear face over the floor will lock; spec §10), and ONLY NOW
-            // arm biometric processing.
+            // fresh acquisition (the first clear face over the floor will lock; spec §10), reset the directed
+            // cursor to the top of the sequence for this fresh sweep (item C), and ONLY NOW arm biometric
+            // processing.
             self.rearmSubjectLock()
+            self.resetDirectedCursor()
             self.countdownTask = nil
             self.isCapturing = true
+            self.armDirectedTarget()   // surface the first directed target's pulse + voice the instant we arm
         }
+    }
+
+    /// Reset the directed cursor for a fresh sweep WITHOUT holding the lock (the start-countdown completion
+    /// path, which runs on the main actor outside any critical section). Clears the published active-target
+    /// mirror too so the first armed frame republishes it cleanly. The in-lock reset paths use
+    /// `resetDirectedCursorLocked` directly.
+    private func resetDirectedCursor() {
+        lock.lock()
+        resetDirectedCursorLocked()
+        lock.unlock()
+        DispatchQueue.main.async { if self.activeTargetPose != nil { self.activeTargetPose = nil } }
+    }
+
+    /// Publish the FIRST directed active target the instant capture arms (item C), so the pulse + voice cue
+    /// appear immediately rather than waiting on the first camera frame. Called from the armed-start paths
+    /// (start-countdown completion, beginNextPerson, beginVariant) AFTER the cursor has been reset for the
+    /// fresh sweep. Reads the current filled set so it points at the first still-empty pose (`.straight` for
+    /// an empty grid). A no-op effect when there is nothing to harvest (every slot already filled).
+    private func armDirectedTarget() {
+        lock.lock()
+        // Only the directed HARVEST has an active target. A sweep armed (or re-armed via Start) while a
+        // single-look redo is in flight (`.recapturing`) must leave `activeTargetPose` nil — its pulse comes
+        // from the recapture slot, not the directed cursor.
+        guard workingPhase == .harvesting else { lock.unlock(); return }
+        let target = activeTargetLocked(filled: Set(captures.keys))
+        reconcileActiveTargetLocked(target)
+        lock.unlock()
     }
 
     /// Cancel any in-flight get-ready countdown and clear its display state, so a count abandoned mid-flight
@@ -1159,6 +1314,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // session is dropped here.
         zeroAllSnapshots()   // also clears any open best-of-window (the in-flight best frame)
         rearmSubjectLock()   // drop the subject track: a later session acquires fresh (geometry-only state)
+        resetDirectedCursor()   // drop the directed active target: a later sweep restarts the sequence
         DispatchQueue.main.async {
             self.nudge = nil
             self.liveScore = nil
@@ -1202,6 +1358,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         workingPhase = .harvesting
         qualityStreak = 0
         framesSinceProgress = 0
+        resetDirectedCursorLocked()     // fresh sweep: directed cursor back to the top of the sequence
         clearSubjectLockStateLocked()   // a fresh start acquires a fresh subject (spec §10)
         recaptureCameFromReview = false
         lock.unlock()
@@ -1211,6 +1368,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.nudge = nil
             self.liveScore = nil
             self.windowingPose = nil
+            self.activeTargetPose = nil      // republished by the first armed harvest frame
             self.phase = .harvesting
             self.wasSaved = false
             self.isCapturing = false
@@ -1245,6 +1403,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         workingPhase = .harvesting
         qualityStreak = 0
         framesSinceProgress = 0
+        resetDirectedCursorLocked()     // fresh sweep for the new person: directed cursor to the top
         clearSubjectLockStateLocked()   // "Next" re-arms: the NEW person is a fresh subject acquisition
         recaptureCameFromReview = false
         lock.unlock()
@@ -1254,6 +1413,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.nudge = nil
             self.liveScore = nil
             self.windowingPose = nil
+            self.activeTargetPose = nil      // republished by the first armed harvest frame of the new sweep
             self.phase = .harvesting
             self.wasSaved = false
             self.activeVariant = nil
@@ -1263,6 +1423,9 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.name = Self.defaultName()
             // isCapturing deliberately stays true: capture remains armed for the next person.
         }
+        // Capture stays armed across "Next", so surface the new sweep's first directed target immediately
+        // (dispatched after the reset above, so it lands last and the pulse + voice are ready at once).
+        armDirectedTarget()
     }
 
     /// Mark this session's person as persisted (Confirm / Confirm & Next), so a stray teardown does not
@@ -1333,6 +1496,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         workingPhase = .harvesting
         qualityStreak = 0
         framesSinceProgress = 0
+        resetDirectedCursorLocked()     // a variant pass is a fresh sweep: directed cursor to the top
         clearSubjectLockStateLocked()   // a variant pass re-arms: acquire the subject fresh (spec §10)
         recaptureCameFromReview = false
         lock.unlock()
@@ -1349,10 +1513,14 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.nudge = nil
             self.liveScore = nil
             self.windowingPose = nil
+            self.activeTargetPose = nil      // republished by the first armed frame of the variant sweep
             self.phase = .harvesting
             self.subjectLockLost = false
             // isCapturing stays true: the variant pass harvests with no re-Start.
         }
+        // The variant pass stays armed, so surface its first directed target immediately (dispatched after
+        // the reset above, so the pulse + voice are ready at once).
+        armDirectedTarget()
     }
 
     /// A main-thread-consistent copy of the active pass's published thumbnails, read on the camera queue when
@@ -1362,13 +1530,27 @@ final class EnrolmentModel: NSObject, ObservableObject {
 
     // MARK: - Review / recapture / confirm
 
-    /// Move to review (all cells are filled). Called from the harvest loop.
+    /// Move to review (all cells are filled, or — DIRECTED, item C — the sweep ran the sequence out with
+    /// some slots skipped). Called from the harvest loop. Clears the directed active-target pulse + its
+    /// publish memory so review opens with no stale active target.
     private func enterReview() {
-        lock.lock(); workingPhase = .review; lock.unlock()
+        lock.lock()
+        workingPhase = .review
+        lastPublishedActiveTarget = nil   // directed: no active target while reviewing
+        lock.unlock()
         DispatchQueue.main.async {
             self.nudge = nil
+            self.activeTargetPose = nil
             self.phase = .review
         }
+    }
+
+    /// DIRECTED terminal-via-exhaustion (item C): the harvest sweep has no active target left — every pose is
+    /// filled OR was skipped-this-sweep — so review is entered even though the grid is not complete, carrying
+    /// the skipped slots as retakeable dashed gaps. Distinct from the all-filled path only in intent; the
+    /// transition is identical, so it funnels through `enterReview`.
+    private func enterReviewFromExhaustedSweep() {
+        enterReview()
     }
 
     /// Return a finished recapture to OPEN HARVESTING (review finding 10): cells remain unfilled and the
@@ -1380,6 +1562,16 @@ final class EnrolmentModel: NSObject, ObservableObject {
         recaptureCameFromReview = false
         qualityStreak = 0
         framesSinceProgress = 0
+        // DIRECTED (item C): a retargeted redo resumed harvesting with cells still empty (e.g. another look
+        // was dropped mid-redo). The directed cursor may have run the sequence out on the original sweep, so
+        // REWIND it to re-scan from the top for whatever remains empty — otherwise `activeTargetLocked`
+        // returns nil (cursor past end) and the terminal rule would wrongly bounce a half-filled grid into
+        // review. Clearing `skippedThisSweep` lets a previously-skipped-then-emptied pose be revisited too.
+        directedSequence = Self.directedOrder
+        activeTargetIndex = 0
+        skippedThisSweep.removeAll()
+        activeTargetEnteredAt = now()
+        lastPublishedActiveTarget = nil   // republished by the next harvest frame
         lock.unlock()
         DispatchQueue.main.async {
             self.nudge = nil
@@ -1420,11 +1612,18 @@ final class EnrolmentModel: NSObject, ObservableObject {
         workingPhase = .recapturing(pose)
         qualityStreak = 0
         framesSinceProgress = 0
+        // DIRECTED (item C): a single-look redo rides the `.recapturing` branch, NOT the directed cursor, so
+        // its pulse must come from `activeRecaptureSlot`, never a doubled `activeTargetPose`. Clear the
+        // directed publish memory so no stale active-target pulse lingers under the recapture pulse.
+        lastPublishedActiveTarget = nil
         lock.unlock()
         DispatchQueue.main.async {
             self.thumbnails[pose] = nil
+            // The redo's pose nudge drives BOTH the on-screen line and (now) the voice via the shipped
+            // `.onChange(of: nudge)` -> SpeechGate path — the director announces the redone look once.
             self.nudge = pose.nudge
             self.windowingPose = nil
+            self.activeTargetPose = nil   // recapture pulse is the recapture slot, not the directed cursor
             self.phase = .recapturing(pose)
         }
     }
@@ -1636,15 +1835,46 @@ final class EnrolmentModel: NSObject, ObservableObject {
             return
         }
 
+        // DIRECTED SKIP-AFTER-TIMEOUT (item C), STEP 1 continued — runs EVERY frame, even no-face ones, so a
+        // pose nobody can hit can never trap the sweep. Only while we are harvesting, no window is open, and
+        // the subject lock currently HOLDS (a lock-lost frame already restamped the clock in `trackSubject`,
+        // so an absent subject never counts toward the skip): if the active target has been active at least
+        // `directedSkipSeconds`, SKIP it — advance the cursor past it WITHOUT filling its slot, mark it
+        // skipped-this-sweep (a review gap, not re-selected this sweep), reset the streak, and restamp the
+        // clock. The next frame announces + pulses the new target (or routes to review if the sweep is now
+        // exhausted). Never skip mid-window: an open window means the subject is on-angle and committing.
+        lock.lock()
+        if workingPhase == .harvesting, captureWindow == nil, lockHoldsAtCommit,
+           let stuck = activeTargetLocked(filled: Set(captures.keys)),
+           nowTime - activeTargetEnteredAt >= Self.directedSkipSeconds {
+            skippedThisSweep.insert(stuck)
+            // Move the cursor to the just-skipped pose's position so the forward scan resumes past it
+            // (the skip set keeps it from being re-chosen; advancing the index keeps the scan O(1)-ish).
+            if let idx = directedSequence.firstIndex(of: stuck) { activeTargetIndex = max(activeTargetIndex, idx + 1) }
+            qualityStreak = 0
+            framesSinceProgress = 0
+            activeTargetEnteredAt = nowTime
+        }
+        lock.unlock()
+
         // Read phase + still-needed slots + the live capture threshold under the lock (no hop to main).
         lock.lock()
         let phaseNow = workingPhase
         let filled = Set(captures.keys)
         let threshold = liveCaptureThreshold
         let activeWindow = captureWindow
+        // DIRECTED (item C): the single active target for this frame (nil when the sweep is exhausted). The
+        // reconcile hops to main to publish the pulse + announce the target by voice ONLY on a real change.
+        let directedTarget = (phaseNow == .harvesting) ? activeTargetLocked(filled: filled) : nil
+        if phaseNow == .harvesting { reconcileActiveTargetLocked(directedTarget) }
         lock.unlock()
         guard let targets = neededTargets(for: phaseNow, filled: filled), !targets.isEmpty else {
             publishLiveScore(nil)   // review (or nothing needed): the loop does no capturing
+            // DIRECTED terminal rule (item C): in harvesting with NO active target, the sweep has run the
+            // sequence out — every pose is filled OR skipped-this-sweep. Route to review even if the grid is
+            // not complete, carrying the skipped slots as retakeable gaps. Outside harvesting (recapture with
+            // its one slot already filled) the existing commit paths handle the transition, so do nothing.
+            if phaseNow == .harvesting { enterReviewFromExhaustedSweep() }
             return
         }
 
@@ -1715,19 +1945,20 @@ final class EnrolmentModel: NSObject, ObservableObject {
             return
         }
 
-        // STEP 3 — no window open (normal harvest / recapture). Pick the needed slot this frame accepts.
-        // A frontal NEUTRAL face fills `.straight`; `.smile` only accepts once the mouth landmarks read an
-        // actual smile, so the two no longer collapse into the same look. A combined turn-and-nod pose can
-        // satisfy BOTH its diagonal and the overlapping cardinal (e.g. a down-left look clears the LEFT yaw
-        // gate too), so when both are still needed we PREFER the diagonal — it is the more specific,
-        // representative cell, and preferring it is what stops the diagonal holes the bench saw. Within each
-        // tier (diagonals, then the rest) canonical order breaks ties. In recapture, `targets` is the single
-        // slot, so only that look can accept.
-        let accepting = targets.filter {
-            Self.slotAccepts($0, face: face, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
-        }
-        guard let slot = accepting.first(where: \.isDiagonal) ?? accepting.first else {
-            // A usable face, but not in any needed bucket. After a while, nudge toward a slot.
+        // STEP 3 — no window open. DIRECTED (item C): `targets` is exactly ONE slot — the active target (or
+        // the single recapture pose) — so only THAT look can accept this frame. A frame whose locked-subject
+        // pose matches a DIFFERENT empty slot (the subject drifted to a left profile while the active target
+        // is `up`) fails `slotAccepts(activeTarget, ...)` and is REJECTED: no window opens, nothing banks, the
+        // off-angle re-prompt counter ticks. The old diagonal-over-cardinal preference is retired — it solved
+        // an ambiguity that cannot occur under direction, where only one slot is ever open (a down-left frame
+        // can only ever fill `downLeft`, and only when `downLeft` is the active target). The smile gate
+        // (`slotAccepts` ANDs the verified smile for `.smile`) still applies per the active target.
+        // Exactly one target by construction — the guard above rejected empty `targets`. A defensive guard
+        // (rather than a force-unwrap) keeps the loop fail-safe if that invariant ever changes.
+        guard let slot = targets.first else { resetStreak(); return }
+        guard Self.slotAccepts(slot, face: face, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront) else {
+            // A usable face, but not on the asked pose. After a while, re-prompt the active target (the
+            // gentle off-angle nudge: `targets.first` IS the active target, so this re-surfaces its nudge).
             publishLiveScore(nil)
             advanceNoMatchAndMaybeNudge(targets: targets)
             resetStreakKeepingNudgeCounter()
@@ -1909,11 +2140,31 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let filledNow = Set(captures.keys)
         let wasRecapturing: Bool = { if case .recapturing = workingPhase { return true } else { return false } }()
         let returnToReview = recaptureCameFromReview
+        // DIRECTED advance-on-capture (item C): a harvesting commit fills the active target, so move the
+        // cursor past the just-filled pose to the next still-empty, not-skipped pose, then ANNOUNCE the new
+        // target THE INSTANT it commits (no extra dwell — the risks-section cadence fix): `reconcileActive…`
+        // dispatches the new `activeTargetPose` (pulse) + writes `nudge = newTarget.nudge` (the voice). A
+        // `.recapturing` redo does NOT touch the directed cursor — single-slot redo is its own one-target flow
+        // governed by the `.recapturing` branch. `newDirectedTarget` is nil for a recapture commit or when the
+        // sweep just exhausted (the phase transition below routes those).
+        var newDirectedTarget: EnrolmentPose?
+        if !wasRecapturing {
+            if let idx = directedSequence.firstIndex(of: slot) {
+                activeTargetIndex = max(activeTargetIndex, idx + 1)
+            }
+            newDirectedTarget = activeTargetLocked(filled: filledNow)
+            // Announce/pulse the new target immediately (dispatched BEFORE the thumbnail block below, so the
+            // FIFO main-queue ordering lands `nudge = newTarget.nudge` last — not cleared to nil).
+            reconcileActiveTargetLocked(newDirectedTarget)
+        }
         lock.unlock()
 
         DispatchQueue.main.async {
             self.thumbnails[slot] = snapshot?.image
-            self.nudge = nil
+            // Clear the just-filled look's nudge ONLY when there is no fresh directed target to announce — a
+            // harvesting advance has already published the new target's nudge above (clearing here would race
+            // it to nil), while a recapture / terminal commit wants the line quiet.
+            if newDirectedTarget == nil { self.nudge = nil }
             self.haptic.notificationOccurred(.success)   // light buzz: this slot was captured
         }
         // Where a commit goes next (review finding 10): all cells filled -> review, always. A finished redo
@@ -1942,7 +2193,9 @@ final class EnrolmentModel: NSObject, ObservableObject {
     // MARK: - Targets + nudges
 
     /// The slots the harvester should currently try to fill, or nil when nothing is being harvested
-    /// (review). Harvest -> all empties in canonical order; recapture -> just that one look.
+    /// (review). DIRECTED (item C): harvesting returns AT MOST ONE pose — the single active target — never
+    /// "all empties". Recapture -> just that one look (a directed sequence of one; the directed cursor is
+    /// not consulted there). Review -> nil.
     private func neededTargets(for phase: EnrolmentPhase, filled: Set<EnrolmentPose>) -> [EnrolmentPose]? {
         switch phase {
         case .review:
@@ -1950,7 +2203,62 @@ final class EnrolmentModel: NSObject, ObservableObject {
         case .recapturing(let pose):
             return filled.contains(pose) ? [] : [pose]
         case .harvesting:
-            return Self.allPoses.filter { !filled.contains($0) }
+            // The single active target, or [] when the cursor has run the sequence out (every pose filled
+            // or skipped-this-sweep). The harvest loop reads this and gates the whole gate to that one slot.
+            return activeTarget(filled: filled).map { [$0] } ?? []
+        }
+    }
+
+    /// The DIRECTED active target (item C): the first pose in `directedSequence`, from `activeTargetIndex`
+    /// onward, whose slot is still empty AND has not been skipped on this sweep. nil when none remains — the
+    /// terminal "sweep exhausted" signal the harvest loop turns into review (carrying any skipped gaps).
+    /// Lock-guarded (reads the cursor + skip set); safe to call without holding the lock.
+    func activeTarget(filled: Set<EnrolmentPose>) -> EnrolmentPose? {
+        lock.lock(); defer { lock.unlock() }
+        return activeTargetLocked(filled: filled)
+    }
+
+    /// The active-target scan, with `lock` ALREADY held (the cursor-advance and skip paths call this inside
+    /// their critical section). Scans `directedSequence` forward from the cursor for the first still-empty,
+    /// not-skipped-this-sweep pose.
+    private func activeTargetLocked(filled: Set<EnrolmentPose>) -> EnrolmentPose? {
+        guard activeTargetIndex >= 0, activeTargetIndex < directedSequence.count else { return nil }
+        for i in activeTargetIndex..<directedSequence.count {
+            let pose = directedSequence[i]
+            if !filled.contains(pose) && !skippedThisSweep.contains(pose) { return pose }
+        }
+        return nil
+    }
+
+    /// Reset the directed cursor for a FRESH sweep (item C): restore the canonical sequence, rewind the
+    /// cursor, clear the skip set, and (re)stamp the skip clock to `now()`. Call wherever `workingPhase` is
+    /// set to `.harvesting` for a brand-new sweep (start's countdown completion, beginVariant, beginNextPerson,
+    /// scopeRecapture, reset). MUST be called with `lock` held (every caller already holds it). Does NOT
+    /// touch the published `activeTargetPose` mirror — the first armed frame's directed maintenance publishes
+    /// it, so a disarmed reset leaves the UI quiet until capture actually begins.
+    private func resetDirectedCursorLocked() {
+        directedSequence = Self.directedOrder
+        activeTargetIndex = 0
+        skippedThisSweep.removeAll()
+        activeTargetEnteredAt = now()
+        lastPublishedActiveTarget = nil
+    }
+
+    /// Reconcile the directed active target after the harvest computed this frame's still-needed targets
+    /// (item C). When the active target has CHANGED since the last publish, this: (1) restamps the skip clock
+    /// (`activeTargetEnteredAt = now()`) so a freshly-promoted target gets its full skip budget, and (2) hops
+    /// to main to mirror `activeTargetPose` (the pulse) and write the target's nudge into `model.nudge` — the
+    /// shipped speak-once seam (`EnrolmentView`'s `.onChange(of: nudge)` -> `SpeechGate` speaks it ONCE; a new
+    /// pose is a new value). A nil target (sweep exhausted / not harvesting) clears the pulse and leaves
+    /// `nudge` alone (the terminal path routes to review, which clears it). MUST be called with `lock` held;
+    /// it hops to main only on a real change, so a held target is never re-announced or re-stamped per frame.
+    private func reconcileActiveTargetLocked(_ target: EnrolmentPose?) {
+        guard lastPublishedActiveTarget != target else { return }
+        lastPublishedActiveTarget = target
+        activeTargetEnteredAt = now()
+        DispatchQueue.main.async {
+            self.activeTargetPose = target
+            if let target { self.nudge = target.nudge }
         }
     }
 

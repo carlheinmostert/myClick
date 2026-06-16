@@ -239,6 +239,12 @@ struct PersonDetailView: View {
     @State private var confirmRemoveTaught = false
     /// A FAILED taught-look removal, surfaced loudly (never silently): nil = no failure pending.
     @State private var removeFailure: String?
+    /// The "Remove this look" confirmation (item B) — prune the SELECTED named variant set whole, keeping
+    /// the bare set and every other look. Shown only for a variant set; never for the protected bare base.
+    @State private var confirmRemoveLook = false
+    /// A FAILED look removal, surfaced loudly (never silently): nil = no failure pending. Distinct from
+    /// `removeFailure` (the taught-seat removal) so the two destructive paths never cross wires.
+    @State private var removeLookFailure: String?
 
     /// Everything the expanded-look sheet shows for one tapped constellation cell: the look's label, the
     /// set it belongs to, and up to two SEATS (PROTOCOL §4.7) — the enrolled sweep capture and the taught
@@ -249,8 +255,12 @@ struct PersonDetailView: View {
             let captureID: UUID
             let sidecar: SidecarImage?
             let capturedAt: Date?
+            /// The stored composite capture score (0...1; -1 = unknown), shown as the per-seat quality badge
+            /// in the two-up so a contested cell surfaces BOTH scores (item 2).
+            let score: Double
         }
         let id: UUID            // the front capture's id
+        let pose: EnrolmentPose // the cell's look, so the two-up's "Re-take" can redo JUST this one (item 3)
         let poseLabel: String
         let setName: String
         let sweep: Seat?        // the enrolled sweep seat (nil for a taught-only cell)
@@ -359,6 +369,19 @@ struct PersonDetailView: View {
                           systemImage: "arrow.triangle.2.circlepath.camera")
                 }
                 .accessibilityIdentifier("recapture-set")
+
+                // REMOVE THIS LOOK (item B): prune the SELECTED named variant set whole — keep the bare set
+                // and every other look. Shown ONLY for a named variant; the bare base set is the recognition
+                // foundation and is NOT removable here (to redo it you Recapture; to drop everything you
+                // "Remove from roster" below). Destructive, with an honest confirm that names the shred.
+                if !selectedSet.isBase {
+                    Button(role: .destructive) {
+                        confirmRemoveLook = true
+                    } label: {
+                        Label("Remove this look", systemImage: "trash")
+                    }
+                    .accessibilityIdentifier("remove-this-look")
+                }
             }
 
             Section {
@@ -387,15 +410,13 @@ struct PersonDetailView: View {
             crops = [:]
             expandedCell = nil
         }
-        // The scoped recapture for the SELECTED set, pushed programmatically so every entry point — the
-        // whole-set Recapture row, a tap on a compass pose tile (item 53, pre-targeting that one look), and
-        // Re-take on an expanded contested cell — shares one destination.
-        //
-        // A pose-tile tap pre-targets that look via `targetingPose`. Under the fresh-harvest guard that
-        // gracefully declines (the finding-10 stray-tap no-op, kept by design) and the operator re-records
-        // the scoped set's looks the normal way; the new pictures land back in their slots. Pre-targeting a
-        // single pose against an empty grid fights the state machine, so we never invent a new one — the
-        // tile tap deterministically lands inside the right set's sweep.
+        // The recapture for the SELECTED set, pushed programmatically so every entry point — the whole-set
+        // Recapture row, a tap on a compass pose tile (item 53), and Re-take on an expanded contested cell —
+        // shares one destination. The `recaptureTargetPose` value decides which kind:
+        //   - nil  (whole-set Recapture row) -> redo every look in the set, keep every OTHER set.
+        //   - pose (a tile tap / contested Re-take) -> redo JUST that one look via `seedSingleLookRecapture`:
+        //     the scoped set is seeded complete and only the tapped look is re-hunted, so every other look and
+        //     every other set ride through untouched — the same no-data-loss outcome as a review-grid cell tap.
         .navigationDestination(isPresented: $startScopedRecapture) {
             EnrolmentView(pipeline: pipeline,
                           recapturing: person,
@@ -435,6 +456,24 @@ struct PersonDetailView: View {
         }) { cell in
             expandedCellSheet(cell)
         }
+        // REMOVE THIS LOOK confirm (item B): honest, founder-voice wording that names the shred and what
+        // survives. The destructive button reads "Remove look"; Cancel is the safe default. The title/message
+        // name the selected variant, its picture count, and that the bare set + other looks stay on the person.
+        .confirmationDialog(removeLookDialogTitle,
+                            isPresented: $confirmRemoveLook, titleVisibility: .visible) {
+            Button("Remove look", role: .destructive) { removeSelectedLook() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(removeLookDialogMessage)
+        }
+        // A FAILED look removal fails loud (no silent fallback): the look is still on file and we say so.
+        .alert("Couldn't remove this look",
+               isPresented: Binding(get: { removeLookFailure != nil },
+                                    set: { if !$0 { removeLookFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(removeLookFailure ?? "")
+        }
     }
 
     // MARK: - Look-switcher chips (item 53)
@@ -446,15 +485,33 @@ struct PersonDetailView: View {
     /// itself inline-renamable (a named look minted with a default is renamed in place; the bare base set has
     /// no name to rename).
     private var cardChipRow: some View {
-        HStack(spacing: 8) {
-            SetChipRow(variants: person.captureSets.map(\.variant),
-                       selected: selectedSetVariant) { variant in
-                selectedSetVariant = variant
+        // ONE compact, content-hugging, LEFT-aligned row directly under the "Bare looks" header. A
+        // horizontal ScrollView so a person with many looks scrolls sideways instead of wrapping or
+        // stretching; `.fixedSize(vertical:)` pins the row to the chips' intrinsic ~31pt height so the
+        // Section can never gift it dead vertical space (the device "tall white block": the old
+        // maxWidth:.infinity SetChipRow + an unconstrained dashed Capsule on the add chip stretched the
+        // row to ~171pt and shoved the face array far down). No colour anywhere (house rule).
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                SetChipRow(variants: person.captureSets.map(\.variant),
+                           selected: selectedSetVariant) { variant in
+                    selectedSetVariant = variant
+                }
+                addALookChip
             }
-            .layoutPriority(1)
-
-            addALookChip
+            .padding(.vertical, 1)   // a hair of breathing room so the stroked chips aren't clipped
+            // A little trailing content padding so the last chip ("+ Look") has breathing room from the
+            // card's right inset instead of butting it; when the chips overflow this is the slack the
+            // scroll rests against (Carl: the add chip ran off the right screen edge with two sets present).
+            .padding(.trailing, 4)
         }
+        // CLIP to the row's own bounds so the dashed add chip — and any future overflow — can never bleed
+        // past the card's content width to the screen edge: when the chips exceed the width the ScrollView
+        // scrolls sideways (the whole point) instead of spilling. `.scrollClipDisabled(false)` makes the
+        // clip explicit even where an ancestor List would otherwise let cell content extend to the edge.
+        .scrollClipDisabled(false)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("look-switcher")
     }
 
@@ -469,8 +526,16 @@ struct PersonDetailView: View {
             newLookName = Self.defaultNewLookName(existing: person.eyewearVariants)
             startAddALook = true
         } label: {
-            Label("Add a look", systemImage: "plus")
+            // Compact: a "+" plus the single word "Look" (Carl: the longer "Add a look" ran the chip off
+            // the right screen edge with two sets present), monochrome (the system-accent blue the plain
+            // SF Symbol rendered with is a colour-coding violation — state/affordance reads via the dashed
+            // stroke alone). The accessibility label below stays the descriptive "Add a look". `.fixedSize()`
+            // pins the chip to its intrinsic size so its dashed Capsule can never be stretched to the Section
+            // row height (the tall-block cause).
+            Label("Look", systemImage: "plus")
                 .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize()
                 .padding(.vertical, 6).padding(.horizontal, 12)
                 .overlay(
                     Capsule().stroke(style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
@@ -582,6 +647,7 @@ struct PersonDetailView: View {
                 // is the depth cue (#219 stacked peek, inside the grid). Tap -> the two-up.
                 Button {
                     expandedCell = ExpandedCell(id: sweep.id,
+                                                pose: pose,
                                                 poseLabel: pose.label,
                                                 setName: set.isBase ? "bare" : set.variant!,
                                                 sweep: seat(for: sweep),
@@ -590,6 +656,11 @@ struct PersonDetailView: View {
                     ZStack {
                         seatCard(for: taught, pose: pose, side: Self.compassCellSide).offset(x: 5, y: 5)
                         seatCard(for: sweep, pose: pose, side: Self.compassCellSide)
+                    }
+                    // The collapsed contested tile shows the SEATED (front) sweep capture, so its badge is the
+                    // sweep's score (item 2); the two-up shows BOTH seats' scores. Sized to the front card.
+                    .overlay(alignment: .bottomTrailing) {
+                        scoreBadge(sweep.score).frame(width: Self.compassCellSide, alignment: .bottomTrailing)
                     }
                 }
                 .buttonStyle(.plain)
@@ -605,6 +676,11 @@ struct PersonDetailView: View {
                             cropCard(companionSidecar, side: Self.compassCellSide).offset(x: 5, y: 5)
                         }
                         cropCard(sidecar, side: Self.compassCellSide)
+                    }
+                    // This look's stored quality score (item 2), the SAME neutral badge the in-session review's
+                    // ReviewThumb shows — small black capsule, white monospaced 0-100, no colour scale.
+                    .overlay(alignment: .bottomTrailing) {
+                        scoreBadge(solo.score).frame(width: Self.compassCellSide, alignment: .bottomTrailing)
                     }
                 }
                 .buttonStyle(.plain)
@@ -625,9 +701,11 @@ struct PersonDetailView: View {
         .accessibilityIdentifier(Self.tileIdentifier(pose: pose))
     }
 
-    /// Per-tile recapture (item 53): pre-target the tapped look and push the scoped recapture for the
-    /// selected set. Under the fresh-harvest guard the single-pose pre-target gracefully declines (kept by
-    /// design); the operator re-records the set's looks and the new picture lands back in this slot.
+    /// Per-tile recapture (item 53, the data-loss fix): target the tapped look and push the recapture for the
+    /// selected set. The non-nil `recaptureTargetPose` routes the destination's `EnrolmentView` into
+    /// `seedSingleLookRecapture`, which seeds the set complete and re-records ONLY this look — every other
+    /// look in the set and every other set survive untouched (no whole-set overwrite, no data loss). DISTINCT
+    /// from the whole-set "Recapture <set> looks" row, which clears the target to nil to redo them all.
     private func recaptureTile(_ pose: EnrolmentPose) {
         Haptics.tap()
         recaptureTargetPose = pose
@@ -656,7 +734,8 @@ struct PersonDetailView: View {
         guard let capture else { return nil }
         return ExpandedCell.Seat(captureID: capture.id,
                                  sidecar: crops[capture.id],
-                                 capturedAt: capture.hasKnownCaptureDate ? capture.capturedAt : nil)
+                                 capturedAt: capture.hasKnownCaptureDate ? capture.capturedAt : nil,
+                                 score: capture.score)
     }
 
     /// One card of a stacked (contested) cell: the seat's stored crop, or — when no crop is stored — an
@@ -697,6 +776,30 @@ struct PersonDetailView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(Color.primary.opacity(0.25), lineWidth: 1)
         )
+    }
+
+    /// The per-look QUALITY-SCORE badge (item 2), mirroring the in-session review's `ReviewThumb` badge
+    /// EXACTLY so the same number reads the same on both surfaces: a small neutral capsule — white
+    /// monospaced 0-100, black at ~55% opacity — with NO colour scale (house rule: state via weight/shape,
+    /// never colour). The score is the stored `QualityCapture.score` (0...1) of the seated capture for this
+    /// cell; an en dash stands in for the `-1` unknown/legacy sentinel. Display-only — the score was
+    /// already persisted at capture time; nothing here computes or stores anything.
+    private func scoreBadge(_ score: Double) -> some View {
+        Text(Self.score100(score))
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(.black.opacity(0.55), in: Capsule())
+            .padding(5)
+    }
+
+    /// A 0...1 score rendered as a 0-100 integer; "--" for the `-1` unknown/legacy sentinel
+    /// (a capture migrated from the old unlabelled bag, or one Vision could not score). Mirrors
+    /// `ReviewThumb.score100` so the two surfaces format the identical value identically.
+    private static func score100(_ s: Double) -> String {
+        guard s >= 0 else { return "--" }   // two ASCII hyphens for unknown (-1), matching ReviewThumb
+        return String(Int((s * 100).rounded()))
     }
 
     /// An expanded sidecar picture, scaled to fit a `maxSide` square: the stored image with the shared
@@ -803,6 +906,8 @@ struct PersonDetailView: View {
 
             if let sidecar = seat.sidecar {
                 sidecarPicture(sidecar, maxSide: 280, cornerRadius: 16)
+                    // The expanded look's stored quality score (item 2), same neutral badge as the tile.
+                    .overlay(alignment: .bottomTrailing) { scoreBadge(seat.score) }
             }
 
             Text(provenanceLine(isTaught: isTaught, capturedAt: seat.capturedAt))
@@ -855,9 +960,10 @@ struct PersonDetailView: View {
             HStack(alignment: .top, spacing: 20) {
                 seatColumn(seat: sweep,
                            caption: "Enrolled · \(Self.plainDate(sweep.capturedAt) ?? "date not recorded")") {
-                    // Re-take re-records this pose by re-running the selected set's scoped pass (see the
-                    // navigationDestination comment: single-pose pre-targeting fights the state machine).
+                    // Re-take redoes JUST this one look (item 3): pre-target this cell's pose so the deferred
+                    // recapture seeds the set complete and hunts only it — every other look and set survive.
                     Button {
+                        recaptureTargetPose = cell.pose
                         pendingRecapture = true
                         expandedCell = nil
                     } label: {
@@ -908,25 +1014,79 @@ struct PersonDetailView: View {
     private func seatColumn(seat: ExpandedCell.Seat, caption: String,
                             @ViewBuilder action: () -> some View) -> some View {
         VStack(spacing: 8) {
-            if let sidecar = seat.sidecar {
-                sidecarPicture(sidecar, maxSide: 130, cornerRadius: 12)
-            } else {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 130, height: 130)
-                    .overlay(
-                        Text("No stored picture")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    )
+            Group {
+                if let sidecar = seat.sidecar {
+                    sidecarPicture(sidecar, maxSide: 130, cornerRadius: 12)
+                } else {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 130, height: 130)
+                        .overlay(
+                            Text("No stored picture")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        )
+                }
             }
+            // Both seats' scores show here (item 2): the contested two-up surfaces the sweep's AND the taught
+            // capture's quality, each on the same neutral badge the collapsed tile and the review grid use.
+            .overlay(alignment: .bottomTrailing) { scoreBadge(seat.score) }
             Text(caption)
                 .font(.caption)
                 .foregroundStyle(.secondary)
             action()
         }
         .frame(maxWidth: .infinity)
+    }
+
+    // MARK: - Remove this look (item B: prune a whole named-variant set, keep the bare set + other looks)
+
+    /// The confirm title for "Remove this look", naming the selected variant in the founder voice, e.g.
+    /// "Remove the Glasses look?". Capitalised to read as the named look. Empty-safe (the row is only shown
+    /// for a variant set, so `selectedSet.variant` is non-nil there; this falls back gracefully regardless).
+    private var removeLookDialogTitle: String {
+        guard let variant = selectedSet.variant else { return "Remove this look?" }
+        return "Remove the \(variant.capitalized) look?"
+    }
+
+    /// The confirm message for "Remove this look": honest about the shred (its pictures are deleted from
+    /// THIS phone) and honest about what survives (the bare set and any other looks stay on the person).
+    /// Names the picture count so the user knows exactly how much is going. Founder voice — plain, warm,
+    /// honest about deletion.
+    private var removeLookDialogMessage: String {
+        guard let variant = selectedSet.variant else {
+            return "Its pictures are deleted from this phone. Bare and any other looks stay on \(person.name)."
+        }
+        let n = selectedSet.count
+        let pictures = n == 1 ? "Its 1 picture is" : "Its \(n) pictures are"
+        return "\(pictures) deleted from this phone. Bare and any other looks stay on \(person.name)."
+    }
+
+    /// Remove the SELECTED named-variant look whole — the steward-control path behind "Remove this look"
+    /// (item B): `RosterStore.removeVariant` drops every capture of that variant and crypto-shreds each
+    /// one's sidecar via the existing replace/remove shred path, keeping the bare set + every other look +
+    /// any taught corrections elsewhere. After it lands, refresh the person from the store, reload the
+    /// decrypted crops, and SELECT the bare set (the foundation, always present) so the card lands on a
+    /// look that still exists. A store error is surfaced loudly (the alert above), never swallowed; the bare
+    /// set is never targeted here (the row is hidden for it, and the store refuses it belt-and-braces).
+    private func removeSelectedLook() {
+        guard let variant = selectedSetVariant else { return }   // never the protected bare set
+        do {
+            try store.removeVariant(personID: person.id, variant: variant)
+            if let updated = store.all().first(where: { $0.id == person.id }) {
+                person = updated
+            }
+            // Land back on the bare base set — always present (it is non-removable), so this never selects a
+            // look that no longer exists. (Falls back to the first remaining set if, defensively, no base.)
+            selectedSetVariant = person.captureSets.first(where: \.isBase)?.variant
+                ?? person.captureSets.first?.variant
+            reloadCrops()
+            seedLookName()
+            onChange()
+        } catch {
+            removeLookFailure = "Nothing was removed — the roster could not be updated. (\(String(describing: error)))"
+        }
     }
 
     /// Remove a taught (correction) capture — the steward-control path: `RosterStore.removeCapture`

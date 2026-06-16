@@ -26,6 +26,7 @@ struct SetChipRow: View {
                 } label: {
                     Text(Self.displayName(variant))
                         .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                        .fixedSize()
                         .padding(.vertical, 6).padding(.horizontal, 12)
                         .background(Color(.secondarySystemBackground)
                             .opacity(isSelected ? 1.0 : 0.5), in: Capsule())
@@ -38,7 +39,12 @@ struct SetChipRow: View {
                 .accessibilityLabel("\(Self.displayName(variant)) set\(isSelected ? ", showing" : "")")
             }
         }
-        .frame(maxWidth: .infinity)
+        // Content-hugging on BOTH axes. The old `.frame(maxWidth: .infinity)` made the row claim the full
+        // width of whatever container hosted it; inside the person card's Section that greedy spread is what
+        // squeezed the trailing "Add a look" chip and let its Capsule overlay stretch to the full Section
+        // row height (the tall white block). Hugging content keeps each chip at its intrinsic 31pt height and
+        // lets the caller own alignment (the review panel's VStack still centres it; the card left-aligns it).
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// The display name of a set: "Bare" for the base set, the user-given variant name (first letter

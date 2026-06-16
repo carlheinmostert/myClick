@@ -51,6 +51,20 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            // Enrolment (ships in every build — a real end-user setting, not dev tooling).
+            Section {
+                // Spoken pose prompts. ON by default: during guided enrolment the on-device voice reads each
+                // prompt aloud — the pose nudge, the "Find <name> again" line, the get-ready countdown — so
+                // the instruction lands by ear when you can't see the screen (turning your head, or holding
+                // the phone front-camera for a selfie enrolment). On-device only; the voice steps aside when
+                // VoiceOver is on. Applies to first enrolment and recapture alike.
+                Toggle("Read prompts aloud", isOn: $settings.spokenPosePrompts)
+            } header: {
+                Text("Enrolment")
+            } footer: {
+                Text("During guided enrolment, a voice reads each instruction aloud — \u{201C}turn your head to the left\u{201D}, \u{201C}find them again\u{201D}, the get-ready count — so you can follow it without watching the screen. Handy when you're enrolling yourself on the front camera. It's on-device, nothing is recorded, and it stays quiet while VoiceOver is running.")
+            }
+
             // Developer tooling. The whole section is compiled out of the public App Store build via the
             // MYCLICK_DEVELOPER flag, so end users never see capture internals (ADR-0004).
             #if MYCLICK_DEVELOPER

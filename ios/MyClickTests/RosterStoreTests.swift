@@ -523,6 +523,158 @@ final class RosterStoreTests: XCTestCase {
         for f in asideFiles { try? FileManager.default.removeItem(at: f) }
     }
 
+    // MARK: - Remove a whole variant look (item B: "Remove this look" on the person card)
+
+    /// A bare + reading-glasses + sunglasses person, the glasses sets carrying both a sweep and a taught
+    /// capture so removal must take BOTH, plus a taught correction in the BARE set that must SURVIVE.
+    private func multiLookPerson() -> EnrolledPerson {
+        EnrolledPerson(name: "A", captures: [
+            // Bare set: a sweep and a taught correction — both must survive a variant removal.
+            QualityCapture(pose: "straight", embedding: embedding(1), score: 0.8, yaw: 0, pitch: 0,
+                           variant: nil, isCorrection: false),
+            QualityCapture(pose: "left", embedding: embedding(2), score: 0.7, yaw: 0.3, pitch: 0,
+                           variant: nil, isCorrection: true),
+            // Reading glasses set: a sweep AND a taught correction — both must go on removal.
+            QualityCapture(pose: "straight", embedding: embedding(3), score: 0.8, yaw: 0, pitch: 0,
+                           variant: "reading glasses", isCorrection: false),
+            QualityCapture(pose: "left", embedding: embedding(4), score: 0.7, yaw: 0.3, pitch: 0,
+                           variant: "reading glasses", isCorrection: true),
+            // Sunglasses set: a sweep — must survive removing the reading-glasses set.
+            QualityCapture(pose: "straight", embedding: embedding(5), score: 0.8, yaw: 0, pitch: 0,
+                           variant: "sunglasses", isCorrection: false),
+        ])
+    }
+
+    func test_removeVariant_removesExactlyThatSet_keepingBareOtherVariantsAndCorrections() throws {
+        let url = tempURL()
+        let crypto = isolatedCryptoKey()
+        let s1 = RosterStore(fileURL: url, cryptoKey: crypto)
+        let p = multiLookPerson()
+        // Capture the ids of the reading-glasses captures (the ones that must go) and everything else.
+        let glassesIDs = Set(p.captures.filter { $0.variant == "reading glasses" }.map(\.id))
+        let survivorIDs = Set(p.captures.filter { $0.variant != "reading glasses" }.map(\.id))
+        try s1.add(p)
+
+        try s1.removeVariant(personID: p.id, variant: "reading glasses")
+        let stored = try XCTUnwrap(s1.all().first)
+
+        XCTAssertEqual(Set(stored.captures.map(\.id)), survivorIDs,
+                       "exactly the reading-glasses captures are removed; everything else survives")
+        XCTAssertTrue(stored.captures.allSatisfy { $0.variant != "reading glasses" },
+                      "no reading-glasses capture remains")
+        XCTAssertEqual(stored.eyewearVariants, ["sunglasses"],
+                       "the sunglasses variant rides through untouched; reading glasses is gone")
+        // The bare set survives, including its taught correction.
+        XCTAssertTrue(stored.captures.contains { $0.variant == nil && !$0.isCorrection },
+                      "the bare sweep capture survives")
+        XCTAssertTrue(stored.captures.contains { $0.variant == nil && $0.isCorrection },
+                      "the bare set's taught correction survives — removal touches only the named variant")
+        XCTAssertTrue(glassesIDs.isDisjoint(with: Set(stored.captures.map(\.id))),
+                      "none of the removed set's ids linger")
+
+        // The removal persisted (saved, not just cached): a fresh instance reads it back.
+        let s2 = RosterStore(fileURL: url, cryptoKey: crypto)
+        XCTAssertEqual(Set(s2.all().first?.captures.map(\.id) ?? []), survivorIDs,
+                       "the look removal persisted across instances")
+    }
+
+    func test_removeVariant_shredsEverySidecarOfTheRemovedSet_only() throws {
+        let fake = FakeSidecarStore()
+        let s = tempStore(sidecars: fake)
+        let p = multiLookPerson()
+        let glassesIDs = Set(p.captures.filter { $0.variant == "reading glasses" }.map(\.id))
+        try s.add(p)
+
+        try s.removeVariant(personID: p.id, variant: "reading glasses")
+        XCTAssertEqual(fake.allShredded, glassesIDs,
+                       "exactly the removed set's sidecars are crypto-shredded — both the sweep and the taught one; no other set's crop is touched")
+    }
+
+    func test_removeVariant_baseSetIsProtected_throwsAndTouchesNothing() throws {
+        // The bare base set (variant == nil) is the recognition foundation and is NOT removable here. A nil
+        // variant must fail loud and touch nothing — the card never offers it, but the store guards it too.
+        let s = tempStore()
+        let p = multiLookPerson()
+        try s.add(p)
+        let countBefore = s.all().first?.captures.count
+        XCTAssertThrowsError(
+            try s.removeVariant(personID: p.id, variant: nil),
+            "removing the bare base set must fail loud — it is the non-removable foundation"
+        ) { error in
+            XCTAssertTrue(error is RosterStore.BaseSetNotRemovableError, "the refusal names the base-set protection")
+        }
+        XCTAssertEqual(s.all().first?.captures.count, countBefore, "the protected removal touched nothing")
+    }
+
+    func test_removeVariant_unknownPerson_throwsAndTouchesNothing() throws {
+        let s = tempStore()
+        try s.add(multiLookPerson())
+        XCTAssertThrowsError(
+            try s.removeVariant(personID: UUID(), variant: "reading glasses"),
+            "an unknown person id must fail loud"
+        ) { error in
+            XCTAssertTrue(error is RosterStore.UnknownPersonError, "the error names the unknown person")
+        }
+        XCTAssertEqual(s.all().first?.captures.count, 5, "nothing was touched")
+    }
+
+    func test_removeVariant_unknownVariant_throwsTyped_andTouchesNothing() throws {
+        // A variant the person does not carry: a removal that did not happen is never reported as success.
+        let s = tempStore()
+        let p = multiLookPerson()
+        try s.add(p)
+        XCTAssertThrowsError(
+            try s.removeVariant(personID: p.id, variant: "monocle"),
+            "a variant the person does not carry must fail loud, not silently no-op"
+        ) { error in
+            XCTAssertTrue(error is RosterStore.UnknownVariantError, "the error is typed: unknown variant")
+        }
+        XCTAssertEqual(s.all().first?.captures.count, 5, "nothing was touched")
+    }
+
+    func test_removeVariant_wouldLeaveZeroLooks_throwsAndTouchesNothing() throws {
+        // A malformed person carrying ONLY a variant and no bare set: removing it would empty the person.
+        // The store refuses loudly and persists NOTHING rather than ever writing a zero-capture person.
+        // (This cannot happen through the card — the bare set is always present — but the guard fails loud.)
+        let s = tempStore()
+        let p = EnrolledPerson(name: "Malformed", captures: [
+            QualityCapture(pose: "straight", embedding: embedding(1), score: 0.8, yaw: 0, pitch: 0,
+                           variant: "reading glasses", isCorrection: false),
+        ])
+        try s.add(p)
+        XCTAssertThrowsError(
+            try s.removeVariant(personID: p.id, variant: "reading glasses"),
+            "removing the only set must fail loud — never persist a zero-capture person"
+        ) { error in
+            XCTAssertTrue(error is RosterStore.WouldLeaveZeroLooksError, "the refusal names the zero-look guard")
+        }
+        XCTAssertEqual(s.all().first?.captures.count, 1, "the would-empty removal touched nothing")
+    }
+
+    func test_removeVariant_refusesWhenLoadFailureIsSet_failLoud() throws {
+        // The fail-loud guard is preserved: an unreadable-but-present roster must never be clobbered.
+        let url = tempURL()
+        let writer = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
+        let p = EnrolledPerson(name: "Original", captures: [
+            QualityCapture(pose: "straight", embedding: embedding(1), score: 0.8, yaw: 0, pitch: 0,
+                           variant: nil, isCorrection: false),
+            QualityCapture(pose: "straight", embedding: embedding(2), score: 0.8, yaw: 0, pitch: 0,
+                           variant: "reading glasses", isCorrection: false),
+        ])
+        try writer.add(p)
+        let originalBytes = try Data(contentsOf: url)
+
+        let store = RosterStore(fileURL: url, cryptoKey: isolatedCryptoKey())
+        XCTAssertTrue(store.hasUnreadableRoster)
+        XCTAssertThrowsError(try store.removeVariant(personID: p.id, variant: "reading glasses"))
+        XCTAssertEqual(try Data(contentsOf: url), originalBytes, "the original bytes are intact after refusal")
+
+        let asideFiles = try FileManager.default
+            .contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains(".unreadable-") }
+        for f in asideFiles { try? FileManager.default.removeItem(at: f) }
+    }
+
     // MARK: - Encryption at rest (issue #48)
 
     func test_onDiskBlobIsEncryptedNotPlaintextJSON() throws {
