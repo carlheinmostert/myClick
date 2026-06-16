@@ -226,6 +226,30 @@ final class AppSettings: ObservableObject {
         defaults.bool(forKey: showPeakMemoryKey)
     }
 
+    // MARK: - Light Table toggle persistence (AH11)
+
+    private static let manualObscureKey = "lt.manualObscureMode"
+    private static let showMarkersKey = "lt.showMarkers"
+
+    /// The Light Table's Blur (manual-obscure) toggle, persisted so it survives a kill (AH11). Absent key ->
+    /// OFF (never start in placement mode — the browse-safe default).
+    static func storedManualObscureMode(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: manualObscureKey)
+    }
+    static func storeManualObscureMode(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: manualObscureKey)
+    }
+
+    /// The Light Table's Face Markers toggle, persisted (AH11). Absent key -> ON (the sticky default — an
+    /// absent key must NOT read back as `false`, which would hide the markers on a first run).
+    static func storedShowMarkers(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: showMarkersKey) == nil { return true }
+        return defaults.bool(forKey: showMarkersKey)
+    }
+    static func storeShowMarkers(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: showMarkersKey)
+    }
+
     // MARK: - Floating tool pill rest (per-surface position persistence)
 
     /// The persisted resting position for one surface's pill IN A GIVEN ORIENTATION (item 13), falling back to

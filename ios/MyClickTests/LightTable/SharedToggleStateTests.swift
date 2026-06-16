@@ -8,11 +8,20 @@ import CoreGraphics
 final class SharedToggleStateTests: XCTestCase {
     private var dir: URL!
     private let key = InMemoryStoreKeyProvider()
+    /// A throwaway UserDefaults suite per test, so the AH11 toggle persistence (written on every change) never
+    /// leaks across tests and the default assertions stay clean.
+    private var defaults: UserDefaults!
+    private var suiteName: String!
 
     override func setUpWithError() throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("toggle-\(UUID().uuidString)")
+        suiteName = "toggle-tests-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
     }
-    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: dir)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
 
     private func img(_ s: Int = 8) -> CGImage {
         let cs = CGColorSpaceCreateDeviceGray()
@@ -21,9 +30,13 @@ final class SharedToggleStateTests: XCTestCase {
         ctx.fill(CGRect(x: 0, y: 0, width: s, height: s)); return ctx.makeImage()!
     }
     private func store() throws -> EncryptedPocketStore { try EncryptedPocketStore(directory: dir, keyProvider: key) }
+    /// A session wired to the per-test defaults suite (so the AH11 persistence is isolated).
+    private func makeSession(_ s: EncryptedPocketStore? = nil) throws -> LightTableSession {
+        LightTableSession(store: try s ?? store(), defaults: defaults)
+    }
 
     func test_defaults_markersOn_manualObscureOff() throws {
-        let session = LightTableSession(store: try store())
+        let session = try makeSession()
         XCTAssertTrue(session.showMarkers)            // footprint visible by default (privacy-safe, informative)
         XCTAssertFalse(session.manualObscureMode)     // browsing by default — never starts in placement mode
     }
@@ -31,7 +44,7 @@ final class SharedToggleStateTests: XCTestCase {
     func test_toggleState_isSharedAcrossSurfaces_oneSourceOfTruth() throws {
         // Both the strip view and the loupe view hold the SAME `session`, so a flip on one is seen by the
         // other. We model both "reads" as reads of the one session property.
-        let session = LightTableSession(store: try store())
+        let session = try makeSession()
         session.manualObscureMode = true
         let stripRead = session.manualObscureMode
         let loupeRead = session.manualObscureMode
@@ -46,7 +59,7 @@ final class SharedToggleStateTests: XCTestCase {
         _ = try s.putUndecided(original: img(), render: img(),
                                faces: [FaceRecord(rect: CGRect(x: 0, y: 0, width: 4, height: 4),
                                                   isMatch: false, isHidden: true, source: "detected", shape: "rect")])
-        let session = LightTableSession(store: s)
+        let session = try makeSession(s)
         try session.load()
         let facesBefore = session.visibleFrames.flatMap { $0.faces.map(\.isHidden) }
 
@@ -76,7 +89,7 @@ final class SharedToggleStateTests: XCTestCase {
                 FaceRecord(rect: CGRect(x: 1, y: 5, width: 2, height: 2),
                            isMatch: false, isHidden: true, source: "manual", shape: "ellipse"),
             ])
-        let session = LightTableSession(store: s)
+        let session = try makeSession(s)
         try session.load()
 
         // The render contract = the hidden-face rects fed to the obscurer (what actually defines the bytes).
@@ -103,13 +116,26 @@ final class SharedToggleStateTests: XCTestCase {
         XCTAssertEqual(renderFingerprint(), fingerprintBefore)   // and no face's hidden-state / rect moved at all
     }
 
-    func test_surfaceDeactivate_resetsManualObscureToOff_keepsMarkers() throws {
-        let session = LightTableSession(store: try store())
+    func test_surfaceDeactivate_keepsToggleState_ah11() throws {
+        // AH11 — closing the table NO LONGER resets Blur to OFF; the user's last toggle state is remembered.
+        let session = try makeSession()
         session.setSurfaceActive(true)
         session.manualObscureMode = true
         session.showMarkers = false
         session.setSurfaceActive(false)
-        XCTAssertFalse(session.manualObscureMode)   // reset to OFF on close — never reopen in placement mode
-        XCTAssertFalse(session.showMarkers)         // markers preference is sticky (harmless, privacy-safe)
+        XCTAssertTrue(session.manualObscureMode)    // persists across close (no reset)
+        XCTAssertFalse(session.showMarkers)
+    }
+
+    func test_toggles_persistAcrossSessions_ah11() throws {
+        // A relaunch is modelled as a NEW session reading the SAME defaults suite: it restores the last state.
+        let s = try store()
+        let first = try makeSession(s)
+        first.manualObscureMode = true
+        first.showMarkers = false
+
+        let reopened = try makeSession(s)
+        XCTAssertTrue(reopened.manualObscureMode)   // Blur remembered
+        XCTAssertFalse(reopened.showMarkers)        // Face Markers remembered
     }
 }

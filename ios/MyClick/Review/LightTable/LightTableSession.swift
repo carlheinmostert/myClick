@@ -42,10 +42,9 @@ final class LightTableSession: ObservableObject {
             reconcileHydrationWindow()
         } else {
             dehydrateAll()
-            // Closing the table resets MANUAL OBSCURE mode to OFF so a reopen never lands in placement mode
-            // (browsing is the safe default). `showMarkers` is sticky — its default-ON footprint is harmless
-            // and a user who hid it for one session can keep it hidden without it costing privacy.
-            manualObscureMode = false
+            // AH11 — Blur (manual obscure) and Face Markers now PERSIST across table-close AND app-kill, so we
+            // no longer reset Blur to OFF on close: the user's last toggle state is remembered (seeded in init,
+            // written on every change). Carl: "if I kill the app it must remember my settings."
         }
     }
     /// A user-facing message for the most recent failed action; nil when there's nothing to surface.
@@ -60,17 +59,24 @@ final class LightTableSession: ObservableObject {
     /// accidentally while browsing zoomed (placement used to have no mode and competed with pan). Read LIVE by
     /// the pill toggle (never cached). Defaults OFF (browsing is the common case); reset to OFF whenever the
     /// surface deactivates so reopening the table never starts in placement mode.
-    @Published var manualObscureMode: Bool = false
+    @Published var manualObscureMode: Bool = false {
+        didSet { AppSettings.storeManualObscureMode(manualObscureMode, defaults: settingsDefaults) }   // AH11
+    }
 
     /// Light Table "markers visible" — the floating tool pill's MARKERS toggle. SHARED across strip + loupe.
     /// Shows the obscuring FOOTPRINT (the marker stroke around where a face was caught) only; it NEVER reveals
     /// the face underneath (fail-closed, and distinct from the per-face "Show anyway" reveal). It gates the
     /// stroke's visibility, never a face's `isHidden`, so hiding markers can't un-obscure anyone. Read LIVE by
     /// the pill toggle. Defaults ON (the footprint is informative and privacy-safe).
-    @Published var showMarkers: Bool = true
+    @Published var showMarkers: Bool = true {
+        didSet { AppSettings.storeShowMarkers(showMarkers, defaults: settingsDefaults) }   // AH11
+    }
 
     private var pendingShred: Set<UUID> = []
     private let store: EncryptedPocketStore
+    /// Where the AH11 toggle persistence reads/writes — `.standard` in production, an injected throwaway suite
+    /// in the toggle tests so their default assertions stay isolated from one another.
+    private let settingsDefaults: UserDefaults
 
     /// The "Who is this?" teach collaborator (item 52, PROTOCOL §4.7) — the SAME `FaceCorrecting` the
     /// in-memory review tray drives, threaded here so the LIVE review surface (`LightTableInspectEditor`)
@@ -96,12 +102,17 @@ final class LightTableSession: ObservableObject {
          correction: (any FaceCorrecting)? = nil,
          rosterMembers: @escaping () -> [(id: UUID, name: String)] = { [] },
          obscurer: any ImageObscuring = SegmentationObscurer(),
-         manualCapture: ManualFaceCapture = ManualFaceCapture()) {
+         manualCapture: ManualFaceCapture = ManualFaceCapture(),
+         defaults: UserDefaults = .standard) {
         self.store = store
         self.correction = correction
         self.rosterMembersProvider = rosterMembers
         self.obscurer = obscurer
         self.manualCapture = manualCapture
+        self.settingsDefaults = defaults
+        // AH11 — seed the persisted toggle state so a relaunch restores what the user last left.
+        self.manualObscureMode = AppSettings.storedManualObscureMode(defaults: defaults)
+        self.showMarkers = AppSettings.storedShowMarkers(defaults: defaults)
     }
 
     /// Frames the surface should show — excludes those mid-undo-window. This is the WHOLE table (undecided
