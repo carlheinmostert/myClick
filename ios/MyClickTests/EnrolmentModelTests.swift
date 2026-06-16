@@ -1431,6 +1431,173 @@ final class EnrolmentModelTests: XCTestCase {
                        "exactly the one fresh sweep capture remains in the scoped set")
     }
 
+    // MARK: - Single-look recapture from the person card (item 3, the data-loss fix)
+
+    /// A captures-only seed for the single-look tests: a distinct embedding per capture (seed in slot 0) so
+    /// each survivor is identifiable by its vector, plus the labelled pose/variant/correction.
+    private func seededCapture(pose: String, variant: String?, isCorrection: Bool = false,
+                               seed: Float, score: Double = 0.9) -> QualityCapture {
+        var v = [Float](repeating: 0, count: 512); v[0] = seed
+        return QualityCapture(pose: pose, embedding: Embedding(values: v), score: score, yaw: 0, pitch: 0,
+                              variant: variant, occludesEyes: false, isCorrection: isCorrection)
+    }
+
+    func test_seedSingleLookRecapture_seedsTheGridCompleteAndEntersSinglePoseRedo() {
+        // The fix's core: seeding the scoped set back into the grid makes it read COMPLETE, so the otherwise
+        // empty-harvest stray-tap guard (finding 10) HONOURS the single-pose redo instead of declining it.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline, existingID: UUID(), name: "Annie")
+        model.countdownTickSeconds = tinyTick
+        let clock = TestClock(); model.now = clock.read
+
+        // A full bare base set (one capture per cell) is the existing person.
+        let existing = EnrolmentModel.allPoses.enumerated().map {
+            seededCapture(pose: $1.name, variant: nil, seed: Float($0 + 1))
+        }
+        model.seedSingleLookRecapture(existing: existing, variant: nil, pose: .left)
+        drainMain()
+
+        // The redo is HONOURED (not the empty-harvest no-op): the model is hunting exactly the tapped look.
+        XCTAssertEqual(model.phase, .recapturing(.left),
+                       "a card tile tap on a complete seeded set enters the single-pose redo")
+        // Every OTHER look survives in the live grid; only the tapped one is dropped to be re-hunted.
+        let captures = model.currentPerson()?.captures ?? []
+        XCTAssertFalse(captures.contains { $0.pose == "left" },
+                       "the tapped look is dropped (it is being re-recorded)")
+        XCTAssertEqual(captures.count, EnrolmentModel.allPoses.count - 1,
+                       "every other look in the set is preserved while the one is redone")
+    }
+
+    func test_seedSingleLookRecapture_redoReplacesOnlyThatLook_keepsAllOtherLooksAndSets() {
+        // THE INVARIANT (item 3): a single-look redo replaces EXACTLY the tapped look and preserves every
+        // other look in the set AND every other set — no clobber, no count drop. Seed a person with a full
+        // bare set, a full "reading glasses" set, and a deliberate correction; redo ONE bare look; commit.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline, existingID: UUID(), name: "Annie")
+        model.countdownTickSeconds = tinyTick
+        let clock = TestClock(); model.now = clock.read
+
+        var existing: [QualityCapture] = []
+        // Bare base set: one capture per cell. Identity is tracked by the capture `id` (the embedding is L2
+        // -normalised on init, so a single-non-zero seed normalises to 1.0 and can't distinguish captures —
+        // the stable `id` is the right identity handle, and the one the sidecar lifecycle keys on anyway).
+        for (i, pose) in EnrolmentModel.allPoses.enumerated() {
+            existing.append(seededCapture(pose: pose.name, variant: nil, seed: Float(i + 1)))
+        }
+        let oldLeftID = existing.first { $0.variant == nil && $0.pose == "left" }!.id
+        let oldRightID = existing.first { $0.variant == nil && $0.pose == "right" }!.id
+        // Reading-glasses set: one capture per cell.
+        for (i, pose) in EnrolmentModel.allPoses.enumerated() {
+            existing.append(seededCapture(pose: pose.name, variant: "reading glasses", seed: Float(i + 21)))
+        }
+        let oldGlassesStraightID = existing.first { $0.variant == "reading glasses" && $0.pose == "straight" }!.id
+        // A deliberate correction on the bare `.straight` cell — must survive untouched (finding 8).
+        existing.append(seededCapture(pose: "straight", variant: nil, isCorrection: true, seed: 99))
+        let oldCorrectionID = existing.first { $0.isCorrection }!.id
+
+        let beforeBare = existing.filter { $0.variant == nil && !$0.isCorrection }.count          // 10
+        let beforeGlasses = existing.filter { $0.variant == "reading glasses" }.count             // 10
+        let beforeCorrections = existing.filter { $0.isCorrection }.count                         // 1
+
+        model.seedSingleLookRecapture(existing: existing, variant: nil, pose: .left)
+        drainMain()
+        // Arm + redo the one look. The fresh capture carries a BRAND-NEW id, so we can prove it REPLACED the
+        // old `.left` (whose id is gone) rather than added a duplicate.
+        arm(model)
+        captureSlot(model, clock, pipeline, pose: .left)
+        drainMain()
+
+        let after = model.finishedPerson()?.captures ?? model.currentPerson()?.captures ?? []
+
+        // Counts: every set holds the same number of looks as before — no drop, no duplication.
+        XCTAssertEqual(after.filter { $0.variant == nil && !$0.isCorrection }.count, beforeBare,
+                       "the bare set still has all its looks (the redone one replaced, not added)")
+        XCTAssertEqual(after.filter { $0.variant == "reading glasses" }.count, beforeGlasses,
+                       "the reading-glasses set survives untouched")
+        XCTAssertEqual(after.filter { $0.isCorrection }.count, beforeCorrections,
+                       "the deliberate correction survives a single-look redo (finding 8)")
+
+        // Identity (by stable capture id): the bare `.left` look is a NEW capture (the old id is gone); every
+        // OTHER look — bare, glasses, and the correction — keeps its original id, untouched.
+        let newLeft = after.first { $0.variant == nil && !$0.isCorrection && $0.pose == "left" }
+        XCTAssertNotNil(newLeft, "the redone bare `.left` look is present")
+        XCTAssertNotEqual(newLeft?.id, oldLeftID, "the bare `.left` look was REPLACED (a new capture id)")
+        XCTAssertFalse(after.contains { $0.id == oldLeftID }, "the old `.left` capture is gone, not duplicated")
+        XCTAssertTrue(after.contains { $0.id == oldRightID },
+                      "an untouched bare look keeps its original capture id")
+        XCTAssertTrue(after.contains { $0.id == oldCorrectionID },
+                      "the correction keeps its original capture id")
+        XCTAssertTrue(after.contains { $0.id == oldGlassesStraightID },
+                      "the other set's looks keep their original capture ids")
+    }
+
+    func test_seedSingleLookRecapture_redoOfAVariantSet_keepsBareAndOtherSets() {
+        // Symmetric to the bare-set test: redoing one look of a VARIANT set keeps the bare set and any other
+        // variant untouched, and re-tags the replacement with that variant's eyewear context.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline, existingID: UUID(), name: "Annie")
+        model.countdownTickSeconds = tinyTick
+        let clock = TestClock(); model.now = clock.read
+
+        var existing: [QualityCapture] = []
+        for (i, pose) in EnrolmentModel.allPoses.enumerated() {
+            existing.append(seededCapture(pose: pose.name, variant: nil, seed: Float(i + 1)))
+        }
+        for (i, pose) in EnrolmentModel.allPoses.enumerated() {
+            existing.append(seededCapture(pose: pose.name, variant: "reading glasses", seed: Float(i + 21)))
+        }
+        let oldGlassesStraightID = existing.first { $0.variant == "reading glasses" && $0.pose == "straight" }!.id
+        let bareStraightID = existing.first { $0.variant == nil && $0.pose == "straight" }!.id
+
+        model.seedSingleLookRecapture(existing: existing, variant: "reading glasses", pose: .straight)
+        drainMain()
+        arm(model)
+        captureSlot(model, clock, pipeline, pose: .straight)
+        drainMain()
+
+        let after = model.finishedPerson()?.captures ?? model.currentPerson()?.captures ?? []
+        XCTAssertEqual(after.filter { $0.variant == nil }.count, EnrolmentModel.allPoses.count,
+                       "the bare set survives a variant-set single-look redo untouched")
+        XCTAssertEqual(after.filter { $0.variant == "reading glasses" }.count, EnrolmentModel.allPoses.count,
+                       "the variant set keeps all its looks (the redone one replaced, not added)")
+        // Identity (by id): the bare `.straight` look is UNTOUCHED, the variant `.straight` was REPLACED with a
+        // fresh capture (new id), and that replacement is tagged with its variant.
+        XCTAssertTrue(after.contains { $0.id == bareStraightID },
+                      "the bare `.straight` look is untouched when a variant `.straight` is redone")
+        let newGlassesStraight = after.first { $0.variant == "reading glasses" && $0.pose == "straight" }
+        XCTAssertNotNil(newGlassesStraight, "the redone variant look is present and tagged with its variant")
+        XCTAssertNotEqual(newGlassesStraight?.id, oldGlassesStraightID,
+                          "the variant `.straight` look was REPLACED (a new capture id)")
+        XCTAssertFalse(after.contains { $0.id == oldGlassesStraightID },
+                       "the old variant `.straight` capture is gone, not duplicated")
+    }
+
+    func test_seedSingleLookRecapture_leavingWithoutRedo_losesNothing() {
+        // FAIL-CLOSED on cancel: if the operator opens the single-look redo and leaves WITHOUT capturing, the
+        // seeded set is exactly the original — no look and no set is lost.
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let model = EnrolmentModel(pipeline: pipeline, existingID: UUID(), name: "Annie")
+        model.countdownTickSeconds = tinyTick
+        let clock = TestClock(); model.now = clock.read
+
+        var existing: [QualityCapture] = []
+        for (i, pose) in EnrolmentModel.allPoses.enumerated() {
+            existing.append(seededCapture(pose: pose.name, variant: nil, seed: Float(i + 1)))
+        }
+        existing.append(seededCapture(pose: "straight", variant: "sunglasses", seed: 50))
+        let beforeCount = existing.count
+
+        model.seedSingleLookRecapture(existing: existing, variant: nil, pose: .left)
+        drainMain()
+        // The tapped look is momentarily dropped while hunting; the saved person on a CANCEL must still carry
+        // every preserved look (other sets) plus every still-seated look in the scoped set.
+        let onCancel = model.currentPerson()?.captures ?? []
+        XCTAssertEqual(onCancel.count, beforeCount - 1,
+                       "only the in-flight redone look is momentarily absent; nothing else is lost on cancel")
+        XCTAssertTrue(onCancel.contains { $0.variant == "sunglasses" },
+                      "the other set is fully preserved if the redo is cancelled")
+    }
+
     // MARK: - Add-a-look inline rename (item 53)
 
     func test_renameActiveVariant_renamesTheScopedNewLook() {

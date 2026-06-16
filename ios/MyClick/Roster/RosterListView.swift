@@ -391,15 +391,13 @@ struct PersonDetailView: View {
             crops = [:]
             expandedCell = nil
         }
-        // The scoped recapture for the SELECTED set, pushed programmatically so every entry point — the
-        // whole-set Recapture row, a tap on a compass pose tile (item 53, pre-targeting that one look), and
-        // Re-take on an expanded contested cell — shares one destination.
-        //
-        // A pose-tile tap pre-targets that look via `targetingPose`. Under the fresh-harvest guard that
-        // gracefully declines (the finding-10 stray-tap no-op, kept by design) and the operator re-records
-        // the scoped set's looks the normal way; the new pictures land back in their slots. Pre-targeting a
-        // single pose against an empty grid fights the state machine, so we never invent a new one — the
-        // tile tap deterministically lands inside the right set's sweep.
+        // The recapture for the SELECTED set, pushed programmatically so every entry point — the whole-set
+        // Recapture row, a tap on a compass pose tile (item 53), and Re-take on an expanded contested cell —
+        // shares one destination. The `recaptureTargetPose` value decides which kind:
+        //   - nil  (whole-set Recapture row) -> redo every look in the set, keep every OTHER set.
+        //   - pose (a tile tap / contested Re-take) -> redo JUST that one look via `seedSingleLookRecapture`:
+        //     the scoped set is seeded complete and only the tapped look is re-hunted, so every other look and
+        //     every other set ride through untouched — the same no-data-loss outcome as a review-grid cell tap.
         .navigationDestination(isPresented: $startScopedRecapture) {
             EnrolmentView(pipeline: pipeline,
                           recapturing: person,
@@ -655,9 +653,11 @@ struct PersonDetailView: View {
         .accessibilityIdentifier(Self.tileIdentifier(pose: pose))
     }
 
-    /// Per-tile recapture (item 53): pre-target the tapped look and push the scoped recapture for the
-    /// selected set. Under the fresh-harvest guard the single-pose pre-target gracefully declines (kept by
-    /// design); the operator re-records the set's looks and the new picture lands back in this slot.
+    /// Per-tile recapture (item 53, the data-loss fix): target the tapped look and push the recapture for the
+    /// selected set. The non-nil `recaptureTargetPose` routes the destination's `EnrolmentView` into
+    /// `seedSingleLookRecapture`, which seeds the set complete and re-records ONLY this look — every other
+    /// look in the set and every other set survive untouched (no whole-set overwrite, no data loss). DISTINCT
+    /// from the whole-set "Recapture <set> looks" row, which clears the target to nil to redo them all.
     private func recaptureTile(_ pose: EnrolmentPose) {
         Haptics.tap()
         recaptureTargetPose = pose
@@ -912,9 +912,10 @@ struct PersonDetailView: View {
             HStack(alignment: .top, spacing: 20) {
                 seatColumn(seat: sweep,
                            caption: "Enrolled · \(Self.plainDate(sweep.capturedAt) ?? "date not recorded")") {
-                    // Re-take re-records this pose by re-running the selected set's scoped pass (see the
-                    // navigationDestination comment: single-pose pre-targeting fights the state machine).
+                    // Re-take redoes JUST this one look (item 3): pre-target this cell's pose so the deferred
+                    // recapture seeds the set complete and hunts only it — every other look and set survive.
                     Button {
+                        recaptureTargetPose = cell.pose
                         pendingRecapture = true
                         expandedCell = nil
                     } label: {

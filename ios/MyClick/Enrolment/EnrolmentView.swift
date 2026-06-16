@@ -109,12 +109,12 @@ struct EnrolmentView: View {
     /// base set; a variant name re-records just that eyewear set. Either way every OTHER set is preserved
     /// untouched and merged back, so a recapture replaces only the chosen set — never the old full-overwrite.
     ///
-    /// `targetingPose` is the person-card pose-tile tap (item 53): the look the operator tapped to redo. It
-    /// is a BEST-EFFORT pre-target — `scopeRecapture` re-arms the session into a fresh empty-grid harvest,
-    /// where `recapture(pose)` is deliberately a no-op (the mid-harvest stray-tap guard, finding 10), so a
-    /// pre-target there gracefully DECLINES and the operator re-records the scoped set's looks the normal
-    /// way. We keep the call (never invent a new single-pose state machine) so the intent is explicit and
-    /// the tile tap always lands inside the right set's sweep; nil for the whole-set recapture row.
+    /// `targetingPose` is the person-card pose-tile tap (item 53): the SINGLE look the operator tapped to redo.
+    /// When set, the session redoes EXACTLY that one look and keeps every other look in the set AND every
+    /// other set — the identical outcome of a review-grid cell tap — via `seedSingleLookRecapture`, which
+    /// seeds the scoped set's existing sweeps back into the grid (so `recapture(pose)` is honoured, not the
+    /// empty-harvest no-op) and preserves everything else aside to merge back with NO data loss. When nil the
+    /// init runs the WHOLE-SET `scopeRecapture` instead (the "Recapture bare looks" row's redo-them-all).
     /// `addingNewLook` distinguishes the ADD-A-LOOK journey (item 53) from a plain whole-set recapture. When
     /// true the session was scoped to a brand-NEW variant minted with a default name, so the journey's first
     /// screen surfaces that LOOK name under a dashed underline for inline rename (house rule: mint-with-default,
@@ -129,12 +129,16 @@ struct EnrolmentView: View {
          onSave: @escaping (EnrolledPerson) -> Void) {
         let m = EnrolmentModel(pipeline: pipeline, existingID: person.id, name: person.name,
                                sidecars: sidecars)
-        // Scope the session to the chosen set before the camera arms: preserve the other sets aside and point
-        // the fresh pass at this set's eyewear context so the replacements are tagged identically.
-        m.scopeRecapture(existing: person.captures, variant: variant)
-        // Best-effort pre-target the tapped look. Under the fresh-harvest guard this gracefully declines
-        // (kept by design); when the set is later complete the same machinery honours a single-look redo.
-        if let targetingPose { m.recapture(targetingPose) }
+        if let targetingPose {
+            // SINGLE-LOOK redo (a card pose-tile tap): seed the scoped set complete + preserve everything
+            // else, then drop+hunt just this look. Reuses the review-grid single-slot machinery — no whole-set
+            // overwrite, no data loss.
+            m.seedSingleLookRecapture(existing: person.captures, variant: variant, pose: targetingPose)
+        } else {
+            // WHOLE-SET redo (the "Recapture <set> looks" row): re-record every look in the scoped set, keep
+            // every OTHER set untouched. The fresh empty-grid harvest, where the finding-10 guard stays intact.
+            m.scopeRecapture(existing: person.captures, variant: variant)
+        }
         _model = StateObject(wrappedValue: m)
         self.isNameTaken = { _, _ in false }   // same person; their own name is not a clash
         self.addingNewLook = addingNewLook

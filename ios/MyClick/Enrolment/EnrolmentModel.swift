@@ -700,6 +700,69 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
     }
 
+    /// Seed a SINGLE-LOOK recapture from the person card (item 53, the data-loss fix). A card pose-tile tap
+    /// must redo EXACTLY that one look and keep every other look in the set AND every other set — the
+    /// identical outcome a review-grid cell tap gives. Plain `scopeRecapture` cannot do this: it drops the
+    /// scoped set's sweeps and re-arms an EMPTY grid, where `recapture(pose)` is the mid-harvest stray-tap
+    /// no-op (finding 10), so a tile tap there forced a whole-set redo.
+    ///
+    /// The fix reuses the EXISTING single-slot machinery instead of inventing a new state machine: we SEED
+    /// the scoped set's sweep captures back into the per-slot grid so it reads COMPLETE, put the model at
+    /// `.review` (where `recapture(pose)` is honoured AND its commit returns to review — the review-grid
+    /// contract), preserve every OTHER capture aside (other sets + this set's deliberate corrections) so they
+    /// ride untouched into the saved person, then drop+hunt just `pose`. The seeded grid means the
+    /// finding-10 guard stays intact for the genuine empty-harvest stray-tap case — this path simply isn't
+    /// empty.
+    ///
+    /// - Parameters:
+    ///   - existing: the existing person's full capture set (every set), read once to split.
+    ///   - variant: which set the tapped tile belongs to (`nil` = the bare base set).
+    ///   - pose: the look the operator tapped to redo.
+    func seedSingleLookRecapture(existing: [QualityCapture], variant: String?, pose: EnrolmentPose) {
+        // The scoped set's SWEEP captures seed the grid (one per pose; the best wins a slot if a set ever
+        // carried duplicates). Everything else — other sets, and this set's deliberate corrections (which
+        // always carry variant=nil; finding 8) — is preserved aside and merged back at save time, exactly
+        // like `scopeRecapture`'s preserved pool. The eyes-occluded bit rides from the scoped set so the
+        // one re-recorded look is tagged identically to the looks it sits beside.
+        var seeded: [EnrolmentPose: QualityCapture] = [:]
+        for capture in existing where capture.variant == variant && !capture.isCorrection {
+            guard let slot = EnrolmentPose.allCases.first(where: { $0.name == capture.pose }) else { continue }
+            // Keep the best (highest score) if a set somehow carried two sweeps for one pose.
+            if let held = seeded[slot], held.score >= capture.score { continue }
+            seeded[slot] = capture
+        }
+        let preserved = existing.filter { $0.variant != variant || $0.isCorrection }
+        let occludes = existing.first { $0.variant == variant }?.occludesEyes ?? false
+        lock.lock()
+        preservedCaptures = preserved
+        completedCaptures.removeAll()   // preserved sets ride alongside; nothing is banked
+        captures = seeded               // the grid reads COMPLETE, so `recapture(pose)` is honoured
+        reviews.removeAll()             // seeded captures carry no in-session snapshot (they came from disk)
+        completedReviews.removeAll()
+        windowStats.removeAll()
+        captureWindow = nil
+        workingVariant = variant
+        workingOccludesEyes = occludes
+        workingPhase = .review          // at review: `recapture(pose)` is honoured and its commit returns here
+        qualityStreak = 0
+        framesSinceProgress = 0
+        clearSubjectLockStateLocked()
+        recaptureCameFromReview = false
+        lock.unlock()
+        DispatchQueue.main.async {
+            self.activeVariant = variant
+            self.completedVariants = []
+            self.thumbnails = [:]
+            self.completedThumbnails = [:]
+            self.phase = .review
+            self.subjectLockLost = false
+        }
+        // Now drop + hunt just the tapped look. From `.review` this is honoured (not the empty-harvest
+        // no-op), records `recaptureCameFromReview = true`, and on commit returns to review with the one
+        // fresh capture in place and every seeded + preserved capture intact.
+        recapture(pose)
+    }
+
     /// Rename the ACTIVE variant pass in place (item 53 — the add-a-look journey's inline look-name edit). The
     /// add-a-look journey scopes a recapture to a NEW variant minted with a default name ("New look"); the
     /// journey's first screen surfaces that name under a dashed underline, and committing the edit calls here so
