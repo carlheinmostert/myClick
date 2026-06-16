@@ -5,21 +5,6 @@ import RecognitionKit
 struct MyClickApp: App {
     @StateObject private var viewfinder = ViewfinderModel()
     @StateObject private var settings = AppSettings()
-    // Placeholder affordance for the future "Clicks" feature (issue #71). The icon ships now to signal
-    // the shared-face-data direction; tapping it just shows a "coming soon" note. No Clicks feature is
-    // built yet — that is a separate, larger track.
-    @State private var showClicksComingSoon = false
-
-    /// Match threshold for the enrolment-side RosterListView pipeline. Production reads the calibrated
-    /// `Matcher.defaultThreshold` constant; developer builds read the live Settings > Developer slider
-    /// override so enrolment matching tracks the same value as the camera. Dev branch compiled out of release.
-    private var rosterMatchThreshold: Double {
-        #if MYCLICK_DEVELOPER
-        settings.effectiveMatchThreshold
-        #else
-        RecognitionConfig.default.matchThreshold
-        #endif
-    }
 
     var body: some Scene {
         WindowGroup {
@@ -102,90 +87,19 @@ struct MyClickApp: App {
     private var mainScene: some View {
             NavigationStack {
                 ViewfinderView(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
-                    // No coral anywhere (issue #135). The top-right People / Clicks / Settings glyphs
-                    // sit on a transparent nav bar over the dark camera preview, so they are tinted plain
-                    // white to match the rest of the viewfinder chrome (flip button, shutter stroke, build
-                    // readout). White, not a new accent — the signature colour is still pending the brand
-                    // sprint and must never be coral.
+                    // No coral anywhere (issue #135). The viewfinder's People / Clicks / Settings glyphs are
+                    // tinted plain white to match the rest of the viewfinder chrome (flip button, shutter
+                    // stroke, build readout). White, not a new accent — the signature colour is still pending
+                    // the brand sprint and must never be coral.
                     .tint(.white)
-                    // Hide the People / Clicks / Settings chrome while the Light Table review surface is up
-                    // (issue #153, Carl): that nav bar floats above the full-screen review overlay, so it
-                    // must disappear when the table warms in and return when it powers off. Driven by the
-                    // model's `showReview`, which flips inside the same warm-up / warm-down animation.
-                    .toolbar(viewfinder.showReview ? .hidden : .visible, for: .navigationBar)
-                    .toolbar {
-                        // ONE nav-bar item holding all three glyphs in a tight HStack (Carl, build 465):
-                        // three separate `ToolbarItem`s were spaced ~22pt apart by the system, which read as a
-                        // loose, drifting cluster. Collapsing them into a single trailing item with an
-                        // `HStack(spacing: 8)` cuts the gaps by roughly two-thirds while keeping each glyph's
-                        // own tap target, destination, and counter-rotation. Not floating — still a normal
-                        // nav-bar cluster, just denser.
-                        ToolbarItem(placement: .topBarTrailing) {
-                            HStack(spacing: 8) {
-                                NavigationLink {
-                                    RosterListView(
-                                        store: viewfinder.store,
-                                        // Production: the calibrated `Matcher.defaultThreshold` constant via
-                                        // RecognitionConfig. Developer builds: the live Settings > Developer
-                                        // slider override, so enrolment-side matching tracks the same value the
-                                        // camera uses. The override branch is compiled out of release.
-                                        pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
-                                        onChange: { viewfinder.refreshRoster() }
-                                    )
-                                } label: {
-                                    // Icon-only People glyph (issue #9, Carl: both orientations). The old
-                                    // "People" Text clipped when counter-rotated inside the fixed-width nav-bar
-                                    // chip (build 55). An SF Symbol fits its square slot cleanly at any rotation,
-                                    // so the clip disappears by construction and it stays consistent with the
-                                    // build-56 rule (glyphs counter-rotate, text labels don't). Counter-rotated
-                                    // via the shared glyphRotation so it stays upright as the device turns.
-                                    Image(systemName: "person.2")
-                                        .rotationEffect(viewfinder.glyphRotation)
-                                        .animation(.easeInOut(duration: 0.25), value: viewfinder.glyphRotation)
-                                }
-                                .accessibilityLabel("People")
-
-                                // "Clicks" entry point (issue #71). Sits next to People and signals the future
-                                // shared-face-data "Clicks" feature. Placeholder only — tapping it shows a
-                                // "coming soon" note rather than opening anything, since no Clicks feature is
-                                // built yet. Glyph counter-rotates like the rest of the chrome (build-56 rule).
-                                Button {
-                                    showClicksComingSoon = true
-                                } label: {
-                                    Image(systemName: "person.line.dotted.person")
-                                        .rotationEffect(viewfinder.glyphRotation)
-                                        .animation(.easeInOut(duration: 0.25), value: viewfinder.glyphRotation)
-                                }
-                                .accessibilityLabel("Clicks")
-                                .accessibilityHint("Shared face-data circles. Coming soon.")
-
-                                NavigationLink {
-                                    // SettingsView's developer section (MYCLICK_DEVELOPER only) needs the live
-                                    // RosterStore so "Export roster" dumps exactly what's enrolled now — hand it
-                                    // the SAME shared store the recognition pipeline reads (viewfinder.store).
-                                    // The init parameter only exists under the flag, so the call site is gated
-                                    // to match: public release builds get the parameterless SettingsView.
-                                    #if MYCLICK_DEVELOPER
-                                    SettingsView(settings: settings, rosterStore: viewfinder.store)
-                                    #else
-                                    SettingsView(settings: settings)
-                                    #endif
-                                } label: {
-                                    Image(systemName: "gearshape")
-                                        .rotationEffect(viewfinder.glyphRotation)
-                                        .animation(.easeInOut(duration: 0.25), value: viewfinder.glyphRotation)
-                                }
-                                .accessibilityLabel("Settings")
-                            }
-                        }
-                    }
-                    // Placeholder "coming soon" note for the Clicks icon (issue #71). Plain, honest copy
-                    // in the founder voice; no feature behind it yet.
-                    .alert("Clicks", isPresented: $showClicksComingSoon) {
-                        Button("OK", role: .cancel) {}
-                    } message: {
-                        Text("Clicks — shared circles of people who recognise each other's children — are coming soon.")
-                    }
+                    // Layer 1 (floating tool pill): the People / Clicks / Settings chrome no longer lives on a
+                    // system nav bar. That full-width bar sat above the draggable FloatingToolPill and ATE the
+                    // pill's touches when the pill was dragged into the top band — trapping it there across
+                    // launches (the position persists). The chrome now renders as fixed floating chips INSIDE
+                    // ViewfinderView (an overlay below the pill), so we hide the root nav bar ALWAYS. This also
+                    // shrinks the root content's top safe-area inset to just the Dynamic Island. Pushed screens
+                    // (People / Settings) are separate pushed views and keep their own nav bars + back buttons.
+                    .toolbar(.hidden, for: .navigationBar)
             }
             // Inject app settings into the whole navigation stack so destinations pushed from the toolbar
             // (People -> Enroll) can read the gated developer readout flag via @EnvironmentObject.
