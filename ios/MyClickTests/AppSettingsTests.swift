@@ -143,6 +143,25 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(AppSettings.storedPauseDetectionDuringBurst(defaults: d))
     }
 
+    // Spoken pose prompts DEFAULT ON: the voice is most needed exactly where the screen is useless
+    // (front-camera self-enrolment), so a fresh install ships with it enabled. An absent UserDefaults key
+    // must NOT read back as false (UserDefaults.bool's default), which would ship the voice off.
+    func test_spokenPosePromptsDefaultsTrue() {
+        XCTAssertTrue(AppSettings(defaults: suite()).spokenPosePrompts)
+        XCTAssertTrue(AppSettings.spokenPosePromptsDefault)
+    }
+
+    // The toggle persists across instances (UserDefaults-backed), so a flip survives relaunch.
+    func test_spokenPosePromptsPersistsAcrossInstances() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.spokenPosePrompts = false
+        XCTAssertFalse(AppSettings(defaults: d).spokenPosePrompts)
+        let b = AppSettings(defaults: d)
+        b.spokenPosePrompts = true
+        XCTAssertTrue(AppSettings(defaults: d).spokenPosePrompts)
+    }
+
     #if MYCLICK_DEVELOPER
     // The dev-only threshold override seeds from the calibrated constant on first run (an absent key must
     // NOT read back as 0.0, which would be a nonsense threshold), and `effectiveMatchThreshold` mirrors it.

@@ -79,6 +79,14 @@ struct EnrolmentView: View {
     /// The Retake action lives on this expanded view and applies to the SELECTED set.
     @State private var expandedPose: EnrolmentPose?
 
+    /// The on-device voice that reads each guided-capture prompt aloud (pose nudge, "Find <name> again",
+    /// the get-ready countdown), so the instruction lands by ear when the operator can't see the screen —
+    /// especially front-camera self-enrolment. Held for the view's life; activated on appear, fed every
+    /// prompt-stream change, deactivated on disappear. Inert when the `spokenPosePrompts` setting is off or
+    /// VoiceOver is running. `@State` because it is a reference type that is not an `ObservableObject` (it
+    /// publishes nothing the view needs to observe — it only consumes the model's published stream).
+    @State private var voice = EnrolmentVoice()
+
     /// The selector token for the bare base set (its variant is `nil`, which the token must not be).
     private static let baseSetToken = "\u{0000}base"
 
@@ -209,6 +217,12 @@ struct EnrolmentView: View {
             // it directly; `model.activeVariant` then catches up to the same value a runloop later. A later inline
             // rename still commits through `renameActiveVariant` (no Save button).
             if addingNewLook, editedLookName.isEmpty { editedLookName = scopedLookName }
+            // Spoken pose prompts (whole guided sweep — initial enrolment and recapture, both cameras).
+            // Honour the persisted toggle, then begin a fresh speaking session: `activate` forgets any prior
+            // prompt so the first one always speaks, and lazily claims the audio session.
+            voice.setEnabled(settings.spokenPosePrompts)
+            voice.activate()
+            speakCurrentPrompt()
         }
         // Commit the inline LOOK name when its field loses focus (no Save button — house rule).
         .onChange(of: lookNameFocused) { _, focused in
@@ -217,6 +231,19 @@ struct EnrolmentView: View {
         .onChange(of: settings.captureThreshold) { _, newValue in
             model.setCaptureThreshold(newValue)
         }
+        // Spoken pose prompts: mute/unmute live when the Settings toggle flips, without leaving enrolment.
+        .onChange(of: settings.spokenPosePrompts) { _, on in
+            voice.setEnabled(on)
+            if on { voice.activate(); speakCurrentPrompt() }
+        }
+        // Feed the voice every change in the model's published prompt stream. A prompt is spoken ONCE per
+        // distinct change (the pure `SpeechGate` dedupes), with a new pose cancelling/replacing the prior
+        // utterance — no per-frame babble. Driving it from `onChange` (not the camera queue) means it only
+        // fires when a published value actually changes.
+        .onChange(of: model.nudge) { _, _ in speakCurrentPrompt() }
+        .onChange(of: model.subjectLockLost) { _, _ in speakCurrentPrompt() }
+        .onChange(of: model.countdown) { _, _ in speakCurrentPrompt() }
+        .onChange(of: model.name) { _, _ in speakCurrentPrompt() }
         // Auto-save trigger #1 (completion / retake-return): when the flow reaches review — all cells
         // filled, or a re-taken cell refilled — commit the person immediately. Idempotent upsert.
         // Any phase change also resets the review set selector to follow the ACTIVE set and closes an
@@ -232,7 +259,20 @@ struct EnrolmentView: View {
         .onDisappear {
             commit()
             model.stop()
+            // Stop any in-flight utterance and release the (ducking) audio session as the sweep is left.
+            voice.deactivate()
         }
+    }
+
+    /// Push the model's CURRENT published prompt signals into the voice coordinator, which resolves them to
+    /// a single prompt and speaks it only if it CHANGED from the last spoken one (the `SpeechGate` dedupe).
+    /// Called from every prompt-stream `onChange` and once on appear, so the spoken line always tracks the
+    /// on-screen one without per-frame chatter.
+    private func speakCurrentPrompt() {
+        voice.update(countdown: model.countdown,
+                     subjectLockLost: model.subjectLockLost,
+                     name: model.name,
+                     nudge: model.nudge)
     }
 
     // MARK: - Auto-save (no Confirm button)

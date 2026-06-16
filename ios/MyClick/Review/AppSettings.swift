@@ -23,6 +23,7 @@ final class AppSettings: ObservableObject {
     private static let pauseDetectionDuringBurstKey = "pauseDetectionDuringBurst"
     private static let showPeakMemoryKey = "showPeakMemory"
     private static let pillRestsKey = "pillRests"
+    private static let spokenPosePromptsKey = "spokenPosePrompts"
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
     private static let minFaceRatioOverrideKey = "minFaceRatioOverride"
@@ -38,6 +39,13 @@ final class AppSettings: ObservableObject {
     /// fresh install gets it ON. Turning it OFF restores the old every-burst-runs-detection behaviour (the
     /// A/B baseline). A constant so the default lives in one place and the "absent key" seed below matches it.
     static let pauseDetectionDuringBurstDefault: Bool = true
+
+    /// The default for spoken pose prompts during guided enrolment. DEFAULT TRUE: the voice is most needed
+    /// exactly where the screen is useless — front-camera self-enrolment, where the operator can't see the
+    /// instruction while their head turns — so a fresh install gets it ON. The coordinator further defers
+    /// to VoiceOver (never doubles the system screen reader) at runtime; this is only the user-facing
+    /// preference. A constant so the default lives in one place and the "absent key" seed below matches it.
+    static let spokenPosePromptsDefault: Bool = true
 
     /// The review next-card style. Standardised on Exposé (issue #71): the "Next-card style" setting was
     /// removed, so this is now a fixed value rather than a stored/user-selectable preference.
@@ -121,6 +129,19 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(try? JSONEncoder().encode(pillRests), forKey: Self.pillRestsKey) }
     }
 
+    /// Spoken pose prompts during guided enrolment. When TRUE (the default), the on-device voice reads each
+    /// guided-capture prompt aloud — the pose nudge, the "Find <name> again" subject-lost line, and the
+    /// get-ready countdown — so the instruction lands by ear when the operator's head is turned away from the
+    /// screen (especially front-camera self-enrolment). Output-only, fully on-device (`AVSpeechSynthesizer`),
+    /// no network, nothing persisted; the coordinator additionally stays silent whenever VoiceOver is running
+    /// so the system screen reader is never doubled. Applies to the WHOLE guided sweep — initial enrolment and
+    /// recapture, both cameras — off the same prompt stream. A production setting (ships in every build).
+    /// Seeds from `spokenPosePromptsDefault` (TRUE) on a fresh install; UserDefaults-backed (survives relaunch)
+    /// and `@Published` so a live flip mutes/unmutes the voice without leaving and re-entering enrolment.
+    @Published var spokenPosePrompts: Bool {
+        didSet { defaults.set(spokenPosePrompts, forKey: Self.spokenPosePromptsKey) }
+    }
+
     #if MYCLICK_DEVELOPER
     /// Developer-only: a live override for the recognition match cut-off, surfaced as a slider in
     /// Settings > Developer. Lets Carl tune the threshold on-device without a rebuild. UserDefaults-backed
@@ -181,6 +202,14 @@ final class AppSettings: ObservableObject {
             self.pauseDetectionDuringBurst = Self.pauseDetectionDuringBurstDefault
         } else {
             self.pauseDetectionDuringBurst = defaults.bool(forKey: Self.pauseDetectionDuringBurstKey)
+        }
+        // Absent key -> the TRUE default (UserDefaults.bool returns false for a missing key, which would
+        // ship the voice OFF on every fresh install — the opposite of the intended default), so seed
+        // explicitly from the constant on first run.
+        if defaults.object(forKey: Self.spokenPosePromptsKey) == nil {
+            self.spokenPosePrompts = Self.spokenPosePromptsDefault
+        } else {
+            self.spokenPosePrompts = defaults.bool(forKey: Self.spokenPosePromptsKey)
         }
         #if MYCLICK_DEVELOPER
         // Absent key -> use the calibrated default (UserDefaults.double returns 0.0 for a missing key,
