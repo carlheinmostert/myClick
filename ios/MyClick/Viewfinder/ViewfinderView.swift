@@ -1,4 +1,5 @@
 import SwiftUI
+import RecognitionKit
 
 /// Live white markers over the recognised faces in the viewfinder (the "trust display"). For each
 /// recognised face it maps the face rect (image-pixel coords) to the on-screen scaledToFit rect via
@@ -45,6 +46,10 @@ struct ViewfinderView: View {
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
     @State private var showError = false
+    // Placeholder affordance for the future "Clicks" feature (issue #71). The icon ships now to signal the
+    // shared-face-data direction; tapping it just shows a "coming soon" note. No Clicks feature is built yet —
+    // that is a separate, larger track. Moved here off the old system nav bar in Layer 1 (floating tool pill).
+    @State private var showClicksComingSoon = false
     // `showReview` now lives on the model (so the app-level nav bar can hide while the Light Table is up).
     // Async pipeline (issue #40): opacity of the white shutter-blink overlay. Driven by `model.shutterFlash`
     // (bumped at the press instant): we snap it to ~0.85 and animate back to 0, so every press gives an
@@ -68,7 +73,12 @@ struct ViewfinderView: View {
     /// to the full glass and reports the TRUE insets on device too), and thread them down into `LightTableView` →
     /// the loupe, so the loupe's exit xmark + frame chip + film region inset by the REAL safe edges on a real
     /// device instead of collapsing under the Dynamic Island.
-    @State private var deviceSafeArea: EdgeInsets = EdgeInsets()
+    // Seeded with a realistic modern-iPhone estimate (Dynamic Island top, home-indicator bottom) rather than
+    // zero, so the FIRST render already has a sane value. The root reader below overwrites it with the device-
+    // true insets on appear. Layer 1 made `pillSafeFrame` inset its top by this value to keep the tool pill below
+    // the island; a zero seed would let the pill's top guard read 0 for one frame and twitch on launch, so we
+    // start from a close estimate and let the reader correct it (imperceptibly) within the first layout pass.
+    @State private var deviceSafeArea: EdgeInsets = EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
 
     /// THE DEVICE-TRUE SCREEN SIZE, captured at the same viewfinder ROOT as `deviceSafeArea` (issue #153 item 22
     /// — the loupe horizontal-overflow device bug). The loupe's own nested GeometryReader doesn't only lie about
@@ -148,26 +158,119 @@ struct ViewfinderView: View {
     /// `processingCount`) — it tracks the current batch's PROGRESS, not the on-table total.
     private var reviewCount: Int { model.onTableCount }
 
+    // MARK: - floating nav chips (People / Clicks / Settings)
+
+    /// Match threshold for the enrolment-side RosterListView pipeline. Production reads the calibrated
+    /// `Matcher.defaultThreshold` constant via RecognitionConfig; developer builds read the live Settings >
+    /// Developer slider override so enrolment matching tracks the same value as the camera. Dev branch compiled
+    /// out of release. Moved here from MyClickApp in Layer 1 (floating tool pill) along with the nav chips.
+    private var rosterMatchThreshold: Double {
+        #if MYCLICK_DEVELOPER
+        settings.effectiveMatchThreshold
+        #else
+        RecognitionConfig.default.matchThreshold
+        #endif
+    }
+
+    /// One circular floating nav chip — the visual language of the pill's tool button (a ~36pt translucent
+    /// circle, faint white stroke) wrapping a white SF Symbol that counter-rotates by `model.glyphRotation` so
+    /// it stays upright as the device turns (the build-56 glyph rule). Takes the glyph name and the label as
+    /// content so People / Clicks / Settings share one look; the caller wraps it in a NavigationLink or Button.
+    @ViewBuilder private func navChip(_ systemName: String) -> some View {
+        ZStack {
+            Circle()
+                .fill(.white.opacity(0.14))
+                .overlay(Circle().stroke(.white.opacity(0.30), lineWidth: 1))
+            Image(systemName: systemName)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.white)
+                .rotationEffect(model.glyphRotation)
+                .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
+        }
+        .frame(width: 36, height: 36)
+    }
+
+    /// The FLOATING, FIXED (non-draggable) nav cluster — People / Clicks / Settings — rendered as an overlay
+    /// inside the viewfinder (Layer 1, floating tool pill). It REPLACES the old system nav bar, which sat above
+    /// the draggable FloatingToolPill and ate the pill's touches when the pill was dragged into the top band,
+    /// trapping it across launches. These chips don't drag; they sit top-trailing below the Dynamic Island
+    /// where the old cluster sat, and they render BELOW the pill overlay (see the modifier order in `body`) so
+    /// the draggable pill is always on top and can never be trapped under them. Hidden while the Light Table
+    /// review surface is up, exactly as the old nav bar was (via the same `showReview` toggle).
+    @ViewBuilder private var navChips: some View {
+        HStack(spacing: 10) {
+            NavigationLink {
+                RosterListView(
+                    store: model.store,
+                    // Production: the calibrated `Matcher.defaultThreshold` constant via RecognitionConfig.
+                    // Developer builds: the live Settings > Developer slider override, so enrolment-side
+                    // matching tracks the same value the camera uses. The override branch is compiled out
+                    // of release.
+                    pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
+                    onChange: { model.refreshRoster() }
+                )
+            } label: {
+                navChip("person.2")
+            }
+            .accessibilityLabel("People")
+
+            // "Clicks" entry point (issue #71). Placeholder only — tapping it shows a "coming soon" note rather
+            // than opening anything, since no Clicks feature is built yet.
+            Button {
+                showClicksComingSoon = true
+            } label: {
+                navChip("person.line.dotted.person")
+            }
+            .accessibilityLabel("Clicks")
+            .accessibilityHint("Shared face-data circles. Coming soon.")
+
+            NavigationLink {
+                // SettingsView's developer section (MYCLICK_DEVELOPER only) needs the live RosterStore so
+                // "Export roster" dumps exactly what's enrolled now — hand it the SAME shared store the
+                // recognition pipeline reads (model.store). The init parameter only exists under the flag, so
+                // the call site is gated to match: public release builds get the parameterless SettingsView.
+                #if MYCLICK_DEVELOPER
+                SettingsView(settings: settings, rosterStore: model.store)
+                #else
+                SettingsView(settings: settings)
+                #endif
+            } label: {
+                navChip("gearshape")
+            }
+            .accessibilityLabel("Settings")
+        }
+        .buttonStyle(.plain)
+    }
+
     // MARK: - floating tool pill (component-ready; no viewfinder tool yet)
 
     /// The named coordinate space the viewfinder's floating tool pill measures against.
     static let viewfinderPillSpace = "viewfinderPillSpace"
 
-    /// The viewfinder's pill tools. EMPTY today — Normal Mode (the only viewfinder tool on the roadmap) is a
-    /// separate, not-yet-built feature, OUT OF SCOPE here. With `[]` the pill renders `EmptyView` (no empty
-    /// chip). Adding the viewfinder's first tool later is a ONE-LINE change: return a single `PillTool` here.
-    private func viewfinderTools() -> [PillTool] { [] }
+    /// The viewfinder's pill tools — TOGGLES ONLY today (the card has no actions on this surface). The MIC
+    /// toggle moved here off the old bottom-bar button: tapping the card's Mic tile flips `settings.micEnabled`
+    /// exactly as the removed button did (the `onChange` below applies it live via `model.applyMicrophone`).
+    /// The status HUD strip (`CameraStatusStrip`) still shows the mic state always-on — the card is the CONTROL,
+    /// the HUD is the always-on INDICATOR. Normal Mode (the only OTHER viewfinder tool on the roadmap) is a
+    /// separate, not-yet-built feature, OUT OF SCOPE here — adding it later is one more `PillTool` in this array.
+    private func viewfinderTools() -> [PillTool] {
+        [
+            PillTool.toggle(spec: .mic,
+                            isOn: { settings.micEnabled },
+                            activate: { settings.micEnabled.toggle() }),
+        ]
+    }
 
-    /// The device-true safe frame the viewfinder pill snaps inside, in `viewfinderPillSpace`. Built from the
-    /// pill-overlay's own reader, with the bottom inset pulled up to clear the fixed control bar (flip /
-    /// shutter / review pill) so a snapped pill never lands on top of them.
+    /// The frame the merged toolbar floats inside — the FULL viewfinder edge to edge (AH3, Carl: "make it
+    /// completely free and unhinged of any other defining context"), EXCEPT the top is inset by the device-true
+    /// top safe inset. The old full-width system nav bar is gone (Layer 1, floating tool pill), so the top band
+    /// is free chrome now; the only thing still up there is the system Dynamic Island. We keep the pill BELOW it
+    /// so the pill can never tuck under the island and become ungrabbable (the trap this layer fixes), in both
+    /// orientations. Bottom / left / right stay free — the bar may still sit over the shutter and to the screen
+    /// edges (AH3). The default spawn spot still clears the island (see `PillRest.defaultRest`).
     private func pillSafeFrame(proxy: GeometryProxy) -> CGRect {
-        let insets = proxy.safeAreaInsets
-        let bottomBand: CGFloat = 120   // the bottom control bar's lane (shutter + flip + review pill)
-        return CGRect(x: insets.leading,
-                      y: insets.top,
-                      width: max(0, proxy.size.width - insets.leading - insets.trailing),
-                      height: max(0, proxy.size.height - insets.top - insets.bottom - bottomBand))
+        let top = deviceSafeArea.top
+        return CGRect(x: 0, y: top, width: proxy.size.width, height: max(0, proxy.size.height - top))
     }
 
     @ViewBuilder private var reviewPill: some View {
@@ -311,8 +414,11 @@ struct ViewfinderView: View {
                     Spacer()
                     shutterButton
                     Spacer()
-                    // A spacer the size of the flip button keeps the shutter centred now that the
-                    // live-preview toggle (which used to sit opposite the flip) has been removed.
+                    // A NEUTRAL BALANCER in the trailing slot so the shutter stays centred. The mic control
+                    // used to live here (the audio-mute branch put it in this slot); it now lives ONLY on the
+                    // tool card (the pill's Mic toggle — see `viewfinderTools()`), so this slot is empty again.
+                    // The status HUD strip (`CameraStatusStrip`) still shows the mic state always-on. Same
+                    // 56x56 footprint as the flip button keeps the shutter dead-centre.
                     Color.clear.frame(width: 56, height: 56)
                 }
                 .padding(.horizontal, 28)
@@ -353,6 +459,9 @@ struct ViewfinderView: View {
                     .padding(.trailing, 14).padding(.bottom, 52)
             }
         }
+        // The old always-on status strip is GONE (item A) — its mic indicator now lives on the merged toolbar
+        // (`FloatingToolPill`), where the same glyph is BOTH the live state read AND a one-tap shortcut. One
+        // bar, no separate HUD: the floating toolbar is the status display.
         #if DEBUG
         // LIVE PEAK-MEMORY HUD (wave-lazy-render — the burst-memory measurement readout). Mirrors the
         // bottom-trailing latency readout's weight (~7pt monospaced white on a faint dark capsule) but rides the
@@ -442,6 +551,14 @@ struct ViewfinderView: View {
                                        // In-flight captures not yet in the pocket, so the table's `index / total`
                                        // total matches the viewfinder badge's shared on-table count (wave-lt-count).
                                        processingCount: model.processingCount,
+                                       // Feed the Light Table's heads-up status strip: the mic mute state and
+                                       // the glyph counter-rotation, so its HUD matches the pill (the toggle
+                                       // states come from the shared LightTableSession inside the table itself).
+                                       micEnabled: settings.micEnabled,
+                                       // The Light Table card's Mute toggle flips the SAME setting the viewfinder
+                                       // does; the onChange(of: settings.micEnabled) below applies the audio session.
+                                       onMicToggle: { settings.micEnabled.toggle() },
+                                       glyphRotation: model.glyphRotation,
                                        onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { model.showReview = false } })
                             // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new
                             // `LightTableView` with `activated == false` every reopen, so `onAppear` →
@@ -458,11 +575,24 @@ struct ViewfinderView: View {
                 .transition(.opacity)
             }
         }
-        // THE FLOATING TOOL PILL on the viewfinder — component-ready but TOOL-LESS today. `viewfinderTools()`
-        // returns `[]`, so the pill's render gate yields `EmptyView` and NOTHING is drawn (no empty chip). The
-        // viewfinder's own Normal Mode tool is a separate, not-yet-built feature; when it lands, registering it
-        // is a ONE-LINE change to `viewfinderTools()` and the pill auto-appears. The pill is only mounted while
-        // the Light Table is NOT covering the viewfinder (the table vends its own pill), so the two never stack.
+        // THE FLOATING NAV CHIPS — People / Clicks / Settings (Layer 1, floating tool pill). Fixed (non-draggable)
+        // chips that replace the old system nav bar, which ate the draggable pill's touches at the top. Top-trailing
+        // in the safe area (below the Dynamic Island), where the old cluster sat. Hidden during the Light Table
+        // review, exactly as the old nav bar was (the same `showReview` toggle). CRITICAL z-order: this overlay
+        // comes IMMEDIATELY BEFORE the pill overlay in the chain, so it renders BELOW the pill — the draggable pill
+        // stays on top and can never be trapped under the chips.
+        .overlay(alignment: .topTrailing) {
+            if !model.showReview {
+                navChips
+                    .padding(.trailing, 12)
+                    .padding(.top, 8)
+            }
+        }
+        // THE FLOATING TOOL PILL on the viewfinder — a TAP opens the TOOL CARD (now with the Mic toggle on it;
+        // see `viewfinderTools()`). The card is toggles-only on this surface (no actions yet). The pill is only
+        // mounted while the Light Table is NOT covering the viewfinder (the table vends its own pill + card), so
+        // the two never stack. A DRAG still repositions the pill (its snap / persist behaviour is unchanged).
+        // It is the LAST overlay in the chain, so it stays on top of the nav chips above and is always grabbable.
         .overlay {
             if !model.showReview {
                 GeometryReader { proxy in
@@ -471,15 +601,26 @@ struct ViewfinderView: View {
                         tools: viewfinderTools(),
                         safeFrame: pillSafeFrame(proxy: proxy),
                         coordinateSpaceName: Self.viewfinderPillSpace,
-                        restFor: { settings.pillRest(for: $0) },
-                        onRestChanged: { settings.setPillRest($1, for: $0) }
+                        restFor: { settings.pillRest(for: $0, orientation: $1) },
+                        onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) },
+                        // The card's Mic tile glyph (and the pill chevron) counter-rotate by this so they stay
+                        // upright in landscape, matching the flip / shutter glyphs and the status HUD.
+                        glyphRotation: model.glyphRotation
                     )
+                    // The named space rides the pill (which fills the full-screen GeometryReader), so the bar's
+                    // position and its drag share ONE physical-screen-aligned origin — no jump on drag-start.
+                    .coordinateSpace(name: Self.viewfinderPillSpace)
                 }
+                // The pill's GeometryReader covers the FULL physical screen (AH3): proxy.size is the whole
+                // screen and its origin is the physical top, so the bar can be dragged edge to edge.
+                .ignoresSafeArea()
             }
         }
-        .coordinateSpace(name: Self.viewfinderPillSpace)
         .onAppear {
             model.start()
+            // Apply the persisted mic state so the polite (muted) audio session is in force from the
+            // first frame — this is what keeps other audio playing when the camera opens.
+            model.applyMicrophone(enabled: settings.micEnabled)
             // Seed the live-detection burst-suspend lever into the model from the persisted setting
             // (wave-suspend-detect). `start()` already re-sources it from UserDefaults, but pushing the
             // live `@Published` value here keeps the model in step if the toggle was flipped while the
@@ -499,6 +640,12 @@ struct ViewfinderView: View {
             #endif
         }
         .onDisappear { model.stop() }
+        // Apply a live flip of the mic toggle to the running camera's audio session immediately, so
+        // turning the mic on/off takes effect without re-opening the camera (the onAppear above applies
+        // the persisted state on open; this covers a flip while the camera is live).
+        .onChange(of: settings.micEnabled) { _, enabled in
+            model.applyMicrophone(enabled: enabled)
+        }
         // Apply a live flip of the burst-suspend lever to the running camera (wave-suspend-detect), so an
         // A/B flip in Settings > Developer takes effect immediately without re-opening the camera.
         .onChange(of: settings.pauseDetectionDuringBurst) { _, newValue in
@@ -509,6 +656,13 @@ struct ViewfinderView: View {
             Button("OK") { model.lastError = nil }
         } message: {
             Text(model.lastError ?? "")
+        }
+        // Placeholder "coming soon" note for the Clicks chip (issue #71). Plain, honest copy in the founder
+        // voice; no feature behind it yet. Moved here off the old system nav bar in Layer 1 (floating tool pill).
+        .alert("Clicks", isPresented: $showClicksComingSoon) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Clicks — shared circles of people who recognise each other's children — are coming soon.")
         }
     }
 }

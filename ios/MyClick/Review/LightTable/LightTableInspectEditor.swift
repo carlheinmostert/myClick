@@ -83,7 +83,18 @@ struct LightTableInspectEditor: View {
     /// nil so non-host callers (previews, repro harnesses, tests) are unchanged; when present the loupe writes
     /// `zoom` into it on every change.
     var loupeZoomBinding: Binding<CGFloat>? = nil
+    /// AH16 — a manual mask id to SELECT when the loupe first seeds (set by a strip Blur placement), so its
+    /// dashed outline + move/resize/delete handles show immediately. nil for a plain double-tap open.
+    var initialSelection: UUID? = nil
     var onClose: () -> Void
+    /// Item I — the loupe's vertical DECISION swipe at fit, consistent with the strip's swipe-up-cut /
+    /// swipe-down-keep. A decisive swipe UP asks the host to SHRED the current frame (the strip's 4s undo window);
+    /// a decisive swipe DOWN asks it to KEEP the frame onto the drying line. The host performs the keep/cut on
+    /// the current frame and advances the loupe (the live `frame` recomputes) or closes it when none remain.
+    /// Zoom-out is double-tap only (the earlier swipe-down-to-zoom-out is retracted). Default no-ops so previews
+    /// / rigs that don't wire them stay harmless.
+    var onKeepCurrent: () -> Void = {}
+    var onCutCurrent: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -223,6 +234,16 @@ struct LightTableInspectEditor: View {
     /// that instant. The drag applies its CUMULATIVE translation to this committed anchor every tick, so the
     /// region follows the finger continuously with no per-tick compounding. nil == the drag is panning/sliding.
     @State private var activeHandle: MarkerHandleKind?
+    /// Item I — the live vertical offset of the centre frame while a cut/keep decision swipe is in flight at fit
+    /// (the photo lifts toward a cut or drops toward a keep, following the finger). 0 at rest; released past the
+    /// commit threshold fires the decision, otherwise springs back to 0.
+    @State private var decisionDrag: CGFloat = 0
+    /// AH10 — whether the swipe has crossed the commit threshold (the off-screen laser/line). Latches so the
+    /// "crossing" haptic fires exactly once per crossing; clears when the finger drags back inside the threshold.
+    @State private var decisionCrossed = false
+    /// The continuous Core Haptics engine for the handle move/resize buzz (item 12). Lazy + fail-silent on a
+    /// device without haptics AND on the simulator (every verb no-ops), so the editor never special-cases either.
+    @State private var handleHaptics: CutHapticsDriving = CutHapticsEngine()
     @State private var handleDragAnchorRect: CGRect = .zero
 
     // The SAME obscurer + reverse-detector the review tray uses.
@@ -347,6 +368,10 @@ struct LightTableInspectEditor: View {
         // for the frame now centred. The previous frame's pending edit was persisted in `commitSlide`
         // BEFORE the index advanced, so this only ever seeds a clean new frame.
         .onChange(of: frame.id) { _, _ in seed() }
+        // AH22 — keep the handle-buzz player WARM while a manual mask is selected (a drag always follows a
+        // selection), and tear it down when nothing editable is selected, so the buzz fires on the first
+        // millimetre and ends instantly with no cold-start / trailing.
+        .onChange(of: selectedFaceId) { _, _ in refreshHandleHapticWarmth() }
         // "Who is this?" correction (item 52 — the live-surface teach flow). Tapping an obscured face opens this
         // dialog of EXISTING roster members (never an "add new person" entry — the never-mint guarantee, §4.7).
         // Picking a member un-blurs the face here and teaches their profile (quality-gated, against the in-memory
@@ -357,22 +382,29 @@ struct LightTableInspectEditor: View {
                                                  set: { if !$0 { whoIsThisFaceId = nil } }),
                             titleVisibility: .visible) {
             ForEach(session.rosterMembers(), id: \.id) { member in
-                // Stable per-member accessibilityIdentifier so a launch-arg rig (`-WhoIsThisRig`) can real-tap a
-                // specific name and assert the teach+un-blur outcome. ADDITIVE only — the identifier rides the
-                // existing Button; the picker contents, the never-mint guarantee, and the identify() call are all
-                // unchanged. The id is keyed by the member's stable UUID so two same-named members never collide.
-                Button(member.name) { identify(faceId: whoIsThisFaceId, asPersonID: member.id) }
-                    .accessibilityIdentifier("who-is-this-member-\(member.id.uuidString)")
+                // AH21 — the member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
+                // shows you its current identity, not just the bare list. Stable per-member id for the rig.
+                let isCurrent = (whoIsThisCurrentName == member.name)
+                Button(isCurrent ? "\(member.name)  (identified)" : member.name) {
+                    identify(faceId: whoIsThisFaceId, asPersonID: member.id)
+                }
+                .accessibilityIdentifier("who-is-this-member-\(member.id.uuidString)")
             }
-            Button("Show anyway") {
-                if let id = whoIsThisFaceId { toggleDetected(id: id) }   // plain reveal, no teach (the old toggle)
+            // AH21 — "Show anyway" becomes a deliberate Blur / Unblur, so blurring/revealing happens THROUGH the
+            // menu (a stray tap never flips it): Unblur reveals a hidden face, Blur re-hides a revealed one.
+            Button((whoIsThisFace?.isHidden ?? true) ? "Unblur" : "Blur") {
+                if let id = whoIsThisFaceId { toggleDetected(id: id) }
                 whoIsThisFaceId = nil
             }
-            .accessibilityIdentifier("who-is-this-show-anyway")
+            .accessibilityIdentifier("who-is-this-blur-toggle")
             Button("Cancel", role: .cancel) { whoIsThisFaceId = nil }
                 .accessibilityIdentifier("who-is-this-cancel")
         } message: {
-            Text("Identify this person to keep them in the photo.")
+            if let name = whoIsThisCurrentName {
+                Text("Identified as \(name). Pick a different name, or blur / unblur.")
+            } else {
+                Text("Identify this person, or unblur to reveal them.")
+            }
         }
         // Quiet, honest note when a correction did not fully land (§4.7 / spec §14 — never silently swallowed):
         // too poor to teach, face not confirmed (then it also stayed blurred), or a storage failure (named as
@@ -520,6 +552,7 @@ struct LightTableInspectEditor: View {
             }
             centreFrame(in: size)
                 .offset(x: slide)
+                .offset(y: decisionDrag)            // item I: lifts toward a cut / drops toward a keep
         }
         .frame(width: size.width, height: size.height)
         // Clip the over-wide ribbon (and the peeking neighbours) to the region so the only black that shows is
@@ -658,7 +691,14 @@ struct LightTableInspectEditor: View {
                 // draws — the obscuring FOOTPRINT only. It NEVER touches a face's `isHidden`, and the
                 // obscured render (`blurRects` = hidden faces, refreshed independently) is unaffected by it,
                 // so hiding markers can NEVER reveal a face. Distinct from the per-face "Show anyway" reveal.
-                if session.showMarkers {
+                //
+                // ITEM E (the just-placed mask must be visible): the SELECTED manual mask ALWAYS draws its dashed
+                // outline, even with Face Markers toggled OFF. Otherwise placing a manual mask while markers are
+                // off shows nothing — no outline, and (since the handles sit on the selected manual face) the
+                // edit affordances looked absent too. The footprint toggle governs the AMBIENT markers; the one
+                // you are actively placing/editing is exempt so you can always see + grab it.
+                let isActiveManualMask = (face.source == .manual && selectedFaceId == face.id)
+                if session.showMarkers || isActiveManualMask {
                     MarkerShape(face: face,
                                 rect: r,
                                 selected: selectedFaceId == face.id,
@@ -689,6 +729,14 @@ struct LightTableInspectEditor: View {
 
     private var selectedFace: ReviewFace? { editFaces.first { $0.id == selectedFaceId } }
 
+    /// The detected face the "Who is this?" menu is open over (AH21), and the name it is CURRENTLY identified as
+    /// (a recognised match), or nil if it isn't identified yet. Drives the menu's "(identified)" mark + message.
+    private var whoIsThisFace: ReviewFace? { editFaces.first { $0.id == whoIsThisFaceId } }
+    private var whoIsThisCurrentName: String? {
+        guard let f = whoIsThisFace, f.isMatch, !f.name.isEmpty else { return nil }
+        return f.name
+    }
+
     /// Project an image-pixel rect to the photo's DISPLAY space (inside the fit rect). The marker layer is
     /// already offset to the fit origin, so this returns fit-local coordinates.
     private func displayRect(_ imageRect: CGRect, imageSize: CGSize, fit: CGRect) -> CGRect {
@@ -702,7 +750,10 @@ struct LightTableInspectEditor: View {
     /// The caption for a recognised person (a kept, detected, matched face) — the only faces captioned,
     /// mirroring the review screen. Strangers / obscured / manual blurs get none.
     private func caption(for face: ReviewFace) -> String {
-        (face.source == .detected && face.isMatch && !face.isHidden) ? face.name : ""
+        // AH21 — the recognised person's name sits under the marker like the viewfinder does, whether the face is
+        // revealed OR still blurred (a SwiftUI overlay only — never written into the saved photo), so you can see
+        // who a blurred recognised face is and tap to manage them.
+        (face.source == .detected && face.isMatch && !face.name.isEmpty) ? face.name : ""
     }
 
     // MARK: chrome
@@ -858,9 +909,29 @@ struct LightTableInspectEditor: View {
                                  height: committedPan.height + value.translation.height)
                     clampPan(aperture: aperture)
                 } else if !dismissing {
-                    // AT FIT -> the loupe-slide. Horizontal only; ignore a clearly-vertical drag.
-                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                    slide = rubberBanded(value.translation.width)
+                    // AT FIT -> HORIZONTAL is the loupe-slide; VERTICAL is the cut/keep decision swipe (item I).
+                    // One axis at a time: whichever dominates this tick owns the gesture and the other resets,
+                    // so the frame never slides and lifts at once.
+                    if abs(value.translation.height) > abs(value.translation.width) {
+                        decisionDrag = value.translation.height   // 1:1 follow — up toward a cut, down toward a keep
+                        slide = 0
+                        // AH10 — fire the "crossing the laser/line" haptic ONCE as the swipe passes the commit
+                        // point (where the shred laser / drying line would be, off-screen). Up = the shred-laser
+                        // feel (rigid); down = the line-clip feel (soft). Re-arms if the finger drags back inside.
+                        let crossPoint = region.size.height * decisionCommitFraction
+                        if abs(decisionDrag) >= crossPoint {
+                            if !decisionCrossed {
+                                decisionCrossed = true
+                                if decisionDrag < 0 { Haptics.cutTear() } else { Haptics.keepLanded() }
+                            }
+                        } else {
+                            decisionCrossed = false
+                        }
+                    } else {
+                        slide = rubberBanded(value.translation.width)
+                        decisionDrag = 0
+                        decisionCrossed = false
+                    }
                 }
             }
             .onEnded { value in
@@ -873,12 +944,29 @@ struct LightTableInspectEditor: View {
                         applyHandleDrag(handle, translation: value.translation, fit: fit, phase: .end)
                     }
                     activeHandle = nil
+                    // AH22 — ramp the buzz to silence INSTANTLY but keep the player WARM (the mask stays
+                    // selected, so another drag likely follows): the buzz ends with no trailing AND the next drag
+                    // fires with no spin-up. The player is torn down (`stop`) only when the selection clears.
+                    handleHaptics.update(intensity: 0, sharpness: 0)
                     return
                 }
                 if zoom > fitZoom + 0.001 {
                     committedPan = pan
                 } else if !dismissing {
-                    guard abs(value.translation.width) > abs(value.translation.height) else { snapSlideBack(); return }
+                    // VERTICAL release at fit -> the cut/keep decision (item I): up past the threshold cuts, down
+                    // past it keeps; short of it the frame springs back. Decided on the FINAL translation's
+                    // dominant axis so a diagonal commits the way it ended.
+                    if abs(value.translation.height) > abs(value.translation.width) {
+                        let commitV = region.size.height * decisionCommitFraction
+                        if value.translation.height <= -commitV {
+                            commitDecision(.cut)
+                        } else if value.translation.height >= commitV {
+                            commitDecision(.keep)
+                        } else {
+                            snapDecisionBack()
+                        }
+                        return
+                    }
                     let commit = region.size.width * slideCommitFraction
                     if value.translation.width <= -commit, neighbour(at: session.currentIndex + 1) != nil {
                         commitSlide(direction: 1, in: region.size)
@@ -891,6 +979,46 @@ struct LightTableInspectEditor: View {
             }
 
         return magnify.simultaneously(with: drag)
+    }
+
+    // MARK: the vertical cut/keep decision swipe (item I — consistent with the strip)
+
+    /// How far (as a fraction of the frame region's height) the vertical swipe must travel before it commits a
+    /// cut or keep. ~22% — a deliberate flick, clear of an accidental nudge while inspecting.
+    private let decisionCommitFraction: CGFloat = 0.22
+
+    private enum Decision { case keep, cut }
+
+    /// Fire the decision on the current frame (AH20). The photo flies the rest of the way OUT in the decision
+    /// direction — UP out of the negative for a cut, DOWN toward the (off-screen) drying line for a keep — and
+    /// THEN the host keeps / cuts it and the next frame heals in behind. The strip, the dotted laser, and the line
+    /// are off-screen because we're zoomed in, but the motion is the strip's own: the photo leaves the negative
+    /// rather than snapping back to centre (the old behaviour Carl flagged as "coming loose from the negative").
+    private func commitDecision(_ kind: Decision) {
+        decisionCrossed = false
+        let exit = max(trueScreenSize.height, 1200) + 200          // comfortably past the top / bottom edge
+        withAnimation(.easeIn(duration: 0.26)) {
+            decisionDrag = (kind == .cut) ? -exit : exit
+        }
+        // After the photo has left, swap the model + reset the offset in ONE animation-free transaction, so the
+        // next frame mounts at centre with no flash (the reset is unseen — the heal IS the next frame arriving).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) {
+            var swap = Transaction()
+            swap.disablesAnimations = true
+            withTransaction(swap) {
+                decisionDrag = 0
+                switch kind {
+                case .keep: onKeepCurrent()
+                case .cut:  onCutCurrent()
+                }
+            }
+        }
+    }
+
+    /// Released short of the threshold — spring the lifted/dropped frame back to centre, nothing decided.
+    private func snapDecisionBack() {
+        decisionCrossed = false
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { decisionDrag = 0 }
     }
 
     // MARK: marker-drag routing (item 14 — the container drag drives the handles continuously)
@@ -931,6 +1059,25 @@ struct LightTableInspectEditor: View {
         guard let sel = selectedFace, sel.source == .manual else { return }
         activeHandle = kind
         handleDragAnchorRect = sel.rect
+        // HANDLE HAPTICS (item 12). A crisp confirm tap the INSTANT you catch a handle — you can't SEE it under
+        // your fingertip, so you FEEL the grab — then a gentle CONTINUOUS buzz that rides until you let go (the
+        // same Core Haptics seam the shred feed uses), so a move/resize feels alive in the hand. Both no-op on a
+        // device without haptics (the engine is fail-silent), so nothing has to special-case the simulator.
+        Haptics.tap()
+        // The player is already WARM (kept primed while this mask is selected — see `refreshHandleHapticWarmth`),
+        // so this `start` routes through `update` and the buzz ramps up on the FIRST tick with no spin-up (AH22).
+        handleHaptics.start(intensity: 0.45, sharpness: 0.3)
+    }
+
+    /// AH22 — keep the handle-buzz player primed while a manual mask is selected (a move/resize almost always
+    /// follows a selection), and tear it down when nothing editable is selected. Driven from `onChange` of the
+    /// selection so the buzz fires on the first millimetre of a drag and the engine isn't left running idle.
+    private func refreshHandleHapticWarmth() {
+        if editable, let sel = selectedFace, sel.source == .manual {
+            handleHaptics.warm()
+        } else {
+            handleHaptics.stop()
+        }
     }
 
     /// Apply the live, cumulative drag translation to the committed anchor rect through the zoom into image
@@ -1271,14 +1418,13 @@ struct LightTableInspectEditor: View {
         // DETECTED region toggles reveal/re-obscure, a manual ellipse selects, a miss/empty tap deselects-or-adds
         // — the detected branch can no longer go silently dead. The view only MAPS each action onto its handler.
         let regions = editFaces.map { PhotoTapRouter.Region(id: $0.id, rect: $0.rect, isManual: $0.source == .manual) }
-        let action = PhotoTapRouter.route(imagePoint: imgPt, regions: regions, hasSelection: selectedFaceId != nil)
-        // THE MANUAL-OBSCURE MODE GATE (the bug fix). Placing a NEW mask only happens when the shared
-        // `manualObscureMode` is ON; while OFF an empty-space tap is a no-op (browse / pan / zoom only), so a
-        // manual mask can no longer drop accidentally while browsing zoomed. Selecting / toggling an EXISTING
-        // region stays mode-independent (harmless and useful) — `ManualPlacementGate.shouldPlace` returns true
-        // for every non-`addManual` action. The pure gate lives in `ToolPillModel` so the test covers this
-        // exact code path.
-        guard ManualPlacementGate.shouldPlace(action: action, modeOn: session.manualObscureMode) else { return }
+        let routed = PhotoTapRouter.route(imagePoint: imgPt, regions: regions, hasSelection: selectedFaceId != nil)
+        // THE MANUAL-OBSCURE MODE GATE. `ManualPlacementGate.resolve` turns the raw routed action into the
+        // EFFECTIVE one for the current mode: while OFF, an empty-space tap is suppressed (no stray mask while
+        // browsing); while ON, EVERY tap on the picture places a manual mask — even over a detected face (AH5),
+        // so "tap a photo to place a mask" holds everywhere — except a tap on an existing manual mask, which
+        // selects it. The pure gate lives in `ToolPillModel` so the test covers this exact routing.
+        let action = ManualPlacementGate.resolve(routed, modeOn: session.manualObscureMode)
         switch action {
         case .toggleDetected(let id): tapDetected(id: id)
         case .selectManual(let id):   select(id)
@@ -1315,14 +1461,15 @@ struct LightTableInspectEditor: View {
     /// re-obscures it (the picker is for revealing/identifying, not for hiding a kept face). Only acts while
     /// editable (the original decrypted), so a teach always has the in-memory frame to crop against.
     private func tapDetected(id: UUID) {
-        guard let face = editFaces.first(where: { $0.id == id }) else { return }
-        // Obscured + a roster to offer + an original to teach against -> the "Who is this?" dialog.
-        if face.isHidden, editable, !session.rosterMembers().isEmpty {
+        guard editFaces.contains(where: { $0.id == id }) else { return }
+        // AH21 — a tap on a detected face ALWAYS opens the menu (it carries the roster picker, the current
+        // identity, AND the Blur/Unblur action), so a tap can never silently flip the blur. Only VIEW-ONLY (the
+        // original couldn't decrypt) falls back to the plain toggle, since the menu's actions need the original.
+        if editable {
             whoIsThisFaceId = id
-            return
+        } else {
+            toggleDetected(id: id)
         }
-        // Otherwise (already revealed, empty roster, or view-only): the plain reveal/re-obscure toggle.
-        toggleDetected(id: id)
     }
 
     private func toggleDetected(id: UUID) {
@@ -1415,12 +1562,16 @@ struct LightTableInspectEditor: View {
     /// Re-runnable: loupe-slide paging calls this for the newly-centred frame, so it clears the previous
     /// frame's display cache + resets the photo zoom/pan first (the FRAME stays full-screen across a slide).
     private func seed() {
+        handleHaptics.prepare()   // AH22 — spin the haptic engine up the moment the loupe (tool surface) appears
         display = nil
         displayBlurKey = []
         original = nil
         selectedFaceId = nil
         zoom = fitZoom; committedZoom = fitZoom; pan = .zero; committedPan = .zero; pinchAnchor = .center
         editFaces = frame.faces.map(FaceBridge.face)
+        // AH16 — if the loupe was opened to edit a just-placed strip mask, select it now (once editFaces exist)
+        // so its dashed outline + handles show on open. A plain double-tap open has `initialSelection == nil`.
+        selectedFaceId = editFaces.first(where: { $0.id == initialSelection })?.id
         seedFingerprint = editFaces.map(FaceFingerprint.init)
         do {
             original = try session.original(of: frame.id)

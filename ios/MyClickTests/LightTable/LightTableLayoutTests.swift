@@ -2047,9 +2047,10 @@ final class LightTableLayoutTests: XCTestCase {
     /// pure `CutHaptics.action` decisions exactly as the view does, and assert the recorded calls match Carl's
     /// law — start at beam contact, velocity updates while feeding, stop on release, silent on pull-back.
     private final class CutHapticsSpy: CutHapticsDriving {
-        enum Call: Equatable { case prepare, start(Float, Float), update(Float, Float), stop }
+        enum Call: Equatable { case prepare, warm, start(Float, Float), update(Float, Float), stop }
         private(set) var calls: [Call] = []
         func prepare() { calls.append(.prepare) }
+        func warm() { calls.append(.warm) }
         func start(intensity: Float, sharpness: Float) { calls.append(.start(intensity, sharpness)) }
         func update(intensity: Float, sharpness: Float) { calls.append(.update(intensity, sharpness)) }
         func stop() { calls.append(.stop) }
