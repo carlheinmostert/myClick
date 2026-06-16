@@ -125,6 +125,12 @@ private struct KeepAllGlyph: View {
         let lineY = size * 0.24
         let w = size * 0.20
         let h = size * 0.27
+        // The line + pegged photos are authored in the TOP of the box (line near y=0.24, photos hanging below),
+        // so the drawn content's vertical centre sits well above the frame centre. Left uncorrected the whole
+        // glyph reads as shoved UP inside the action tile's circular ring (AH30). `contentOffset` slides the
+        // composition down so its visual centre lands on the frame/ring centre. Content spans ~0.21*size (peg
+        // tops) to ~0.56*size (photo bottoms); its midpoint is ~0.385*size, so we nudge down by the gap to 0.5.
+        let contentOffset = size * 0.115
         ZStack {
             // The washing line.
             Capsule().fill(tint)
@@ -149,6 +155,7 @@ private struct KeepAllGlyph: View {
                     .position(x: x, y: lineY + h / 2 + size * 0.05)
             }
         }
+        .offset(y: contentOffset)        // centre the washing-line content in the ring (AH30)
         .frame(width: size, height: size)
         .onAppear {
             guard animate else { return }

@@ -9,12 +9,15 @@
 //     that is now CLICKABLE — a tap flips it IN PLACE (no card needed). They are BOTH the status indicators
 //     (the old HUD's job) AND the quick shortcuts. They render the toggle's small SF Symbol (the rich custom
 //     glyph stays on the card), inverted when on (the monochrome on/off rule), counter-rotated in landscape.
-//   - TOOL BUTTON (right): the sliders glyph with a chevron-up — a tap opens the TOOL CARD (the "teacher": the
+//   - TOOL BUTTON (right): the sliders glyph with a chevron-up — a TAP opens the TOOL CARD (the "teacher": the
 //     same labelled toggles WITH descriptions, plus the gated Keep-all / Shred-all actions). The bar is the
-//     shortcut; the card is the instructive long form. Not redundancy.
-//   - DRAG GRIP (far right): two short bowed bars echoing the round tool button's curve — the ONLY draggable
-//     part of the bar. Dragging the toggles or the tool button never moves the bar (they're tap targets); only
-//     the grip repositions it.
+//     shortcut; the card is the instructive long form. Not redundancy. A DRAG starting on the tool button MOVES
+//     the bar (same free-float reposition as the grip, AH24): the shared `dragGesture` rides the button via
+//     `.highPriorityGesture`, so a stationary tap falls through to the open-card action while a finger past the
+//     threshold repositions the bar.
+//   - DRAG GRIP (far right): two short bowed bars echoing the round tool button's curve — the dedicated drag
+//     handle. Dragging the toggles never moves the bar (they're tap-only); the grip AND the tool button both
+//     reposition it.
 //
 // FREE FLOAT (Carl): the bar drops wherever you leave it — it does NOT edge-snap any more — clamped only so it
 // stays fully on-screen, and kept clear of the shutter / power bands by the host's `safeFrame` (already inset).
@@ -24,8 +27,10 @@
 //
 // CONTRACTS (each load-bearing):
 //   - RENDER GATE: `tools.isEmpty -> EmptyView` (a surface with no tools shows nothing).
-//   - TAP = TOGGLE / OPEN, DRAG = MOVE: toggle chips flip on tap; the tool button opens the card; only the grip
-//     drags. The drag gesture lives on the grip view, so it can never steal a toggle/tool tap.
+//   - TAP = TOGGLE / OPEN, DRAG = MOVE: toggle chips flip on tap; the tool button opens the card on a tap and
+//     drags the bar on a finger move (AH24); the grip drags. The drag gesture rides the grip AND the tool button
+//     via `.highPriorityGesture` with a `minimumDistance` threshold, so a stationary tap on the button still
+//     opens the card and a drag never steals a toggle tap (the toggle chips carry no drag).
 //   - ARM-CONFIRM IS THE ONLY DESTRUCTIVE PATH: a card ACTION arms on a tap and fires only on a second tap
 //     within the ~3s window (`ActionGate`); a SAFE action (Keep all) fires on one tap. Only one action is armed
 //     at a time; arming another, tapping a toggle, or closing the card all disarm.
@@ -180,7 +185,10 @@ struct FloatingToolPill: View {
     }
 
     /// The tool button — the sliders glyph (no chevron, AH14: a larger, more-present glyph), tucked into the
-    /// capsule's right corner. A tap opens the card.
+    /// capsule's right corner. A TAP opens the card; a DRAG starting here repositions the bar (AH24). The shared
+    /// `dragGesture` rides the button via `.highPriorityGesture` with its `minimumDistance` threshold, so a
+    /// stationary tap falls through to `openCard()` while a finger past the threshold drives the same free-float
+    /// reposition as the grip — no duplicated math.
     private var toolButton: some View {
         Button { openCard() } label: {
             ZStack {
@@ -195,12 +203,13 @@ struct FloatingToolPill: View {
             .frame(width: toolButtonSize, height: toolButtonSize)
         }
         .buttonStyle(.plain)
+        .highPriorityGesture(dragGesture)
         .accessibilityIdentifier("toolpill.\(surface.rawValue)")
         .accessibilityLabel("Open tools")
     }
 
-    /// The drag grip — two concentric arcs hugging the capsule's right cap (AH12), transparent. The ONLY
-    /// draggable part of the bar; a generous hit slop makes it easy to grab.
+    /// The drag grip — two concentric arcs hugging the capsule's right cap (AH12), transparent. The dedicated
+    /// drag handle (the tool button also drags, AH24); a generous hit slop makes it easy to grab.
     private var dragGrip: some View {
         GripBars(barHeight: barHeight)
             .stroke(.white.opacity(0.62), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
@@ -212,9 +221,11 @@ struct FloatingToolPill: View {
 
     // MARK: gestures
 
-    /// The grip DRAG: free-float reposition. Attached to the grip view, so it only fires when the touch starts
-    /// on the grip — toggle chips + the tool button keep their taps. Tracks the finger 1:1 (clamped on-screen),
-    /// and on drop normalizes + persists the centre for this surface + orientation.
+    /// The bar DRAG: free-float reposition. Attached (via `.highPriorityGesture`) to BOTH the grip and the tool
+    /// button (AH24), so it fires when the touch starts on either — toggle chips keep their taps, and a stationary
+    /// tap on the tool button still falls through to `openCard()` (the gesture only engages past `minimumDistance`).
+    /// Tracks the finger 1:1 (clamped on-screen), and on drop normalizes + persists the centre for this surface +
+    /// orientation. One gesture instance, one set of math — both attach points share it.
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .named(coordinateSpaceName))
             .onChanged { value in

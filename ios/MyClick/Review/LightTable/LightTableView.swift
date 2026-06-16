@@ -1309,9 +1309,25 @@ struct LightTableView: View {
             // The strip plate draws the frame's DISPLAY image (wave-lazy-render): the hydrated full render when
             // in-window, else the always-held thumbnail. A thumbnail on a ~320pt plate reads crisply; if the
             // frame hydrates while on screen the plate swaps to the full render with no layout change.
+            //
+            // AH27 — the FACE MARKERS + identity-name CAPTIONS ride the strip thumbnail too, not just the loupe.
+            // The plate's photo is drawn `.scaledToFill()` (aspect-FILL, centre-cropped) inside this content area;
+            // `StripMarkerLayer` projects each face's image-pixel rect through that same fill into the picture
+            // space and draws a compact outline + the recognised person's name, so the strip shows who is who at a
+            // glance. Gated on `session.showMarkers` (the Face Markers toggle), exactly like the loupe's
+            // `markerLayer`; it is a pure SwiftUI overlay (never written into the saved photo). An overlay on the
+            // SAME view as the photo so it shares the picture-area geometry by construction.
             Image(decorative: frame.displayRender, scale: 1, orientation: .up)
                 .resizable()
                 .scaledToFill()
+                .overlay {
+                    if session.showMarkers {
+                        StripMarkerLayer(faces: frame.faces,
+                                         imagePixelSize: CGSize(width: frame.displayRender.width,
+                                                                height: frame.displayRender.height))
+                            .allowsHitTesting(false)   // markers are purely visual on the strip
+                    }
+                }
         }
         // While THIS frame is shredding, hide the WHOLE plate — the rebate bands, the perforations, AND the
         // photo — because the shred snapshot (`wholePlateRender`) tears the entire negative and its strips
@@ -2615,4 +2631,93 @@ struct LightTableView: View {
     // `positionTop`'s `index / total`). Kept so the existing call sites compile with no argument reshuffle.
     private func positionBottom(at index: Int) -> String { "" }
     private func positionBottom(_ f: LightTableFrame) -> String { "" }
+}
+
+// MARK: - strip face markers (AH27 — markers + identity names on the strip thumbnail, not just the loupe)
+
+/// The face-marker overlay for a STRIP plate's photo (AH27). The loupe already draws markers + recognised-name
+/// captions in `LightTableInspectEditor.markerLayer`; this brings the SAME information to the small strip
+/// thumbnail so the strip shows the face outlines and who is who at a glance, including on the peeking
+/// neighbours. Mounted as an `.overlay` on the plate's photo `Image`, so its bounds ARE the picture area.
+///
+/// THE PHOTO ON THE STRIP IS ASPECT-FILL, NOT FIT. The plate draws the image with `.scaledToFill()` (centre-
+/// cropped to the picture area), unlike the loupe's aspect-FIT. So the projection here is a fill: scale by the
+/// LARGER of the two axis ratios, then centre the over-scaled image and subtract the crop offset. A face rect
+/// that lands outside the cropped window is clipped by the plate (the overlay is clipped to the photo bounds),
+/// which is correct — that part of the photo isn't visible on the strip either.
+///
+/// Gated by the caller on `session.showMarkers`; purely visual (`.allowsHitTesting(false)` at the call site) and
+/// never written into the saved photo. The marker colour follows the obscured/kept STATE (white when obscured,
+/// green when kept), matching the loupe and the review screen — never a colour-coded verdict on a gesture.
+private struct StripMarkerLayer: View {
+    let faces: [FaceRecord]
+    /// The photo's full-resolution pixel size — the space `FaceRecord.rect` lives in.
+    let imagePixelSize: CGSize
+
+    var body: some View {
+        GeometryReader { geo in
+            let picture = geo.size
+            ForEach(Array(faces.enumerated()), id: \.offset) { _, face in
+                let r = StripFaceProjection.fillRect(imageRect: face.rect,
+                                                     imageSize: imagePixelSize,
+                                                     picture: picture)
+                marker(for: face, at: r)
+            }
+        }
+        .clipped()   // a face cropped out of the fill window doesn't show on the strip either
+    }
+
+    @ViewBuilder
+    private func marker(for face: FaceRecord, at r: CGRect) -> some View {
+        let isManual = (face.source == "manual")
+        let name = face.name ?? ""
+        // Only a recognised (detected + matched) face is captioned — never a stranger, an obscure, or a manual
+        // blur (a caption is a positive signal of a known person), mirroring the loupe's `caption(for:)`.
+        let caption = (!isManual && face.isMatch && !name.isEmpty) ? name : ""
+        ZStack(alignment: .top) {
+            if isManual {
+                Ellipse()
+                    .stroke(style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: r.width, height: r.height)
+            } else {
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(lineWidth: 1.5)
+                    .foregroundStyle(face.isHidden ? Color.white.opacity(0.7) : Color.green)
+                    .frame(width: r.width, height: r.height)
+            }
+            if !caption.isEmpty {
+                Text(caption)
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4).padding(.vertical, 1)
+                    .background(.black.opacity(0.5), in: Capsule())
+                    .fixedSize()
+                    .offset(y: r.height + 3)
+            }
+        }
+        .frame(width: r.width, height: r.height, alignment: .top)
+        .position(x: r.midX, y: r.midY)
+    }
+}
+
+/// Pure aspect-FILL projection of an image-pixel rect onto the strip plate's picture area (AH27). Factored out
+/// of the view so the fill math (scale by the larger axis ratio, then subtract the centre-crop offset) is one
+/// regression-checkable function shared by the strip marker layer. A degenerate image/picture size returns
+/// `.zero` (nothing to draw).
+enum StripFaceProjection {
+    static func fillRect(imageRect: CGRect, imageSize: CGSize, picture: CGSize) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0, picture.width > 0, picture.height > 0 else { return .zero }
+        // Aspect-FILL: the larger ratio scales the image to cover the picture; the excess on the other axis is
+        // cropped, centred. (`.scaledToFill()` centres the over-scaled image in its frame.)
+        let scale = max(picture.width / imageSize.width, picture.height / imageSize.height)
+        let scaledW = imageSize.width * scale
+        let scaledH = imageSize.height * scale
+        let cropX = (scaledW - picture.width) / 2     // pixels trimmed off each horizontal side
+        let cropY = (scaledH - picture.height) / 2
+        return CGRect(x: imageRect.minX * scale - cropX,
+                      y: imageRect.minY * scale - cropY,
+                      width: imageRect.width * scale,
+                      height: imageRect.height * scale)
+    }
 }

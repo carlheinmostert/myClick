@@ -10,6 +10,17 @@ struct FaceRecord: Codable, Equatable {
     var isHidden: Bool
     var source: String      // "detected" | "manual"
     var shape: String       // "rect" | ...
+    /// The matched person's NAME for a recognised (detected + matched) face — the only faces the loupe / review
+    /// captions (AH27). Empty for strangers, fail-closed obscures, manual blurs, and any face we don't have
+    /// consent to remember. WITHOUT this field the name was dropped at persist time, so a frame reopened from the
+    /// pocket seeded every recognised face with `name == ""` and `caption(for:)` drew nothing — the recognised
+    /// person's name never appeared under the marker. Carried here so the capture-time match survives reopen.
+    ///
+    /// OPTIONAL (defaulted nil) so legacy sidecars written before this field decode cleanly: a nil `name` is a
+    /// legacy record with no captured name, treated as empty (no caption) — the same as a stranger. Privacy-inert
+    /// review-UX metadata, riding inside the already-encrypted per-item sidecar; it crosses no device boundary
+    /// (the SwiftUI caption overlay is never written into the saved photo).
+    var name: String? = nil
 }
 
 /// One pocket item's metadata. Holds the wrapped content key — removing the record

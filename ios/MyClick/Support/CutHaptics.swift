@@ -139,21 +139,43 @@ final class CutHapticsEngine: CutHapticsDriving {
     }
 
     func warm() {
-        // AH22 — build + start a SILENT player (intensity 0) NOW, so the gesture's first `start` routes through
-        // `update` (the `player != nil` branch) and the buzz ramps up with no makeAdvancedPlayer/start latency.
-        // No-op if already warm (or unsupported). `start(0,0)` runs the player imperceptibly until we modulate it.
-        if player == nil { start(intensity: 0, sharpness: 0) }
+        // AH22 — build + start a player NOW, so the gesture's first `start` routes through `update` (the
+        // `player != nil` branch) and the buzz ramps up with no makeAdvancedPlayer/start latency. No-op if
+        // already warm (or unsupported).
+        //
+        // AH28 — the warm player is now built at FULL BASE INTENSITY (1.0) but held SILENT via a dynamic
+        // intensityControl of 0, NOT at base intensity 0. Core Haptics intensity is MULTIPLICATIVE
+        // (output = baseEventIntensity × intensityControl). A base-0 warm player can never be heard: a later
+        // `start(0.8)` only modulates the dynamic control, and 0 × 0.8 = 0 — imperceptible (exactly the dead
+        // buzz AH28 is fixing). Warming at base 1 means a later `update(0.8)` plays at 1 × 0.8 = 0.8, audible,
+        // while the warm state itself (control 0) stays silent until the first drag tick modulates it up.
+        if player == nil {
+            startPlayer(baseIntensity: 1, baseSharpness: 1)        // a real player, held silent by control 0
+            update(intensity: 0, sharpness: 0)                     // ride it down to silence until the drag begins
+        }
     }
 
     func start(intensity: Float, sharpness: Float) {
-        // Already buzzing — ride it to the new parameters rather than stacking a second player.
+        // Already buzzing OR warm — ride it to the new parameters rather than stacking a second player. Because a
+        // warm player is built at FULL base intensity (AH28), this `update` actually reaches the requested level
+        // (1 × intensity), not the old base-0 product of zero.
         if player != nil { update(intensity: intensity, sharpness: sharpness); return }
+        // Cold start: build the player AT the requested intensity directly (the cut feed's path — never warm()'d,
+        // which is why the cut buzz always worked). The base intensity carries the level here; `update` carries it
+        // for a warm player. Either way the played output equals `intensity`.
+        startPlayer(baseIntensity: intensity, baseSharpness: sharpness)
+    }
+
+    /// Build + start a fresh continuous player at the given BASE intensity/sharpness. Factored out of `start` so
+    /// `warm` can build a FULL-base (then silenced) player and a cold `start` can build one at the live level —
+    /// both through the same makeAdvancedPlayer path (AH28). No-op (silent) where haptics are unsupported.
+    private func startPlayer(baseIntensity: Float, baseSharpness: Float) {
         guard let engine = ensureEngine() else { return }
         let event = CHHapticEvent(
             eventType: .hapticContinuous,
             parameters: [
-                CHHapticEventParameter(parameterID: .hapticIntensity, value: clamped(intensity)),
-                CHHapticEventParameter(parameterID: .hapticSharpness, value: clamped(sharpness)),
+                CHHapticEventParameter(parameterID: .hapticIntensity, value: clamped(baseIntensity)),
+                CHHapticEventParameter(parameterID: .hapticSharpness, value: clamped(baseSharpness)),
             ],
             relativeTime: 0,
             duration: continuousEventDuration)
