@@ -1363,14 +1363,13 @@ struct LightTableInspectEditor: View {
         // DETECTED region toggles reveal/re-obscure, a manual ellipse selects, a miss/empty tap deselects-or-adds
         // — the detected branch can no longer go silently dead. The view only MAPS each action onto its handler.
         let regions = editFaces.map { PhotoTapRouter.Region(id: $0.id, rect: $0.rect, isManual: $0.source == .manual) }
-        let action = PhotoTapRouter.route(imagePoint: imgPt, regions: regions, hasSelection: selectedFaceId != nil)
-        // THE MANUAL-OBSCURE MODE GATE (the bug fix). Placing a NEW mask only happens when the shared
-        // `manualObscureMode` is ON; while OFF an empty-space tap is a no-op (browse / pan / zoom only), so a
-        // manual mask can no longer drop accidentally while browsing zoomed. Selecting / toggling an EXISTING
-        // region stays mode-independent (harmless and useful) — `ManualPlacementGate.shouldPlace` returns true
-        // for every non-`addManual` action. The pure gate lives in `ToolPillModel` so the test covers this
-        // exact code path.
-        guard ManualPlacementGate.shouldPlace(action: action, modeOn: session.manualObscureMode) else { return }
+        let routed = PhotoTapRouter.route(imagePoint: imgPt, regions: regions, hasSelection: selectedFaceId != nil)
+        // THE MANUAL-OBSCURE MODE GATE. `ManualPlacementGate.resolve` turns the raw routed action into the
+        // EFFECTIVE one for the current mode: while OFF, an empty-space tap is suppressed (no stray mask while
+        // browsing); while ON, EVERY tap on the picture places a manual mask — even over a detected face (AH5),
+        // so "tap a photo to place a mask" holds everywhere — except a tap on an existing manual mask, which
+        // selects it. The pure gate lives in `ToolPillModel` so the test covers this exact routing.
+        let action = ManualPlacementGate.resolve(routed, modeOn: session.manualObscureMode)
         switch action {
         case .toggleDetected(let id): tapDetected(id: id)
         case .selectManual(let id):   select(id)

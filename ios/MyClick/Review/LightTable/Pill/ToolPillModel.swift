@@ -474,19 +474,26 @@ enum PillSnap {
     }
 }
 
-/// The pure "should this empty-image placement actually drop a mask?" gate. The fix for the existing
-/// browse-time accidental-manual-obscure bug: placement only happens when the shared manual-obscure MODE is
-/// ON. While OFF, an empty-space tap is a no-op (browse/pan/zoom only); selecting / toggling an EXISTING
-/// region stays mode-independent (harmless and useful). Pure so the real `handlePhotoTap` calls into it and
-/// the test covers the exact code path.
+/// The pure tap-routing gate for the manual-obscure MODE — it transforms the raw `PhotoTapRouter` action into
+/// the EFFECTIVE one given whether the mode is on. Two jobs, mirroring the toggle's own promise ("On — tap a
+/// photo to place a mask"):
+///   - MODE OFF (browsing): the router's action stands, EXCEPT an empty-space `.addManual` is suppressed to
+///     `.none` so no stray mask drops while you pan / zoom. (The original browse-time guard.)
+///   - MODE ON (placing): EVERY tap on the picture PLACES a manual mask (`.addManual`) — even over a detected
+///     face — so the "tap a photo to place a mask" intent holds EVERYWHERE, not just on empty background (AH5:
+///     Carl tapped a person to obscure them and got the detected-face toggle, with no dashed outline + handles,
+///     because the router intercepted the tap). The ONE exception: a tap on an EXISTING MANUAL mask still
+///     SELECTS it (so you can move / resize / delete a mask you already placed); and an OFF-picture `.none`
+///     stays a no-op.
+/// Pure so `handlePhotoTap` calls straight into it and the test covers the exact routing.
 enum ManualPlacementGate {
-    /// `true` only for the add-a-new-mask action AND with the mode on. Every other action is unaffected by
-    /// the mode (returns its natural allow): the gate is specifically about NOT placing a stray mask while
-    /// browsing.
-    static func shouldPlace(action: PhotoTapRouter.Action, modeOn: Bool) -> Bool {
+    static func resolve(_ action: PhotoTapRouter.Action, modeOn: Bool) -> PhotoTapRouter.Action {
+        guard modeOn else {
+            return action == .addManual ? .none : action
+        }
         switch action {
-        case .addManual: return modeOn
-        default:         return true
+        case .selectManual, .none: return action     // edit an existing mask / off-picture no-op
+        default:                   return .addManual  // place a mask everywhere else on the picture
         }
     }
 }

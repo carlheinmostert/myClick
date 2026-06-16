@@ -496,10 +496,15 @@ struct ViewfinderView: View {
                         // upright in landscape, matching the flip / shutter glyphs and the status HUD.
                         glyphRotation: model.glyphRotation
                     )
+                    // The named space rides the pill (which fills the full-screen GeometryReader), so the bar's
+                    // position and its drag share ONE physical-screen-aligned origin — no jump on drag-start.
+                    .coordinateSpace(name: Self.viewfinderPillSpace)
                 }
+                // The pill's GeometryReader covers the FULL physical screen (AH3): proxy.size is the whole
+                // screen and its origin is the physical top, so the bar can be dragged edge to edge.
+                .ignoresSafeArea()
             }
         }
-        .coordinateSpace(name: Self.viewfinderPillSpace)
         .onAppear {
             model.start()
             // Apply the persisted mic state so the polite (muted) audio session is in force from the

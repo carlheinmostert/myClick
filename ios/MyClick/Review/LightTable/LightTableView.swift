@@ -1097,6 +1097,11 @@ struct LightTableView: View {
                 // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
                 .frame(width: pillLayoutSize(geo: geo).width, height: pillLayoutSize(geo: geo).height,
                        alignment: .topLeading)
+                // Shift the whole frame UP by the parent-consumed top inset so its FULL-screen height aligns to
+                // the PHYSICAL screen (AH3 / AH6). Zero on the sim; ~59 on device. The named space rides the
+                // offset frame, so the bar's position, its drag, `pillSafeFrame`, and the bottom-anchored card
+                // all share the same physical-screen-aligned basis.
+                .offset(y: -consumedTopInset(geo: geo))
                 // The pill measures its own rect + drag-start in this named space — now device-true sized, the
                 // same basis `pillSafeFrame` (and so `restingCenter`) is expressed in. ONE basis, end to end.
                 .coordinateSpace(name: Self.tablePillSpace)
@@ -1724,6 +1729,17 @@ struct LightTableView: View {
     /// two sizes coincide.
     private func pillLayoutSize(geo: GeometryProxy) -> CGSize {
         LoupeFrame.loupeScreenSize(hostSize: deviceScreenSize, nestedSize: geo.size)
+    }
+
+    /// The TOP inset the PARENT (ViewfinderView) consumed that this view's nested reader can no longer see —
+    /// `deviceSafeArea.top` (device-true, threaded in) minus the nested `geo.safeAreaInsets.top`. On DEVICE the
+    /// nested reader reports zero (the parent already ate the safe area), so this is ~59; on the SIM the two
+    /// agree, so it is 0. The pill overlay is shifted UP by this (AH3 / AH6): its frame is sized to the
+    /// device-true FULL screen but anchored at the consumed safe-area top, so without the shift it hangs
+    /// `consumedTop` BELOW the physical bottom — which pushed the tool card's second row off-screen (AH6) and
+    /// stopped the bar reaching the physical bottom (AH3). Device-only by construction (0 on the sim).
+    private func consumedTopInset(geo: GeometryProxy) -> CGFloat {
+        max(0, deviceSafeArea.top - geo.safeAreaInsets.top)
     }
 
     private func pillSafeFrame(geo: GeometryProxy) -> CGRect {

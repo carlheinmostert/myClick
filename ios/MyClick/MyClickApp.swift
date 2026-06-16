@@ -79,6 +79,12 @@ struct MyClickApp: App {
                 // two-look person through the real stores and lands on the first person's card, so the
                 // camera-less sim can frame-grab and real-tap the compass. Gated by `-CompassCardRig`.
                 CompassCardRig()
+            } else if LightTableReproHarness.isActive {
+                // The merged-toolbar + tool-card + loupe-manual-mask visual rig (AH feedback round): mounts the
+                // REAL LightTableView from a seeded pocket on the camera-less sim, so the bar, the card's two-row
+                // fit, and a placed manual mask's outline + handles can be screenshotted + real-tapped. Gated by
+                // `-LightTableRepro`.
+                LightTableReproHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {
                 // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
                 // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.
