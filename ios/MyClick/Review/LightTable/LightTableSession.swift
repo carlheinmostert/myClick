@@ -350,18 +350,19 @@ final class LightTableSession: ObservableObject {
     /// placement can only ADD obscuring, never reveal a face. A centre placement (not a tap-located one) is the
     /// deliberate coarse default: the zoomed-out strip thumbnail is `scaledToFill` (cropped), so a precise tap
     /// un-projection isn't reliable there — the user fine-tunes position in the loupe (double-tap), where the
-    /// same persisted region is already shown. Returns true if a mask was placed + persisted, false on any
-    /// fail-closed bail (the caller surfaces nothing extra; `lastError` carries the reason on a real failure).
+    /// same persisted region is already shown. Returns the NEW mask's id on success (AH16: the caller opens the
+    /// loupe with it selected, so the dashed outline + handles appear), or nil on any fail-closed bail (the
+    /// caller surfaces nothing extra; `lastError` carries the reason on a real failure).
     @discardableResult
-    func placeManualMaskCentered(on id: UUID) -> Bool {
-        guard frames.contains(where: { $0.id == id }) else { return false }
+    func placeManualMaskCentered(on id: UUID) -> UUID? {
+        guard frames.contains(where: { $0.id == id }) else { return nil }
         let original: CGImage
         do {
             original = try store.decryptOriginal(id)
         } catch {
             lastError = "Couldn't open that photo to add a blur. Nothing was changed."
             print("[LightTable] strip place: could not decrypt original for \(id): \(error). No mask placed.")
-            return false
+            return nil
         }
         // Reverse-detect at the image CENTRE, reusing the loupe's tiered capture (snaps to a real face there if
         // present, else a default ellipse — always something obscured). The face is hidden + blur-only by
@@ -374,15 +375,15 @@ final class LightTableSession: ObservableObject {
         guard let render = obscurer.obscure(original, blurring: hiddenRects) else {
             lastError = "Couldn't add the blur to that photo. Nothing was changed."
             print("[LightTable] strip place: re-obscure failed for \(id). No mask placed (fail-closed).")
-            return false
+            return nil
         }
         do {
             try applyFaceFix(id: id, render: render, faces: faces)
-            return true
+            return newFace.id
         } catch {
             lastError = "Couldn't save the blur to that photo. Nothing was changed."
             print("[LightTable] strip place: applyFaceFix failed for \(id): \(error). No mask persisted.")
-            return false
+            return nil
         }
     }
 

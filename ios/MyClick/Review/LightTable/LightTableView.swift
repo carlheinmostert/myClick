@@ -109,6 +109,9 @@ struct LightTableView: View {
 
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
+    /// AH16 — the manual mask to select when the loupe opens (set by a strip Blur placement so the loupe shows
+    /// it with its dashed outline + handles). nil for a plain double-tap open. Cleared on close.
+    @State private var loupeInitialSelection: UUID?
     @State private var drag: CGSize = .zero
     /// The axis the current table drag is locked to. Once the dominant direction is clear (past a small
     /// threshold) the gesture commits to ONE straight axis for the rest of the drag — pure vertical
@@ -1232,7 +1235,13 @@ struct LightTableView: View {
             // nothing and never surfaces the clear original).
             .onTapGesture(count: 1) {
                 guard isCurrent, session.manualObscureMode else { return }
-                session.placeManualMaskCentered(on: frame.id)
+                // AH16 — place the coarse mask, then OPEN THE LOUPE with it selected, so the dashed outline +
+                // move/resize/delete handles appear and the user can fine-tune it. Carl chose "open the loupe to
+                // edit" over cramming handles onto the strip thumbnail. A fail-closed bail (nil) opens nothing.
+                if let newMaskId = session.placeManualMaskCentered(on: frame.id) {
+                    loupeInitialSelection = newMaskId
+                    openInspect(frame)
+                }
             }
             // INSTANT EXIT (the build-359 video fix — the "ghost"). A frame removed from the model must
             // vanish THE SAME FRAME it leaves: SwiftUI's default exit is a ~half-second opacity fade during
@@ -1469,6 +1478,7 @@ struct LightTableView: View {
                                 // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
                                 // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
                                 loupeZoomBinding: $loupeZoom,
+                                initialSelection: loupeInitialSelection,   // AH16 — select a just-placed strip mask
                                 onClose: { closeInspect() },
                                 // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
                                 // cut model the strip uses, then advancing the loupe (or closing when empty).
@@ -1524,6 +1534,7 @@ struct LightTableView: View {
 
     private func closeInspect() {
         inspecting = nil
+        loupeInitialSelection = nil   // AH16 — a later plain double-tap open carries no stale selection
     }
 
     // MARK: switch-on choreography (item 6) — beat 1 warm-up empty, beat 2 the reel rolls in

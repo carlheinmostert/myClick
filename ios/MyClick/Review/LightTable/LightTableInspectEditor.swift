@@ -83,6 +83,9 @@ struct LightTableInspectEditor: View {
     /// nil so non-host callers (previews, repro harnesses, tests) are unchanged; when present the loupe writes
     /// `zoom` into it on every change.
     var loupeZoomBinding: Binding<CGFloat>? = nil
+    /// AH16 — a manual mask id to SELECT when the loupe first seeds (set by a strip Blur placement), so its
+    /// dashed outline + move/resize/delete handles show immediately. nil for a plain double-tap open.
+    var initialSelection: UUID? = nil
     var onClose: () -> Void
     /// Item I — the loupe's vertical DECISION swipe at fit, consistent with the strip's swipe-up-cut /
     /// swipe-down-keep. A decisive swipe UP asks the host to SHRED the current frame (the strip's 4s undo window);
@@ -1512,6 +1515,9 @@ struct LightTableInspectEditor: View {
         selectedFaceId = nil
         zoom = fitZoom; committedZoom = fitZoom; pan = .zero; committedPan = .zero; pinchAnchor = .center
         editFaces = frame.faces.map(FaceBridge.face)
+        // AH16 — if the loupe was opened to edit a just-placed strip mask, select it now (once editFaces exist)
+        // so its dashed outline + handles show on open. A plain double-tap open has `initialSelection == nil`.
+        selectedFaceId = editFaces.first(where: { $0.id == initialSelection })?.id
         seedFingerprint = editFaces.map(FaceFingerprint.init)
         do {
             original = try session.original(of: frame.id)
