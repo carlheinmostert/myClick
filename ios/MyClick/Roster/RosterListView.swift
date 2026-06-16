@@ -746,11 +746,11 @@ struct PersonDetailView: View {
             .padding(5)
     }
 
-    /// A 0...1 score rendered as a 0-100 integer; an en dash ("–") for the `-1` unknown/legacy sentinel
+    /// A 0...1 score rendered as a 0-100 integer; "--" for the `-1` unknown/legacy sentinel
     /// (a capture migrated from the old unlabelled bag, or one Vision could not score). Mirrors
     /// `ReviewThumb.score100` so the two surfaces format the identical value identically.
     private static func score100(_ s: Double) -> String {
-        guard s >= 0 else { return "\u{2013}" }   // en dash for unknown (-1)
+        guard s >= 0 else { return "--" }   // two ASCII hyphens for unknown (-1), matching ReviewThumb
         return String(Int((s * 100).rounded()))
     }
 
