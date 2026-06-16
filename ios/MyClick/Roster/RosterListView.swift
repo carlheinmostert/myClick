@@ -446,15 +446,24 @@ struct PersonDetailView: View {
     /// itself inline-renamable (a named look minted with a default is renamed in place; the bare base set has
     /// no name to rename).
     private var cardChipRow: some View {
-        HStack(spacing: 8) {
-            SetChipRow(variants: person.captureSets.map(\.variant),
-                       selected: selectedSetVariant) { variant in
-                selectedSetVariant = variant
+        // ONE compact, content-hugging, LEFT-aligned row directly under the "Bare looks" header. A
+        // horizontal ScrollView so a person with many looks scrolls sideways instead of wrapping or
+        // stretching; `.fixedSize(vertical:)` pins the row to the chips' intrinsic ~31pt height so the
+        // Section can never gift it dead vertical space (the device "tall white block": the old
+        // maxWidth:.infinity SetChipRow + an unconstrained dashed Capsule on the add chip stretched the
+        // row to ~171pt and shoved the face array far down). No colour anywhere (house rule).
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                SetChipRow(variants: person.captureSets.map(\.variant),
+                           selected: selectedSetVariant) { variant in
+                    selectedSetVariant = variant
+                }
+                addALookChip
             }
-            .layoutPriority(1)
-
-            addALookChip
+            .padding(.vertical, 1)   // a hair of breathing room so the stroked chips aren't clipped
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("look-switcher")
     }
 
@@ -469,8 +478,14 @@ struct PersonDetailView: View {
             newLookName = Self.defaultNewLookName(existing: person.eyewearVariants)
             startAddALook = true
         } label: {
+            // Compact: a "+" plus a short "Add a look" label, monochrome (the system-accent blue the plain
+            // SF Symbol rendered with is a colour-coding violation — state/affordance reads via the dashed
+            // stroke alone). `.fixedSize()` pins the chip to its intrinsic size so its dashed Capsule can
+            // never be stretched to the Section row height (the tall-block cause).
             Label("Add a look", systemImage: "plus")
                 .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize()
                 .padding(.vertical, 6).padding(.horizontal, 12)
                 .overlay(
                     Capsule().stroke(style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
