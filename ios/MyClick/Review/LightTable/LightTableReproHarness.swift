@@ -22,6 +22,13 @@ struct LightTableReproHarness: View {
     /// `-LoupeStart` lands straight in the loupe (the editor) so a manual mask can be placed without the pinch
     /// gesture the camera-less sim can't synthesize.
     private var loupeStart: Bool { ProcessInfo.processInfo.arguments.contains("-LoupeStart") }
+    /// `-FakeOverhang` forces the device-style overhang on the sim (which doesn't reproduce the natural
+    /// safe-area divergence): it reports a device-true screen TALLER than the visible container, so the pill's
+    /// frame overhangs the bottom and the tool card's second row falls off — exactly the device condition (AH15).
+    private var fakeOverhang: Bool { ProcessInfo.processInfo.arguments.contains("-FakeOverhang") }
+
+    @State private var capSize: CGSize = .zero
+    @State private var capInsets: EdgeInsets = EdgeInsets()
 
     var body: some View {
         Group {
@@ -42,18 +49,34 @@ struct LightTableReproHarness: View {
                         }
                     }
                 } else {
-                    GeometryReader { geo in
+                    // Mirror ViewfinderView EXACTLY: capture the device-true size + insets at an ignoresSafeArea
+                    // root, then present LightTableView as a plain (safe-area-respecting) overlay — so the table's
+                    // own reader sees what it sees in the real app. `-FakeOverhang` inflates the reported screen
+                    // height to force the device's card-clip on the sim.
+                    ZStack {
+                        Color.black.ignoresSafeArea()
+                            .background(
+                                GeometryReader { proxy in
+                                    Color.clear.onAppear {
+                                        capInsets = proxy.safeAreaInsets
+                                        capSize = fakeOverhang
+                                            ? CGSize(width: proxy.size.width, height: proxy.size.height + 150)
+                                            : proxy.size
+                                    }
+                                }
+                                .ignoresSafeArea()
+                            )
+                    }
+                    .overlay {
                         LightTableView(
                             session: session,
                             liveFrame: nil,
                             saver: NoOpPhotoSaver(),
-                            // Pass the FULL geometry as the device-true screen size (the sim has no phantom-width
-                            // divergence, so geo.size IS the screen) — the same basis the host threads in.
-                            deviceScreenSize: geo.size,
+                            deviceSafeArea: capInsets,
+                            deviceScreenSize: capSize,
                             onPowerOff: {}
                         )
                     }
-                    .ignoresSafeArea()
                 }
             } else {
                 Color.black.ignoresSafeArea()

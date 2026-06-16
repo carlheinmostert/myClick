@@ -49,6 +49,11 @@ struct FloatingToolPill: View {
     let onRestChanged: (PillSurface, PillOrientation, PillRest) -> Void
     /// The device-orientation glyph counter-rotation, threaded so the chips / glyphs stay upright in landscape.
     var glyphRotation: Angle = .zero
+    /// How far to lift the TOOL CARD's content off the pill frame's bottom (AH15). The pill's frame is sized to
+    /// the device-true screen, which can be TALLER than the visible area it's anchored in, so its bottom (and a
+    /// card bottom-anchored to it) hangs off-screen. The host passes the overhang here; the card adds it to its
+    /// bottom padding so its bottom row lands on the visible bottom. Only the card moves — the bar stays put.
+    var cardBottomInset: CGFloat = 0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -123,6 +128,7 @@ struct FloatingToolPill: View {
                     surface: surface,
                     tools: tools,
                     glyphRotation: glyphRotation,
+                    bottomInset: cardBottomInset,
                     armedActionID: armedActionID,
                     armProgress: armProgress,
                     reduceMotion: reduceMotion,

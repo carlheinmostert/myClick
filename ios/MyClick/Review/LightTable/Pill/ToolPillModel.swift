@@ -192,7 +192,10 @@ struct ToggleSpec: Equatable {
 
     /// The glyph to draw for a given state — filled when on, outline when off (the one consistent rule).
     func glyph(on: Bool) -> String { on ? onGlyph : offGlyph }
-    /// The plain-English meaning for a given state — the card's second label line + the HUD a11y label.
+    /// The compact STATUS for the tile's second line (AH17) — just "On" / "Off".
+    func status(on: Bool) -> String { on ? "On" : "Off" }
+    /// The transient HINT shown as a brief pop-up when the toggle is flipped (AH17) — what the toggle does in
+    /// that state ("Tap a photo to place a blur"). Empty -> no pop-up. Also the HUD/bar accessibility root.
     func meaning(on: Bool) -> String { on ? onMeaning : offMeaning }
 
     // MARK: the catalogue — every toggle defined exactly once
@@ -204,18 +207,18 @@ struct ToggleSpec: Equatable {
         name: "Microphone",
         onGlyph: "mic.fill",
         offGlyph: "mic.slash.fill",
-        onMeaning: "On — microphone live",
-        offMeaning: "Off — muted, other audio plays")
+        onMeaning: "Microphone live",
+        offMeaning: "Muted — other audio keeps playing")
 
     /// The Light Table "Manual obscure" toggle (default OFF). ON makes a tap-on-photo drop a manual mask.
     static let manualObscure = ToggleSpec(
         id: "manualObscure",
-        name: "Manual obscure",
+        name: "Blur",                    // renamed from "Manual obscure" (AH18) — it's the verb, instantly clear
         onGlyph: "hand.draw.fill",
         offGlyph: "hand.draw",
-        onMeaning: "On — tap a photo to place a mask",
-        offMeaning: "Off",
-        cardIcon: .manualObscure)        // card draws a face being blurred under a fingertip (item D)
+        onMeaning: "Tap a photo to place a blur",   // the transient pop-up shown on toggle (AH17)
+        offMeaning: "Blur off",
+        cardIcon: .manualObscure)        // card draws the face in a round dashed box (AH19)
 
     /// The Light Table "Markers" toggle (default ON). Standardised on the dashed rectangle (the obscuring
     /// FOOTPRINT), retiring the card's old `viewfinder` glyph so the HUD and the card finally agree (item 8).
@@ -224,9 +227,9 @@ struct ToggleSpec: Equatable {
         name: "Face Markers",                 // renamed from "Markers" (item G) — these are the recognised-face boxes
         onGlyph: "rectangle.dashed",          // ON: footprint shown (the "filled"/active variant for this pair)
         offGlyph: "rectangle.slash",          // OFF: footprint hidden
-        onMeaning: "On — footprint shown",
-        offMeaning: "Off — footprint hidden",
-        cardIcon: .faceMarkers)               // card draws a face boxed by a marker under a fingertip (item H)
+        onMeaning: "Tap a face to fix who it is",   // the transient pop-up shown on toggle (AH17)
+        offMeaning: "Markers hidden",
+        cardIcon: .faceMarkers)               // card draws the face in a square solid box (AH19)
 }
 
 /// One tool the pill presents inside the TOOL CARD. The pill/card is STATELESS about behaviour — it only
@@ -278,6 +281,9 @@ struct PillTool: Identifiable {
     /// nil for an action (actions show no state line — they carry an armed confirm hint instead). Reads the
     /// SAME `ToggleSpec.meaning` the HUD uses for its accessibility label, so words + HUD never disagree.
     var stateMeaning: String? { spec.map { $0.meaning(on: isOn()) } }
+    /// The compact "On" / "Off" status for the tile's SECOND LINE (AH17). nil for an action. `stateMeaning`
+    /// above is now the transient pop-up hint, NOT the permanent second line.
+    var statusLabel: String? { spec.map { $0.status(on: isOn()) } }
 
     /// The general initializer — used by ACTIONS (and by tests that build bare toggles). A toggle built this way
     /// carries no spec and shows no state line; production toggles use `PillTool.toggle(spec:...)` below.

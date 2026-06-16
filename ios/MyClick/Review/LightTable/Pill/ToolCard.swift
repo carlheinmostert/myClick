@@ -31,6 +31,9 @@ struct ToolCard: View {
     /// The device-orientation glyph counter-rotation, threaded from the host so tile glyphs stay upright in
     /// landscape (matches the pill + HUD). `.zero` in portrait.
     let glyphRotation: Angle
+    /// Extra bottom inset that lifts the card content up off the pill frame's bottom (AH15) when that frame's
+    /// device-true height overhangs the visible area — so the bottom row lands on the visible bottom. 0 normally.
+    var bottomInset: CGFloat = 0
     /// The id of the single currently-armed action (or nil). Owned by the pill (single-arm is enforced there);
     /// the card reads it to render the armed tile and passes taps back up via `onActionTap`.
     let armedActionID: String?
@@ -49,6 +52,9 @@ struct ToolCard: View {
     /// Live downward-drag offset while the user pulls the card down to collapse it (item 4). 0 at rest; the
     /// card follows the finger downward, then either dismisses past a threshold / on a fling, or springs back.
     @State private var dragOffset: CGFloat = 0
+    /// AH17 — the transient hint shown briefly when a toggle is flipped (the description that used to sit
+    /// permanently on the tile's second line). It FLOATS above the card so it never reflows the tiles.
+    @State private var transient: TransientHint?
 
     private var toggles: [PillTool] { ToolCardSections.toggles(tools) }
     private var actions: [PillTool] { ToolCardSections.actions(tools) }
@@ -87,7 +93,10 @@ struct ToolCard: View {
             // TOGGLES — one-tap, instant, reversible. A row of labelled tiles.
             if !toggles.isEmpty {
                 tileRow(toggles) { tool in
-                    ToggleTile(tool: tool, glyphRotation: glyphRotation) { onToggleTap(tool) }
+                    ToggleTile(tool: tool, glyphRotation: glyphRotation) {
+                        onToggleTap(tool)            // flips the state...
+                        showTransient(for: tool)     // ...then floats the new-state hint briefly (AH17)
+                    }
                 }
             }
 
@@ -113,7 +122,7 @@ struct ToolCard: View {
             }
         }
         .padding(.top, 8)
-        .padding(.bottom, 28)
+        .padding(.bottom, 28 + bottomInset)   // +overhang lifts the content onto the visible bottom (AH15)
         .frame(maxWidth: .infinity)
         .background(
             // The card material — a deep frosted slab, the same dark monochrome family as the pill + HUD. A
@@ -128,6 +137,42 @@ struct ToolCard: View {
                 )
         )
         .ignoresSafeArea(edges: .bottom)
+        // AH17 — the transient hint floats ABOVE the card top, so it explains what a toggle does at the moment
+        // you flip it without ever reflowing the tiles. Auto-dismisses after a couple of seconds.
+        .overlay(alignment: .top) {
+            if let t = transient {
+                Text(t.text)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 230)
+                    .padding(.horizontal, 14).padding(.vertical, 7)
+                    .background(.black.opacity(0.92), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+                    .offset(y: -44)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .id(t.id)
+            }
+        }
+    }
+
+    /// Flip-time hint (AH17): float the new state's description for ~2s, then fade. The `id` counter makes a
+    /// fresh toggle supersede an older one's auto-dismiss, so rapid toggling never clears the latest early.
+    private func showTransient(for tool: PillTool) {
+        guard let hint = tool.stateMeaning, !hint.isEmpty else {
+            withAnimation(.easeOut(duration: 0.18)) { transient = nil }
+            return
+        }
+        let next = (transient?.id ?? 0) + 1
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            transient = TransientHint(id: next, text: hint)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard transient?.id == next else { return }
+            withAnimation(.easeIn(duration: 0.3)) { transient = nil }
+        }
     }
 
     /// The grab handle — a short rounded bar at the top of the card, sitting in a FULL-WIDTH drag band so the
@@ -212,21 +257,20 @@ private struct ToggleTile: View {
                 }
                 .frame(width: 46, height: 46)   // tighter chip (AH8) — the circle hugs the glyph, more space around
 
-                // NAME + CURRENT STATE (item 9), two lines where it needs them — e.g. "Markers" / "On — footprint
-                // shown". The state line is the toggle's single-source `ToggleSpec.meaning`, the SAME words the HUD
-                // speaks, so the card and the HUD can never describe the same toggle differently.
+                // AH17 — exactly TWO lines: the NAME (which must always fit in full — `minimumScaleFactor`
+                // shrinks it a touch rather than truncating to "Manual obsc…") and the compact STATUS ("On" /
+                // "Off"). The how-to description is gone from here; it's the transient pop-up now.
                 VStack(spacing: 2) {
                     Text(tool.label)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.92))
                         .lineLimit(1)
-                    if let meaning = tool.stateMeaning {
-                        Text(meaning)
+                        .minimumScaleFactor(0.8)
+                    if let status = tool.statusLabel {
+                        Text(status)
                             .font(.system(size: 11, weight: .regular))
                             .foregroundStyle(.white.opacity(0.55))
-                            .lineLimit(2)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
                     }
                 }
             }
@@ -236,4 +280,11 @@ private struct ToggleTile: View {
         .accessibilityIdentifier("toolcard.toggle.\(tool.id)")
         .accessibilityLabel("\(tool.label), \(on ? "on" : "off")")
     }
+}
+
+/// AH17 — the flip-time hint, carried with an incrementing `id` so a fresh toggle's pop-up supersedes an older
+/// one's auto-dismiss timer (rapid toggling never clears the latest hint early).
+private struct TransientHint: Equatable {
+    let id: Int
+    let text: String
 }

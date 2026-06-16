@@ -45,92 +45,68 @@ struct ToolIconView: View {
     }
 }
 
-// MARK: - the shared face
+// MARK: - the shared face (AH19)
 
-/// A small neutral face (head outline, two eyes, a mouth), drawn in `tint`, optionally going soft (blurred).
-/// Shared by the manual-obscure and face-markers glyphs so the two read as the SAME face — only the treatment
-/// (a blur vs a box) differs, which is exactly Carl's "same icon, just put the block around the face".
-private struct FaceCore: View {
-    let tint: Color
-    var blurred: Bool = false
-    let diameter: CGFloat
-
-    var body: some View {
-        ZStack {
-            Circle().stroke(tint, lineWidth: max(1, diameter * 0.085))
-            Circle().fill(tint)
-                .frame(width: diameter * 0.13, height: diameter * 0.13)
-                .offset(x: -diameter * 0.18, y: -diameter * 0.07)
-            Circle().fill(tint)
-                .frame(width: diameter * 0.13, height: diameter * 0.13)
-                .offset(x: diameter * 0.18, y: -diameter * 0.07)
-            Capsule().fill(tint)
-                .frame(width: diameter * 0.30, height: max(1, diameter * 0.075))
-                .offset(y: diameter * 0.20)
-        }
-        .frame(width: diameter, height: diameter)
-        .blur(radius: blurred ? diameter * 0.085 : 0)
-    }
-}
-
-/// The fingertip accent at the lower-right CORNER — the "tap a face" cue Carl wanted on both glyphs. A small
-/// corner accent so it never pushes the face/box off-centre (AH9).
-private struct Fingertip: View {
-    let tint: Color
-    let size: CGFloat
-    var body: some View {
-        Image(systemName: "hand.point.up.left.fill")
-            .font(.system(size: size * 0.34, weight: .regular))
-            .foregroundStyle(tint)
-            .offset(x: size * 0.27, y: size * 0.28)
-    }
-}
-
-// MARK: - manual obscure (item D): a face being blurred under a fingertip
-
-private struct ManualObscureGlyph: View {
-    let on: Bool
+/// A small neutral face — head outline, two eyes, a gentle smile — drawn in `tint` and CENTRED in `size`. The
+/// two AH19 toggle glyphs are the SAME face inside two different boxes, so the box is the only thing the eye
+/// has to read. Authored on a 40pt grid (the locked mock-up) and scaled by `u`.
+private struct FaceGlyph: View {
     let tint: Color
     let size: CGFloat
 
     var body: some View {
-        // The face is CENTRED and fills most of the glyph (AH7 — match the mic's visual weight; AH9 — centred).
-        let face = size * 0.72
+        let u = size / 40
+        let c = size / 2
         ZStack {
-            FaceCore(tint: tint, blurred: on, diameter: face)
-            // ON: a frosted patch over the face reads as the placed mask, on top of the already-softened face.
-            if on {
-                RoundedRectangle(cornerRadius: size * 0.10)
-                    .fill(tint.opacity(0.22))
-                    .frame(width: face * 0.80, height: face * 0.52)
+            Circle()
+                .stroke(tint, lineWidth: 1.7 * u)
+                .frame(width: 13.2 * u, height: 13.2 * u)
+            Circle().fill(tint).frame(width: 2.3 * u, height: 2.3 * u).offset(x: -2.4 * u, y: -1.8 * u)
+            Circle().fill(tint).frame(width: 2.3 * u, height: 2.3 * u).offset(x: 2.4 * u, y: -1.8 * u)
+            Path { p in
+                p.move(to: CGPoint(x: c - 2.4 * u, y: c + 1.4 * u))
+                p.addQuadCurve(to: CGPoint(x: c + 2.4 * u, y: c + 1.4 * u),
+                               control: CGPoint(x: c, y: c + 3.0 * u))
             }
-            Fingertip(tint: tint, size: size)
+            .stroke(tint, style: StrokeStyle(lineWidth: 1.4 * u, lineCap: .round))
         }
         .frame(width: size, height: size)
     }
 }
 
-// MARK: - face markers (item H): a face boxed by a recognition marker, under a fingertip
+// MARK: - Blur (AH18/AH19): the same face inside a round DASHED box — mirrors the blur you place on the photo
 
-private struct FaceMarkersGlyph: View {
-    let on: Bool
+private struct ManualObscureGlyph: View {
+    let on: Bool      // ignored — the glyph is CONSTANT (state shows via the chip fill + the On/Off line, AH17)
     let tint: Color
     let size: CGFloat
 
     var body: some View {
-        // Box + face both CENTRED and filling the glyph (AH9 — was offset up-left and read off-centre).
-        let box = size * 0.74
+        let u = size / 40
         ZStack {
-            // The marker BOX: a solid frame when ON, a faint dashed outline when OFF (the off state still says
-            // "this is the face-marker control", just hidden).
-            RoundedRectangle(cornerRadius: size * 0.10)
-                .stroke(tint,
-                        style: StrokeStyle(lineWidth: max(1, size * 0.06),
-                                           dash: on ? [] : [size * 0.10, size * 0.08]))
-                .opacity(on ? 1 : 0.4)
-                .frame(width: box, height: box)
-            FaceCore(tint: tint, diameter: box * 0.72)
-            Fingertip(tint: tint, size: size)
+            Circle()
+                .stroke(tint, style: StrokeStyle(lineWidth: 2 * u, lineCap: .round, dash: [3 * u, 2.6 * u]))
+                .frame(width: 29 * u, height: 29 * u)
+            FaceGlyph(tint: tint, size: size)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+// MARK: - Face Markers (AH19): the same face inside a SQUARE solid box — mirrors the detected-face marker
+
+private struct FaceMarkersGlyph: View {
+    let on: Bool      // ignored — CONSTANT glyph (AH17)
+    let tint: Color
+    let size: CGFloat
+
+    var body: some View {
+        let u = size / 40
+        ZStack {
+            RoundedRectangle(cornerRadius: 5 * u)
+                .stroke(tint, lineWidth: 2 * u)
+                .frame(width: 27 * u, height: 27 * u)
+            FaceGlyph(tint: tint, size: size)
         }
         .frame(width: size, height: size)
     }
