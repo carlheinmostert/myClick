@@ -85,7 +85,9 @@ struct PillRest: Codable, Equatable {
     /// shape (and the legacy edge-snap helpers + their tests). Same default on every surface — top-centre, clear
     /// of the LT power/undo band and the viewfinder shutter band (both already inset out of each `pillSafeFrame`).
     static func defaultRest(for surface: PillSurface) -> PillRest {
-        PillRest(anchorUnit: CGPoint(x: 0.5, y: 0.0), edge: .top)
+        // Top-centre, ~9% down — clear of the dynamic island on first launch (AH3 lets the user then drag it
+        // anywhere, including over the island). `anchorUnit` is the bar's centre as a fraction of the FULL screen.
+        PillRest(anchorUnit: CGPoint(x: 0.5, y: 0.09), edge: .top)
     }
 }
 
@@ -128,9 +130,10 @@ enum PillFloat {
 /// (`chevronGlyph`) layered over the identity — see `FloatingToolPill`.
 enum PillIdentity {
     static let glyph = "slider.horizontal.3"
-    /// The chevron-up badge layered on the pill that telegraphs "tapping me opens a panel" (the tool card
-    /// rises from the bottom). A small SF Symbol drawn at the pill's top — monochrome, like everything else.
-    static let chevronGlyph = "chevron.up"
+    /// The chevron badge telegraphing "tapping me opens the card". It points DOWN (AH2, Carl): the card rises
+    /// from the BOTTOM of the screen, so the arrow points toward where the card lives, not away from it. A small
+    /// SF Symbol on the tool button — monochrome, like everything else.
+    static let chevronGlyph = "chevron.down"
 }
 
 /// A RICH, CUSTOM-DRAWN CARD GLYPH (items D / H / M / N). The status HUD + the merged toolbar render a toggle

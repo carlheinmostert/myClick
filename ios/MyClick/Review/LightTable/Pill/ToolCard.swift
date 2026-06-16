@@ -198,18 +198,19 @@ private struct ToggleTile: View {
                     // The tint inverts with the chip (dark glyph on the white ON fill, white on the hollow OFF
                     // chip) so the monochrome on/off inversion (item 7) holds for the drawn icons too.
                     if let icon = tool.cardIcon {
-                        ToolIconView(kind: icon, on: on, tint: on ? .black : .white, size: 30)
+                        // Fills most of the (now smaller) chip so the white circle crops tightly (AH8).
+                        ToolIconView(kind: icon, on: on, tint: on ? .black : .white, size: 34)
                             .rotationEffect(glyphRotation)
                     } else {
+                        // The mic SF Symbol, sized to MATCH the custom icons' faces (AH7 — it read oversized
+                        // before) rather than filling the whole chip.
                         Image(systemName: tool.glyph)
-                            // Tighter chip (item 10): a bigger glyph in a slightly smaller circle — less dead space,
-                            // the glyph fills the chip with confidence instead of swimming, and the layout reads denser.
-                            .font(.system(size: 28, weight: .medium))
+                            .font(.system(size: 23, weight: .medium))
                             .foregroundStyle(on ? Color.black : Color.white)
                             .rotationEffect(glyphRotation)
                     }
                 }
-                .frame(width: 54, height: 54)
+                .frame(width: 46, height: 46)   // tighter chip (AH8) — the circle hugs the glyph, more space around
 
                 // NAME + CURRENT STATE (item 9), two lines where it needs them — e.g. "Markers" / "On — footprint
                 // shown". The state line is the toggle's single-source `ToggleSpec.meaning`, the SAME words the HUD

@@ -73,15 +73,16 @@ private struct FaceCore: View {
     }
 }
 
-/// The fingertip that touches the face from the lower-right — the "tap a face" cue Carl wanted on both glyphs.
+/// The fingertip accent at the lower-right CORNER — the "tap a face" cue Carl wanted on both glyphs. A small
+/// corner accent so it never pushes the face/box off-centre (AH9).
 private struct Fingertip: View {
     let tint: Color
     let size: CGFloat
     var body: some View {
         Image(systemName: "hand.point.up.left.fill")
-            .font(.system(size: size * 0.40, weight: .regular))
+            .font(.system(size: size * 0.34, weight: .regular))
             .foregroundStyle(tint)
-            .offset(x: size * 0.24, y: size * 0.22)
+            .offset(x: size * 0.27, y: size * 0.28)
     }
 }
 
@@ -93,16 +94,15 @@ private struct ManualObscureGlyph: View {
     let size: CGFloat
 
     var body: some View {
-        let face = size * 0.62
+        // The face is CENTRED and fills most of the glyph (AH7 — match the mic's visual weight; AH9 — centred).
+        let face = size * 0.72
         ZStack {
             FaceCore(tint: tint, blurred: on, diameter: face)
-                .offset(x: -size * 0.05, y: -size * 0.08)
             // ON: a frosted patch over the face reads as the placed mask, on top of the already-softened face.
             if on {
                 RoundedRectangle(cornerRadius: size * 0.10)
                     .fill(tint.opacity(0.22))
-                    .frame(width: face * 0.92, height: face * 0.66)
-                    .offset(x: -size * 0.05, y: -size * 0.05)
+                    .frame(width: face * 0.80, height: face * 0.52)
             }
             Fingertip(tint: tint, size: size)
         }
@@ -118,19 +118,18 @@ private struct FaceMarkersGlyph: View {
     let size: CGFloat
 
     var body: some View {
-        let face = size * 0.56
+        // Box + face both CENTRED and filling the glyph (AH9 — was offset up-left and read off-centre).
+        let box = size * 0.74
         ZStack {
-            FaceCore(tint: tint, diameter: face)
-                .offset(x: -size * 0.05, y: -size * 0.07)
-            // The marker BOX around the face: a solid frame when ON, a faint dashed outline when OFF (so the
-            // off state still says "this is the face-marker control", just hidden).
-            RoundedRectangle(cornerRadius: size * 0.08)
+            // The marker BOX: a solid frame when ON, a faint dashed outline when OFF (the off state still says
+            // "this is the face-marker control", just hidden).
+            RoundedRectangle(cornerRadius: size * 0.10)
                 .stroke(tint,
                         style: StrokeStyle(lineWidth: max(1, size * 0.06),
                                            dash: on ? [] : [size * 0.10, size * 0.08]))
                 .opacity(on ? 1 : 0.4)
-                .frame(width: face * 1.34, height: face * 1.34)
-                .offset(x: -size * 0.05, y: -size * 0.07)
+                .frame(width: box, height: box)
+            FaceCore(tint: tint, diameter: box * 0.72)
             Fingertip(tint: tint, size: size)
         }
         .frame(width: size, height: size)

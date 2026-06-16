@@ -1478,8 +1478,8 @@ struct LightTableView: View {
     /// the per-print take-back still works afterwards.
     private func keepCurrentFromLoupe() {
         guard let f = current else { return }
+        // No haptic here — the loupe's swipe already fired the "line-clip" cue as it crossed the threshold (AH10).
         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { try? session.keep(f.id) }
-        Haptics.keepLanded()
         if session.negativeFrames.isEmpty { closeInspect() }
     }
 
@@ -1499,7 +1499,7 @@ struct LightTableView: View {
             try? session.confirmShred(id)
             pendingUndo = nil
         }
-        Haptics.cutTear()
+        // No haptic here — the loupe's swipe already fired the "shred-laser" cue as it crossed the threshold (AH10).
         if session.negativeFrames.isEmpty { closeInspect() }
     }
 
@@ -1727,21 +1727,12 @@ struct LightTableView: View {
     }
 
     private func pillSafeFrame(geo: GeometryProxy) -> CGRect {
-        let size = pillLayoutSize(geo: geo)
-        let insets = effectiveSafeArea(geo.safeAreaInsets)
-        var frame = CGRect(x: insets.leading,
-                           y: insets.top,
-                           width: max(0, size.width - insets.leading - insets.trailing),
-                           height: max(0, size.height - insets.top - insets.bottom))
-        if currentPillSurface == .table {
-            // Keep the strip pill clear of the top control band (power switch + undo disc, ~52pt) and the
-            // bottom drying-line band (~120pt) — the two zones the pill must not cover at rest.
-            let topBand: CGFloat = 52
-            let bottomBand: CGFloat = 120
-            frame = CGRect(x: frame.minX, y: frame.minY + topBand,
-                           width: frame.width, height: max(0, frame.height - topBand - bottomBand))
-        }
-        return frame
+        // AH3 — the merged toolbar floats across the FULL Light Table, edge to edge: no safe-area inset and no
+        // power/undo or drying-line band insets. The only boundary is the screen, so the user can drop the bar
+        // anywhere (over the power switch, the line, the chrome). The default spawn spot still clears the dynamic
+        // island (PillRest.defaultRest). Sized to the device-true layout — the same basis the coordinate space
+        // and restingCentre use.
+        CGRect(origin: .zero, size: pillLayoutSize(geo: geo))
     }
 
     /// CLEAR EVERY IN-FLIGHT GESTURE / ANIMATION (the cancellation path the release-only handlers never cover).

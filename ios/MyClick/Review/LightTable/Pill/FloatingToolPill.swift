@@ -60,7 +60,7 @@ struct FloatingToolPill: View {
     private let gripWidth: CGFloat = 20
     private let barSpacing: CGFloat = 7
     private let hPad: CGFloat = 10
-    private let dropMargin: CGFloat = 8
+    private let dropMargin: CGFloat = 4    // small, so the bar can sit nearly flush to any screen edge (AH3)
 
     // MARK: drag + card state
 
@@ -168,12 +168,12 @@ struct FloatingToolPill: View {
                     .fill(.white.opacity(0.14))
                     .overlay(Circle().stroke(.white.opacity(0.30), lineWidth: 1))
                 VStack(spacing: 0) {
-                    Image(systemName: PillIdentity.chevronGlyph)
-                        .font(.system(size: 7, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.7))
                     Image(systemName: PillIdentity.glyph)
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(.white)
+                    Image(systemName: PillIdentity.chevronGlyph)   // points DOWN, below the glyph (AH2)
+                        .font(.system(size: 7, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.7))
                 }
                 .rotationEffect(glyphRotation)
             }
@@ -331,10 +331,17 @@ private struct BarToggle: View {
                 Circle()
                     .fill(on ? Color.white : Color.white.opacity(0.12))
                     .overlay(Circle().stroke(.white.opacity(on ? 0 : 0.35), lineWidth: 1))
-                Image(systemName: tool.glyph)
-                    .font(.system(size: size * 0.47, weight: .semibold))
-                    .foregroundStyle(on ? Color.black : Color.white)
-                    .rotationEffect(glyphRotation)
+                // Same rich custom icon as the card (AH4) when the toggle vends one, else its SF Symbol (mic).
+                // Sized to nearly fill the chip so the white circle crops tightly around it (AH8).
+                if let icon = tool.cardIcon {
+                    ToolIconView(kind: icon, on: on, tint: on ? .black : .white, size: size * 0.82)
+                        .rotationEffect(glyphRotation)
+                } else {
+                    Image(systemName: tool.glyph)
+                        .font(.system(size: size * 0.52, weight: .semibold))
+                        .foregroundStyle(on ? Color.black : Color.white)
+                        .rotationEffect(glyphRotation)
+                }
             }
             .frame(width: size, height: size)
         }
@@ -350,10 +357,13 @@ private struct GripBars: Shape {
     func path(in rect: CGRect) -> Path {
         var p = Path()
         let bow = rect.width * 0.26
+        // The bars bow so their concave side faces LEFT, toward the round tool button beside them (AH2/AH1):
+        // they read as ")) " hugging the button, not "(( " opening away from it. Ends on the left, control to
+        // the right.
         for x in [rect.midX - 3.5, rect.midX + 3.5] {
-            p.move(to: CGPoint(x: x + bow, y: rect.minY))
-            p.addQuadCurve(to: CGPoint(x: x + bow, y: rect.maxY),
-                           control: CGPoint(x: x - bow, y: rect.midY))
+            p.move(to: CGPoint(x: x - bow, y: rect.minY))
+            p.addQuadCurve(to: CGPoint(x: x - bow, y: rect.maxY),
+                           control: CGPoint(x: x + bow, y: rect.midY))
         }
         return p
     }

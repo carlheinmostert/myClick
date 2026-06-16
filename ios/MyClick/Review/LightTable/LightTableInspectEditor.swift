@@ -235,6 +235,9 @@ struct LightTableInspectEditor: View {
     /// (the photo lifts toward a cut or drops toward a keep, following the finger). 0 at rest; released past the
     /// commit threshold fires the decision, otherwise springs back to 0.
     @State private var decisionDrag: CGFloat = 0
+    /// AH10 — whether the swipe has crossed the commit threshold (the off-screen laser/line). Latches so the
+    /// "crossing" haptic fires exactly once per crossing; clears when the finger drags back inside the threshold.
+    @State private var decisionCrossed = false
     /// The continuous Core Haptics engine for the handle move/resize buzz (item 12). Lazy + fail-silent on a
     /// device without haptics AND on the simulator (every verb no-ops), so the editor never special-cases either.
     @State private var handleHaptics: CutHapticsDriving = CutHapticsEngine()
@@ -887,9 +890,22 @@ struct LightTableInspectEditor: View {
                     if abs(value.translation.height) > abs(value.translation.width) {
                         decisionDrag = value.translation.height   // 1:1 follow — up toward a cut, down toward a keep
                         slide = 0
+                        // AH10 — fire the "crossing the laser/line" haptic ONCE as the swipe passes the commit
+                        // point (where the shred laser / drying line would be, off-screen). Up = the shred-laser
+                        // feel (rigid); down = the line-clip feel (soft). Re-arms if the finger drags back inside.
+                        let crossPoint = region.size.height * decisionCommitFraction
+                        if abs(decisionDrag) >= crossPoint {
+                            if !decisionCrossed {
+                                decisionCrossed = true
+                                if decisionDrag < 0 { Haptics.cutTear() } else { Haptics.keepLanded() }
+                            }
+                        } else {
+                            decisionCrossed = false
+                        }
                     } else {
                         slide = rubberBanded(value.translation.width)
                         decisionDrag = 0
+                        decisionCrossed = false
                     }
                 }
             }
@@ -953,10 +969,12 @@ struct LightTableInspectEditor: View {
         case .cut:  onCutCurrent()
         }
         decisionDrag = 0
+        decisionCrossed = false
     }
 
     /// Released short of the threshold — spring the lifted/dropped frame back to centre, nothing decided.
     private func snapDecisionBack() {
+        decisionCrossed = false
         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { decisionDrag = 0 }
     }
 

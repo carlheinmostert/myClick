@@ -93,16 +93,16 @@ struct ActionTile: View {
             // The rich custom card glyph (items M / N — keep-all washing line, shred-all laser) when the action
             // vends one, else its SF Symbol. Tint inverts with the armed fill (dark on the white armed chip).
             if let icon = tool.cardIcon {
-                ToolIconView(kind: icon, tint: isArmed ? .black : .white, size: 26)
+                ToolIconView(kind: icon, tint: isArmed ? .black : .white, size: 30)
                     .rotationEffect(glyphRotation)
             } else {
                 Image(systemName: tool.glyph)
-                    .font(.system(size: 22, weight: .medium))
+                    .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(isArmed ? Color.black : Color.white)
                     .rotationEffect(glyphRotation)
             }
         }
-        .frame(width: 58, height: 58)
+        .frame(width: 50, height: 50)   // tighter chip (AH8), consistent with the toggle chips
     }
 
     private var accessibilityLabel: String {

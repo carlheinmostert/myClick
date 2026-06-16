@@ -167,16 +167,13 @@ struct ViewfinderView: View {
         ]
     }
 
-    /// The device-true safe frame the viewfinder pill snaps inside, in `viewfinderPillSpace`. Built from the
-    /// pill-overlay's own reader, with the bottom inset pulled up to clear the fixed control bar (flip /
-    /// shutter / review pill) so a snapped pill never lands on top of them.
+    /// The frame the merged toolbar floats inside — now the FULL viewfinder, edge to edge (AH3, Carl: "make it
+    /// completely free and unhinged of any other defining context"). No safe-area inset, no shutter-band inset:
+    /// the bar can be dragged anywhere, including over the dynamic island and the shutter. The only boundary is
+    /// the screen, so the whole bar stays grabbable. The default spawn spot still clears the island (see
+    /// `PillRest.defaultRest`).
     private func pillSafeFrame(proxy: GeometryProxy) -> CGRect {
-        let insets = proxy.safeAreaInsets
-        let bottomBand: CGFloat = 120   // the bottom control bar's lane (shutter + flip + review pill)
-        return CGRect(x: insets.leading,
-                      y: insets.top,
-                      width: max(0, proxy.size.width - insets.leading - insets.trailing),
-                      height: max(0, proxy.size.height - insets.top - insets.bottom - bottomBand))
+        CGRect(origin: .zero, size: proxy.size)
     }
 
     @ViewBuilder private var reviewPill: some View {
