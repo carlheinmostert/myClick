@@ -249,8 +249,12 @@ struct PersonDetailView: View {
             let captureID: UUID
             let sidecar: SidecarImage?
             let capturedAt: Date?
+            /// The stored composite capture score (0...1; -1 = unknown), shown as the per-seat quality badge
+            /// in the two-up so a contested cell surfaces BOTH scores (item 2).
+            let score: Double
         }
         let id: UUID            // the front capture's id
+        let pose: EnrolmentPose // the cell's look, so the two-up's "Re-take" can redo JUST this one (item 3)
         let poseLabel: String
         let setName: String
         let sweep: Seat?        // the enrolled sweep seat (nil for a taught-only cell)
@@ -597,6 +601,7 @@ struct PersonDetailView: View {
                 // is the depth cue (#219 stacked peek, inside the grid). Tap -> the two-up.
                 Button {
                     expandedCell = ExpandedCell(id: sweep.id,
+                                                pose: pose,
                                                 poseLabel: pose.label,
                                                 setName: set.isBase ? "bare" : set.variant!,
                                                 sweep: seat(for: sweep),
@@ -605,6 +610,11 @@ struct PersonDetailView: View {
                     ZStack {
                         seatCard(for: taught, pose: pose, side: Self.compassCellSide).offset(x: 5, y: 5)
                         seatCard(for: sweep, pose: pose, side: Self.compassCellSide)
+                    }
+                    // The collapsed contested tile shows the SEATED (front) sweep capture, so its badge is the
+                    // sweep's score (item 2); the two-up shows BOTH seats' scores. Sized to the front card.
+                    .overlay(alignment: .bottomTrailing) {
+                        scoreBadge(sweep.score).frame(width: Self.compassCellSide, alignment: .bottomTrailing)
                     }
                 }
                 .buttonStyle(.plain)
@@ -620,6 +630,11 @@ struct PersonDetailView: View {
                             cropCard(companionSidecar, side: Self.compassCellSide).offset(x: 5, y: 5)
                         }
                         cropCard(sidecar, side: Self.compassCellSide)
+                    }
+                    // This look's stored quality score (item 2), the SAME neutral badge the in-session review's
+                    // ReviewThumb shows — small black capsule, white monospaced 0-100, no colour scale.
+                    .overlay(alignment: .bottomTrailing) {
+                        scoreBadge(solo.score).frame(width: Self.compassCellSide, alignment: .bottomTrailing)
                     }
                 }
                 .buttonStyle(.plain)
@@ -671,7 +686,8 @@ struct PersonDetailView: View {
         guard let capture else { return nil }
         return ExpandedCell.Seat(captureID: capture.id,
                                  sidecar: crops[capture.id],
-                                 capturedAt: capture.hasKnownCaptureDate ? capture.capturedAt : nil)
+                                 capturedAt: capture.hasKnownCaptureDate ? capture.capturedAt : nil,
+                                 score: capture.score)
     }
 
     /// One card of a stacked (contested) cell: the seat's stored crop, or — when no crop is stored — an
@@ -712,6 +728,30 @@ struct PersonDetailView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(Color.primary.opacity(0.25), lineWidth: 1)
         )
+    }
+
+    /// The per-look QUALITY-SCORE badge (item 2), mirroring the in-session review's `ReviewThumb` badge
+    /// EXACTLY so the same number reads the same on both surfaces: a small neutral capsule — white
+    /// monospaced 0-100, black at ~55% opacity — with NO colour scale (house rule: state via weight/shape,
+    /// never colour). The score is the stored `QualityCapture.score` (0...1) of the seated capture for this
+    /// cell; an en dash stands in for the `-1` unknown/legacy sentinel. Display-only — the score was
+    /// already persisted at capture time; nothing here computes or stores anything.
+    private func scoreBadge(_ score: Double) -> some View {
+        Text(Self.score100(score))
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(.black.opacity(0.55), in: Capsule())
+            .padding(5)
+    }
+
+    /// A 0...1 score rendered as a 0-100 integer; an en dash ("–") for the `-1` unknown/legacy sentinel
+    /// (a capture migrated from the old unlabelled bag, or one Vision could not score). Mirrors
+    /// `ReviewThumb.score100` so the two surfaces format the identical value identically.
+    private static func score100(_ s: Double) -> String {
+        guard s >= 0 else { return "\u{2013}" }   // en dash for unknown (-1)
+        return String(Int((s * 100).rounded()))
     }
 
     /// An expanded sidecar picture, scaled to fit a `maxSide` square: the stored image with the shared
@@ -818,6 +858,8 @@ struct PersonDetailView: View {
 
             if let sidecar = seat.sidecar {
                 sidecarPicture(sidecar, maxSide: 280, cornerRadius: 16)
+                    // The expanded look's stored quality score (item 2), same neutral badge as the tile.
+                    .overlay(alignment: .bottomTrailing) { scoreBadge(seat.score) }
             }
 
             Text(provenanceLine(isTaught: isTaught, capturedAt: seat.capturedAt))
@@ -923,19 +965,24 @@ struct PersonDetailView: View {
     private func seatColumn(seat: ExpandedCell.Seat, caption: String,
                             @ViewBuilder action: () -> some View) -> some View {
         VStack(spacing: 8) {
-            if let sidecar = seat.sidecar {
-                sidecarPicture(sidecar, maxSide: 130, cornerRadius: 12)
-            } else {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 130, height: 130)
-                    .overlay(
-                        Text("No stored picture")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    )
+            Group {
+                if let sidecar = seat.sidecar {
+                    sidecarPicture(sidecar, maxSide: 130, cornerRadius: 12)
+                } else {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 130, height: 130)
+                        .overlay(
+                            Text("No stored picture")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        )
+                }
             }
+            // Both seats' scores show here (item 2): the contested two-up surfaces the sweep's AND the taught
+            // capture's quality, each on the same neutral badge the collapsed tile and the review grid use.
+            .overlay(alignment: .bottomTrailing) { scoreBadge(seat.score) }
             Text(caption)
                 .font(.caption)
                 .foregroundStyle(.secondary)
