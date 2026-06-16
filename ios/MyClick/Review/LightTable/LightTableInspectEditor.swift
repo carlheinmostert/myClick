@@ -382,22 +382,29 @@ struct LightTableInspectEditor: View {
                                                  set: { if !$0 { whoIsThisFaceId = nil } }),
                             titleVisibility: .visible) {
             ForEach(session.rosterMembers(), id: \.id) { member in
-                // Stable per-member accessibilityIdentifier so a launch-arg rig (`-WhoIsThisRig`) can real-tap a
-                // specific name and assert the teach+un-blur outcome. ADDITIVE only — the identifier rides the
-                // existing Button; the picker contents, the never-mint guarantee, and the identify() call are all
-                // unchanged. The id is keyed by the member's stable UUID so two same-named members never collide.
-                Button(member.name) { identify(faceId: whoIsThisFaceId, asPersonID: member.id) }
-                    .accessibilityIdentifier("who-is-this-member-\(member.id.uuidString)")
+                // AH21 — the member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
+                // shows you its current identity, not just the bare list. Stable per-member id for the rig.
+                let isCurrent = (whoIsThisCurrentName == member.name)
+                Button(isCurrent ? "\(member.name)  (identified)" : member.name) {
+                    identify(faceId: whoIsThisFaceId, asPersonID: member.id)
+                }
+                .accessibilityIdentifier("who-is-this-member-\(member.id.uuidString)")
             }
-            Button("Show anyway") {
-                if let id = whoIsThisFaceId { toggleDetected(id: id) }   // plain reveal, no teach (the old toggle)
+            // AH21 — "Show anyway" becomes a deliberate Blur / Unblur, so blurring/revealing happens THROUGH the
+            // menu (a stray tap never flips it): Unblur reveals a hidden face, Blur re-hides a revealed one.
+            Button((whoIsThisFace?.isHidden ?? true) ? "Unblur" : "Blur") {
+                if let id = whoIsThisFaceId { toggleDetected(id: id) }
                 whoIsThisFaceId = nil
             }
-            .accessibilityIdentifier("who-is-this-show-anyway")
+            .accessibilityIdentifier("who-is-this-blur-toggle")
             Button("Cancel", role: .cancel) { whoIsThisFaceId = nil }
                 .accessibilityIdentifier("who-is-this-cancel")
         } message: {
-            Text("Identify this person to keep them in the photo.")
+            if let name = whoIsThisCurrentName {
+                Text("Identified as \(name). Pick a different name, or blur / unblur.")
+            } else {
+                Text("Identify this person, or unblur to reveal them.")
+            }
         }
         // Quiet, honest note when a correction did not fully land (§4.7 / spec §14 — never silently swallowed):
         // too poor to teach, face not confirmed (then it also stayed blurred), or a storage failure (named as
@@ -722,6 +729,14 @@ struct LightTableInspectEditor: View {
 
     private var selectedFace: ReviewFace? { editFaces.first { $0.id == selectedFaceId } }
 
+    /// The detected face the "Who is this?" menu is open over (AH21), and the name it is CURRENTLY identified as
+    /// (a recognised match), or nil if it isn't identified yet. Drives the menu's "(identified)" mark + message.
+    private var whoIsThisFace: ReviewFace? { editFaces.first { $0.id == whoIsThisFaceId } }
+    private var whoIsThisCurrentName: String? {
+        guard let f = whoIsThisFace, f.isMatch, !f.name.isEmpty else { return nil }
+        return f.name
+    }
+
     /// Project an image-pixel rect to the photo's DISPLAY space (inside the fit rect). The marker layer is
     /// already offset to the fit origin, so this returns fit-local coordinates.
     private func displayRect(_ imageRect: CGRect, imageSize: CGSize, fit: CGRect) -> CGRect {
@@ -735,7 +750,10 @@ struct LightTableInspectEditor: View {
     /// The caption for a recognised person (a kept, detected, matched face) — the only faces captioned,
     /// mirroring the review screen. Strangers / obscured / manual blurs get none.
     private func caption(for face: ReviewFace) -> String {
-        (face.source == .detected && face.isMatch && !face.isHidden) ? face.name : ""
+        // AH21 — the recognised person's name sits under the marker like the viewfinder does, whether the face is
+        // revealed OR still blurred (a SwiftUI overlay only — never written into the saved photo), so you can see
+        // who a blurred recognised face is and tap to manage them.
+        (face.source == .detected && face.isMatch && !face.name.isEmpty) ? face.name : ""
     }
 
     // MARK: chrome
@@ -1428,14 +1446,15 @@ struct LightTableInspectEditor: View {
     /// re-obscures it (the picker is for revealing/identifying, not for hiding a kept face). Only acts while
     /// editable (the original decrypted), so a teach always has the in-memory frame to crop against.
     private func tapDetected(id: UUID) {
-        guard let face = editFaces.first(where: { $0.id == id }) else { return }
-        // Obscured + a roster to offer + an original to teach against -> the "Who is this?" dialog.
-        if face.isHidden, editable, !session.rosterMembers().isEmpty {
+        guard editFaces.contains(where: { $0.id == id }) else { return }
+        // AH21 — a tap on a detected face ALWAYS opens the menu (it carries the roster picker, the current
+        // identity, AND the Blur/Unblur action), so a tap can never silently flip the blur. Only VIEW-ONLY (the
+        // original couldn't decrypt) falls back to the plain toggle, since the menu's actions need the original.
+        if editable {
             whoIsThisFaceId = id
-            return
+        } else {
+            toggleDetected(id: id)
         }
-        // Otherwise (already revealed, empty roster, or view-only): the plain reveal/re-obscure toggle.
-        toggleDetected(id: id)
     }
 
     private func toggleDetected(id: UUID) {
