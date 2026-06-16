@@ -40,34 +40,18 @@ jobs:
         working-directory: ios
         run: |
           set -o pipefail
-          # CI-only skip: these tests exercise real Apple imaging frameworks (Vision face
-          # detection / CoreImage face crops / CoreML matching), which a hosted CI simulator
-          # cannot reproduce. They pass on real hardware and run locally/on-device. Local
-          # `xcodebuild test` is unaffected — this is a CI quarantine only.
-          #
-          # EnrolmentModelTests are ALSO CI-quarantined (below) for the same reason: they drive a camera-backed
-          # enrolment model, and the hosted CI simulator can't attach a camera or create the imaging fixtures
-          # ("camera input failed to attach for position 1" / "createImageAtIndex … failed to create image [-62]")
-          # — a DIFFERENT subset flakes each run, serial OR parallel, though all pass locally + on device. TODO
-          # (2026-06-15 handover / enrolment test-debt): inject a fake camera in EnrolmentModelTests so they run
-          # green in hosted CI, then drop this skip.
+          # The full suite runs on the self-hosted Mac mini (real GPU + Vision/CoreImage/CoreML),
+          # so the old GitHub-hosted quarantine of the imaging tests (CaptureProcessor/FrameProcessor)
+          # has been retired — those frameworks run fine on real hardware. EnrolmentModelTests is now
+          # headless too (driven through the camera delegate against a fake pipeline + injectable clock,
+          # no real AVCaptureSession), so it runs in CI as well. If a SPECIFIC test proves
+          # environment-flaky on the runner, re-skip THAT test individually with the observed failure —
+          # never re-quarantine the whole target.
           xcodebuild test \
             -project MyClick.xcodeproj \
             -scheme MyClick \
             -destination 'platform=iOS Simulator,name=iPhone 17' \
             -resultBundlePath TestResults.xcresult \
-            -skip-testing:MyClickTests/EnrolmentModelTests \
-            -skip-testing:MyClickTests/CaptureProcessorTests/test_headFallback_bodyWithNoFace_addsHiddenHeadBox \
-            -skip-testing:MyClickTests/CaptureProcessorTests/test_headFallback_isOpaqueToTemporalUnion_stillFailSoftDefault \
-            -skip-testing:MyClickTests/CaptureProcessorTests/test_headFallback_noBodies_noExtraFaces \
-            -skip-testing:MyClickTests/CaptureProcessorTests/test_headFallback_outOfBoundsBody_clampsHeadBoxInBounds \
-            -skip-testing:MyClickTests/CaptureProcessorTests/test_returnsReviewItem_holdingOriginal \
-            -skip-testing:MyClickTests/CaptureProcessorTests/test_secondaryDetector_addsBoxPrimaryMissed_asHiddenFace \
-            -skip-testing:MyClickTests/CaptureProcessorTests/test_secondaryDetectors_emptyByDefault_behaviourUnchanged \
-            -skip-testing:MyClickTests/CaptureProcessorTests/test_temporalUnion_offByDefault_ignoresLiveBoxes \
-            -skip-testing:MyClickTests/CaptureProcessorTests/test_temporalUnion_whenEnabled_unionsLiveBoxIntoReview \
-            -skip-testing:MyClickTests/FrameProcessorTests/test_blursStrangersKeepsMatched \
-            -skip-testing:MyClickTests/FrameProcessorTests/test_surfacesRecognisedFacesWithName_notStrangers \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="-" \
