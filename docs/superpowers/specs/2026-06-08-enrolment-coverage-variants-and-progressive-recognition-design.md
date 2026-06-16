@@ -1,6 +1,6 @@
 # Enrolment — the consolidated design spec
 
-> **This is the single source of truth for myClick enrolment.** It consolidates and supersedes the earlier enrolment specs — *Guided enrolment* (2026-05-29) and *Capture-quality instrumentation* (2026-06-05) — and the design-approval gate on issues [#92](https://github.com/carlheinmostert/myClick/issues/92) (glasses), [#42](https://github.com/carlheinmostert/myClick/issues/42) (capture-quality enrolment) and [#86](https://github.com/carlheinmostert/myClick/issues/86) (auto-capture). Those documents are deprecated; everything load-bearing from them lives here. Don't go hunting reference docs for enrolment — it's all on this page. Date: 2026-06-08.
+> **This is the single source of truth for myClick enrolment.** It consolidates and supersedes the earlier enrolment specs — *Guided enrolment* (2026-05-29) and *Capture-quality instrumentation* (2026-06-05) — and the design-approval gate on issues [#92](https://github.com/carlheinmostert/myClick/issues/92) (glasses), [#42](https://github.com/carlheinmostert/myClick/issues/42) (capture-quality enrolment) and [#86](https://github.com/carlheinmostert/myClick/issues/86) (auto-capture). Those documents are deprecated; everything load-bearing from them lives here. Don't go hunting reference docs for enrolment — it's all on this page. Date: 2026-06-08; **amended 2026-06-16** — the capture model is now **voice-led directed capture** (one active target at a time), which consciously **reverses** the #129 opportunistic continuous-harvest decision (§8).
 
 ## Table of contents
 
@@ -11,7 +11,7 @@
 5. [Capture choreography: roll and orbit](#5-capture-choreography-roll-and-orbit)
 6. [Pose detection — no depth sensor needed](#6-pose-detection--no-depth-sensor-needed)
 7. [The capture-quality score](#7-the-capture-quality-score)
-8. [The capture mechanic: best-of-window harvest](#8-the-capture-mechanic-best-of-window-harvest)
+8. [The capture mechanic: voice-led directed capture](#8-the-capture-mechanic-voice-led-directed-capture)
 9. [The enrolment screen: a spatial constellation](#9-the-enrolment-screen-a-spatial-constellation)
 10. [Subject-only capture: blur everyone else](#10-subject-only-capture-blur-everyone-else)
 11. [How matching works, and why coverage helps](#11-how-matching-works-and-why-coverage-helps)
@@ -23,7 +23,7 @@
 17. [The privacy posture](#17-the-privacy-posture)
 18. [Set-level instruments and the Developer readout](#18-set-level-instruments-and-the-developer-readout)
 19. [One scorer in RecognitionKit](#19-one-scorer-in-recognitionkit)
-20. [What changes vs the current harvester](#20-what-changes-vs-the-current-harvester)
+20. [What changes vs the previous harvester](#20-what-changes-vs-the-previous-harvester)
 21. [Roadmap / phasing](#21-roadmap--phasing)
 22. [Verification: the bench and the device-test plan](#22-verification-the-bench-and-the-device-test-plan)
 23. [Components touched](#23-components-touched)
@@ -37,8 +37,8 @@
 
 Enrolment is how myClick learns a person's face so it recognises them in real life and leaves everyone else obscured. **Recognition is only ever as good as enrolment** — the single most load-bearing input to the whole product. This spec covers the entire enrolment surface end to end:
 
-- **Angular coverage** — a continuous head-roll (adults) or parent-orbit (children) instead of discrete posed snapshots, with captures laid out spatially so coverage gaps are visible.
-- **The capture mechanic** — how a frame becomes a stored capture (best-of-window harvest), and the pose-aware quality score that drives it.
+- **Angular coverage** — a guided head-roll (adults) or parent-orbit (children) that walks one angle at a time, with captures laid out spatially so coverage gaps are visible.
+- **The capture mechanic** — how a frame becomes a stored capture: **voice-led directed capture**, where the app names one target angle, accepts *only* a frame at that angle, captures it, and moves on — and the pose-aware quality score that drives it.
 - **Subject isolation** — the background is blurred so you can enrol in a busy place without capturing bystanders, and so the pipeline only ever processes the one person you're enrolling.
 - **Variants** — bare / reading-glasses / sunglasses as a second axis crossing angle, with sunglasses held to a stricter trust tier.
 - **Progressive enrolment** — every wrongly-blurred face on the review screen is a one-tap chance to teach the profile, for the people whose biometrics you own.
@@ -53,8 +53,8 @@ Enrolment has evolved through built generations; this spec is the latest. The hi
 1. **Slice 1 — embed-on-every-frame.** Captured six templates in a single blink → six near-identical frontal frames. Useless to the matcher. *Killed.*
 2. **Guided enrolment (2026-05-29).** A pose-gated state machine: prompt one pose at a time (Straight, Left, Right, Up, Down, Smile), auto-snap when the head holds that pose, haptic, tick, advance. Fixed the near-duplicate problem by gating each capture on a genuinely different, known angle. *Folded into this spec (§6, §9).*
 3. **Capture-quality instrumentation (2026-06-05, builds 74-77).** "Instrument first, gate later." Replaced auto-snap with **manual capture** + a live **pose-aware quality score** + **directional guidance**, kept captures in **session memory** for review/redo of any pose, and introduced the labelled **`QualityCapture`** model. *Folded into this spec (§7, §16, §17, §18, §19).*
-4. **Continuous-harvest / best-of-window (builds 88-89).** Replaced the one-frame-per-pose snap with a continuous harvester that opens a half-second **best-of-window** when a pose is satisfied and keeps the best-scoring frame. *Described and extended here (§8).*
-5. **This spec.** Generalises the cardinal-pose grid to **angle × variant** coverage, adds the **spatial-constellation UI**, **subject-only capture**, the **sunglasses tier**, and **progressive enrolment** — and fixes the regression the bench just caught.
+4. **Continuous-harvest / best-of-window (builds 88-89, issue [#129](https://github.com/carlheinmostert/myClick/issues/129)).** Replaced the one-frame-per-pose snap with a continuous **opportunistic harvester**: every still-needed cell was live at once, and any frame that happened to satisfy *any* needed angle opened a half-second **best-of-window** and was harvested. The operator waved their head around and the app grabbed whatever angles drifted past. *Reversed by this spec (§8) — kept only as the per-cell best-of-window scoring mechanic underneath a directed target.*
+5. **This spec (voice-led directed capture).** Replaces opportunistic harvest with a **directed, one-target-at-a-time** flow: the app names one target angle, accepts only a frame at *that* angle (no accidental off-angle fills), captures it, gives a success cue, and advances — with voice as the director and a pulsing active-target cell as the read-free guidance. It also generalises the cardinal-pose grid to **angle × variant** coverage, adds the **spatial-constellation UI**, **subject-only capture**, the **sunglasses tier**, and **progressive enrolment** — and fixes the regression the bench caught.
 
 ---
 
@@ -177,28 +177,55 @@ imageQuality  = 0.5*sharpness + 0.3*luminance + 0.2*faceFraction                
 
 ---
 
-## 8. The capture mechanic: best-of-window harvest
+## 8. The capture mechanic: voice-led directed capture
 
-When a still-needed cell's pose is satisfied **and** the composite clears the capture threshold (`defaultCaptureThreshold = 0.5`, with a short stability streak so one fluke frame can't open a window), a **best-of-window** opens for that cell:
+Enrolment is **directed**, not opportunistic. The app picks **one** target angle at a time — the **active target** — names it out loud, accepts a capture *only* at that angle, and then moves to the next still-needed cell. You are never juggling nine live targets and hoping the right angle drifts past; you are told "now look up-and-left," you look up-and-left, the app takes the shot, and it tells you what's next. One target, one capture, advance.
 
-- The window runs for `captureWindow = 0.5s`.
-- Every further qualifying frame is scored with the same cheap composite; the **best-scoring frame's pixels** are kept in memory, replaced only when strictly better.
-- When the window elapses, the winner is committed **once**: its embedding is extracted (the matcher crop), and the capture is stored with its score and raw yaw/pitch. **Embeddings are computed for the winning frame only**, never per live frame.
-- Dev-only instrumentation records the **seed vs best** uplift (did the window beat the first qualifying frame?), so the window's value is measurable from device logs.
+**This consciously reverses [#129](https://github.com/carlheinmostert/myClick/issues/129)** — the continuous, opportunistic harvest that shipped in builds 88-89, where every still-needed cell was live simultaneously and *any* frame that happened to satisfy *any* needed angle was harvested. See [Why this reverses #129](#why-this-reverses-129) below for the full rationale; the short version is **deliberate capture beats lucky capture**: you get cleaner, more separated per-angle coverage and no accidental off-angle fills.
 
-This superseded the earlier **manual-capture** flow (builds 74-77), where the operator tapped a shutter when the live score looked good. Manual capture was the right Phase-1 instrument (collect scores with the operator in control before trusting any auto-fire), and a **manual fallback is retained** for marginal cells — but the continuous best-of-window is now the default, fulfilling the auto-capture intent tracked as [#86](https://github.com/carlheinmostert/myClick/issues/86).
+**Only the active target is accepted.** A frame is eligible to be captured only if its measured head angle matches the **currently named** target cell. A perfect left-profile that drifts past while the active target is "up" is **ignored**, not harvested — even though "left" is still an empty cell elsewhere on the grid. This is the load-bearing rule: it kills the accidental off-angle fill (a frame snapped at a half-committed angle while the operator was *on the way* to the asked-for pose) that the opportunistic harvester was prone to. Each cell therefore gets a frame the operator was *deliberately holding at that angle*, not one caught mid-turn.
 
-**Known refinement (from the bench):** because "best" is photo-quality, the window can crown an unrepresentative frame. The contested-cell two-seat rule (§14, 2026-06-11) already shields deliberate corrections from that proxy — a correction holds its own seat and can never be displaced by a prettier sweep frame. Window selection within the sweep seat is still an open option (§25): keep best-photo-per-seat, top-N, or add an embedding-agreement check at commit.
+**The active-target capture loop.** For the active target cell:
+
+1. The app names the target — voice (§9) plus the **pulsing active-target cell** on the constellation, so the operator knows where to put their head without reading the screen.
+2. A frame is eligible only while its measured yaw/pitch matches *this* target (the §6 pose test for this cell) **and** the composite clears the capture threshold (`defaultCaptureThreshold = 0.5`), with a short stability streak so one fluke frame can't fire.
+3. When eligibility holds, a **best-of-window** opens *for this one cell*: the window runs for `captureWindow = 0.5s`, every further qualifying frame is scored with the same cheap composite, and the **best-scoring frame's pixels** are kept in memory, replaced only when strictly better. The window is now scoped to the single active target — it can no longer crown a frame meant for some *other* angle.
+4. When the window elapses the winner is committed **once**: its embedding is extracted (the matcher crop) and the capture is stored with its score and raw yaw/pitch. **Embeddings are computed for the winning frame only**, never per live frame.
+5. A **success cue** fires the instant the cell commits — a haptic and a voice confirmation — and the **next** still-needed cell becomes the active target. The operator can keep their eyes off the screen and just follow the voice.
+
+So the best-of-window scoring mechanic from builds 88-89 is **kept**, but it now lives *underneath* a directed target: instead of nine windows that any drifting frame can open, there is one window, on the one cell the app is currently asking for.
+
+**Gentle re-prompt and skip-after-timeout.** Real subjects — especially children — don't always hit the asked-for angle. If the active target isn't satisfied within a short interval, the app **re-prompts gently** (a softer restatement of the same instruction, never a nag), and if the angle still can't be reached after a longer timeout it **skips** that cell — moving the active target on to the next needed angle and leaving the skipped cell as a visible gap to come back to (by tap, §9). A stubborn straight-down look on a wriggling toddler must never deadlock the whole sitting; the flow always keeps moving. Skipped cells are exactly the angles progressive enrolment (§14) is built to backfill from real life.
+
+**Manual fallback retained.** The enlarged shutter is still there for a marginal cell the directed loop won't auto-commit (the operator judges the angle good enough and taps), and tapping any captured thumbnail still re-opens that one cell for review and redo (§9). Manual capture was the right Phase-1 instrument (builds 74-77 — collect scores with the operator in control before trusting any auto-fire); directed auto-capture is now the default, fulfilling the auto-capture intent tracked as [#86](https://github.com/carlheinmostert/myClick/issues/86).
+
+**Known refinement (from the bench):** because "best" within the window is photo-quality, the window can still crown an unrepresentative frame *for its cell*. The contested-cell two-seat rule (§14, 2026-06-11) already shields deliberate corrections from that proxy — a correction holds its own seat and can never be displaced by a prettier sweep frame. Window selection within the sweep seat is still an open option (§25): keep best-photo-per-seat, top-N, or add an embedding-agreement check at commit. Directing the target does not change this; it only guarantees the frame the window is choosing among was held at the *right* angle.
+
+### Why this reverses #129
+
+The continuous-harvest decision (#129) optimised for **operator effort** — wave your head about, let the app catch whatever angles go by. It worked, but the bench and on-device sittings exposed two costs that directed capture removes:
+
+- **Accidental off-angle fills.** With every cell live at once, a frame caught *mid-turn* — on the way from one asked-for pose to another — could satisfy some intermediate cell's pose test and be harvested. The cell then held a half-committed, weakly-deliberate exemplar. Directed capture only ever accepts a frame at the **named** angle, so every stored capture is one the operator was deliberately holding.
+- **Muddy per-angle separation.** Opportunistic harvest tended to crowd the easy frontal-ish angles (those drift past constantly) and starve the hard diagonals (you have to *mean* to hit them). Naming one target at a time forces even coverage: the app doesn't advance off a needed hard angle just because an easy one floated by, so the grid fills cleanly instead of lopsidedly.
+
+The trade is a little more structure for the operator (do *this* angle now, not *any* angle) in exchange for **deliberate capture and cleaner per-angle coverage** — and recognition quality is enrolment quality, so that trade is the right one. The voice and the pulsing cell (§9) are what make the added structure feel like guidance, not work.
 
 ---
 
 ## 9. The enrolment screen: a spatial constellation
 
-The roll/orbit harvests continuously, but captures are **not** an anonymous pile. Each thumbnail is **pinned to its position around the face**, where that angle actually is: left-profile sits left, the down capture sits below, a down-left diagonal sits down-and-left. A constellation ringing the live preview. It does three jobs at once:
+Captures are **not** an anonymous pile. Each thumbnail is **pinned to its position around the face**, where that angle actually is: left-profile sits left, the down capture sits below, a down-left diagonal sits down-and-left. A constellation ringing the live preview. It does three jobs at once:
 
 - a **live coverage map** — an empty spot *is* an uncovered angle, so the diagonal holes become visible gaps the eye is drawn to fill;
-- it gives the roll **goals** instead of "wave your head about";
+- it gives the sitting **one goal at a time** — the **active target** (§8) — instead of "wave your head about";
 - its positions *are* the angular cells from §4 — UI layout and data model are the same thing.
+
+**Voice is the director; the pulsing cell is the read-free guidance.** Directed capture (§8) needs a way to tell the operator which single angle to do *now*, and the operator is usually looking at the *subject* (a child being orbited), not the screen. Two channels carry that, neither requiring the operator to read:
+
+- **The active-target cell pulses.** The one cell the app is currently asking for **pulses** on the constellation, at its true geometric position. Glance down and you see *where* to put the head — top-left cell pulsing means "up and to the left." It is the only animated cell; every other cell is static (captured = solid thumbnail, still-needed = dashed gap).
+- **Voice names the target.** myClick **speaks** the active target — "look up and to the left," "now turn right," "chin down a touch, hold it" — and speaks a short confirmation on each commit, so the operator can keep their eyes on the child and just follow the voice. The wording is the same yaw/pitch delta the directional-text guidance uses (below), spoken instead of (or alongside) read. Voice is a default-on setting for guided self-enrolment, respects the system mute switch, and **yields to VoiceOver** when VoiceOver is active so it never talks over the accessibility layer.
+
+The on-screen **directional text** still renders the live delta to the active target ("tip your chin down and to the left," "hold it") for operators who are watching the screen, and is the visual twin of what the voice says. Together — pulse, voice, and text — the operator always knows the single thing to do next without hunting for it.
 
 <figure>
 <svg viewBox="0 0 360 560" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Enrolment constellation screen mockup" style="max-width:340px;width:100%;height:auto;font-family:-apple-system,Segoe UI,Roboto,sans-serif">
@@ -256,7 +283,7 @@ The roll/orbit harvests continuously, but captures are **not** an anonymous pile
 <figcaption><em>Mockup 2 — the enrolment screen. Create-first editable name (dashed underline, no Save). Two regions: a clean preview with the subject sharp and centred, background (and bystanders) blurred; below, the live score, directional guidance, variant chips, the enlarged shutter (manual fallback) and the flip icon. Captured looks ring the face at their true angle; the empty dashed cell is the diagonal still needed.</em></figcaption>
 </figure>
 
-Other UI rules carried forward from guided enrolment: **create-first naming** (the app bar shows the editable name itself — a unique default like "Member 57C6" under a dashed underline, tap to rename inline, **no Save button**; persistence is automatic); a **success haptic** the instant a cell commits (so you can look away from the screen while turning your head); **tap any captured thumbnail to review and redo** that one cell; **unique names** enforced inline; a **"Next person"** action that saves the current person and resets without leaving the screen.
+Other UI rules carried forward from guided enrolment: **create-first naming** (the app bar shows the editable name itself — a unique default like "Member 57C6" under a dashed underline, tap to rename inline, **no Save button**; persistence is automatic); a **success cue** (haptic + voice) the instant a cell commits and the active target advances (so you can keep your eyes on the subject and follow the voice); **tap any captured thumbnail to review and redo** that one cell, and **tap a skipped/needed cell to make it the active target**; **unique names** enforced inline; a **"Next person"** action that saves the current person and resets without leaving the screen.
 
 ---
 
@@ -267,11 +294,11 @@ Enrol in a noisy place — a school gate, a party — without a parade of strang
 - **UX:** the live preview blurs everyone but the subject, so the screen is calm and you're not filming other people's children.
 - **The guarantee (the real point):** the blur is the *visible face of a real promise* — during enrolment myClick only ever **detects and embeds the subject**, and background faces are **never processed or kept**. If we say "enrol anywhere, we capture no one but your person," the pipeline must honour it, not paint over it. No silent fallback. That's the whole brand in one screen.
 
-**Technical note.** Standard person-segmentation (`VNGeneratePersonSegmentationRequest`) keeps *all* people sharp — it would leave bystanders visible. We specifically want **subject-only**: identify the dominant face (the one the harvester is locked onto — largest / most central), keep a region around that person, and blur everything outside it, so other people are blurred *because* they are not the subject. This is "isolate one person," not "people vs background."
+**Technical note.** Standard person-segmentation (`VNGeneratePersonSegmentationRequest`) keeps *all* people sharp — it would leave bystanders visible. We specifically want **subject-only**: identify the dominant face (the one the directed capture loop is locked onto — largest / most central), keep a region around that person, and blur everything outside it, so other people are blurred *because* they are not the subject. This is "isolate one person," not "people vs background."
 
-**The capture-trigger contract (2026-06-11).** Subject-only is enforced across *time*, not just per frame. A harvest capture may commit only while all three hold:
+**The capture-trigger contract (2026-06-11).** Subject-only is enforced across *time*, not just per frame. A directed capture may commit only while all three hold (in addition to the active-target match of §8):
 
-1. **Subject lock** — the capture subject is the same physical face that was selected when the harvest armed, tracked by **geometric continuity only**: face-box overlap across consecutive frames (a face cannot teleport between frames). Losing the lock cancels any open capture window and silences the trigger until the locked subject is re-established as the clear dominant subject. Tracking never uses embeddings — bystanders are never embedded, not even to be rejected.
+1. **Subject lock** — the capture subject is the same physical face that was selected when the active-target window armed, tracked by **geometric continuity only**: face-box overlap across consecutive frames (a face cannot teleport between frames). Losing the lock cancels any open capture window and silences the trigger until the locked subject is re-established as the clear dominant subject. Tracking never uses embeddings — bystanders are never embedded, not even to be rejected.
 2. **Clear winner** — the existing relative dominance margin (currently 1.6×): clearly larger and more central than any other face.
 3. **Dominance floor** — the subject must occupy at least a device-calibrated fraction of the frame (face-box fraction until person segmentation lands, person-mask fraction after), so background faces are structurally ineligible no matter how relatively dominant they are. (The percentage is an open dial, §25.)
 
@@ -464,12 +491,15 @@ The quality scorer — headline composite, sub-signals, and set-level computatio
 
 ---
 
-## 20. What changes vs the current harvester
+## 20. What changes vs the previous harvester
 
-| Today (continuous-harvest, build 89) | This spec |
+| Previously (continuous-harvest, build 89, [#129](https://github.com/carlheinmostert/myClick/issues/129)) | This spec |
 |---|---|
 | Six **cardinal** target slots | Denser **angle × variant** grid, diagonals included |
-| Best-of-window picks best **photo** | Same window; recognisability backfilled by **corrections**; consider top-N / embedding check |
+| **Opportunistic harvest** — all needed cells live at once; *any* qualifying frame harvested | **Directed capture** — one named **active target** at a time; only that angle is accepted (no off-angle fills) |
+| Operator "waves head about"; the app catches what drifts past | App names one target; **voice + pulsing active-target cell** direct the operator (read-free) |
+| A stuck angle has no escape — the cell just stays empty | **Gentle re-prompt + skip-after-timeout** keeps a wriggling child moving; skips backfill via §14 |
+| Best-of-window picks best **photo** across whatever satisfied a cell | Same window, now **scoped to the active target**; recognisability still backfilled by **corrections**; consider top-N / embedding check |
 | Captures shown in fixed slot positions | Captures **pinned at their true angle** — a coverage map |
 | Background visible in preview | **Subject-only**: background + bystanders blurred, never processed |
 | Bare face only | **Variants** axis (bare / reading / sunglasses-low-trust) |
@@ -477,14 +507,14 @@ The quality scorer — headline composite, sub-signals, and set-level computatio
 | One threshold for all | Per-variant trust tiers (sunglasses stricter) |
 | `QualityCapture { pose, embedding, score, yaw, pitch }` | + `variant`, + `source` (provenance) |
 
-The continuous-harvest machinery, the `CaptureQualityScorer`, the `QualityCapture` record and the in-memory posture are all reused — this widens the target grid, adds a variant tag and a blur stage, and wires the review screen back into enrolment.
+The best-of-window scoring mechanic, the `CaptureQualityScorer`, the `QualityCapture` record and the in-memory posture are all reused — this puts the window *under a directed target* instead of a free-for-all, adds the voice/pulse direction, widens the target grid, adds a variant tag and a blur stage, and wires the review screen back into enrolment.
 
 ---
 
 ## 21. Roadmap / phasing
 
-- **Shipped (builds 74-89):** guided pose state machine; pose-aware composite score; directional guidance; manual capture then continuous best-of-window harvest; session-memory review/redo; auto-save partial enrolments; labelled `QualityCapture`; Developer readout; scorer in RecognitionKit.
-- **This spec, sliced:** (a) denser angle grid + spatial-constellation UI; (b) subject-only capture / background blur; (c) variant axis + sunglasses tier; (d) progressive enrolment via review correction.
+- **Shipped (builds 74-89):** guided pose state machine; pose-aware composite score; directional guidance; manual capture then continuous best-of-window harvest (the opportunistic model, #129); session-memory review/redo; auto-save partial enrolments; labelled `QualityCapture`; Developer readout; scorer in RecognitionKit.
+- **This spec, sliced:** (a) denser angle grid + spatial-constellation UI; (b) **voice-led directed capture** — one active target at a time, only-the-active-target accepted, voice + pulsing active-target cell, gentle re-prompt + skip-after-timeout (reverses the #129 opportunistic harvest); (c) subject-only capture / background blur; (d) variant axis + sunglasses tier; (e) progressive enrolment via review correction.
 - **Sequencing constraint:** progressive enrolment is a biometric **data-flow** change → its write path must land in the public `PROTOCOL.md` before it is built (§26).
 - **Empirical, parallel:** the **Smile** cell doesn't verify a smile today (it fires on a centred neutral face); whether it earns its slot versus another angle is decided from the bench's quality data, not by gut.
 
@@ -503,9 +533,11 @@ The continuous-harvest machinery, the `CaptureQualityScorer`, the `QualityCaptur
 **On device** (the camera-dependent parts the simulator can only compile-check):
 
 1. Open enrolment: the **live headline score** climbs as the angle/light/focus improve and **drops on a wrong angle even when sharp** (pose-aware, not frontality-biased).
-2. **Directional guidance** matches what you need to do to hit the target.
-3. **Capture** lands in the right cell (best-of-window auto-commit, with the manual shutter as fallback).
-4. **Review/redo any cell** by tapping its thumbnail, any time in the sitting.
+2. **Directed target** — exactly one cell pulses as the active target, **voice names it**, and the on-screen directional text matches what you need to do to hit it; only when you hold *that* angle does it capture.
+3. **Only the active target is accepted** — drift past a *different* needed angle (e.g. a clean left while the target is "up") and nothing is captured; the off-angle frame is ignored, not harvested.
+4. **Re-prompt + skip** — sit on a hard angle without hitting it: the voice re-prompts gently, and after the timeout the active target advances, leaving the skipped cell a visible gap.
+5. **Capture** lands in the right cell (directed best-of-window auto-commit, with the manual shutter as fallback), and a **success cue** (haptic + voice) fires on commit.
+6. **Review/redo any cell** by tapping its thumbnail, any time in the sitting.
 5. **Auto-save on leaving** persists captured cells, including a **partial** enrolment.
 6. **No cleartext image on disk** — check Photos and app storage; only embeddings, scores, and the encrypted sidecar blobs (§17) exist — no raw frame, no cleartext crop.
 7. **Developer readout** toggles the sub-signal breakdown + set-level summary on/off.
@@ -519,8 +551,9 @@ The continuous-harvest machinery, the `CaptureQualityScorer`, the `QualityCaptur
 ## 23. Components touched
 
 - **`RecognitionKit`** — `CaptureQualityScorer` (headline composite + sub-signals + Apple's reference + set-level consistency/spread/coverage), shared app+bench; `FaceDetector` carries yaw/pitch/roll and the quality inputs (throttled live, full on the committed frame); `QualityCapture` gains `variant` + `source`; `Matcher` gains per-variant trust tiers.
-- **`MyClick/Enrolment/EnrolmentModel`** — the harvest state machine over the angle×variant grid: best-of-window per cell, directional guidance, session-memory frames + review/redo, auto-save partial, variant pass, subject-only masking, zero-at-boundary.
-- **`MyClick/Enrolment/EnrolmentView`** — two-region layout; the spatial constellation (thumbnails pinned at true angle, dashed gaps); create-first editable name; variant chips; enlarged shutter + flip icon; gated Developer breakdown.
+- **`MyClick/Enrolment/EnrolmentModel`** — the directed-capture state machine over the angle×variant grid: a single **active target** (cursor) that advances one cell at a time, accept-only-the-active-target gating, best-of-window per active cell, gentle re-prompt + skip-after-timeout, directional guidance, voice-prompt stream, session-memory frames + review/redo, auto-save partial, variant pass, subject-only masking, zero-at-boundary.
+- **`MyClick/Enrolment/EnrolmentVoice` + `EnrolmentSpeech`** — the speak-once-per-target coordinator (`AVSpeechSynthesizer`, audio session, system-mute respect, VoiceOver yield) over a pure phrasing map; default-on setting for guided self-enrolment.
+- **`MyClick/Enrolment/EnrolmentView`** (+ `ConstellationOverlay`/cell) — two-region layout; the spatial constellation (thumbnails pinned at true angle, dashed gaps, **the active-target cell pulsing**); create-first editable name; variant chips; enlarged shutter + flip icon; gated Developer breakdown.
 - **`MyClick/Camera/CameraSession`** — `switchCamera()` reused; subject-only blur stage in the preview path.
 - **`MyClick/Review/*`** — the progressive-correction tap → quality gate → append-to-owned wiring (reusing pinch-zoom + reverse-detect manual capture).
 - **`MyClick/Store/RosterStore`** — persist labelled captures with variant/source; append from corrections; prune to per-cell seats (best sweep + best correction); migration.
@@ -540,7 +573,8 @@ Carried forward and merged from the folded specs, newest context last.
 - **Session-memory snapshots, never to disk in the clear, zeroed at the boundary; no debug escape hatch.** ([ADR-0004](../../adr/0004-transient-in-memory-capture-quality-snapshot.md); since 2026-06-11 the confirmed matcher crop persists only as the encrypted sidecar, [ADR-0007](../../adr/0007-encrypted-face-crop-sidecar.md).)
 - **Auto-save partial enrolments.** House rule: never make the operator save manually.
 - **One scorer in RecognitionKit.** App and bench compute the identical number, or the bench is meaningless.
-- **Best-of-window over first-fit/manual** for the default capture, with a manual fallback retained.
+- **Best-of-window over first-fit/manual** for the per-cell scoring, with a manual fallback retained — now scoped to a single directed target (next bullet).
+- **Voice-led directed capture; reverses the #129 opportunistic harvest.** One named **active target** at a time; **only the active target is accepted** (no accidental off-angle fills); **voice as the director + the pulsing active-target cell** as read-free guidance; **gentle re-prompt then skip-after-timeout** so a stubborn angle can't deadlock a wriggling child. The best-of-window mechanic is kept *underneath* the directed target. Rationale: **deliberate capture beats lucky capture** — cleaner, more even per-angle coverage, and every stored frame was held at the asked-for angle. (this spec)
 - **Coverage is angle × variant; cell = UI position = coverage target = capture-seat bucket.** (this spec)
 - **Head-roll (adults) / parent-orbit (children); fail closed past the reliable cone.** (this spec)
 - **Subject-only capture with a real no-background-processing guarantee.** (this spec)
