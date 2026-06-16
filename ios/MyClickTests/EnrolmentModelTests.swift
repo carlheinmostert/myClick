@@ -1596,6 +1596,11 @@ final class EnrolmentModelTests: XCTestCase {
                        "only the in-flight redone look is momentarily absent; nothing else is lost on cancel")
         XCTAssertTrue(onCancel.contains { $0.variant == "sunglasses" },
                       "the other set is fully preserved if the redo is cancelled")
+        // Mirror the PRODUCTION abandon path: EnrolmentView.commit() for a recapture session persists
+        // `finishedPerson()` (complete-only), not `currentPerson()`. A mid-redo abandon leaves the scoped
+        // set one look short, so `finishedPerson()` is nil and nothing is written.
+        XCTAssertNil(model.finishedPerson(),
+                     "a mid-redo abandon saves nothing — the existing full set on disk is never clobbered with a partial")
     }
 
     // MARK: - Add-a-look inline rename (item 53)
