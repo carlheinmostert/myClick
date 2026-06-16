@@ -463,7 +463,16 @@ struct PersonDetailView: View {
                 addALookChip
             }
             .padding(.vertical, 1)   // a hair of breathing room so the stroked chips aren't clipped
+            // A little trailing content padding so the last chip ("+ Look") has breathing room from the
+            // card's right inset instead of butting it; when the chips overflow this is the slack the
+            // scroll rests against (Carl: the add chip ran off the right screen edge with two sets present).
+            .padding(.trailing, 4)
         }
+        // CLIP to the row's own bounds so the dashed add chip — and any future overflow — can never bleed
+        // past the card's content width to the screen edge: when the chips exceed the width the ScrollView
+        // scrolls sideways (the whole point) instead of spilling. `.scrollClipDisabled(false)` makes the
+        // clip explicit even where an ancestor List would otherwise let cell content extend to the edge.
+        .scrollClipDisabled(false)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("look-switcher")
@@ -480,11 +489,13 @@ struct PersonDetailView: View {
             newLookName = Self.defaultNewLookName(existing: person.eyewearVariants)
             startAddALook = true
         } label: {
-            // Compact: a "+" plus a short "Add a look" label, monochrome (the system-accent blue the plain
+            // Compact: a "+" plus the single word "Look" (Carl: the longer "Add a look" ran the chip off
+            // the right screen edge with two sets present), monochrome (the system-accent blue the plain
             // SF Symbol rendered with is a colour-coding violation — state/affordance reads via the dashed
-            // stroke alone). `.fixedSize()` pins the chip to its intrinsic size so its dashed Capsule can
-            // never be stretched to the Section row height (the tall-block cause).
-            Label("Add a look", systemImage: "plus")
+            // stroke alone). The accessibility label below stays the descriptive "Add a look". `.fixedSize()`
+            // pins the chip to its intrinsic size so its dashed Capsule can never be stretched to the Section
+            // row height (the tall-block cause).
+            Label("Look", systemImage: "plus")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize()
