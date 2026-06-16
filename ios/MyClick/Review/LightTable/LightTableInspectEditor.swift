@@ -989,15 +989,30 @@ struct LightTableInspectEditor: View {
 
     private enum Decision { case keep, cut }
 
-    /// Fire the decision on the current frame: the host keeps / cuts it and advances the loupe (or closes it when
-    /// none remain), so the live `frame` swaps to the next one and the reset offset is unseen. Up = cut, down = keep.
+    /// Fire the decision on the current frame (AH20). The photo flies the rest of the way OUT in the decision
+    /// direction — UP out of the negative for a cut, DOWN toward the (off-screen) drying line for a keep — and
+    /// THEN the host keeps / cuts it and the next frame heals in behind. The strip, the dotted laser, and the line
+    /// are off-screen because we're zoomed in, but the motion is the strip's own: the photo leaves the negative
+    /// rather than snapping back to centre (the old behaviour Carl flagged as "coming loose from the negative").
     private func commitDecision(_ kind: Decision) {
-        switch kind {
-        case .keep: onKeepCurrent()
-        case .cut:  onCutCurrent()
-        }
-        decisionDrag = 0
         decisionCrossed = false
+        let exit = max(trueScreenSize.height, 1200) + 200          // comfortably past the top / bottom edge
+        withAnimation(.easeIn(duration: 0.26)) {
+            decisionDrag = (kind == .cut) ? -exit : exit
+        }
+        // After the photo has left, swap the model + reset the offset in ONE animation-free transaction, so the
+        // next frame mounts at centre with no flash (the reset is unseen — the heal IS the next frame arriving).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) {
+            var swap = Transaction()
+            swap.disablesAnimations = true
+            withTransaction(swap) {
+                decisionDrag = 0
+                switch kind {
+                case .keep: onKeepCurrent()
+                case .cut:  onCutCurrent()
+                }
+            }
+        }
     }
 
     /// Released short of the threshold — spring the lifted/dropped frame back to centre, nothing decided.
