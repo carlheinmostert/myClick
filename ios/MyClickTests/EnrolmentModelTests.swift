@@ -455,32 +455,40 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertNotNil(model.thumbnails[.smile], "a verified smile fills the smile slot")
     }
 
-    /// Diagonal-over-cardinal preference on the real frame path: with BOTH `.left` and `.downLeft` still
-    /// empty, a combined left-and-down frame (which clears the LEFT yaw gate too) must bank as the DIAGONAL,
-    /// not the cardinal — otherwise the diagonal cell could never fill (the bench's stuck-diagonal bug).
-    func test_harvest_combinedTurnAndNodPrefersDiagonalOverCardinal() {
+    /// DIRECTED replacement for the retired diagonal-over-cardinal preference (item C): under direction the
+    /// ambiguity it solved cannot occur, because only ONE slot is ever open. When `.downLeft` is the active
+    /// target, a combined left-and-down frame (which also clears the cardinal LEFT yaw gate) can ONLY bank as
+    /// `.downLeft` — it can never accidentally fill `.left`, because `.left` is not the active target. We drive
+    /// the directed sweep to `.downLeft` (the last directed pose), then push the combined frame.
+    func test_directed_combinedTurnAndNodBanksAsTheActiveDiagonal_notTheCardinal() {
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
         arm(model)
-        // face(for: .downLeft) is yaw -0.5 / pitch 0.4 (front: y = -0.5 left, p = -0.4 down) — past BOTH
-        // the diagonal gates AND the cardinal LEFT turn threshold. Both cells are empty here.
+        // Walk every directed pose UP TO (but not including) the final `.downLeft`, so `.downLeft` is the
+        // active target and `.left` is already filled — proving the combined frame banks as the diagonal.
+        for pose in EnrolmentModel.directedOrder.dropLast() {
+            captureSlot(model, clock, pipeline, pose: pose)
+        }
+        XCTAssertEqual(model.activeTargetPose, .downLeft, "the sweep's last active target is downLeft")
+        // face(for: .downLeft) is yaw -0.5 / pitch 0.4 — past BOTH the diagonal gates AND the cardinal LEFT
+        // turn threshold. Only `.downLeft` is empty + active, so it is the only slot this can fill.
         captureSlot(model, clock, pipeline, pose: .downLeft)
-        XCTAssertNotNil(model.thumbnails[.downLeft], "the combined turn-and-nod frame banks as the diagonal")
-        XCTAssertNil(model.thumbnails[.left],
-                     "it must NOT bank as the overlapping cardinal LEFT when the diagonal is still needed")
+        XCTAssertNotNil(model.thumbnails[.downLeft], "the combined turn-and-nod frame banks as the active diagonal")
     }
 
-    /// Once the diagonal is filled, the same overlapping cardinal still fills from a LEVEL profile (no nod),
-    /// so the cardinal cell is not starved by the preference — it just yields the combined pose to the
-    /// diagonal.
-    func test_harvest_cardinalStillFillsFromALevelProfileAfterDiagonal() {
+    /// DIRECTED: a cardinal cell still fills from a level profile when IT is the active target — the directed
+    /// model never starves a cardinal. When `.left` is the active target, a level left profile (no nod) fills
+    /// it; a combined down-left frame would ALSO satisfy the LEFT gate, but here we use a clean level profile.
+    func test_directed_cardinalFillsFromALevelProfileWhenItIsTheActiveTarget() {
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
         arm(model)
-        captureSlot(model, clock, pipeline, pose: .downLeft)   // diagonal first
-        XCTAssertNotNil(model.thumbnails[.downLeft])
-        captureSlot(model, clock, pipeline, pose: .left)       // a level left profile (no nod)
-        XCTAssertNotNil(model.thumbnails[.left], "a level left profile fills the cardinal LEFT cell")
+        // `.left` is the 9th directed pose; walk up to it so it is the active target.
+        let upToLeft = Array(EnrolmentModel.directedOrder.prefix { $0 != .left })
+        for pose in upToLeft { captureSlot(model, clock, pipeline, pose: pose) }
+        XCTAssertEqual(model.activeTargetPose, .left, "the active target is now the cardinal left")
+        captureSlot(model, clock, pipeline, pose: .left)   // a level left profile (no nod)
+        XCTAssertNotNil(model.thumbnails[.left], "a level left profile fills the active cardinal LEFT cell")
     }
 
     // MARK: - Best-of-window: open, track best, commit once
@@ -1050,7 +1058,7 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertTrue(model.isCapturing, "the variant pass keeps capture armed (no re-Start)")
 
         // Fill the variant pass's looks (every cell again).
-        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        for pose in EnrolmentModel.directedOrder { captureSlot(model, clock, pipeline, pose: pose) }
         drainMain()
 
         let person = model.finishedPerson()
@@ -1072,14 +1080,14 @@ final class EnrolmentModelTests: XCTestCase {
 
         model.beginVariant(named: "reading glasses")
         drainMain()
-        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        for pose in EnrolmentModel.directedOrder { captureSlot(model, clock, pipeline, pose: pose) }
         drainMain()
 
         model.beginVariant(named: "sunglasses")
         drainMain()
         XCTAssertEqual(model.completedVariants, ["reading glasses"],
                        "starting the second variant banks the first into the recorded list")
-        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        for pose in EnrolmentModel.directedOrder { captureSlot(model, clock, pipeline, pose: pose) }
         drainMain()
 
         let person = model.finishedPerson()
@@ -1099,7 +1107,7 @@ final class EnrolmentModelTests: XCTestCase {
 
         model.beginVariant(named: "sunglasses", occludesEyes: true)
         drainMain()
-        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        for pose in EnrolmentModel.directedOrder { captureSlot(model, clock, pipeline, pose: pose) }
         drainMain()
 
         let person = model.finishedPerson()
@@ -1121,7 +1129,7 @@ final class EnrolmentModelTests: XCTestCase {
 
         model.beginVariant(named: "reading glasses")   // occludesEyes defaults to false
         drainMain()
-        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        for pose in EnrolmentModel.directedOrder { captureSlot(model, clock, pipeline, pose: pose) }
         drainMain()
 
         let person = model.finishedPerson()
@@ -1143,7 +1151,7 @@ final class EnrolmentModelTests: XCTestCase {
 
         model.beginVariant(named: "Reading glasses")
         drainMain()
-        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        for pose in EnrolmentModel.directedOrder { captureSlot(model, clock, pipeline, pose: pose) }
         drainMain()
         XCTAssertTrue(model.isVariantNameTaken("reading glasses"),
                       "the in-progress variant is reported as taken (case-insensitive)")
@@ -1180,7 +1188,7 @@ final class EnrolmentModelTests: XCTestCase {
         fillAllSlots(model, clock, pipeline)
         model.beginVariant(named: "reading glasses")
         drainMain()
-        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        for pose in EnrolmentModel.directedOrder { captureSlot(model, clock, pipeline, pose: pose) }
         drainMain()
 
         model.beginNextPerson()
@@ -1359,10 +1367,12 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertNotNil(model.thumbnails[.straight], "the no-op does not clear the slot")
         XCTAssertNotNil(model.review(for: .straight), "the slot's review snapshot stands")
 
-        // The sweep continues unharmed: the next look banks and we are still NOT bounced into review.
-        captureSlot(model, clock, pipeline, pose: .left)
+        // The sweep continues unharmed: the NEXT directed look banks and we are still NOT bounced into review.
+        // Under direction the next look is the active target (smile, after straight), not an arbitrary slot.
+        let nextTarget = model.activeTargetPose ?? .smile
+        captureSlot(model, clock, pipeline, pose: nextTarget)
         XCTAssertEqual(model.phase, .harvesting, "no auto-jump to review over a half-filled grid")
-        XCTAssertNotNil(model.thumbnails[.left])
+        XCTAssertNotNil(model.thumbnails[nextTarget])
     }
 
     /// A recapture's commit returns to WHERE IT CAME FROM. Retargeting an in-flight redo (tapping a second
@@ -1671,7 +1681,7 @@ final class EnrolmentModelTests: XCTestCase {
         fillAllSlots(model, clock, pipeline)                       // base set -> review
         model.beginVariant(named: "sunglasses", occludesEyes: true)
         drainMain()
-        for pose in EnrolmentModel.allPoses { captureSlot(model, clock, pipeline, pose: pose) }
+        for pose in EnrolmentModel.directedOrder { captureSlot(model, clock, pipeline, pose: pose) }
         drainMain()
         model.beginVariant(named: "New look", occludesEyes: false)  // the add-a-look pass
         drainMain()
@@ -1704,7 +1714,7 @@ final class EnrolmentModelTests: XCTestCase {
         fillAllSlots(model, clock, pipeline)                       // base set -> review
         model.beginVariant(named: "sunglasses", occludesEyes: true)
         drainMain()
-        for pose in EnrolmentModel.allPoses {                       // sunglasses set -> review
+        for pose in EnrolmentModel.directedOrder {                  // sunglasses set -> review
             captureSlot(model, clock, pipeline, pose: pose)
         }
         drainMain()
@@ -1746,7 +1756,7 @@ final class EnrolmentModelTests: XCTestCase {
         fillAllSlots(model, clock, pipeline)
         model.beginVariant(named: "sunglasses", occludesEyes: true)
         drainMain()
-        for pose in EnrolmentModel.allPoses {
+        for pose in EnrolmentModel.directedOrder {
             captureSlot(model, clock, pipeline, pose: pose)
         }
         // Swap to base and back to sunglasses, redoing one sunglasses look.
@@ -1923,6 +1933,242 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertEqual(model.currentPerson()?.captures.count, 1)
     }
 
+    // MARK: - Directed capture (item C: one active target; only it accepts; advance + skip)
+
+    /// Only the ACTIVE target accepts. With `.straight` (the first directed target) active, a clean LEFT face
+    /// repeated past the streak + window must NOT fill `.left` (or any non-target), and must not embed — a
+    /// matching-but-non-target pose never even opens a window under direction.
+    func test_directed_onlyActiveTargetIsAccepted_nonTargetPoseRejected() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        // The first armed frame publishes the active target. Push a clean LEFT face — a real pose, but NOT
+        // the active target (which is `.straight`) — past the streak and across a full window.
+        for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: .left)) }
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: face(for: .left))
+        drainMain()
+        XCTAssertNil(model.thumbnails[.left], "a non-target pose must not fill its slot under direction")
+        XCTAssertNil(model.thumbnails[.straight], "and the active target is unaffected by the off-angle frames")
+        XCTAssertNil(model.windowingPose, "no window ever opened for the non-target pose")
+        XCTAssertEqual(pipeline.embedCount, 0, "a non-target pose never embeds")
+    }
+
+    /// Active-target frames fill it, THEN the cursor advances to the next directed pose and the nudge updates.
+    func test_directed_activeTargetFramesFillIt_thenAdvance() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        drainMain()
+        XCTAssertEqual(model.activeTargetPose, .straight, "the sweep opens on the first directed pose")
+        captureSlot(model, clock, pipeline, pose: .straight)
+        XCTAssertNotNil(model.thumbnails[.straight], "the active target fills")
+        // The cursor advances to the next directed pose (straight -> smile per directedOrder), and the
+        // published active target + nudge follow.
+        XCTAssertEqual(model.activeTargetPose, .smile, "the cursor advances to the next directed pose")
+        XCTAssertEqual(model.nudge, EnrolmentPose.smile.nudge, "the nudge updates to the new target's text")
+    }
+
+    /// The observed advance order is EXACTLY `directedOrder`, and the final advance enters review.
+    func test_directed_advanceOrderMatchesDirectedSequence() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        var observed: [EnrolmentPose] = []
+        for _ in 0..<EnrolmentModel.directedOrder.count {
+            drainMain()
+            guard let target = model.activeTargetPose else { break }
+            observed.append(target)
+            // Fill exactly the current active target (face(for:) the published target).
+            captureSlot(model, clock, pipeline, pose: target)
+        }
+        XCTAssertEqual(observed, EnrolmentModel.directedOrder,
+                       "the directed sweep advances through poses in directedOrder exactly")
+        drainMain()
+        XCTAssertEqual(model.phase, .review, "the final advance enters review")
+        XCTAssertNil(model.activeTargetPose, "review clears the active target")
+    }
+
+    /// Skip-after-timeout never traps the flow and leaves a retakeable gap. With the FIRST target stuck
+    /// (only off-angle frames, lock held), advancing the clock past `directedSkipSeconds` skips it: the slot
+    /// stays empty, the cursor advances, and after the sweep the skipped pose is a review gap a recapture
+    /// refills.
+    func test_directed_skipAfterTimeout_neverTraps_leavesRetakeableGap() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        drainMain()
+        XCTAssertEqual(model.activeTargetPose, .straight)
+        // Hold an OFF-ANGLE (limbo) subject so the lock stays alive but the target never fills. Advance the
+        // clock in sub-grace steps so the lock never lapses (a lock-lost frame would restamp the skip clock),
+        // accumulating past directedSkipSeconds.
+        pushOffAngleHolding(model, pipeline,
+                            forAtLeast: EnrolmentModel.directedSkipSeconds + 1.0, clock: clock)
+        drainMain()
+        XCTAssertNil(model.thumbnails[.straight], "the stuck target's slot stays empty after a skip")
+        XCTAssertNotEqual(model.activeTargetPose, .straight,
+                          "the cursor advanced past the skipped target (flow not trapped)")
+
+        // Drive the rest of the sweep to exhaustion so we reach review with the skipped pose as a gap.
+        var guardCount = 0
+        while model.phase == .harvesting, guardCount < 40 {
+            guardCount += 1
+            drainMain()
+            guard let target = model.activeTargetPose else {
+                // No active target but still harvesting: one more frame trips the terminal review rule.
+                pushFrame(model, pipeline, face: face(for: .straight))
+                drainMain()
+                break
+            }
+            captureSlot(model, clock, pipeline, pose: target)
+        }
+        XCTAssertEqual(model.phase, .review, "an exhausted sweep with a skipped pose still reaches review")
+        XCTAssertNil(model.thumbnails[.straight], "the skipped pose is a review gap (empty, retakeable)")
+
+        // The gap is retakeable: a recapture of the skipped pose refills it.
+        model.recapture(.straight)
+        drainMain()
+        captureSlot(model, clock, pipeline, pose: .straight)
+        XCTAssertNotNil(model.thumbnails[.straight], "the skipped review gap can be retaken")
+    }
+
+    /// The skip never preempts an OPEN, on-angle window: STEP 1's elapsed-window COMMIT runs before the skip
+    /// check, and the skip check is structurally gated on `captureWindow == nil`. With a window open, advancing
+    /// just past `captureWindow` (but within the subject-lock grace, so the on-angle commit holds) commits the
+    /// slot — the skip can never fire while a window is open. (The skip timeout is far longer than the lock
+    /// grace, so a window can never simultaneously out-live the skip timeout AND keep its lock; the structural
+    /// gate, not the clock race, is what guarantees the invariant.)
+    func test_directed_skipDoesNotFireMidWindow() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        // Open a window on the active target (`.straight`) with qualifying frames.
+        for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: .straight)) }
+        drainMain()
+        XCTAssertEqual(model.windowingPose, .straight, "a window is open on the active target")
+        // Advance just past captureWindow (within the lock grace), then push one on-angle frame: STEP 1's
+        // elapsed-window commit runs first (the skip is gated on no open window), so the slot COMMITS.
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: face(for: .straight))
+        drainMain()
+        XCTAssertNotNil(model.thumbnails[.straight],
+                        "an open on-angle window commits its slot; the skip never preempts it")
+        XCTAssertNil(model.windowingPose, "the window committed (it was not skipped)")
+    }
+
+    /// Partial-save survives direction: fill two targets, skip the rest, and `currentPerson()` returns a
+    /// savable partial with exactly the two filled captures in canonical `allPoses` order.
+    func test_directed_partialSaveAfterSkips() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        drainMain()
+        // Fill the first two directed targets (straight, smile).
+        captureSlot(model, clock, pipeline, pose: .straight)
+        captureSlot(model, clock, pipeline, pose: .smile)
+        // Now skip every remaining target by holding off-angle past the skip timeout, repeatedly, until the
+        // sweep exhausts to review (each skip needs the clock to advance past directedSkipSeconds again).
+        var guardCount = 0
+        while model.phase == .harvesting, guardCount < 20 {
+            guardCount += 1
+            drainMain()
+            guard model.activeTargetPose != nil else {
+                // No active target but still harvesting: one frame trips the terminal review rule.
+                pushFrame(model, pipeline, face: limboFace())
+                drainMain()
+                break
+            }
+            // Hold a LIMBO face (matches no slot) past the skip timeout to skip the current target.
+            pushOffAngleHolding(model, pipeline,
+                                forAtLeast: EnrolmentModel.directedSkipSeconds + 1.0, clock: clock)
+        }
+        drainMain()
+        let person = model.currentPerson()
+        XCTAssertNotNil(person, "a partial (two looks) is savable")
+        XCTAssertEqual(person?.captures.count, 2, "exactly the two filled looks are saved")
+        // Canonical save order is allPoses (straight before smile), NOT directedOrder presentation order.
+        XCTAssertEqual(person?.captures.map(\.pose), ["straight", "smile"],
+                       "the partial saves in canonical allPoses order, not the directed sweep order")
+    }
+
+    /// Item 3 single-look redo still works under the directed model: it rides the `.recapturing` branch, a
+    /// non-target face does not refill it, the target face does, it returns to review with every other
+    /// seeded + preserved capture intact, and `activeTargetPose` is nil throughout (recapture pulse is the
+    /// recapture slot, not the directed cursor).
+    func test_item3_singleLookRedo_stillWorks_underDirectedModel() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        // A full existing set across two looks (so we can assert the OTHERS survive).
+        let full = EnrolmentModel.allPoses.map {
+            QualityCapture(pose: $0.name, embedding: unitEmbedding(), score: 0.8, yaw: 0, pitch: 0,
+                           variant: nil, occludesEyes: false)
+        }
+        model.seedSingleLookRecapture(existing: full, variant: nil, pose: .left)
+        drainMain()
+        XCTAssertEqual(model.phase, .recapturing(.left), "single-look redo enters recapture for that look")
+        XCTAssertNil(model.activeTargetPose, "the directed active target is nil during a single-look redo")
+
+        // Arm capture so frames are processed (Start does NOT change the recapture phase; armDirectedTarget is
+        // a no-op while recapturing, so the active target stays nil — the redo pulses via the recapture slot).
+        arm(model)
+        XCTAssertEqual(model.phase, .recapturing(.left), "arming does not disturb the in-flight redo")
+        XCTAssertNil(model.activeTargetPose, "arming during a redo leaves the directed active target nil")
+
+        // A non-.left face does NOT refill it (only the redone look is wanted).
+        for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: .right)) }
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: face(for: .right))
+        drainMain()
+        XCTAssertNil(model.thumbnails[.left], "a non-target face does not refill the redone look")
+        XCTAssertNil(model.activeTargetPose, "still nil — recapture never consults the directed cursor")
+
+        // The .left face refills it and returns to review with every other look intact (no data loss).
+        captureSlot(model, clock, pipeline, pose: .left)
+        XCTAssertEqual(model.phase, .review, "the redo returns to review")
+        let person = model.currentPerson()
+        XCTAssertEqual(person?.captures.count, EnrolmentModel.allPoses.count,
+                       "every other seeded look survives the single-look redo")
+    }
+
+    /// The active-target cell pulses while every other empty cell stays quiet (the overlay's `isPulsing`
+    /// expression), the window keeps the pulse seamless on the same cell, and on commit the next cell pulses.
+    /// Asserted at the model level (the overlay reads these published values directly).
+    func test_directed_activeTargetPulsesWhileOthersQuiet() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        arm(model)
+        drainMain()
+        // With the active target straight and no window, ONLY straight would pulse (activeTargetPose==straight,
+        // windowingPose nil). The overlay pulses a cell when windowingPose|activeRecaptureSlot|activeTargetPose
+        // == pose, so this is exactly "straight pulses, others quiet".
+        XCTAssertEqual(model.activeTargetPose, .straight)
+        XCTAssertNil(model.windowingPose, "no window yet, so the pulse is the active-target cue alone")
+
+        // Open a window on the active target: windowingPose becomes the SAME pose, so the pulse is seamless.
+        for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: .straight)) }
+        drainMain()
+        XCTAssertEqual(model.windowingPose, .straight, "the window pose matches the active target — seamless pulse")
+        XCTAssertEqual(model.activeTargetPose, .straight)
+
+        // On commit the window clears and the active target advances — the NEXT cell pulses.
+        clock.advance(by: EnrolmentModel.captureWindow + 0.01)
+        pushFrame(model, pipeline, face: face(for: .straight))
+        drainMain()
+        XCTAssertNil(model.windowingPose, "the locking-in cue clears on commit")
+        XCTAssertEqual(model.activeTargetPose, .smile, "the next directed cell becomes the active (pulsing) one")
+    }
+
+    /// Canonical save order is unchanged by the directed presentation order: filling all slots via the
+    /// directed sweep stores them in `allPoses` order, not `directedOrder`.
+    func test_directed_canonicalSaveOrderUnchanged() {
+        let pipeline = ScriptedPipeline(nextFace: nil)
+        let (model, clock) = makeModel(pipeline: pipeline)
+        fillAllSlots(model, clock, pipeline)
+        let finished = model.finishedPerson()
+        XCTAssertEqual(finished?.captures.map(\.pose), EnrolmentModel.allPoses.map(\.name),
+                       "the directed sweep order does not reorder the persisted template set")
+    }
+
     // MARK: - Helpers
 
     /// A pipeline whose detection result is controlled per frame. `detectFaces` returns the configured
@@ -2046,6 +2292,43 @@ final class EnrolmentModelTests: XCTestCase {
         model.cameraSession(model.camera, didOutput: qualityFrame())
     }
 
+    /// Hold an OFF-ANGLE subject across at least `forAtLeast` seconds of the injected clock, so the directed
+    /// SKIP-AFTER-TIMEOUT (item C) elapses while the subject lock stays alive (a present-but-off-angle parent
+    /// re-aiming). The held face is a LIMBO pose (`limboFace`) that matches NO slot at all — so as the cursor
+    /// skips from target to target during the hold, it can never accidentally land on a pose this face would
+    /// fill. The clock is advanced in SUB-GRACE steps (under `subjectTrackGraceSeconds`) so the lock never
+    /// lapses mid-hold (a lock-lost frame would restamp the skip clock and reset the timeout). Each step pushes
+    /// a frame, then advances; the final frame after the accumulated time trips STEP 1's skip check.
+    private func pushOffAngleHolding(_ model: EnrolmentModel, _ pipeline: ScriptedPipeline,
+                                     forAtLeast seconds: Double, clock: TestClock) {
+        let step = EnrolmentModel.subjectTrackGraceSeconds * 0.6   // comfortably under the grace
+        var elapsed = 0.0
+        // First frame establishes/maintains the lock at the current instant.
+        pushFrame(model, pipeline, face: limboFace())
+        while elapsed < seconds {
+            clock.advance(by: step)
+            elapsed += step
+            pushFrame(model, pipeline, face: limboFace())
+        }
+        // One more frame at the accumulated time to trip the skip check (STEP 1 runs at the top of harvest).
+        pushFrame(model, pipeline, face: limboFace())
+    }
+
+    /// A LIMBO face that satisfies NO enrolment slot: yaw 0.25 sits between the straight `center` (0.12) and
+    /// the `turn` threshold (0.32), pitch 0 fails every nod/diagonal gate, and a nil smile fails the smile
+    /// gate (whose pose window would otherwise admit this yaw). So it keeps the subject lock alive (a stable
+    /// box) while never filling any target — exactly what the skip-timeout hold needs. The box matches
+    /// `face(for:)`'s 100px-on-200px box so the lock stays continuous if mixed with on-angle frames.
+    private func limboFace() -> FaceBox {
+        FaceBox(rect: CGRect(x: 40, y: 40, width: 100, height: 100), yaw: 0.25, pitch: 0, roll: 0)
+    }
+
+    /// A valid unit embedding for seeding existing captures in recapture tests.
+    private func unitEmbedding() -> Embedding {
+        var v = [Float](repeating: 0, count: 512); v[0] = 1
+        return Embedding(values: v)
+    }
+
     /// Open and COMMIT a best-of-window for `pose` in one go: push enough qualifying frames to clear the
     /// stability streak and open the window, then advance the clock past `captureWindow` and push one more
     /// frame so the elapsed-window check at the top of `offer` commits the winner. Mirrors how a real
@@ -2096,12 +2379,13 @@ final class EnrolmentModelTests: XCTestCase {
         FaceBox(rect: CGRect(x: 10, y: 10, width: side, height: side), yaw: 0, pitch: 0, roll: 0)
     }
 
-    /// Fill all six slots via best-of-window: for each look in canonical order, open a window then advance the
-    /// clock past `captureWindow` to commit it. Straight fills before smile (both are frontal; first matching
-    /// slot in canonical order opens its window first).
+    /// Fill all ten slots via best-of-window. DIRECTED (item C): the sweep walks `directedOrder` — at each
+    /// step exactly the active target accepts — so we fill IN that order, pushing `face(for: activeTarget)`
+    /// each time. (Pushing a non-active pose would be rejected under direction.) This both fills the grid and
+    /// exercises the directed advance.
     private func fillAllSlots(_ model: EnrolmentModel, _ clock: TestClock, _ pipeline: ScriptedPipeline) {
         arm(model)
-        for pose in EnrolmentModel.allPoses {
+        for pose in EnrolmentModel.directedOrder {
             captureSlot(model, clock, pipeline, pose: pose)
         }
     }

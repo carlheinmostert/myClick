@@ -172,4 +172,43 @@ final class EnrolmentSpeechTests: XCTestCase {
         XCTAssertEqual(gate.advance(.pose(onScreen: "Turn your head left")),
                        .speak("Turn your head to the left."))
     }
+
+    // MARK: - Directed director (item C): announce each active target once on advance
+
+    /// The voice-as-director (item C): as the directed cursor advances, the active target's nudge is written
+    /// into `model.nudge`, resolving to a `.pose` prompt. The gate must speak each DISTINCT target exactly
+    /// once (no per-frame re-speak while a target is held), and a subject-lock-lost interrupt must take
+    /// precedence (find-subject speaks over the announcement), with the active target re-speaking on
+    /// re-acquisition. This drives the same pure seam the model feeds via the published nudge stream.
+    func test_directed_voiceAnnouncesEachTargetOnce() {
+        var gate = SpeechGate()
+        let straight = EnrolmentPose.straight.nudge
+        let smile = EnrolmentPose.smile.nudge
+
+        func resolvePose(_ nudge: String) -> EnrolmentPrompt {
+            EnrolmentPrompt.resolve(countdown: nil, subjectLockLost: false, name: "Mia", nudge: nudge)
+        }
+
+        // Target 1 (straight) becomes active: spoken once.
+        XCTAssertEqual(gate.advance(resolvePose(straight)),
+                       .speak(EnrolmentPrompt.spokenPose(for: straight)))
+        // Held across frames (the same active target): no re-speak.
+        XCTAssertEqual(gate.advance(resolvePose(straight)), .stay)
+        XCTAssertEqual(gate.advance(resolvePose(straight)), .stay)
+
+        // Advance to target 2 (smile): spoken once.
+        XCTAssertEqual(gate.advance(resolvePose(smile)),
+                       .speak(EnrolmentPrompt.spokenPose(for: smile)))
+        XCTAssertEqual(gate.advance(resolvePose(smile)), .stay)
+
+        // Subject lock lost mid-target: find-subject INTERRUPTS the announcement (precedence in resolve).
+        let lost = EnrolmentPrompt.resolve(countdown: nil, subjectLockLost: true, name: "Mia", nudge: smile)
+        XCTAssertEqual(lost, .findSubject(name: "Mia"), "lock-lost beats the pose announcement")
+        XCTAssertEqual(gate.advance(lost), .speak("Find Mia again."))
+
+        // On re-acquisition the active target re-speaks (the interrupt cleared the gate's pose memory).
+        XCTAssertEqual(gate.advance(resolvePose(smile)),
+                       .speak(EnrolmentPrompt.spokenPose(for: smile)),
+                       "the active target re-speaks once the subject is re-acquired")
+    }
 }

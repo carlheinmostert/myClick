@@ -328,6 +328,7 @@ struct EnrolmentView: View {
                 ConstellationOverlay(thumbnails: model.thumbnails,
                                      windowingPose: model.windowingPose,
                                      activeRecaptureSlot: activeRecaptureSlot,
+                                     activeTargetPose: model.activeTargetPose,
                                      onTapFilled: { model.recapture($0) })
                     .allowsHitTesting(model.isCapturing)
             }
@@ -1097,15 +1098,27 @@ private struct ConstellationOverlay: View {
     let thumbnails: [EnrolmentPose: CGImage]
     let windowingPose: EnrolmentPose?
     let activeRecaptureSlot: EnrolmentPose?
+    /// DIRECTED CAPTURE (item C): the single active target the sweep is currently asking for. Its EMPTY cell
+    /// pulses (motion-only) as the voice-off cue the operator follows; every other empty cell stays quiet
+    /// dashed. nil during review/recapture (the recapture pulse comes from `activeRecaptureSlot`).
+    let activeTargetPose: EnrolmentPose?
     let onTapFilled: (EnrolmentPose) -> Void
 
     var body: some View {
         // The shared `PoseConstellationLayout` places each cell at its true angle (one geometry for this
         // overlay AND the person screen's sidecar gallery); this overlay only decides what a cell shows.
         PoseConstellationLayout { pose in
+            // A cell pulses (motion, never colour) when it is the directed active target the sweep is
+            // asking for, OR has an open best-of-window settling on it, OR is the active recapture slot.
+            // When the subject lands on-angle the active target IS the windowing pose, so the same cell keeps
+            // pulsing seamlessly as a "locking in" cue; on commit it advances and the next target's cell
+            // begins pulsing. The pulse is a `scaleEffect` (orientation-agnostic) over the shared layout, so
+            // it works identically in portrait and landscape with no extra orientation work.
             ConstellationCell(pose: pose,
                               image: thumbnails[pose],
-                              isPulsing: windowingPose == pose || activeRecaptureSlot == pose,
+                              isPulsing: windowingPose == pose
+                                          || activeRecaptureSlot == pose
+                                          || activeTargetPose == pose,
                               onTap: { onTapFilled(pose) })
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.7), value: thumbnails.count)
@@ -1121,8 +1134,9 @@ private struct ConstellationOverlay: View {
 private struct ConstellationCell: View {
     let pose: EnrolmentPose
     let image: CGImage?
-    /// Quiet pulse driver: true while this cell is the active recapture target OR has an open best-of-window
-    /// settling on a look. Same motion-only cue for both — no colour.
+    /// Quiet pulse driver (motion-only, no colour): true while this cell is the DIRECTED active target the
+    /// sweep is asking for (item C), the active recapture target, OR has an open best-of-window settling on a
+    /// look. One cue for all three — the operator's eye is led to the one cell that matters right now.
     let isPulsing: Bool
     let onTap: () -> Void
 
