@@ -368,6 +368,10 @@ struct LightTableInspectEditor: View {
         // for the frame now centred. The previous frame's pending edit was persisted in `commitSlide`
         // BEFORE the index advanced, so this only ever seeds a clean new frame.
         .onChange(of: frame.id) { _, _ in seed() }
+        // AH22 — keep the handle-buzz player WARM while a manual mask is selected (a drag always follows a
+        // selection), and tear it down when nothing editable is selected, so the buzz fires on the first
+        // millimetre and ends instantly with no cold-start / trailing.
+        .onChange(of: selectedFaceId) { _, _ in refreshHandleHapticWarmth() }
         // "Who is this?" correction (item 52 — the live-surface teach flow). Tapping an obscured face opens this
         // dialog of EXISTING roster members (never an "add new person" entry — the never-mint guarantee, §4.7).
         // Picking a member un-blurs the face here and teaches their profile (quality-gated, against the in-memory
@@ -922,7 +926,10 @@ struct LightTableInspectEditor: View {
                         applyHandleDrag(handle, translation: value.translation, fit: fit, phase: .end)
                     }
                     activeHandle = nil
-                    handleHaptics.stop()        // item 12: end the continuous handle buzz on release
+                    // AH22 — ramp the buzz to silence INSTANTLY but keep the player WARM (the mask stays
+                    // selected, so another drag likely follows): the buzz ends with no trailing AND the next drag
+                    // fires with no spin-up. The player is torn down (`stop`) only when the selection clears.
+                    handleHaptics.update(intensity: 0, sharpness: 0)
                     return
                 }
                 if zoom > fitZoom + 0.001 {
@@ -1024,8 +1031,20 @@ struct LightTableInspectEditor: View {
         // same Core Haptics seam the shred feed uses), so a move/resize feels alive in the hand. Both no-op on a
         // device without haptics (the engine is fail-silent), so nothing has to special-case the simulator.
         Haptics.tap()
-        handleHaptics.prepare()
+        // The player is already WARM (kept primed while this mask is selected — see `refreshHandleHapticWarmth`),
+        // so this `start` routes through `update` and the buzz ramps up on the FIRST tick with no spin-up (AH22).
         handleHaptics.start(intensity: 0.45, sharpness: 0.3)
+    }
+
+    /// AH22 — keep the handle-buzz player primed while a manual mask is selected (a move/resize almost always
+    /// follows a selection), and tear it down when nothing editable is selected. Driven from `onChange` of the
+    /// selection so the buzz fires on the first millimetre of a drag and the engine isn't left running idle.
+    private func refreshHandleHapticWarmth() {
+        if editable, let sel = selectedFace, sel.source == .manual {
+            handleHaptics.warm()
+        } else {
+            handleHaptics.stop()
+        }
     }
 
     /// Apply the live, cumulative drag translation to the committed anchor rect through the zoom into image
@@ -1509,6 +1528,7 @@ struct LightTableInspectEditor: View {
     /// Re-runnable: loupe-slide paging calls this for the newly-centred frame, so it clears the previous
     /// frame's display cache + resets the photo zoom/pan first (the FRAME stays full-screen across a slide).
     private func seed() {
+        handleHaptics.prepare()   // AH22 — spin the haptic engine up the moment the loupe (tool surface) appears
         display = nil
         displayBlurKey = []
         original = nil
