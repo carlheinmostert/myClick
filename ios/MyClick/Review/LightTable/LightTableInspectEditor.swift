@@ -975,27 +975,12 @@ struct LightTableInspectEditor: View {
                 }
             }
 
-        // AH28 — TOUCH-DOWN GRAB DETECTOR. A `minimumDistance: 0` drag whose FIRST event is the finger landing
-        // (translation ~zero), so the grab buzz fires the INSTANT a handle is caught — not after the 6pt the main
-        // `drag` below needs to recognise. We ONLY arm the grab here (set `activeHandle` + tap + buzz) when the
-        // touch-down lands on a handle; movement and pan/slide stay with the main `drag` (this one's `onChanged`
-        // does nothing past the first tick). It runs SIMULTANEOUSLY so it never starves the 6pt drag — that one
-        // still owns the move/resize once travel begins (it skips `beginHandleDrag` because `activeHandle` is set).
-        // Its `onEnded` ends the buzz for a PURE touch (down-then-up, no travel) where the 6pt drag never fired.
-        let touchDownGrab = DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.loupeSpace))
-            .onChanged { value in
-                if activeHandle == nil, let grabbed = handleHit(at: value.startLocation) {
-                    beginHandleDrag(grabbed)
-                }
-            }
-            .onEnded { _ in
-                // A tap-and-lift on a handle (no travel) never reaches the 6pt drag's `onEnded`, so stop the buzz
-                // here. Idempotent with the 6pt drag's release: whichever fires first clears `activeHandle`, the
-                // other no-ops. No travel happened, so there is no extra edit to land — `applyHandleDrag` already
-                // ran in the move case.
-                if activeHandle != nil { endHandleDrag() }
-            }
-
+        // AH28's zero-distance TOUCH-DOWN GRAB was REMOVED (it caused a critical regression). As a
+        // `minimumDistance: 0` member of this HIGH-PRIORITY gesture set on the full-screen container, it claimed
+        // every touch-down the instant a finger landed and STARVED all descendant taps — face-marker menus, the
+        // close / reset chrome buttons, and manual-mask place/select all went dead. The grab buzz fires from the
+        // 6pt `drag` below instead (its `onChanged` calls `beginHandleDrag` on the first tick that lands on a
+        // handle), which is the prior behaviour; re-doing the earlier buzz WITHOUT eating taps is a separate change.
         let drag = DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.loupeSpace))
             .onChanged { value in
                 // ITEM 14 — A DRAG THAT STARTS ON A HANDLE OWNS IT. On the first tick we decide once whether
@@ -1088,9 +1073,10 @@ struct LightTableInspectEditor: View {
                 }
             }
 
-        // `touchDownGrab` rides SIMULTANEOUSLY so the grab buzz fires on touch-down without starving the 6pt
-        // `drag` that owns move/resize/pan/slide once travel begins.
-        return magnify.simultaneously(with: drag).simultaneously(with: touchDownGrab)
+        // ONE drag combined SIMULTANEOUSLY with the magnify keeps pinch + drag both alive; a STATIONARY tap (no
+        // 6pt travel) never engages this high-priority set, so it falls through to the descendant taps — face
+        // markers, the chrome close / reset buttons, and manual-mask place/select.
+        return magnify.simultaneously(with: drag)
     }
 
     // MARK: the vertical cut/keep decision swipe (item I — consistent with the strip)
