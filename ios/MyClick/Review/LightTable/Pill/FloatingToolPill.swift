@@ -62,7 +62,9 @@ struct FloatingToolPill: View {
     private let barHeight: CGFloat = 46
     private let toggleChip: CGFloat = 34
     private let toolButtonSize: CGFloat = 40
-    private let gripWidth: CGFloat = 20
+    private let gripReach: CGFloat = 13     // how far the grip arcs extend past the capsule's right cap (AH12)
+    private let gripGap: CGFloat = 1        // the grip butts against the capsule, hugging the cap
+    private let cornerTuck: CGFloat = 3     // tight trailing pad so the tool button nestles in the right cap (AH13)
     private let barSpacing: CGFloat = 7
     private let hPad: CGFloat = 10
     private let dropMargin: CGFloat = 4    // small, so the bar can sit nearly flush to any screen edge (AH3)
@@ -94,7 +96,10 @@ struct FloatingToolPill: View {
         let n = CGFloat(toggleTools.count)
         let togglesW = n * toggleChip + max(0, n - 1) * barSpacing
         let dividerW: CGFloat = toggleTools.isEmpty ? 0 : (barSpacing + 1)
-        let w = hPad + togglesW + dividerW + barSpacing + toolButtonSize + barSpacing + gripWidth + hPad
+        // capsule = leading pad + toggles + divider + spacing + tool button + tight corner tuck; then the grip
+        // sits OUTSIDE it (a small gap + its reach).
+        let capsuleW = hPad + togglesW + dividerW + barSpacing + toolButtonSize + cornerTuck
+        let w = capsuleW + gripGap + gripReach
         return CGSize(width: w, height: barHeight)
     }
 
@@ -144,44 +149,48 @@ struct FloatingToolPill: View {
     // MARK: the bar
 
     private var toolbarBar: some View {
-        HStack(spacing: barSpacing) {
-            ForEach(toggleTools) { tool in
-                BarToggle(tool: tool, size: toggleChip, glyphRotation: glyphRotation) { handleBarToggle(tool) }
+        HStack(spacing: gripGap) {
+            // THE CAPSULE — toggles, a divider, and the tool button tucked TIGHT into the right corner (AH13).
+            HStack(spacing: barSpacing) {
+                ForEach(toggleTools) { tool in
+                    BarToggle(tool: tool, size: toggleChip, glyphRotation: glyphRotation) { handleBarToggle(tool) }
+                }
+                if !toggleTools.isEmpty {
+                    Rectangle()
+                        .fill(.white.opacity(0.18))
+                        .frame(width: 1, height: barHeight * 0.46)
+                }
+                toolButton
             }
-            if !toggleTools.isEmpty {
-                Rectangle()
-                    .fill(.white.opacity(0.18))
-                    .frame(width: 1, height: barHeight * 0.46)
-            }
-            toolButton
+            .padding(.leading, hPad)
+            .padding(.trailing, cornerTuck)
+            .frame(height: barHeight)
+            .background(
+                Capsule()
+                    .fill(.black.opacity(0.62))
+                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+            )
+
+            // THE GRIP — OUTSIDE the capsule, transparent (no fill behind it), its two arcs concentric with the
+            // capsule's rounded right cap (AH12). Drawn at full bar height so the arcs wrap from the flat top to
+            // the flat bottom without poking past them.
             dragGrip
         }
-        .padding(.horizontal, hPad)
-        .frame(height: barHeight)
-        .background(
-            Capsule()
-                .fill(.black.opacity(0.62))
-                .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
-        )
         .fixedSize()
     }
 
-    /// The tool button — the sliders glyph with a chevron-up telegraphing "opens a panel". A tap opens the card.
+    /// The tool button — the sliders glyph (no chevron, AH14: a larger, more-present glyph), tucked into the
+    /// capsule's right corner. A tap opens the card.
     private var toolButton: some View {
         Button { openCard() } label: {
             ZStack {
                 Circle()
                     .fill(.white.opacity(0.14))
                     .overlay(Circle().stroke(.white.opacity(0.30), lineWidth: 1))
-                VStack(spacing: 0) {
-                    Image(systemName: PillIdentity.glyph)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(.white)
-                    Image(systemName: PillIdentity.chevronGlyph)   // points DOWN, below the glyph (AH2)
-                        .font(.system(size: 7, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.7))
-                }
-                .rotationEffect(glyphRotation)
+                Image(systemName: PillIdentity.glyph)
+                    .font(.system(size: 21, weight: .medium))
+                    .foregroundStyle(.white)
+                    .rotationEffect(glyphRotation)
             }
             .frame(width: toolButtonSize, height: toolButtonSize)
         }
@@ -190,14 +199,13 @@ struct FloatingToolPill: View {
         .accessibilityLabel("Open tools")
     }
 
-    /// The drag grip — two short bowed bars echoing the round tool button's curve (Carl's curvature motif). The
-    /// ONLY draggable part of the bar; a generous hit slop makes it easy to grab.
+    /// The drag grip — two concentric arcs hugging the capsule's right cap (AH12), transparent. The ONLY
+    /// draggable part of the bar; a generous hit slop makes it easy to grab.
     private var dragGrip: some View {
-        GripBars()
-            .stroke(.white.opacity(0.55), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-            .frame(width: gripWidth, height: barHeight * 0.5)
-            .rotationEffect(glyphRotation)
-            .contentShape(Rectangle().inset(by: -10))
+        GripBars(barHeight: barHeight)
+            .stroke(.white.opacity(0.62), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+            .frame(width: gripReach, height: barHeight)
+            .contentShape(Rectangle().inset(by: -12))
             .highPriorityGesture(dragGesture)
             .accessibilityLabel("Drag toolbar")
     }
@@ -357,19 +365,29 @@ private struct BarToggle: View {
     }
 }
 
-/// Two short bowed bars — the drag grip — echoing the round tool button beside them (Carl's curvature motif).
-/// Each bar bows toward the button on its left, so the grip reads as part of the same rounded family.
+/// The drag grip — two arcs CONCENTRIC with the capsule's rounded right cap (AH12). The cap's centre sits one
+/// cap-radius (`barHeight/2`) to the LEFT of this grip's frame (the grip butts against the capsule), so both
+/// arcs share that centre and curve the same way as the cap, hugging it. They run from the flat top to the flat
+/// bottom, clamped just inside so the round line-caps never poke past the capsule's horizontal edges.
 private struct GripBars: Shape {
+    let barHeight: CGFloat
     func path(in rect: CGRect) -> Path {
         var p = Path()
-        let bow = rect.width * 0.26
-        // The bars bow so their concave side faces LEFT, toward the round tool button beside them (AH2/AH1):
-        // they read as ")) " hugging the button, not "(( " opening away from it. Ends on the left, control to
-        // the right.
-        for x in [rect.midX - 3.5, rect.midX + 3.5] {
-            p.move(to: CGPoint(x: x - bow, y: rect.minY))
-            p.addQuadCurve(to: CGPoint(x: x - bow, y: rect.maxY),
-                           control: CGPoint(x: x + bow, y: rect.midY))
+        let capR = barHeight / 2
+        let centre = CGPoint(x: rect.minX - capR, y: rect.midY)
+        let topY = rect.minY + 2
+        let botY = rect.maxY - 2
+        let dy = rect.midY - topY                    // symmetric magnitude for the top and bottom endpoints
+        for dr in [2.5, 6.0] as [CGFloat] {
+            let r = capR + dr
+            guard r > dy else { continue }
+            let dx = (r * r - dy * dy).squareRoot()
+            let sx = centre.x + dx
+            p.move(to: CGPoint(x: sx, y: topY))
+            p.addArc(center: centre, radius: r,
+                     startAngle: .radians(atan2(Double(topY - centre.y), Double(dx))),
+                     endAngle: .radians(atan2(Double(botY - centre.y), Double(dx))),
+                     clockwise: false)
         }
         return p
     }
