@@ -40,6 +40,15 @@ struct RosterCryptoKey {
 
     /// Returns the roster key, generating and persisting it on first use.
     func loadOrCreate() throws -> SymmetricKey {
+        #if targetEnvironment(simulator)
+        // Simulator outside XCTest (the real app + DEBUG rigs) has no Keychain entitlement, so the
+        // Keychain path below would throw -34018 and the eager store init would fatalError on launch.
+        // Use a deterministic in-process key instead. Compiled out of device/release builds, and
+        // false under XCTest so the CI store-crypto tests still exercise the real Keychain (#272).
+        if SimulatorDevStoreKeys.isActive {
+            return SimulatorDevStoreKeys.roster
+        }
+        #endif
         if let existing = try readStoredKey() {
             return existing
         }

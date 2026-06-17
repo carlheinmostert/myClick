@@ -340,7 +340,19 @@ final class ViewfinderModel: NSObject, ObservableObject {
                                                in: .userDomainMask,
                                                appropriateFor: nil, create: true)
         let dir = base.appendingPathComponent("pocket", isDirectory: true)
-        return try EncryptedPocketStore(directory: dir, keyProvider: KeychainStoreKeyProvider())
+        return try EncryptedPocketStore(directory: dir, keyProvider: Self.pocketKeyProvider())
+    }
+
+    /// The pocket key source. Keychain on device; a deterministic in-process key on the iOS Simulator
+    /// outside XCTest, so the Light Table rigs actually render there instead of silently disabling the
+    /// pocket on a -34018 Keychain failure. Compiled out of device/release builds (issue #272).
+    private static func pocketKeyProvider() -> StoreKeyProviding {
+        #if targetEnvironment(simulator)
+        if SimulatorDevStoreKeys.isActive {
+            return InMemoryStoreKeyProvider(key: SimulatorDevStoreKeys.pocket)
+        }
+        #endif
+        return KeychainStoreKeyProvider()
     }
 
     func start() {
