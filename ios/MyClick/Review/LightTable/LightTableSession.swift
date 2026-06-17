@@ -335,26 +335,26 @@ final class LightTableSession: ObservableObject {
     /// never a fake or a leak).
     func canPlaceManualMask(on id: UUID) -> Bool { frames.contains { $0.id == id } }
 
-    /// STRIP single-tap manual-obscure placement (Fix 3 — Carl's locked "option B"). Drops a COARSE, CENTERED
-    /// manual mask on the frame WITHOUT opening the loupe, reusing the EXACT model the loupe uses so the loupe
-    /// (on a later double-tap) edits the SAME persisted region:
+    /// STRIP single-tap manual-obscure placement (Fix 3 — Carl's locked "option B"). Drops a COARSE manual mask
+    /// AT THE TAPPED POINT on the frame WITHOUT opening the loupe, reusing the EXACT model the loupe uses so the
+    /// loupe (on a later double-tap) edits the SAME persisted region:
     ///   1. decrypt the in-memory original (Flow A — never written),
-    ///   2. reverse-detect a hidden, blur-only manual `ReviewFace` at the image CENTRE (the tiered
-    ///      `ManualFaceCapture` chain — a real face there is snapped to, else a default ellipse; always obscures),
+    ///   2. reverse-detect a hidden, blur-only manual `ReviewFace` at `imagePoint` (the tiered `ManualFaceCapture`
+    ///      chain — a real face there is snapped to, else a default ellipse; always obscures),
     ///   3. re-obscure the original with the full hidden-face set, and
     ///   4. persist the re-obscured render + faces via `applyFaceFix` (rewrites the render + thumbnail blobs).
     ///
     /// FAIL-CLOSED, end to end: a decrypt failure or a re-obscure failure places NOTHING and persists NOTHING —
     /// the clear original is never surfaced and the frame keeps its previous obscured render. The new mask is
     /// `isHidden: true` from birth (blur-only, no embedding — manual masks hide, they never recognise), so the
-    /// placement can only ADD obscuring, never reveal a face. A centre placement (not a tap-located one) is the
-    /// deliberate coarse default: the zoomed-out strip thumbnail is `scaledToFill` (cropped), so a precise tap
-    /// un-projection isn't reliable there — the user fine-tunes position in the loupe (double-tap), where the
-    /// same persisted region is already shown. Returns the NEW mask's id on success (AH16: the caller opens the
-    /// loupe with it selected, so the dashed outline + handles appear), or nil on any fail-closed bail (the
-    /// caller surfaces nothing extra; `lastError` carries the reason on a real failure).
+    /// placement can only ADD obscuring, never reveal a face. `imagePoint` is in FULL-RES image pixels — the
+    /// caller un-projects the strip tap through the SAME aspect-fill the marker layer uses (AH32), so the mask
+    /// lands under the finger inside the visible cropped region; the user fine-tunes position in the loupe
+    /// (double-tap), where the same persisted region is already shown. Returns the NEW mask's id on success
+    /// (AH16: the caller opens the loupe with it selected, so the dashed outline + handles appear), or nil on any
+    /// fail-closed bail (the caller surfaces nothing extra; `lastError` carries the reason on a real failure).
     @discardableResult
-    func placeManualMaskCentered(on id: UUID) -> UUID? {
+    func placeManualMask(atImagePoint imagePoint: CGPoint, on id: UUID) -> UUID? {
         guard frames.contains(where: { $0.id == id }) else { return nil }
         let original: CGImage
         do {
@@ -364,11 +364,10 @@ final class LightTableSession: ObservableObject {
             print("[LightTable] strip place: could not decrypt original for \(id): \(error). No mask placed.")
             return nil
         }
-        // Reverse-detect at the image CENTRE, reusing the loupe's tiered capture (snaps to a real face there if
+        // Reverse-detect at the TAPPED point, reusing the loupe's tiered capture (snaps to a real face there if
         // present, else a default ellipse — always something obscured). The face is hidden + blur-only by
         // construction (`ManualFaceCapture` returns `.manual`, isHidden true), so this only ever adds obscuring.
-        let centre = CGPoint(x: CGFloat(original.width) / 2, y: CGFloat(original.height) / 2)
-        let newFace = manualCapture.face(atImagePoint: centre, in: original)
+        let newFace = manualCapture.face(atImagePoint: imagePoint, in: original)
         var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
         faces.append(newFace)
         let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
@@ -385,6 +384,26 @@ final class LightTableSession: ObservableObject {
             print("[LightTable] strip place: applyFaceFix failed for \(id): \(error). No mask persisted.")
             return nil
         }
+    }
+
+    /// Centre-placement fallback (AH32) — places the mask at the IMAGE CENTRE when no tap location is available
+    /// (e.g. a non-spatial trigger). The strip tap path now passes the tapped image point to
+    /// `placeManualMask(atImagePoint:on:)`; this preserves the prior centred behaviour for any caller without a
+    /// location. Decrypts ONLY to read the image dimensions for the centre; a decrypt failure is the same
+    /// fail-closed bail as the placement itself (nothing placed, `lastError` set).
+    @discardableResult
+    func placeManualMaskCentered(on id: UUID) -> UUID? {
+        guard frames.contains(where: { $0.id == id }) else { return nil }
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't open that photo to add a blur. Nothing was changed."
+            print("[LightTable] strip place: could not decrypt original for \(id): \(error). No mask placed.")
+            return nil
+        }
+        let centre = CGPoint(x: CGFloat(original.width) / 2, y: CGFloat(original.height) / 2)
+        return placeManualMask(atImagePoint: centre, on: id)
     }
 
     // MARK: - "Who is this?" correction on the live surface (item 52, PROTOCOL §4.7)

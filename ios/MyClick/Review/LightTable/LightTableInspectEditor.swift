@@ -1667,7 +1667,11 @@ struct LightTableInspectEditor: View {
 
     private func toggleDetected(id: UUID) {
         guard let i = editFaces.firstIndex(where: { $0.id == id }) else { return }
-        editFaces[i].isHidden.toggle()
+        // AH33 — flip the obscure state through `setHidden`, which BLURRING a recognised face CLEARS its identity
+        // (a freshly-hidden matched face becomes a hidden UNNAMED face: name "", isMatch false), so `caption(for:)`
+        // draws nothing and AH27 persistence stores no name. Blur-then-unblur does NOT restore the old name (the
+        // unblur direction never touches identity) — it yields a visible unnamed face the user can re-identify.
+        editFaces[i].setHidden(!editFaces[i].isHidden)
         refreshDisplay()
     }
 

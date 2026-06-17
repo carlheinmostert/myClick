@@ -5,6 +5,16 @@ import CoreGraphics
 /// A persisted face decision, mirroring ReviewFace so a stored frame re-reviews
 /// identically to the live path. CGRect is Codable via Foundation.
 struct FaceRecord: Codable, Equatable {
+    /// The face's STABLE identity, persisted so a reopened frame seeds the SAME `ReviewFace.id` it had before
+    /// (AH25). Without it a fresh UUID was minted on every reopen, so a just-placed strip mask's returned id
+    /// never matched any reopened face — `selectedFaceId` stayed nil and the loupe's move/resize/delete handles
+    /// never drew on auto-open.
+    ///
+    /// OPTIONAL (defaulted nil) so legacy sidecars written before this field decode cleanly: the explicit
+    /// `init(from:)` below `decodeIfPresent`s it, mapping a missing key to nil, and the bridge mints a fresh id
+    /// for a nil — every legacy face gets a stable id from its first reopen onward. Privacy-inert review-UX
+    /// metadata riding inside the already-encrypted per-item sidecar; it crosses no device boundary.
+    var id: UUID? = nil
     var rect: CGRect
     var isMatch: Bool
     var isHidden: Bool

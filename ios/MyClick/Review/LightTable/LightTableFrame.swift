@@ -49,7 +49,11 @@ struct LightTableFrame: Identifiable {
 /// for a face seeded from the pocket (the name was silently dropped at persist time).
 enum FaceBridge {
     static func record(from f: ReviewFace) -> FaceRecord {
-        FaceRecord(rect: f.rect, isMatch: f.isMatch, isHidden: f.isHidden,
+        FaceRecord(// Persist the face's stable id so a reopened frame seeds the SAME ReviewFace.id (AH25) — this is
+                   // what lets a just-placed strip mask stay SELECTED on auto-open (its returned id matches the
+                   // reopened face), so the loupe's move/resize/delete handles draw.
+                   id: f.id,
+                   rect: f.rect, isMatch: f.isMatch, isHidden: f.isHidden,
                    source: f.source == .manual ? "manual" : "detected",
                    shape: f.shape == .ellipse ? "ellipse" : "rect",
                    // Persist the captured name only for a recognised match; nil keeps a stranger/manual blur
@@ -62,6 +66,9 @@ enum FaceBridge {
                    shape: r.shape == "ellipse" ? .ellipse : .rect,
                    // Restore the recognised name (legacy nil -> empty), so `caption(for:)` draws it under the
                    // marker on the loupe and the strip for a face reopened from the pocket. AH27.
-                   name: r.name ?? "")
+                   name: r.name ?? "",
+                   // Restore the persisted stable id; a legacy record with no id (nil) gets a fresh one HERE, so
+                   // every face has a non-nil id from its first reopen and the placed-mask selection works (AH25).
+                   id: r.id ?? UUID())
     }
 }

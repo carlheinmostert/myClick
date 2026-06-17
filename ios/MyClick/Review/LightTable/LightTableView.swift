@@ -316,6 +316,12 @@ struct LightTableView: View {
     /// private to that view). Threaded into the laser cut so it knows where the picture aperture ends and the
     /// bare black sprocket band begins, for the empty-band cutoff (issue #153 item 2). A geometry constant.
     private let plateRebate: CGFloat = 26
+    /// The horizontal black GUTTER of a plate (each side) — mirrors `NegativeTrimFrame.gutter` (private to that
+    /// view). With `plateRebate` it bounds the plate's PICTURE area: the image content sits inset by `plateGutter`
+    /// left/right and `plateRebate` top/bottom, so its size is `plateSize - (2·gutter, 2·rebate)`. The strip-tap
+    /// un-projection (AH32) needs this to convert a plate-space tap into the SAME picture space the marker layer
+    /// projects into, so the placed mask lands exactly under the finger. A geometry constant.
+    private let plateGutter: CGFloat = 6
 
     /// Vertical travel (pt) over which a keep/cut drag reaches full progress (0 → 1). The plate is fully
     /// transformed-toward-verdict by this distance; the commit THRESHOLD (`commitTravel`) is shorter, so a
@@ -1225,20 +1231,33 @@ struct LightTableView: View {
             })
             .onTapGesture(count: 2) { if isCurrent { openInspect(frame) } }
             // STRIP single-tap MANUAL-OBSCURE placement (Fix 3 — Carl's locked "option B"). While the shared
-            // `manualObscureMode` is ON, a SINGLE tap on the centred frame drops a coarse, CENTERED manual mask
-            // (the same persisted region the loupe edits); a DOUBLE tap opens the loupe to fine-tune it. SwiftUI
-            // disambiguates the two `onTapGesture` counts on this one view — a double tap fires ONLY `count: 2`
-            // (so the placement DEFERS to the double-tap and a double tap zooms cleanly with no stray mask), a
-            // lone tap fires `count: 1` after the double-tap window. GATED on `manualObscureMode`: with the mode
-            // OFF a single tap is a pure no-op (browse/pan only — never a stray mask, the same browse-safe gate
-            // the loupe enforces). Fail-closed lives in `placeManualMaskCentered` (decrypt/obscure failure places
-            // nothing and never surfaces the clear original).
-            .onTapGesture(count: 1) {
+            // `manualObscureMode` is ON, a SINGLE tap on the centred frame drops a coarse manual mask AT THE
+            // TAPPED POINT (AH32 — the same persisted region the loupe edits); a DOUBLE tap opens the loupe to
+            // fine-tune it. SwiftUI disambiguates the two `onTapGesture` counts on this one view — a double tap
+            // fires ONLY `count: 2` (so the placement DEFERS to the double-tap and a double tap zooms cleanly with
+            // no stray mask), a lone tap fires `count: 1` after the double-tap window. The location-providing
+            // overload reports the tap point in the plate's LOCAL space (the `plateSize` rect this modifier sits
+            // on). GATED on `manualObscureMode`: with the mode OFF a single tap is a pure no-op (browse/pan only —
+            // never a stray mask, the same browse-safe gate the loupe enforces). Fail-closed lives in
+            // `placeManualMask` (decrypt/obscure failure places nothing and never surfaces the clear original).
+            .onTapGesture(count: 1, coordinateSpace: .local) { platePoint in
                 guard isCurrent, session.manualObscureMode else { return }
+                // Un-project the plate-space tap to a FULL-RES image point (AH32). The picture area sits inset by
+                // the plate's gutter (left/right) and rebate (top/bottom), so shift the tap into picture space
+                // FIRST, then invert the SAME aspect-fill the `StripMarkerLayer` projects through — using the
+                // identical picture size (`plateSize` minus those insets), so the inverse matches the forward
+                // projection exactly and the mask lands under the finger. Image extent = the displayed render's
+                // pixel size (what the marker layer's `imagePixelSize` uses).
+                let picture = CGSize(width: plateSize.width - 2 * plateGutter,
+                                     height: plateSize.height - 2 * plateRebate)
+                let picturePoint = CGPoint(x: platePoint.x - plateGutter, y: platePoint.y - plateRebate)
+                let imageSize = CGSize(width: frame.displayRender.width, height: frame.displayRender.height)
+                let imagePoint = StripFaceProjection.imagePoint(fromPicturePoint: picturePoint,
+                                                                imageSize: imageSize, picture: picture)
                 // AH16 — place the coarse mask, then OPEN THE LOUPE with it selected, so the dashed outline +
                 // move/resize/delete handles appear and the user can fine-tune it. Carl chose "open the loupe to
                 // edit" over cramming handles onto the strip thumbnail. A fail-closed bail (nil) opens nothing.
-                if let newMaskId = session.placeManualMaskCentered(on: frame.id) {
+                if let newMaskId = session.placeManualMask(atImagePoint: imagePoint, on: frame.id) {
                     loupeInitialSelection = newMaskId
                     openInspect(frame)
                 }
@@ -2719,5 +2738,21 @@ enum StripFaceProjection {
                       y: imageRect.minY * scale - cropY,
                       width: imageRect.width * scale,
                       height: imageRect.height * scale)
+    }
+
+    /// The EXACT INVERSE of `fillRect`'s origin transform: un-project a point in the strip plate's PICTURE space
+    /// back to an image-pixel point (AH32 — a strip single-tap places the mask WHERE you tapped, not at the image
+    /// centre). The picture is aspect-FILL (centre-cropped), so a tap only ever lands inside the visible cropped
+    /// region; the result is clamped to the image bounds so a tap right on the picture edge maps to a valid pixel.
+    /// A degenerate image/picture size returns `.zero`.
+    static func imagePoint(fromPicturePoint p: CGPoint, imageSize: CGSize, picture: CGSize) -> CGPoint {
+        guard imageSize.width > 0, imageSize.height > 0, picture.width > 0, picture.height > 0 else { return .zero }
+        let scale = max(picture.width / imageSize.width, picture.height / imageSize.height)
+        let cropX = (imageSize.width * scale - picture.width) / 2
+        let cropY = (imageSize.height * scale - picture.height) / 2
+        let x = (p.x + cropX) / scale
+        let y = (p.y + cropY) / scale
+        return CGPoint(x: min(max(x, 0), imageSize.width),
+                       y: min(max(y, 0), imageSize.height))
     }
 }
