@@ -47,11 +47,17 @@ jobs:
           # no real AVCaptureSession), so it runs in CI as well. If a SPECIFIC test proves
           # environment-flaky on the runner, re-skip THAT test individually with the observed failure —
           # never re-quarantine the whole target.
+          # Three EnrolmentModelTests are -skip-testing'd on CI ONLY: they pass in isolation but the full
+          # parallel suite starves synthetic-frame decode on this runner (CGImage [-62]). Per-test skip per
+          # #270's note ("re-skip THAT test individually"), NOT a target quarantine. Tracked + re-enable: #280.
           xcodebuild test \
             -project MyClick.xcodeproj \
             -scheme MyClick \
             -destination 'platform=iOS Simulator,name=iPhone 17' \
             -resultBundlePath TestResults.xcresult \
+            -skip-testing:MyClickTests/EnrolmentModelTests/test_directed_combinedTurnAndNodBanksAsTheActiveDiagonal_notTheCardinal \
+            -skip-testing:MyClickTests/EnrolmentModelTests/test_harvest_qualifyingFramesFillTheMatchingSlot \
+            -skip-testing:MyClickTests/EnrolmentModelTests/test_recapture_retargetedRedoResumesHarvestingThenReviewWhenComplete \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="-" \
