@@ -12,9 +12,14 @@ public struct TiledFaceDetector {
     /// Filters spurious detections that are implausibly small even within their own tile.
     private let minFaceRatioInTile: Double
 
-    public init(detector: FaceDetector = FaceDetector(), grid: Int = 3,
+    /// Defaults are the "Tuned" preset from the tiling explainer, calibrated on bench test case 8
+    /// (a group photo on a TV): a 5x5 grid with the floor lowered to 0.06. The finer grid alone
+    /// did not recover the small faces — at grid 5 they still only reach ~7-11% of a tile — so the
+    /// floor is the load-bearing lever, with the finer grid supporting it. Profile faces Vision
+    /// misses entirely remain a job for the (wired but unshipped) second detector, not this floor.
+    public init(detector: FaceDetector = FaceDetector(), grid: Int = 5,
                 overlap: Double = 0.2, iouThreshold: Double = 0.4,
-                minFaceRatioInTile: Double = 0.15) {
+                minFaceRatioInTile: Double = 0.06) {
         self.detector = detector
         self.grid = max(1, grid)
         self.overlap = overlap
