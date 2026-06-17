@@ -40,18 +40,19 @@ jobs:
         working-directory: ios
         run: |
           set -o pipefail
-          # The full suite runs on the self-hosted Mac mini (real GPU + Vision/CoreImage/CoreML),
-          # so the old GitHub-hosted quarantine of the imaging tests (CaptureProcessor/FrameProcessor)
-          # has been retired — those frameworks run fine on real hardware. EnrolmentModelTests is now
-          # headless too (driven through the camera delegate against a fake pipeline + injectable clock,
-          # no real AVCaptureSession), so it runs in CI as well. If a SPECIFIC test proves
-          # environment-flaky on the runner, re-skip THAT test individually with the observed failure —
-          # never re-quarantine the whole target.
+          # SERIAL test execution (-parallel-testing-enabled NO below). The full suite runs on the self-hosted
+          # Mac mini (real GPU + Vision/CoreImage/CoreML), but under PARALLEL sim clones the runner destabilises
+          # mid-suite: synthetic-frame decode starves (CGImage [-62]) and the test bundle crashes, flaking a
+          # DIFFERENT subset of EnrolmentModelTests each run (all pass in isolation). XCTest has no per-class
+          # serialization, so serialize the whole run to remove the host contention — slower gate, reliable.
+          # (The camera-attach race is independently fixed: CameraSession is dormant under XCTest.) Re-enable
+          # parallel once the synthetic-frame decode starvation is root-caused: #280.
           xcodebuild test \
             -project MyClick.xcodeproj \
             -scheme MyClick \
             -destination 'platform=iOS Simulator,name=iPhone 17' \
             -resultBundlePath TestResults.xcresult \
+            -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="-" \
