@@ -405,6 +405,31 @@ final class EnrolmentModel: NSObject, ObservableObject {
     static let diagonalYawGate: Double = 0.20
     static let diagonalPitchGate: Double = 0.12
 
+    /// The maximum head ROLL (head tilt, radians, magnitude) a frame may carry and still be accepted as an
+    /// enrolment template — for ANY pose, and for a deliberate correction (the SHARED definition both the
+    /// sweep gate `slotAccepts` and `CorrectionService.teach` reference, so the number lives in exactly one
+    /// place, like the other pose tunables here). Pose is classified on YAW and PITCH only (PROTOCOL §4 names
+    /// the template axes as yaw / pitch / expression — roll is NOT a recognised pose axis), so without this
+    /// guard a heavily-rolled face — head on shoulder, or lying down at ~90 degrees — reads some yaw/pitch
+    /// from Vision, lands on a cardinal/diagonal cell, scores fine, and banks as a mislabeled representative
+    /// (issue #292). This rejects only EXTREME tilts: ~38 degrees and beyond (lying-down, head-on-shoulder),
+    /// NOT a minor head-tilt — `FaceAlignment` already levels mild roll via the eye line before embedding, so
+    /// a gently-tilted face produces a fine SIGNATURE; the guard is about ACCEPTANCE / label quality, not
+    /// embedding correctness. 0.66 rad = ~38 degrees.
+    // TODO(tune-on-bench/device): extreme-roll acceptance ceiling; tune with Carl against the live roll
+    // readout — high enough to admit a natural head-tilt, low enough to refuse a lying-down face.
+    static let maxAcceptableRoll: Double = 0.66
+
+    /// Whether a face's measured ROLL is within the extreme-roll acceptance ceiling (`maxAcceptableRoll`).
+    /// A nil roll (Vision did not report a tilt for this frame) is NOT treated as a violation — the absence
+    /// of a tilt signal is not a high tilt, and the pose match still has to pass on yaw/pitch — so a nil roll
+    /// passes this gate exactly as it leaves the existing yaw/pitch path untouched. A measured |roll| beyond
+    /// the ceiling fails. Shared by the sweep gate and the correction gate so both reject the same tilts.
+    static func rollWithinCeiling(_ roll: Double?, ceiling: Double = maxAcceptableRoll) -> Bool {
+        guard let roll else { return true }
+        return abs(roll) <= ceiling
+    }
+
     /// The minimum mouth-derived smile signal (RecognitionKit's `FaceBox.smile`, a 0...1 corner-lift /
     /// mouth-aspect blend from the `outerLips` landmarks) a frame must clear for the `.smile` slot to accept
     /// it. The smile pose targets the SAME frontal angles as `.straight`, so without this gate the two slots
@@ -914,13 +939,18 @@ final class EnrolmentModel: NSObject, ObservableObject {
         return smile >= threshold
     }
 
-    /// The full per-slot acceptance gate the harvest loop applies to a candidate frame: the head-pose match
-    /// for `pose`, ANDed with the verified-smile check for the `.smile` slot only. Every other pose is
-    /// pose-only (unchanged). Centralising this here keeps the window-open path (STEP 3) and the
-    /// window-continuation path (STEP 2) in lockstep so a smile slot can neither open nor extend a window on a
-    /// neutral face.
+    /// The full per-slot acceptance gate the harvest loop applies to a candidate frame: the EXTREME-ROLL
+    /// guard (issue #292), then the head-pose match for `pose`, ANDed with the verified-smile check for the
+    /// `.smile` slot only. Every other pose is pose-only (unchanged). Centralising this here keeps the
+    /// window-open path (STEP 3) and the window-continuation path (STEP 2) in lockstep so a smile slot can
+    /// neither open nor extend a window on a neutral face — and so a heavily-rolled (lying-down) frame can
+    /// neither open nor extend a window on ANY slot. A frame failing the roll guard simply does not qualify
+    /// for the slot (the existing skip/nudge handles it: the slot stays unfilled), exactly like a failing
+    /// pose or smile check — roll is checked FIRST so a horizontal face is rejected before it can be
+    /// mis-bucketed onto a yaw/pitch cell it does not belong to.
     static func slotAccepts(_ pose: EnrolmentPose, face: FaceBox, yaw: Double, pitch: Double,
                             cameraIsFront: Bool) -> Bool {
+        guard rollWithinCeiling(face.roll) else { return false }
         guard matches(pose, yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront) else { return false }
         if pose == .smile { return smileSatisfied(face) }
         return true

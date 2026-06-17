@@ -146,6 +146,66 @@ final class EnrolmentModelTests: XCTestCase {
                       "the straight slot stays pose-only — a neutral frontal face still fills it")
     }
 
+    // MARK: - Roll guard (issue #292: a lying-down / head-on-shoulder face must not fill a pose slot)
+
+    /// `rollWithinCeiling` accepts a mild tilt at/under the ceiling, rejects a tilt beyond it, and treats the
+    /// ceiling value itself as acceptable (<=). The pure predicate both the sweep and correction paths share.
+    func test_rollWithinCeiling_honoursTheCeiling() {
+        let ceiling = EnrolmentModel.maxAcceptableRoll
+        XCTAssertTrue(EnrolmentModel.rollWithinCeiling(0.2), "a gentle head-tilt is within the ceiling")
+        XCTAssertTrue(EnrolmentModel.rollWithinCeiling(ceiling), "the ceiling value itself is accepted (<=)")
+        XCTAssertTrue(EnrolmentModel.rollWithinCeiling(-ceiling), "the ceiling is on |roll| (sign-agnostic)")
+        XCTAssertFalse(EnrolmentModel.rollWithinCeiling(ceiling + 0.01), "just past the ceiling is rejected")
+        XCTAssertFalse(EnrolmentModel.rollWithinCeiling(1.5), "a ~90 degree (lying-down) roll is rejected")
+        XCTAssertFalse(EnrolmentModel.rollWithinCeiling(-1.5), "a ~90 degree roll the other way is rejected too")
+    }
+
+    /// A nil roll (Vision did not report a tilt this frame) is NOT a high tilt, so it passes the roll gate —
+    /// the yaw/pitch pose match still has to hold. This keeps the existing yaw/pitch path untouched for the
+    /// common frame where roll is simply unmeasured.
+    func test_rollWithinCeiling_nilRollPasses() {
+        XCTAssertTrue(EnrolmentModel.rollWithinCeiling(nil),
+                      "an unmeasured roll is not a high tilt — it must not block on roll alone")
+    }
+
+    /// SWEEP guard: a frame whose pose matches a slot on yaw/pitch but whose |roll| is extreme (lying down)
+    /// must NOT be accepted for that slot. A frontal `.straight` frame at ~90 degrees roll would otherwise
+    /// qualify on yaw/pitch and bank as a "straight" template — the #292 mis-file.
+    func test_slotAccepts_rejectsExtremeRoll_evenWhenPoseMatches() {
+        let frontal = CGRect(x: 40, y: 40, width: 100, height: 100)
+        let upright = FaceBox(rect: frontal, yaw: 0, pitch: 0, roll: 0.0)
+        let lyingDown = FaceBox(rect: frontal, yaw: 0, pitch: 0, roll: 1.5)   // ~86 degrees, head horizontal
+        XCTAssertTrue(EnrolmentModel.slotAccepts(.straight, face: upright, yaw: 0, pitch: 0, cameraIsFront: true),
+                      "an upright frontal face fills the straight slot (control)")
+        XCTAssertFalse(EnrolmentModel.slotAccepts(.straight, face: lyingDown, yaw: 0, pitch: 0, cameraIsFront: true),
+                       "a lying-down (high-roll) frontal face must NOT fill the straight slot (#292)")
+    }
+
+    /// SWEEP guard, the down cell specifically — the #292 device case (a lying-down face mis-filed as `.down`).
+    /// A down-pitched face fills `.down` only when it is upright; a high-roll down-pitched face is refused.
+    func test_slotAccepts_extremeRoll_doesNotMisFileAsDownPose() {
+        let frontal = CGRect(x: 40, y: 40, width: 100, height: 100)
+        // Rear camera: p = -pitch, so pitch = 0.5 -> p = -0.5 (a real down nod) clears the down gate.
+        let downUpright = FaceBox(rect: frontal, yaw: 0, pitch: 0.5, roll: 0.0)
+        let downRolled  = FaceBox(rect: frontal, yaw: 0, pitch: 0.5, roll: 1.4)
+        XCTAssertTrue(EnrolmentModel.slotAccepts(.down, face: downUpright, yaw: 0, pitch: 0.5, cameraIsFront: false),
+                      "an upright chin-dropped face fills the down slot (control)")
+        XCTAssertFalse(EnrolmentModel.slotAccepts(.down, face: downRolled, yaw: 0, pitch: 0.5, cameraIsFront: false),
+                       "a high-roll face must not be mis-filed into the down pose (the #292 device case)")
+    }
+
+    /// SWEEP guard boundary: a tilt at the ceiling is still accepted; a tilt just past it is refused. Pins the
+    /// guard to the shared `maxAcceptableRoll` so a future tune moves both ends together.
+    func test_slotAccepts_rollBoundary_acceptsAtCeilingRejectsJustBeyond() {
+        let frontal = CGRect(x: 40, y: 40, width: 100, height: 100)
+        let atCeiling   = FaceBox(rect: frontal, yaw: 0, pitch: 0, roll: EnrolmentModel.maxAcceptableRoll)
+        let pastCeiling = FaceBox(rect: frontal, yaw: 0, pitch: 0, roll: EnrolmentModel.maxAcceptableRoll + 0.05)
+        XCTAssertTrue(EnrolmentModel.slotAccepts(.straight, face: atCeiling, yaw: 0, pitch: 0, cameraIsFront: true),
+                      "a tilt exactly at the ceiling is still an acceptable template")
+        XCTAssertFalse(EnrolmentModel.slotAccepts(.straight, face: pastCeiling, yaw: 0, pitch: 0, cameraIsFront: true),
+                       "a tilt just past the ceiling is refused")
+    }
+
     // MARK: - Subject isolation (PROTOCOL.md §4.1, slice b1)
 
     /// A standard 1000x1000 enrolment frame for these geometry-only cases. `FaceBox.rect` is in source-image

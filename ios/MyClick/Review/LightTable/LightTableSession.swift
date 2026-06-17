@@ -432,10 +432,12 @@ final class LightTableSession: ObservableObject {
         case .taught:           return .taughtAndUnblurred
         case .faceNotConfirmed: return .notConfirmed(name: name)
         case .storageFailed:    return .storageFailed(name: name)
-        case .tooPoorToLearn, .unknownPerson:
+        case .tooPoorToLearn, .unknownPerson, .rollRejected:
             // `.unknownPerson` should never occur (the picker only offers existing members); reported the
-            // same honest way rather than crashing (fail-loud, no silent swallow). Either way the profile was
-            // not improved this time — but the face still un-blurs.
+            // same honest way rather than crashing (fail-loud, no silent swallow). `.rollRejected` (issue
+            // #292): the tapped face is confirmed but too heavily rolled (lying-down) to fold into the roster.
+            // Either way the profile was not improved this time — but the face still un-blurs (identity is the
+            // user's assertion; per-photo reveal is unchanged here).
             return .unblurredOnly(name: name)
         }
     }

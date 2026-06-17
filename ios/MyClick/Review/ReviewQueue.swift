@@ -256,10 +256,13 @@ final class ReviewQueue: ObservableObject {
             // The capture was good — the WRITE failed. Honest split: un-blurred here, profile not updated,
             // and the note says storage, not "too blurry" (spec §14).
             return .storageFailed(name: name)
-        case .tooPoorToLearn, .unknownPerson:
+        case .tooPoorToLearn, .unknownPerson, .rollRejected:
             // `.unknownPerson` should never occur (the picker only offers existing members), but if it does we
             // still un-blurred and we report it the same honest way rather than crashing (fail-loud, no silent
-            // swallow). Either way the profile was not improved this time.
+            // swallow). `.rollRejected` (issue #292): the tapped face IS confirmed (identity is the user's
+            // assertion, so we still un-blur THIS photo — out of scope to change), but it was too heavily
+            // rolled to fold into the roster, so the profile was not improved. Either way the profile was not
+            // improved this time.
             return .unblurredOnly(name: name)
         case .faceNotConfirmed:
             return .notConfirmed(name: name)   // unreachable (handled above); keeps the switch exhaustive
