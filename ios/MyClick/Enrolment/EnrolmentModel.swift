@@ -68,11 +68,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
 
     /// Clear all captured poses and start a fresh person with a new default name. Camera keeps running.
     func reset() {
-        lock.lock()
-        templates.removeAll()
-        workingPose = .straight
-        holdCount = 0
-        lock.unlock()
+        do {
+            lock.lock()
+            defer { lock.unlock() }
+            templates.removeAll()
+            workingPose = .straight
+            holdCount = 0
+        }
         captured = []
         currentPose = .straight
         name = Self.defaultName()
