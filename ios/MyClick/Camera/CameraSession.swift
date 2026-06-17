@@ -51,6 +51,16 @@ private let isRunningUnderXCTest = NSClassFromString("XCTestCase") != nil
 /// running async on the RETURNED still — not to make the capture silent. iOS's own `capturePhoto` shutter sound
 /// is now the single audible cue at the press; the app's press feedback is HAPTIC-ONLY to avoid a double sound.
 final class CameraSession: NSObject {
+    /// True only when the process is hosting XCTest (the XCTest bundle is loaded). A unit-test host runs
+    /// on a Simulator with NO camera, so `CameraSession` stays DORMANT — no real `AVCaptureSession`
+    /// attach (which would trip the camera-less "input failed to attach" failure), and no `SimRig`
+    /// seeding either: the model tests drive the detection delegate directly, so the camera need not emit
+    /// anything. Like `SimRig.active`, this is a RUNTIME gate, never a `#if`, so the device/app build is
+    /// byte-identical — the branch is simply never taken outside a test run. Checked AFTER `SimRig.active`
+    /// so rig harnesses (which may also run under XCTest) keep their seeded path. (Refs #270: the CI
+    /// un-quarantine assumed these tests were fully headless; the camera session was the last hardware leak.)
+    static let isHostedTest: Bool = NSClassFromString("XCTestCase") != nil
+
     weak var delegate: CameraSessionDelegate?
     let session = AVCaptureSession()
     private let videoOutput = AVCaptureVideoDataOutput()
@@ -252,6 +262,10 @@ final class CameraSession: NSObject {
         // out and so can't be trusted. (The item-55 video-frame still cache is gone; the rig now seeds a ready-made
         // `CGImage` that `capturePhoto` returns directly, since the proven path has no live-frame still.)
         if SimRig.active { configureSimRig(); return }
+        // XCTEST HOST: a unit-test run has no camera and no rig seeding — leave the session dormant so the
+        // real attach below never fires the camera-less "input failed to attach" failure. The model tests
+        // feed frames straight to the detection delegate, so a dormant camera changes nothing they assert.
+        if CameraSession.isHostedTest { return }
 
         session.beginConfiguration()
         // PROVEN: the `.photo` preset (build 412). It hands the still output a full-resolution still and the data
@@ -614,6 +628,9 @@ final class CameraSession: NSObject {
             }
             return
         }
+        // XCTEST HOST: nothing to run — there is no real session (configure() returned early) and no rig
+        // seed to push. Stay dormant; the model tests drive frames in directly.
+        if CameraSession.isHostedTest { return }
         queue.async { if !self.session.isRunning { self.session.startRunning() } }
     }
     func stop()  {
