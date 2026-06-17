@@ -36,8 +36,18 @@ public struct RecognizedFace: Sendable {
     /// (safe default; `-1` is also the empty-roster / embed-failed value).
     public let bestScore: Double
 
+    /// Which crop path produced this face's embedding: `true` = eye-landmark ALIGNED (the canonical
+    /// ArcFace path the matcher threshold is calibrated for), `false` = the square-margin FALLBACK
+    /// (no eyes found, so an unaligned, looser crop whose match score craters — Refs #44/#98). `nil`
+    /// when no crop was produced (embed failed) or for construction sites that don't track it. Pure
+    /// telemetry: it never changes the match decision. The test bench surfaces it as a
+    /// recognition-quality signal so a silent slide onto the cratering fallback path is caught (a
+    /// face that SHOULD match but quietly fell back is a recall regression the score alone hides).
+    public let eyesAligned: Bool?
+
     public init(rect: CGRect, isMatch: Bool, personName: String?, similarity: Double,
-                embedFailed: Bool = false, bestPersonName: String? = nil, bestScore: Double = -1) {
+                embedFailed: Bool = false, bestPersonName: String? = nil, bestScore: Double = -1,
+                eyesAligned: Bool? = nil) {
         self.rect = rect
         self.isMatch = isMatch
         self.personName = personName
@@ -45,6 +55,7 @@ public struct RecognizedFace: Sendable {
         self.embedFailed = embedFailed
         self.bestPersonName = bestPersonName
         self.bestScore = bestScore
+        self.eyesAligned = eyesAligned
     }
 }
 
@@ -264,11 +275,19 @@ public struct RecognitionEngine {
     private func recognise(_ box: FaceBox,
                            in upright: CGImage,
                            against roster: [EnrolledPerson]) -> RecognizedFace {
-        guard let crop = FaceAlignment.alignedCrop(upright, box),
-              let embedding = try? pipeline.embed(face: crop) else {
-            // Couldn't decide -> hide (stranger). No embedding -> no similarity. Flag embedFailed so a
-            // whole-capture embedder outage is distinguishable from a real stranger (issue #59).
+        // `alignedCropReportingEyeAlignment` returns WHICH crop path ran: the eye-landmark aligned
+        // path (the canonical ArcFace framing) or the square-margin fallback. The path is pure
+        // telemetry here — it never steers the decision — but it is surfaced so a silent slide onto
+        // the cratering fallback is observable (Refs #44/#98).
+        guard let aligned = FaceAlignment.alignedCropReportingEyeAlignment(upright, box) else {
+            // No crop at all -> hide (stranger), embedFailed, alignment path unknown.
             return RecognizedFace(rect: box.rect, isMatch: false, personName: nil, similarity: 0, embedFailed: true)
+        }
+        guard let embedding = try? pipeline.embed(face: aligned.crop) else {
+            // Crop produced (so the path IS known) but the embedder failed. Flag embedFailed so a
+            // whole-capture embedder outage is distinguishable from a real stranger (issue #59).
+            return RecognizedFace(rect: box.rect, isMatch: false, personName: nil, similarity: 0,
+                                  embedFailed: true, eyesAligned: aligned.eyesAligned)
         }
         let result = pipeline.match(embedding, against: roster)
         // `personName`/`isMatch`/`similarity` stay exactly threshold-gated (production behaviour
@@ -279,7 +298,8 @@ public struct RecognitionEngine {
                               personName: result.isMatch ? result.person?.name : nil,
                               similarity: result.similarity,
                               bestPersonName: result.bestPerson?.name,
-                              bestScore: result.bestScore)
+                              bestScore: result.bestScore,
+                              eyesAligned: aligned.eyesAligned)
     }
 
     // MARK: - Orientation

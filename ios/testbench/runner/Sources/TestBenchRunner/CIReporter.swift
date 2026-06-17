@@ -45,6 +45,12 @@ final class CIReporter {
 
         var allPassed = true
 
+        // Alignment quality check (Refs #44/#98): how many post-shutter faces took the eye-aligned
+        // crop vs the square-margin FALLBACK, and which should-match faces quietly fell back (a
+        // recall risk the pass/fail score alone hides).
+        var alignedTotal = 0, fallbackTotal = 0, unknownAlign = 0
+        var alignmentWarnings: [String] = []
+
         for gtURL in gtFiles {
             guard let data = try? Data(contentsOf: gtURL),
                   let record = try? decoder.decode(GroundTruthRecord.self, from: data)
@@ -75,6 +81,15 @@ final class CIReporter {
                 fputs("[CI] ERROR running pipeline for \(record.photo): \(error)\n", stderr)
                 allPassed = false
                 continue
+            }
+
+            // Tally the alignment path across every detected post-shutter face in this photo.
+            for fr in psResults {
+                switch fr.eyesAligned {
+                case .some(true): alignedTotal += 1
+                case .some(false): fallbackTotal += 1
+                case .none: unknownAlign += 1
+                }
             }
 
             func faceMatches(_ actual: FaceResult, _ expected: GroundTruthFace) -> String? {
@@ -113,6 +128,15 @@ final class CIReporter {
                 } else {
                     failMessages.append("postshutter face \(record.testCase).\(idx + 1): face no longer detected")
                 }
+
+                // Quality flag: a face that SHOULD be recognised but took the unaligned fallback crop
+                // is a recall risk even if it still scored above threshold today (Refs #44/#98).
+                if expected.expectedDecision == "recognised",
+                   idx < psResults.count, psResults[idx].eyesAligned == false {
+                    alignmentWarnings.append(
+                        "case \(record.testCase).\(idx + 1) (\(record.photo)): expected "
+                        + "\(expected.expectedPerson ?? "match") but fell back to the UNALIGNED crop")
+                }
             }
 
             if failMessages.isEmpty {
@@ -123,6 +147,26 @@ final class CIReporter {
                 }
                 allPassed = false
             }
+        }
+
+        // Alignment quality report (Refs #44/#98). Non-fatal: it surfaces a recall risk without
+        // failing the run, so a genuinely-hard face can't block CI — promote to a hard gate once the
+        // fallback rate is calibrated on a labelled set.
+        let scored = alignedTotal + fallbackTotal
+        print("")
+        print("Alignment quality check (Refs #44/#98):")
+        if scored > 0 {
+            let pct = Int((Double(alignedTotal) / Double(scored) * 100).rounded())
+            let unknownNote = unknownAlign > 0 ? ", \(unknownAlign) embed-failed/unknown" : ""
+            print("  post-shutter faces eye-aligned: \(alignedTotal)/\(scored) (\(pct)%); \(fallbackTotal) fell back to the square-margin crop\(unknownNote)")
+        } else {
+            print("  (no post-shutter faces scored)")
+        }
+        if alignmentWarnings.isEmpty {
+            print("  OK — no should-match face fell back to the unaligned crop.")
+        } else {
+            for w in alignmentWarnings { print("  QUALITY WARN: \(w)") }
+            print("  \(alignmentWarnings.count) should-match face(s) on the cratering fallback path — recall risk (non-fatal).")
         }
 
         return allPassed
