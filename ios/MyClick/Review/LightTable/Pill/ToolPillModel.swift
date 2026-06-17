@@ -481,16 +481,21 @@ enum PillSnap {
 }
 
 /// The pure tap-routing gate for the manual-obscure MODE — it transforms the raw `PhotoTapRouter` action into
-/// the EFFECTIVE one given whether the mode is on. Two jobs, mirroring the toggle's own promise ("On — tap a
-/// photo to place a mask"):
+/// the EFFECTIVE one given whether the mode is on. Its jobs, mirroring the toggle's own promise ("On — tap a
+/// photo to place a mask") while keeping a detected face's identity menu always reachable:
 ///   - MODE OFF (browsing): the router's action stands, EXCEPT an empty-space `.addManual` is suppressed to
 ///     `.none` so no stray mask drops while you pan / zoom. (The original browse-time guard.)
-///   - MODE ON (placing): EVERY tap on the picture PLACES a manual mask (`.addManual`) — even over a detected
-///     face — so the "tap a photo to place a mask" intent holds EVERYWHERE, not just on empty background (AH5:
-///     Carl tapped a person to obscure them and got the detected-face toggle, with no dashed outline + handles,
-///     because the router intercepted the tap). The ONE exception: a tap on an EXISTING MANUAL mask still
-///     SELECTS it (so you can move / resize / delete a mask you already placed); and an OFF-picture `.none`
-///     stays a no-op.
+///   - MODE ON (placing): a tap on EMPTY picture places a manual mask (`.addManual`), so "tap a photo to place a
+///     mask" holds across the background; a tap on an EXISTING MANUAL mask still SELECTS it (so you can move /
+///     resize / delete a mask you already placed); and an OFF-picture `.none` stays a no-op.
+///
+/// AH29 SUPERSEDES AH5 FOR DETECTED FACES. A tap that lands INSIDE a detected-face marker ALWAYS opens the
+/// "Who is this?" identity menu — REGARDLESS of Blur mode. Earlier (AH5) a detected-face tap while Blur was ON
+/// was rewritten to `.addManual`, dropping a manual mask over the recognised face instead of offering to manage
+/// who it is. That made the identity menu unreachable whenever Blur happened to be on, which Carl flagged: a
+/// detected marker is the affordance for "fix who this is", and that must not depend on a mode the user may not
+/// even realise is active. So `.toggleDetected` now passes straight through in BOTH modes (the menu opens); you
+/// still place a manual mask anywhere there ISN'T a detected face by tapping empty picture with Blur on.
 /// Pure so `handlePhotoTap` calls straight into it and the test covers the exact routing.
 enum ManualPlacementGate {
     static func resolve(_ action: PhotoTapRouter.Action, modeOn: Bool) -> PhotoTapRouter.Action {
@@ -498,8 +503,10 @@ enum ManualPlacementGate {
             return action == .addManual ? .none : action
         }
         switch action {
+        // A detected-face tap ALWAYS opens its identity menu, even with Blur ON (AH29) — never silently masked.
+        case .toggleDetected:      return action
         case .selectManual, .none: return action     // edit an existing mask / off-picture no-op
-        default:                   return .addManual  // place a mask everywhere else on the picture
+        default:                   return .addManual  // place a mask on empty picture (the deselect/add cases)
         }
     }
 }

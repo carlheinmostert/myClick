@@ -15,7 +15,13 @@ enum FaceShape { case rect, ellipse }
 /// One detected face in a captured photo: the machine's identity call plus the effective
 /// hide/show state (which the user can flip in review). `isHidden` starts as `!isMatch`.
 struct ReviewFace: Identifiable {
-    let id = UUID()
+    /// Stable identity. Defaulted to a fresh UUID so every existing call site (live capture, tests) is
+    /// unchanged, but INJECTABLE (AH25) so a face seeded from the pocket carries its PERSISTED id across a
+    /// reopen. Without the persisted id a fresh UUID was minted on every reopen, so a just-placed strip mask's
+    /// returned id never matched the reopened `editFaces`, `selectedFaceId` stayed nil, and the loupe's
+    /// move/resize/delete handles never drew on auto-open (the dashed outline still showed via the ambient
+    /// marker layer — "outline yes, buttons no"). The bridge now threads `FaceRecord.id` through here.
+    let id: UUID
     var rect: CGRect      // full-res image pixel coords, top-left origin (mutable: manual faces move/resize)
     var isMatch: Bool     // machine: this face matched an enrolled person. Mutable: a "Who is this?"
                           // correction (slice d2) re-labels an obscured stranger as a known member, so this
@@ -30,9 +36,38 @@ struct ReviewFace: Identifiable {
     /// matches the live viewfinder caption.
     var name: String = ""
 
+    /// `id` is last with a default so every positional call site (e.g. `ReviewFace(rect:isMatch:isHidden:...)`)
+    /// compiles unchanged; the bridge passes `id:` explicitly to inject a persisted id (AH25).
+    init(rect: CGRect, isMatch: Bool, isHidden: Bool,
+         source: FaceSource = .detected, shape: FaceShape = .rect, name: String = "",
+         id: UUID = UUID()) {
+        self.id = id
+        self.rect = rect
+        self.isMatch = isMatch
+        self.isHidden = isHidden
+        self.source = source
+        self.shape = shape
+        self.name = name
+    }
+
     /// A human-added, blur-only face: hidden, never a match, manual origin.
     static func manual(rect: CGRect, shape: FaceShape) -> ReviewFace {
         ReviewFace(rect: rect, isMatch: false, isHidden: true, source: .manual, shape: shape)
+    }
+
+    /// Set this face's effective obscure state, applying the AH33 rule: BLURRING a recognised face CLEARS its
+    /// identity. Hiding a face flips `isHidden` true AND, if it was a recognised match, drops `isMatch` to false
+    /// and `name` to "" — so it becomes a hidden UNNAMED face (`caption(for:)` then draws nothing, and AH27
+    /// persistence stores no name). The user chose to obscure this person, so we stop asserting who they are;
+    /// blur-then-unblur does NOT restore the old name (REVEALING never touches identity — it yields a visible
+    /// unnamed face the user can re-identify via the menu). The single, regression-checked place this rule lives,
+    /// shared by the loupe's Blur action.
+    mutating func setHidden(_ hidden: Bool) {
+        isHidden = hidden
+        if hidden {
+            isMatch = false
+            name = ""
+        }
     }
 }
 

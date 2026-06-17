@@ -335,26 +335,26 @@ final class LightTableSession: ObservableObject {
     /// never a fake or a leak).
     func canPlaceManualMask(on id: UUID) -> Bool { frames.contains { $0.id == id } }
 
-    /// STRIP single-tap manual-obscure placement (Fix 3 — Carl's locked "option B"). Drops a COARSE, CENTERED
-    /// manual mask on the frame WITHOUT opening the loupe, reusing the EXACT model the loupe uses so the loupe
-    /// (on a later double-tap) edits the SAME persisted region:
+    /// STRIP single-tap manual-obscure placement (Fix 3 — Carl's locked "option B"). Drops a COARSE manual mask
+    /// AT THE TAPPED POINT on the frame WITHOUT opening the loupe, reusing the EXACT model the loupe uses so the
+    /// loupe (on a later double-tap) edits the SAME persisted region:
     ///   1. decrypt the in-memory original (Flow A — never written),
-    ///   2. reverse-detect a hidden, blur-only manual `ReviewFace` at the image CENTRE (the tiered
-    ///      `ManualFaceCapture` chain — a real face there is snapped to, else a default ellipse; always obscures),
+    ///   2. reverse-detect a hidden, blur-only manual `ReviewFace` at `imagePoint` (the tiered `ManualFaceCapture`
+    ///      chain — a real face there is snapped to, else a default ellipse; always obscures),
     ///   3. re-obscure the original with the full hidden-face set, and
     ///   4. persist the re-obscured render + faces via `applyFaceFix` (rewrites the render + thumbnail blobs).
     ///
     /// FAIL-CLOSED, end to end: a decrypt failure or a re-obscure failure places NOTHING and persists NOTHING —
     /// the clear original is never surfaced and the frame keeps its previous obscured render. The new mask is
     /// `isHidden: true` from birth (blur-only, no embedding — manual masks hide, they never recognise), so the
-    /// placement can only ADD obscuring, never reveal a face. A centre placement (not a tap-located one) is the
-    /// deliberate coarse default: the zoomed-out strip thumbnail is `scaledToFill` (cropped), so a precise tap
-    /// un-projection isn't reliable there — the user fine-tunes position in the loupe (double-tap), where the
-    /// same persisted region is already shown. Returns the NEW mask's id on success (AH16: the caller opens the
-    /// loupe with it selected, so the dashed outline + handles appear), or nil on any fail-closed bail (the
-    /// caller surfaces nothing extra; `lastError` carries the reason on a real failure).
+    /// placement can only ADD obscuring, never reveal a face. `imagePoint` is in FULL-RES image pixels — the
+    /// caller un-projects the strip tap through the SAME aspect-fill the marker layer uses (AH32), so the mask
+    /// lands under the finger inside the visible cropped region; the user fine-tunes position in the loupe
+    /// (double-tap), where the same persisted region is already shown. Returns the NEW mask's id on success
+    /// (AH16: the caller opens the loupe with it selected, so the dashed outline + handles appear), or nil on any
+    /// fail-closed bail (the caller surfaces nothing extra; `lastError` carries the reason on a real failure).
     @discardableResult
-    func placeManualMaskCentered(on id: UUID) -> UUID? {
+    func placeManualMask(atImagePoint imagePoint: CGPoint, on id: UUID) -> UUID? {
         guard frames.contains(where: { $0.id == id }) else { return nil }
         let original: CGImage
         do {
@@ -364,11 +364,10 @@ final class LightTableSession: ObservableObject {
             print("[LightTable] strip place: could not decrypt original for \(id): \(error). No mask placed.")
             return nil
         }
-        // Reverse-detect at the image CENTRE, reusing the loupe's tiered capture (snaps to a real face there if
+        // Reverse-detect at the TAPPED point, reusing the loupe's tiered capture (snaps to a real face there if
         // present, else a default ellipse — always something obscured). The face is hidden + blur-only by
         // construction (`ManualFaceCapture` returns `.manual`, isHidden true), so this only ever adds obscuring.
-        let centre = CGPoint(x: CGFloat(original.width) / 2, y: CGFloat(original.height) / 2)
-        let newFace = manualCapture.face(atImagePoint: centre, in: original)
+        let newFace = manualCapture.face(atImagePoint: imagePoint, in: original)
         var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
         faces.append(newFace)
         let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
@@ -385,6 +384,26 @@ final class LightTableSession: ObservableObject {
             print("[LightTable] strip place: applyFaceFix failed for \(id): \(error). No mask persisted.")
             return nil
         }
+    }
+
+    /// Centre-placement fallback (AH32) — places the mask at the IMAGE CENTRE when no tap location is available
+    /// (e.g. a non-spatial trigger). The strip tap path now passes the tapped image point to
+    /// `placeManualMask(atImagePoint:on:)`; this preserves the prior centred behaviour for any caller without a
+    /// location. Decrypts ONLY to read the image dimensions for the centre; a decrypt failure is the same
+    /// fail-closed bail as the placement itself (nothing placed, `lastError` set).
+    @discardableResult
+    func placeManualMaskCentered(on id: UUID) -> UUID? {
+        guard frames.contains(where: { $0.id == id }) else { return nil }
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't open that photo to add a blur. Nothing was changed."
+            print("[LightTable] strip place: could not decrypt original for \(id): \(error). No mask placed.")
+            return nil
+        }
+        let centre = CGPoint(x: CGFloat(original.width) / 2, y: CGFloat(original.height) / 2)
+        return placeManualMask(atImagePoint: centre, on: id)
     }
 
     // MARK: - "Who is this?" correction on the live surface (item 52, PROTOCOL §4.7)
@@ -419,6 +438,127 @@ final class LightTableSession: ObservableObject {
             // not improved this time — but the face still un-blurs.
             return .unblurredOnly(name: name)
         }
+    }
+
+    // MARK: - "Who is this?" actions ORCHESTRATED on the STRIP (AH34a — manage faces in place, no zoom)
+
+    /// STRIP "Blur / Unblur" on a DETECTED face (AH34a) — flip its obscure state and re-persist WITHOUT opening
+    /// the loupe, reusing the EXACT fail-closed orchestration `placeManualMask` uses (decrypt the in-memory
+    /// original — Flow A, never written; modify the face set; re-obscure via the obscurer; persist via
+    /// `applyFaceFix`). The loupe's `toggleDetected` does the same against its own in-memory `editFaces`; this
+    /// runs the same edit against the pocket frame so the strip menu can blur/unblur a face in place.
+    ///
+    ///   1. decrypt the in-memory original (Flow A — never written),
+    ///   2. map the persisted faces to `ReviewFace`, find the DETECTED face whose rect == `faceRect`,
+    ///   3. apply the AH33 rule via `ReviewFace.setHidden(hidden)` (blurring a matched face CLEARS name + isMatch;
+    ///      revealing never touches identity),
+    ///   4. re-obscure the original with the full hidden-face set, and
+    ///   5. persist the re-obscured render + faces via `applyFaceFix`.
+    ///
+    /// FAIL-CLOSED, end to end: a decrypt failure or a re-obscure failure changes NOTHING and persists NOTHING —
+    /// the clear original is never surfaced, the frame keeps its previous obscured render, and `lastError` carries
+    /// the reason. Faces are matched by RECT (CGRect equality) so the strip menu need not thread a face id; returns
+    /// true on a successful persist, false (fail-closed, or no detected face at that rect) otherwise.
+    @discardableResult
+    func setDetectedFaceHidden(_ hidden: Bool, faceRect: CGRect, on id: UUID) -> Bool {
+        guard frames.contains(where: { $0.id == id }) else { return false }
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't open that photo to change the blur. Nothing was changed."
+            print("[LightTable] strip blur toggle: could not decrypt original for \(id): \(error). No change.")
+            return false
+        }
+        var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
+        // Match the DETECTED face under the marker by rect (CGRect equality), mirroring the strip hit-test that
+        // opened this menu. A manual mask at the same rect is never the target — only a detected marker carries
+        // the "Who is this?" menu.
+        guard let i = faces.firstIndex(where: { $0.source == .detected && $0.rect == faceRect }) else {
+            return false
+        }
+        // AH33 — `setHidden` carries the rule: BLURRING a recognised face clears its name + isMatch; revealing
+        // never touches identity. So a blurred-then-unblurred face comes back as a visible unnamed face the user
+        // can re-identify, never silently re-asserting an identity the user chose to obscure.
+        faces[i].setHidden(hidden)
+        let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
+        guard let render = obscurer.obscure(original, blurring: hiddenRects) else {
+            lastError = "Couldn't update the blur on that photo. Nothing was changed."
+            print("[LightTable] strip blur toggle: re-obscure failed for \(id). No change (fail-closed).")
+            return false
+        }
+        do {
+            try applyFaceFix(id: id, render: render, faces: faces)
+            return true
+        } catch {
+            lastError = "Couldn't save the change to that photo. Nothing was changed."
+            print("[LightTable] strip blur toggle: applyFaceFix failed for \(id): \(error). No change persisted.")
+            return false
+        }
+    }
+
+    /// STRIP "Who is this?" identify on a DETECTED face (AH34a) — teach the member's profile and un-blur the face
+    /// IN PLACE, without opening the loupe. The SAME teach contract the loupe runs (`identify(faceRect:in:…)`),
+    /// then — for every CONFIRMED outcome — the un-blur + re-obscure + persist the loupe defers to its editor,
+    /// run here against the pocket frame so the strip menu can identify in place:
+    ///
+    ///   1. decrypt the in-memory original (Flow A — never written),
+    ///   2. run the shared `identify(faceRect:in:asPersonID:)` teach (it crops -> confirms -> scores -> embeds ->
+    ///      zeroes the crop -> folds into the member's set, returning the outcome),
+    ///   3. for every CONFIRMED-face outcome (`.notConfirmed` is the sole exception — proximity guard, spec §14)
+    ///      set that detected face un-hidden + matched + named, re-obscure, and persist via `applyFaceFix`.
+    ///
+    /// `.notConfirmed` changes + persists NOTHING (the face stays blurred, the explicit reveal is the Unblur
+    /// action). On a decrypt failure, a no-correction-wired `.noop`, a re-obscure failure, or a persist failure
+    /// NOTHING is changed and the clear original is never surfaced (fail-closed; `lastError` set on a real
+    /// failure). Returns the outcome so the strip surfaces the SAME honest note the loupe does. Faces are matched
+    /// by RECT (CGRect equality) — robust and matching the shared `identify` signature; the face id is not relied on.
+    @discardableResult
+    func identifyDetectedFace(faceRect: CGRect, on id: UUID, asPersonID personID: UUID) -> ReviewQueue.IdentifyOutcome {
+        guard frames.contains(where: { $0.id == id }) else { return .noop }
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't open that photo to identify that face. Nothing was changed."
+            print("[LightTable] strip identify: could not decrypt original for \(id): \(error). No change.")
+            return .noop
+        }
+        // TEACH FIRST against the in-memory original (Flow A — never written). Its outcome gates the un-blur:
+        // `.notConfirmed` leaves the face blurred and persists nothing; every other outcome un-blurs.
+        let outcome = identify(faceRect: faceRect, in: original, asPersonID: personID)
+        switch outcome {
+        case .noop, .notConfirmed:
+            // No collaborator wired, or the proximity guard refused — change + persist NOTHING (the face stays
+            // blurred; the strip surfaces the honest note for `.notConfirmed`).
+            return outcome
+        case .taughtAndUnblurred, .unblurredOnly, .storageFailed:
+            break   // un-blur this face below for every confirmed-face outcome
+        }
+        let name = rosterMembersProvider().first(where: { $0.id == personID })?.name ?? ""
+        var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
+        guard let i = faces.firstIndex(where: { $0.source == .detected && $0.rect == faceRect }) else {
+            // The teach already ran (and any profile write already landed); we simply have no detected face at
+            // that rect to reveal, so nothing more to persist. Surface the teach outcome unchanged.
+            return outcome
+        }
+        // Re-label the obscured face as the named recognised member and reveal it — mirroring the loupe's `unblur`.
+        faces[i].isMatch = true
+        faces[i].isHidden = false
+        faces[i].name = name
+        let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
+        guard let render = obscurer.obscure(original, blurring: hiddenRects) else {
+            lastError = "Couldn't reveal that face. Nothing was changed."
+            print("[LightTable] strip identify: re-obscure failed for \(id). Face not revealed (fail-closed).")
+            return outcome
+        }
+        do {
+            try applyFaceFix(id: id, render: render, faces: faces)
+        } catch {
+            lastError = "Couldn't save the change to that photo. Nothing was changed."
+            print("[LightTable] strip identify: applyFaceFix failed for \(id): \(error). Reveal not persisted.")
+        }
+        return outcome
     }
 
     /// `currentIndex` pages the NEGATIVES strip, so it is clamped against `negativeFrames` (not the whole

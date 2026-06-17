@@ -193,6 +193,16 @@ struct LightTableInspectEditor: View {
     @State private var display: CGImage?
     @State private var displayBlurKey: [CGRect] = []
     @State private var selectedFaceId: UUID?
+    /// AH25 — true ONLY when the decrypt genuinely THREW (view-only). The selected manual mask's action-button
+    /// row (move/resize/delete) gates on this, NOT on `editable` (`original != nil`). On AUTO-open the loupe seeds
+    /// `selectedFaceId` and decrypts `original` in the SAME `seed()` call; gating the buttons on `editable` made the
+    /// row couple two computed properties (`editable` AND `selectedFace`), so the seeded selection's row missed the
+    /// first paint while `original` propagated — the dashed outline (gated only on the selection, item E) showed but
+    /// the buttons did not, exactly as the founder saw (they only appeared after an interactive re-tap, by which
+    /// point `original` was long-decrypted). Gating on "a manual mask is selected AND decrypt did not fail" makes the
+    /// buttons paint WITH the outline on the seeded auto-selection, and still hides them honestly on the genuine
+    /// view-only failure (the decrypt threw) — never a fake editor. Defaults false; set true only in `seed()`'s catch.
+    @State private var decryptFailed = false
 
     // MARK: "Who is this?" teach state (item 52 — the live-surface teach flow, PROTOCOL §4.7)
 
@@ -245,6 +255,26 @@ struct LightTableInspectEditor: View {
     /// device without haptics AND on the simulator (every verb no-ops), so the editor never special-cases either.
     @State private var handleHaptics: CutHapticsDriving = CutHapticsEngine()
     @State private var handleDragAnchorRect: CGRect = .zero
+
+    /// AH26 — the in-flight CUT shred on the loupe's decision swipe. When a swipe-up commits a cut, the current
+    /// photo is fed UP through the laser curtain and disintegrates into kerf shreds — the SAME `LaserCurtainCut`
+    /// the strip plays — instead of the photo sliding off as one piece. `render` is the snapshot the strips are
+    /// cut from (cropped ONCE into `strips` when the shred mounts, never per tick); `progress` animates 0 → 1 as
+    /// the plate feeds through and the shreds fly off the screen top. nil when no cut is in flight; the live
+    /// centre frame is hidden while it is non-nil so nothing intact is left behind. The `keepFlying` flag below is
+    /// the keep counterpart (no snapshot needed — the live plate itself shrinks-and-flies toward the drying line).
+    @State private var decisionShred: DecisionShred?
+    /// AH26 — true while a KEEP is flying the photo down toward the (off-screen) drying line. Drives the centre
+    /// frame's shrink-and-descend (the strip's keep choreography), cleared when the next frame heals in.
+    @State private var keepFlying = false
+
+    /// An in-flight loupe CUT shred (AH26): the snapshot the strips were cut from + the precomputed kerf shred
+    /// crops + the animated feed progress. Mirrors `LightTableView.ShredState` but lives on the loupe surface.
+    private struct DecisionShred {
+        let render: CGImage
+        let strips: [CGImage?]
+        var progress: Double
+    }
 
     // The SAME obscurer + reverse-detector the review tray uses.
     private let obscurer: ImageObscuring = SegmentationObscurer()
@@ -441,6 +471,12 @@ struct LightTableInspectEditor: View {
                 .frame(width: region.size.width, height: region.size.height)
                 .position(x: region.midX, y: region.midY)
 
+            // AH26 — THE CUT COMB (the strip's `LaserCurtainCut`), mounted as a SIBLING of the reel — NOT inside
+            // it — so its flying kerf shreds escape the reel's `.clipped()` frame and lift off the TRUE screen top,
+            // exactly as the strip mounts `cutLayer` as a top-level sibling rather than a plate overlay. Present
+            // only while a cut is in flight; the reel's live centre frame is hidden meanwhile (the shred gate).
+            cutCombOverlay(region: region)
+
             // Chrome: the close control is pinned in the safe area; the reset-to-fit control floats trailing only
             // while the photo is zoomed. Both ride above the frame, trailing-aligned against the TRUE glass width
             // (the chrome HStack's `Spacer()` now runs to `screen.width`, not the phantom geo width).
@@ -550,9 +586,18 @@ struct LightTableInspectEditor: View {
                         .offset(x: step + slide)
                 }
             }
-            centreFrame(in: size)
-                .offset(x: slide)
-                .offset(y: decisionDrag)            // item I: lifts toward a cut / drops toward a keep
+            // The live centre frame — HIDDEN while a cut shred is in flight (AH26), so nothing intact is left
+            // behind the disintegrating comb (exactly the strip's shred gate). While a KEEP is flying it SHRINKS
+            // (~0.70) and rides the descent, the strip's keep choreography (a kept negative shrinks toward the
+            // line). `decisionDrag` carries the live finger-follow during the swipe AND the keep's fly-down.
+            // The CUT comb itself is NOT mounted here — it is a sibling of the reel in `trueGlass` so its flying
+            // shreds escape this `.clipped()` reel frame and lift off the true screen top (see `cutCombOverlay`).
+            if decisionShred == nil {
+                centreFrame(in: size)
+                    .scaleEffect(keepFlying ? 0.70 : 1, anchor: .center)
+                    .offset(x: slide)
+                    .offset(y: decisionDrag)        // item I: lifts toward a cut / drops toward a keep
+            }
         }
         .frame(width: size.width, height: size.height)
         // Clip the over-wide ribbon (and the peeking neighbours) to the region so the only black that shows is
@@ -560,6 +605,44 @@ struct LightTableInspectEditor: View {
         .clipped()
         // The whole reel grows in on entry and shrinks on dismiss/exit, anchored centre.
         .scaleEffect(frameScale, anchor: .center)
+    }
+
+    /// AH26 — THE CUT COMB OVERLAY. The strip's `LaserCurtainCut` adapted to the loupe's full-screen region,
+    /// mounted as a SIBLING of the reel (in `trueGlass`) so its flying kerf shreds are NOT clipped by the reel's
+    /// `.clipped()` frame and lift off the TRUE screen top — exactly how the strip mounts `cutLayer` as a
+    /// top-level sibling rather than a plate overlay.
+    ///
+    /// GEOMETRY ADAPTED TO THE LOUPE. The strip's plate is small (320×444) inside an ~852-tall screen, so its beam
+    /// sits in the empty gap ABOVE the resting picture and the comb flies into that headroom. The loupe picture
+    /// FILLS the region — there is no headroom — so the beam is placed at the region's TOP EDGE
+    /// (`beamYLocal = -height/2`): at progress 0 the intact picture is exactly CENTRED (no jump on mount — it sits
+    /// where the now-hidden `centreFrame` was), and as `progress` climbs the picture feeds UP through the beam at
+    /// the top, peeling into the 13 kerf shreds that lift off past the screen top. The `extraLift` over-travel
+    /// (520pt) carries them clear; nothing clips them now that the overlay is the reel's sibling. The shreds are
+    /// cropped ONCE in `performLoupeCut`; this only positions + drives them.
+    @ViewBuilder
+    private func cutCombOverlay(region: CGRect) -> some View {
+        if let shred = decisionShred {
+            LaserCurtainCut(strips: shred.strips,
+                            shredRects: Kerf.shredRects(plateWidth: region.size.width, plateHeight: region.size.height,
+                                                        beamCount: cutBeamCount, edgeInset: cutBeamEdgeInset,
+                                                        kerfWidth: cutKerfWidth),
+                            render: shred.render,
+                            plateSize: region.size,
+                            // Beam at the region's TOP edge so the full-bleed picture starts CENTRED at progress 0
+                            // (no mount jump) and feeds up through the beam from there.
+                            beamYLocal: -region.size.height / 2,
+                            progress: shred.progress,
+                            rebate: 0,                 // the loupe snapshot is the bare photo, no film rebate
+                            releasing: true,           // the loupe cut is always a committed release leg
+                            reduceMotion: reduceMotion)
+                .frame(width: region.size.width, height: region.size.height)
+                // Match the reel's entry/dismiss scale so a cut committed mid-grow/dismiss stays registered with
+                // the picture it replaced.
+                .scaleEffect(frameScale, anchor: .center)
+                .position(x: region.midX, y: region.midY)
+                .allowsHitTesting(false)
+        }
     }
 
     /// The CENTRED screen-shaped negative — the interactive one. The frame itself is STATIC (it never moves
@@ -712,7 +795,16 @@ struct LightTableInspectEditor: View {
                         .allowsHitTesting(false)
                 }
             }
-            if editable, let sel = selectedFace, sel.source == .manual {
+            // AH25 — the SELECTED manual mask's action-button row (move / resize / delete). It draws for ANY
+            // selected manual mask — whether the selection was made interactively OR seeded on auto-open by a strip
+            // Blur placement (`initialSelection`) — so the buttons appear WITH the dashed outline (item E, above)
+            // on the very first paint, not only after a manual re-tap. It gates on `!decryptFailed` rather than on
+            // `editable` (`original != nil`): on auto-open the seed sets `selectedFaceId` and decrypts `original`
+            // in the same `seed()` call, so an `editable` gate coupled two computed properties and the row missed
+            // the seeded selection's first render while `original` propagated. `!decryptFailed` is true the instant
+            // a mask is selected and only goes false on the genuine view-only failure (the decrypt threw) — so the
+            // buttons still correctly hide there (never a fake editor; delete/handle-drag also guard on `original`).
+            if !decryptFailed, let sel = selectedFace, sel.source == .manual {
                 let r = displayRect(sel.rect, imageSize: imageSize, fit: fit)
                 MarkerHandles(rect: r,
                               zoom: zoom,
@@ -883,6 +975,12 @@ struct LightTableInspectEditor: View {
                 }
             }
 
+        // AH28's zero-distance TOUCH-DOWN GRAB was REMOVED (it caused a critical regression). As a
+        // `minimumDistance: 0` member of this HIGH-PRIORITY gesture set on the full-screen container, it claimed
+        // every touch-down the instant a finger landed and STARVED all descendant taps — face-marker menus, the
+        // close / reset chrome buttons, and manual-mask place/select all went dead. The grab buzz fires from the
+        // 6pt `drag` below instead (its `onChanged` calls `beginHandleDrag` on the first tick that lands on a
+        // handle), which is the prior behaviour; re-doing the earlier buzz WITHOUT eating taps is a separate change.
         let drag = DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.loupeSpace))
             .onChanged { value in
                 // ITEM 14 — A DRAG THAT STARTS ON A HANDLE OWNS IT. On the first tick we decide once whether
@@ -891,7 +989,8 @@ struct LightTableInspectEditor: View {
                 // The container drag winning here is exactly what un-starves the handles — a descendant drag on
                 // the small glyph could never beat this high-priority container drag, so the container does the
                 // job. Pinch/pan/slide/double-tap are untouched: a drag that starts anywhere else falls straight
-                // through to the existing branches below.
+                // through to the existing branches below. The grab itself (tap + buzz) has usually ALREADY fired
+                // from `touchDownGrab` on touch-down; this is the fallback path if it hadn't.
                 if activeHandle == nil, let grabbed = handleHit(at: value.startLocation) {
                     beginHandleDrag(grabbed)
                 }
@@ -943,11 +1042,7 @@ struct LightTableInspectEditor: View {
                         // whole drag that runs the heavy full-res pipeline, against the rect the finger released on.
                         applyHandleDrag(handle, translation: value.translation, fit: fit, phase: .end)
                     }
-                    activeHandle = nil
-                    // AH22 — ramp the buzz to silence INSTANTLY but keep the player WARM (the mask stays
-                    // selected, so another drag likely follows): the buzz ends with no trailing AND the next drag
-                    // fires with no spin-up. The player is torn down (`stop`) only when the selection clears.
-                    handleHaptics.update(intensity: 0, sharpness: 0)
+                    endHandleDrag()
                     return
                 }
                 if zoom > fitZoom + 0.001 {
@@ -959,9 +1054,9 @@ struct LightTableInspectEditor: View {
                     if abs(value.translation.height) > abs(value.translation.width) {
                         let commitV = region.size.height * decisionCommitFraction
                         if value.translation.height <= -commitV {
-                            commitDecision(.cut)
+                            commitDecision(.cut, region: region.size)
                         } else if value.translation.height >= commitV {
-                            commitDecision(.keep)
+                            commitDecision(.keep, region: region.size)
                         } else {
                             snapDecisionBack()
                         }
@@ -978,6 +1073,9 @@ struct LightTableInspectEditor: View {
                 }
             }
 
+        // ONE drag combined SIMULTANEOUSLY with the magnify keeps pinch + drag both alive; a STATIONARY tap (no
+        // 6pt travel) never engages this high-priority set, so it falls through to the descendant taps — face
+        // markers, the chrome close / reset buttons, and manual-mask place/select.
         return magnify.simultaneously(with: drag)
     }
 
@@ -989,28 +1087,106 @@ struct LightTableInspectEditor: View {
 
     private enum Decision { case keep, cut }
 
-    /// Fire the decision on the current frame (AH20). The photo flies the rest of the way OUT in the decision
-    /// direction — UP out of the negative for a cut, DOWN toward the (off-screen) drying line for a keep — and
-    /// THEN the host keeps / cuts it and the next frame heals in behind. The strip, the dotted laser, and the line
-    /// are off-screen because we're zoomed in, but the motion is the strip's own: the photo leaves the negative
-    /// rather than snapping back to centre (the old behaviour Carl flagged as "coming loose from the negative").
-    private func commitDecision(_ kind: Decision) {
+    // MARK: AH26 — the loupe decision reproduces the STRIP's cut/keep choreography
+
+    /// The laser-cut kerf geometry for the loupe shred — mirrors `LightTableView`'s private cut constants
+    /// (`laserDotCount` / `laserBeamEdgeInset` / `laserKerfWidth = laserDotRadius * 2`) so the loupe's
+    /// disintegration reads identically to the strip's: 12 edge-inset beams cut 13 physically-narrower kerf
+    /// shreds. Duplicated rather than shared because the strip's constants are `private` to that view and these
+    /// are cut-FEEL tuning, not a cross-surface contract. `decisionCutDuration` is the release-leg span the feed
+    /// animates 0 → 1 over (a touch slower than the snap so the shreds read as they fly off).
+    private let cutBeamCount = 12
+    private let cutBeamEdgeInset: CGFloat = 16
+    private let cutKerfWidth: CGFloat = 10            // == the strip's laserDotRadius (5) * 2
+    private let decisionCutDuration: Double = 0.5
+    private let decisionKeepDuration: Double = 0.34
+
+    /// Fire the decision on the current frame (AH26 — REPRODUCING the strip's animation, not a plain slide-off).
+    /// A CUT feeds the photo UP through the laser curtain and DISINTEGRATES it into kerf shreds that fly off the
+    /// screen top (the SAME `LaserCurtainCut` the strip plays); a KEEP shrinks the photo and flies it DOWN toward
+    /// the (off-screen) drying line, then the next frame heals in. The strip / dotted laser / line are off-screen
+    /// because we are zoomed into the loupe, but the MOTION is the strip's own — the negative is consumed by the
+    /// laser (cut) or carried to the line (keep), never just snapped off as one rigid piece. Reduce Motion takes
+    /// the quick fade/slide path (`LaserCurtainCut` itself cross-fades under RM; the keep just drops).
+    private func commitDecision(_ kind: Decision, region: CGSize) {
         decisionCrossed = false
-        let exit = max(trueScreenSize.height, 1200) + 200          // comfortably past the top / bottom edge
-        withAnimation(.easeIn(duration: 0.26)) {
-            decisionDrag = (kind == .cut) ? -exit : exit
+        switch kind {
+        case .cut:  performLoupeCut(region: region)
+        case .keep: performLoupeKeep(region: region)
         }
-        // After the photo has left, swap the model + reset the offset in ONE animation-free transaction, so the
-        // next frame mounts at centre with no flash (the reset is unseen — the heal IS the next frame arriving).
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) {
+    }
+
+    /// THE CUT — disintegrate the photo through the laser curtain (AH26). Snapshot the obscured photo, crop it
+    /// ONCE into the kerf shreds, mount the `LaserCurtainCut` overlay (the live centre frame is hidden while
+    /// `decisionShred != nil`), and animate the feed `progress` 0 → 1 so the comb feeds up and flies off the top.
+    /// On completion the host cuts the frame and the next one heals in. A fail-to-crop (degenerate render) falls
+    /// back to firing the cut immediately so a commit is never swallowed.
+    ///
+    /// TWO-TICK MOUNT (AH26 fix — the build-355 lesson, copied from the strip's `completeHandTear`). The shred is
+    /// a FRESH view (`LaserCurtainCut`) that does not exist until `decisionShred` is set. If we mount it at
+    /// progress 0 AND animate `progress` to 1 in the SAME synchronous scope, SwiftUI coalesces both writes into a
+    /// SINGLE body evaluation at progress 1 — the comb's first (and only) paint is already fully fed through, every
+    /// shred lifted off the top and faded to opacity 0. There is no progress-0 baseline frame to interpolate FROM,
+    /// so the disintegration never renders: the photo simply vanishes and the next heals in (exactly the "no
+    /// discernible change" Carl reported). The cure is the strip's discipline: MOUNT at progress 0 inside a
+    /// `disablesAnimations` transaction (so the comb paints once, intact, at rest), THEN drive the feed animation
+    /// on the NEXT runloop tick — by which point SwiftUI has a painted baseline and the 0 → 1 feed interpolates
+    /// visibly. The live centre frame is hidden the whole time (the shred gate), so the static progress-0 paint
+    /// sits exactly where the photo was: no jump on mount.
+    private func performLoupeCut(region: CGSize) {
+        Haptics.cutTear()
+        let render = displayedImage
+        let rects = Kerf.shredRects(plateWidth: region.width, plateHeight: region.height,
+                                    beamCount: cutBeamCount, edgeInset: cutBeamEdgeInset, kerfWidth: cutKerfWidth)
+        let strips = ShredStrips.shreds(of: render, plateWidth: region.width, rects: rects)
+        // MOUNT the comb at progress 0 with NO animation, so it paints once intact at rest (the baseline the feed
+        // interpolates from). Reset any residual finger-follow offset under the now-hidden plate in the same
+        // animation-free transaction so the heal lands clean.
+        var mount = Transaction()
+        mount.disablesAnimations = true
+        withTransaction(mount) {
+            decisionShred = DecisionShred(render: render, strips: strips, progress: 0)
+            decisionDrag = 0
+        }
+        let duration = reduceMotion ? 0.2 : decisionCutDuration
+        // DRIVE the feed on the NEXT runloop tick (never this one): the progress-0 comb must paint before the
+        // 0 → 1 animation, or SwiftUI coalesces mount + animate into one body at progress 1 and the disintegration
+        // is invisible (the strip's `completeHandTear` defers for exactly this reason).
+        DispatchQueue.main.async {
+            guard decisionShred != nil else { return }   // a cancel/close landed on the tick between mount and drive
+            withAnimation(.easeIn(duration: duration)) {
+                decisionShred?.progress = 1
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+                var swap = Transaction()
+                swap.disablesAnimations = true
+                withTransaction(swap) {
+                    decisionShred = nil
+                    onCutCurrent()           // the host cuts the frame; the next frame heals in behind
+                }
+            }
+        }
+    }
+
+    /// THE KEEP — shrink the photo and fly it DOWN toward the off-screen drying line (AH26), the strip's keep
+    /// choreography (a kept negative shrinks ~0.70 and sinks to hang on the line). `keepFlying` drives the centre
+    /// frame's shrink + descent; on completion the host hangs the print and the next frame heals in. Reduce Motion
+    /// drops it quickly with no spring.
+    private func performLoupeKeep(region: CGSize) {
+        Haptics.keepLanded()
+        let drop = max(trueScreenSize.height, region.height, 1200)   // comfortably past the bottom edge
+        let duration = reduceMotion ? 0.18 : decisionKeepDuration
+        withAnimation(.easeIn(duration: duration)) {
+            keepFlying = true            // shrink ~0.70 AS it descends (animated, not a jump)
+            decisionDrag = drop          // sink toward the (off-screen, below) drying line
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
             var swap = Transaction()
             swap.disablesAnimations = true
             withTransaction(swap) {
                 decisionDrag = 0
-                switch kind {
-                case .keep: onKeepCurrent()
-                case .cut:  onCutCurrent()
-                }
+                keepFlying = false
+                onKeepCurrent()          // the host hangs the print on the line; the next frame heals in
             }
         }
     }
@@ -1066,7 +1242,23 @@ struct LightTableInspectEditor: View {
         Haptics.tap()
         // The player is already WARM (kept primed while this mask is selected — see `refreshHandleHapticWarmth`),
         // so this `start` routes through `update` and the buzz ramps up on the FIRST tick with no spin-up (AH22).
-        handleHaptics.start(intensity: 0.45, sharpness: 0.3)
+        // AH28 — a FELT level (~0.85), and because the warm player is now built at full BASE intensity the
+        // dynamic control actually reaches it (1 × 0.85), instead of the old base-0 product that buzzed at zero.
+        handleHaptics.start(intensity: 0.85, sharpness: 0.5)
+    }
+
+    /// End the in-flight handle grab: clear `activeHandle` and ramp the buzz to silence INSTANTLY. Called from
+    /// BOTH release paths — the 6pt `drag`'s `onEnded` (after a move/resize) and the `touchDownGrab`'s `onEnded`
+    /// (a tap-and-lift with no travel, which the 6pt drag never recognises). Idempotent: the first to fire clears
+    /// `activeHandle` and the other no-ops (the caller guards on `activeHandle != nil`).
+    ///
+    /// AH22 — ramp to silence but keep the player WARM (the mask stays selected, so another drag likely follows):
+    /// the buzz ends with no trailing AND the next grab fires with no spin-up. The player is torn down (`stop`)
+    /// only when the selection clears (`refreshHandleHapticWarmth`). AH28 — over the full-base warm player this
+    /// `update(0)` is TRUE silence (1 × 0 = 0), so the buzz genuinely stops even though the player keeps running.
+    private func endHandleDrag() {
+        activeHandle = nil
+        handleHaptics.update(intensity: 0, sharpness: 0)
     }
 
     /// AH22 — keep the handle-buzz player primed while a manual mask is selected (a move/resize almost always
@@ -1421,9 +1613,10 @@ struct LightTableInspectEditor: View {
         let routed = PhotoTapRouter.route(imagePoint: imgPt, regions: regions, hasSelection: selectedFaceId != nil)
         // THE MANUAL-OBSCURE MODE GATE. `ManualPlacementGate.resolve` turns the raw routed action into the
         // EFFECTIVE one for the current mode: while OFF, an empty-space tap is suppressed (no stray mask while
-        // browsing); while ON, EVERY tap on the picture places a manual mask — even over a detected face (AH5),
-        // so "tap a photo to place a mask" holds everywhere — except a tap on an existing manual mask, which
-        // selects it. The pure gate lives in `ToolPillModel` so the test covers this exact routing.
+        // browsing); while ON, a tap on EMPTY picture places a manual mask — except a tap on an existing manual
+        // mask (which selects it) or INSIDE a detected face. A detected-face tap ALWAYS opens the "Who is this?"
+        // identity menu regardless of Blur mode (AH29, superseding AH5) — the menu must never be unreachable just
+        // because Blur happens to be on. The pure gate lives in `ToolPillModel` so the test covers this routing.
         let action = ManualPlacementGate.resolve(routed, modeOn: session.manualObscureMode)
         switch action {
         case .toggleDetected(let id): tapDetected(id: id)
@@ -1474,7 +1667,11 @@ struct LightTableInspectEditor: View {
 
     private func toggleDetected(id: UUID) {
         guard let i = editFaces.firstIndex(where: { $0.id == id }) else { return }
-        editFaces[i].isHidden.toggle()
+        // AH33 — flip the obscure state through `setHidden`, which BLURRING a recognised face CLEARS its identity
+        // (a freshly-hidden matched face becomes a hidden UNNAMED face: name "", isMatch false), so `caption(for:)`
+        // draws nothing and AH27 persistence stores no name. Blur-then-unblur does NOT restore the old name (the
+        // unblur direction never touches identity) — it yields a visible unnamed face the user can re-identify.
+        editFaces[i].setHidden(!editFaces[i].isHidden)
         refreshDisplay()
     }
 
@@ -1567,6 +1764,10 @@ struct LightTableInspectEditor: View {
         displayBlurKey = []
         original = nil
         selectedFaceId = nil
+        // AH25 — clear the view-only latch for the fresh frame; only a genuine decrypt throw below sets it true.
+        // The selected manual mask's action buttons gate on this (not on `editable`), so they paint with the
+        // outline on a seeded auto-selection and only retract on a real view-only failure.
+        decryptFailed = false
         zoom = fitZoom; committedZoom = fitZoom; pan = .zero; committedPan = .zero; pinchAnchor = .center
         editFaces = frame.faces.map(FaceBridge.face)
         // AH16 — if the loupe was opened to edit a just-placed strip mask, select it now (once editFaces exist)
@@ -1578,6 +1779,7 @@ struct LightTableInspectEditor: View {
             refreshDisplay()
         } catch {
             original = nil
+            decryptFailed = true   // AH25 — the genuine view-only path: hide the (non-functional) action buttons
             print("[LightTable] inspect: could not decrypt original for \(frame.id): \(error). Inspect is view-only.")
         }
     }
@@ -1765,9 +1967,16 @@ private struct MarkerShape: View {
                     .frame(width: rect.width, height: rect.height)
             }
             if !caption.isEmpty {
+                // AH27 — show the FULL name with NO ellipsis. The enclosing ZStack is framed to the narrow
+                // face box (`rect.width`), so without `.fixedSize()` the caption is clamped to that width and a
+                // name like "Lauren" truncates to "L…". `.fixedSize()` lets the pill render at its natural width
+                // (there is plenty of room in the loupe); `.lineLimit(1)` keeps it a single line. Mirrors the
+                // strip's `StripMarkerLayer` `.fixedSize()` treatment, but at the loupe's full `.caption` size.
                 Text(caption)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize()
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(.black.opacity(0.45), in: Capsule())
                     .scaleEffect(1 / max(zoom, 0.0001))
