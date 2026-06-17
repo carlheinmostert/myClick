@@ -129,15 +129,26 @@ final class CaptureSidecarStore: CaptureSidecarStoring {
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("FaceCropSidecars", isDirectory: true)
         do {
-            return try CaptureSidecarStore(
-                directory: dir,
-                keyProvider: KeychainStoreKeyProvider(service: "camera.myclick.sidecar",
-                                                      account: "device-store-key"))
+            return try CaptureSidecarStore(directory: dir, keyProvider: productionKeyProvider())
         } catch {
             // Same fail-loud posture as the roster encryption key: a store that cannot open would
             // break the §4.8 shred/reconcile contract, and that is not a state to limp along in.
             fatalError("CaptureSidecarStore: could not establish the sidecar store: \(error)")
         }
+    }
+
+    /// The key source for `production()`. On a device this is always the Keychain. On the iOS
+    /// Simulator outside XCTest (the real app + DEBUG rigs, which have no Keychain entitlement and
+    /// would otherwise SIGTRAP with -34018 on launch) it is a deterministic in-process key — see
+    /// `SimulatorDevStoreKeys` (issue #272). Compiled out of device/release builds entirely.
+    private static func productionKeyProvider() -> StoreKeyProviding {
+        #if targetEnvironment(simulator)
+        if SimulatorDevStoreKeys.isActive {
+            return InMemoryStoreKeyProvider(key: SimulatorDevStoreKeys.sidecar)
+        }
+        #endif
+        return KeychainStoreKeyProvider(service: "camera.myclick.sidecar",
+                                        account: "device-store-key")
     }
 
     init(directory: URL, keyProvider: StoreKeyProviding) throws {
