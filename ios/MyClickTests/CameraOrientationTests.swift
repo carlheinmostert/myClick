@@ -81,11 +81,13 @@ final class CameraOrientationTests: XCTestCase {
         }
     }
 
-    // MARK: unmirrored() helper — strips the mirror bit, leaves rotation alone.
+    // MARK: unmirrored() helper — the EXIF horizontal-mirror counterpart (NOT a naive enum-name strip).
 
-    func test_unmirrored_stripsMirrorBit() {
-        XCTAssertEqual(CameraSession.unmirrored(.leftMirrored), .left)
-        XCTAssertEqual(CameraSession.unmirrored(.rightMirrored), .right)
+    func test_unmirrored_horizontalMirrorPairs() {
+        // A horizontal flip swaps the 90-degree rotation sense, so left/right cross over:
+        XCTAssertEqual(CameraSession.unmirrored(.leftMirrored), .right)
+        XCTAssertEqual(CameraSession.unmirrored(.rightMirrored), .left)
+        // up/down are self-named under horizontal mirroring:
         XCTAssertEqual(CameraSession.unmirrored(.upMirrored), .up)
         XCTAssertEqual(CameraSession.unmirrored(.downMirrored), .down)
     }

@@ -779,15 +779,20 @@ final class CameraSession: NSObject {
         unmirrored(orientation(for: interfaceOrientation, position: position))
     }
 
-    /// Strip the mirror bit from a `CGImagePropertyOrientation`, leaving the rotation alone. Pure helper so
-    /// the preview/capture split has ONE definition of "the same view, un-mirrored". Non-mirrored inputs are
-    /// returned unchanged (so the rear path is a no-op).
+    /// Return the un-mirrored `CGImagePropertyOrientation` that displays the SAME scene without the horizontal
+    /// flip — the EXIF horizontal-mirror counterpart. Pure helper so the preview/capture split has ONE
+    /// definition of "the same view, un-mirrored". Non-mirrored inputs are returned unchanged (rear no-op).
+    ///
+    /// IMPORTANT: this is NOT a naive enum-name strip. The horizontal-mirror pairs are up<->upMirrored,
+    /// down<->downMirrored, and (the trap) left<->rightMirrored, right<->leftMirrored — a horizontal flip
+    /// swaps the 90-degree rotation sense, so `.leftMirrored` un-mirrors to `.right`, not `.left`. Stripping by
+    /// name (`.leftMirrored`->`.left`) is correct for landscape but 180-degrees wrong in portrait.
     static func unmirrored(_ o: CGImagePropertyOrientation) -> CGImagePropertyOrientation {
         switch o {
         case .upMirrored:    return .up
         case .downMirrored:  return .down
-        case .leftMirrored:  return .left
-        case .rightMirrored: return .right
+        case .leftMirrored:  return .right
+        case .rightMirrored: return .left
         default:             return o   // already un-mirrored
         }
     }
