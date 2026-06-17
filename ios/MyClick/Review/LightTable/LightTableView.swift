@@ -109,9 +109,22 @@ struct LightTableView: View {
 
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
-    /// AH16 — the manual mask to select when the loupe opens (set by a strip Blur placement so the loupe shows
-    /// it with its dashed outline + handles). nil for a plain double-tap open. Cleared on close.
+    /// AH16 — the manual mask to select when the loupe opens, so the loupe shows it with its dashed outline +
+    /// handles. AH34b made strip placement STAY ON THE STRIP (no auto-open-the-loupe), so this is now always nil
+    /// in practice — but the plumbing to `LightTableInspectEditor.initialSelection` is kept so a future caller can
+    /// open the loupe pre-selecting a mask without re-threading it. nil for a plain double-tap open. Cleared on close.
     @State private var loupeInitialSelection: UUID?
+    /// AH34a — the detected face the strip's "Who is this?" menu is open over, or nil when no menu is up. A
+    /// single tap on a detected-face marker on the strip sets this (instead of zooming into the loupe), so the
+    /// SAME identify / blur menu the loupe shows pops IN PLACE on the strip. Holds the frame id, the detected
+    /// face's full-res rect (the strip matches faces by rect — no zoom needed), whether it is currently hidden
+    /// (so the menu labels Blur vs Unblur), and the name it is currently identified as (nil = unidentified, so
+    /// the menu can mark the current member "(identified)"). Cleared when the menu closes / an action fires.
+    @State private var stripFaceMenu: StripFaceMenuTarget?
+    /// AH34a — a quiet, honest note shown on the strip when an identify did not fully land (the tapped face
+    /// could not be confirmed — proximity guard, spec §14 — then it also stays blurred). Identical copy to the
+    /// loupe's `correctionNote`, so the two surfaces read as one. nil when there is nothing to surface.
+    @State private var stripCorrectionNote: (title: String, message: String)?
     @State private var drag: CGSize = .zero
     /// The axis the current table drag is locked to. Once the dominant direction is clear (past a small
     /// threshold) the gesture commits to ONE straight axis for the rest of the drag — pure vertical
@@ -914,6 +927,54 @@ struct LightTableView: View {
                     bulkUndoDisc
                 }
             }
+            // AH34a — the STRIP "Who is this?" menu, popped IN PLACE on a detected-face tap (NO zoom). Mirrors the
+            // loupe's `confirmationDialog` (`LightTableInspectEditor`): the EXISTING roster members (never an "add a
+            // new person" entry — the never-mint guarantee, §4.7), the current identity marked "(identified)", a
+            // Blur / Unblur action, and Cancel. Picking a member teaches their profile + un-blurs the face through
+            // the session's `identifyDetectedFace`; Blur / Unblur flips the obscure state through
+            // `setDetectedFaceHidden` (AH33 — blurring a recognised face clears its identity). The same dialog the
+            // loupe shows, now reachable without ever leaving the strip.
+            .confirmationDialog("Who is this?",
+                                isPresented: Binding(get: { stripFaceMenu != nil },
+                                                     set: { if !$0 { stripFaceMenu = nil } }),
+                                titleVisibility: .visible) {
+                if let target = stripFaceMenu {
+                    ForEach(session.rosterMembers(), id: \.id) { member in
+                        // The member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
+                        // shows its current identity, not just the bare list — exactly as the loupe does (AH21).
+                        let isCurrent = (target.currentName == member.name)
+                        Button(isCurrent ? "\(member.name)  (identified)" : member.name) {
+                            identifyStripFace(target, asPersonID: member.id)
+                        }
+                        .accessibilityIdentifier("strip-who-is-this-member-\(member.id.uuidString)")
+                    }
+                    // Blur / Unblur — a deliberate menu action, so a stray tap never flips the blur: Unblur reveals
+                    // a hidden face, Blur re-hides a revealed one (mirrors the loupe).
+                    Button(target.isHidden ? "Unblur" : "Blur") {
+                        session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect, on: target.frameId)
+                        stripFaceMenu = nil
+                    }
+                    .accessibilityIdentifier("strip-who-is-this-blur-toggle")
+                    Button("Cancel", role: .cancel) { stripFaceMenu = nil }
+                        .accessibilityIdentifier("strip-who-is-this-cancel")
+                }
+            } message: {
+                if let name = stripFaceMenu?.currentName {
+                    Text("Identified as \(name). Pick a different name, or blur / unblur.")
+                } else {
+                    Text("Identify this person, or unblur to reveal them.")
+                }
+            }
+            // AH34a — the honest note when a strip identify did not fully land (§4.7 / spec §14 — never silently
+            // swallowed): the tapped face could not be confirmed (proximity guard — then it also stayed blurred).
+            // Identical copy to the loupe's `correctionNote`, so the two surfaces read as one.
+            .alert(stripCorrectionNote?.title ?? "",
+                   isPresented: Binding(get: { stripCorrectionNote != nil },
+                                        set: { if !$0 { stripCorrectionNote = nil } })) {
+                Button("OK") { stripCorrectionNote = nil }
+            } message: {
+                Text(stripCorrectionNote?.message ?? "")
+            }
             .onAppear {
                 // Capture the laser-curtain geometry from the measured surface so the gesture handlers (which
                 // compute the fed-through fraction every tick, with no geo in scope) and `beamYLocal` agree
@@ -1241,35 +1302,42 @@ struct LightTableView: View {
             // never a stray mask, the same browse-safe gate the loupe enforces). Fail-closed lives in
             // `placeManualMask` (decrypt/obscure failure places nothing and never surfaces the clear original).
             .onTapGesture(count: 1, coordinateSpace: .local) { platePoint in
-                guard isCurrent, session.manualObscureMode else { return }
+                guard isCurrent else { return }
                 // Un-project the plate-space tap to a FULL-RES image point (AH32). The picture area sits inset by
                 // the plate's gutter (left/right) and rebate (top/bottom), so shift the tap into picture space
                 // FIRST, then invert the SAME aspect-fill the `StripMarkerLayer` projects through — using the
                 // identical picture size (`plateSize` minus those insets), so the inverse matches the forward
                 // projection exactly and the mask lands under the finger. Image extent = the displayed render's
-                // pixel size (what the marker layer's `imagePixelSize` uses).
+                // pixel size (what the marker layer's `imagePixelSize` uses). Computed BEFORE the Blur-mode gate so
+                // a detected-face tap can open the identity menu in ANY mode (below).
                 let picture = CGSize(width: plateSize.width - 2 * plateGutter,
                                      height: plateSize.height - 2 * plateRebate)
                 let picturePoint = CGPoint(x: platePoint.x - plateGutter, y: platePoint.y - plateRebate)
                 let imageSize = CGSize(width: frame.displayRender.width, height: frame.displayRender.height)
                 let imagePoint = StripFaceProjection.imagePoint(fromPicturePoint: picturePoint,
                                                                 imageSize: imageSize, picture: picture)
-                // AH34 — a tap that lands INSIDE an existing DETECTED face opens that face in the loupe and places
-                // NO blur (the strip-side of AH29: a face marker is never blank canvas, in any position). Only an
-                // EMPTY-photo tap drops a mask. Hit-tested in the SAME full-res image space the placement uses, so
-                // "on a marker" matches exactly what the StripMarkerLayer drew. The loupe is where the face is then
-                // managed (tap it there for the "Who is this?" menu, per AH29).
-                if frame.faces.contains(where: { $0.source == "detected" && $0.rect.contains(imagePoint) }) {
-                    openInspect(frame)
+                // AH34a — a tap that lands INSIDE an existing DETECTED face pops the SAME "Who is this?" menu the
+                // loupe shows, IN PLACE on the strip — NO zoom (the founder's principle: manage faces on the strip;
+                // the loupe is only for fine-tuning a blur). It supersedes AH34's old `openInspect` zoom here. Like
+                // AH29 the menu must be reachable in ANY mode, so this runs regardless of `manualObscureMode` (the
+                // Blur-mode gate below covers ONLY the empty-photo placement). Hit-tested in the SAME full-res image
+                // space the placement uses, so "on a marker" matches exactly what the `StripMarkerLayer` drew. The
+                // tapped record carries the current identity (a recognised match's name) so the menu can mark it.
+                if let hit = frame.faces.first(where: { $0.source == "detected" && $0.rect.contains(imagePoint) }) {
+                    let currentName = (hit.isMatch && !(hit.name ?? "").isEmpty) ? hit.name : nil
+                    stripFaceMenu = StripFaceMenuTarget(frameId: frame.id, faceRect: hit.rect,
+                                                        isHidden: hit.isHidden, currentName: currentName)
                     return
                 }
-                // AH16 — place the coarse mask, then OPEN THE LOUPE with it selected, so the dashed outline +
-                // move/resize/delete handles appear and the user can fine-tune it. Carl chose "open the loupe to
-                // edit" over cramming handles onto the strip thumbnail. A fail-closed bail (nil) opens nothing.
-                if let newMaskId = session.placeManualMask(atImagePoint: imagePoint, on: frame.id) {
-                    loupeInitialSelection = newMaskId
-                    openInspect(frame)
-                }
+                // EMPTY-PHOTO placement is gated on Blur mode: with the mode OFF a single tap on empty picture is a
+                // pure no-op (browse/pan only — never a stray mask, the same browse-safe gate the loupe enforces).
+                guard session.manualObscureMode else { return }
+                // AH34b — PLACE the coarse mask and STAY ON THE STRIP (reverses AH16's old auto-open-the-loupe).
+                // The founder's principle: place blurs IN PLACE on the strip; no single-tap interaction zooms. The
+                // strip plate re-renders with the new obscured blur via the session publish (`applyFaceFix`), so the
+                // placement is visible immediately; a DOUBLE-tap still opens the loupe to fine-tune the same persisted
+                // region. A fail-closed bail (nil) places + persists nothing and never surfaces the clear original.
+                session.placeManualMask(atImagePoint: imagePoint, on: frame.id)
             }
             // INSTANT EXIT (the build-359 video fix — the "ghost"). A frame removed from the model must
             // vanish THE SAME FRAME it leaves: SwiftUI's default exit is a ~half-second opacity fade during
@@ -1579,6 +1647,23 @@ struct LightTableView: View {
     private func closeInspect() {
         inspecting = nil
         loupeInitialSelection = nil   // AH16 — a later plain double-tap open carries no stale selection
+    }
+
+    /// AH34a — run the strip's "Who is this?" identify for the menu-selected face + member, then surface the SAME
+    /// honest note the loupe does when the correction did not fully land. The session's `identifyDetectedFace`
+    /// teaches + un-blurs (fail-closed) and returns the outcome; here we map ONLY the `.notConfirmed` refusal to
+    /// the user note (the proximity guard refused, so the face also stayed blurred — spec §14). The taught /
+    /// unblurred / storage-failed outcomes need no extra note on the strip: the plate re-renders with the revealed
+    /// face via the session publish, and a storage failure already set `session.lastError` (the shared error
+    /// banner). Closes the menu either way. Identical refusal copy to the loupe so the two surfaces read as one.
+    private func identifyStripFace(_ target: StripFaceMenuTarget, asPersonID personID: UUID) {
+        let outcome = session.identifyDetectedFace(faceRect: target.faceRect, on: target.frameId, asPersonID: personID)
+        if case .notConfirmed(let name) = outcome {
+            let who = name.isEmpty ? "this person's" : "\(name)'s"
+            stripCorrectionNote = (title: "Couldn't read that face",
+                                   message: "Couldn't read that face — nothing was added to \(who) profile.")
+        }
+        stripFaceMenu = nil
     }
 
     // MARK: switch-on choreography (item 6) — beat 1 warm-up empty, beat 2 the reel rolls in
@@ -2659,6 +2744,27 @@ struct LightTableView: View {
     // `positionTop`'s `index / total`). Kept so the existing call sites compile with no argument reshuffle.
     private func positionBottom(at index: Int) -> String { "" }
     private func positionBottom(_ f: LightTableFrame) -> String { "" }
+
+    // MARK: AH34a — the strip "Who is this?" menu target (the detected face a strip tap opened the menu over)
+
+    /// What the strip's in-place "Who is this?" menu needs to act on a detected face WITHOUT zooming into the
+    /// loupe (AH34a). A single tap on a detected-face marker sets one of these (instead of `openInspect`); the
+    /// `confirmationDialog` then mirrors the loupe's menu and calls the session's `identifyDetectedFace` /
+    /// `setDetectedFaceHidden` against this target. Faces are matched by RECT (no face id needed) — the same
+    /// full-res rect the strip hit-test read.
+    private struct StripFaceMenuTarget: Identifiable {
+        let id = UUID()
+        /// The frame the tapped face lives on (the strip plate's id).
+        let frameId: UUID
+        /// The detected face's full-res image rect — the key the session matches the face by (CGRect equality).
+        let faceRect: CGRect
+        /// Whether the face is currently hidden (obscured), so the menu labels its toggle Unblur (hidden) vs
+        /// Blur (shown), exactly as the loupe does.
+        let isHidden: Bool
+        /// The name the face is CURRENTLY identified as (a recognised match), or nil if it isn't identified yet —
+        /// drives the menu's "(identified)" mark + message, mirroring the loupe.
+        let currentName: String?
+    }
 }
 
 // MARK: - strip face markers (AH27 — markers + identity names on the strip thumbnail, not just the loupe)

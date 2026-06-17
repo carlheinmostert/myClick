@@ -637,6 +637,176 @@ final class LightTableSessionTests: XCTestCase {
         try session.load()
         XCTAssertNil(session.placeManualMaskCentered(on: UUID()))   // no such frame -> clean nil, no crash
     }
+
+    // MARK: - AH34a — strip "Who is this?" actions orchestrated on the session (manage faces in place, no zoom)
+
+    /// A detected face record at a known rect, with the given hide / match / name state, for the AH34a tests.
+    private func detectedRecord(rect: CGRect, isMatch: Bool, isHidden: Bool, name: String? = nil) -> FaceRecord {
+        FaceRecord(rect: rect, isMatch: isMatch, isHidden: isHidden, source: "detected", shape: "rect", name: name)
+    }
+
+    func test_setDetectedFaceHidden_blursAndPersists_matchedByRect() throws {
+        // A revealed detected face, blurred via the strip menu: it persists hidden, matched by RECT (no id needed),
+        // and a reopen sees the same. The PassthroughObscurer drives the persist path without the real pipeline.
+        let s = try store()
+        let rect = CGRect(x: 1, y: 1, width: 4, height: 4)
+        let id = try s.putUndecided(original: img(64), render: img(64),
+                                    faces: [detectedRecord(rect: rect, isMatch: false, isHidden: false)])
+        let session = LightTableSession(store: s, obscurer: PassthroughObscurer())
+        try session.load()
+
+        XCTAssertTrue(session.setDetectedFaceHidden(true, faceRect: rect, on: id))   // success
+        let face = try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces.first)
+        XCTAssertTrue(face.isHidden)                 // now obscured
+        XCTAssertEqual(face.source, "detected")
+        XCTAssertNil(session.lastError)
+
+        let reopened = LightTableSession(store: s); try reopened.load()
+        XCTAssertTrue(reopened.visibleFrames.first { $0.id == id }?.faces.first?.isHidden ?? false)
+    }
+
+    func test_setDetectedFaceHidden_unblurs_revealingDoesNotTouchIdentity() throws {
+        // Unblurring a hidden detected face reveals it (isHidden false) and — per AH33 — REVEALING never restores
+        // a name (the unblur direction never touches identity); it yields a visible unnamed face.
+        let s = try store()
+        let rect = CGRect(x: 2, y: 2, width: 3, height: 3)
+        let id = try s.putUndecided(original: img(64), render: img(64),
+                                    faces: [detectedRecord(rect: rect, isMatch: false, isHidden: true)])
+        let session = LightTableSession(store: s, obscurer: PassthroughObscurer())
+        try session.load()
+
+        XCTAssertTrue(session.setDetectedFaceHidden(false, faceRect: rect, on: id))
+        let face = try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces.first)
+        XCTAssertFalse(face.isHidden)                // revealed
+        XCTAssertEqual(face.name ?? "", "")          // revealing never re-asserts a name
+    }
+
+    func test_setDetectedFaceHidden_blurringMatchedFace_clearsNameAndMatch_AH33() throws {
+        // AH33 through the strip path: blurring a RECOGNISED (matched, named) detected face clears its identity —
+        // it becomes a hidden UNNAMED face (name "", isMatch false), so nothing re-asserts who it is.
+        let s = try store()
+        let rect = CGRect(x: 0, y: 0, width: 5, height: 5)
+        let id = try s.putUndecided(original: img(64), render: img(64),
+                                    faces: [detectedRecord(rect: rect, isMatch: true, isHidden: false, name: "Alice")])
+        let session = LightTableSession(store: s, obscurer: PassthroughObscurer())
+        try session.load()
+
+        XCTAssertTrue(session.setDetectedFaceHidden(true, faceRect: rect, on: id))
+        let face = try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces.first)
+        XCTAssertTrue(face.isHidden)
+        XCTAssertFalse(face.isMatch)                 // identity dropped
+        XCTAssertEqual(face.name ?? "", "")          // name cleared (AH33)
+    }
+
+    func test_setDetectedFaceHidden_noDetectedFaceAtRect_isFalseNoOp() throws {
+        // No detected face at the given rect -> false, nothing changed (and a manual mask at a rect is never the
+        // target of the detected-face menu).
+        let s = try store()
+        let id = try s.putUndecided(original: img(64), render: img(64),
+                                    faces: [detectedRecord(rect: CGRect(x: 0, y: 0, width: 4, height: 4),
+                                                           isMatch: false, isHidden: false)])
+        let session = LightTableSession(store: s, obscurer: PassthroughObscurer())
+        try session.load()
+        XCTAssertFalse(session.setDetectedFaceHidden(true, faceRect: CGRect(x: 40, y: 40, width: 4, height: 4), on: id))
+        XCTAssertFalse(session.visibleFrames.first { $0.id == id }?.faces.first?.isHidden ?? true)   // untouched
+    }
+
+    func test_setDetectedFaceHidden_failClosed_whenReobscureFails() throws {
+        // FAIL-CLOSED: a re-obscure failure changes + persists NOTHING (the clear original is never surfaced, the
+        // frame keeps its previous render), the call returns false, and the failure is surfaced via lastError.
+        let s = try store()
+        let rect = CGRect(x: 1, y: 1, width: 4, height: 4)
+        let id = try s.putUndecided(original: img(64), render: img(64),
+                                    faces: [detectedRecord(rect: rect, isMatch: false, isHidden: false)])
+        let session = LightTableSession(store: s, obscurer: FailingObscurer())
+        try session.load()
+
+        XCTAssertFalse(session.setDetectedFaceHidden(true, faceRect: rect, on: id))
+        XCTAssertFalse(session.visibleFrames.first { $0.id == id }?.faces.first?.isHidden ?? true)   // unchanged
+        XCTAssertNotNil(session.lastError)                                                            // surfaced
+    }
+
+    func test_setDetectedFaceHidden_unknownFrame_isFalse() throws {
+        let s = try store()
+        let session = LightTableSession(store: s, obscurer: PassthroughObscurer())
+        try session.load()
+        XCTAssertFalse(session.setDetectedFaceHidden(true, faceRect: .init(x: 0, y: 0, width: 4, height: 4), on: UUID()))
+    }
+
+    func test_identifyDetectedFace_taught_unblursAndPersists() throws {
+        // A confirmed teach un-blurs the detected face IN PLACE (matched, named, revealed) and persists it, AND
+        // returns the outcome the strip surfaces (taughtAndUnblurred). FakeTeach + PassthroughObscurer keep it
+        // Vision-free.
+        let s = try store()
+        let alice = UUID()
+        let rect = CGRect(x: 1, y: 1, width: 4, height: 4)
+        let id = try s.putUndecided(original: img(64), render: img(64),
+                                    faces: [detectedRecord(rect: rect, isMatch: false, isHidden: true)])
+        let correction = FakeTeach(.taught)
+        let session = LightTableSession(store: s, correction: correction,
+                                        rosterMembers: { [(id: alice, name: "Alice")] },
+                                        obscurer: PassthroughObscurer())
+        try session.load()
+
+        let outcome = session.identifyDetectedFace(faceRect: rect, on: id, asPersonID: alice)
+        XCTAssertEqual(outcome, .taughtAndUnblurred)
+        XCTAssertEqual(correction.taughtPersonID, alice)
+        let face = try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces.first)
+        XCTAssertFalse(face.isHidden)                 // revealed in place
+        XCTAssertTrue(face.isMatch)                   // re-labelled a recognised member
+        XCTAssertEqual(face.name ?? "", "Alice")      // named
+
+        // Persisted: a reopen sees the revealed, named face.
+        let reopened = LightTableSession(store: s); try reopened.load()
+        let again = try XCTUnwrap(reopened.visibleFrames.first { $0.id == id }?.faces.first)
+        XCTAssertFalse(again.isHidden)
+        XCTAssertEqual(again.name ?? "", "Alice")
+    }
+
+    func test_identifyDetectedFace_notConfirmed_leavesFaceBlurred_andPersistsNothing() throws {
+        // The proximity guard refused (spec §14): nothing taught, the face STAYS blurred, and nothing is persisted.
+        // The outcome carries the name so the strip surfaces the honest refusal note.
+        let s = try store()
+        let alice = UUID()
+        let rect = CGRect(x: 1, y: 1, width: 4, height: 4)
+        let id = try s.putUndecided(original: img(64), render: img(64),
+                                    faces: [detectedRecord(rect: rect, isMatch: false, isHidden: true)])
+        let session = LightTableSession(store: s, correction: FakeTeach(.faceNotConfirmed),
+                                        rosterMembers: { [(id: alice, name: "Alice")] },
+                                        obscurer: PassthroughObscurer())
+        try session.load()
+
+        let outcome = session.identifyDetectedFace(faceRect: rect, on: id, asPersonID: alice)
+        XCTAssertEqual(outcome, .notConfirmed(name: "Alice"))
+        let face = try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces.first)
+        XCTAssertTrue(face.isHidden)                  // stays blurred (fail-closed)
+        XCTAssertFalse(face.isMatch)                  // not identified
+        XCTAssertEqual(face.name ?? "", "")
+    }
+
+    func test_identifyDetectedFace_noCorrectionWired_isNoOp_leavesBlur() throws {
+        // No correction collaborator -> .noop, the face is left blurred and nothing is persisted.
+        let s = try store()
+        let rect = CGRect(x: 1, y: 1, width: 4, height: 4)
+        let id = try s.putUndecided(original: img(64), render: img(64),
+                                    faces: [detectedRecord(rect: rect, isMatch: false, isHidden: true)])
+        let session = LightTableSession(store: s, obscurer: PassthroughObscurer())   // no correction
+        try session.load()
+
+        XCTAssertEqual(session.identifyDetectedFace(faceRect: rect, on: id, asPersonID: UUID()), .noop)
+        XCTAssertTrue(session.visibleFrames.first { $0.id == id }?.faces.first?.isHidden ?? false)   // still blurred
+    }
+
+    func test_identifyDetectedFace_unknownFrame_isNoOp() throws {
+        let s = try store()
+        let alice = UUID()
+        let session = LightTableSession(store: s, correction: FakeTeach(.taught),
+                                        rosterMembers: { [(id: alice, name: "Alice")] },
+                                        obscurer: PassthroughObscurer())
+        try session.load()
+        XCTAssertEqual(session.identifyDetectedFace(faceRect: .init(x: 0, y: 0, width: 4, height: 4),
+                                                    on: UUID(), asPersonID: alice), .noop)
+    }
 }
 
 /// A trivial obscurer that returns the image unchanged — enough to drive the persist path without invoking the
