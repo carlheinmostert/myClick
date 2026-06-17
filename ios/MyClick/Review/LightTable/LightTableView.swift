@@ -1254,6 +1254,15 @@ struct LightTableView: View {
                 let imageSize = CGSize(width: frame.displayRender.width, height: frame.displayRender.height)
                 let imagePoint = StripFaceProjection.imagePoint(fromPicturePoint: picturePoint,
                                                                 imageSize: imageSize, picture: picture)
+                // AH34 — a tap that lands INSIDE an existing DETECTED face opens that face in the loupe and places
+                // NO blur (the strip-side of AH29: a face marker is never blank canvas, in any position). Only an
+                // EMPTY-photo tap drops a mask. Hit-tested in the SAME full-res image space the placement uses, so
+                // "on a marker" matches exactly what the StripMarkerLayer drew. The loupe is where the face is then
+                // managed (tap it there for the "Who is this?" menu, per AH29).
+                if frame.faces.contains(where: { $0.source == "detected" && $0.rect.contains(imagePoint) }) {
+                    openInspect(frame)
+                    return
+                }
                 // AH16 — place the coarse mask, then OPEN THE LOUPE with it selected, so the dashed outline +
                 // move/resize/delete handles appear and the user can fine-tune it. Carl chose "open the loupe to
                 // edit" over cramming handles onto the strip thumbnail. A fail-closed bail (nil) opens nothing.
