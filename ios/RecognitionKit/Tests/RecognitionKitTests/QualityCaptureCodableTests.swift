@@ -78,6 +78,33 @@ final class QualityCaptureCodableTests: XCTestCase {
                       "pre-wave captures all carry the unknown-date sentinel")
     }
 
+    func test_preWaveCapture_eyesAligned_decodesNil() throws {
+        // A pre-#282 capture has no `eyesAligned` key -> decodes to nil (the honest "not recorded"), no migration.
+        let decoded = try JSONDecoder().decode(QualityCapture.self, from: preWaveJSON())
+        XCTAssertNil(decoded.eyesAligned, "absent eyesAligned decodes to nil")
+    }
+
+    func test_eyesAligned_roundTripsBothValues() throws {
+        var v = [Float](repeating: 0, count: Embedding.dimension); v[0] = 1
+        for value in [true, false] {
+            let original = QualityCapture(pose: "straight", embedding: Embedding(values: v), score: 0.8,
+                                          yaw: 0, pitch: 0, eyesAligned: value)
+            let decoded = try JSONDecoder().decode(QualityCapture.self,
+                                                   from: try JSONEncoder().encode(original))
+            XCTAssertEqual(decoded.eyesAligned, value, "eyesAligned round-trips \(value)")
+        }
+    }
+
+    func test_eyesAligned_nil_omittedFromEncodedBytes() throws {
+        // An unrecorded eyesAligned must NOT write the key, so a capture that never measured it stays
+        // byte-identical to the pre-#282 shape (existing rosters unchanged).
+        var v = [Float](repeating: 0, count: Embedding.dimension); v[0] = 1
+        let capture = QualityCapture(pose: "straight", embedding: Embedding(values: v), score: 0.8,
+                                     yaw: 0, pitch: 0, eyesAligned: nil)
+        let json = String(data: try JSONEncoder().encode(capture), encoding: .utf8)!
+        XCTAssertFalse(json.contains("eyesAligned"), "nil eyesAligned writes no key")
+    }
+
     func test_legacySentinelDate_isStableUnderReEncode() throws {
         // A sentinel-dated capture re-encodes and re-decodes to the SAME sentinel (no drift), so
         // "date not recorded" stays true across arbitrarily many save/load cycles.

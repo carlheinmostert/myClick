@@ -731,8 +731,15 @@ final class CameraSession: NSObject {
     }
 
     /// Maps the window-scene interface orientation + camera position to the
-    /// `CGImagePropertyOrientation` passed to `.oriented(...)`. Pure — no device state — so it is
-    /// unit-testable, which is exactly the regression guard build 48 lacked.
+    /// `CGImagePropertyOrientation` passed to `.oriented(...)` FOR THE LIVE PREVIEW. Pure — no device
+    /// state — so it is unit-testable, which is exactly the regression guard build 48 lacked.
+    ///
+    /// PREVIEW vs CAPTURE (issue #287): this is the PREVIEW orientation. For the front camera it returns a
+    /// MIRRORED value on purpose — a selfie preview must read like a mirror or the framing feels wrong. The
+    /// CAPTURED/STORED/EMBEDDED image must NOT be mirrored, though (a mirrored crop trains the matcher on a
+    /// flipped face and silently halves recall), so use `captureOrientation(for:position:)` everywhere the
+    /// pixels are kept. Connection-level mirroring is pinned OFF (`pinConnectionMirroringOff`), so the enum
+    /// here is the ONLY mirror in the pipeline.
     static func orientation(for interfaceOrientation: UIInterfaceOrientation,
                             position: AVCaptureDevice.Position) -> CGImagePropertyOrientation {
         let front = (position == .front)
@@ -755,6 +762,45 @@ final class CameraSession: NSObject {
         default:
             return front ? .leftMirrored : .right
         }
+    }
+
+    /// The TRUE (un-mirrored) orientation for what we CAPTURE/STORE/EMBED/SAVE (issue #287). Identical to
+    /// `orientation(for:position:)` for the REAR camera (the rear preview and rear capture are already the
+    /// same, un-mirrored); for the FRONT camera it strips the mirror so the stored frame matches reality.
+    /// Front and rear thus resolve to the SAME upright value (`.right` portrait, `.up`/`.down` landscape,
+    /// `.left` upside-down) — exactly the values the rear camera uses today. Pure, so it is unit-testable
+    /// next to the preview contract. Connection mirroring is pinned off, so stripping the mirror here yields
+    /// a genuinely un-mirrored stored image, never a double-flip.
+    static func captureOrientation(for interfaceOrientation: UIInterfaceOrientation,
+                                   position: AVCaptureDevice.Position) -> CGImagePropertyOrientation {
+        // The rear value is the canonical un-mirrored orientation for this interface orientation; the front
+        // preview value is that same orientation plus a mirror. So the true capture orientation is just the
+        // un-mirrored preview value, which equals the rear value for both cameras.
+        unmirrored(orientation(for: interfaceOrientation, position: position))
+    }
+
+    /// Strip the mirror bit from a `CGImagePropertyOrientation`, leaving the rotation alone. Pure helper so
+    /// the preview/capture split has ONE definition of "the same view, un-mirrored". Non-mirrored inputs are
+    /// returned unchanged (so the rear path is a no-op).
+    static func unmirrored(_ o: CGImagePropertyOrientation) -> CGImagePropertyOrientation {
+        switch o {
+        case .upMirrored:    return .up
+        case .downMirrored:  return .down
+        case .leftMirrored:  return .left
+        case .rightMirrored: return .right
+        default:             return o   // already un-mirrored
+        }
+    }
+
+    /// The TRUE (un-mirrored) upright orientation for the CURRENT interface orientation + attached camera —
+    /// the capture-lane sibling of `uprightOrientation()` (issue #287). Same race-free read of the cached
+    /// interface orientation + the actual attached input device; only the front-camera mirror differs.
+    private func captureUprightOrientation() -> CGImagePropertyOrientation {
+        orientationLock.lock()
+        let io = cachedInterfaceOrientation
+        orientationLock.unlock()
+        let actualPosition = videoInput?.device.position ?? position
+        return Self.captureOrientation(for: io, position: actualPosition)
     }
 
     private func cgImage(from buffer: CMSampleBuffer) -> CGImage? {
@@ -800,7 +846,12 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
         // burst's waiting line holds compressed blobs, not stacked full-res decodes. Building the frame is light
         // (no CoreImage render), so it runs on `captureQueue` purely to keep the completions-map access serialised.
         queue.async {
-            let orientation = self.uprightOrientation()
+            // TRUE (un-mirrored) orientation for the STORED still (issue #287): the obscured photo saved to
+            // Apple Photos and the recognition decision run on the still must both be the real-world image,
+            // not the mirrored selfie preview. The front camera's preview stays mirrored (`cgImage(from:)`);
+            // only the captured/stored frame is straightened here. Read on the preview `queue` — the ONE
+            // place `videoInput`/`position` mutate — so it is race-free.
+            let orientation = self.captureUprightOrientation()
             self.captureQueue.async {
                 let frame = self.capturedFrame(from: photo, error: error, orientation: orientation)
                 // Take the completion OUT under the lock, then call it OUTSIDE the lock so a slow caller never holds

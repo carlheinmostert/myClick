@@ -64,6 +64,14 @@ public struct QualityCapture: Codable, Equatable, Sendable {
     /// a correction can itself be bare or eyes-occluding, and the strictest applicable bar wins.
     public let isCorrection: Bool
 
+    /// INSTRUMENTATION (Signal B, #282): which crop path produced this capture's embedding — `true` for the
+    /// ArcFace eye-landmark alignment path, `false` for the square-margin fallback, `nil` when the path was
+    /// not recorded (every pre-#282 roster, by lenient decode; the recognition path does not write it here).
+    /// It does NOT steer matching today — it is a quality readout: a capture banked on the weaker fallback
+    /// crop is a recall risk worth surfacing. Decodes leniently (absent -> `nil`) and is only encoded when
+    /// non-nil, so existing rosters stay byte-compatible, exactly like `variant`/`occludesEyes`/`isCorrection`.
+    public let eyesAligned: Bool?
+
     /// The documented "capture date unknown" sentinel: the Unix epoch. Carried by every capture whose
     /// roster pre-dates the `capturedAt` field (lenient decode) and by legacy-bag migrations — the date
     /// genuinely is not known, and the epoch can never be mistaken for a real myClick capture time.
@@ -75,7 +83,7 @@ public struct QualityCapture: Codable, Equatable, Sendable {
 
     public init(id: UUID = UUID(), pose: String, embedding: Embedding, score: Double, yaw: Double,
                 pitch: Double, variant: String? = nil, occludesEyes: Bool = false,
-                isCorrection: Bool = false, capturedAt: Date = Date()) {
+                isCorrection: Bool = false, eyesAligned: Bool? = nil, capturedAt: Date = Date()) {
         self.id = id
         self.pose = pose
         self.embedding = embedding
@@ -85,11 +93,12 @@ public struct QualityCapture: Codable, Equatable, Sendable {
         self.variant = variant
         self.occludesEyes = occludesEyes
         self.isCorrection = isCorrection
+        self.eyesAligned = eyesAligned
         self.capturedAt = capturedAt
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, pose, embedding, score, yaw, pitch, variant, occludesEyes, isCorrection, capturedAt
+        case id, pose, embedding, score, yaw, pitch, variant, occludesEyes, isCorrection, eyesAligned, capturedAt
     }
 
     /// Custom decode so a pre-#92 roster (no `variant` key) loads as a base capture (`nil`) with no
@@ -116,6 +125,9 @@ public struct QualityCapture: Codable, Equatable, Sendable {
         // roster loads with every capture as a sweep capture (the non-stricter base/occluded bar) with no
         // migration, exactly like `variant` and `occludesEyes`.
         isCorrection = try c.decodeIfPresent(Bool.self, forKey: .isCorrection) ?? false
+        // `eyesAligned` (Signal B, #282) decodes leniently the same way: absent -> `nil`, so a pre-#282 roster
+        // loads with the alignment path unrecorded (the honest "we don't know" value), with no migration.
+        eyesAligned = try c.decodeIfPresent(Bool.self, forKey: .eyesAligned)
     }
 
     /// Custom encode that OMITS `variant` for base captures, keeping the on-disk shape byte-identical
@@ -136,6 +148,9 @@ public struct QualityCapture: Codable, Equatable, Sendable {
         try c.encodeIfPresent(variant, forKey: .variant)
         if occludesEyes { try c.encode(occludesEyes, forKey: .occludesEyes) }
         if isCorrection { try c.encode(isCorrection, forKey: .isCorrection) }
+        // `eyesAligned` is OPTIONAL telemetry: only written when recorded (non-nil), so a capture that never
+        // measured it (a pre-#282 roster, or the recognition path) stays byte-identical to the old shape.
+        try c.encodeIfPresent(eyesAligned, forKey: .eyesAligned)
     }
 
     /// Whether this capture belongs to the mandatory no-glasses base set (the canonical recall path).
