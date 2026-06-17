@@ -80,4 +80,102 @@ final class BoxMergingTests: XCTestCase {
         XCTAssertEqual(byX.last?.leftEye, CGPoint(x: 102, y: 103))
         XCTAssertEqual(byX.last?.rightEye, CGPoint(x: 107, y: 103))
     }
+
+    func test_bestEyeDonor_rejectsAWrongFaceDonorThatMerelyOverlaps() {
+        // The CORE of the IMG_1844 cross. An eyeless kept box for face A needs eyes salvaged onto it.
+        // Two eye-carrying detections OVERLAP that kept box: face A's own (eyes inside the kept rect)
+        // and face B's neighbour (eyes OUTSIDE the kept rect, but the rects overlap ~0.6-0.98). The
+        // old overlap-first-match could graft face B's eyes; the fix must pick face A's, because only
+        // its eyes lie inside the kept box's rect.
+        let keptA = FaceBox(rect: CGRect(x: 0, y: 0, width: 100, height: 100))   // eyeless
+        let ownDonor = FaceBox(rect: CGRect(x: 2, y: 2, width: 96, height: 96),
+                               leftEye: CGPoint(x: 25, y: 40), rightEye: CGPoint(x: 70, y: 40))   // eyes in keptA
+        let wrongDonor = FaceBox(rect: CGRect(x: 40, y: 0, width: 100, height: 100),              // overlaps keptA
+                                 leftEye: CGPoint(x: 110, y: 40), rightEye: CGPoint(x: 130, y: 40)) // eyes OUTSIDE keptA
+
+        // Both donors overlap the kept box (the precondition that made the wrong one eligible).
+        XCTAssertGreaterThan(BoxMerging.iou(keptA.rect, ownDonor.rect), 0.4)
+        XCTAssertGreaterThanOrEqual(BoxMerging.ioMin(keptA.rect, wrongDonor.rect), 0.6)
+
+        // Order must not matter: try the wrong donor first AND the own donor first.
+        for candidates in [[wrongDonor, ownDonor], [ownDonor, wrongDonor]] {
+            let donor = BoxMerging.bestEyeDonor(for: keptA, among: candidates)
+            XCTAssertEqual(donor?.leftEye, ownDonor.leftEye, "picked the WRONG face's eyes")
+            XCTAssertEqual(donor?.rightEye, ownDonor.rightEye, "picked the WRONG face's eyes")
+        }
+    }
+
+    func test_bestEyeDonor_skipsSalvageWhenNoDonorEyesAreInsideTheKeptBox() {
+        // Fail-closed: if the only overlapping eye-carrier's eyes fall OUTSIDE the kept box (it's the
+        // neighbour, not this face), salvage is SKIPPED — better an unaligned square-margin crop (a
+        // likely "stranger", the safe direction) than another face's eyes grafted on.
+        let keptA = FaceBox(rect: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let wrongDonor = FaceBox(rect: CGRect(x: 40, y: 0, width: 100, height: 100),
+                                 leftEye: CGPoint(x: 110, y: 40), rightEye: CGPoint(x: 130, y: 40))
+        XCTAssertNil(BoxMerging.bestEyeDonor(for: keptA, among: [wrongDonor]))
+    }
+
+    func test_nonMaxSuppress_doesNotCrossEyesBetweenTwoFaces_acrossShuffles() {
+        // Integration-level reproduction of the IMG_1844 cross at the public NMS boundary. Two faces,
+        // each with its own eye-carrying detection plus several EYELESS recall boxes (tiled/rotation/
+        // secondary passes strip landmarks). The kept (largest) box per face is eyeless and must adopt
+        // ITS OWN face's eyes — never the neighbour's. The bug was order/timing dependent, so assert
+        // across many input shuffles.
+        let faceA_eyes = (left: CGPoint(x: 25, y: 40), right: CGPoint(x: 75, y: 40))
+        let faceB_eyes = (left: CGPoint(x: 165, y: 40), right: CGPoint(x: 215, y: 40))
+        let detA = FaceBox(rect: CGRect(x: 0, y: 0, width: 100, height: 100),
+                           leftEye: faceA_eyes.left, rightEye: faceA_eyes.right)
+        let detB = FaceBox(rect: CGRect(x: 140, y: 0, width: 100, height: 100),
+                           leftEye: faceB_eyes.left, rightEye: faceB_eyes.right)
+        // Eyeless recall boxes, slightly larger than each detection so each becomes the kept box.
+        let recallA = [FaceBox(rect: CGRect(x: -3, y: -3, width: 106, height: 106)),
+                       FaceBox(rect: CGRect(x: -2, y: -1, width: 104, height: 103))]
+        let recallB = [FaceBox(rect: CGRect(x: 137, y: -3, width: 106, height: 106)),
+                       FaceBox(rect: CGRect(x: 138, y: -1, width: 104, height: 103))]
+        let candidates = [detA, detB] + recallA + recallB
+
+        for shuffle in 0..<200 {
+            var ordered = candidates
+            ordered.shuffle()
+            let result = BoxMerging.nonMaxSuppress(ordered, iouThreshold: 0.4)
+            XCTAssertEqual(result.count, 2, "shuffle \(shuffle): expected 2 merged faces")
+            for box in result {
+                guard let le = box.leftEye, let re = box.rightEye else {
+                    XCTFail("shuffle \(shuffle): a merged box lost its eyes"); continue
+                }
+                let mid = CGPoint(x: (le.x + re.x) / 2, y: (le.y + re.y) / 2)
+                XCTAssertTrue(box.rect.contains(mid),
+                              "shuffle \(shuffle): box \(box.rect) holds eyes \(mid) from the OTHER face")
+                if box.rect.midX < 120 {   // face A side
+                    XCTAssertEqual(box.leftEye, faceA_eyes.left, "shuffle \(shuffle): face A crossed")
+                    XCTAssertEqual(box.rightEye, faceA_eyes.right, "shuffle \(shuffle): face A crossed")
+                } else {                   // face B side
+                    XCTAssertEqual(box.leftEye, faceB_eyes.left, "shuffle \(shuffle): face B crossed")
+                    XCTAssertEqual(box.rightEye, faceB_eyes.right, "shuffle \(shuffle): face B crossed")
+                }
+            }
+        }
+    }
+
+    func test_nonMaxSuppress_isDeterministicAcrossInputOrder() {
+        // The stable area-then-(minX,minY) tiebreaker means identical inputs always merge identically,
+        // regardless of input order — removing the run-to-run nondeterminism that masked the cross.
+        let detA = FaceBox(rect: CGRect(x: 0, y: 0, width: 100, height: 100),
+                           leftEye: CGPoint(x: 25, y: 40), rightEye: CGPoint(x: 75, y: 40))
+        let detB = FaceBox(rect: CGRect(x: 120, y: 0, width: 100, height: 100),
+                           leftEye: CGPoint(x: 145, y: 40), rightEye: CGPoint(x: 195, y: 40))
+        let recallA = FaceBox(rect: CGRect(x: -2, y: -2, width: 104, height: 104))
+        let recallB = FaceBox(rect: CGRect(x: 118, y: -2, width: 104, height: 104))
+        let candidates = [detA, detB, recallA, recallB]
+
+        let reference = BoxMerging.nonMaxSuppress(candidates, iouThreshold: 0.4)
+            .sorted { $0.rect.minX < $1.rect.minX }
+        for shuffle in 0..<100 {
+            var ordered = candidates
+            ordered.shuffle()
+            let result = BoxMerging.nonMaxSuppress(ordered, iouThreshold: 0.4)
+                .sorted { $0.rect.minX < $1.rect.minX }
+            XCTAssertEqual(result, reference, "shuffle \(shuffle): merge result depends on input order")
+        }
+    }
 }
