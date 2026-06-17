@@ -2241,7 +2241,16 @@ final class EnrolmentModelTests: XCTestCase {
 
     /// Drain pending `DispatchQueue.main.async` work so assertions see the published mirrors.
     private func drainMain() {
-        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        // Deterministically flush pending DispatchQueue.main.async work before asserting on @Published
+        // state (the frame path publishes subjectLockLost / windowingPose / thumbnails to main async).
+        // A fixed-time RunLoop pump (run(until: +0.02)) is NOT a guaranteed drain of the main queue: it
+        // won on an idle laptop but FLAKED on the loaded CI runner (subjectLockLost read as false, the
+        // crash-masked failure serialization later exposed). A FIFO sentinel is order-guaranteed — it runs
+        // AFTER every block already enqueued — and load-robust: it waits for completion, not a magic
+        // interval. (The model's main hops are leaf assignments, so one sentinel fully drains them.)
+        let drained = expectation(description: "main queue drained")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 2.0)
     }
 
     /// A controllable monotonic clock injected into the model's `now`, so best-of-window timing is
