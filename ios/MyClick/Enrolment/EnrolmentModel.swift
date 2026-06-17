@@ -178,6 +178,29 @@ struct WindowStat {
     var uplift: Double { best - seed }
 }
 
+/// One PER-LOOK set-cohesion readout (#282, Signal A): the look's display name (`"base"` for the no-glasses
+/// set, else the variant name), how many captures it holds, and that look's `SetQuality.cohesion` — the mean
+/// pairwise cosine over its captures, or nil for a look with fewer than two captures (no pair to measure; the
+/// UI shows "n/a"). A diagnostic instrument only — nothing here gates, thresholds, or steers capture; the
+/// on-screen readout is dev-gated (MYCLICK_DEVELOPER + the capture-quality toggle), the value carries no pixels.
+struct SetCohesionReadout: Identifiable {
+    var id: String { name }
+    let name: String
+    let count: Int
+    /// Mean pairwise cosine over this look's captures; nil for <2 captures.
+    let cohesion: Double?
+
+    /// A cohesion value rendered to three decimals, or "n/a" when nil (a look with fewer than two captures).
+    /// Shared formatting so the dev log line and the on-screen readout print the identical number.
+    static func fmt(_ value: Double?) -> String {
+        guard let value else { return "n/a" }
+        return String(format: "%.3f", value)
+    }
+
+    /// One readout as a plain "<name> 0.612" / "<name> n/a" line for the on-screen list.
+    var line: String { "\(name) \(Self.fmt(cohesion))" }
+}
+
 /// Continuous-harvest enrolment.
 ///
 /// The camera runs the whole time. Every live frame is checked (on the camera queue) for a single
@@ -290,6 +313,21 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// fresh arm (never-locked is not "lost" — no message into an empty room) and whenever the lock holds.
     /// Mirrored to main from the camera queue; display-only, never part of the capture decision.
     @Published private(set) var subjectLockLost: Bool = false
+
+    /// PER-LOOK set cohesion (#282, Signal A), computed once at `enterReview` over the banked embeddings and
+    /// published for the review screen's DEV-GATED readout — one entry per variant cluster (base + each
+    /// eyewear look), each with its capture count and mean pairwise cosine ("n/a" for a look with <2 captures).
+    /// Display/instrumentation only: no gate, no threshold, nothing here steers capture or matching. The view
+    /// only renders it behind MYCLICK_DEVELOPER + the "Capture quality readout" toggle (the same gate as the
+    /// existing capture-quality readout), so a public build never shows it. Empty until review is entered.
+    @Published private(set) var setCohesionPerLook: [SetCohesionReadout] = []
+
+    /// POOLED cross-look set cohesion (#282, Signal A): the mean pairwise cosine over EVERY banked capture
+    /// regardless of look — the secondary "how different are the looks" diagnostic that sits beneath the
+    /// per-look headline. nil for fewer than two banked captures. Computed once at `enterReview` from the same
+    /// banked embeddings as `setCohesionPerLook`; pooling is deliberately a SEPARATE number (it is NOT a mean
+    /// of the per-look means). Dev-gated display only, like its per-look companion.
+    @Published private(set) var pooledCohesion: Double?
 
     /// When recapturing an existing person, the id and name are fixed up front and the finished person
     /// reuses this id so the roster overwrites in place rather than creating a duplicate. nil for a
@@ -1543,9 +1581,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let banked = completedCaptures + Array(captures.values)
         lock.unlock()
         logSetCohesion(banked)
+        let cohesion = Self.perLookCohesion(banked)
+        let pooled = SetQuality.cohesion(banked)
         DispatchQueue.main.async {
             self.nudge = nil
             self.activeTargetPose = nil
+            self.setCohesionPerLook = cohesion
+            self.pooledCohesion = pooled
             self.phase = .review
         }
     }
@@ -1561,13 +1603,25 @@ final class EnrolmentModel: NSObject, ObservableObject {
         #if MYCLICK_DEVELOPER
         guard !captures.isEmpty else { return }
 
-        func fmt(_ value: Double?) -> String {
-            guard let value else { return "n/a" }
-            return String(format: "%.3f", value)
-        }
+        let perLook = Self.perLookCohesion(captures)
+            .map { "\($0.name)(n=\($0.count)):\(SetCohesionReadout.fmt($0.cohesion))" }
+            .joined(separator: " ")
 
-        // Per-LOOK clusters keyed by variant (nil == the base no-glasses set). Stable order: base first, then
-        // named variants alphabetically, so successive readouts line up.
+        // Pooled cross-look number over every banked capture.
+        let pooled = SetCohesionReadout.fmt(SetQuality.cohesion(captures))
+
+        windowLog.info(
+            "enrol-cohesion pooled(n=\(captures.count, privacy: .public)):\(pooled, privacy: .public) \(perLook, privacy: .public)"
+        )
+        #endif
+    }
+
+    /// Group a capture set into PER-LOOK cohesion readouts (#282, Signal A) — one entry per `variant` cluster
+    /// (nil == the base no-glasses look), each carrying its capture count and `SetQuality.cohesion` (nil for a
+    /// look with fewer than two captures, so the UI shows "n/a" rather than a fabricated number). Stable order:
+    /// base first, then named variants alphabetically, so successive readouts line up. Pure (no pixels, no I/O)
+    /// — shared by the dev log line and the dev-gated on-screen readout so the two never drift.
+    static func perLookCohesion(_ captures: [QualityCapture]) -> [SetCohesionReadout] {
         let byLook = Dictionary(grouping: captures, by: { $0.variant })
         let orderedKeys = byLook.keys.sorted { (a, b) in
             switch (a, b) {
@@ -1577,19 +1631,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
             case let (l?, r?): return l < r
             }
         }
-        let perLook = orderedKeys.map { key -> String in
+        return orderedKeys.map { key in
             let group = byLook[key] ?? []
-            let name = key ?? "base"
-            return "\(name)(n=\(group.count)):\(fmt(SetQuality.cohesion(group)))"
-        }.joined(separator: " ")
-
-        // Pooled cross-look number over every banked capture.
-        let pooled = fmt(SetQuality.cohesion(captures))
-
-        windowLog.info(
-            "enrol-cohesion pooled(n=\(captures.count, privacy: .public)):\(pooled, privacy: .public) \(perLook, privacy: .public)"
-        )
-        #endif
+            return SetCohesionReadout(name: key ?? "base",
+                                      count: group.count,
+                                      cohesion: SetQuality.cohesion(group))
+        }
     }
 
     /// DIRECTED terminal-via-exhaustion (item C): the harvest sweep has no active target left — every pose is

@@ -69,4 +69,29 @@ enum CompassGrid {
     static func companion(in slot: Slot) -> EnrolmentPose? {
         slot == centre ? centreCompanionPose : nil
     }
+
+    // MARK: - True-orientation display flip (#287)
+
+    /// The LEFT/RIGHT-mirrored slot for a pose, used ONLY by the grids that render STORED enrolment crops
+    /// (the person card and the in-session review grid). WHY (#287): the stored crops are now persisted in
+    /// TRUE (un-mirrored) orientation, but each capture's `pose` was classified from the MIRRORED front-camera
+    /// preview, where the yaw sign is flipped. So the geometric `slot(for:)` — derived from that mirror-era
+    /// pose label — places a crop in the column matching the MIRRORED gaze, putting an up-right crop top-right
+    /// when its true gaze is up-left. Mirroring the column here (`col -> 2 - col`; rows/pitch untouched, a
+    /// horizontal flip cannot move pitch) lands each true-orientation crop in the cell matching what the eye
+    /// actually sees. The crop pixels, embeddings, and stored pose labels are all CORRECT and unchanged — this
+    /// is pure on-screen placement. The LIVE capture overlay (`ConstellationOverlay`/`PoseConstellationLayout`)
+    /// must NOT use this: it rings the MIRRORED live preview and its placement is already correct.
+    static func mirroredSlot(for pose: EnrolmentPose) -> Slot {
+        let s = slot(for: pose)
+        return Slot(row: s.row, col: 2 - s.col)
+    }
+
+    /// The nine cell-owning looks in row-major reading order for the STORED-CROP grids — the same nine as
+    /// `orderedCellPoses`, but sorted by `mirroredSlot` so a LazyVGrid of three columns paints each true-
+    /// orientation crop in its L/R-flipped cell. Display ordering only (#287); identical contents to
+    /// `orderedCellPoses`, never used by the live capture overlay.
+    static let orderedCellPosesMirrored: [EnrolmentPose] = EnrolmentPose.allCases
+        .filter { $0 != centreCompanionPose }
+        .sorted { mirroredSlot(for: $0) < mirroredSlot(for: $1) }
 }

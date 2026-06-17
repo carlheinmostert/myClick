@@ -197,6 +197,10 @@ struct PersonDetailView: View {
     let onChange: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    // Injected over the same navigation stack as RosterListView (the app root provides it). Read ONLY to gate
+    // the developer per-look cohesion readout (#282) behind the "Capture quality readout" toggle; the UI that
+    // reads it is itself compiled out of release via MYCLICK_DEVELOPER, so a public build never touches it.
+    @EnvironmentObject private var settings: AppSettings
     @State private var editedName: String
     @FocusState private var nameFocused: Bool
 
@@ -290,6 +294,23 @@ struct PersonDetailView: View {
         editedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    #if MYCLICK_DEVELOPER
+    /// The DEV per-look set-cohesion readout (#282, Signal A) for THIS person: the person's stored captures
+    /// grouped by variant (the SHARED `EnrolmentModel.perLookCohesion`, so the card, the enrolment review, and
+    /// the dev log line all compute it identically), rendered as a headline ("Cohesion — base 0.612 · reading
+    /// glasses 0.588") with the POOLED cross-look number appended as a secondary diagnostic when more than one
+    /// look is on file. A look with fewer than two captures reads "n/a". nil when the person has no captures.
+    /// Display-only; only ever shown behind the dev gate.
+    private var cohesionReadout: String? {
+        let perLook = EnrolmentModel.perLookCohesion(person.captures)
+        guard !perLook.isEmpty else { return nil }
+        let headline = "Cohesion — " + perLook.map(\.line).joined(separator: " · ")
+        guard perLook.count > 1 else { return headline }
+        let pooled = SetCohesionReadout.fmt(SetQuality.cohesion(person.captures))
+        return headline + "\nAcross looks \(pooled)"
+    }
+    #endif
+
     var body: some View {
         List {
             Section("Name") {
@@ -331,6 +352,19 @@ struct PersonDetailView: View {
                     Text(PersonCardModel.captureBreakdown(person))
                         .font(.caption).foregroundStyle(.secondary)
                 }
+
+                // PER-LOOK set-cohesion readout (#282, Signal A), DEV-GATED exactly like the enrolment review's
+                // readout (MYCLICK_DEVELOPER + the "Capture quality readout" toggle). Computed from THIS person's
+                // stored captures via SetQuality.cohesion grouped by variant — one line per look ("Cohesion —
+                // base 0.612"), "n/a" for a look with fewer than two captures. No gate, no threshold, no
+                // blocking; a display-only number off the same RecognitionKit math the bench uses. Absent from
+                // release builds and off by default; the card is unchanged when off.
+                #if MYCLICK_DEVELOPER
+                if settings.showCaptureDebug, let cohesion = cohesionReadout {
+                    Text(cohesion)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                #endif
             }
 
             // THE COMPASS POSE-GRID (Carl item 53). One fixed 3x3 grid, chip-switched between looks. The
@@ -616,8 +650,13 @@ struct PersonDetailView: View {
     /// in its own slot. Laid out row-major (the law's reading order) over a three-column grid so the slots
     /// land exactly where the law places them.
     private var compassGrid: some View {
+        // STORED-CROP placement (#287): iterate the L/R-mirrored ordering so each true-orientation crop lands
+        // in the cell matching its real gaze (an up-right look sits top-LEFT). The crop, its embedding, and its
+        // stored pose label are unchanged — only the on-screen cell position is flipped, and only here on the
+        // stored-crop surfaces. Each cell still binds to the SAME pose whose crop it shows, so a tap to re-take
+        // targets exactly the look displayed (the flip moves the crop and its retake-target together).
         LazyVGrid(columns: Self.compassColumns, spacing: Self.compassSpacing) {
-            ForEach(CompassGrid.orderedCellPoses) { pose in
+            ForEach(CompassGrid.orderedCellPosesMirrored) { pose in
                 compassCell(pose: pose, set: selectedSet)
             }
         }
@@ -712,10 +751,12 @@ struct PersonDetailView: View {
         startScopedRecapture = true
     }
 
-    /// The stable accessibility identifier for a compass tile, naming its pose and its fixed slot so a rig
-    /// can frame-grab the compass and real-tap a specific cell (e.g. "compass-tile-left-r1c0").
+    /// The stable accessibility identifier for a compass tile, naming its pose and the slot it is ACTUALLY
+    /// drawn in so a rig can frame-grab the compass and real-tap a specific cell (e.g. "compass-tile-left-r1c2").
+    /// Uses the L/R-mirrored slot (#287) because this stored-crop grid places each true-orientation crop in its
+    /// mirrored cell — the identifier names where the tile really sits, not the un-flipped geometric slot.
     private static func tileIdentifier(pose: EnrolmentPose) -> String {
-        let slot = CompassGrid.slot(for: pose)
+        let slot = CompassGrid.mirroredSlot(for: pose)
         return "compass-tile-\(pose.name)-r\(slot.row)c\(slot.col)"
     }
 

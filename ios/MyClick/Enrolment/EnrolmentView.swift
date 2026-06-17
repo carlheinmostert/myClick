@@ -638,9 +638,14 @@ struct EnrolmentView: View {
             // surfaces. (Before this, the grid iterated raw pose order, which put Front top-left and
             // scattered the rest.) The frontal `smile` rides below the compass as its companion tile, since
             // a 3x3 holds the nine angular cells and the smile is the tenth, frontal, look.
+            // The review grid renders STORED true-orientation snapshots, so it adopts the L/R-MIRRORED ordering
+            // (#287): each crop lands in the cell matching its real gaze (an up-right look sits top-LEFT), the
+            // same flip the person card uses, so the two stored-crop surfaces agree. The crop, its stored pose
+            // label, and the tap-to-expand/retake binding are unchanged — only the cell position is flipped, and
+            // only on this stored-crop surface; the live capture overlay keeps its un-flipped mirror-matched ring.
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
                       spacing: 14) {
-                ForEach(CompassGrid.orderedCellPoses) { pose in
+                ForEach(CompassGrid.orderedCellPosesMirrored) { pose in
                     ReviewThumb(pose: pose,
                                 review: reviewSnapshot(for: pose),
                                 devStat: selectedSetIsActive ? devWindowStat(for: pose) : nil) {
@@ -680,6 +685,18 @@ struct EnrolmentView: View {
             #if MYCLICK_DEVELOPER
             if settings.showCaptureDebug, let summary = windowSummary {
                 Text(summary)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            // PER-LOOK set-cohesion readout (#282, Signal A) — behind the SAME gate as the capture-quality
+            // readout (MYCLICK_DEVELOPER + the "Capture quality readout" toggle). One line per look ("Cohesion
+            // — base 0.612"), plus a pooled cross-look number as a secondary "how different are the looks"
+            // diagnostic. No gate, no threshold, no blocking — a display-only number off the model's already-
+            // computed per-look readout. Off by default and absent from release; the review screen is unchanged
+            // when off.
+            if settings.showCaptureDebug, let cohesion = cohesionReadout {
+                Text(cohesion)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -988,6 +1005,20 @@ struct EnrolmentView: View {
         let avgUplift = uplifts.reduce(0, +) / uplifts.count   // integer-point average
         let bestUplift = uplifts.max() ?? 0
         return "\(improvedCount) of \(stats.count) better than first frame - avg +\(avgUplift), best +\(bestUplift)"
+    }
+
+    /// The DEV per-look set-cohesion readout (#282, Signal A): the model's per-look numbers as a headline
+    /// ("Cohesion — base 0.612 · reading glasses 0.588"), with the POOLED cross-look number appended as a
+    /// secondary "how different are the looks" diagnostic when more than one look is on file. nil before review
+    /// is entered (no numbers yet). A look with fewer than two captures reads "n/a". Display-only; the value is
+    /// computed once by the model at review entry and only ever shown behind the dev gate.
+    private var cohesionReadout: String? {
+        let perLook = model.setCohesionPerLook
+        guard !perLook.isEmpty else { return nil }
+        let headline = "Cohesion — " + perLook.map(\.line).joined(separator: " · ")
+        guard perLook.count > 1 else { return headline }
+        let pooled = SetCohesionReadout.fmt(model.pooledCohesion)
+        return headline + "\nAcross looks \(pooled)"
     }
     #endif
 
