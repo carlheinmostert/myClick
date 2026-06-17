@@ -190,6 +190,11 @@
           "file": "docs/adr/0008-pocket-metadata-per-item-sidecars.md",
           "title": "ADR-0008: Pocket metadata as per-item sealed sidecars",
           "desc": "Retires the monolithic store journal in favour of one sealed metadata sidecar per item (`<id>.meta.enc`), so pocket writes never contend and the serial write bottleneck (#247) is gone. Same keys, same crypto-shred; amends ADR-0006 and PROTOCOL §8.8/§8.9."
+        },
+        {
+          "file": "docs/adr/0009-front-camera-preview-only-mirroring-and-enrolment-quality-instrumentation.md",
+          "title": "ADR 0009 — Front-camera preview-only mirroring + enrolment-quality instrumentation",
+          "desc": "Front camera now mirrors only the live PREVIEW; stored/embedded frames (Mode-A still, enrolment crop/embedding/sidecar/snapshot) are TRUE orientation, produced by flip-then-re-detect. Forward-only: existing front-camera enrolments are stale and need re-enrolment (a flip is not a MobileFaceNet isometry). Supersedes the front-camera mirror of ADR-0002. Adds dev-only enrolment-quality instrumentation (per-capture eyesAligned, SetQuality.cohesion) — gate deferred until calibrated on post-#287 bench data. PROTOCOL.md unchanged. #287/#282, PR #289."
         }
       ]
     },
