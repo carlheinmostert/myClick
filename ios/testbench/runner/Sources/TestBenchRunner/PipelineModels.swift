@@ -26,10 +26,17 @@ struct FaceResult: Codable {
     /// `nil` for an embed-failed face (no probe to score) and for sidecars written before this
     /// field existed.
     let tierScores: [PersonTierScores]?
+    /// PER-CAPTURE diagnostic: this probe face's cosine against EVERY enrolled capture in the roster,
+    /// each tagged with the capture's pose label / head angle / enrolment quality. Pure analysis
+    /// telemetry — it never feeds a decision (the matcher reads only `tierScores`/`bestScore`). Lets
+    /// the bench enumerate "the top-N enrolled poses this face matched, and by how much" for tuning
+    /// enrolment coverage. `nil` for an embed-failed face and for older sidecars.
+    let poseScores: [PoseScore]?
 
     init(box: [Double], decision: String, score: Double, name: String?,
          bestPerson: String? = nil, bestScore: Double = -1,
-         tierScores: [PersonTierScores]? = nil) {
+         tierScores: [PersonTierScores]? = nil,
+         poseScores: [PoseScore]? = nil) {
         self.box = box
         self.decision = decision
         self.score = score
@@ -37,12 +44,13 @@ struct FaceResult: Codable {
         self.bestPerson = bestPerson
         self.bestScore = bestScore
         self.tierScores = tierScores
+        self.poseScores = poseScores
     }
 
     // Custom decoding so sidecars written before bestPerson/bestScore/tierScores existed still parse
     // (the VerdictServer re-reads old run sidecars to rebuild its hash index).
     enum CodingKeys: String, CodingKey {
-        case box, decision, score, name, bestPerson, bestScore, tierScores
+        case box, decision, score, name, bestPerson, bestScore, tierScores, poseScores
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -53,7 +61,22 @@ struct FaceResult: Codable {
         bestPerson = try c.decodeIfPresent(String.self, forKey: .bestPerson)
         bestScore = try c.decodeIfPresent(Double.self, forKey: .bestScore) ?? -1
         tierScores = try c.decodeIfPresent([PersonTierScores].self, forKey: .tierScores)
+        poseScores = try c.decodeIfPresent([PoseScore].self, forKey: .poseScores)
     }
+}
+
+/// One probe face's cosine against ONE enrolled capture, with that capture's pose metadata so the
+/// bench can name the pose ("lauren / right, yaw +0.40"). Diagnostic only — see `FaceResult.poseScores`.
+struct PoseScore: Codable {
+    let person: String
+    let pose: String          // EnrolmentPose name, e.g. "straight" / "left" / "right"
+    let variant: String?      // eyewear pass (nil = bare base set)
+    let occludesEyes: Bool
+    let isCorrection: Bool
+    let yaw: Double           // Vision head-pose at capture (radians)
+    let pitch: Double
+    let enrolQuality: Double  // the capture's faceCaptureQuality (-1 when unknown/legacy)
+    let cosine: Double        // this probe's cosine similarity to the capture
 }
 
 struct PhotoSidecar: Codable {

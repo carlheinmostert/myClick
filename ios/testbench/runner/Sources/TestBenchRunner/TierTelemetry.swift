@@ -27,14 +27,22 @@ struct PersonTierScores: Codable {
 /// kernel SEQUENTIALLY (`faces.map` / `merged.map`), and a face whose crop/embed fails never reaches
 /// `match()` — so call order equals engine face order with embed-failed faces skipped, which is
 /// exactly how `attachTierScores` (EngineDriver) re-joins them.
+/// Everything recorded for one `match()` call: the tier sufficient statistics (decision replay) plus
+/// the per-capture pose cosines (analysis only).
+struct ProbeTelemetry {
+    let tiers: [PersonTierScores]
+    let poses: [PoseScore]
+}
+
 final class MatchTierRecorder {
-    private(set) var calls: [[PersonTierScores]] = []
-    func record(_ entry: [PersonTierScores]) { calls.append(entry) }
+    private(set) var calls: [ProbeTelemetry] = []
+    func record(_ entry: ProbeTelemetry) { calls.append(entry) }
 }
 
 /// The production pipeline plus tier-telemetry recording. Detection, embedding, and matching all
 /// delegate to the wrapped pipeline unchanged; the only addition is the per-probe `ClassBests`
-/// snapshot, computed with RecognitionKit's own `Matcher.classBests` (no bench-side cosine math).
+/// snapshot, computed with RecognitionKit's own `Matcher.classBests` (no bench-side cosine math),
+/// plus a per-capture cosine list for pose-level diagnostics (also RecognitionKit's own cosine).
 struct TierRecordingPipeline: RecognitionPipeline {
     let inner: RecognitionPipeline
     let recorder: MatchTierRecorder
@@ -42,9 +50,25 @@ struct TierRecordingPipeline: RecognitionPipeline {
     func detectFaces(in image: CGImage) throws -> [FaceBox] { try inner.detectFaces(in: image) }
     func embed(face: CGImage) throws -> Embedding { try inner.embed(face: face) }
     func match(_ embedding: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
-        recorder.record(roster.map {
+        let tiers = roster.map {
             PersonTierScores(name: $0.name, bests: Matcher.classBests(of: embedding, for: $0))
-        })
+        }
+        var poses: [PoseScore] = []
+        for person in roster {
+            for capture in person.captures {
+                poses.append(PoseScore(
+                    person: person.name,
+                    pose: capture.pose,
+                    variant: capture.variant,
+                    occludesEyes: capture.occludesEyes,
+                    isCorrection: capture.isCorrection,
+                    yaw: capture.yaw,
+                    pitch: capture.pitch,
+                    enrolQuality: capture.score,
+                    cosine: embedding.cosineSimilarity(to: capture.embedding)))
+            }
+        }
+        recorder.record(ProbeTelemetry(tiers: tiers, poses: poses))
         return inner.match(embedding, against: roster)
     }
 }

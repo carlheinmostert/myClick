@@ -91,7 +91,7 @@ func runViewfinderPipeline(
         throw PipelineError.cannotLoadImage(imageURL)
     }
     return facesInStableOrder(attachTierScores(faces, recorder: recorder).map {
-        faceResult($0.face, tierScores: $0.tiers, in: raw, orientation: orientation)
+        faceResult($0.face, tierScores: $0.tiers, poseScores: $0.poses, in: raw, orientation: orientation)
     })
 }
 
@@ -109,7 +109,7 @@ func runPostShutterPipeline(
         throw PipelineError.cannotLoadImage(imageURL)
     }
     return facesInStableOrder(attachTierScores(faces, recorder: recorder).map {
-        faceResult($0.face, tierScores: $0.tiers, in: raw, orientation: orientation)
+        faceResult($0.face, tierScores: $0.tiers, poseScores: $0.poses, in: raw, orientation: orientation)
     })
 }
 
@@ -119,13 +119,14 @@ func runPostShutterPipeline(
 /// sweep already honours via its `-1` bestScore / missing tier stats).
 private func attachTierScores(_ faces: [RecognizedFace],
                               recorder: MatchTierRecorder)
-    -> [(face: RecognizedFace, tiers: [PersonTierScores]?)] {
+    -> [(face: RecognizedFace, tiers: [PersonTierScores]?, poses: [PoseScore]?)] {
     var next = 0
     return faces.map { face in
-        if face.embedFailed { return (face, nil) }
-        guard next < recorder.calls.count else { return (face, nil) }   // defensive; should not happen
+        if face.embedFailed { return (face, nil, nil) }
+        guard next < recorder.calls.count else { return (face, nil, nil) }   // defensive; should not happen
         defer { next += 1 }
-        return (face, recorder.calls[next])
+        let call = recorder.calls[next]
+        return (face, call.tiers, call.poses)
     }
 }
 
@@ -137,6 +138,7 @@ private func attachTierScores(_ faces: [RecognizedFace],
 /// from the raw image + orientation so we never have to re-render the upright pixels.
 private func faceResult(_ face: RecognizedFace,
                         tierScores: [PersonTierScores]?,
+                        poseScores: [PoseScore]?,
                         in raw: CGImage,
                         orientation: CGImagePropertyOrientation) -> FaceResult {
     let (uw, uh) = uprightSize(rawWidth: raw.width, rawHeight: raw.height, orientation: orientation)
@@ -154,7 +156,8 @@ private func faceResult(_ face: RecognizedFace,
                       name: face.personName,
                       bestPerson: face.bestPersonName,
                       bestScore: face.bestScore,
-                      tierScores: tierScores)
+                      tierScores: tierScores,
+                      poseScores: poseScores)
 }
 
 /// Orders detected faces by position so a face's array index is a STABLE identity
