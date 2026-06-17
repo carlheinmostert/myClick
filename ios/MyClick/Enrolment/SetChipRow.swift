@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The SHARED capture-set chip selector: one chip per labelled set — "Bare" first, then each named
 /// eyewear variant — with selection read via fill/weight, never colour (house rule). One component, two
-/// surfaces (the `PoseConstellationLayout` pattern): the in-session review's set selector and the person
+/// surfaces (the `CompassGrid` shared-law pattern): the in-session review's set selector and the person
 /// card's set switcher (device-feedback item 8's card-chips unification) — extracted so the
 /// one-gesture-everywhere promise can never drift between them.
 ///

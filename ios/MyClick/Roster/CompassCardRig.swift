@@ -79,9 +79,10 @@ private final class CompassCardRigModel: ObservableObject {
     @Published var personY: EnrolledPerson?
 
     /// The poses Person X has on file — a deliberately PARTIAL bare set so the compass shows both captured
-    /// and greyed slots: the cardinals and one diagonal are filled; the other three diagonals are MISSING
-    /// (greyed). The smile is omitted too, so the centre shows Front alone.
-    private static let xPoses: [EnrolmentPose] = [.straight, .left, .right, .up, .down, .downLeft]
+    /// and greyed slots: the cardinals, one diagonal, AND the frontal smile are filled; the other three
+    /// diagonals are MISSING (greyed). The smile is included so the rig shows the dedicated row-4-centre smile
+    /// tile FILLED (its own tile now, no longer peeking behind the centre).
+    private static let xPoses: [EnrolmentPose] = [.straight, .left, .right, .up, .down, .downLeft, .smile]
 
     /// Person Y's bare set and its "reading glasses" variant set — enough of each to make the two-look chip
     /// switch meaningful when the rig taps onto Y.
@@ -113,7 +114,7 @@ private final class CompassCardRigModel: ObservableObject {
             let xCaptures = Self.xPoses.enumerated().map { idx, pose in
                 Self.capture(pose: pose, variant: nil, seed: Float(idx + 1))
             }
-            var x = EnrolledPerson(name: "Compass X", captures: xCaptures)
+            let x = EnrolledPerson(name: "Compass X", captures: xCaptures)
 
             // Person Y: bare set + a "reading glasses" variant set.
             let yBase = Self.yBasePoses.enumerated().map { idx, pose in

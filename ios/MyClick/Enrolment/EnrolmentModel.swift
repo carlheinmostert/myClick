@@ -83,11 +83,12 @@ enum EnrolmentPose: Int, CaseIterable, Identifiable {
         }
     }
 
-    /// The cell's position on the unit constellation, with the live face at the origin: x grows RIGHT, y
-    /// grows DOWN (SwiftUI screen convention). The angular cells sit on a 3x3 lattice around the face;
-    /// `straight` and `smile` are both frontal — `straight` sits at the centre and `smile` is nudged just
-    /// below-centre so the two frontal cells never overlap in the ring. Used only by the constellation UI to
-    /// pin each thumbnail at the angle it represents; it does not feed any capture decision.
+    /// The cell's geometric position on the unit lattice, with the live face at the origin: x grows RIGHT, y
+    /// grows DOWN (SwiftUI screen convention). The nine angular cells sit on a 3x3 lattice around the centre;
+    /// `CompassGrid.slot(for:)` derives each angular cell's grid slot from this. `straight` and `smile` are
+    /// both frontal (the smile keeps its small below-centre nudge here for completeness), but the grids place
+    /// the smile via its DEDICATED row-4-centre tile (`CompassGrid.smileSlot`), not this offset. Geometry
+    /// only; it does not feed any capture decision.
     var unitOffset: CGPoint {
         switch self {
         case .straight:  return CGPoint(x: 0,  y: 0)

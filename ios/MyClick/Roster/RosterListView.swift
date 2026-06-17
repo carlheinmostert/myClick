@@ -655,9 +655,21 @@ struct PersonDetailView: View {
         // stored pose label are unchanged — only the on-screen cell position is flipped, and only here on the
         // stored-crop surfaces. Each cell still binds to the SAME pose whose crop it shows, so a tap to re-take
         // targets exactly the look displayed (the flip moves the crop and its retake-target together).
-        LazyVGrid(columns: Self.compassColumns, spacing: Self.compassSpacing) {
-            ForEach(CompassGrid.orderedCellPosesMirrored) { pose in
-                compassCell(pose: pose, set: selectedSet)
+        VStack(spacing: Self.compassSpacing) {
+            LazyVGrid(columns: Self.compassColumns, spacing: Self.compassSpacing) {
+                ForEach(CompassGrid.orderedCellPosesMirrored) { pose in
+                    compassCell(pose: pose, set: selectedSet)
+                }
+            }
+            // The frontal smile's DEDICATED tile, row 4 centre — directly below the 3x3 (its own tile per
+            // CompassGrid, never co-resident with the centre). Centre-column, so the #287 L/R mirror is a no-op
+            // on it; it sits centre here exactly as it does on the live + review grids. Same per-tile recapture
+            // tap as every other cell.
+            HStack {
+                Spacer()
+                compassCell(pose: CompassGrid.smilePose, set: selectedSet)
+                    .frame(width: Self.compassCellSide)
+                Spacer()
             }
         }
     }
@@ -665,9 +677,9 @@ struct PersonDetailView: View {
     /// One compass cell, well-sized, state carried by shape/fill alone — no colour (house rule):
     ///   - CONTESTED (both §4.7 seats held): the enrolled sweep crop in front, the taught crop peeking
     ///     behind it (the #219 stacked peek, kept INSIDE the grid). Tap -> the two-up.
-    ///   - CAPTURED (one seat): the stored crop. The CENTRE cell additionally peeks the frontal `smile`
-    ///     companion behind the Front crop when a smile is on file (the tenth, frontal, look rides the
-    ///     centre rather than claiming a tenth cell — `CompassGrid.companion`). Tap -> per-tile recapture.
+    ///   - CAPTURED (one seat): the stored crop. The frontal `smile` is no longer peeked behind the centre —
+    ///     it owns its own dedicated row-4-centre tile (`CompassGrid.smilePose`), drawn beneath the 3x3. Tap
+    ///     -> per-tile recapture.
     ///   - GREYED (uncaptured / irrelevant): a dimmed dashed placeholder in its correct slot, so the grid
     ///     never re-flows. A tap re-records the set so the look can be filled.
     @ViewBuilder
@@ -676,10 +688,6 @@ struct PersonDetailView: View {
                                                 variant: set.variant, isCorrection: false)
         let taught = PersonCardModel.seatCapture(in: person.captures, pose: pose.name,
                                                  variant: set.variant, isCorrection: true)
-        let companion = CompassGrid.companion(in: CompassGrid.slot(for: pose)).flatMap { companionPose in
-            PersonCardModel.seatCapture(in: person.captures, pose: companionPose.name,
-                                        variant: set.variant, isCorrection: false)
-        }
         Group {
             if let sweep, let taught {
                 // CONTESTED CELL: the sweep is the face of the cell, the taught look's card edge behind it
@@ -705,15 +713,12 @@ struct PersonDetailView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(pose.label): enrolled look with a taught look behind it. Tap to see both.")
             } else if let solo = sweep ?? taught, let sidecar = crops[solo.id] {
-                // CAPTURED CELL: one tap re-takes just this look (per-tile recapture, item 53). The centre
-                // peeks the smile companion behind the Front crop when one is on file.
+                // CAPTURED CELL: one tap re-takes just this look (per-tile recapture, item 53). The frontal
+                // smile has its own row-4-centre tile now, so the centre no longer peeks it behind Front.
                 Button {
                     recaptureTile(pose)
                 } label: {
                     ZStack {
-                        if let companion, let companionSidecar = crops[companion.id] {
-                            cropCard(companionSidecar, side: Self.compassCellSide).offset(x: 5, y: 5)
-                        }
                         cropCard(sidecar, side: Self.compassCellSide)
                     }
                     // This look's stored quality score (item 2), the SAME neutral badge the in-session review's
