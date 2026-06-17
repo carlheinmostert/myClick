@@ -7,6 +7,13 @@
       "resolved": false,
       "text": "GT: 2 -- her face (top) + a small background detection at top-right (~0.39% area, possibly a reflection / background person). The foreground BOOT is correctly NOT detected (no foot FP, re: #127). Confirm whether the 2nd box is a real face or a false positive.",
       "ts": "2026-06-09T02:34:10Z"
+    },
+    {
+      "author": "claude",
+      "id": "c2-2026-06-09T14:11:33Z",
+      "resolved": false,
+      "text": "Re-score after your edit (lauren + 1 stranger): lauren detected at 0.330 (best-match lauren), the other face is a true stranger at 0.264 (best gem). Same pattern as C12 \u2014 lauren under-recognised in a turned/looking-down pose. Detection is fine; it's a recognition-score miss -> re-enroll lauren in these poses.",
+      "ts": "2026-06-09T14:11:33Z"
     }
   ],
   "photo": "IMG_2140.HEIC",

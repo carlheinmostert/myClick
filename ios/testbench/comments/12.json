@@ -7,6 +7,13 @@
       "resolved": false,
       "text": "GT: 1 stranger -- woman in a red hoodie at a cafe, looking down at a laptop. Real face, correctly obscured. Possibly the same person as Cases 9/13 -- confirm identity (if a roster member, this is a recall miss).",
       "ts": "2026-06-09T02:34:10Z"
+    },
+    {
+      "author": "claude",
+      "id": "c2-2026-06-09T14:11:33Z",
+      "resolved": false,
+      "text": "Re-score after your edit (lauren expected): lauren IS detected here but recognised at only 0.327 (below the 0.40 threshold) -> a RECOGNITION-quality miss, not a detection gap. YuNet ON also misses her, so a detector won't help. Lever = enrollment: she's at 0.33 (vs Adams 0.22), so a few good 'looking-down / 3-4 turned' captures of lauren would likely pull her over 0.40.",
+      "ts": "2026-06-09T14:11:33Z"
     }
   ],
   "photo": "IMG_2139.HEIC",
