@@ -117,8 +117,8 @@
       <div class="note">A face found inside a patch is kept only if it is at least this fraction of the patch's short side.</div>
 
       <div class="presets">
-        <button id="pCur" data-tip="pCur">Current (grid 3, floor 0.15)</button>
-        <button id="pTuned" data-tip="pTuned">Tuned (grid 5, floor 0.06)</button>
+        <button id="pCur" data-tip="pCur">Before (grid 3, floor 0.15)</button>
+        <button id="pTuned" data-tip="pTuned">Shipped (grid 5, floor 0.06)</button>
       </div>
     </div>
 
@@ -247,8 +247,8 @@ function draw(){
   found_.textContent = found;
   const totalDetectable = FACES.filter(f=>f.type!=='profile').length; // 5
   let story;
-  if(G===3 && Math.abs(thr-0.15)<0.005) story = `This is the shipped setting. Only the 2 big foreground faces survive — the 3 small TV faces are below the 15% line, and the 2 profile faces are never found. (This is the bug you flagged on case 8.)`;
-  else if(G===5 && Math.abs(thr-0.06)<0.005) story = `The tuned setting. The 3 small TV faces now clear the 6% line, so detections go 2 → 5 — exactly the three faces you flagged. The 2 profile faces still need a second detector.`;
+  if(G===3 && Math.abs(thr-0.15)<0.005) story = `The old setting (before the fix). Only the 2 big foreground faces survive — the 3 small TV faces are below the 15% line, and the 2 profile faces are never found. (This is the bug flagged on case 8.)`;
+  else if(G===5 && Math.abs(thr-0.06)<0.005) story = `The shipped setting. The 3 small TV faces now clear the 6% line, so detections go 2 → 5 — exactly the three faces flagged. The 2 profile faces still need a second detector.`;
   else if(found===2) story = `Still only the 2 big faces. The small TV faces haven't cleared the floor yet.`;
   else story = `${found} of ${totalDetectable} findable faces detected. (The other ${7-totalDetectable} are profile faces no amount of tiling/floor will catch.)`;
   story_.textContent = story;
@@ -296,10 +296,10 @@ const TIPS = {
     "How finely the photo is chopped into overlapping detection tiles (small patches the detector scans one at a time). 1 = full frame only, no tiles. 3 = a 3×3 grid of patches; 5 = a 5×5 grid. Tiles overlap by 20% (OVERLAP, so a face straddling a tile edge isn't sliced in half). A finer grid makes each tile smaller, so the same small face fills a bigger share of it — but that's a gentle lever, not the real fix." },
   floor: { title:"Floor — minFaceRatioInTile", body:
     "minFaceRatioInTile is the smallest fraction of a tile's short side (the shorter of the patch's width and height, in pixels) a face must fill to be trusted and kept. A face found inside a tile that's narrower than this is treated as noise and thrown away. 0.15 = the face must fill at least 15% of the tile's short side; 0.06 = only 6%. The TV faces fill ~7–11%, so the old 0.15 line rejected them and 0.06 keeps them. This is the real lever that fixed case 8." },
-  pCur: { title:"Preset — Current (shipped) setting", body:
-    "Sets Grid = 3 and Floor (minFaceRatioInTile) = 0.15 — the setting that shipped. Only the 2 big foreground faces survive: the 3 small faces on the TV are below the 0.15 line, and the 2 profile faces (faces turned side-on) are never found at all. This is the bug flagged on case 8." },
-  pTuned: { title:"Preset — Tuned setting", body:
-    "Sets Grid = 5 and Floor (minFaceRatioInTile) = 0.06. The 3 small TV faces now clear the 0.06 line, so detections go 2 → 5 — exactly the three faces flagged. The 2 profile faces still need a second detector; no grid or floor setting will catch a side-on face." },
+  pCur: { title:"Preset — Before (old) setting", body:
+    "Sets Grid = 3 and Floor (minFaceRatioInTile) = 0.15 — the setting before the fix. Only the 2 big foreground faces survive: the 3 small faces on the TV are below the 0.15 line, and the 2 profile faces (faces turned side-on) are never found at all. This is the bug flagged on case 8." },
+  pTuned: { title:"Preset — Shipped setting", body:
+    "Sets Grid = 5 and Floor (minFaceRatioInTile) = 0.06 — the setting that now ships. The 3 small TV faces clear the 0.06 line, so detections go 2 → 5 — exactly the three faces flagged. The 2 profile faces still need a second detector; no grid or floor setting will catch a side-on face." },
   readout: { title:"Detected count", body:
     "How many of the 7 faces in the scene the detector currently keeps, given the Grid and Floor settings. 2 big foreground faces are always kept by the full-frame pass (the detector scanning the whole image at once); the 3 small TV faces are kept only if they clear the floor; the 2 profile faces (side-on faces) are never found by Vision (Apple's image-analysis framework)." },
   legKept: { title:"Kept — obscured (the safe outcome)", body:

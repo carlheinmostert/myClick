@@ -99,6 +99,12 @@
           "badge": "recovered"
         },
         {
+          "file": "docs/recognition-techniques-to-consider.md",
+          "title": "Techniques to consider",
+          "desc": "A working note (2026-06-17) on where the detection/recognition pipeline is strong and what is worth adding next, framed by the fail-closed asymmetry (a missed face leaks; over-blur is safe). Ranked: finish landmark alignment, fill the dual-engine seam (YuNet/SCRFD), quality-gate the embedder, and the children-specific accuracy question (child-vs-child false-accept validation, AdaFace as the upgrade target). Plus what NOT to add (liveness, body re-ID, cloud).",
+          "badge": "note"
+        },
+        {
           "file": "docs/explainers/detection-tiling-explainer.html",
           "title": "Detection tiling & ratio",
           "desc": "Interactive simulator of tiled face detection and the minFaceRatioInTile floor (test case 8). Drag the grid and floor sliders and watch faces turn green when they're kept (obscured) or red when the floor throws them away (a face left unobscured — the risk). Dark house style; calibrated to the real bench result."
