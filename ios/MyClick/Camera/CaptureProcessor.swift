@@ -2,6 +2,9 @@
 import Foundation
 import CoreGraphics
 import RecognitionKit
+#if MYCLICK_DEVELOPER
+import os   // DEV-ONLY: crop-fallback-rate probe logger (issue #274); not linked in a public build.
+#endif
 
 /// The rigorous, NON-real-time shutter pipeline (spec sections 4-5). Delegates ALL detection and the
 /// per-face embed -> match decision to the shared `RecognitionEngine` (the one place the detect/crop/
@@ -78,6 +81,18 @@ struct CaptureProcessor {
     /// viewfinder shares. The processor keeps only its app-only bits (head fallback, ReviewItem).
     private let engine: RecognitionEngine
 
+    #if MYCLICK_DEVELOPER
+    /// DEV-ONLY structured logger for the recognition crop-fallback-rate probe (issue #274). One line
+    /// per processed capture records how many detected faces took the eye-landmark ALIGNED crop vs the
+    /// square-margin FALLBACK (the cratering path), so the TRUE on-device fallback rate can be read from
+    /// device logs and compared to the macOS-Vision bench figure (~36% fallback on group/distant shots).
+    /// COUNTS / RATES ONLY — no images, no embeddings, no names, no PII — and the whole channel is
+    /// compiled out of release via `MYCLICK_DEVELOPER`. This is INSTRUMENTATION ONLY: it observes the
+    /// `eyesAligned` flag the engine already produces and never touches the alignment/crop/fallback
+    /// decision, which is the deferred #274 fix.
+    private static let alignmentProbeLog = Logger(subsystem: "camera.myclick.ios", category: "recognition")
+    #endif
+
     init(detector: any TiledFaceDetecting = TiledFaceDetector(),
          pipeline: RecognitionPipeline,
          baseDetector: FaceDetector = FaceDetector(),
@@ -128,6 +143,28 @@ struct CaptureProcessor {
                                                       recentLiveBoxes: recentLiveBoxes,
                                                       temporalUnionEnabled: temporalUnionEnabled)
         else { return nil }
+
+        #if MYCLICK_DEVELOPER
+        // DEV-ONLY crop-fallback-rate probe (issue #274). The matcher crops each face either eye-landmark
+        // ALIGNED (the canonical ArcFace framing the 0.40 threshold is calibrated for) or via the
+        // square-margin FALLBACK when no eyes are found — and the fallback's match score craters. The
+        // engine already carries the per-face choice on `eyesAligned`; we only OBSERVE and log the
+        // aggregate here. `eyesAligned == nil` means no crop was produced at all (embed failed / no
+        // alignment) — counted separately as `noCrop` so it never skews the aligned-vs-fallback rate.
+        // COUNTS / RATES ONLY — no pixels, no embeddings, no names. INSTRUMENTATION ONLY: nothing here
+        // changes the crop / alignment / fallback decision (that is the deferred #274 fix).
+        let totalFaces = recognized.count
+        let aligned = recognized.lazy.filter { $0.eyesAligned == true }.count
+        let fellBack = recognized.lazy.filter { $0.eyesAligned == false }.count
+        let noCrop = recognized.lazy.filter { $0.eyesAligned == nil }.count
+        // Rate is over the faces that DID produce a crop (aligned + fellBack); a noCrop face never chose a
+        // path. Guard the zero-denominator case so an all-noCrop or face-free capture logs 0, not NaN.
+        let cropped = aligned + fellBack
+        let fallbackRate = cropped > 0 ? Double(fellBack) / Double(cropped) : 0
+        Self.alignmentProbeLog.info(
+            "recog-crop-fallback faces=\(totalFaces, privacy: .public) aligned=\(aligned, privacy: .public) fellBack=\(fellBack, privacy: .public) noCrop=\(noCrop, privacy: .public) fallbackRate=\(fallbackRate, format: .fixed(precision: 2), privacy: .public)"
+        )
+        #endif
 
         // Whole-capture "recognition unavailable" detection (issue #59): when there WAS at least one
         // detected face but EVERY one failed to embed, the embedding pipeline is wholly down (e.g. the
