@@ -36,6 +36,7 @@ if os.path.exists(manifest):
 
 rows = []
 total_faces = total_rec = 0
+total_aligned = total_fallback = total_unknown = 0
 for f in sorted(glob.glob(os.path.join(run, "*.json"))):
     if os.path.basename(f) == "manifest.json":
         continue
@@ -47,15 +48,25 @@ for f in sorted(glob.glob(os.path.join(run, "*.json"))):
         continue  # skip sweep.json / non-face sidecars
     rec = 0
     parts = []
+    photo_fb = 0
     for x in ps:
         name = x.get("name") or x.get("bestPerson")
         score = x.get("score") or x.get("bestScore") or 0.0
+        align = x.get("eyesAligned")
+        if align is True:
+            total_aligned += 1
+        elif align is False:
+            total_fallback += 1
+            photo_fb += 1
+        else:
+            total_unknown += 1
+        tag = " [FALLBACK]" if align is False else ""
         if x.get("decision") == "recognised":
             rec += 1
-            parts.append(f"{name} {score:.2f}")
+            parts.append(f"{name} {score:.2f}{tag}")
         else:
-            parts.append(f"stranger(best {x.get('bestPerson')} {score:.2f})")
-    rows.append((d.get("photo", os.path.basename(f)), len(ps), rec, parts))
+            parts.append(f"stranger(best {x.get('bestPerson')} {score:.2f}){tag}")
+    rows.append((d.get("photo", os.path.basename(f)), len(ps), rec, parts, photo_fb))
     total_faces += len(ps)
     total_rec += rec
 
@@ -66,8 +77,24 @@ if not rows:
 w = max([len(r[0]) for r in rows] + [16])
 print(f"{'photo':<{w}} faces rec  detail")
 print("-" * (w + 30))
-for photo, n, rec, parts in rows:
-    print(f"{photo:<{w}} {n:>5} {rec:>3}  " + "; ".join(parts)[:72])
+for photo, n, rec, parts, fb in rows:
+    print(f"{photo:<{w}} {n:>5} {rec:>3}  " + "; ".join(parts)[:80])
 print("-" * (w + 30))
 print(f"{'TOTAL':<{w}} {total_faces:>5} {total_rec:>3}  "
       f"(threshold {THRESHOLD:.2f}; {total_faces - total_rec} strangers)")
+
+scored = total_aligned + total_fallback
+print()
+print("Alignment quality (Refs #44/#98):")
+if scored:
+    pct = round(total_aligned / scored * 100)
+    extra = f", {total_unknown} embed-failed/unknown" if total_unknown else ""
+    print(f"  {total_aligned}/{scored} faces eye-aligned ({pct}%); "
+          f"{total_fallback} fell back to the square-margin crop{extra}")
+    if total_fallback:
+        fbrows = [(p, fb) for (p, n, rec, parts, fb) in rows if fb]
+        print("  fell back: " + ", ".join(f"{p} x{fb}" for p, fb in fbrows))
+        print("  (the unaligned fallback crop is the score-cratering path — a should-match face")
+        print("   here is a recall risk even when it still clears threshold.)")
+else:
+    print("  (no alignment data in this run — older sidecars, or no faces scored)")
