@@ -552,12 +552,16 @@ struct LightTableInspectEditor: View {
     @ViewBuilder
     private func frameReel(in size: CGSize) -> some View {
         let step = size.width + neighbourGap
-        let heightStep = size.height + neighbourGap
         let slidingAtFit = !dismissing && zoom <= fitZoom + 0.001
         let decisionActive = decisionDrag != 0
+        // The HEAL fraction: the successor slides fully into the centre slot by the commit point, tracking the
+        // lift. `healDirection` is the strip's one-sided rule (next frame heals in from the RIGHT; for the last
+        // negative the previous heals in from the LEFT).
+        let healP = decisionActive ? min(abs(decisionDrag) / max(size.height * decisionCommitFraction, 1), 1) : 0
+        let healDir = healDirection()
         ZStack {
             // HORIZONTAL loupe-slide (paging prev/next): the side neighbours on black film. Only while a slide can
-            // reveal them — NOT during a cut/keep, where the whole strip moves vertically instead.
+            // reveal them — NOT during a cut/keep.
             if slidingAtFit && !decisionActive {
                 Rectangle()
                     .fill(Color(white: 0.04))
@@ -571,28 +575,29 @@ struct LightTableInspectEditor: View {
                     staticFrame(next, in: size).offset(x: step + slide)
                 }
             }
-            // AH26 — THE WHOLE FILM STRIP MOVING (vertical). Everything here rides `decisionDrag` as ONE rigid
-            // strip on CONTINUOUS film, so the photo never detaches from its black film and the next frame stays
-            // connected to it — exactly "cutting the whole film strip and moving it up or down". A cut moves the
-            // strip UP (current off the top, the next frame coming up from below toward the off-screen laser); a
-            // keep DOWN toward the off-screen drying line. The laser/line are off-screen (felt, not seen).
-            if decisionActive, let succ = decisionSuccessor() {
-                let dir: CGFloat = decisionDrag < 0 ? 1 : -1   // cut: next frame is BELOW (+); keep: ABOVE (−)
-                // The continuous black FILM the whole strip rides on — tall enough to back the current AND the
-                // next, and it MOVES with `decisionDrag`, so the strip never uncovers the app backdrop (no
-                // "coming off the black"): what travels off-screen is the film carrying the photo.
+            // AH26 — the photo LIFTS OFF THE TABLE and the strip HEALS IN HORIZONTALLY (the next photo slides in
+            // from the side into centre), exactly the zoomed-out Light Table. Two stationary layers behind the
+            // lifting photo so it reveals the TABLE, never a void:
+            if decisionActive {
+                // 1) THE TABLE — a stationary full-screen black film. The photo lifts OFF this; what shows behind
+                //    is the table surface (the strip), not the app backdrop ("coming off the black").
                 Rectangle()
                     .fill(Color(white: 0.04))
-                    .frame(width: size.width, height: size.height * 3)
-                    .offset(y: decisionDrag)
-                staticFrame(succ, in: size)
-                    .offset(y: decisionDrag + dir * heightStep)   // the next frame, butted one step along the strip
+                    .frame(width: size.width, height: size.height)
+                // 2) THE SUCCESSOR healing in from the SIDE on the table — left or right, NEVER from the bottom —
+                //    sliding into the centre slot as the photo lifts off. Sits at centre vertically, so it is
+                //    uncovered in place as the current rises.
+                if let succ = decisionSuccessor() {
+                    staticFrame(succ, in: size)
+                        .offset(x: -healDir * step * (1 - healP))   // ±step (off-side) → 0 (centre) as healP → 1
+                }
             }
-            // The current negative, riding the strip NORTH (cut) / SOUTH (keep) as one whole piece on the film
-            // above. It is the LAST child, so it travels off-screen OVER the strip it shares.
+            // The current negative LIFTS OFF THE TABLE: up = cut (toward the off-screen laser), down = keep
+            // (toward the off-screen line). It is the LAST child, so it rises OVER the table + the healing
+            // successor it uncovers beneath it. No shred drawn — the laser/line are off-screen, felt.
             centreFrame(in: size)
                 .offset(x: slide)               // only the horizontal loupe-slide moves the centre sideways
-                .offset(y: decisionDrag)        // the vertical strip advance: up = cut, down = keep
+                .offset(y: decisionDrag)        // the lift off the table: up = cut, down = keep
         }
         .frame(width: size.width, height: size.height)
         // Clip the over-wide ribbon (and the peeking neighbours) to the region so the only black that shows is
@@ -1110,6 +1115,17 @@ struct LightTableInspectEditor: View {
         return nil
     }
 
+    /// AH26 — which SIDE the successor heals in from (the strip's one-sided rule). The next frame heals in from the
+    /// RIGHT (−1); for the last negative the previous heals in from the LEFT (+1); a lone frame has no heal (0).
+    /// `frameReel` uses this to slide the successor from its off-screen side into the centre slot.
+    private func healDirection() -> CGFloat {
+        let count = session.negativeFrames.count
+        let i = session.currentIndex
+        if i < count - 1 { return -1 }      // next frame heals in from the right
+        if i > 0 { return 1 }               // last negative → previous heals in from the left
+        return 0                            // only one frame — nothing heals in
+    }
+
     /// Fire the decision (AH26). The WHOLE film strip advances one frame: UP into the off-screen laser for a cut,
     /// DOWN toward the off-screen drying line for a keep (felt via the haptics, never drawn as a shred). The
     /// successor lands dead-centre at `∓heightStep`; the host swap + reset then run in ONE animation-free
@@ -1123,18 +1139,18 @@ struct LightTableInspectEditor: View {
         }
     }
 
-    /// THE CUT — advance the whole strip UP by one frame. The current negative, its black film, and the next
-    /// frame (butted to it on continuous film) all ride up off the top toward the off-screen laser (felt via the
-    /// sustained feed buzz + `Haptics.cutTear`). `decisionDrag = -heightStep` lands the next dead-centre; then the
-    /// host swap (animation-free) makes it the new centre frame invisibly.
+    /// THE CUT — the current photo LIFTS OFF THE TABLE to the north (toward the off-screen laser, felt via the
+    /// sustained feed buzz + `Haptics.cutTear`), uncovering the table + the successor that has healed into centre
+    /// from the side. The photo flies fully off-screen (`-off`); by then the successor is dead-centre (healP→1),
+    /// so the host swap (animation-free) makes it the new centre frame invisibly.
     private func finishLoupeCut(region: CGSize) {
         stopFeedBuzz()
         // The crossing already fired the cut cue; only fire here if a very fast flick committed without a crossing
         // tick — never double up (matches the strip's host-side suppression).
         if !decisionCrossed { Haptics.cutTear() }
-        let heightStep = region.height + neighbourGap
+        let off = max(trueScreenSize.height, region.height, 1200)     // lift the photo clear of the top edge
         let duration = reduceMotion ? 0.2 : decisionCutDuration
-        withAnimation(decisionCurve(duration)) { decisionDrag = -heightStep }
+        withAnimation(decisionCurve(duration)) { decisionDrag = -off }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
             var swap = Transaction()
             swap.disablesAnimations = true
@@ -1146,14 +1162,15 @@ struct LightTableInspectEditor: View {
         }
     }
 
-    /// THE KEEP — advance the whole strip DOWN by one frame toward the off-screen drying line (felt via
-    /// `Haptics.keepLanded`). Same continuous-strip move + invisible swap as the cut, just southward.
+    /// THE KEEP — the current photo lifts off the table to the SOUTH (toward the off-screen drying line, felt via
+    /// `Haptics.keepLanded`), uncovering the table + the successor healed into centre from the side. Same as the
+    /// cut, just downward.
     private func performLoupeKeep(region: CGSize) {
         stopFeedBuzz()
         if !decisionCrossed { Haptics.keepLanded() }
-        let heightStep = region.height + neighbourGap
+        let off = max(trueScreenSize.height, region.height, 1200)     // drop the photo clear of the bottom edge
         let duration = reduceMotion ? 0.18 : decisionKeepDuration
-        withAnimation(decisionCurve(duration)) { decisionDrag = heightStep }
+        withAnimation(decisionCurve(duration)) { decisionDrag = off }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
             var swap = Transaction()
             swap.disablesAnimations = true
