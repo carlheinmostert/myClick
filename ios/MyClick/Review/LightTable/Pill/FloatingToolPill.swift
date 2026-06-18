@@ -29,12 +29,14 @@
 //   - NAV CLUSTER (right zone, leading — the drill in/out, this wave): ONE handle plus, on the Light Table, a
 //     depth breadcrumb. On the VIEWFINDER it is the drill-IN handle (the obscured last-shot thumbnail + an
 //     INLINE photo count + a determinate processing ring); a tap opens the Light Table. It only appears when
-//     there is something to review. On the Light Table it is the drill-OUT handle (a back chevron + a four-dot
-//     depth breadcrumb): one press steps back a rung (zoom -> fit -> strip -> camera), a long-press jumps
-//     straight to the camera. This replaces the three old scattered back affordances (the strip power icon, the
-//     loupe xmark, the loupe zoom-out) with one consistent button — the gestures (double-tap, pinch,
-//     tap-a-print) stay as the fast path. The breadcrumb stays attached to the out-handle and rides with it into
-//     the right cluster. NAVIGATION is bar-only: the in/out handles are never duplicated into the card.
+//     there is something to review. On the Light Table it is the drill-OUT handle (a depth-reading glyph — a
+//     POWER mark at the strip, where pressing out LEAVES the table; a back chevron deeper in, where it steps
+//     back a rung — plus a four-dot depth breadcrumb): one press steps back a rung (zoom -> fit -> strip ->
+//     camera), a long-press jumps straight to the camera. This replaces the three old scattered back affordances
+//     (the strip power icon, the loupe xmark, the loupe zoom-out) with one consistent button — the gestures
+//     (double-tap, pinch, tap-a-print) stay as the fast path. The breadcrumb stays attached to the out-handle
+//     and rides with it into the right cluster. NAVIGATION is bar-only: the in/out handles are never duplicated
+//     into the card.
 //   - TOOL BUTTON (right zone, trailing): the sliders glyph — a TAP opens the TOOL CARD (the "teacher": the same
 //     labelled toggles WITH descriptions, plus the gated Keep-all / Develop / Shred-all / Undo actions). The bar
 //     is the shortcut; the card is the instructive long form. Not redundancy. A DRAG starting on the tool button
@@ -152,7 +154,7 @@ struct FloatingToolPill: View {
     private let dropMargin: CGFloat = 4    // small, so the bar can sit nearly flush to any screen edge (AH3)
     // NAV CLUSTER + UNDO CHIP feel (this wave — first pass, tunable on device).
     private let inHandleSize: CGFloat = 36   // the viewfinder drill-IN handle (thumbnail disc) — chip-sized
-    private let outHandleSize: CGFloat = 34   // the Light Table drill-OUT back-chevron handle
+    private let outHandleSize: CGFloat = 34   // the Light Table drill-OUT handle (power at the strip, chevron deeper)
     private let breadcrumbDot: CGFloat = 5    // one depth-breadcrumb dot
     private let breadcrumbGap: CGFloat = 4    // spacing between breadcrumb dots
     private let undoChipSize: CGFloat = 34    // the temporary undo chip (matches a toggle chip)
@@ -582,10 +584,21 @@ private struct InHandleView: View {
 }
 
 /// THE DRILL-OUT HANDLE (part 3) — the single consistent back button on the Light Table surfaces, replacing
-/// the three old scattered back affordances. A back-chevron disc, tap-only, with a four-dot DEPTH BREADCRUMB
-/// (camera · table · photo · zoom) beside it, the dots up to the current depth FILLED. A SINGLE press steps
-/// back one rung (the host's per-surface route); a LONG press goes straight to the camera from any depth. The
-/// chevron + the dots counter-rotate so they stay upright in landscape.
+/// the three old scattered back affordances. A disc whose GLYPH reads the current depth, tap-only, with a
+/// four-dot DEPTH BREADCRUMB (camera · table · photo · zoom) beside it, the dots up to the current depth
+/// FILLED. A SINGLE press steps back one rung (the host's per-surface route); a LONG press goes straight to
+/// the camera from any depth. The glyph + the dots counter-rotate so they stay upright in landscape.
+///
+/// WHY THE GLYPH DEPENDS ON DEPTH: the out-handle does two semantically different things depending on where
+/// you stand on the ladder, so it should LOOK different to match.
+///   - At the `table` rung (the top of the Light Table stack — there is no rung above it but the camera), a
+///     single press LEAVES the Light Table entirely, back to the live viewfinder. Leaving the surface reads as
+///     a POWER glyph (the shut-down mark): you are switching the table off, not stepping back within it. (It is
+///     PURELY the visual for "leave" — the press still runs the SAME no-develop dismiss wired today; nothing is
+///     developed or published.)
+///   - At the `photo` (loupe-at-fit) and `zoom` (loupe-zoomed) rungs, a single press steps back exactly ONE
+///     rung WITHIN the table (zoom -> fit -> strip). Stepping back a rung reads as a BACK-CHEVRON, unchanged.
+/// The glyph is the only thing depth changes here — the routing (`onSingle` / `onToCamera`) is untouched.
 private struct OutHandleView: View {
     let handle: FloatingToolPill.OutHandle
     let size: CGFloat
@@ -598,11 +611,21 @@ private struct OutHandleView: View {
     /// press-down via the long-press's pressing-changed callback.
     @State private var longPressFired = false
 
+    /// At the table rung the press LEAVES the surface, so the glyph is `power` (shut the table off); at the
+    /// loupe rungs the press steps back one rung WITHIN the table, so the glyph stays the back-chevron. Glyph
+    /// only — same routing either way.
+    private var glyphName: String { handle.depth == .table ? "power" : "chevron.backward" }
+
+    /// The a11y label tracks the glyph by depth so a screen reader matches what is drawn: "leave the Light
+    /// Table" at the table rung, "step back a rung" at the loupe rungs.
+    private var a11yLabel: String { handle.depth == .table ? "Power off, leave Light Table" : "Back one level" }
+
     var body: some View {
         HStack(spacing: 6) {
-            // The back chevron disc. A single TAP routes one rung back (`onSingle`); a LONG press jumps straight
-            // to the camera (`onToCamera`). A Button carries the tap (proper button hit feel); a SIMULTANEOUS
-            // long-press carries the held gesture. Neither is a drag, so the bar drag is never started here.
+            // The out-handle disc. A single TAP routes one rung back (`onSingle`) — or, at the table rung,
+            // LEAVES the Light Table via the same no-develop dismiss; a LONG press jumps straight to the camera
+            // (`onToCamera`). A Button carries the tap (proper button hit feel); a SIMULTANEOUS long-press
+            // carries the held gesture. Neither is a drag, so the bar drag is never started here.
             Button {
                 // Suppress the tap that trails a long-press release — the long-press already acted.
                 if longPressFired { longPressFired = false; return }
@@ -612,7 +635,9 @@ private struct OutHandleView: View {
                     Circle()
                         .fill(.white.opacity(0.14))
                         .overlay(Circle().stroke(.white.opacity(0.30), lineWidth: 1))
-                    Image(systemName: "chevron.backward")
+                    // GLYPH-ONLY depth read: `power` (leave the surface) at the table rung, `chevron.backward`
+                    // (step back a rung) deeper in. Monochrome white, counter-rotated upright in landscape.
+                    Image(systemName: glyphName)
                         .font(.system(size: size * 0.46, weight: .semibold))
                         .foregroundStyle(.white)
                         .rotationEffect(glyphRotation)
@@ -629,7 +654,7 @@ private struct OutHandleView: View {
                     }
             )
             .accessibilityIdentifier("toolbar.out.\(handle.depth.rawValue)")
-            .accessibilityLabel("Back")
+            .accessibilityLabel(a11yLabel)
             .accessibilityHint("Long-press to go straight to the camera")
 
             // THE DEPTH BREADCRUMB — four dots, filled up to and including the current depth (a depth gauge).
