@@ -1,6 +1,8 @@
-# myClick — Guardian Photo Streaming
+# myClick Streaming
 
 > A roadmap proposal. Prepared for Cat. By Carl-Hein Mostert. 2026-06-07.
+
+> Formerly **Guardian Photo Streaming** — the name it was shared with Cat under (2026-06-07).
 
 > **Status: DRAFT, conceptual. Post-v1.0.** This captures a feature concept worked through in a
 > design session on 2026-06-07. It depends on the v1.0 social-Click foundations — per-Click group
@@ -33,7 +35,7 @@
 ## 1. In one paragraph
 
 Today, a parent who enrols their child gets protection: faces obscured, their child kept out of
-strangers' photos. They get nothing back. Guardian Photo Streaming adds the other half — photos
+strangers' photos. They get nothing back. myClick Streaming adds the other half — photos
 taken of your child inside a Click you trust flow back to your phone in near-real-time, into a private
 in-app gallery, ready for you to save. You see your child's day as it happens, even when you could
 not be there, and you can confirm the photos are appropriate. The promise, in plain words: take the
@@ -45,7 +47,7 @@ to it. We call the posture **Responsible Convenience**.
 The current commercial model is deliberate: photographers and schools pay, parents do not (founding
 brief §9; data-model §6). That is right for adoption, but it leaves the largest population we will ever
 have — parents — with no reason to pay, and no strong reason beyond protection to stay engaged day
-to day. Guardian Photo Streaming is the parent-side hook the model is currently missing.
+to day. myClick Streaming is the parent-side hook the model is currently missing.
 
 It also reaches a different kind of parent than the privacy-first early adopter the brief targets. The
 parent whose real pain is the class WhatsApp group — hundreds of photos to scroll, most of them

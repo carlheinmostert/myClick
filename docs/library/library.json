@@ -74,10 +74,10 @@
           "desc": "The autonomous decisions made while building the v1 screen mockups."
         },
         {
-          "file": "docs/guardian-photo-streaming.md",
-          "title": "Guardian Photo Streaming",
-          "desc": "Post-v1.0 parent-side feature concept (prepared for Cat, 2026-06-07): obscured photos of your child stream back into a private, end-to-end-encrypted in-app gallery. The two consents (recognition vs distribution), the blur-and-deliver photo rule, crypto-shred retention, and the parent subscription model — Responsible Convenience.",
-          "pdf": "docs/myClick_guardian_photo_streaming.pdf",
+          "file": "docs/myclick-streaming.md",
+          "title": "myClick Streaming",
+          "desc": "(formerly Guardian Photo Streaming) Post-v1.0 parent-side feature concept (prepared for Cat, 2026-06-07): obscured photos of your child stream back into a private, end-to-end-encrypted in-app gallery. The two consents (recognition vs distribution), the blur-and-deliver photo rule, crypto-shred retention, and the parent subscription model — Responsible Convenience.",
+          "pdf": "docs/myClick_streaming.pdf",
           "badge": "draft"
         },
         {
