@@ -83,11 +83,12 @@ enum EnrolmentPose: Int, CaseIterable, Identifiable {
         }
     }
 
-    /// The cell's position on the unit constellation, with the live face at the origin: x grows RIGHT, y
-    /// grows DOWN (SwiftUI screen convention). The angular cells sit on a 3x3 lattice around the face;
-    /// `straight` and `smile` are both frontal — `straight` sits at the centre and `smile` is nudged just
-    /// below-centre so the two frontal cells never overlap in the ring. Used only by the constellation UI to
-    /// pin each thumbnail at the angle it represents; it does not feed any capture decision.
+    /// The cell's geometric position on the unit lattice, with the live face at the origin: x grows RIGHT, y
+    /// grows DOWN (SwiftUI screen convention). The nine angular cells sit on a 3x3 lattice around the centre;
+    /// `CompassGrid.slot(for:)` derives each angular cell's grid slot from this. `straight` and `smile` are
+    /// both frontal (the smile keeps its small below-centre nudge here for completeness), but the grids place
+    /// the smile via its DEDICATED row-4-centre tile (`CompassGrid.smileSlot`), not this offset. Geometry
+    /// only; it does not feed any capture decision.
     var unitOffset: CGPoint {
         switch self {
         case .straight:  return CGPoint(x: 0,  y: 0)
@@ -176,6 +177,29 @@ struct WindowStat {
     var improved: Bool { best > seed }
     /// How much better the committed winner is than the seed, on the 0...1 composite scale. >= 0.
     var uplift: Double { best - seed }
+}
+
+/// One PER-LOOK set-cohesion readout (#282, Signal A): the look's display name (`"base"` for the no-glasses
+/// set, else the variant name), how many captures it holds, and that look's `SetQuality.cohesion` — the mean
+/// pairwise cosine over its captures, or nil for a look with fewer than two captures (no pair to measure; the
+/// UI shows "n/a"). A diagnostic instrument only — nothing here gates, thresholds, or steers capture; the
+/// on-screen readout is dev-gated (MYCLICK_DEVELOPER + the capture-quality toggle), the value carries no pixels.
+struct SetCohesionReadout: Identifiable {
+    var id: String { name }
+    let name: String
+    let count: Int
+    /// Mean pairwise cosine over this look's captures; nil for <2 captures.
+    let cohesion: Double?
+
+    /// A cohesion value rendered to three decimals, or "n/a" when nil (a look with fewer than two captures).
+    /// Shared formatting so the dev log line and the on-screen readout print the identical number.
+    static func fmt(_ value: Double?) -> String {
+        guard let value else { return "n/a" }
+        return String(format: "%.3f", value)
+    }
+
+    /// One readout as a plain "<name> 0.612" / "<name> n/a" line for the on-screen list.
+    var line: String { "\(name) \(Self.fmt(cohesion))" }
 }
 
 /// Continuous-harvest enrolment.
@@ -290,6 +314,21 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// fresh arm (never-locked is not "lost" — no message into an empty room) and whenever the lock holds.
     /// Mirrored to main from the camera queue; display-only, never part of the capture decision.
     @Published private(set) var subjectLockLost: Bool = false
+
+    /// PER-LOOK set cohesion (#282, Signal A), computed once at `enterReview` over the banked embeddings and
+    /// published for the review screen's DEV-GATED readout — one entry per variant cluster (base + each
+    /// eyewear look), each with its capture count and mean pairwise cosine ("n/a" for a look with <2 captures).
+    /// Display/instrumentation only: no gate, no threshold, nothing here steers capture or matching. The view
+    /// only renders it behind MYCLICK_DEVELOPER + the "Capture quality readout" toggle (the same gate as the
+    /// existing capture-quality readout), so a public build never shows it. Empty until review is entered.
+    @Published private(set) var setCohesionPerLook: [SetCohesionReadout] = []
+
+    /// POOLED cross-look set cohesion (#282, Signal A): the mean pairwise cosine over EVERY banked capture
+    /// regardless of look — the secondary "how different are the looks" diagnostic that sits beneath the
+    /// per-look headline. nil for fewer than two banked captures. Computed once at `enterReview` from the same
+    /// banked embeddings as `setCohesionPerLook`; pooling is deliberately a SEPARATE number (it is NOT a mean
+    /// of the per-look means). Dev-gated display only, like its per-look companion.
+    @Published private(set) var pooledCohesion: Double?
 
     /// When recapturing an existing person, the id and name are fixed up front and the finished person
     /// reuses this id so the roster overwrites in place rather than creating a duplicate. nil for a
@@ -1537,11 +1576,67 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.lock()
         workingPhase = .review
         lastPublishedActiveTarget = nil   // directed: no active target while reviewing
+        // Snapshot the banked embeddings (this pass's filled slots + every completed pass) under the lock for
+        // the end-of-sweep cohesion readout (Signal A, #282). These are the SAME embeddings already in memory;
+        // we never re-embed. Carries the biometric vectors but NO pixels.
+        let banked = completedCaptures + Array(captures.values)
         lock.unlock()
+        logSetCohesion(banked)
+        let cohesion = Self.perLookCohesion(banked)
+        let pooled = SetQuality.cohesion(banked)
         DispatchQueue.main.async {
             self.nudge = nil
             self.activeTargetPose = nil
+            self.setCohesionPerLook = cohesion
+            self.pooledCohesion = pooled
             self.phase = .review
+        }
+    }
+
+    /// DEV instrumentation (Signal A, #282): log the end-of-sweep set cohesion — mean pairwise cosine over the
+    /// banked embeddings — broken down PER LOOK/variant cluster AND the pooled cross-look number. The pooled
+    /// number alone hides a cohesive second LOOK (its captures dilute against the base set), so both are
+    /// reported. A LOOK with fewer than two captures has no pair and reports "n/a" rather than a fabricated
+    /// value. No banner, no gate, no blocking — developer readout only. Embeddings are not pixels; the whole
+    /// channel is compiled out of release. Reuses RecognitionKit's `SetQuality.cohesion`, so the bench and the
+    /// app compute the identical number.
+    private func logSetCohesion(_ captures: [QualityCapture]) {
+        #if MYCLICK_DEVELOPER
+        guard !captures.isEmpty else { return }
+
+        let perLook = Self.perLookCohesion(captures)
+            .map { "\($0.name)(n=\($0.count)):\(SetCohesionReadout.fmt($0.cohesion))" }
+            .joined(separator: " ")
+
+        // Pooled cross-look number over every banked capture.
+        let pooled = SetCohesionReadout.fmt(SetQuality.cohesion(captures))
+
+        windowLog.info(
+            "enrol-cohesion pooled(n=\(captures.count, privacy: .public)):\(pooled, privacy: .public) \(perLook, privacy: .public)"
+        )
+        #endif
+    }
+
+    /// Group a capture set into PER-LOOK cohesion readouts (#282, Signal A) — one entry per `variant` cluster
+    /// (nil == the base no-glasses look), each carrying its capture count and `SetQuality.cohesion` (nil for a
+    /// look with fewer than two captures, so the UI shows "n/a" rather than a fabricated number). Stable order:
+    /// base first, then named variants alphabetically, so successive readouts line up. Pure (no pixels, no I/O)
+    /// — shared by the dev log line and the dev-gated on-screen readout so the two never drift.
+    static func perLookCohesion(_ captures: [QualityCapture]) -> [SetCohesionReadout] {
+        let byLook = Dictionary(grouping: captures, by: { $0.variant })
+        let orderedKeys = byLook.keys.sorted { (a, b) in
+            switch (a, b) {
+            case (nil, nil): return false
+            case (nil, _):   return true            // base set leads
+            case (_, nil):   return false
+            case let (l?, r?): return l < r
+            }
+        }
+        return orderedKeys.map { key in
+            let group = byLook[key] ?? []
+            return SetCohesionReadout(name: key ?? "base",
+                                      count: group.count,
+                                      cohesion: SetQuality.cohesion(group))
         }
     }
 
@@ -1828,7 +1923,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.unlock()
         if let w = elapsedWindow {
             if lockHoldsAtCommit {
-                commitWindow(w)
+                commitWindow(w, cameraIsFront: cameraIsFront)
             } else {
                 discardWindow(forSlot: w.slot)
             }
@@ -2034,16 +2129,63 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// frame only, build the `QualityCapture` + wider review snapshot, fill the slot, clear the window, and
     /// buzz. Fail-closed: if the winner's crop/embed fails (rare), the window is discarded and the slot stays
     /// empty so the loop resumes hunting it — we never fabricate a template.
-    private func commitWindow(_ w: CaptureWindow) {
-        // THE matcher crop (eye-aligned 112x112, or square-margin fallback) — unchanged, so enrolment and
-        // recognition share one embedding space. Embedding runs for the WINNER only, here. Both failure
-        // paths below share the fail-closed recovery in `discardWindow(forSlot:)`: discard the window,
-        // resume hunting this slot (slot stays empty). Don't fabricate a template.
-        guard let crop = FaceAlignment.alignedCrop(w.bestFrame, w.bestFace) else {
+    private func commitWindow(_ w: CaptureWindow, cameraIsFront: Bool) {
+        // TRUE-ORIENTATION COMMIT FRAME (issue #287). Detection / pose-gating / slot-targeting ALL ran on the
+        // mirrored preview frame (`w.bestFrame`), and the `cameraIsFront` yaw-sign logic is built around that
+        // mirror — none of that changes here. But the crop we EMBED + the snapshot we STORE must be the TRUE
+        // (un-mirrored) image, or the matcher is trained on a flipped face. For the FRONT camera we therefore
+        // straighten the winning frame with a horizontal flip and RE-DETECT the face on it, so Vision assigns
+        // the anatomical eye labels natively for the true image — we never hand-flip the mirrored landmarks
+        // and hope the left/right labels survive (the classic mirror bug). For the REAR camera the frame is
+        // already true: `trueFrame`/`trueFace` are `w.bestFrame`/`w.bestFace` unchanged.
+        let trueFrame: CGImage
+        let trueFace: FaceBox
+        if cameraIsFront {
+            guard let flipped = w.bestFrame.horizontallyFlipped() else {
+                // Couldn't build the un-mirrored frame (render failure). Fail-closed: a mirrored crop would
+                // poison the template, so we never commit one. Resume hunting this slot.
+                log.error("enrolment: horizontal flip failed for front-camera commit — discarding window")
+                discardWindow(forSlot: w.slot)
+                return
+            }
+            // Re-detect with the SAME Vision detector the harvest used (`pipeline.detectFaces`), so eye labels
+            // are native to the true image. Pick the dominant subject exactly as the harvest does.
+            let redetected: [FaceBox]
+            do {
+                redetected = try pipeline.detectFaces(in: flipped)
+            } catch {
+                log.error("enrolment: re-detect on flipped frame failed — discarding window: \(error.localizedDescription, privacy: .public)")
+                discardWindow(forSlot: w.slot)
+                return
+            }
+            let flippedSize = CGSize(width: flipped.width, height: flipped.height)
+            guard let subject = Self.subjectFace(among: redetected, frameSize: flippedSize) else {
+                // The same face that produced the mirrored window must re-detect on its mirror image; if it
+                // does not, FAIL LOUD and skip this capture rather than silently committing a possibly-mirrored
+                // crop. The slot stays empty and the loop hunts it again.
+                log.error("enrolment: no face re-detected on flipped front-camera frame — discarding window (will not commit a possibly-mirrored crop)")
+                discardWindow(forSlot: w.slot)
+                return
+            }
+            trueFrame = flipped
+            trueFace = subject
+        } else {
+            trueFrame = w.bestFrame
+            trueFace = w.bestFace
+        }
+
+        // THE matcher crop (eye-aligned 112x112, or square-margin fallback) — unchanged shape, so enrolment and
+        // recognition share one embedding space; now always built from the TRUE frame/face. We use the
+        // eye-alignment-REPORTING variant so the per-capture alignment bit (Signal B, #282) is captured rather
+        // than thrown away. Both failure paths below share the fail-closed recovery in `discardWindow(forSlot:)`:
+        // discard the window, resume hunting this slot (slot stays empty). Don't fabricate a template.
+        guard let aligned = FaceAlignment.alignedCropReportingEyeAlignment(trueFrame, trueFace) else {
             // Alignment couldn't place the matcher crop (no throw — just no usable crop). Fail-closed, quietly.
             discardWindow(forSlot: w.slot)
             return
         }
+        let crop = aligned.crop
+        let eyesAligned = aligned.eyesAligned
         let embedding: Embedding
         do {
             embedding = try pipeline.embed(face: crop)
@@ -2065,12 +2207,15 @@ final class EnrolmentModel: NSObject, ObservableObject {
         lock.unlock()
         let capture = QualityCapture(pose: w.slot.name, embedding: embedding,
                                      score: w.bestScore, yaw: w.bestYaw, pitch: w.bestPitch,
-                                     variant: variant, occludesEyes: occludesEyes)
+                                     variant: variant, occludesEyes: occludesEyes,
+                                     eyesAligned: eyesAligned)
 
         // The WIDER review snapshot — built FIRST, because since the b2 wave it is SUBJECT-MASKED (spec
         // §10 / finding 12: everything outside the subject's expanded box is blurred before the snapshot
-        // is stored or displayed) and the sidecar below seals THIS masked image. Memory only.
-        let snapshot = makeReviewSnapshot(frame: w.bestFrame, face: w.bestFace, score: w.bestScore)
+        // is stored or displayed) and the sidecar below seals THIS masked image. Built from the TRUE
+        // (un-mirrored) frame/face (issue #287) so the persisted context crop matches reality, not the
+        // mirrored selfie preview. Memory only.
+        let snapshot = makeReviewSnapshot(frame: trueFrame, face: trueFace, score: w.bestScore)
 
         // ENCRYPTED SIDECAR (ADR-0007 / PROTOCOL §4.8 as amended 2026-06-11): the persisted image is the
         // SUBJECT-MASKED CONTEXT CROP just built for the snapshot, plus the matcher-rect locating the
@@ -2099,9 +2244,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
 
         #if MYCLICK_DEVELOPER
         // One structured line per commit: how much (if any) the half-second window improved on the first
-        // qualifying frame. Composite scores are not PII; the channel is still compiled out of release.
+        // qualifying frame, plus the per-capture alignment path (Signal B, #282: eyesAligned == true means the
+        // ArcFace eye-landmark transform ran; false means the square-margin fallback — a silent slide onto the
+        // weaker crop is a recall risk worth seeing). Neither composite scores nor the alignment bit are PII;
+        // the channel is still compiled out of release.
         windowLog.info(
-            "enrol-window slot=\(w.slot.name, privacy: .public) seed=\(stat.seed, format: .fixed(precision: 2), privacy: .public) best=\(stat.best, format: .fixed(precision: 2), privacy: .public) uplift=\(stat.uplift >= 0 ? "+" : "", privacy: .public)\(stat.uplift, format: .fixed(precision: 2), privacy: .public) improved=\(stat.improved, privacy: .public) improvementCount=\(stat.improvementCount, privacy: .public)"
+            "enrol-window slot=\(w.slot.name, privacy: .public) seed=\(stat.seed, format: .fixed(precision: 2), privacy: .public) best=\(stat.best, format: .fixed(precision: 2), privacy: .public) uplift=\(stat.uplift >= 0 ? "+" : "", privacy: .public)\(stat.uplift, format: .fixed(precision: 2), privacy: .public) improved=\(stat.improved, privacy: .public) improvementCount=\(stat.improvementCount, privacy: .public) eyesAligned=\(eyesAligned, privacy: .public)"
         )
         #endif
 

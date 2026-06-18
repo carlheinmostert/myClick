@@ -30,6 +30,24 @@ public enum SetQuality {
         return 1 - mean
     }
 
+    /// Mean pairwise cosine similarity across the set — the raw average behind `spread` (`spread == 1 - this`).
+    /// Returns `nil` for a set of fewer than two captures, where no pair exists: the caller must distinguish
+    /// "no pairwise measurement possible" from a real `0`/`1`, so this is `nil` rather than a defaulted number.
+    public static func meanPairwiseSimilarity(_ captures: [QualityCapture]) -> Double? {
+        let sims = pairwiseSimilarities(captures)
+        guard !sims.isEmpty else { return nil }
+        return sims.reduce(0, +) / Double(sims.count)
+    }
+
+    /// Cohesion — the positively-named set-tightness metric (Signal A, #282): the mean pairwise cosine
+    /// similarity. `1` means every capture matches its siblings perfectly (identical/over-cohesive); a low
+    /// value means the set is loose (an outlier dragging the average down). Exactly `1 - spread`. Returns
+    /// `nil` when the set has fewer than two captures (no pair to measure) so a single-capture LOOK reports
+    /// "n/a" instead of a fabricated number.
+    public static func cohesion(_ captures: [QualityCapture]) -> Double? {
+        meanPairwiseSimilarity(captures)
+    }
+
     /// Coverage — the span (max - min) of yaw and of pitch across the set. A small span for a pose
     /// pair that should be far apart (Left vs Right) means the operator under-rotated.
     ///

@@ -3,9 +3,10 @@ import RecognitionKit
 @testable import MyClick
 
 /// Pin for the SHARED compass-ordering law (Carl item 54): every pose maps to its geometric 3x3 slot,
-/// Front is always the centre, the smile rides the centre as a companion (no tenth cell), and the cell
-/// set never re-flows. Both surfaces — the person card's pose-grid and the in-session review grid —
-/// consume `CompassGrid`, so this is the single regression gate for the ordering both show.
+/// Front is always the centre, the smile gets a DEDICATED fourth-row-centre tile (its own tenth slot, not
+/// co-resident with the centre), and the cell set never re-flows. All three surfaces — the person card's
+/// pose-grid, the in-session review grid, and the live capture grid — consume `CompassGrid`, so this is the
+/// single regression gate for the ordering they show.
 final class CompassGridTests: XCTestCase {
 
     // MARK: - Front always centre
@@ -38,30 +39,34 @@ final class CompassGridTests: XCTestCase {
     }
 
     func test_everyAngularSlot_isDistinct_soNoTwoLooksShareACell() {
-        let angular = EnrolmentPose.allCases.filter { $0 != CompassGrid.centreCompanionPose }
+        let angular = EnrolmentPose.allCases.filter { $0 != CompassGrid.smilePose }
         let slots = angular.map(CompassGrid.slot)
         XCTAssertEqual(Set(slots).count, angular.count,
                        "the nine cell-owning looks each occupy a distinct slot — no overlap, no re-flow")
         XCTAssertEqual(angular.count, 9, "exactly nine looks own a compass cell")
     }
 
-    // MARK: - The smile rides the centre (no tenth cell)
+    // MARK: - The smile gets its own dedicated row-4-centre tile (the tenth slot)
 
-    func test_smile_isCentreCompanion_notItsOwnCell() {
-        XCTAssertEqual(CompassGrid.slot(for: .smile), CompassGrid.centre,
-                       "the smile is frontal, so it maps to the centre slot, not a tenth cell")
-        XCTAssertEqual(CompassGrid.centreCompanionPose, .smile)
-        XCTAssertEqual(CompassGrid.companion(in: CompassGrid.centre), .smile,
-                       "the centre cell carries the smile as its companion")
+    func test_smile_getsDedicatedRow4CentreTile() {
+        XCTAssertEqual(CompassGrid.slot(for: .smile), CompassGrid.smileSlot,
+                       "the smile gets its own dedicated tile, not the centre cell")
+        XCTAssertEqual(CompassGrid.smileSlot, CompassGrid.Slot(row: 3, col: 1),
+                       "the smile tile sits in a fourth row, centre column, directly below the 3x3")
+        XCTAssertEqual(CompassGrid.smilePose, .smile)
+        XCTAssertNotEqual(CompassGrid.slot(for: .smile), CompassGrid.centre,
+                          "the smile no longer rounds back onto the centre cell")
         XCTAssertFalse(CompassGrid.orderedCellPoses.contains(.smile),
-                       "the smile owns no compass cell of its own")
+                       "the smile owns no 3x3 cell of its own — it has the row-4 tile")
     }
 
-    func test_onlyTheCentre_hasACompanion() {
-        for pose in CompassGrid.orderedCellPoses where pose != .straight {
-            XCTAssertNil(CompassGrid.companion(in: CompassGrid.slot(for: pose)),
-                         "\(pose.label)'s slot has no companion — only the centre does")
-        }
+    func test_smileTile_isFlipInvariant_underTheStoredCropMirror() {
+        // The smile tile is the centre column, so the L/R stored-crop mirror (#287) cannot move it — it sits
+        // row-4-centre on the live grid AND the mirrored stored-crop grids alike.
+        XCTAssertEqual(CompassGrid.mirroredSlot(for: .smile), CompassGrid.smileSlot,
+                       "the centre-column smile tile is flip-invariant")
+        XCTAssertFalse(CompassGrid.orderedCellPosesMirrored.contains(.smile),
+                       "the smile is excluded from the mirrored nine, exactly like the un-mirrored nine")
     }
 
     // MARK: - Reading order is fixed (row-major) and never re-flows

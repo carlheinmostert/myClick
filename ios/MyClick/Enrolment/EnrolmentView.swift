@@ -32,6 +32,13 @@ struct EnrolmentView: View {
     /// for a plain whole-set recapture (read-only person name in the app bar) and for a new enrolment (the
     /// person-name field). Set only by the recapture init; the new-enrolment init leaves it false.
     private var addingNewLook: Bool = false
+    /// SINGLE-POSE RE-TAKE (item 3): the one look this session was entered to redo, when it was opened via a
+    /// person-card tile-tap / contested-cell Re-take (`targetingPose` -> `seedSingleLookRecapture`). Non-nil
+    /// here means the live grid DIMS + LOCKS every other cell so only this one look is live (it pulses via
+    /// item 2). nil for a normal full sweep and a whole-set recapture — those grey nothing. Captured at init
+    /// and held for the view's life because the lock applies to the WHOLE single-look session, not just the
+    /// transient `.recapturing` phase.
+    private let singleLookRetakeTarget: EnrolmentPose?
     /// The minted default LOOK name the add-a-look journey was SCOPED to — the `scopedTo` string handed to the
     /// recapture init (item 53). Captured at init and held SYNCHRONOUSLY so `.onAppear` can seed the inline name
     /// field from it directly, NOT from `model.activeVariant` (whose published assignment is deferred a runloop by
@@ -90,8 +97,8 @@ struct EnrolmentView: View {
     /// The selector token for the bare base set (its variant is `nil`, which the token must not be).
     private static let baseSetToken = "\u{0000}base"
 
-    /// The width of the frontal smile companion tile under the compass review grid — roughly one grid
-    /// column so the tenth, frontal, look reads at the same scale as the nine compass cells above it.
+    /// The width of the frontal smile's dedicated row-4-centre tile under the compass grid — roughly one
+    /// grid column so the tenth, frontal, look reads at the same scale as the nine compass cells above it.
     private static let smileCompanionWidth: CGFloat = 104
 
     /// New-enrolment initialiser. The name starts as a "Member XXXX" default the user can rename inline.
@@ -106,6 +113,7 @@ struct EnrolmentView: View {
         _model = StateObject(wrappedValue: EnrolmentModel(pipeline: pipeline, sidecars: sidecars))
         self.isNameTaken = isNameTaken
         self.scopedLookName = ""   // new enrolment has no add-a-look scope; the field below is unused here
+        self.singleLookRetakeTarget = nil   // a fresh full sweep greys nothing
         self.onSave = onSave
     }
 
@@ -150,6 +158,9 @@ struct EnrolmentView: View {
         _model = StateObject(wrappedValue: m)
         self.isNameTaken = { _, _ in false }   // same person; their own name is not a clash
         self.addingNewLook = addingNewLook
+        // SINGLE-POSE RE-TAKE (item 3): a card tile-tap / contested Re-take passes the one look to redo. When
+        // set, the live grid dims + locks every other cell. A whole-set recapture passes nil (greys nothing).
+        self.singleLookRetakeTarget = targetingPose
         // Hold the minted scoped name SYNCHRONOUSLY (item 53): `.onAppear` seeds the inline look-name field from
         // THIS, not from the deferred `model.activeVariant`, so the add-a-look first screen shows the minted "New
         // look" ready to edit instead of a blank form. Empty when no variant was scoped (a plain whole-set or
@@ -167,10 +178,10 @@ struct EnrolmentView: View {
     var body: some View {
         VStack(spacing: 0) {
             // TOP: the camera feed (or loud denied / no-input states) in a fixed 3:4 area so framing stays
-            // stable across states. During capture the spatial constellation rings the live face here — each
-            // captured look is pinned at its true angle (left-profile to the left, a down-left diagonal
-            // lower-left), an empty cell is a dashed placeholder at that angle. The centre of the frame, over
-            // the face itself, stays clear; the cells sit in a ring around it.
+            // stable across states. During capture the LIVE capture grid overlays the preview here — the same
+            // fixed compass the review grid uses (3x3 of head angles + the frontal smile's row-4-centre tile),
+            // a filled cell showing its banked thumbnail and an empty cell a dashed target, the active target
+            // cell pulsing in lockstep with the spoken cue.
             viewportArea
                 .frame(maxWidth: .infinity)
                 .aspectRatio(3.0 / 4.0, contentMode: .fit)
@@ -320,17 +331,27 @@ struct EnrolmentView: View {
         ZStack {
             Color.black
             viewport
-            // The spatial constellation: captured looks pinned around the live face at their true angle,
-            // empty cells as dashed placeholders. Shown while capturing OR during the get-ready beat (so the
-            // dashed ring is already in place when the harvest arms), but never in review (the review grid
-            // takes over below) or pre-arm. Sits over the preview but rings the face — the centre stays clear.
+            // The LIVE capture GRID (replacing the old spatial constellation): the SAME fixed compass the
+            // review + person-card grids use — Front dead-centre, every angular look in its 3x3 cell, the
+            // frontal smile in its dedicated row-4-centre tile — so capture and review read identically.
+            // A filled cell shows its banked thumbnail; an empty cell is a dashed target; the directed
+            // ACTIVE target cell pulses (motion-only) in lockstep with the spoken cue. Shown while capturing
+            // OR during the get-ready beat (so the dashed grid is already in place when the harvest arms),
+            // but never in review (the review grid takes over below) or pre-arm.
+            //
+            // MIRROR CONVENTION: this live grid lines up with the MIRRORED selfie preview, so it draws the
+            // UN-flipped `CompassGrid.orderedCellPoses` ordering (the raw ordering the old constellation used)
+            // — NOT the stored-crop grids' `mirroredSlot` flip (#287). The smile tile is centre-column and so
+            // flip-invariant either way.
             if showConstellation {
-                ConstellationOverlay(thumbnails: model.thumbnails,
-                                     windowingPose: model.windowingPose,
-                                     activeRecaptureSlot: activeRecaptureSlot,
-                                     activeTargetPose: model.activeTargetPose,
-                                     onTapFilled: { model.recapture($0) })
+                LiveCaptureGrid(thumbnails: model.thumbnails,
+                                windowingPose: model.windowingPose,
+                                activeRecaptureSlot: activeRecaptureSlot,
+                                activeTargetPose: model.activeTargetPose,
+                                lockedTarget: singleLookRetakeTarget,
+                                onTapFilled: { model.recapture($0) })
                     .allowsHitTesting(model.isCapturing)
+                    .padding(16)
             }
             // One-time get-ready countdown, drawn LARGE and centred over the live preview. Neutral colour,
             // a subtle per-number scale+fade (motion, not colour). No biometric processing runs while this
@@ -360,8 +381,8 @@ struct EnrolmentView: View {
         }
     }
 
-    /// Whether the spatial constellation should ring the preview right now. Shown while capturing or during
-    /// the get-ready beat (the dashed ring is already in place when the harvest arms), and only when the
+    /// Whether the live capture grid should overlay the preview right now. Shown while capturing or during
+    /// the get-ready beat (the dashed grid is already in place when the harvest arms), and only when the
     /// camera is actually feeding frames — never in review (the review grid takes over) or pre-arm.
     private var showConstellation: Bool {
         guard model.phase != .review else { return false }
@@ -435,7 +456,7 @@ struct EnrolmentView: View {
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.primary)
                 .frame(minHeight: 26)
-            // The empty constellation is already pinned around the preview above, so the panel stays quiet
+            // The empty capture grid is already overlaid on the preview above, so the panel stays quiet
             // here — no duplicate strip. Just the progress line for the cells still to fill.
             Text(progressText)
                 .font(.footnote).foregroundStyle(.secondary)
@@ -559,7 +580,7 @@ struct EnrolmentView: View {
                 .foregroundStyle(.primary)
                 .frame(minHeight: 26)
 
-            // The captured/empty cells live in the constellation around the preview above (off the panel),
+            // The captured/empty cells live in the capture grid over the preview above (off the panel),
             // so the panel keeps only the running count + the dev readout.
             Text(progressText)
                 .font(.footnote).foregroundStyle(.secondary)
@@ -636,11 +657,16 @@ struct EnrolmentView: View {
             // other look in its geometric 3x3 cell (`CompassGrid.orderedCellPoses`), no shuffle — the
             // IDENTICAL law the person card's pose-grid uses, so a look sits in the same place on both
             // surfaces. (Before this, the grid iterated raw pose order, which put Front top-left and
-            // scattered the rest.) The frontal `smile` rides below the compass as its companion tile, since
-            // a 3x3 holds the nine angular cells and the smile is the tenth, frontal, look.
+            // scattered the rest.) The frontal `smile` gets its own dedicated row-4-centre tile below the
+            // compass, since a 3x3 holds only the nine angular cells and the smile is the tenth, frontal, look.
+            // The review grid renders STORED true-orientation snapshots, so it adopts the L/R-MIRRORED ordering
+            // (#287): each crop lands in the cell matching its real gaze (an up-right look sits top-LEFT), the
+            // same flip the person card uses, so the two stored-crop surfaces agree. The crop, its stored pose
+            // label, and the tap-to-expand/retake binding are unchanged — only the cell position is flipped, and
+            // only on this stored-crop surface; the live capture overlay keeps its un-flipped mirror-matched ring.
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
                       spacing: 14) {
-                ForEach(CompassGrid.orderedCellPoses) { pose in
+                ForEach(CompassGrid.orderedCellPosesMirrored) { pose in
                     ReviewThumb(pose: pose,
                                 review: reviewSnapshot(for: pose),
                                 devStat: selectedSetIsActive ? devWindowStat(for: pose) : nil) {
@@ -648,13 +674,14 @@ struct EnrolmentView: View {
                     }
                 }
             }
-            // The frontal smile companion, in its own row beneath the compass (the tenth look — see above).
+            // The frontal smile's DEDICATED tile, row 4 centre — directly beneath the 3x3 (the tenth look,
+            // its own tile per CompassGrid, never co-resident with the centre — see above).
             HStack {
                 Spacer()
-                ReviewThumb(pose: CompassGrid.centreCompanionPose,
-                            review: reviewSnapshot(for: CompassGrid.centreCompanionPose),
-                            devStat: selectedSetIsActive ? devWindowStat(for: CompassGrid.centreCompanionPose) : nil) {
-                    expandedPose = CompassGrid.centreCompanionPose
+                ReviewThumb(pose: CompassGrid.smilePose,
+                            review: reviewSnapshot(for: CompassGrid.smilePose),
+                            devStat: selectedSetIsActive ? devWindowStat(for: CompassGrid.smilePose) : nil) {
+                    expandedPose = CompassGrid.smilePose
                 }
                 .frame(width: Self.smileCompanionWidth)
                 Spacer()
@@ -680,6 +707,18 @@ struct EnrolmentView: View {
             #if MYCLICK_DEVELOPER
             if settings.showCaptureDebug, let summary = windowSummary {
                 Text(summary)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            // PER-LOOK set-cohesion readout (#282, Signal A) — behind the SAME gate as the capture-quality
+            // readout (MYCLICK_DEVELOPER + the "Capture quality readout" toggle). One line per look ("Cohesion
+            // — base 0.612"), plus a pooled cross-look number as a secondary "how different are the looks"
+            // diagnostic. No gate, no threshold, no blocking — a display-only number off the model's already-
+            // computed per-look readout. Off by default and absent from release; the review screen is unchanged
+            // when off.
+            if settings.showCaptureDebug, let cohesion = cohesionReadout {
+                Text(cohesion)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -989,6 +1028,20 @@ struct EnrolmentView: View {
         let bestUplift = uplifts.max() ?? 0
         return "\(improvedCount) of \(stats.count) better than first frame - avg +\(avgUplift), best +\(bestUplift)"
     }
+
+    /// The DEV per-look set-cohesion readout (#282, Signal A): the model's per-look numbers as a headline
+    /// ("Cohesion — base 0.612 · reading glasses 0.588"), with the POOLED cross-look number appended as a
+    /// secondary "how different are the looks" diagnostic when more than one look is on file. nil before review
+    /// is entered (no numbers yet). A look with fewer than two captures reads "n/a". Display-only; the value is
+    /// computed once by the model at review entry and only ever shown behind the dev gate.
+    private var cohesionReadout: String? {
+        let perLook = model.setCohesionPerLook
+        guard !perLook.isEmpty else { return nil }
+        let headline = "Cohesion — " + perLook.map(\.line).joined(separator: " · ")
+        guard perLook.count > 1 else { return headline }
+        let pooled = SetCohesionReadout.fmt(model.pooledCohesion)
+        return headline + "\nAcross looks \(pooled)"
+    }
     #endif
 
     // MARK: - Shared pieces
@@ -1080,72 +1133,115 @@ struct EnrolmentView: View {
     }
 }
 
-// MARK: - Spatial constellation
+// MARK: - Live capture grid
 
-/// The spatial constellation that rings the live preview during capture. Each grid cell is pinned at its
-/// true angular position around the face (`EnrolmentPose.unitOffset`): a left-profile sits left, a down-left
-/// diagonal lower-left, the up cell above. A FILLED cell shows its captured thumbnail; an EMPTY cell is a
-/// dashed placeholder at that angle (the house "to-be-filled" affordance) — so a hole in the ring IS a
-/// visible coverage gap the eye is drawn to fill. The cell whose best-of-window is "locking in", or the one
-/// being re-taken, pulses quietly (motion, not colour). Tapping a filled thumbnail re-takes just that cell.
+/// The LIVE capture grid over the preview during capture (replacing the old angular constellation). It is
+/// the SAME fixed compass the review + person-card grids use — a rigid 3x3 of head angles (Front dead-centre,
+/// `CompassGrid.orderedCellPoses` row-major) with the frontal smile in its DEDICATED row-4-centre tile — so
+/// what the operator fills here lands in the same place they review it. A FILLED cell shows its banked
+/// thumbnail; an EMPTY cell is a dashed target; the directed ACTIVE target cell pulses (motion-only). The
+/// grid NEVER re-flows: a hole is a visible coverage gap that keeps its slot.
 ///
-/// The centre of the frame, over the face, is left clear — cells sit on a ring at a fixed fraction of the
-/// half-extent. `straight` (centre) and `smile` (just below-centre) are the only cells inside the ring;
-/// they are nudged off the dead-centre face so the live face stays visible between them.
+/// MIRROR CONVENTION (item 1): this grid lines up with the MIRRORED selfie preview, so it draws the
+/// UN-flipped `orderedCellPoses` ordering — the raw ordering the old constellation used, NOT the stored-crop
+/// grids' `mirroredSlot` flip (#287). The smile tile is centre-column and so flip-invariant regardless.
 ///
-/// No colour anywhere: filled vs dashed, and the pulse motion, carry all the state.
-private struct ConstellationOverlay: View {
+/// PULSE (item 2): the active target cell — and the smile tile when smile is the target — pulses off the
+/// SAME `activeTargetPose` the model publishes to drive the voice cue (and, on a redo, off the recapture
+/// slot / windowing pose). Flash and spoken cue move in lockstep because they read one model signal.
+///
+/// GREY-OUT (item 3): when `lockedTarget` is set (a single-pose re-take entered via a card tile-tap /
+/// contested Re-take), every cell EXCEPT that one look dims + locks (reduced opacity, monochrome), with the
+/// pulse on the live one. The smile tile obeys the same rule. A normal full sweep passes nil — nothing greys.
+///
+/// No colour anywhere: filled vs dashed, the pulse motion, and the dim all carry state. Works identically in
+/// both orientations — it is a plain grid (no edge-anchored geometry) and the pulse is a `scaleEffect`.
+private struct LiveCaptureGrid: View {
     let thumbnails: [EnrolmentPose: CGImage]
     let windowingPose: EnrolmentPose?
     let activeRecaptureSlot: EnrolmentPose?
-    /// DIRECTED CAPTURE (item C): the single active target the sweep is currently asking for. Its EMPTY cell
-    /// pulses (motion-only) as the voice-off cue the operator follows; every other empty cell stays quiet
-    /// dashed. nil during review/recapture (the recapture pulse comes from `activeRecaptureSlot`).
+    /// DIRECTED CAPTURE (item C): the single active target the sweep is currently asking for. Its cell pulses
+    /// (motion-only) as the voice-off cue the operator follows; nil during review/recapture (the recapture
+    /// pulse comes from `activeRecaptureSlot`).
     let activeTargetPose: EnrolmentPose?
+    /// SINGLE-POSE RE-TAKE (item 3): the one look this session is locked to, or nil for a full sweep. When
+    /// set, every OTHER cell (incl. the smile tile) dims + locks; only this one is live.
+    let lockedTarget: EnrolmentPose?
     let onTapFilled: (EnrolmentPose) -> Void
 
+    /// Three flexible columns — the SAME shape the review + person-card grids use.
+    private static let columns = [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())]
+    /// The smile tile's width under the grid — roughly one column so the tenth, frontal, look reads at the
+    /// same scale as the nine cells above it.
+    private static let smileTileWidth: CGFloat = 96
+
     var body: some View {
-        // The shared `PoseConstellationLayout` places each cell at its true angle (one geometry for this
-        // overlay AND the person screen's sidecar gallery); this overlay only decides what a cell shows.
-        PoseConstellationLayout { pose in
-            // A cell pulses (motion, never colour) when it is the directed active target the sweep is
-            // asking for, OR has an open best-of-window settling on it, OR is the active recapture slot.
-            // When the subject lands on-angle the active target IS the windowing pose, so the same cell keeps
-            // pulsing seamlessly as a "locking in" cue; on commit it advances and the next target's cell
-            // begins pulsing. The pulse is a `scaleEffect` (orientation-agnostic) over the shared layout, so
-            // it works identically in portrait and landscape with no extra orientation work.
-            ConstellationCell(pose: pose,
-                              image: thumbnails[pose],
-                              isPulsing: windowingPose == pose
-                                          || activeRecaptureSlot == pose
-                                          || activeTargetPose == pose,
-                              onTap: { onTapFilled(pose) })
+        VStack(spacing: 10) {
+            // The 3x3 of head angles, un-flipped (live mirror convention). Each cell at its fixed slot.
+            LazyVGrid(columns: Self.columns, spacing: 10) {
+                ForEach(CompassGrid.orderedCellPoses) { pose in
+                    cell(for: pose)
+                }
+            }
+            // The smile's dedicated tile, row 4 centre — directly below the 3x3 (centre-column, flip-invariant).
+            HStack {
+                Spacer()
+                cell(for: CompassGrid.smilePose)
+                    .frame(width: Self.smileTileWidth)
+                Spacer()
+            }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.7), value: thumbnails.count)
     }
+
+    /// Whether `pose` is the one look the sweep is asking for right now — the cell that pulses. The directed
+    /// active target, the open best-of-window's slot, and the active recapture slot all map to the same single
+    /// cue (when on-angle, the active target IS the windowing pose, so the same cell keeps pulsing seamlessly).
+    private func isActive(_ pose: EnrolmentPose) -> Bool {
+        windowingPose == pose || activeRecaptureSlot == pose || activeTargetPose == pose
+    }
+
+    /// Whether `pose` is dimmed + locked (item 3): a single-pose re-take greys every cell except its target.
+    /// nil `lockedTarget` (a full sweep) greys nothing.
+    private func isLocked(_ pose: EnrolmentPose) -> Bool {
+        guard let lockedTarget else { return false }
+        return pose != lockedTarget
+    }
+
+    private func cell(for pose: EnrolmentPose) -> some View {
+        LiveCaptureCell(pose: pose,
+                        image: thumbnails[pose],
+                        isPulsing: isActive(pose) && !isLocked(pose),
+                        isLocked: isLocked(pose),
+                        onTap: { onTapFilled(pose) })
+    }
 }
 
-/// One cell of the spatial constellation. Empty = a faint dashed rounded square labelling the look it wants
+/// One cell of the live capture grid. Empty = a faint dashed rounded square labelling the look it wants
 /// (icon + label); filled = the captured thumbnail (appears with a subtle scale/fade, not a colour change),
-/// tappable to re-take just that cell. The cell pulses quietly while it is the look being re-taken OR while
-/// its best-of-window is "locking in". Filled/empty/active are carried by thumbnail presence, dash, and
-/// motion — never colour. A dark scrim behind each cell keeps it legible over a bright preview without
-/// adding colour.
-private struct ConstellationCell: View {
+/// tappable to re-take just that cell. The cell pulses quietly while it is the active target / locking in /
+/// being re-taken. When `isLocked` (a single-pose re-take's non-target cell), it dims and stops responding to
+/// taps. Filled/empty/active/locked are carried by thumbnail presence, dash, motion, and opacity — never
+/// colour. A dark scrim behind each cell keeps it legible over a bright preview without adding colour.
+private struct LiveCaptureCell: View {
     let pose: EnrolmentPose
     let image: CGImage?
-    /// Quiet pulse driver (motion-only, no colour): true while this cell is the DIRECTED active target the
-    /// sweep is asking for (item C), the active recapture target, OR has an open best-of-window settling on a
-    /// look. One cue for all three — the operator's eye is led to the one cell that matters right now.
+    /// Quiet pulse driver (motion-only, no colour): true while this cell is the look that matters right now —
+    /// the directed active target, the active recapture target, or the open best-of-window's slot.
     let isPulsing: Bool
+    /// Item 3 dim+lock: true for every non-target cell during a single-pose re-take. Dims the cell and
+    /// disables its tap so only the one live look can be acted on.
+    let isLocked: Bool
     let onTap: () -> Void
 
-    private let side: CGFloat = 46
+    private let side: CGFloat = 64
+    /// The opacity a locked (single-pose re-take non-target) cell dims to — visible but plainly inert.
+    private static let lockedOpacity: Double = 0.18
 
     var body: some View {
         Group {
             if let image {
-                // Filled: the captured thumbnail. Tappable to re-take this one cell.
+                // Filled: the captured thumbnail. Tappable to re-take this one cell (unless locked).
                 Button(action: onTap) {
                     Image(decorative: image, scale: 1, orientation: .up)
                         .resizable()
@@ -1159,9 +1255,10 @@ private struct ConstellationCell: View {
                         .transition(.scale.combined(with: .opacity))
                 }
                 .buttonStyle(.plain)
+                .disabled(isLocked)
                 .accessibilityLabel("\(pose.label) captured. Tap to re-take.")
             } else {
-                // Empty: a dashed placeholder at this angle — the house "to-be-filled" affordance.
+                // Empty: a dashed placeholder — the house "to-be-filled" affordance.
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(.black.opacity(0.28))
@@ -1178,7 +1275,14 @@ private struct ConstellationCell: View {
                 .accessibilityLabel("\(pose.label) not captured yet")
             }
         }
-        // A quiet pulsing scale marks the one look being re-taken or locking in. Motion (not colour).
+        .aspectRatio(1, contentMode: .fit)
+        .frame(maxWidth: .infinity)
+        // Item 3: a single-pose re-take dims every non-target cell (opacity, monochrome — no colour).
+        .opacity(isLocked ? Self.lockedOpacity : 1.0)
+        .animation(.easeInOut(duration: 0.25), value: isLocked)
+        // A quiet pulsing scale marks the active target / re-take / locking-in look. Motion (not colour),
+        // orientation-agnostic. Driven by the SAME model signal as the voice cue, so flash + spoken cue move
+        // together (item 2).
         .scaleEffect(isPulsing ? 1.1 : 1.0)
         .animation(isPulsing
                    ? .easeInOut(duration: 0.8).repeatForever(autoreverses: true)
