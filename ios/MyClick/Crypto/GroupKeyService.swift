@@ -1,0 +1,226 @@
+import Foundation
+import CryptoKit
+
+/// A held group-key version: the server-assigned version row id paired with the symmetric
+/// key the holder recovered for it (PROTOCOL.md §2, §6). Used wherever a caller needs to
+/// name *which* version a key belongs to — opting a person in (§6.3) and matching roster
+/// rows to the right key on decrypt (§7.3).
+struct GroupKeyVersionRef: Equatable {
+    /// The server's `group_key_version` row id (migration 0009).
+    let versionID: UUID
+    /// The recovered group key for that version.
+    let key: GroupKey
+}
+
+/// The result of distributing or rotating: the new version row's id and its integer stamp.
+struct DistributedGroupKey: Equatable {
+    let versionID: UUID
+    let version: Int
+}
+
+/// The per-Click group-key ratchet — the composition root for the three roles (PROTOCOL.md
+/// §6, §9). It is the Slice-4 counterpart of `CryptoCore`'s owner path: it wires
+/// `KeyWrap` (the group key under each member's identity pubkey, §6.2), `VaultCryptoService`
+/// (a content key under the group key, §6.3), and the `StoragePort` group operations, and
+/// holds no key of its own.
+///
+/// **No new cryptography.** Every wrap/unwrap reuses a Slice-3 primitive:
+///   * the group key is sealed under a member's identity public key with `KeyWrap.wrap`
+///     (ECIES over P-256) and recovered with `KeyWrap.unwrap` (§6.2);
+///   * a person's content key is sealed under the group key with
+///     `VaultCryptoService.wrapContentKey(_:under:)` (AES-256-GCM symmetric wrap) and
+///     recovered with `BlobCrypto.unwrap` (§6.3);
+///   * the embedding ciphertext is never re-encrypted — only the small content-key wrap is
+///     multiplied per audience (§6.3 "one embedding, many locks").
+///
+/// The three roles:
+///   * **admin** — `createAndDistribute` (first admit, §6.2) and `rotate` (membership
+///     change / revocation, §6.4/§6.5/§9);
+///   * **guardian** — `optInPerson` (add the `.group` content-key wrap, §6.3);
+///   * **member** — `fetchHeldGroupKeys` + `decryptRoster` (recover the held group keys and
+///     decrypt the opted-in roster for matching, §7.3).
+struct GroupKeyService {
+    private let storagePort: StoragePort
+
+    init(storagePort: StoragePort) {
+        self.storagePort = storagePort
+    }
+
+    // MARK: - Admin: create & distribute (§6.2)
+
+    /// Distribute a Click's first group key (version 1) to its initial members. The admin's
+    /// device wraps the group key under each member's identity public key (`KeyWrap.wrap`),
+    /// so only that member's Secure Enclave can unwrap it; the server stores and routes the
+    /// wraps but never holds a usable group key (§5.2, §6.2). "Distribution rides on admin
+    /// approval" — the caller invokes this from the admit action (§6.2).
+    @discardableResult
+    func createAndDistribute(
+        clickID: UUID,
+        groupKey: GroupKey,
+        members: [(accountID: UUID, identityPublicKey: P256.KeyAgreement.PublicKey)]
+    ) async throws -> DistributedGroupKey {
+        let version = GroupKeyVersion.initialVersion
+        let wraps = try members.map { member in
+            GroupKeyMemberWrap(
+                accountID: member.accountID,
+                wrappedGroupKey: try KeyWrap.wrap(groupKey.symmetricKey, under: member.identityPublicKey))
+        }
+        let versionID = try await storagePort.distributeGroupKey(
+            clickID: clickID, version: version, memberWraps: wraps)
+        return DistributedGroupKey(versionID: versionID, version: version)
+    }
+
+    // MARK: - Guardian: opt-in → `.group` content-key wrap (§6.3)
+
+    /// Opt a person into a Click: add the `.group` wrap of that person's existing content
+    /// key, under the Click's group key (§6.3). The embedding ciphertext and the content key
+    /// are **unchanged** — only the outer wrap is added, alongside the owner's vault wrap.
+    /// This is the cryptographic shadow of "opt-in" (canonical model §2): a person's content
+    /// key is now also openable by every current member of the Click.
+    func optInPerson(
+        personID: UUID,
+        contentKey: SymmetricKey,
+        groupKeyVersion: GroupKeyVersionRef
+    ) async throws {
+        let wrapped = try BlobCrypto.wrap(contentKey, under: groupKeyVersion.key.symmetricKey)
+        try await storagePort.storeGroupContentKeyWrap(
+            personID: personID,
+            groupKeyVersionID: groupKeyVersion.versionID,
+            wrappedContentKey: wrapped)
+    }
+
+    // MARK: - Member: recover held group keys (§7.3)
+
+    /// Recover every group-key version this member currently holds for a Click. Each wrap is
+    /// unwrapped with the member's identity key (its private half performs the ECDH; on a
+    /// Secure Enclave device the scalar never leaves the chip). Returns a versionID → held
+    /// key map — a removed member's fetch returns nothing for a version it was not wrapped
+    /// for, which is exactly how revocation locks them out (§9.1).
+    func fetchHeldGroupKeys(clickID: UUID, identity: IdentityKey) async throws -> [UUID: GroupKeyVersionRef] {
+        let rows = try await storagePort.fetchMyGroupKeyWraps(clickID: clickID)
+        var held: [UUID: GroupKeyVersionRef] = [:]
+        for row in rows {
+            // A wrap that fails to open is skipped, not fatal — a member may legitimately
+            // hold a subset; fail-closed means an un-openable version simply yields no key.
+            guard let key = try? KeyWrap.unwrap(row.wrappedGroupKey, with: identity) else { continue }
+            held[row.groupKeyVersionID] = GroupKeyVersionRef(versionID: row.groupKeyVersionID, key: GroupKey(key))
+        }
+        return held
+    }
+
+    // MARK: - Member: decrypt the opted-in roster for matching (§7.3)
+
+    /// Decrypt a Click's roster into the plaintext templates a member matches against
+    /// (§7.3). For each roster row, the held group key of the row's version unwraps the
+    /// person's content key, which decrypts the embedding. Rows whose version this member
+    /// does not hold are skipped — a removed member, holding only a dead version, decrypts
+    /// nothing (§9.1). Returns personID → its plaintext templates (in slot order).
+    ///
+    /// > The caller owns the §7.3 zeroing of the returned plaintext at session end — this
+    /// > service hands back the decrypted roster; it does not retain it.
+    func decryptRoster(clickID: UUID, identity: IdentityKey) async throws -> [UUID: [Data]] {
+        let held = try await fetchHeldGroupKeys(clickID: clickID, identity: identity)
+        let rows = try await storagePort.fetchRosterCiphertext(clickID: clickID)
+
+        // Group rows by person, decrypting each row under the group key for its version.
+        // A person's content key is opened once per version present; cache it so a 6-slot
+        // person costs one content-key unwrap, not six.
+        var contentKeyCache: [ContentKeyCacheKey: SymmetricKey] = [:]
+        var rosterSlots: [UUID: [(index: Int, plaintext: Data)]] = [:]
+
+        for row in rows {
+            guard let versionRef = held[row.groupKeyVersionID] else {
+                continue   // this member does not hold the row's version → cannot decrypt it
+            }
+            let cacheKey = ContentKeyCacheKey(personID: row.personID, versionID: row.groupKeyVersionID)
+            let contentKey: SymmetricKey
+            if let cached = contentKeyCache[cacheKey] {
+                contentKey = cached
+            } else {
+                guard let ck = try? BlobCrypto.unwrap(row.wrappedContentKey, under: versionRef.key.symmetricKey) else {
+                    continue   // a wrap we hold the version for but cannot open → skip, fail-closed
+                }
+                contentKeyCache[cacheKey] = ck
+                contentKey = ck
+            }
+            guard let plaintext = try? BlobCrypto.open(row.embeddingCiphertext, with: contentKey) else {
+                continue
+            }
+            rosterSlots[row.personID, default: []].append((row.templateIndex, plaintext))
+        }
+
+        // Sort each person's templates by slot index and drop the index.
+        var roster: [UUID: [Data]] = [:]
+        for (personID, slots) in rosterSlots {
+            roster[personID] = slots.sorted { $0.index < $1.index }.map(\.plaintext)
+        }
+        return roster
+    }
+
+    // MARK: - Admin: rotate / revoke (§6.4, §6.5, §9)
+
+    /// Rotate the Click group key on a membership change — the engine of revocation
+    /// (§6.4, §9.1). Mints a fresh group key at `expectedVersion + 1`, wraps it for the
+    /// **remaining** members only (the removed member is simply absent from this list), and
+    /// re-wraps the roster content keys under the new key. After this lands, the old version
+    /// is dead: a member who held only it can decrypt nothing uploaded under the new version
+    /// (§9.1). The removed member's old key is never reachable into — see the forward-only
+    /// note below.
+    ///
+    /// **Optimistic concurrency (§6.5).** `expectedVersion` is the version the caller
+    /// believes is current. The server rejects the rotation if the live max version differs
+    /// (migration 0009, errcode 40001), so two admins racing serialise: the first wins, the
+    /// second must refetch the current version and retry. This service does not retry
+    /// automatically — it surfaces the rejection so the caller decides (a retry needs a
+    /// fresh roster read under the now-current key).
+    ///
+    /// **Forward-only, stated honestly (§9.3).** Rotation is forward-immediate but cannot
+    /// reach backwards: photos a removed member already took and saved, or already
+    /// published, **cannot be retroactively obscured** — we have no way into anyone else's
+    /// photo library or feed. Rotation changes only what *future* captures recognise; it
+    /// does not and cannot un-share what already left the device.
+    ///
+    /// The caller supplies `rosterContentKeys` — the (person, content key) pairs to carry
+    /// over — which it obtained by decrypting the roster as a member (the admin is a member,
+    /// so it already holds these). The service never invents content keys; it only re-wraps
+    /// the ones handed to it.
+    @discardableResult
+    func rotate(
+        clickID: UUID,
+        expectedVersion: Int,
+        remainingMembers: [(accountID: UUID, identityPublicKey: P256.KeyAgreement.PublicKey)],
+        rosterContentKeys: [(personID: UUID, contentKey: SymmetricKey)]
+    ) async throws -> DistributedGroupKey {
+        let newVersion = expectedVersion + 1
+        let newKey = GroupKey.generate()
+
+        // Wrap the new key for each remaining member (the removed member is absent → never
+        // receives it → is locked out, §9.1).
+        let memberWraps = try remainingMembers.map { member in
+            GroupKeyMemberWrap(
+                accountID: member.accountID,
+                wrappedGroupKey: try KeyWrap.wrap(newKey.symmetricKey, under: member.identityPublicKey))
+        }
+
+        // Re-wrap each roster content key under the new group key (carry-over). Cheap: the
+        // small content keys are re-wrapped, never the kilobyte embeddings (§6.3).
+        let rewrapped = try rosterContentKeys.map { entry in
+            GroupRewrappedContentKey(
+                personID: entry.personID,
+                wrappedContentKey: try BlobCrypto.wrap(entry.contentKey, under: newKey.symmetricKey))
+        }
+
+        let versionID = try await storagePort.rotateGroupKey(
+            clickID: clickID,
+            expectedVersion: expectedVersion,
+            newVersion: newVersion,
+            memberWraps: memberWraps,
+            rewrappedContentKeys: rewrapped)
+        return DistributedGroupKey(versionID: versionID, version: newVersion)
+    }
+
+    private struct ContentKeyCacheKey: Hashable {
+        let personID: UUID
+        let versionID: UUID
+    }
+}
