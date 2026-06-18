@@ -249,14 +249,6 @@ struct LightTableInspectEditor: View {
     /// finger — it never peels the photo off the film. 0 at rest; released past the commit threshold flies the
     /// negative off-screen, otherwise springs back to 0.
     @State private var decisionDrag: CGFloat = 0
-    /// AH26 — the live HEAL offset: how far the successor frame has slid in toward centre to close the gap behind
-    /// the leaving negative. This MIRRORS the Light Table strip's heal exactly, just zoomed in — the laser/line is
-    /// off-screen (felt via the AH10 haptics, never seen as shreds), and the row closes sideways: the next frame
-    /// (or, for the last negative, the previous one) slides into centre. Negative = the right neighbour heals in
-    /// from the right; positive = the left neighbour heals in from the left. Driven live by the drag (reversible),
-    /// completed on commit, then zeroed in the same animation-free transaction the host advances the frame in, so
-    /// the swap is invisible (exactly `commitSlide`'s discipline).
-    @State private var healSlide: CGFloat = 0
     /// AH10 — whether the swipe has crossed the commit threshold (the off-screen laser/line). Latches so the
     /// "crossing" haptic fires exactly once per crossing; clears when the finger drags back inside the threshold.
     @State private var decisionCrossed = false
@@ -559,47 +551,50 @@ struct LightTableInspectEditor: View {
     @ViewBuilder
     private func frameReel(in size: CGSize) -> some View {
         let step = size.width + neighbourGap
+        let heightStep = size.height + neighbourGap
         let slidingAtFit = !dismissing && zoom <= fitZoom + 0.001
         ZStack {
-            // The continuous black film ribbon — three region-widths laid edge-to-edge so the centre frame and
-            // both neighbours rest on solid black film with the gutters between them filled. ITEM 13: inset
-            // vertically by `interFrameBandInset` (the perforation row's INNER edge), not by the full rebate, so
-            // the inter-frame black reaches all the way UP TO the sprocket holes — matching the external strip,
-            // where the black runs to the perforations — instead of stopping at the rebate inset and leaving a
-            // transparent gap in the rebate region between frames. It stops flush against the holes (never
-            // behind them, so they still reveal the backdrop). Only mounted while a slide can reveal a neighbour.
-            // The neighbours ride BOTH the horizontal loupe-slide (`slide`) AND the cut/keep heal (`healSlide`):
-            // a slide reveals a neighbour as the page turns; a heal slides the successor INTO centre to close the
-            // gap behind the leaving negative (the strip's row closing, mirrored at zoom). Mounted whenever a
-            // slide OR a heal could reveal them.
-            let revealing = slidingAtFit || healSlide != 0
-            if revealing {
+            // The continuous black film ribbon for the HORIZONTAL loupe-slide — three region-widths laid
+            // edge-to-edge so the centre frame and both side neighbours rest on solid black film. Inset
+            // vertically by `interFrameBandInset` so the inter-frame black reaches up to the sprocket holes
+            // without covering them (they still reveal the backdrop). Only mounted while a slide can reveal a
+            // side neighbour (NOT during a vertical cut/keep, where `slide == 0`).
+            if slidingAtFit {
                 Rectangle()
                     .fill(Color(white: 0.04))
                     .frame(width: size.width * 3 + neighbourGap * 2,
                            height: max(0, size.height - interFrameBandInset * 2))
-                    .offset(x: slide + healSlide)
-            }
-            if revealing {
+                    .offset(x: slide)
                 if let prev = neighbour(at: session.currentIndex - 1) {
-                    staticFrame(prev, in: size)
-                        .offset(x: -step + slide + healSlide)
+                    staticFrame(prev, in: size).offset(x: -step + slide)
                 }
                 if let next = neighbour(at: session.currentIndex + 1) {
-                    staticFrame(next, in: size)
-                        .offset(x: step + slide + healSlide)
+                    staticFrame(next, in: size).offset(x: step + slide)
                 }
+            }
+            // AH26 — THE CUT/KEEP HEAL, as a VERTICAL FILM ADVANCE. The successor rides `decisionDrag` RIGIDLY,
+            // offset by one full screen-height, so it is always directly adjacent to the leaving negative: for a
+            // CUT it sits one screen BELOW (rises into centre as the current feeds up off the top into the
+            // off-screen laser), for a KEEP one screen ABOVE (descends into centre as the current sinks toward the
+            // off-screen line). Because the next frame is always butted against the one leaving, the screen is
+            // NEVER black behind it — the photo can't "pull off the black background" (the device-feel fix). Only
+            // mounted while a vertical decision is in flight; it sits BELOW the centre frame so the current leaves
+            // over it.
+            if decisionDrag != 0, let succ = decisionSuccessor() {
+                let dir: CGFloat = decisionDrag < 0 ? 1 : -1   // cut: successor from below (+); keep: from above (−)
+                staticFrame(succ, in: size)
+                    .offset(y: decisionDrag + dir * heightStep)
             }
             // The live centre NEGATIVE. It leaves WHOLE — the photo stays married to its black film — by riding
             // `decisionDrag` (up toward the off-screen laser for a cut, down toward the off-screen drying line for
             // a keep); the laser/line are never drawn (you feel them via the AH10 haptics). A keep additionally
-            // SHRINKS toward ~0.70 as it descends (`keepDecisionScale`, the choreography Carl confirmed). It is the
-            // LAST child, so it sits ON TOP of the successor that heals in beneath it — exactly the strip's
-            // `zIndex(lifting ? 3 : …)`. No shred overlay, nothing peels off the film.
+            // SHRINKS toward ~0.70 as it descends (`keepDecisionScale`, the choreography Carl confirmed) — the
+            // full-size successor sitting behind it backs the shrink so no void opens. It is the LAST child, so it
+            // leaves OVER the successor advancing into centre beneath it.
             centreFrame(in: size)
                 .scaleEffect(keepDecisionScale(in: size), anchor: .center)
-                .offset(x: slide)               // the centre rides only the horizontal slide; the heal moves the NEIGHBOURS
-                .offset(y: decisionDrag)        // up toward a cut, down toward a keep — the whole negative, as one piece
+                .offset(x: slide)               // only the horizontal loupe-slide moves the centre sideways
+                .offset(y: decisionDrag)        // up toward a cut, down toward a keep — the whole negative, one piece
         }
         .frame(width: size.width, height: size.height)
         // Clip the over-wide ribbon (and the peeking neighbours) to the region so the only black that shows is
@@ -976,15 +971,12 @@ struct LightTableInspectEditor: View {
                     // One axis at a time: whichever dominates this tick owns the gesture and the other resets,
                     // so the frame never slides and lifts at once.
                     if abs(value.translation.height) > abs(value.translation.width) {
-                        decisionDrag = value.translation.height   // the whole negative follows the finger: up = cut, down = keep
+                        // The whole negative follows the finger (up = cut, down = keep). The successor is rendered
+                        // rigidly one screen-height away (see frameReel) so it advances WITH this — a vertical film
+                        // strip — and the screen never goes black behind the leaving negative. No shreds are drawn;
+                        // the laser/line are off-screen and felt through the AH10 haptic below.
+                        decisionDrag = value.translation.height
                         slide = 0
-                        // AH26 — the HEAL tracks the drag LIVE and reversibly, mirroring the strip: as the negative
-                        // lifts/descends, the successor slides into centre to close the gap; pull back and it
-                        // retreats. No shreds are drawn — the laser/line are off-screen and felt through the AH10
-                        // haptic below. `healDirection` picks the right neighbour (the next frame, or the previous
-                        // one for the last negative — the strip's one-sided rule).
-                        let healP = min(abs(decisionDrag) / max(region.size.height, 1), 1)
-                        healSlide = healDirection() * healP * (region.size.width + neighbourGap)
                         // AH10 — fire the "crossing the laser/line" haptic ONCE as the swipe passes the commit
                         // point (where the off-screen shred laser / drying line would be). Up = the shred-laser
                         // feel; down = the line-clip feel. Re-arms if the finger drags back inside.
@@ -1001,7 +993,6 @@ struct LightTableInspectEditor: View {
                         slide = rubberBanded(value.translation.width)
                         decisionDrag = 0
                         decisionCrossed = false
-                        healSlide = 0                  // a horizontal slide is never a cut/keep — no heal in flight
                     }
                 }
             }
@@ -1105,16 +1096,17 @@ struct LightTableInspectEditor: View {
     /// fly-off + heal reads identically to the table closing.
     private func decisionCurve(_ duration: Double) -> Animation { .timingCurve(0.22, 0.61, 0.36, 1, duration: duration) }
 
-    /// AH26 — which side heals in, mirroring the strip's ONE-SIDED rule (`StripGeometry.healShift`). The successor
-    /// is normally the NEXT frame, so it slides in from the RIGHT (−1, the right neighbour travels left to centre).
-    /// For the LAST negative there is no next frame, so the PREVIOUS one heals in from the LEFT (+1). A lone frame
-    /// has nothing to heal in (0) — the host closes the loupe once it is decided.
-    private func healDirection() -> CGFloat {
-        let count = session.negativeFrames.count
+    /// AH26 — the frame that heals into centre as the current negative leaves: the one that will resolve to
+    /// `currentIndex` after the host removes the current. Normally the NEXT frame (it drops into the index slot);
+    /// for the LAST negative there is no next, so the PREVIOUS one does (the index clamps down). A lone frame has
+    /// no successor (nil) — the host closes the loupe once it is decided. The direction it ENTERS from is set by
+    /// the swipe (below for a cut, above for a keep — see frameReel), not by which neighbour it is.
+    private func decisionSuccessor() -> LightTableFrame? {
+        let f = session.negativeFrames
         let i = session.currentIndex
-        if i < count - 1 { return -1 }      // successor = next frame, heals in from the right
-        if i > 0 { return 1 }               // last negative leaving → predecessor heals in from the left
-        return 0                            // only one frame — nothing to heal in
+        if i + 1 < f.count { return f[i + 1] }   // next frame becomes current after removal
+        if i > 0 { return f[i - 1] }             // last negative → previous becomes current
+        return nil                               // lone frame — nothing heals in
     }
 
     /// Fire the decision on the current frame (AH26). Both legs are the SAME choreography as the strip, zoomed in:
@@ -1142,23 +1134,21 @@ struct LightTableInspectEditor: View {
         return 1 - 0.30 * p                                  // 1.0 → 0.70 as it descends toward the line
     }
 
-    /// THE CUT — fly the whole negative UP off the screen (into the off-screen laser, felt via `Haptics.cutTear`)
-    /// while the successor heals into centre, then ask the host to shred the frame. NO shreds are drawn: zoomed in
-    /// the laser is past the top edge, so the negative simply leaves whole and the next frame closes the gap —
-    /// exactly the strip's row closing. The host swap + the offset/heal reset run in ONE animation-free transaction
-    /// AFTER the fly-off, so the successor (already healed to centre) becomes the new centre frame invisibly — the
-    /// same discipline as `commitSlide`.
+    /// THE CUT — advance the film UP by exactly one frame: the current negative feeds up off the top (into the
+    /// off-screen laser, felt via `Haptics.cutTear`) while the successor — rendered one screen-height BELOW it —
+    /// rises into centre right behind it. Because they move as a rigid pair, the screen is never black: nothing
+    /// pulls off the film. The target is `-heightStep` exactly, so at completion the successor sits dead-centre;
+    /// the host swap + reset then run in ONE animation-free transaction so the successor becomes the new centre
+    /// frame invisibly (the `commitSlide` discipline).
     private func finishLoupeCut(region: CGSize) {
         // The threshold crossing already fired the cut cue (off-screen laser, felt not seen); only fire here if
         // a very fast flick committed without an intervening crossing tick — never double up (matches the strip,
         // whose host suppresses the commit-side haptic for exactly this reason).
         if !decisionCrossed { Haptics.cutTear() }
-        let off = max(trueScreenSize.height, region.height, 1200)    // comfortably past the top edge
-        let step = region.width + neighbourGap
+        let heightStep = region.height + neighbourGap                 // current → off top; successor → dead-centre
         let duration = reduceMotion ? 0.2 : decisionCutDuration
         withAnimation(decisionCurve(duration)) {
-            decisionDrag = -off                  // the negative lifts up and off, as one whole piece
-            healSlide = healDirection() * step   // the successor finishes sliding into centre
+            decisionDrag = -heightStep
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
             var swap = Transaction()
@@ -1166,25 +1156,23 @@ struct LightTableInspectEditor: View {
             withTransaction(swap) {
                 onCutCurrent()          // the host shreds the frame; currentIndex now resolves to the healed successor
                 decisionDrag = 0
-                healSlide = 0
                 decisionCrossed = false
             }
         }
     }
 
-    /// THE KEEP — shrink the negative toward ~0.70 and fly it DOWN toward the off-screen drying line (felt via
-    /// `Haptics.keepLanded`) while the successor heals into centre, then ask the host to hang the print. Same
-    /// invisible swap as the cut.
+    /// THE KEEP — advance the film DOWN by one frame: the current negative sinks toward the off-screen drying line
+    /// (felt via `Haptics.keepLanded`), shrinking toward ~0.70 as it goes (the feel Carl confirmed), while the
+    /// successor — rendered one screen-height ABOVE it — descends into centre behind it (a full-size backing, so
+    /// the shrink reveals the next frame, not black). Target `+heightStep` exactly; same invisible swap as the cut.
     private func performLoupeKeep(region: CGSize) {
         // Same anti-double-buzz guard as the cut: the crossing already fired the keep cue.
         if !decisionCrossed { Haptics.keepLanded() }
-        let drop = max(trueScreenSize.height, region.height, 1200)   // comfortably past the bottom edge
-        let step = region.width + neighbourGap
+        let heightStep = region.height + neighbourGap                 // current → off bottom; successor → dead-centre
         let duration = reduceMotion ? 0.18 : decisionKeepDuration
         withAnimation(decisionCurve(duration)) {
             keepFlying = true                    // hold the ~0.70 shrink through the descent
-            decisionDrag = drop                  // sink toward the (off-screen, below) drying line
-            healSlide = healDirection() * step   // the successor finishes sliding into centre
+            decisionDrag = heightStep            // sink toward the (off-screen, below) drying line
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
             var swap = Transaction()
@@ -1193,19 +1181,17 @@ struct LightTableInspectEditor: View {
                 onKeepCurrent()         // the host hangs the print; currentIndex now resolves to the healed successor
                 decisionDrag = 0
                 keepFlying = false
-                healSlide = 0
                 decisionCrossed = false
             }
         }
     }
 
-    /// Released short of the threshold — nothing decided. Spring the negative AND the in-flight heal back to centre
-    /// together (the successor retreats to its neighbour slot), mirroring the strip's `springBackVertical`.
+    /// Released short of the threshold — nothing decided. Spring the negative back to centre; the successor (which
+    /// rides `decisionDrag` rigidly) retreats off-screen with it, mirroring the strip's `springBackVertical`.
     private func snapDecisionBack() {
         decisionCrossed = false
         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
             decisionDrag = 0
-            healSlide = 0
         }
     }
 
