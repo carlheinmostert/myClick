@@ -54,6 +54,55 @@ final class CryptoCoreTests: XCTestCase {
         XCTAssertEqual(mock.contentKeyWraps.first?.wraps.map(\.wrappedUnder), [.vaultKey])
     }
 
+    /// The guardian opt-in seam (the §6.3 NOTE in `enrolOwnedPerson`): after enrolling an
+    /// owned person under the vault, `optInOwnedPerson` adds the `.group` wrap of the SAME
+    /// content key (recovered from the vault wrap, never re-minted), and a Click MEMBER then
+    /// decrypts that person's exact plaintext template through the group key (§6.3, §7.3).
+    func test_optInOwnedPerson_memberDecryptsThroughGroupKey() async throws {
+        let api = StatefulKeyDistributionApi()
+        let (core, idStore, vaultStore) = makeCore(api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        // The owner (guardian) enrols a child under the vault.
+        let childID = UUID()
+        let templates = [Data("CHILD-TEMPLATE-0".utf8), Data("CHILD-TEMPLATE-1".utf8)]
+        try await core.enrolOwnedPerson(personID: childID, templates: templates, modelVersion: "mfn-v1")
+
+        // The owner's vault wrap for the child — what `optInOwnedPerson` recovers the
+        // content key from (the same wrap the server stored).
+        let vaultWrap = try await firstVaultWrap(api: api, personID: childID)
+
+        // Admin distributes a group key v1 to a member; the member will read the roster.
+        let memberIdentity = IdentityKey(backing: .software(P256.KeyAgreement.PrivateKey()))
+        let memberID = UUID()
+        let clickID = UUID()
+        let groupKey = GroupKey.generate()
+        let v1 = try await core.groupKeyService().createAndDistribute(
+            clickID: clickID, groupKey: groupKey, members: [(memberID, memberIdentity.publicKey)])
+        api.optins[clickID] = [childID]
+
+        // The owner opts the child into the Click — adds the `.group` wrap of the SAME key.
+        try await core.optInOwnedPerson(
+            personID: childID,
+            vaultWrappedContentKey: vaultWrap,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey, version: v1.version))
+
+        // The member decrypts the roster → recovers the child's exact plaintext templates.
+        api.currentAccountID = memberID
+        let roster = try await core.groupKeyService().decryptRoster(clickID: clickID, identity: memberIdentity)
+        XCTAssertEqual(roster[childID], templates)
+    }
+
+    /// Fetch the person's stored vault wrap back from the stateful API (the owner-private
+    /// wrap), mirroring "the owner can fetch back their own person's vault wrap".
+    private func firstVaultWrap(api: StatefulKeyDistributionApi, personID: UUID) async throws -> Data {
+        // The stateful double records the vault wrap on putContentKeyWraps; expose it via a
+        // group-less fetch is not part of family-6, so read it through the recorded state.
+        let wrap = try XCTUnwrap(api.vaultWrapBase64(personID: personID))
+        return try XCTUnwrap(Data(base64Encoded: wrap))
+    }
+
     /// The owner can read their whole template set back through the single vault wrap.
     func test_ownerCanDecryptWholeSet_throughTheVault() async throws {
         let mock = MockKeyDistributionApi()

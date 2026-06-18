@@ -179,6 +179,11 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
     func fetchAccountPubkey(accountID: UUID) async throws -> String? { pubkeys[accountID] }
     var pubkeys: [UUID: String] = [:]
 
+    /// Test accessor: the owner-private vault wrap stored for a person (base64). The owner
+    /// can fetch their own person's vault wrap back; family-6 has no group-less roster fetch,
+    /// so the test reads it through the recorded state.
+    func vaultWrapBase64(personID: UUID) -> String? { vaultWraps[personID] }
+
     // MARK: - Helpers
 
     private func ensureVersion(clickID: UUID, version: Int) -> UUID {
