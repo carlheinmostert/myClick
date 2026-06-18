@@ -552,45 +552,43 @@ struct LightTableInspectEditor: View {
     private func frameReel(in size: CGSize) -> some View {
         let step = size.width + neighbourGap
         let slidingAtFit = !dismissing && zoom <= fitZoom + 0.001
+        // AH26 — the cut/keep HEAL is the film strip CLOSING HORIZONTALLY, exactly like the zoomed-out Light
+        // Table: as the current negative lifts NORTH (cut) or sinks (keep) off-screen toward the off-screen
+        // laser / drying line (FELT, never seen — no shred is drawn), the strip slides the successor into the
+        // centre slot behind it. `healX` tracks `decisionDrag` so the close happens in LOCKSTEP with the lift,
+        // and `healDirection` is the strip's one-sided rule (the next frame closes in from the RIGHT; for the
+        // last negative the previous closes in from the LEFT). This is what "we see the film strip healing
+        // behind it, bringing in the next picture" means, mirrored at the loupe scale.
+        let decisionActive = decisionDrag != 0
+        let healP = min(abs(decisionDrag) / max(size.height, 1), 1)
+        let healX = decisionActive ? healDirection() * healP * step : 0
+        let revealing = slidingAtFit || decisionActive
         ZStack {
-            // The continuous black film ribbon for the HORIZONTAL loupe-slide — three region-widths laid
-            // edge-to-edge so the centre frame and both side neighbours rest on solid black film. Inset
-            // vertically by `interFrameBandInset` so the inter-frame black reaches up to the sprocket holes
-            // without covering them (they still reveal the backdrop). Only mounted while a slide can reveal a
-            // side neighbour (NOT during a vertical cut/keep, where `slide == 0`).
-            if slidingAtFit {
+            if revealing {
+                // The continuous black FILM the strip rides on (three region-widths, so the centre and both
+                // neighbours rest on film). FULL-HEIGHT during a decision so the lifting negative uncovers FILM
+                // (the strip) — never the app backdrop, which read as a black void ("pulling off the black"). For
+                // the horizontal loupe-slide it keeps the holes-revealing inset.
                 Rectangle()
                     .fill(Color(white: 0.04))
                     .frame(width: size.width * 3 + neighbourGap * 2,
-                           height: max(0, size.height - interFrameBandInset * 2))
-                    .offset(x: slide)
+                           height: decisionActive ? size.height : max(0, size.height - interFrameBandInset * 2))
+                    .offset(x: slide + healX)
                 if let prev = neighbour(at: session.currentIndex - 1) {
-                    staticFrame(prev, in: size).offset(x: -step + slide)
+                    staticFrame(prev, in: size).offset(x: -step + slide + healX)
                 }
                 if let next = neighbour(at: session.currentIndex + 1) {
-                    staticFrame(next, in: size).offset(x: step + slide)
+                    staticFrame(next, in: size).offset(x: step + slide + healX)
                 }
             }
-            // AH26 — THE NEXT NEGATIVE, REVEALED (not slid in). It sits STATIONARY at dead-centre, full-size,
-            // directly BEHIND the current one — so as the current leaves it is simply UNCOVERED in place. It does
-            // not travel in from the bottom/top (the device-feel fix: a conveyor slid it a frame-height away and
-            // the letterbox between the two photos read as a black gap). Because it fills centre behind the
-            // current the whole time, the screen is never black and nothing "pulls off the black" — the current
-            // photo just lifts/sinks away to show the next already there. Only mounted while a decision is in
-            // flight; it is BELOW the centre frame in the ZStack so the current leaves OVER it.
-            if decisionDrag != 0, let succ = decisionSuccessor() {
-                staticFrame(succ, in: size)
-            }
-            // The live centre NEGATIVE. It leaves WHOLE — the photo stays married to its black film — by riding
-            // `decisionDrag` (up toward the off-screen laser for a cut, down toward the off-screen drying line for
-            // a keep); the laser/line are never drawn (you feel them via the AH10 haptics). A keep additionally
-            // SHRINKS toward ~0.70 as it descends (`keepDecisionScale`, the choreography Carl confirmed) — the
-            // full-size successor sitting behind it backs the shrink so no void opens. It is the LAST child, so it
-            // leaves OVER the successor it uncovers beneath it.
+            // The current negative: lifts NORTH for a cut / sinks (and shrinks toward ~0.70) for a keep — the
+            // whole negative as one piece, riding off-screen toward the laser/line. The laser/line are off-screen
+            // (felt via the AH10 haptics), so NO shred is ever drawn; you just see the negative leave and the
+            // strip heal behind it. It is the LAST child, so it leaves OVER the strip closing beneath it.
             centreFrame(in: size)
                 .scaleEffect(keepDecisionScale(in: size), anchor: .center)
                 .offset(x: slide)               // only the horizontal loupe-slide moves the centre sideways
-                .offset(y: decisionDrag)        // up toward a cut, down toward a keep — the whole negative, one piece
+                .offset(y: decisionDrag)        // up toward a cut, down toward a keep
         }
         .frame(width: size.width, height: size.height)
         // Clip the over-wide ribbon (and the peeking neighbours) to the region so the only black that shows is
@@ -1092,17 +1090,16 @@ struct LightTableInspectEditor: View {
     /// fly-off + heal reads identically to the table closing.
     private func decisionCurve(_ duration: Double) -> Animation { .timingCurve(0.22, 0.61, 0.36, 1, duration: duration) }
 
-    /// AH26 — the frame that heals into centre as the current negative leaves: the one that will resolve to
-    /// `currentIndex` after the host removes the current. Normally the NEXT frame (it drops into the index slot);
-    /// for the LAST negative there is no next, so the PREVIOUS one does (the index clamps down). A lone frame has
-    /// no successor (nil) — the host closes the loupe once it is decided. The direction it ENTERS from is set by
-    /// the swipe (below for a cut, above for a keep — see frameReel), not by which neighbour it is.
-    private func decisionSuccessor() -> LightTableFrame? {
-        let f = session.negativeFrames
+    /// AH26 — the strip's ONE-SIDED heal direction (mirrors the Light Table's `StripGeometry.healShift`). The
+    /// successor is normally the NEXT frame, which closes in from the RIGHT (−1: the right neighbour travels left
+    /// to centre). For the LAST negative there is no next, so the PREVIOUS closes in from the LEFT (+1). A lone
+    /// frame has nothing to heal in (0) — the host closes the loupe once it is decided.
+    private func healDirection() -> CGFloat {
+        let count = session.negativeFrames.count
         let i = session.currentIndex
-        if i + 1 < f.count { return f[i + 1] }   // next frame becomes current after removal
-        if i > 0 { return f[i - 1] }             // last negative → previous becomes current
-        return nil                               // lone frame — nothing heals in
+        if i < count - 1 { return -1 }      // next frame closes in from the right
+        if i > 0 { return 1 }               // last negative leaving → previous closes in from the left
+        return 0                            // only one frame — nothing to heal in
     }
 
     /// Fire the decision on the current frame (AH26). Both legs are the SAME choreography as the strip, zoomed in:
