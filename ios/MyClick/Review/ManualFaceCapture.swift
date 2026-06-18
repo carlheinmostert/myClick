@@ -129,7 +129,6 @@ struct ManualFaceCapture {
     }
 
     private func distance(from a: CGPoint, to b: CGPoint) -> CGFloat {
-        let dx = a.x - b.x, dy = a.y - b.y
-        return (dx * dx + dy * dy).squareRoot()
+        hypot(a.x - b.x, a.y - b.y)
     }
 }

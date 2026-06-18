@@ -302,4 +302,23 @@ final class ReviewQueueTests: XCTestCase {
         XCTAssertEqual(q.currentIndex, 1)
         XCTAssertEqual(q.current?.id, b.id)
     }
+
+    func test_skipAtIndex_undoRestoresAtCurrentIndex() async {
+        // Skip moves a card to the back; undo must pull it back FROM the back to the current index.
+        // This exercises the "skipped" branch of undo(), which locates the item by id in the array
+        // rather than trusting a stale index.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let a = item(); let b = item(); let c = item()
+        q.enqueue(a); q.enqueue(b); q.enqueue(c)
+        q.jumpTo(1)            // point at b
+        q.skip()               // b -> back: [a, c, b]; index 1 now points at c
+        XCTAssertEqual(q.items.map(\.id), [a.id, c.id, b.id])
+        XCTAssertEqual(q.current?.id, c.id)
+        XCTAssertTrue(q.canUndo)
+        await q.undo()         // b must be pulled FROM the back to currentIndex (1)
+        XCTAssertEqual(q.items.map(\.id), [a.id, b.id, c.id])
+        XCTAssertEqual(q.currentIndex, 1)
+        XCTAssertEqual(q.current?.id, b.id)
+        XCTAssertFalse(q.canUndo, "undo stack consumed")
+    }
 }

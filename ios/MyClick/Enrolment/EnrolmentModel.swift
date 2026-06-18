@@ -68,11 +68,15 @@ final class EnrolmentModel: NSObject, ObservableObject {
 
     /// Clear all captured poses and start a fresh person with a new default name. Camera keeps running.
     func reset() {
-        lock.lock()
-        templates.removeAll()
-        workingPose = .straight
-        holdCount = 0
-        lock.unlock()
+        // Lock guards the shared state; @Published updates are intentionally outside the lock
+        // so they happen on the main thread without holding the camera-queue lock.
+        do {
+            lock.lock()
+            defer { lock.unlock() }
+            templates.removeAll()
+            workingPose = .straight
+            holdCount = 0
+        }
         captured = []
         currentPose = .straight
         name = Self.defaultName()
@@ -154,13 +158,17 @@ final class EnrolmentModel: NSObject, ObservableObject {
               let crop = frame.cropping(to: faces[0].rect),
               let embedding = try? pipeline.embed(face: crop) else { return }
 
-        lock.lock()
-        templates[target] = embedding
-        holdCount = 0
-        workingPose = Self.allPoses.first { templates[$0] == nil } ?? target
-        let capturedNow = Set(templates.keys)
-        let nextPose = workingPose
-        lock.unlock()
+        let capturedNow: Set<EnrolmentPose>
+        let nextPose: EnrolmentPose
+        do {
+            lock.lock()
+            defer { lock.unlock() }
+            templates[target] = embedding
+            holdCount = 0
+            workingPose = Self.allPoses.first { templates[$0] == nil } ?? target
+            capturedNow = Set(templates.keys)
+            nextPose = workingPose
+        }
 
         DispatchQueue.main.async {
             self.captured = capturedNow

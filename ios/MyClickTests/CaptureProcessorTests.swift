@@ -107,7 +107,7 @@ final class CaptureProcessorTests: XCTestCase {
         XCTAssertEqual(item?.faces.count, 0, "no bodies -> no head fallback boxes")
     }
 
-    func test_headFallback_isOpaqueToTemporalUnion_stillFailSoftDefault() {
+    func test_bodyDetector_defaultRealDetector_isFailSoftOnSimulator() {
         // The DEFAULT processor uses the real Vision body detector, which returns [] on the simulator
         // (fail-soft). A solid image must therefore still produce zero faces by default.
         let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: NoFacePipeline())
