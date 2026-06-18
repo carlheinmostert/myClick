@@ -35,6 +35,56 @@ enum PillSurface: String, CaseIterable {
 /// (AssistiveTouch-style: a snapped pill auto-dims to a ghost clinging to its edge).
 enum PillEdge: String, Codable { case leading, trailing, top, bottom }
 
+/// THE DRILL DEPTH — the four-step ladder the bar's nav cluster expresses: camera (the viewfinder) ·
+/// table (the Light Table strip) · photo (the loupe at fit) · zoom (the loupe zoomed in). The bar shows a
+/// four-dot BREADCRUMB with the current depth FILLED, plus a single OUT handle that steps one rung back. A
+/// pure derivation from `PillSurface` so the bar and a test agree on which dot is lit and how deep we are.
+enum PillNavDepth: Int, CaseIterable {
+    case camera = 0   // the viewfinder — the surface every drill-out eventually returns to
+    case table = 1    // the Light Table strip
+    case photo = 2    // the loupe at fit (one photo, full-screen)
+    case zoom = 3     // the loupe zoomed in past fit
+
+    /// The depth a given pill surface sits at. The breadcrumb fills every dot UP TO AND INCLUDING this one
+    /// (a depth gauge, not a single marker), so a glance reads "I am two rungs in". Pure + testable.
+    static func from(surface: PillSurface) -> PillNavDepth {
+        switch surface {
+        case .viewfinder:  return .camera
+        case .table:       return .table
+        case .loupeAtFit:  return .photo
+        case .loupeZoomed: return .zoom
+        }
+    }
+}
+
+/// THE OUT-HANDLE ROUTING — what a single press of the bar's drill-OUT handle does on each surface. ONE
+/// consistent button replaces the three old scattered back affordances (the strip power icon, the loupe
+/// xmark, the loupe zoom-out): each surface steps back exactly one rung. A pure decision so the host wires
+/// the closure for the returned case and a test pins the per-surface routing. The VIEWFINDER has no out
+/// handle (its leading slot hosts the drill-IN handle instead), so it maps to `.none`.
+enum PillOutRoute: Equatable {
+    case none           // viewfinder — no out handle here (the in handle occupies the slot)
+    case closeTable     // strip -> close the Light Table back to the camera (`onPowerOff`)
+    case loupeToStrip   // loupe at fit -> close the loupe back to the strip (`inspecting = nil`)
+    case loupeZoomToFit // loupe zoomed -> animate the photo back to fit (stay in the loupe)
+
+    /// The single-press route for a surface. The LONG-PRESS (handled in the view) is always "go straight to the
+    /// camera" regardless of depth, so it is not modelled here.
+    static func single(for surface: PillSurface) -> PillOutRoute {
+        switch surface {
+        case .viewfinder:  return .none
+        case .table:       return .closeTable
+        case .loupeAtFit:  return .loupeToStrip
+        case .loupeZoomed: return .loupeZoomToFit
+        }
+    }
+
+    /// Whether this surface shows an OUT handle at all (everything but the viewfinder).
+    static func showsOutHandle(for surface: PillSurface) -> Bool {
+        single(for: surface) != .none
+    }
+}
+
 /// The device ORIENTATION a pill rest belongs to (item 13). The pill now remembers its position per
 /// orientation as well as per surface: parking it in portrait must NOT move it in landscape, and vice versa
 /// — the two layouts have completely different safe frames (the trailing edge a third of the way down lands
@@ -152,6 +202,7 @@ enum ToolIconKind: Equatable {
     case faceMarkers     // a face inside a marker box, under a fingertip
     case keepAll         // photos pegged to a washing line
     case shredAll        // a photo fed up through a dotted laser into strips
+    case developAll      // a pegged print released DOWN off the line into the developing tray (out to Photos)
 }
 
 /// THE SINGLE SOURCE OF TRUTH FOR A TOGGLE'S IDENTITY (item 8 — the structural fix behind the Markers/HUD
@@ -258,6 +309,14 @@ struct PillTool: Identifiable {
     /// copied from its `ToggleSpec.cardIcon`; an action sets it directly. The HUD / toolbar ignore it.
     let cardIcon: ToolIconKind?
     let kind: Kind
+    /// Whether this tool renders a CHIP on the merged bar (the always-on shortcut). TRUE by default — most
+    /// toggles are both the live status read AND a one-tap shortcut on the bar. Set FALSE for a tool that
+    /// should live ONLY inside the tool card (the labelled long-form), not on the bar: the mic is the first
+    /// such tool (the bar's leading slot now hosts the drill-in / drill-out nav, so the mic chip would crowd it).
+    /// The bar filters its chips on this flag; the CARD renders ALL tools regardless, so a card-only tool is
+    /// still fully reachable. Ignored for actions (actions never render a bar chip — they live below the card's
+    /// divider behind the arm-confirm gate), but defaulted TRUE so the flag is meaningful only where it is read.
+    let showsBarChip: Bool
     /// Whether an ACTION needs the two-tap arm-confirm gate before it fires. TRUE for destructive / irreversible
     /// finalizers (Shred all crypto-shreds; develop crossed the leak boundary) — the default. FALSE for a SAFE,
     /// reversible bulk action (Keep all just moves prints onto the on-device drying line, undoable per-print and
@@ -293,6 +352,7 @@ struct PillTool: Identifiable {
          kind: Kind,
          spec: ToggleSpec? = nil,
          cardIcon: ToolIconKind? = nil,
+         showsBarChip: Bool = true,
          requiresConfirm: Bool = true,
          isOn: @escaping () -> Bool = { false },
          isEnabled: @escaping () -> Bool = { true },
@@ -306,6 +366,7 @@ struct PillTool: Identifiable {
         self.kind = kind
         self.spec = spec
         self.cardIcon = cardIcon
+        self.showsBarChip = showsBarChip
         self.requiresConfirm = requiresConfirm
         self.isOn = isOn
         self.isEnabled = isEnabled
@@ -320,6 +381,7 @@ struct PillTool: Identifiable {
     /// `isOn` reads the live session truth; `activate` flips it. The id comes from the spec (one id, both
     /// surfaces). No glyph/label argument exists here on purpose — they are NOT a call-site choice any more.
     static func toggle(spec: ToggleSpec,
+                       showsBarChip: Bool = true,
                        isOn: @escaping () -> Bool,
                        activate: @escaping () -> Void) -> PillTool {
         PillTool(id: spec.id,
@@ -328,6 +390,7 @@ struct PillTool: Identifiable {
                  kind: .toggle,
                  spec: spec,
                  cardIcon: spec.cardIcon,        // the rich card glyph travels with the spec (items D / H)
+                 showsBarChip: showsBarChip,     // false -> card-only (the mic); the bar omits its chip
                  isOn: isOn,
                  activate: activate)
     }
@@ -363,6 +426,13 @@ enum PillTapDispatch {
 enum ToolCardSections {
     static func toggles(_ tools: [PillTool]) -> [PillTool] { tools.filter { $0.kind == .toggle } }
     static func actions(_ tools: [PillTool]) -> [PillTool] { tools.filter { $0.kind == .action } }
+    /// The TOGGLES the merged BAR renders as chips — the card's toggles MINUS any flagged card-only
+    /// (`showsBarChip == false`, e.g. the mic). The card itself still renders ALL toggles; this is the bar's
+    /// stricter subset so a card-only tool never paints a chip in the bar's leading cluster. Pure so the bar
+    /// reads it and a test can pin "the mic has no bar chip, the others keep theirs".
+    static func barToggles(_ tools: [PillTool]) -> [PillTool] {
+        toggles(tools).filter { $0.showsBarChip }
+    }
     /// The divider is drawn only when BOTH sections are non-empty (a toggles-only viewfinder card has nothing
     /// to divide).
     static func showsDivider(_ tools: [PillTool]) -> Bool {

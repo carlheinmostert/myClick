@@ -62,4 +62,13 @@ enum Haptics {
     static func cutTear() {
         UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
     }
+
+    /// The floating bar's NAVIGATION cue — fired the moment a navigation handle is pressed (drilling in to the
+    /// Light Table, drilling back out a rung, or leaving the table for the camera). A `.rigid` impact is quick
+    /// and sharp — the crisp family — so a navigation press lands decisively in the hand, with no soft give. It
+    /// shares the `.rigid` crispness with `cutTear`, but is its own named cue for the nav context: a back/leave/
+    /// open press is a different gesture from a film tear, and naming it apart keeps each call site honest.
+    static func navTap() {
+        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+    }
 }

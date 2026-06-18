@@ -34,6 +34,10 @@ struct ToolCard: View {
     /// Extra bottom inset that lifts the card content up off the pill frame's bottom (AH15) when that frame's
     /// device-true height overhangs the visible area — so the bottom row lands on the visible bottom. 0 normally.
     var bottomInset: CGFloat = 0
+    /// The current drill depth (part 5) — drives the passive "you are here" breadcrumb header at the top of the
+    /// card. A READOUT, not a control: the card mirrors ACTIONS and TOGGLES but NAVIGATION stays bar-only, so the
+    /// header shows where you are (e.g. loupe, fit) without offering a second exit. Derived from the surface.
+    var depth: PillNavDepth { PillNavDepth.from(surface: surface) }
     /// The id of the single currently-armed action (or nil). Owned by the pill (single-arm is enforced there);
     /// the card reads it to render the armed tile and passes taps back up via `onActionTap`.
     let armedActionID: String?
@@ -87,6 +91,15 @@ struct ToolCard: View {
     private var card: some View {
         VStack(spacing: 0) {
             grabHandle
+
+            // THE PASSIVE DEPTH BREADCRUMB HEADER (part 5) — a "you are here" orientation readout at the top of
+            // the card, NOT a duplicated control. The card mirrors the bar's ACTIONS + TOGGLES, but NAVIGATION
+            // stays bar-only (a second exit inside this screen-covering overlay would be a confusing double-exit),
+            // so this header is purely informational: the four-dot depth gauge + the current rung's name. Shown
+            // only on the Light Table (where there is real depth to read); the viewfinder card omits it.
+            if depth != .camera {
+                breadcrumbHeader
+            }
 
             // No card title (item 6 — Carl: the surface-name label read as inappropriate and earned nothing;
             // the labelled tiles speak for themselves and the divider carries the toggles-vs-actions grouping).
@@ -210,13 +223,63 @@ struct ToolCard: View {
             .accessibilityLabel("Close tools")
     }
 
-    /// A horizontal row of labelled tiles, evenly spread. Generic over the tile builder so the toggles and the
-    /// actions sections share one layout. Tiles wrap to the next line is NOT needed — the surfaces vend at most
-    /// two per section — so a single centred `HStack` reads cleanly.
+    /// THE PASSIVE BREADCRUMB HEADER (part 5) — a four-dot depth gauge + the current rung's plain name, a quiet
+    /// readout at the top of the card. Monochrome (filled dots up to the current depth, dimmed beyond); the dots
+    /// counter-rotate so they read upright in landscape, matching the bar's breadcrumb. NOT tappable — it carries
+    /// no gesture; navigation stays on the bar.
+    private var breadcrumbHeader: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 4) {
+                ForEach(PillNavDepth.allCases, id: \.rawValue) { d in
+                    Circle()
+                        .fill(.white.opacity(d.rawValue <= depth.rawValue ? 0.95 : 0.28))
+                        .frame(width: 5, height: 5)
+                }
+            }
+            .rotationEffect(glyphRotation)
+            Text(depthName)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white.opacity(0.6))
+                .lineLimit(1)
+        }
+        .padding(.bottom, 6)
+        .accessibilityElement()
+        .accessibilityLabel("You are here")
+        .accessibilityValue(depthName)
+    }
+
+    /// The plain-English name of the current drill rung for the header readout (part 5).
+    private var depthName: String {
+        switch depth {
+        case .camera: return "Camera"
+        case .table:  return "Table"
+        case .photo:  return "Photo, fit"
+        case .zoom:   return "Photo, zoomed"
+        }
+    }
+
+    /// The most tiles that fit across one row before wrapping. The Light Table ACTIONS section now vends FOUR
+    /// (Keep / Develop / Shred / Undo, since the gated Develop action joined the set) — four 78pt action tiles +
+    /// spacing + the card's horizontal padding overflow an iPhone portrait width — so a section longer than this
+    /// wraps onto a second centred row rather than running off the edge. Three keeps every row comfortably inside
+    /// the narrowest portrait width; the toggles (three) still sit on one row.
+    private static let tilesPerRow = 3
+
+    /// One or more horizontal rows of labelled tiles, evenly spread, wrapping at `tilesPerRow`. Generic over the
+    /// tile builder so the toggles and the actions sections share one layout. A section of three-or-fewer renders
+    /// as a single centred `HStack`; a longer one (the four Light Table actions) chunks into stacked centred rows.
     private func tileRow<Tile: View>(_ items: [PillTool], @ViewBuilder tile: @escaping (PillTool) -> Tile) -> some View {
-        HStack(alignment: .top, spacing: 18) {
-            ForEach(items) { item in
-                tile(item)
+        // Chunk into rows of at most `tilesPerRow`, preserving registration order across rows.
+        let rows = stride(from: 0, to: items.count, by: Self.tilesPerRow).map { start in
+            Array(items[start ..< min(start + Self.tilesPerRow, items.count)])
+        }
+        return VStack(spacing: 16) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                HStack(alignment: .top, spacing: 18) {
+                    ForEach(row) { item in
+                        tile(item)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity)

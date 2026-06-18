@@ -55,6 +55,26 @@ final class ActionGateTests: XCTestCase {
         XCTAssertEqual(develop.confirmCue, "Tap again to develop all 12 to Photos")   // live, not cached
     }
 
+    func test_productionDevelopTool_isGated_andNamesTheLeak() {
+        // THE EXACT PRODUCTION DEVELOP TOOL (mirrors `LightTableView.lightTableTools`). Develop is the deliberate
+        // publish-to-Photos and the irreversible leak boundary, so it MUST be a gated `.action`
+        // (`requiresConfirm: true`, never a one-tap toggle), it must NEVER fire on a single tap, and its confirm
+        // cue must name HOW MANY, WHERE they go, AND that it can't be undone.
+        var kept = 3
+        let develop = PillTool(id: "develop", glyph: "square.and.arrow.down", label: "Develop",
+                               kind: .action, requiresConfirm: true, isEnabled: { kept > 0 },
+                               confirmCuePrefix: "Tap again to develop all ",
+                               confirmCueSuffix: " to Photos — this can't be taken back",
+                               confirmCueCount: { kept }, activate: {})
+        XCTAssertEqual(develop.kind, .action)
+        XCTAssertTrue(develop.requiresConfirm)                          // two-tap gated, like Shred all
+        XCTAssertFalse(PillTapDispatch.activatesOnTap(kind: develop.kind))   // never fires on one tap
+        XCTAssertEqual(develop.confirmCue, "Tap again to develop all 3 to Photos — this can't be taken back")
+        kept = 0
+        XCTAssertNil(develop.confirmCue)                               // nothing hung -> inert, no cue, can't arm
+        XCTAssertEqual(ActionGate.tap(isArmed: false, isEnabled: develop.isEnabled()), .ignore)
+    }
+
     func test_deleteCue_isAboutLosingShots_notLeaking_andNoDestinationTrailer() {
         // Delete all is on-device data-loss only (the kept drying line is sacred), so its copy is about losing
         // shots and carries NO "to Photos" trailer (no leak).

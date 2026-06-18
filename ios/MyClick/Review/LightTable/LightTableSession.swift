@@ -152,7 +152,8 @@ final class LightTableSession: ObservableObject {
     }
 
     /// The DRYING LINE: kept (stamped) frames, hanging as pegged prints (again excluding pendingShred), in the
-    /// same strip order. The clothesline scrubs through these; switch-off develops them and clears the line.
+    /// same strip order. The clothesline scrubs through these; the deliberate, gated Develop action develops them
+    /// to Photos and clears the line (leaving the table no longer develops — develop is its own explicit action).
     var keptFrames: [LightTableFrame] {
         frames.filter { $0.state == .stamped && !pendingShred.contains($0.id) }
     }
@@ -217,8 +218,8 @@ final class LightTableSession: ObservableObject {
 
     /// KEEP ALL (item L): stamp every still-undecided negative onto the drying line in one pass — the bulk form
     /// of `keep(_:)`, wired to the Light Table card's "Keep all" action. Like a single keep it does NOT develop:
-    /// nothing leaves the device, the encrypted originals stay in the pocket, and the develop-to-Photos still
-    /// happens only at table close (the power switch's `develop`). Reversible per-print via the existing
+    /// nothing leaves the device, the encrypted originals stay in the pocket, and the develop-to-Photos happens
+    /// only via the deliberate, gated Develop action (`develop(using:)`). Reversible per-print via the existing
     /// take-back. Enumerates `negativeFrames` (undecided-only BY CONSTRUCTION — `keptFrames` and the
     /// mid-undo-window shreds are excluded), so a kept print is never re-stamped and a pending shred is left to
     /// finish. Fail-loud: a `stamp` throw propagates (matching the per-frame `keep`); the next reload reconciles.

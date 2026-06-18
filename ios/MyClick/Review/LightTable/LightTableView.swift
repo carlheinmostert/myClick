@@ -143,6 +143,13 @@ struct LightTableView: View {
     /// the floating-tool-pill surface can switch between `.loupeAtFit` and `.loupeZoomed` (each with its own
     /// persisted rest). 1 (fit) at rest; only meaningful while `inspecting != nil`.
     @State private var loupeZoom: CGFloat = 1
+    /// A monotonic COMMAND tick the bar's drill-OUT handle bumps to ask the loupe to animate the photo back to
+    /// fit WITHOUT exiting (part 3 — the `.loupeZoomed` single-press route). The loupe observes it via
+    /// `zoomToFitTrigger` and runs its existing `animateToFit()` zoom path. A tick (not a bool) so repeated
+    /// presses each fire even if the value would otherwise be unchanged. The xmark + zoom-out button inside the
+    /// loupe are GONE; their behaviour moves to the bar out-handle, but the loupe's gesture paths (double-tap,
+    /// pinch) are kept.
+    @State private var loupeZoomToFitTick = 0
     /// THE UNDO DISC'S DRAINING-RING TRIM (issue #153 item 32). The fraction of the ring still drawn around the
     /// top-right undo disc: driven 1 → 0 with a linear animation of `undoWindowSeconds` the instant a shred arms,
     /// reset to 0 on cancel (tap) and on auto-confirm (window elapsed). The stroke EMPTYING reads the take-back
@@ -169,7 +176,8 @@ struct LightTableView: View {
     @State private var filmIn = false                // beat 2 (on) / beat 2 (off): the reel rolled to rest
     @State private var pageOffset: CGFloat = 0       // paging slide
     @State private var shred: ShredState?            // the cut tear, in flight (hand-driven; release → fly off top)
-    @State private var switchingOff = false          // switch-off reverse-then-dismiss guard (also the pluck flag)
+    @State private var switchingOff = false          // dismiss-without-develop reverse-then-power-off guard (also a pluck flag)
+    @State private var developing = false            // explicit Develop in flight (the OTHER pluck flag; stays on the strip, no dismiss)
 
     /// True only while the FINGER is down on a table drag (set on the first `onChanged` tick, cleared in
     /// `onEnded`). The verdict HINT ("Cut"/"Keep") reads this rather than `drag != 0`, because the committed
@@ -920,13 +928,9 @@ struct LightTableView: View {
             // LIVE PEAK-MEMORY HUD on the Light Table too (Carl's request) — same "current / peak" readout as
             // the viewfinder, so memory can be watched while scrolling the table (the ±5 hydration window).
             .overlay(alignment: .bottomLeading) { memoryHUD }
-            // THE BULK-SHRED UNDO DISC (pill's SHRED TABLE). Mirrors the per-photo undo disc's corner + look,
-            // shown while a bulk shred is pending (and the loupe is closed). Tapping it restores the whole batch.
-            .overlay(alignment: .topTrailing) {
-                if !pendingBulkShred.isEmpty, inspecting == nil {
-                    bulkUndoDisc
-                }
-            }
+            // THE STANDALONE BULK-SHRED UNDO DISC IS GONE (this wave, part 4). The bulk-shred take-back now rides
+            // the bar's temporary undo chip + the card's gated Undo action (both backed by `undoAvailable` /
+            // `performUndo`, which handle the single AND the bulk pending sets), so there is no separate corner disc.
             // AH34a — the STRIP "Who is this?" menu, popped IN PLACE on a detected-face tap (NO zoom). Mirrors the
             // loupe's `confirmationDialog` (`LightTableInspectEditor`): the EXISTING roster members (never an "add a
             // new person" entry — the never-mint guarantee, §4.7), the current identity marked "(identified)", a
@@ -1007,9 +1011,9 @@ struct LightTableView: View {
                 #endif
             }
             // The table left the screen — deactivate the hydration window (wave-lazy-render) so closing the
-            // surface drops every in-memory full render back to O(0). `switchOff` powers down via `onPowerOff`;
-            // this disappear hook is belt-and-braces for any other dismissal (e.g. the view being torn down by
-            // the host) so a closed table never holds full renders.
+            // surface drops every in-memory full render back to O(0). `dismissWithoutDevelop` powers down via
+            // `onPowerOff`; this disappear hook is belt-and-braces for any other dismissal (e.g. the view being
+            // torn down by the host) so a closed table never holds full renders.
             .onDisappear { session.setSurfaceActive(false) }
             // Re-measure on a size change (rotation / split view) so the beam stays placed correctly.
             .onChange(of: geo.size) { _, size in
@@ -1027,65 +1031,18 @@ struct LightTableView: View {
                     resetInFlightGestures()
                 }
             }
-            // THE TOP CONTROL BAND — ONE top safe-area inset hosting BOTH corner controls (issue #153 item 32, Carl
-            // 2026-06-12). The power switch sits leading, the undo disc trailing, with a `Spacer` between, so the two
-            // corners frame the work surface and share the SAME baseline by construction. Pinned in the safe area,
-            // anchored to the PINNED (screen-width) surface above so the over-wide filmstrip can't drag the switch
-            // off-screen. HIDDEN while the loupe is up (issue #153 loupe rebuild): the inspect surface stands alone
-            // with its own close control, so neither must show through behind it.
-            //
-            // ONE BAND, NOT TWO STACKED INSETS (item 32 regression fix). A SECOND `.safeAreaInset(edge: .top)` for the
-            // undo disc does NOT sit side-by-side with this one — SwiftUI STACKS same-edge insets: the second reserves
-            // its own full-width band and shrinks `geo.safeAreaInsets.top` for everything below. That made (a) the
-            // power switch jump DOWN ~52pt the instant a shred armed (the two corners then stepped instead of
-            // mirroring) and (b) the WHOLE table reflow, because `centreOffset` (the sacred strip nudge, line ~708)
-            // reads that same shrunk inset — so the strip lurched down on every shred-arm and back up when the window
-            // closed. Folding the disc into THIS single, always-present band means the inset never changes whether or
-            // not a shred is armed: the switch holds its corner, the strip never moves, and the two discs are level.
-            .safeAreaInset(edge: .top, spacing: 0) {
-                HStack(spacing: 0) {
-                    // The light switch — icon only, top-leading corner.
-                    Button(action: switchOff) {
-                        Image(systemName: "power")
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 46, height: 46)
-                            .background(.black.opacity(0.5), in: Circle())
-                            .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
-                    }
-                    .padding(.leading, 18)
-                    .padding(.top, 6)
-                    // A room fixture: warms in with beat 1, dims out with beat 3 (the switch is always reachable
-                    // while the room is lit, even before the film has rolled in). HIDDEN while the loupe is up
-                    // (issue #153 loupe rebuild) — the inspect surface stands alone with its own close control, so
-                    // the power switch must not show through behind it; `allowsHitTesting` off too, so even at the
-                    // fade edge it can't catch a stray touch meant for the loupe.
-                    .opacity(roomLit && inspecting == nil ? 1 : 0)
-                    .allowsHitTesting(inspecting == nil)
-
-                    Spacer(minLength: 0)
-
-                    // THE UNDO DISC — top-RIGHT, opposite the power switch (issue #153 item 32, Carl 2026-06-12).
-                    // SUPERSEDES the bottom undo capsule (item 21's `.overlay(alignment: .bottom)` +
-                    // `undoCapsuleBottomInset`), which sat "right in [the] thumb area, where you would want to shred" —
-                    // so a rapid shred run kept hitting undo. Here in the trailing corner it is FAR from every gesture
-                    // lane (strip pan, keep/cut verdict, line band all live centre/bottom), and its hit region is
-                    // EXACTLY the disc (`undoBar`'s `.contentShape(Circle())`). Nothing now blocks the bottom shred
-                    // lane. GATED on the pure `RoomStaging.undoCapsuleVisible` predicate (regression-pinned in
-                    // LightTableLayoutTests) — position-independent semantics forwarded here so body and test can never
-                    // drift: the disc shows iff a shred is pending AND the loupe is closed. The `inspecting == nil`
-                    // half is the load-bearing fence (`openInspect` calls `commitPendingShred()`, so there is nothing
-                    // to take back under an open loupe anyway). `undoBar`'s own `.padding(.top, undoDiscTopInset)` (6)
-                    // matches the switch's `.padding(.top, 6)`, so the two discs sit at the SAME vertical level.
-                    if let id = pendingUndo, RoomStaging.undoCapsuleVisible(hasPendingUndo: true, inspecting: inspecting != nil) {
-                        undoBar(id)
-                    }
-                }
-            }
+            // THE TOP CONTROL BAND IS GONE (this wave, parts 3 + 4). The standalone power switch (top-leading)
+            // and the undo disc (top-trailing) used to live in a single top `.safeAreaInset` band. Both have
+            // moved ONTO the floating tool bar: the power switch is now the bar's drill-OUT handle (single-press
+            // closes the table; long-press goes to the camera), and the undo is the bar's temporary undo chip +
+            // the card's gated Undo action. One consistent nav control, no scattered corner discs. The drill-out
+            // handle is PURE NAVIGATION now — it routes to `dismissWithoutDevelop()` (via `drillOut(from:)`), which
+            // closes the table WITHOUT developing; develop is its own gated card action. The band is just gone.
             // The drying line is FURNITURE (issue #153 item 3): always present while the room is lit, not
             // gated on prints existing. When empty it shows the dashed placeholder (the keep-and-hang drop
             // target); a keep hangs a real print and retires the placeholder. It warms in with beat 1 (off
-            // `roomLit`) and on switch-off its prints PLUCK away left-to-right (beat 1, off `switchingOff`)
+            // `roomLit`) and on a leave/develop its prints PLUCK away left-to-right (off `switchingOff` for a
+            // dismiss, `developing` for an explicit develop)
             // before the room dissolves. The kept thumbnails are the matched-geometry destinations for the
             // keep-and-hang fly. Anchored to the pinned surface so its prints stay on-screen. HIDDEN while
             // the loupe is up (issue #153 loupe rebuild) — the washing line is table furniture, not part of
@@ -1098,7 +1055,11 @@ struct LightTableView: View {
                     DryingLine(frames: session.keptFrames,
                                namespace: lineNS,
                                reduceMotion: reduceMotion,
-                               pluckingAway: switchingOff,
+                               // The prints pluck off the line on EITHER leave path: a dismiss (`switchingOff`,
+                               // the whole room powers down) OR an explicit Develop (`developing`, only the line
+                               // empties as the prints leave for Photos; the room stays lit). Both drive the same
+                               // staggered lift+fade.
+                               pluckingAway: switchingOff || developing,
                                onTakeBack: takeBack,
                                onTakeBackBegan: takeBackBegan,
                                onTakeBackProgress: takeBackProgress,
@@ -1164,7 +1125,16 @@ struct LightTableView: View {
                     glyphRotation: glyphRotation,
                     // Lift the tool card's content up by the pill frame's vertical overhang (AH15) so its bottom
                     // row sits on the VISIBLE bottom, not below it — the bar stays put; only the card moves.
-                    cardBottomInset: pillVerticalOverhang(geo: geo)
+                    cardBottomInset: pillVerticalOverhang(geo: geo),
+                    // THE DRILL-OUT HANDLE + DEPTH BREADCRUMB (part 3) — the single back control replacing the
+                    // old power icon / loupe xmark / loupe zoom-out. Single-press steps back one rung; long-press
+                    // goes straight to the camera. The breadcrumb lights the current depth.
+                    outHandle: outHandleState(for: currentPillSurface),
+                    // THE TEMPORARY UNDO (part 4) — a dashed-ring chip on the bar while a shred can be taken back,
+                    // gone the instant there's nothing to undo. Backed by the SAME undo state as the card's Undo
+                    // action, so the bar chip and the card action clear together.
+                    undoAvailable: undoAvailable,
+                    onUndo: { performUndo() }
                 )
                 .id(currentPillSurface)
                 // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
@@ -1590,6 +1560,9 @@ struct LightTableView: View {
                                 // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
                                 // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
                                 loupeZoomBinding: $loupeZoom,
+                                // The bar's drill-OUT handle bumps this to ask the loupe to zoom back to fit
+                                // (the `.loupeZoomed` single-press route) without exiting (part 3).
+                                zoomToFitTrigger: loupeZoomToFitTick,
                                 initialSelection: loupeInitialSelection,   // AH16 — select a just-placed strip mask
                                 onClose: { closeInspect() },
                                 // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
@@ -1598,9 +1571,9 @@ struct LightTableView: View {
                                 onCutCurrent: { cutCurrentFromLoupe() })
     }
 
-    /// Item I — the loupe swipe-DOWN keep: stamp the current frame onto the drying line (no leak; develop still
-    /// only at the power switch) and advance. Closes the loupe when the strip empties. Reuses `session.keep`, so
-    /// the per-print take-back still works afterwards.
+    /// Item I — the loupe swipe-DOWN keep: stamp the current frame onto the drying line (no leak; develop is the
+    /// separate, gated Develop action) and advance. Closes the loupe when the strip empties. Reuses `session.keep`,
+    /// so the per-print take-back still works afterwards.
     private func keepCurrentFromLoupe() {
         guard let f = current else { return }
         // No haptic here — the loupe's swipe already fired the "line-clip" cue as it crossed the threshold (AH10).
@@ -1768,7 +1741,7 @@ struct LightTableView: View {
 
     /// THE KEEP-ALL TOOL (item L — pill action). Table-wide version of the per-photo swipe-down keep: move every
     /// undecided negative onto the drying line in one pass. SAFE + reversible + NOT a leak — nothing leaves the
-    /// device. The develop-to-Photos still happens ONLY at the power switch (`switchOff` -> `session.develop`),
+    /// device. The develop-to-Photos is the SEPARATE, gated Develop action (`developTable()` -> `session.develop`),
     /// so this tool never writes anything out; it just empties the strip onto the line. The per-print take-back
     /// still works on each kept print afterwards. Any pending single shred is flushed first so the two batch
     /// paths never overlap on one id. Wrapped in `withAnimation` so the strip visibly empties onto the line.
@@ -1789,30 +1762,114 @@ struct LightTableView: View {
         PillSurface.lightTable(inspecting: inspecting != nil, zoom: loupeZoom, fitZoom: 1)
     }
 
+    /// THE DRILL-OUT HANDLE state for the bar (part 3). Built from the current surface: the depth lights the
+    /// breadcrumb, the single-press steps back one rung via the pure `PillOutRoute` routing, and the long-press
+    /// goes straight to the camera from any depth. This is the SINGLE consistent back control that replaces the
+    /// three old scattered affordances (the strip power icon, the loupe xmark, the loupe zoom-out).
+    private func outHandleState(for surface: PillSurface) -> FloatingToolPill.OutHandle {
+        FloatingToolPill.OutHandle(
+            depth: PillNavDepth.from(surface: surface),
+            onSingle: { drillOut(from: surface) },
+            onToCamera: { drillOutToCamera() })
+    }
+
+    /// SINGLE-press drill-out: step back exactly one rung from `surface` (part 3). The pure `PillOutRoute`
+    /// decides which transition; the host runs the matching effect:
+    ///   - `.closeTable`     -> `dismissWithoutDevelop()` (the Light Table closes back to the camera — warm-down +
+    ///                          power-off, NO develop. See the leak-boundary note below.)
+    ///   - `.loupeToStrip`   -> close the loupe back to the strip (`closeInspect()`, the loupe's own close path).
+    ///   - `.loupeZoomToFit` -> animate the loupe photo back to fit (bump the command tick; the loupe stays open).
+    /// `.none` (viewfinder) never reaches here — the viewfinder shows the drill-IN handle, not the out handle.
+    ///
+    /// THE OUT HANDLE IS PURE NAVIGATION — IT NEVER DEVELOPS (Carl 2026-06-18, the leak-boundary fix). Earlier the
+    /// `table` route ran `switchOff()`, which folded `session.develop` (the irreversible publish to Apple Photos)
+    /// into leaving the table — so a casual back-chevron press silently crossed the leak boundary as a side effect
+    /// of navigating. That conflated lightweight navigation with the heaviest, irreversible action in the product.
+    /// Now the `table` route runs `dismissWithoutDevelop()`: the SAME warm-down choreography + `onPowerOff()`, but
+    /// with NO `session.develop`. The encrypted pocket persists — kept (stamped) prints and undecided negatives
+    /// both stay on disk for next time. Develop now happens ONLY via the deliberate, two-tap-gated Develop card
+    /// action (`developTable()`). "Close the table back to the camera" is preserved; the develop side effect is
+    /// gone. The loupe routes are unchanged (they were always pure navigation).
+    private func drillOut(from surface: PillSurface) {
+        switch PillOutRoute.single(for: surface) {
+        case .none:
+            break
+        case .closeTable:
+            dismissWithoutDevelop()   // PURE NAVIGATION: warm-down + onPowerOff(), NO develop — the pocket persists
+        case .loupeToStrip:
+            closeInspect()
+        case .loupeZoomToFit:
+            loupeZoomToFitTick += 1   // the loupe observes this and runs animateToFit() — stays in the loupe
+        }
+    }
+
+    /// LONG-press drill-out (part 3): go straight to the camera from ANY depth. Close the loupe first if it is
+    /// open (so we never leave a stale inspect overlay behind), then DISMISS WITHOUT DEVELOPING
+    /// (`dismissWithoutDevelop()` — the warm-down + power-off, NO `session.develop`). The long-press is pure
+    /// navigation, exactly like the single-press out handle: leaving the table never writes to Photos. The
+    /// deliberate publish lives ONLY behind the gated Develop card action now. The drill-in/out ladder collapses
+    /// in one gesture; the pocket persists (kept + undecided frames stay on disk for next time).
+    private func drillOutToCamera() {
+        if inspecting != nil { closeInspect() }
+        dismissWithoutDevelop()
+    }
+
+    /// Whether a take-back is available right now (part 4) — a single pending shred OR a pending bulk shred is
+    /// within its 4s window. Drives BOTH the bar's temporary undo chip (`undoAvailable` on the pill) AND the
+    /// card's gated Undo action (`isEnabled`), so the two share one truth and clear together.
+    private var undoAvailable: Bool { pendingUndo != nil || !pendingBulkShred.isEmpty }
+
+    /// Take back whatever is currently undoable (part 4) — the single pending shred (`cancelShred`, the torn
+    /// frame returns + the draining ring resets) OR the pending bulk shred (`cancelPendingBulkShred`, the whole
+    /// batch returns). Reuses the EXACT undo logic that backed the standalone discs; only the surface changed.
+    /// If both somehow held (they can't — the fences flush one before the other arms), the single is taken first.
+    private func performUndo() {
+        if let id = pendingUndo {
+            undoTask?.cancel()
+            session.cancelShred(id)
+            pendingUndo = nil
+            undoRingTrim = 0
+            return
+        }
+        if !pendingBulkShred.isEmpty {
+            cancelPendingBulkShred()
+        }
+    }
+
     /// The Light Table tools — wired to EXISTING behaviours, presented in the TOOL CARD the pill opens. The
     /// card SPLITS them by kind: the three `.toggle`s (Mic, Manual obscure, Face Markers) fill the card's
-    /// TOGGLES section, the two `.action`s (Keep all, Shred all) its ACTIONS section. Every LT surface vends all
-    /// of them; the viewfinder vends only its mic toggle (handled in `ViewfinderView`). The toggles read LIVE
-    /// session truth via their `isOn` closures (shared across strip + loupe AND the status HUD), never a cached bool.
+    /// TOGGLES section, the four `.action`s (Keep all, Develop, Shred all, Undo) its ACTIONS section. Every LT
+    /// surface vends all of them; the viewfinder vends only its mic toggle (handled in `ViewfinderView`). The
+    /// toggles read LIVE session truth via their `isOn` closures (shared across strip + loupe AND the status HUD),
+    /// never a cached bool.
     ///
-    /// The two ACTIONS (item L): KEEP ALL is the SAFE, reversible bulk keep (`keepTable()` -> `session.keepAll`)
-    /// — one tap, no leak; nothing leaves the device. SHRED ALL is the destructive bulk cut (`shredTable()`) and
-    /// keeps the two-tap arm-confirm gate; it discards the undecided negatives only (the kept drying line is
-    /// sacred and untouched), so its copy is about LOSING shots, not leaking them. NEITHER develops: the
-    /// develop-to-Photos privacy-leak boundary now lives ONLY at the power switch (`switchOff` -> `session.develop`),
-    /// which is the deliberate "I'm done — print them" action.
+    /// THE ACTIONS, by stakes:
+    ///   - KEEP ALL — the SAFE, reversible bulk keep (`keepTable()` -> `session.keepAll`). One tap, no leak;
+    ///     nothing leaves the device, it just hangs every undecided negative on the on-device drying line.
+    ///   - DEVELOP — the IRREVERSIBLE PUBLISH (`developTable()` -> `session.develop`). This is the leak boundary:
+    ///     it writes the hung prints OUT to Apple Photos and can't be taken back. It keeps the two-tap arm-confirm
+    ///     gate (`requiresConfirm: true`, the SAME gate Shred all uses), because crossing the leak boundary must
+    ///     be a deliberate two-step act, never a one-tap slip. Develop used to be a SIDE EFFECT of leaving the
+    ///     table at the power switch; this wave (Carl 2026-06-18) made it an explicit, deliberate action so that
+    ///     navigation (the out handle) never publishes. INERT with nothing hung on the line.
+    ///   - SHRED ALL — the destructive bulk cut (`shredTable()`), also two-tap-gated. It discards the undecided
+    ///     negatives only (the kept drying line is sacred and untouched); on-device data-loss, NOT a leak, so its
+    ///     copy is about LOSING shots, not leaking them.
+    ///   - UNDO — the SAFE, reversible take-back of a pending shred (one tap). A take-back RESTORES; it can never
+    ///     reach a developed print (develop is one-way), so it carries no leak risk.
     private func lightTableTools(for surface: PillSurface) -> [PillTool] {
         switch surface {
         case .table, .loupeAtFit, .loupeZoomed:
             return [
-                // MUTE — the SAME mic toggle the viewfinder has, surfaced here too (item 5): the status strip
-                // already shows the mute glyph, so the card gives you the control. Flipping it runs through the
-                // host's onChange (settings.micEnabled), which applies the audio session. Placed first to match
-                // the HUD glyph order (mic, manual obscure, markers).
+                // MUTE — the SAME mic toggle the viewfinder has, surfaced here too (item 5). It is now CARD-ONLY
+                // (`showsBarChip: false`, this wave): the bar's leading slot hosts the drill-OUT handle + depth
+                // breadcrumb, so the mic chip would crowd it — but the card still shows the control. Flipping it
+                // runs through the host's onChange (settings.micEnabled), which applies the audio session.
                 // TODO: on the camera "mute" = don't claim the mic so other audio keeps playing; on review it
                 // will mean mute the CLIP being played back — split capture-mute from playback-mute once video
                 // playback exists. For now it is one shared mute control everywhere.
                 PillTool.toggle(spec: .mic,
+                                showsBarChip: false,
                                 isOn: { micEnabled },
                                 activate: { onMicToggle() }),
                 // MANUAL OBSCURE — shared on/off toggle; while ON, touches place a manual mask (the mode gate).
@@ -1827,14 +1884,30 @@ struct LightTableView: View {
                                 activate: { session.showMarkers.toggle() }),
                 // KEEP ALL (item L) — the bulk swipe-down keep: move every undecided negative onto the drying
                 // line (the washing-line icon, item M). SAFE + reversible (`requiresConfirm: false` -> one tap,
-                // soft haptic), and NOT a leak: nothing leaves the device. The develop-to-Photos still happens
-                // only at the power switch (`switchOff` -> `session.develop`), so this button never writes out.
-                // INERT with no undecided negatives left to keep.
+                // soft haptic), and NOT a leak: nothing leaves the device — it just hangs the prints on the
+                // on-device line. The develop-to-Photos is the SEPARATE, gated Develop action below; this button
+                // never writes out. INERT with no undecided negatives left to keep.
                 PillTool(id: "keep", glyph: "tray.and.arrow.down", label: "Keep all", kind: .action,
                          cardIcon: .keepAll,
                          requiresConfirm: false,
                          isEnabled: { !session.negativeFrames.isEmpty },
                          activate: { keepTable() }),
+                // DEVELOP (the leak boundary, Carl 2026-06-18) — the deliberate publish-to-Photos. It develops the
+                // prints hung on the drying line OUT to Apple Photos (`developTable()` -> `session.develop`) and
+                // clears the line, then STAYS ON THE STRIP (no dismiss). This is the irreversible leak boundary —
+                // once a print is in Photos we can't reach back in — so it keeps the two-tap arm-confirm gate
+                // (`requiresConfirm: true`, the SAME gate Shred all uses). Its confirm cue names HOW MANY and
+                // WHERE ("Tap again to develop all 3 to Photos") because crossing the leak boundary must state the
+                // stakes. The custom glyph (a pegged print released down into the developing tray) is the
+                // darkroom-true read of the publish. INERT with nothing hung on the line to develop.
+                PillTool(id: "develop", glyph: "square.and.arrow.down", label: "Develop", kind: .action,
+                         cardIcon: .developAll,
+                         requiresConfirm: true,
+                         isEnabled: { !session.keptFrames.isEmpty },
+                         confirmCuePrefix: "Tap again to develop all ",
+                         confirmCueSuffix: " to Photos — this can't be taken back",
+                         confirmCueCount: { session.keptFrames.count },
+                         activate: { developTable() }),
                 // SHRED ALL (item N, renamed from "Delete all") — table-wide cut of the UNDECIDED negatives only
                 // (the drying line is sacred). On-device data-loss, NOT a leak, so its copy is about losing shots.
                 // Keeps the two-tap arm-confirm gate (destructive). The laser-shred icon is item N. INERT with no
@@ -1845,6 +1918,16 @@ struct LightTableView: View {
                          confirmCuePrefix: "Tap again to shred all ",
                          confirmCueCount: { session.negativeFrames.count },
                          activate: { shredTable() }),
+                // UNDO (part 4 — the gated card mirror of the bar's temporary undo chip). Takes back the pending
+                // shred (single OR bulk) within the 4s window — the SAME undo state that used to back the
+                // standalone top-right disc, now surfaced as a labelled card action alongside Keep all / Shred all.
+                // It is the SAFE, reversible action of this set (a take-back RESTORES — nothing is destroyed and
+                // nothing leaks), so it mirrors Keep all's gating: `requiresConfirm: false` (one tap, soft haptic).
+                // INERT (dimmed, can't fire) when there is nothing to undo.
+                PillTool(id: "undo", glyph: "arrow.uturn.backward", label: "Undo", kind: .action,
+                         requiresConfirm: false,
+                         isEnabled: { undoAvailable },
+                         activate: { performUndo() }),
             ]
         case .viewfinder:
             return []
@@ -1931,39 +2014,44 @@ struct LightTableView: View {
         gestureResetTick &+= 1
     }
 
-    // MARK: switch-off choreography (item 6 / item 19) — beat 1 PULL THE STRIP OFF FIRST, beat 2 de-glow
+    // MARK: leaving the table — DISMISS (pure navigation, NO develop) vs DEVELOP (the gated leak boundary)
+    //
+    // THE LEAK BOUNDARY MOVED (Carl 2026-06-18). Develop-to-Photos (`session.develop` === the store's commit ===
+    // the irreversible publish to Apple Photos) used to fire automatically when you LEFT the table at the power
+    // switch. That conflated lightweight navigation (the back-chevron pops one level) with the heaviest,
+    // irreversible action in the product. The two are now SEPARATE:
+    //   - `dismissWithoutDevelop()` — the warm-down + power-off ONLY. Used by EVERY navigation/out path (the
+    //     table-level drill-out, the long-press-out-to-camera). It NEVER calls `session.develop`. The encrypted
+    //     pocket persists across the leave: kept (stamped) prints AND undecided negatives stay on disk for next
+    //     time. Leaving the table is now free of the leak.
+    //   - `developTable()` — the deliberate publish, fired ONLY by the gated "Develop" card action (two-tap
+    //     arm-confirm, the same gate Shred all uses, because this is the irreversible leak boundary). It develops
+    //     the hung prints into Photos and clears the line, then STAYS ON THE STRIP (no dismiss) so the user can
+    //     keep working or press out to leave.
+    // The `session.develop` call itself is BYTE-UNCHANGED; only its TRIGGER moved from on-exit to this explicit
+    // gated action — the cryptographic / data-flow contract is identical.
 
-    /// SWITCH OFF, two visual beats (issue #153 item 19, Carl 2026-06-11 — the strict reverse of the throw-in).
-    /// This is still the ONLY commit: switching off dries the hung prints into Apple Photos (`session.develop`
-    /// === the store's commit) and clears the line, then powers down; undecided negatives persist. The
-    /// develop/commit logic is SACRED and BYTE-UNCHANGED — only the order and timing of the visuals change.
+    /// DISMISS WITHOUT DEVELOPING — the warm-DOWN choreography (the strict reverse of the throw-in), then power
+    /// off. This is PURE NAVIGATION: it writes NOTHING to Photos. Used by all out/navigation paths (`drillOut`
+    /// from the table, `drillOutToCamera`). The pocket persists (keep already stamps to disk; nothing leaks).
     ///
-    /// The ORDER WAS INVERTED (Carl): the strip used to peel only AFTER the async develop succeeded, so the
-    /// room could begin cooling with the film still on the table. The correct sequence:
-    ///   - BEAT 1 — the FILM LEAVES FIRST. The prints PLUCK off the line left-to-right (`switchingOff` drives
-    ///     the DryingLine's staggered lift+fade) AND the reel is PULLED OFF, exiting to the RIGHT — the reverse
-    ///     of how it was thrown in (`filmIn = false` → `rollInOffsetX` slides the whole rigid strip off the
-    ///     right edge). Both fire IMMEDIATELY on the switch, NOT gated behind develop, so the film leaving is
-    ///     the user's switch-off action, not a consequence of an async commit landing.
-    ///   - BEAT 2 — only ONCE THE FILM IS GONE (after the peel SETTLES, `peelOutSettle`) does the table slowly
-    ///     DE-GLOW over the warm-up's own breath: the backlit glass dims, the frosted translucency clears, the
-    ///     viewfinder fades through (`roomLit = false` over `deGlowDuration == warmUpDuration`, the warm-up
-    ///     reversed — issue #153 item 21). The de-glow NEVER starts while the strip is still on the table — it is
-    ///     scheduled strictly after the peel completes.
-    /// The DISMISS waits for BOTH the develop to land AND the de-glow to finish (the whole choreography), so the
-    /// room has fully cooled before the surface tears down.
-    ///
-    /// ON DEVELOP ERROR — FULL ROOM RESTORE (issue #153 item 19). Because the film now leaves FIRST (not behind
-    /// develop), an error has to put the WHOLE room back, not just settle the prints: re-throw the strip back in
-    /// (`filmIn = true`), re-glow the table if the de-glow had begun (`roomLit = true`), and reverse the pluck
-    /// (`switchingOff = false`) so the prints settle onto the line — the room is whole again for another try.
-    /// With Reduce Motion the beats collapse into one quick cross-fade and the restore is the same one fade back.
-    private func switchOff() {
+    /// The choreography is the warm-up played in reverse (issue #153 items 19 / 21), MINUS develop:
+    ///   - BEAT 1 — the FILM LEAVES. Any hung prints PLUCK off the line left-to-right (`switchingOff` drives the
+    ///     DryingLine's staggered lift+fade) AND the reel is PULLED OFF to the right (`filmIn = false` →
+    ///     `rollInOffsetX` slides the whole rigid strip off the right edge). This is the leave choreography — the
+    ///     prints lifting off is the visual of the table closing, NOT of a develop landing (none happens here).
+    ///   - BEAT 2 — only ONCE THE FILM IS GONE (after `peelOutSettle`) does the table slowly DE-GLOW over the
+    ///     warm-up's own breath: the backlit glass dims, the frosted translucency clears, the viewfinder fades
+    ///     through (`roomLit = false` over `deGlowDuration == warmUpDuration`).
+    /// The DISMISS waits for the whole choreography (the peel + the de-glow) so the room has fully cooled before
+    /// the surface tears down, then calls `onPowerOff()`. With Reduce Motion the beats collapse into one quick
+    /// cross-fade. There is no error path here: nothing can fail (no develop), so the room never has to restore —
+    /// the only outcome is a clean power-off.
+    private func dismissWithoutDevelop() {
         guard !switchingOff else { return }
         commitPendingShred()         // persist a deferred shred before leaving the table (unchanged)
 
-        // BEAT 1 — the film leaves FIRST: the prints pluck off the line AND the reel is pulled off to the right.
-        // Fired immediately on the switch, independent of the async develop below.
+        // BEAT 1 — the film leaves: any hung prints pluck off the line AND the reel is pulled off to the right.
         if reduceMotion {
             // RM: no staged beats — pluck, peel, and de-glow together in one quick cross-fade.
             withAnimation(.easeInOut(duration: reduceMotionCrossfade)) {
@@ -1973,55 +2061,81 @@ struct LightTableView: View {
             }
         } else {
             // The pull-off carries the throw-in's beat IN REVERSE (issue #153 item 21): the SAME spring family
-            // as the throw-in, played out to the right edge — the reel leaves with the same drama it arrived
-            // with, not a quick exit ease. The prints pluck off the line on the same beat (DryingLine animates
-            // internally off `switchingOff`).
+            // as the throw-in, played out to the right edge. The prints pluck off the line on the same beat
+            // (DryingLine animates internally off `switchingOff`).
             withAnimation(.spring(response: peelOutResponse, dampingFraction: peelOutDamping)) {
                 switchingOff = true      // the prints pluck off the line (DryingLine animates internally)
                 filmIn = false           // the reel peels off to the right — the reverse of the throw-in
             }
             // BEAT 2 — once the film has peeled clear of the table, SLOWLY de-glow the room over the warm-up's
-            // own breath (backlight + fixtures + frosted translucency fade out, the viewfinder showing through).
-            // Scheduled strictly AFTER the peel SETTLES so the dissolve never overlaps the strip still on the
-            // table; `deGlowDuration == warmUpDuration` and the same timing curve make it the warm-up reversed.
+            // own breath. Scheduled strictly AFTER the peel SETTLES so the dissolve never overlaps the strip
+            // still on the table; `deGlowDuration == warmUpDuration` makes it the warm-up reversed.
             DispatchQueue.main.asyncAfter(deadline: .now() + peelOutSettle) {
-                guard self.switchingOff else { return }   // a develop error already restored the room
+                guard self.switchingOff else { return }
                 withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: self.deGlowDuration)) {
                     self.roomLit = false
                 }
             }
         }
 
-        // The commit runs CONCURRENTLY with the visual choreography. On success we dismiss once BOTH the
-        // develop has landed and the de-glow has fully played; on error we restore the whole room.
+        // Hold for the visual choreography to finish (the peel SETTLING, then the slow de-glow), then power off.
+        // No develop, no error path — leaving is pure navigation now.
+        Task { @MainActor in
+            let choreography = reduceMotion ? reduceMotionCrossfade : (peelOutSettle + deGlowDuration)
+            try? await Task.sleep(for: .seconds(choreography + 0.02))
+            onPowerOff()
+        }
+    }
+
+    /// DEVELOP THE TABLE — the deliberate publish-to-Photos, fired ONLY by the gated card action (`developAll`).
+    /// This IS the leak boundary: `session.develop` dries the hung prints into Apple Photos (the store's commit,
+    /// originals shredded) and clears the line; undecided negatives stay. The develop/commit logic is SACRED and
+    /// BYTE-UNCHANGED from the old `switchOff` — only its trigger moved here from on-exit.
+    ///
+    /// STAYS ON THE STRIP. Unlike a dismiss, this does NOT pull the reel off or de-glow the room — the user is
+    /// not leaving. It plays ONLY the drying-line beat: the hung prints PLUCK off the line (the `developing`
+    /// flag drives the SAME DryingLine staggered lift+fade `switchingOff` does) as they leave for Photos, then —
+    /// once `session.develop` has filed them and emptied `keptFrames` — the pluck flag is cleared. With the line
+    /// now empty, the DryingLine settles back to its dashed placeholder, ready for more keeps. The reel
+    /// (`filmIn`) and the room (`roomLit`) never move; the user can keep working or press OUT to leave.
+    ///
+    /// SINGLE-FLIGHT. `developing` guards re-entry (a second confirm while a develop is in flight is ignored).
+    ///
+    /// ON DEVELOP ERROR — the prints settle back onto the line: clear the pluck (`developing = false`) so the
+    /// DryingLine drops them back, and surface a plain-English `lastError`. Nothing left the device on a failure
+    /// (the commit is atomic per the store), so there is no partial-leak to undo — just the visual restore.
+    private func developTable() {
+        guard !developing, !switchingOff else { return }   // single-flight; never while a dismiss is mid-flight
+        commitPendingShred()         // persist a deferred shred before developing (parity with the old switch-off)
+        guard !session.keptFrames.isEmpty else { return }  // nothing hung to develop — inert (also gated by the tile)
+
+        // BEAT 1 (the ONLY beat here) — the hung prints pluck off the line as they leave for Photos. The reel +
+        // the room stay put; we are not leaving the table.
+        if reduceMotion {
+            withAnimation(.easeInOut(duration: reduceMotionCrossfade)) { developing = true }
+        } else {
+            withAnimation(.spring(response: peelOutResponse, dampingFraction: peelOutDamping)) { developing = true }
+        }
+
+        // The commit runs concurrently with the pluck. On success the line is already empty (develop dropped the
+        // stamped frames), so clearing `developing` lets the DryingLine settle to its dashed placeholder. On
+        // error we drop the prints back onto the line and surface the reason.
         Task { @MainActor in
             do {
                 try await session.develop(using: saver)
             } catch {
-                session.lastError = "Couldn't dry your prints into Photos. They're still on the line — try the switch again."
-                // FULL ROOM RESTORE: re-throw the strip back in, re-glow the table (the de-glow may have begun),
-                // and reverse the pluck. `switchingOff = false` also disarms the still-pending de-glow timer.
+                session.lastError = "Couldn't dry your prints into Photos. They're still on the line — try Develop again."
                 withAnimation(reduceMotion ? .easeInOut(duration: reduceMotionCrossfade)
                                            : .spring(response: throwInResponse, dampingFraction: throwInDamping)) {
-                    switchingOff = false
-                    filmIn = true
-                    roomLit = true
+                    developing = false   // the prints drop back onto the line — nothing left the device
                 }
-                // SYMMETRIC WITH THE CANCELLATION PATH (defensive). The switch tap and a line-drag carry are
-                // mutually-exclusive single-touch gestures, so a take-back can't be live when develop errors today
-                // — but this is the one room-restore path that did not also clear live carry state. Reset it so the
-                // error path matches the cancellation path: if a carry ever WERE in flight, its open gap + rise
-                // overlay never strand on a failed develop.
-                resetInFlightGestures()
                 return
             }
-
-            // Prints filed, line cleared. Hold for the visual choreography to finish (the peel SETTLING, then the
-            // slow de-glow over the warm-up's breath) so the room has fully cooled before the surface tears down,
-            // then dismiss.
-            let choreography = reduceMotion ? reduceMotionCrossfade : (peelOutSettle + deGlowDuration)
-            try? await Task.sleep(for: .seconds(choreography + 0.02))
-            onPowerOff()
+            // Filed to Photos, line emptied. Let the pluck settle, then clear the flag so the now-empty line
+            // returns to its dashed placeholder. We STAY on the strip — no `onPowerOff()`.
+            let settle = reduceMotion ? reduceMotionCrossfade : peelOutSettle
+            try? await Task.sleep(for: .seconds(settle + 0.02))
+            developing = false
         }
     }
 
@@ -2626,74 +2740,10 @@ struct LightTableView: View {
         }
     }
 
-    /// THE UNDO DISC (issue #153 item 32, Carl 2026-06-12 — supersedes the bottom "shredded — undo" capsule). The
-    /// capsule sat "right in [the] thumb area, where you would want to shred", so a quick run of cuts kept landing
-    /// on undo instead. The take-back is now a ROUND ICON in the TOP-RIGHT corner, "opposite the power down icon" —
-    /// the two corners are the room's controls framing the work surface. It is mounted in the top-trailing safe-area
-    /// inset (the mirror of the power switch's top-leading mount), FAR from every gesture lane, so consecutive
-    /// shreds can never graze it; its hit region is EXACTLY the disc (the round `Button`'s own shape).
-    ///
-    /// THE DRAINING RING reads the 4-second take-back window closing: a circular progress stroke around the disc
-    /// that EMPTIES as the window runs out — shape and motion carry the meaning, one quiet white stroke, no
-    /// colour-coding. `undoRingTrim` is driven 1 → 0 by an explicit linear `withAnimation` of `undoWindowSeconds`
-    /// when the shred arms (see `finishCut`), so the ring reaching empty and the auto-confirm firing are the same
-    /// instant (the pure mapping is `RoomStaging.undoWindowRemaining`). The stroke starts at the TOP of the disc
-    /// (`.rotationEffect(-90°)`) and drains clockwise. Even under Reduce Motion the ring still drains (it is
-    /// progress, not decoration) — the explicit `withAnimation` is honoured where a `.animation` modifier would be
-    /// stripped. Material family = the power switch's (46pt half-black circle, faint white edge) so the two corners
-    /// read as one control pair. Tapping it runs the UNCHANGED `cancelShred` restore (the torn frame returns to the
-    /// strip) and clears the ring. The accessibility id stays `lightTable.undoShred` so the SimRig taps it directly.
-    private func undoBar(_ id: UUID) -> some View {
-        Button {
-            undoTask?.cancel()
-            session.cancelShred(id)      // unchanged restore: the torn frame returns to the strip
-            pendingUndo = nil
-            undoRingTrim = 0
-        } label: {
-            Image(systemName: "arrow.uturn.backward")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: undoDiscSize, height: undoDiscSize)
-                .background(.black.opacity(0.5), in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
-                // THE DRAINING RING — a circular progress stroke ringing the disc, trimmed to the window's remaining
-                // fraction (`undoRingTrim`, 1 → 0). Starts at the top of the disc and drains clockwise; inset by half
-                // its own width so the stroke sits just outside the disc's faint edge, not on top of the glyph.
-                .overlay(
-                    Circle()
-                        .trim(from: 0, to: undoRingTrim)
-                        .stroke(.white, style: StrokeStyle(lineWidth: undoRingWidth, lineCap: .round))
-                        .rotationEffect(.degrees(-90))   // begin the stroke at 12 o'clock, not 3 o'clock
-                        .padding(undoRingWidth / 2)
-                )
-        }
-        // Exactly the disc is hit-testable — far from every gesture lane and round, so a stray shred swipe can
-        // never reach it (the structural answer to "you keep clicking on undo").
-        .contentShape(Circle())
-        .accessibilityIdentifier("lightTable.undoShred")
-        .padding(.trailing, undoDiscTrailingInset)
-        .padding(.top, undoDiscTopInset)
-    }
-
-    /// THE BULK-SHRED UNDO DISC (the pill's SHRED TABLE backstop). Same corner + material as the per-photo undo
-    /// disc; tapping it restores the WHOLE batch (`cancelPendingBulkShred` — every armed negative returns to the
-    /// strip). Shown only while a bulk shred is pending; the 4s window then makes it permanent automatically.
-    private var bulkUndoDisc: some View {
-        Button {
-            cancelPendingBulkShred()
-        } label: {
-            Image(systemName: "arrow.uturn.backward")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: undoDiscSize, height: undoDiscSize)
-                .background(.black.opacity(0.5), in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
-        }
-        .contentShape(Circle())
-        .accessibilityIdentifier("lightTable.undoBulkShred")
-        .padding(.trailing, undoDiscTrailingInset)
-        .padding(.top, undoDiscTopInset)
-    }
+    // THE STANDALONE UNDO DISCS (`undoBar` / `bulkUndoDisc`) ARE GONE (this wave, part 4). Their take-back logic
+    // lives on in `performUndo()` (single + bulk), surfaced now as the bar's temporary undo chip and the card's
+    // gated Undo action. The `finishCut` draining-ring writes (`undoRingTrim`) are retained but no longer painted —
+    // they cost nothing and keep the cut path unchanged; the visible take-back affordance is the bar chip.
 
     // MARK: empty state (nothing left to decide)
 
