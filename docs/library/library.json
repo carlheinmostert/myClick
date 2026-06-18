@@ -135,6 +135,12 @@
           "title": "myClick Streaming pipeline",
           "desc": "The blind-relay E2EE data flow for myClick Streaming (draft, post-v1.0): capture -> recognise+blur (the two-version rule) -> encrypt under the Click group key -> a relay that holds no key and cannot read the blob (gates download by consent + subscription, crypto-shreds on a TTL) -> decrypt only on a guardian's device into a private gallery. Colour axis: green = readable plaintext (device-only), blue = encrypted ciphertext (in transit / server-blind), with the encryption boundary drawn structurally too.",
           "badge": "draft"
+        },
+        {
+          "file": "docs/diagrams/myclick-streaming-storage-delivery.html",
+          "title": "myClick Streaming — storage & delivery",
+          "desc": "The proposed server relay layer (draft, post-v1.0): one encrypted blob in object storage plus a metadata row; the app server gates entitlement (guardian + distribution consent + subscription) and issues signed URLs but is never on the byte path and holds no key; CDN edge fan-out, one blob to many guardians; crypto-shred on a TTL. Drawn as data plane (solid, ciphertext bytes) vs control plane (dashed, metadata + entitlement); green = plaintext on-device, blue = ciphertext / server-side.",
+          "badge": "draft"
         }
       ]
     },
