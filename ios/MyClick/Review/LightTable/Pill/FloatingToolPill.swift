@@ -4,32 +4,43 @@
 // free-floating horizontal bar used identically on the viewfinder and all three Light Table surfaces.
 //
 // LAYOUT, left to right:
-//   [ nav cluster ] [ status toggles ] | [ tool button ] [ drag grip ]
-//   - NAV CLUSTER (leading slot — the drill in/out, this wave): ONE handle plus, on the Light Table, a depth
-//     breadcrumb. On the VIEWFINDER it is the drill-IN handle (the obscured last-shot thumbnail + an INLINE
-//     photo count + a determinate processing ring); a tap opens the Light Table. It only appears when there is
-//     something to review. On the Light Table it is the drill-OUT handle (a back chevron + a four-dot depth
-//     breadcrumb): one press steps back a rung (zoom -> fit -> strip -> camera), a long-press jumps straight to
-//     the camera. This replaces the three old scattered back affordances (the strip power icon, the loupe
-//     xmark, the loupe zoom-out) with one consistent button — the gestures (double-tap, pinch, tap-a-print)
-//     stay as the fast path. NAVIGATION is bar-only: the in/out handles are never duplicated into the card.
-//   - STATUS TOGGLES (left of centre): the surface's BAR toggle set (manual-obscure / face-markers; the mic is
-//     card-only this wave), each a small chip that is now CLICKABLE — a tap flips it IN PLACE (no card needed).
-//     They are BOTH the status indicators (the old HUD's job) AND the quick shortcuts. They render the toggle's
-//     small SF Symbol (the rich custom glyph stays on the card), inverted when on (the monochrome on/off rule),
-//     counter-rotated in landscape.
-//   - UNDO CHIP (temporary, this wave): a dashed-ring chip that appears only while an undo is available (a
-//     just-shredded batch can be taken back — shreds only; develop is the one-way leak boundary, never
-//     undoable) and clears the instant there is nothing to undo. Its dashed ring marks it as the transient
-//     member of the cluster. The same undo also lives as a gated card action (actions mirror to the card); only
-//     this temporary shortcut is bar-side.
-//   - TOOL BUTTON (right): the sliders glyph — a TAP opens the TOOL CARD (the "teacher": the same labelled
-//     toggles WITH descriptions, plus the gated Keep-all / Develop / Shred-all / Undo actions). The bar is the
-//     shortcut;
-//     the card is the instructive long form. Not redundancy. A DRAG starting on the tool button MOVES the bar
-//     (same free-float reposition as the grip, AH24): the shared `dragGesture` rides the button via
-//     `.highPriorityGesture`, so a stationary tap falls through to the open-card action while a finger past the
-//     threshold repositions the bar.
+//   [ status toggles ] [ undo chip ] | [ nav cluster ] [ tool button ] [ drag grip ]
+//   The DIVIDER is the seam: a VARIABLE left zone (toggles, then the temporary undo chip — growing leftward as
+//   items are added) and a FIXED right zone (the nav cluster, the tool button, then the grip outside the
+//   capsule). Anchoring the navigation on the RIGHT keeps the drill in/out handle nestled against the tool
+//   button at a stable position, instead of being shoved around by however many toggles + the transient undo
+//   chip happen to be present.
+//   - STATUS TOGGLES (left zone, leading): the surface's BAR toggle set (manual-obscure / face-markers; the mic
+//     is card-only this wave), each a small chip that is now CLICKABLE — a tap flips it IN PLACE (no card
+//     needed). They are BOTH the status indicators (the old HUD's job) AND the quick shortcuts. They render the
+//     toggle's small SF Symbol (the rich custom glyph stays on the card), inverted when on (the monochrome
+//     on/off rule), counter-rotated in landscape.
+//   - UNDO CHIP (left zone, temporary, this wave): a dashed-ring chip that appears only while an undo is
+//     available (a just-shredded batch can be taken back — shreds only; develop is the one-way leak boundary,
+//     never undoable) and clears the instant there is nothing to undo. Its dashed ring marks it as the transient
+//     member of the cluster. It sits at the trailing end of the left zone, right against the divider, so the
+//     left zone grows leftward. The same undo also lives as a gated card action (actions mirror to the card);
+//     only this temporary shortcut is bar-side.
+//   - DIVIDER (the seam): a thin hairline shown ONLY when the left zone has content — i.e. there are bar toggles
+//     OR the undo chip is present. When the left zone is empty (the viewfinder case: the in-handle is the nav,
+//     the mic is card-only so there are no bar toggles, and there is no undo) NO divider is drawn, so the bar
+//     reads cleanly as `[ in-handle ] [ tool button ] [ grip ]`. The nav cluster is on the RIGHT of the divider,
+//     so it never forces a divider on its own.
+//   - NAV CLUSTER (right zone, leading — the drill in/out, this wave): ONE handle plus, on the Light Table, a
+//     depth breadcrumb. On the VIEWFINDER it is the drill-IN handle (the obscured last-shot thumbnail + an
+//     INLINE photo count + a determinate processing ring); a tap opens the Light Table. It only appears when
+//     there is something to review. On the Light Table it is the drill-OUT handle (a back chevron + a four-dot
+//     depth breadcrumb): one press steps back a rung (zoom -> fit -> strip -> camera), a long-press jumps
+//     straight to the camera. This replaces the three old scattered back affordances (the strip power icon, the
+//     loupe xmark, the loupe zoom-out) with one consistent button — the gestures (double-tap, pinch,
+//     tap-a-print) stay as the fast path. The breadcrumb stays attached to the out-handle and rides with it into
+//     the right cluster. NAVIGATION is bar-only: the in/out handles are never duplicated into the card.
+//   - TOOL BUTTON (right zone, trailing): the sliders glyph — a TAP opens the TOOL CARD (the "teacher": the same
+//     labelled toggles WITH descriptions, plus the gated Keep-all / Develop / Shred-all / Undo actions). The bar
+//     is the shortcut; the card is the instructive long form. Not redundancy. A DRAG starting on the tool button
+//     MOVES the bar (same free-float reposition as the grip, AH24): the shared `dragGesture` rides the button
+//     via `.highPriorityGesture`, so a stationary tap falls through to the open-card action while a finger past
+//     the threshold repositions the bar.
 //   - DRAG GRIP (far right): two short bowed bars echoing the round tool button's curve — the dedicated drag
 //     handle. Dragging the toggles / nav handle never moves the bar (they're tap-only); the grip AND the tool
 //     button both reposition it.
@@ -191,19 +202,43 @@ struct FloatingToolPill: View {
         return 0
     }
 
-    /// The bar's on-screen size — its width grows with the leading nav cluster, the number of bar toggle chips,
-    /// and the temporary undo chip, so snapping/clamping measure the real footprint.
+    /// Whether the bar's LEFT zone (left of the divider) has any content right now: the bar toggle chips OR the
+    /// temporary undo chip. Drives the DIVIDER gate (no seam without a left zone) and the bar width math
+    /// (`barSize`). The nav cluster lives in the RIGHT zone now, so it deliberately does NOT count here.
+    private var hasLeftZone: Bool { !toggleTools.isEmpty || undoAvailable }
+
+    /// The bar's on-screen size — its width grows with the number of bar toggle chips and the temporary undo
+    /// chip in the LEFT zone, plus the nav cluster in the fixed RIGHT zone, so snapping/clamping measure the real
+    /// footprint. The composition mirrors the `toolbarBar` HStack exactly, in render order:
+    ///   leading pad + toggles + undo + divider + nav + tool button + tight corner tuck, then the grip OUTSIDE.
+    /// The single `HStack(spacing: barSpacing)` puts ONE `barSpacing` BETWEEN each adjacent pair of children and
+    /// none before the first, so we sum the bare segment widths and add `barSpacing * (childCount - 1)` rather
+    /// than baking a fixed leading spacer into each optional term — the order of optional segments (and which one
+    /// happens to be first) then can't drift the total. The tool button is the one always-present child.
     private var barSize: CGSize {
         let n = CGFloat(toggleTools.count)
-        let togglesW = n * toggleChip + max(0, n - 1) * barSpacing
-        // The leading nav cluster (in/out handle) + its trailing spacer before the toggles, when shown.
-        let navW: CGFloat = showsNavCluster ? (navClusterWidth + barSpacing) : 0
-        // The temporary undo chip + its leading spacer, when shown (part 4).
-        let undoW: CGFloat = undoAvailable ? (undoChipSize + barSpacing) : 0
-        let dividerW: CGFloat = toggleTools.isEmpty ? 0 : (barSpacing + 1)
-        // capsule = leading pad + nav + toggles + undo + divider + spacing + tool button + tight corner tuck;
-        // then the grip sits OUTSIDE it (a small gap + its reach).
-        let capsuleW = hPad + navW + togglesW + undoW + dividerW + barSpacing + toolButtonSize + cornerTuck
+        // The toggle chips are ONE laid-out child each (the divider/undo/nav sit beside the run as peers), so
+        // their internal gaps are counted in the child-gap sum below — here we take just their bare widths.
+        let togglesW = n * toggleChip
+        let undoW: CGFloat = undoAvailable ? undoChipSize : 0
+        // The divider hairline (1pt), drawn ONLY when the LEFT zone has content (toggles OR undo). The nav
+        // cluster on the right never forces it.
+        let dividerW: CGFloat = hasLeftZone ? 1 : 0
+        // The fixed RIGHT zone's leading nav cluster (in/out handle, + the out-handle's breadcrumb), when shown.
+        let navW: CGFloat = showsNavCluster ? navClusterWidth : 0
+
+        // Count the laid-out CHILDREN so the inter-child spacing is exact: each toggle chip, the undo chip, the
+        // divider, the nav cluster, and the always-present tool button. `barSpacing` sits between each pair.
+        var children = Int(n) + 1   // toggles + the tool button
+        if undoAvailable { children += 1 }
+        if hasLeftZone { children += 1 }    // the divider rectangle
+        if showsNavCluster { children += 1 }
+        let interChildSpacing = CGFloat(max(0, children - 1)) * barSpacing
+
+        // capsule = leading pad + toggles + undo + divider + nav + tool button + tight corner tuck, with one
+        // `barSpacing` between every adjacent child; then the grip sits OUTSIDE it (a small gap + its reach).
+        let capsuleW = hPad + togglesW + undoW + dividerW + navW + toolButtonSize
+                     + interChildSpacing + cornerTuck
         let w = capsuleW + gripGap + gripReach
         return CGSize(width: w, height: barHeight)
     }
@@ -258,30 +293,40 @@ struct FloatingToolPill: View {
 
     private var toolbarBar: some View {
         HStack(spacing: gripGap) {
-            // THE CAPSULE — the leading nav cluster, toggles, the temporary undo chip, a divider, and the tool
-            // button tucked TIGHT into the right corner (AH13).
+            // THE CAPSULE — the LEFT zone (toggles, then the temporary undo chip), the divider seam, the fixed
+            // RIGHT zone (the nav cluster), and the tool button tucked TIGHT into the right corner (AH13). The
+            // navigation is RIGHT-anchored so it always nestles against the tool button, rather than being shoved
+            // about by however many toggles + the transient undo chip occupy the left zone.
             HStack(spacing: barSpacing) {
-                // NAV CLUSTER (leading, this wave): the viewfinder drill-IN handle OR the Light Table drill-OUT
-                // handle + depth breadcrumb. Tap-only (the drag rides the grip + tool button), so dragging the
-                // nav never moves the bar — same discipline as the toggle chips.
+                // LEFT ZONE — the surface's BAR toggle set, then the temporary undo chip. This run grows leftward
+                // as items are added (it ends right against the divider).
+                ForEach(toggleTools) { tool in
+                    BarToggle(tool: tool, size: toggleChip, glyphRotation: glyphRotation) { handleBarToggle(tool) }
+                }
+                // THE TEMPORARY UNDO CHIP (part 4) — a dashed-ring chip shown only while an undo is available;
+                // it disappears the instant there's nothing to undo. Tap-only, like the toggles. It is the
+                // trailing member of the left zone, butted against the divider.
+                if undoAvailable {
+                    UndoChip(size: undoChipSize, glyphRotation: glyphRotation) { handleBarUndo() }
+                }
+                // THE DIVIDER SEAM — shown ONLY when the LEFT zone has content (bar toggles OR the undo chip).
+                // When the left zone is empty (the bare viewfinder: the in-handle is the nav, the mic is
+                // card-only, no undo) NO divider is drawn, so the bar reads `[ in-handle ] [ tool button ]
+                // [ grip ]`. The nav cluster lives on the RIGHT of this seam, so it never forces a divider.
+                if hasLeftZone {
+                    Rectangle()
+                        .fill(.white.opacity(0.18))
+                        .frame(width: 1, height: barHeight * 0.46)
+                }
+                // RIGHT ZONE — NAV CLUSTER (this wave): the viewfinder drill-IN handle OR the Light Table
+                // drill-OUT handle + depth breadcrumb, RIGHT-anchored so it sits next to the tool button. Tap-only
+                // (the drag rides the grip + tool button), so dragging the nav never moves the bar — same
+                // discipline as the toggle chips. The breadcrumb stays attached to the out-handle and rides here.
                 if showsInHandle, let h = inHandle {
                     InHandleView(handle: h, size: inHandleSize, glyphRotation: glyphRotation)
                 } else if showsOutHandle, let h = outHandle {
                     OutHandleView(handle: h, size: outHandleSize, dotSize: breadcrumbDot,
                                   dotGap: breadcrumbGap, glyphRotation: glyphRotation)
-                }
-                ForEach(toggleTools) { tool in
-                    BarToggle(tool: tool, size: toggleChip, glyphRotation: glyphRotation) { handleBarToggle(tool) }
-                }
-                // THE TEMPORARY UNDO CHIP (part 4) — a dashed-ring chip shown only while an undo is available;
-                // it disappears the instant there's nothing to undo. Tap-only, like the toggles.
-                if undoAvailable {
-                    UndoChip(size: undoChipSize, glyphRotation: glyphRotation) { handleBarUndo() }
-                }
-                if !toggleTools.isEmpty || showsNavCluster || undoAvailable {
-                    Rectangle()
-                        .fill(.white.opacity(0.18))
-                        .frame(width: 1, height: barHeight * 0.46)
                 }
                 toolButton
             }
