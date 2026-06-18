@@ -111,12 +111,14 @@ begin
         end if;
 
         if v_under = 'vault_key' then
-            -- One vault wrap per person: replace in place.
+            -- One vault wrap per person: replace in place. The uniqueness is a
+            -- PARTIAL unique index (0002), so the conflict target is the
+            -- inferred (columns) WHERE <predicate>, not a named constraint.
             insert into public.content_key_wrap
                 (person_id, wrapped_under, group_key_version_id, wrapped_content_key)
             values
                 (p_person_id, 'vault_key', null, decode(v_elem ->> 'wrapped_content_key', 'base64'))
-            on conflict on constraint content_key_wrap_person_vault_unique
+            on conflict (person_id) where (wrapped_under = 'vault_key')
                 do update set wrapped_content_key = excluded.wrapped_content_key;
         else
             -- One group wrap per (person, group_key_version): replace in place.
@@ -124,7 +126,7 @@ begin
                 (person_id, wrapped_under, group_key_version_id, wrapped_content_key)
             values
                 (p_person_id, 'group_key', v_gkv, decode(v_elem ->> 'wrapped_content_key', 'base64'))
-            on conflict on constraint content_key_wrap_person_gkv_unique
+            on conflict (person_id, group_key_version_id) where (wrapped_under = 'group_key')
                 do update set wrapped_content_key = excluded.wrapped_content_key;
         end if;
 
@@ -274,7 +276,7 @@ begin
             v_new_gkv_id,
             decode(v_elem ->> 'wrapped_content_key', 'base64')
         )
-        on conflict on constraint content_key_wrap_person_gkv_unique
+        on conflict (person_id, group_key_version_id) where (wrapped_under = 'group_key')
             do update set wrapped_content_key = excluded.wrapped_content_key;
     end loop;
 
