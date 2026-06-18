@@ -170,8 +170,17 @@ public struct FaceDetector: FaceDetecting {
                               requireLandmarks: Bool) -> [FaceBox] {
         let w = CGFloat(image.width), h = CGFloat(image.height)
         let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        // Pair each pose rectangle to its landmarks observation by GEOMETRY (max IoU), not by list
+        // index. VNDetectFaceLandmarksRequest does NOT guarantee its results preserve the
+        // `inputFaceObservations` order, so index pairing can cross two faces — each gets the other's
+        // eyes, and the eye-aligned crop then lands on the wrong face. Observed on the bench (IMG_1844
+        // / case 5): the live path tagged the left box with the right face's identity while the still
+        // path was correct. Both passes' bounding boxes live in the same normalised [0,1] space, so
+        // max-IoU pairs them safely; single-face and correctly-ordered multi-face are unchanged.
+        let pairing = pairLandmarksToPoses(poseBoxes: pose.map { $0.boundingBox },
+                                           landmarkBoxes: landmarks.map { $0.boundingBox })
         return pose.enumerated().compactMap { (i, obs) -> FaceBox? in
-            let lmObs: VNFaceObservation? = i < landmarks.count ? landmarks[i] : nil
+            let lmObs: VNFaceObservation? = pairing[i].map { landmarks[$0] }
             if requireLandmarks && !hasFacialLandmarks(lmObs) { return nil }
             let bb = obs.boundingBox
             let rect = CGRect(x: bb.minX * w, y: (1 - bb.maxY) * h, width: bb.width * w, height: bb.height * h)
@@ -185,6 +194,34 @@ public struct FaceDetector: FaceDetecting {
                            rightEye: eyes.1,
                            smile: smile)
         }
+    }
+
+    /// For each pose rectangle, the index of the landmarks observation that overlaps it most
+    /// (max IoU), or nil when nothing overlaps — eyes then unavailable, so `FaceAlignment` falls
+    /// back to the square-margin crop. Pairs by geometry rather than list index because
+    /// `VNDetectFaceLandmarksRequest` does not guarantee its result order matches the input
+    /// observations; index pairing crosses two nearby faces and swaps their eyes (the IMG_1844
+    /// live/still identity mismatch). Inputs are in the same normalised space, so IoU is comparable.
+    static func pairLandmarksToPoses(poseBoxes: [CGRect], landmarkBoxes: [CGRect]) -> [Int?] {
+        poseBoxes.map { pose in
+            var bestIdx: Int?
+            var bestIoU: CGFloat = 0
+            for (j, lm) in landmarkBoxes.enumerated() {
+                let overlap = iou(pose, lm)
+                if overlap > bestIoU { bestIoU = overlap; bestIdx = j }
+            }
+            return bestIdx
+        }
+    }
+
+    /// Intersection-over-union of two rects; 0 when they do not overlap or either is empty.
+    static func iou(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        let inter = a.intersection(b)
+        guard !inter.isNull, inter.width > 0, inter.height > 0 else { return 0 }
+        let interArea = inter.width * inter.height
+        let union = a.width * a.height + b.width * b.height - interArea
+        guard union > 0 else { return 0 }
+        return interArea / union
     }
 
     /// True when the landmarks observation carries at least one populated facial landmark region
