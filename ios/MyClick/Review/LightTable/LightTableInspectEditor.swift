@@ -249,6 +249,12 @@ struct LightTableInspectEditor: View {
     /// finger — it never peels the photo off the film. 0 at rest; released past the commit threshold flies the
     /// negative off-screen, otherwise springs back to 0.
     @State private var decisionDrag: CGFloat = 0
+    /// AH26 — the heal fraction (0 = successor off to its side, 1 = successor dead-centre). Tracked LIVE off the
+    /// finger during the drag, then ANIMATED to 1 on commit over the strip's own heal duration — so the slide-in
+    /// settles at the Light Table's pace, not the near-instant snap a drag-derived value gave (build 517 "way too
+    /// fast"). Its own state (not derived from `decisionDrag`) so the commit can pace it independently of the
+    /// photo's fly-off.
+    @State private var decisionHeal: CGFloat = 0
     /// AH10 — whether the swipe has crossed the commit threshold (the off-screen laser/line). Latches so the
     /// "crossing" haptic fires exactly once per crossing; clears when the finger drags back inside the threshold.
     @State private var decisionCrossed = false
@@ -554,10 +560,9 @@ struct LightTableInspectEditor: View {
         let step = size.width + neighbourGap
         let slidingAtFit = !dismissing && zoom <= fitZoom + 0.001
         let decisionActive = decisionDrag != 0
-        // The HEAL fraction: the successor slides fully into the centre slot by the commit point, tracking the
-        // lift. `healDirection` is the strip's one-sided rule (next frame heals in from the RIGHT; for the last
-        // negative the previous heals in from the LEFT).
-        let healP = decisionActive ? min(abs(decisionDrag) / max(size.height * decisionCommitFraction, 1), 1) : 0
+        // `decisionHeal` (0→1) slides the successor from its off-screen side into the centre slot — tracked live
+        // off the finger, then animated at the strip's pace on commit. `healDirection` is the strip's one-sided
+        // rule (next frame heals in from the RIGHT; for the last negative the previous heals in from the LEFT).
         let healDir = healDirection()
         ZStack {
             // HORIZONTAL loupe-slide (paging prev/next): the side neighbours on black film. Only while a slide can
@@ -589,7 +594,7 @@ struct LightTableInspectEditor: View {
                 //    uncovered in place as the current rises.
                 if let succ = decisionSuccessor() {
                     staticFrame(succ, in: size)
-                        .offset(x: -healDir * step * (1 - healP))   // ±step (off-side) → 0 (centre) as healP → 1
+                        .offset(x: -healDir * step * (1 - decisionHeal))   // ±step (off-side) → 0 (centre) as heal → 1
                 }
             }
             // The current negative LIFTS OFF THE TABLE: up = cut (toward the off-screen laser), down = keep
@@ -980,6 +985,10 @@ struct LightTableInspectEditor: View {
                         decisionDrag = value.translation.height
                         slide = 0
                         let progress = min(abs(decisionDrag) / max(region.size.height * decisionCommitFraction, 1), 1)
+                        // The successor tracks the finger as you drag, but GENTLY — it heals over ~half a screen of
+                        // travel, so it doesn't whip across at twice finger speed (build 517 "way too fast"); the
+                        // commit then animates the remainder at the strip's pace.
+                        decisionHeal = min(abs(decisionDrag) / max(region.size.height * 0.45, 1), 1)
                         // AH26/#277 — feeding NORTH into the off-screen laser: a SUSTAINED buzz that rises as you
                         // push deeper, so you FEEL the photo being shredded off-screen (not just a single tap). The
                         // keep (south, toward the drying line) doesn't shred, so it has no sustained buzz.
@@ -998,6 +1007,7 @@ struct LightTableInspectEditor: View {
                     } else {
                         slide = rubberBanded(value.translation.width)
                         decisionDrag = 0
+                        decisionHeal = 0
                         decisionCrossed = false
                         stopFeedBuzz()                 // a horizontal slide is never a cut — no feed buzz
                     }
@@ -1097,8 +1107,13 @@ struct LightTableInspectEditor: View {
     /// Commit-leg spans. The negative flies off-screen over these while the successor heals into centre beneath
     /// it; both legs ride the strip's own easing curve (`decisionCurve`) so the loupe and the table feel like one
     /// surface. A cut is a touch slower than a keep, matching the strip's `tearReleaseDuration` vs `keepFlyDuration`.
-    private let decisionCutDuration: Double = 0.5
+    /// Matched to the zoomed-out strip so the loupe and the table move at the SAME pace (build 517 was "way too
+    /// fast"): the photo's fly-off mirrors the strip's `tearReleaseDuration` (cut) / `keepFlyDuration` (keep), and
+    /// the successor's heal-in mirrors the strip's `tearHealCloseDur` (a touch quicker than the fly-off, so the
+    /// next photo is settled centre by the time the current clears).
+    private let decisionCutDuration: Double = 0.75
     private let decisionKeepDuration: Double = 0.46
+    private let decisionHealDuration: Double = 0.4
     /// The strip's settle curve (`LightTableView`'s `.timingCurve(0.22, 0.61, 0.36, 1)`), reused so the loupe's
     /// fly-off + heal reads identically to the table closing.
     private func decisionCurve(_ duration: Double) -> Animation { .timingCurve(0.22, 0.61, 0.36, 1, duration: duration) }
@@ -1149,14 +1164,17 @@ struct LightTableInspectEditor: View {
         // tick — never double up (matches the strip's host-side suppression).
         if !decisionCrossed { Haptics.cutTear() }
         let off = max(trueScreenSize.height, region.height, 1200)     // lift the photo clear of the top edge
-        let duration = reduceMotion ? 0.2 : decisionCutDuration
-        withAnimation(decisionCurve(duration)) { decisionDrag = -off }
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+        let lift = reduceMotion ? 0.2 : decisionCutDuration
+        let heal = reduceMotion ? 0.2 : decisionHealDuration
+        withAnimation(decisionCurve(heal)) { decisionHeal = 1 }       // successor settles centre at the strip's pace
+        withAnimation(decisionCurve(lift)) { decisionDrag = -off }    // the photo lifts off over the strip's fly-off span
+        DispatchQueue.main.asyncAfter(deadline: .now() + lift) {
             var swap = Transaction()
             swap.disablesAnimations = true
             withTransaction(swap) {
                 onCutCurrent()          // the host shreds the frame; currentIndex now resolves to the advanced successor
                 decisionDrag = 0
+                decisionHeal = 0
                 decisionCrossed = false
             }
         }
@@ -1169,25 +1187,31 @@ struct LightTableInspectEditor: View {
         stopFeedBuzz()
         if !decisionCrossed { Haptics.keepLanded() }
         let off = max(trueScreenSize.height, region.height, 1200)     // drop the photo clear of the bottom edge
-        let duration = reduceMotion ? 0.18 : decisionKeepDuration
-        withAnimation(decisionCurve(duration)) { decisionDrag = off }
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+        let lift = reduceMotion ? 0.18 : decisionKeepDuration
+        let heal = reduceMotion ? 0.18 : decisionHealDuration
+        withAnimation(decisionCurve(heal)) { decisionHeal = 1 }
+        withAnimation(decisionCurve(lift)) { decisionDrag = off }
+        DispatchQueue.main.asyncAfter(deadline: .now() + lift) {
             var swap = Transaction()
             swap.disablesAnimations = true
             withTransaction(swap) {
                 onKeepCurrent()         // the host hangs the print; currentIndex now resolves to the advanced successor
                 decisionDrag = 0
+                decisionHeal = 0
                 decisionCrossed = false
             }
         }
     }
 
-    /// Released short of the threshold — nothing decided. Spring the whole strip back to centre (the successor,
-    /// riding `decisionDrag`, retreats off-screen with it) and silence the feed buzz.
+    /// Released short of the threshold — nothing decided. Spring the photo AND the heal back to centre (the
+    /// successor retreats off-screen) and silence the feed buzz.
     private func snapDecisionBack() {
         decisionCrossed = false
         stopFeedBuzz()
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { decisionDrag = 0 }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            decisionDrag = 0
+            decisionHeal = 0
+        }
     }
 
     /// AH26 / #277 — the SUSTAINED "feeding into the off-screen laser" buzz. Driven from the up-drag so the photo
