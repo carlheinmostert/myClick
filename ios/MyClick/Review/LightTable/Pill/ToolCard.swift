@@ -258,13 +258,28 @@ struct ToolCard: View {
         }
     }
 
-    /// A horizontal row of labelled tiles, evenly spread. Generic over the tile builder so the toggles and the
-    /// actions sections share one layout. Tiles wrap to the next line is NOT needed — the surfaces vend at most
-    /// two per section — so a single centred `HStack` reads cleanly.
+    /// The most tiles that fit across one row before wrapping. The Light Table ACTIONS section now vends FOUR
+    /// (Keep / Develop / Shred / Undo, since the gated Develop action joined the set) — four 78pt action tiles +
+    /// spacing + the card's horizontal padding overflow an iPhone portrait width — so a section longer than this
+    /// wraps onto a second centred row rather than running off the edge. Three keeps every row comfortably inside
+    /// the narrowest portrait width; the toggles (three) still sit on one row.
+    private static let tilesPerRow = 3
+
+    /// One or more horizontal rows of labelled tiles, evenly spread, wrapping at `tilesPerRow`. Generic over the
+    /// tile builder so the toggles and the actions sections share one layout. A section of three-or-fewer renders
+    /// as a single centred `HStack`; a longer one (the four Light Table actions) chunks into stacked centred rows.
     private func tileRow<Tile: View>(_ items: [PillTool], @ViewBuilder tile: @escaping (PillTool) -> Tile) -> some View {
-        HStack(alignment: .top, spacing: 18) {
-            ForEach(items) { item in
-                tile(item)
+        // Chunk into rows of at most `tilesPerRow`, preserving registration order across rows.
+        let rows = stride(from: 0, to: items.count, by: Self.tilesPerRow).map { start in
+            Array(items[start ..< min(start + Self.tilesPerRow, items.count)])
+        }
+        return VStack(spacing: 16) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                HStack(alignment: .top, spacing: 18) {
+                    ForEach(row) { item in
+                        tile(item)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity)

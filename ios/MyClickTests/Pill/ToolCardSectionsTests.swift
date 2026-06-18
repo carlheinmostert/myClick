@@ -3,13 +3,14 @@ import XCTest
 
 /// The tool card's pure section split (TOGGLES above the divider, ACTIONS below) and the per-surface tool-set
 /// composition the card renders. The registration functions in the views are private, so these mirror the
-/// EXACT tool sets each surface vends (Light Table = 3 toggles + 3 actions; viewfinder = 1 toggle, no actions)
+/// EXACT tool sets each surface vends (Light Table = 3 toggles + 4 actions; viewfinder = 1 toggle, no actions)
 /// and pin the split / divider rule the card depends on, plus the bar-chip filter (`barToggles`).
 final class ToolCardSectionsTests: XCTestCase {
 
     /// A stand-in for the Light Table tool set: the same kinds + ids + order as `LightTableView.lightTableTools`.
     /// The mic is CARD-ONLY (`showsBarChip: false`, this wave); the other two toggles keep their bar chips. The
-    /// actions are Keep all / Shred all / Undo.
+    /// actions are Keep all / Develop / Shred all / Undo — Develop is the gated publish-to-Photos that joined the
+    /// set when develop stopped being a side effect of leaving the table (the leak-boundary separation).
     private func lightTableToolSet() -> [PillTool] {
         [
             PillTool(id: "mic", glyph: "mic.slash.fill", label: "Microphone", kind: .toggle,
@@ -18,6 +19,11 @@ final class ToolCardSectionsTests: XCTestCase {
             PillTool(id: "markers", glyph: "rectangle.dashed", label: "Face Markers", kind: .toggle, activate: {}),
             PillTool(id: "keep", glyph: "tray.and.arrow.down", label: "Keep all", kind: .action,
                      requiresConfirm: false, activate: {}),
+            PillTool(id: "develop", glyph: "square.and.arrow.down", label: "Develop", kind: .action,
+                     requiresConfirm: true,
+                     confirmCuePrefix: "Tap again to develop all ",
+                     confirmCueSuffix: " to Photos — this can't be taken back",
+                     confirmCueCount: { 0 }, activate: {}),
             PillTool(id: "shred", glyph: "trash", label: "Shred all", kind: .action, activate: {}),
             PillTool(id: "undo", glyph: "arrow.uturn.backward", label: "Undo", kind: .action,
                      requiresConfirm: false, activate: {}),
@@ -33,7 +39,19 @@ final class ToolCardSectionsTests: XCTestCase {
     func test_lightTable_togglesAboveActions_inOrder() {
         let tools = lightTableToolSet()
         XCTAssertEqual(ToolCardSections.toggles(tools).map(\.id), ["mic", "manualObscure", "markers"])
-        XCTAssertEqual(ToolCardSections.actions(tools).map(\.id), ["keep", "shred", "undo"])
+        // Develop sits between Keep all and Shred all: keep (hang on the line) -> develop (publish) -> shred
+        // (destroy) -> undo (take back a shred).
+        XCTAssertEqual(ToolCardSections.actions(tools).map(\.id), ["keep", "develop", "shred", "undo"])
+    }
+
+    func test_develop_isAGatedAction_theLeakBoundary() {
+        // Develop crosses the irreversible leak boundary (writes to Apple Photos), so it MUST be an arm-confirm
+        // ACTION (`requiresConfirm: true`), never a one-tap toggle — the same gating as Shred all.
+        let develop = lightTableToolSet().first { $0.id == "develop" }
+        XCTAssertEqual(develop?.kind, .action)
+        XCTAssertTrue(develop?.requiresConfirm == true)
+        // And it never paints a bar chip — actions live only behind the card's divider.
+        XCTAssertFalse(ToolCardSections.barToggles(lightTableToolSet()).contains { $0.id == "develop" })
     }
 
     func test_lightTable_drawsDivider_bothSectionsPresent() {

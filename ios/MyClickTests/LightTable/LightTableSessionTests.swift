@@ -124,6 +124,32 @@ final class LightTableSessionTests: XCTestCase {
         func save(_ image: CGImage) async throws { saved += 1 }
     }
 
+    func test_onlyDevelopWritesToPhotos_keepAndShredNeverDo() async throws {
+        // THE LEAK-BOUNDARY CONTRACT (Carl 2026-06-18). Writing to Apple Photos happens ONLY through
+        // `session.develop`. Every OTHER table operation — keep (hang on the on-device line), keepAll, shred —
+        // must NEVER touch the saver. This is the session-level guarantee behind the UI split: the out handle
+        // (which closes the table without developing) and the Keep/Shred actions carry no leak; only the
+        // explicit, gated Develop action calls `develop`, which is the single place the saver is ever invoked.
+        let s = try store()
+        let a = try s.putUndecided(original: img(), render: img(), faces: [])
+        let b = try s.putUndecided(original: img(), render: img(), faces: [])
+        let c = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        let saver = SpySaver()
+
+        // Keep + keepAll + shred — none of these write a single photo out.
+        try session.keep(a)
+        try session.keepAll()
+        session.requestShred(b)
+        try session.confirmShred(b)
+        XCTAssertEqual(saver.saved, 0, "no leak: keep / keepAll / shred must never write to Photos")
+        _ = c   // c is now kept via keepAll, hanging on the line, still undeveloped
+
+        // ONLY develop publishes — and only what is hung on the line.
+        try await session.develop(using: saver)
+        XCTAssertEqual(saver.saved, 2, "develop writes exactly the kept prints (a + c) to Photos")
+    }
+
     func test_develop_printsKeepers_keepsUndecided() async throws {
         let s = try store()
         let keep = try s.putUndecided(original: img(), render: img(), faces: [])

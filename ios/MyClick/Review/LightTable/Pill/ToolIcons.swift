@@ -13,6 +13,9 @@
 //                       bulk keep). A gentle sway loop unless reduce-motion is on.
 //   - shredAll       -> a photo fed UP through a dotted laser line, emerging as separated strips above it,
 //                       looping. The solid picture is below the laser, the shreds above — exactly Carl's note.
+//   - developAll     -> a print PEGGED to the drying line releases DOWN into the developing tray below it, the
+//                       darkroom-true read of "develop these out to Photos" (the reverse of keep-all's hang).
+//                       The leak boundary made visual: the print LEAVES the on-device line for the tray (Photos).
 //
 // MONOCHROME: everything is drawn in ONE passed-in `tint` (white on a hollow chip, black on a filled/armed
 // chip), never a hue — the app-UI colour rule. The glyphs are sized to a nominal `size` (the tile passes ~28
@@ -39,6 +42,7 @@ struct ToolIconView: View {
             case .faceMarkers:   FaceMarkersGlyph(on: on, tint: tint, size: size)
             case .keepAll:       KeepAllGlyph(tint: tint, size: size, animate: !reduceMotion)
             case .shredAll:      ShredAllGlyph(tint: tint, size: size, animate: !reduceMotion)
+            case .developAll:    DevelopAllGlyph(tint: tint, size: size, animate: !reduceMotion)
             }
         }
         .frame(width: size, height: size)
@@ -212,6 +216,69 @@ private struct ShredAllGlyph: View {
         .onAppear {
             guard animate else { return }
             withAnimation(.linear(duration: 2.2).repeatForever(autoreverses: false)) { feed = photoH }
+        }
+    }
+}
+
+// MARK: - develop all (the leak boundary): a pegged print releases DOWN off the line into the developing tray
+
+/// The DEVELOP-ALL glyph — the deliberate publish-to-Photos action made visual. A print hangs from the drying
+/// line (the same line keep-all hangs prints on) and DROPS down into the developing tray below it, looping. It
+/// is the exact REVERSE of keep-all's read (there a kept negative flies DOWN onto the line; here a kept print
+/// leaves the line DOWN into the tray that carries it out to Photos). Drawn in one `tint`, monochrome — the
+/// tray is an outline so the dropping print reads as the moving subject. The drop is the leak: once it lands in
+/// the tray it has left the on-device line, the same one-way trip develop makes to Apple Photos.
+private struct DevelopAllGlyph: View {
+    let tint: Color
+    let size: CGFloat
+    let animate: Bool
+
+    @State private var drop: CGFloat = 0   // 0 = pegged on the line, 1 = settled in the tray
+
+    var body: some View {
+        let lineY = size * 0.20            // the drying line, near the top
+        let printW = size * 0.30
+        let printH = size * 0.34
+        let pegToTop = lineY + printH / 2 + size * 0.06   // print centre while pegged to the line
+        let trayTopY = size * 0.66         // the developing-tray rim
+        let trayBottomY = size * 0.86
+        let inTrayY = (trayTopY + trayBottomY) / 2          // print centre once it has settled in the tray
+        let printY = pegToTop + (inTrayY - pegToTop) * drop
+
+        ZStack {
+            // THE DRYING LINE the print leaves (matches keep-all's line vocabulary — the on-device side).
+            Capsule().fill(tint)
+                .frame(width: size * 0.9, height: max(1, size * 0.045))
+                .position(x: size / 2, y: lineY)
+
+            // THE DEVELOPING TRAY (out to Photos) — an open outline trough at the bottom; the print lands in it.
+            Path { p in
+                let l = size * 0.18, r = size * 0.82
+                p.move(to: CGPoint(x: l, y: trayTopY))
+                p.addLine(to: CGPoint(x: l + size * 0.06, y: trayBottomY))
+                p.addLine(to: CGPoint(x: r - size * 0.06, y: trayBottomY))
+                p.addLine(to: CGPoint(x: r, y: trayTopY))
+            }
+            .stroke(tint, style: StrokeStyle(lineWidth: max(1, size * 0.05), lineCap: .round, lineJoin: .round))
+
+            // THE PRINT — pegged to the line, then released DOWN into the tray. The peg fades as it lets go so the
+            // drop reads as "released", not "lowered on a string".
+            RoundedRectangle(cornerRadius: size * 0.03)
+                .fill(tint)
+                .frame(width: printW, height: printH)
+                .overlay(alignment: .top) {
+                    Circle().fill(tint)
+                        .frame(width: size * 0.06, height: size * 0.06)
+                        .offset(y: -size * 0.05)
+                        .opacity(Double(1 - min(1, drop * 3)))   // the peg releases first
+                }
+                .position(x: size / 2, y: printY)
+        }
+        .frame(width: size, height: size)
+        .onAppear {
+            guard animate else { return }
+            // Drop, hold in the tray a beat, then a fresh print re-pegs on the line — the looping publish feed.
+            withAnimation(.easeIn(duration: 0.8).delay(0.3).repeatForever(autoreverses: false)) { drop = 1 }
         }
     }
 }

@@ -19,11 +19,13 @@
 //     small SF Symbol (the rich custom glyph stays on the card), inverted when on (the monochrome on/off rule),
 //     counter-rotated in landscape.
 //   - UNDO CHIP (temporary, this wave): a dashed-ring chip that appears only while an undo is available (a
-//     just-shredded / developed batch can be taken back) and clears the instant there is nothing to undo. Its
-//     dashed ring marks it as the transient member of the cluster. The same undo also lives as a gated card
-//     action (actions mirror to the card); only this temporary shortcut is bar-side.
+//     just-shredded batch can be taken back — shreds only; develop is the one-way leak boundary, never
+//     undoable) and clears the instant there is nothing to undo. Its dashed ring marks it as the transient
+//     member of the cluster. The same undo also lives as a gated card action (actions mirror to the card); only
+//     this temporary shortcut is bar-side.
 //   - TOOL BUTTON (right): the sliders glyph — a TAP opens the TOOL CARD (the "teacher": the same labelled
-//     toggles WITH descriptions, plus the gated Keep-all / Shred-all / Undo actions). The bar is the shortcut;
+//     toggles WITH descriptions, plus the gated Keep-all / Develop / Shred-all / Undo actions). The bar is the
+//     shortcut;
 //     the card is the instructive long form. Not redundancy. A DRAG starting on the tool button MOVES the bar
 //     (same free-float reposition as the grip, AH24): the shared `dragGesture` rides the button via
 //     `.highPriorityGesture`, so a stationary tap falls through to the open-card action while a finger past the
@@ -86,12 +88,14 @@ struct FloatingToolPill: View {
     /// LONG press runs `onToCamera` (straight to the camera from any depth). The `depth` lights the breadcrumb.
     var outHandle: OutHandle? = nil
 
-    /// Whether a temporary UNDO chip is shown on the bar right now (part 4) — true while a just-shredded /
-    /// developed batch can be taken back, false the instant there is nothing to undo. The chip wears a dashed
-    /// ring (the transient member of the cluster). nil-safe: a surface that never offers undo leaves this false.
+    /// Whether a temporary UNDO chip is shown on the bar right now (part 4) — true while a just-shredded batch
+    /// can be taken back, false the instant there is nothing to undo. (Undo covers SHREDS only — develop is the
+    /// one-way leak boundary and is never undoable.) The chip wears a dashed ring (the transient member of the
+    /// cluster). nil-safe: a surface that never offers undo leaves this false.
     var undoAvailable: Bool = false
-    /// Take back the pending shred / develop (part 4). Wired by the host to its existing undo logic; the bar's
-    /// temporary chip and the card's gated Undo action BOTH call this (the same state backs them).
+    /// Take back the pending shred (part 4). Wired by the host to its existing undo logic; the bar's temporary
+    /// chip and the card's gated Undo action BOTH call this (the same state backs them). Shreds only — a
+    /// developed print has left the device and cannot be reached.
     var onUndo: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -382,8 +386,9 @@ struct FloatingToolPill: View {
         tool.activate()
     }
 
-    /// The temporary BAR undo chip was tapped (part 4): take back the pending shred / develop with a light
-    /// haptic. The same `onUndo` backs the card's gated Undo action — only the surface differs.
+    /// The temporary BAR undo chip was tapped (part 4): take back the pending shred with a light haptic (shreds
+    /// only — develop is one-way and never undoable). The same `onUndo` backs the card's gated Undo action —
+    /// only the surface differs.
     private func handleBarUndo() {
         Haptics.tap()
         onUndo()
@@ -601,7 +606,8 @@ private struct OutHandleView: View {
 
 /// THE TEMPORARY UNDO CHIP (part 4) — shown on the bar only while an undo is available, gone the instant there
 /// is nothing to take back. Visually DISTINCT from the permanent toggle chips: a DASHED ring marks it as the
-/// transient member of the cluster. One tap takes back the pending shred / develop. Counter-rotated upright.
+/// transient member of the cluster. One tap takes back the pending shred (shreds only — develop is one-way).
+/// Counter-rotated upright.
 private struct UndoChip: View {
     let size: CGFloat
     let glyphRotation: Angle

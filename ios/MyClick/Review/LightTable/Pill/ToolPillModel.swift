@@ -202,6 +202,7 @@ enum ToolIconKind: Equatable {
     case faceMarkers     // a face inside a marker box, under a fingertip
     case keepAll         // photos pegged to a washing line
     case shredAll        // a photo fed up through a dotted laser into strips
+    case developAll      // a pegged print released DOWN off the line into the developing tray (out to Photos)
 }
 
 /// THE SINGLE SOURCE OF TRUTH FOR A TOGGLE'S IDENTITY (item 8 — the structural fix behind the Markers/HUD
