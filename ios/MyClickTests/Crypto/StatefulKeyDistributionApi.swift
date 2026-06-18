@@ -1,0 +1,170 @@
+import Foundation
+@testable import MyClick
+
+/// A **stateful** test double for the family-6 `KeyDistributionApi` (data-model.md §7.7),
+/// modelling enough of migration 0009's server behaviour to exercise the group-key ratchet
+/// end-to-end: distribution, the `.group` content-key indirection, member roster fetch, and
+/// rotation/revocation with the optimistic-concurrency guard (PROTOCOL.md §6, §9).
+///
+/// The record-only `MockKeyDistributionApi` is kept for the owner-path tests; this double is
+/// for the multi-member round-trips where the server's *state* matters (who holds which
+/// version, which roster wraps exist under which version, and the stale-version rejection).
+///
+/// It is faithful to the server contract, not the server implementation: it stores opaque
+/// base64 + ids (exactly what crosses the real RPC boundary, never plaintext) and applies
+/// the same predicates that matter to the crypto — per-(version, account) group-key wraps,
+/// per-(person, version) content-key group wraps, and `rotate_group_key`'s
+/// `expected_version` check (migration 0009).
+final class StatefulKeyDistributionApi: KeyDistributionApi {
+
+    /// The account whose view `fetchMyGroupKeyWraps` returns — the "current member". Set this
+    /// per test to read the store as a particular member (the server uses `auth.uid()`).
+    var currentAccountID: UUID
+
+    init(currentAccountID: UUID = UUID()) {
+        self.currentAccountID = currentAccountID
+    }
+
+    // MARK: - Modelled server state
+
+    struct GroupKeyVersionRow { let id: UUID; let clickID: UUID; let version: Int }
+    /// (versionID, accountID) -> wrapped group key (base64).
+    private var groupKeyWraps: [VersionAccount: String] = [:]
+    private var versions: [GroupKeyVersionRow] = []
+    /// versionID -> clickID/version lookup.
+    private func versionRow(_ id: UUID) -> GroupKeyVersionRow? { versions.first { $0.id == id } }
+
+    struct VersionAccount: Hashable { let versionID: UUID; let accountID: UUID }
+
+    /// person -> templateIndex -> embedding ciphertext (base64).
+    private var embeddings: [UUID: [Int: String]] = [:]
+    /// person -> modelVersion (last written).
+    private var personModelVersion: [UUID: String] = [:]
+    /// person -> vault wrap (base64). The owner-private wrap; not returned to members.
+    private var vaultWraps: [UUID: String] = [:]
+    /// (person, versionID) -> group content-key wrap (base64).
+    private var groupContentWraps: [PersonVersion: String] = [:]
+    struct PersonVersion: Hashable { let personID: UUID; let versionID: UUID }
+
+    /// Which persons are approved-opt-in to which click (the §7.3 roster scope). Tests set
+    /// this to say "this child is on this Click's roster".
+    var optins: [UUID: Set<UUID>] = [:]   // clickID -> personIDs
+
+    // MARK: - Embedding + content-key wraps (guardian path)
+
+    @discardableResult
+    func storeEmbedding(
+        personID: UUID, templateIndex: Int, ciphertextBase64: String, modelVersion: String
+    ) async throws -> UUID {
+        embeddings[personID, default: [:]][templateIndex] = ciphertextBase64
+        personModelVersion[personID] = modelVersion
+        return UUID()
+    }
+
+    @discardableResult
+    func putContentKeyWraps(personID: UUID, wraps: [ContentKeyWrap]) async throws -> Int {
+        for w in wraps {
+            switch w.wrappedUnder {
+            case .vaultKey:
+                vaultWraps[personID] = w.wrappedContentKeyBase64
+            case .groupKey:
+                guard let vid = w.groupKeyVersionID else {
+                    throw NSError(domain: "Stateful", code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "group wrap requires group_key_version_id"])
+                }
+                groupContentWraps[PersonVersion(personID: personID, versionID: vid)] = w.wrappedContentKeyBase64
+            }
+        }
+        return wraps.count
+    }
+
+    // MARK: - Distribution + rotation (admin path)
+
+    @discardableResult
+    func distributeGroupKey(clickID: UUID, version: Int, memberWraps: [MemberWrap]) async throws -> UUID {
+        let versionID = ensureVersion(clickID: clickID, version: version)
+        for mw in memberWraps {
+            groupKeyWraps[VersionAccount(versionID: versionID, accountID: mw.accountID)] = mw.wrappedGroupKeyBase64
+        }
+        return versionID
+    }
+
+    @discardableResult
+    func rotateGroupKey(
+        clickID: UUID, expectedVersion: Int, newVersion: Int,
+        memberWraps: [MemberWrap], rewrappedContentKeys: [RewrappedContentKey]
+    ) async throws -> UUID {
+        // migration 0009: new_version must exceed expected_version.
+        guard newVersion > expectedVersion else {
+            throw RpcError.invalid("new_version (\(newVersion)) must be > expected_version (\(expectedVersion))")
+        }
+        // migration 0009: optimistic concurrency — the live max version must equal expected.
+        let currentMax = versions.filter { $0.clickID == clickID }.map(\.version).max() ?? 0
+        guard currentMax == expectedVersion else {
+            throw RpcError.staleRotation(expected: expectedVersion, current: currentMax)
+        }
+        let versionID = ensureVersion(clickID: clickID, version: newVersion)
+        for mw in memberWraps {
+            groupKeyWraps[VersionAccount(versionID: versionID, accountID: mw.accountID)] = mw.wrappedGroupKeyBase64
+        }
+        for rw in rewrappedContentKeys {
+            groupContentWraps[PersonVersion(personID: rw.personID, versionID: versionID)] = rw.wrappedContentKeyBase64
+        }
+        return versionID
+    }
+
+    // MARK: - Member fetch path (gated by currentAccountID)
+
+    func fetchMyGroupKeyWraps(clickID: UUID) async throws -> [GroupKeyWrapRow] {
+        versions
+            .filter { $0.clickID == clickID }
+            .sorted { $0.version < $1.version }
+            .compactMap { vr -> GroupKeyWrapRow? in
+                guard let wrapped = groupKeyWraps[VersionAccount(versionID: vr.id, accountID: currentAccountID)]
+                else { return nil }  // not wrapped for this member → not returned (a removed member)
+                return GroupKeyWrapRow(groupKeyVersionID: vr.id, version: vr.version, wrappedGroupKeyBase64: wrapped)
+            }
+    }
+
+    func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextRow] {
+        let clickVersionIDs = Set(versions.filter { $0.clickID == clickID }.map(\.id))
+        let approved = optins[clickID] ?? []
+        var rows: [RosterCiphertextRow] = []
+        for personID in approved.sorted(by: { $0.uuidString < $1.uuidString }) {
+            guard let slots = embeddings[personID] else { continue }
+            // Join: every group content-key wrap of this person whose version belongs to this click.
+            for (pv, wrappedCK) in groupContentWraps where pv.personID == personID && clickVersionIDs.contains(pv.versionID) {
+                for (idx, ciphertext) in slots.sorted(by: { $0.key < $1.key }) {
+                    rows.append(RosterCiphertextRow(
+                        personID: personID,
+                        templateIndex: idx,
+                        embeddingCiphertextBase64: ciphertext,
+                        modelVersion: personModelVersion[personID],
+                        groupKeyVersionID: pv.versionID,
+                        wrappedContentKeyBase64: wrappedCK))
+                }
+            }
+        }
+        return rows
+    }
+
+    func fetchAccountPubkey(accountID: UUID) async throws -> String? { pubkeys[accountID] }
+    var pubkeys: [UUID: String] = [:]
+
+    // MARK: - Helpers
+
+    private func ensureVersion(clickID: UUID, version: Int) -> UUID {
+        if let existing = versions.first(where: { $0.clickID == clickID && $0.version == version }) {
+            return existing.id
+        }
+        let row = GroupKeyVersionRow(id: UUID(), clickID: clickID, version: version)
+        versions.append(row)
+        return row.id
+    }
+
+    enum RpcError: Error, Equatable {
+        /// Mirrors migration 0009's errcode 40001 stale-rotation rejection (§6.5).
+        case staleRotation(expected: Int, current: Int)
+        case invalid(String)
+    }
+}

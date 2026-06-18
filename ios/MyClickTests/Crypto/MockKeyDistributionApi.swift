@@ -25,6 +25,11 @@ final class MockKeyDistributionApi: KeyDistributionApi {
     private(set) var contentKeyWraps: [PutWraps] = []
     private(set) var distributedGroupKeys: [(clickID: UUID, version: Int, memberWraps: [MemberWrap])] = []
     private(set) var rotations: [(clickID: UUID, expected: Int, new: Int)] = []
+    /// Full rotation detail (Slice 4 port-translation assertions): the member wraps and the
+    /// re-wrapped content keys handed to `rotate_group_key`.
+    private(set) var rotationCalls: [(clickID: UUID, expected: Int, new: Int,
+                                      memberWraps: [MemberWrap],
+                                      rewrappedContentKeys: [RewrappedContentKey])] = []
 
     /// Canned pubkeys, keyed by account id (base64).
     var pubkeys: [UUID: String] = [:]
@@ -60,6 +65,7 @@ final class MockKeyDistributionApi: KeyDistributionApi {
         memberWraps: [MemberWrap], rewrappedContentKeys: [RewrappedContentKey]
     ) async throws -> UUID {
         rotations.append((clickID, expectedVersion, newVersion))
+        rotationCalls.append((clickID, expectedVersion, newVersion, memberWraps, rewrappedContentKeys))
         return UUID()
     }
 
