@@ -1,0 +1,69 @@
+import Foundation
+@testable import MyClick
+
+/// A test double for the family-6 `KeyDistributionApi` surface (data-model.md §7.7).
+///
+/// Records exactly what the `ApiClientStoragePort` adapter hands to the RPC layer, so the
+/// adapter can be unit-tested without a live `SupabaseClient`/magic-link session (which is
+/// not wired yet). Everything captured is opaque base64 + ids — the same shape that would
+/// cross the real RPC boundary — which is what lets the tests assert the server-can't-see-
+/// plaintext invariant at the port boundary (PROTOCOL.md §5.2).
+final class MockKeyDistributionApi: KeyDistributionApi {
+
+    struct StoredEmbedding {
+        let personID: UUID
+        let templateIndex: Int
+        let ciphertextBase64: String
+        let modelVersion: String
+    }
+    struct PutWraps {
+        let personID: UUID
+        let wraps: [ContentKeyWrap]
+    }
+
+    private(set) var storedEmbeddings: [StoredEmbedding] = []
+    private(set) var contentKeyWraps: [PutWraps] = []
+    private(set) var distributedGroupKeys: [(clickID: UUID, version: Int, memberWraps: [MemberWrap])] = []
+    private(set) var rotations: [(clickID: UUID, expected: Int, new: Int)] = []
+
+    /// Canned pubkeys, keyed by account id (base64).
+    var pubkeys: [UUID: String] = [:]
+    /// Canned roster / group-key rows for fetch tests.
+    var rosterRows: [RosterCiphertextRow] = []
+    var groupKeyRows: [GroupKeyWrapRow] = []
+
+    @discardableResult
+    func storeEmbedding(
+        personID: UUID, templateIndex: Int, ciphertextBase64: String, modelVersion: String
+    ) async throws -> UUID {
+        storedEmbeddings.append(.init(
+            personID: personID, templateIndex: templateIndex,
+            ciphertextBase64: ciphertextBase64, modelVersion: modelVersion))
+        return UUID()
+    }
+
+    @discardableResult
+    func putContentKeyWraps(personID: UUID, wraps: [ContentKeyWrap]) async throws -> Int {
+        contentKeyWraps.append(.init(personID: personID, wraps: wraps))
+        return wraps.count
+    }
+
+    @discardableResult
+    func distributeGroupKey(clickID: UUID, version: Int, memberWraps: [MemberWrap]) async throws -> UUID {
+        distributedGroupKeys.append((clickID, version, memberWraps))
+        return UUID()
+    }
+
+    @discardableResult
+    func rotateGroupKey(
+        clickID: UUID, expectedVersion: Int, newVersion: Int,
+        memberWraps: [MemberWrap], rewrappedContentKeys: [RewrappedContentKey]
+    ) async throws -> UUID {
+        rotations.append((clickID, expectedVersion, newVersion))
+        return UUID()
+    }
+
+    func fetchMyGroupKeyWraps(clickID: UUID) async throws -> [GroupKeyWrapRow] { groupKeyRows }
+    func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextRow] { rosterRows }
+    func fetchAccountPubkey(accountID: UUID) async throws -> String? { pubkeys[accountID] }
+}
