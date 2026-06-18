@@ -525,7 +525,8 @@ private struct InHandleView: View {
     let glyphRotation: Angle
 
     var body: some View {
-        Button(action: handle.onOpen) {
+        // NAV cue fired at the press, before the host's pure-routing `onOpen` — drilling IN to the Light Table.
+        Button { Haptics.navTap(); handle.onOpen() } label: {
             ZStack {
                 // The obscured thumbnail (or a neutral glyph until the first capture resolves), clipped to the
                 // disc. The PICTURE rolls with the phone (counter-rotated); the round frame stays fixed.
@@ -627,8 +628,11 @@ private struct OutHandleView: View {
             // (`onToCamera`). A Button carries the tap (proper button hit feel); a SIMULTANEOUS long-press
             // carries the held gesture. Neither is a drag, so the bar drag is never started here.
             Button {
-                // Suppress the tap that trails a long-press release — the long-press already acted.
+                // Suppress the tap that trails a long-press release — the long-press already acted (and already
+                // fired its own nav cue), so bail before the haptic too.
                 if longPressFired { longPressFired = false; return }
+                // NAV cue at the press, before the host's pure-routing `onSingle` — stepping back a rung / leaving.
+                Haptics.navTap()
                 handle.onSingle()
             } label: {
                 ZStack {
@@ -650,6 +654,9 @@ private struct OutHandleView: View {
                 LongPressGesture(minimumDuration: 0.4)
                     .onEnded { _ in
                         longPressFired = true
+                        // NAV cue at the long-press fire, before the host's pure-routing `onToCamera` — the
+                        // straight-to-camera accelerator gets the same sharp cue as a single press.
+                        Haptics.navTap()
                         handle.onToCamera()
                     }
             )
