@@ -551,7 +551,6 @@ struct LightTableInspectEditor: View {
     @ViewBuilder
     private func frameReel(in size: CGSize) -> some View {
         let step = size.width + neighbourGap
-        let heightStep = size.height + neighbourGap
         let slidingAtFit = !dismissing && zoom <= fitZoom + 0.001
         ZStack {
             // The continuous black film ribbon for the HORIZONTAL loupe-slide — three region-widths laid
@@ -572,25 +571,22 @@ struct LightTableInspectEditor: View {
                     staticFrame(next, in: size).offset(x: step + slide)
                 }
             }
-            // AH26 — THE CUT/KEEP HEAL, as a VERTICAL FILM ADVANCE. The successor rides `decisionDrag` RIGIDLY,
-            // offset by one full screen-height, so it is always directly adjacent to the leaving negative: for a
-            // CUT it sits one screen BELOW (rises into centre as the current feeds up off the top into the
-            // off-screen laser), for a KEEP one screen ABOVE (descends into centre as the current sinks toward the
-            // off-screen line). Because the next frame is always butted against the one leaving, the screen is
-            // NEVER black behind it — the photo can't "pull off the black background" (the device-feel fix). Only
-            // mounted while a vertical decision is in flight; it sits BELOW the centre frame so the current leaves
-            // over it.
+            // AH26 — THE NEXT NEGATIVE, REVEALED (not slid in). It sits STATIONARY at dead-centre, full-size,
+            // directly BEHIND the current one — so as the current leaves it is simply UNCOVERED in place. It does
+            // not travel in from the bottom/top (the device-feel fix: a conveyor slid it a frame-height away and
+            // the letterbox between the two photos read as a black gap). Because it fills centre behind the
+            // current the whole time, the screen is never black and nothing "pulls off the black" — the current
+            // photo just lifts/sinks away to show the next already there. Only mounted while a decision is in
+            // flight; it is BELOW the centre frame in the ZStack so the current leaves OVER it.
             if decisionDrag != 0, let succ = decisionSuccessor() {
-                let dir: CGFloat = decisionDrag < 0 ? 1 : -1   // cut: successor from below (+); keep: from above (−)
                 staticFrame(succ, in: size)
-                    .offset(y: decisionDrag + dir * heightStep)
             }
             // The live centre NEGATIVE. It leaves WHOLE — the photo stays married to its black film — by riding
             // `decisionDrag` (up toward the off-screen laser for a cut, down toward the off-screen drying line for
             // a keep); the laser/line are never drawn (you feel them via the AH10 haptics). A keep additionally
             // SHRINKS toward ~0.70 as it descends (`keepDecisionScale`, the choreography Carl confirmed) — the
             // full-size successor sitting behind it backs the shrink so no void opens. It is the LAST child, so it
-            // leaves OVER the successor advancing into centre beneath it.
+            // leaves OVER the successor it uncovers beneath it.
             centreFrame(in: size)
                 .scaleEffect(keepDecisionScale(in: size), anchor: .center)
                 .offset(x: slide)               // only the horizontal loupe-slide moves the centre sideways
@@ -1134,21 +1130,20 @@ struct LightTableInspectEditor: View {
         return 1 - 0.30 * p                                  // 1.0 → 0.70 as it descends toward the line
     }
 
-    /// THE CUT — advance the film UP by exactly one frame: the current negative feeds up off the top (into the
-    /// off-screen laser, felt via `Haptics.cutTear`) while the successor — rendered one screen-height BELOW it —
-    /// rises into centre right behind it. Because they move as a rigid pair, the screen is never black: nothing
-    /// pulls off the film. The target is `-heightStep` exactly, so at completion the successor sits dead-centre;
-    /// the host swap + reset then run in ONE animation-free transaction so the successor becomes the new centre
-    /// frame invisibly (the `commitSlide` discipline).
+    /// THE CUT — the current negative feeds up and off the top (into the off-screen laser, felt via
+    /// `Haptics.cutTear`), uncovering the successor that already sits dead-centre behind it. The screen is never
+    /// black (the successor backs it the whole way); nothing pulls off the film. The host swap + reset then run in
+    /// ONE animation-free transaction so the uncovered successor becomes the new centre frame invisibly (the
+    /// `commitSlide` discipline).
     private func finishLoupeCut(region: CGSize) {
         // The threshold crossing already fired the cut cue (off-screen laser, felt not seen); only fire here if
         // a very fast flick committed without an intervening crossing tick — never double up (matches the strip,
         // whose host suppresses the commit-side haptic for exactly this reason).
         if !decisionCrossed { Haptics.cutTear() }
-        let heightStep = region.height + neighbourGap                 // current → off top; successor → dead-centre
+        let off = max(trueScreenSize.height, region.height, 1200)     // comfortably clear of the top edge
         let duration = reduceMotion ? 0.2 : decisionCutDuration
         withAnimation(decisionCurve(duration)) {
-            decisionDrag = -heightStep
+            decisionDrag = -off
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
             var swap = Transaction()
@@ -1161,18 +1156,18 @@ struct LightTableInspectEditor: View {
         }
     }
 
-    /// THE KEEP — advance the film DOWN by one frame: the current negative sinks toward the off-screen drying line
-    /// (felt via `Haptics.keepLanded`), shrinking toward ~0.70 as it goes (the feel Carl confirmed), while the
-    /// successor — rendered one screen-height ABOVE it — descends into centre behind it (a full-size backing, so
-    /// the shrink reveals the next frame, not black). Target `+heightStep` exactly; same invisible swap as the cut.
+    /// THE KEEP — the current negative sinks toward the off-screen drying line (felt via `Haptics.keepLanded`),
+    /// shrinking toward ~0.70 as it goes (the feel Carl confirmed), uncovering the successor that already sits
+    /// dead-centre, full-size, behind it — so the shrink reveals the next frame, never black. Same invisible swap
+    /// as the cut.
     private func performLoupeKeep(region: CGSize) {
         // Same anti-double-buzz guard as the cut: the crossing already fired the keep cue.
         if !decisionCrossed { Haptics.keepLanded() }
-        let heightStep = region.height + neighbourGap                 // current → off bottom; successor → dead-centre
+        let drop = max(trueScreenSize.height, region.height, 1200)    // comfortably past the bottom edge
         let duration = reduceMotion ? 0.18 : decisionKeepDuration
         withAnimation(decisionCurve(duration)) {
             keepFlying = true                    // hold the ~0.70 shrink through the descent
-            decisionDrag = heightStep            // sink toward the (off-screen, below) drying line
+            decisionDrag = drop                  // sink toward the (off-screen, below) drying line
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
             var swap = Transaction()
