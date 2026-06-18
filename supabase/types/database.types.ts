@@ -1,11 +1,8 @@
-// Generated from the live myClick Supabase schema (project wmfunnzchykqkkeuqmev)
-// via the Supabase `generate_typescript_types` API after Slice 2 (2a).
+// Generated from the live myClick Supabase schema (staging branch gjwsgizrruxhviuffhqj)
+// via the Supabase `generate_typescript_types` API after Slice 2 (2b — RPC surface).
 // REGENERATE after any schema change: `supabase gen types typescript`
 // (or the MCP generate_typescript_types tool). Do not hand-edit.
 //
-// Note: the iOS client is Swift; these TypeScript types are for the
-// edge-function layer (auth in 2c, the streaming relay later).
-
 export type Json =
   | string
   | number
@@ -51,6 +48,54 @@ export type Database = {
           licence_state?: string | null
         }
         Relationships: []
+      }
+      audit_log: {
+        Row: {
+          action: string
+          actor_id: string | null
+          click_id: string | null
+          created_at: string
+          detail: Json
+          id: string
+          target_id: string | null
+          target_kind: string | null
+        }
+        Insert: {
+          action: string
+          actor_id?: string | null
+          click_id?: string | null
+          created_at?: string
+          detail?: Json
+          id?: string
+          target_id?: string | null
+          target_kind?: string | null
+        }
+        Update: {
+          action?: string
+          actor_id?: string | null
+          click_id?: string | null
+          created_at?: string
+          detail?: Json
+          id?: string
+          target_id?: string | null
+          target_kind?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "audit_log_actor_id_fkey"
+            columns: ["actor_id"]
+            isOneToOne: false
+            referencedRelation: "account"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "audit_log_click_id_fkey"
+            columns: ["click_id"]
+            isOneToOne: false
+            referencedRelation: "click"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       click: {
         Row: {
@@ -549,7 +594,249 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      _audit_append: {
+        Args: {
+          p_action: string
+          p_click_id: string
+          p_detail?: Json
+          p_target_id?: string
+          p_target_kind?: string
+        }
+        Returns: undefined
+      }
+      _licence_applies_to_click: {
+        Args: { p_account_id: string; p_click_id: string }
+        Returns: boolean
+      }
+      accept_capture: { Args: { p_click_id: string }; Returns: undefined }
+      accept_guardian: { Args: { p_person_id: string }; Returns: undefined }
+      accept_licence: { Args: { p_licence_id: string }; Returns: undefined }
+      add_event_premises: {
+        Args: {
+          p_click_id: string
+          p_end_at: string
+          p_label: string
+          p_notify_copy?: string
+          p_polygon: Json
+          p_start_at: string
+        }
+        Returns: string
+      }
+      add_premises: {
+        Args: { p_click_id: string; p_label: string; p_polygon: Json }
+        Returns: string
+      }
+      approve_optin: { Args: { p_optin_id: string }; Returns: undefined }
+      archive_click: { Args: { p_click_id: string }; Returns: undefined }
+      assign_licence: {
+        Args: { p_assignee_account_id: string; p_licence_id: string }
+        Returns: undefined
+      }
+      bulk_approve: { Args: { p_optin_ids: string[] }; Returns: number }
+      bulk_reject: {
+        Args: { p_optin_ids: string[]; p_reason?: string }
+        Returns: number
+      }
+      close_account: { Args: never; Returns: undefined }
+      create_account: {
+        Args: { p_auth_ref: string; p_identity_pubkey?: string }
+        Returns: string
+      }
+      create_click: {
+        Args: {
+          p_category: Database["public"]["Enums"]["click_category"]
+          p_name: string
+        }
+        Returns: string
+      }
+      create_invite: {
+        Args: { p_click_id: string; p_expiry?: string }
+        Returns: string
+      }
+      create_person: {
+        Args: {
+          p_age_band?: Database["public"]["Enums"]["age_band"]
+          p_display_name: string
+          p_is_self?: boolean
+        }
+        Returns: string
+      }
+      current_account_id: { Args: never; Returns: string }
+      delete_click: { Args: { p_click_id: string }; Returns: undefined }
+      delete_premises: { Args: { p_premises_id: string }; Returns: undefined }
+      distribute_group_key: {
+        Args: { p_click_id: string; p_member_wraps: Json; p_version: number }
+        Returns: string
+      }
+      event_exclude_person: {
+        Args: { p_person_id: string; p_premises_id: string }
+        Returns: undefined
+      }
+      export_click_consent_csv: {
+        Args: { p_click_id: string }
+        Returns: string
+      }
+      export_my_data: { Args: never; Returns: Json }
+      extend_event: {
+        Args: { p_new_end_at: string; p_premises_id: string }
+        Returns: undefined
+      }
+      fetch_account_pubkey: { Args: { p_account_id: string }; Returns: string }
+      fetch_audit_log: {
+        Args: { p_click_id: string; p_filters?: Json }
+        Returns: {
+          action: string
+          actor_id: string
+          created_at: string
+          detail: Json
+          id: string
+          target_id: string
+          target_kind: string
+        }[]
+      }
+      fetch_my_group_key_wraps: {
+        Args: { p_click_id: string }
+        Returns: {
+          group_key_version_id: string
+          version: number
+          wrapped_group_key: string
+        }[]
+      }
+      fetch_roster_ciphertext: {
+        Args: { p_click_id: string }
+        Returns: {
+          embedding_ciphertext: string
+          group_key_version_id: string
+          model_version: string
+          person_id: string
+          template_index: number
+          wrapped_content_key: string
+        }[]
+      }
+      get_pending_approvals: {
+        Args: { p_click_id: string }
+        Returns: {
+          consent_ref: string
+          display_name: string
+          opted_in_at: string
+          optin_id: string
+          outlier_flag: boolean
+          person_id: string
+        }[]
+      }
+      handover_person: {
+        Args: { p_new_account_id: string; p_person_id: string }
+        Returns: undefined
+      }
+      is_admin: { Args: { p_click_id: string }; Returns: boolean }
+      is_assignee: { Args: { p_licence_id: string }; Returns: boolean }
+      is_guardian: { Args: { p_person_id: string }; Returns: boolean }
+      is_licence_owner: { Args: { p_licence_id: string }; Returns: boolean }
+      is_member: { Args: { p_click_id: string }; Returns: boolean }
+      is_self: { Args: { p_account_id: string }; Returns: boolean }
+      join_click: { Args: { p_invite_token: string }; Returns: string }
+      leave_click: { Args: { p_click_id: string }; Returns: undefined }
+      opt_in_person: {
+        Args: {
+          p_click_id: string
+          p_consent_ref?: string
+          p_person_id: string
+        }
+        Returns: string
+      }
+      opt_out_person: {
+        Args: { p_click_id: string; p_person_id: string }
+        Returns: undefined
+      }
+      propose_capture: {
+        Args: {
+          p_account_id: string
+          p_click_id: string
+          p_licence_offer?: string
+        }
+        Returns: undefined
+      }
+      propose_guardian: {
+        Args: { p_account_id: string; p_person_id: string }
+        Returns: undefined
+      }
+      publish_identity_key: { Args: { p_pubkey: string }; Returns: undefined }
+      put_content_key_wraps: {
+        Args: { p_person_id: string; p_wraps: Json }
+        Returns: number
+      }
+      reenroll_person: { Args: { p_person_id: string }; Returns: undefined }
+      reject_optin: {
+        Args: { p_optin_id: string; p_reason?: string }
+        Returns: undefined
+      }
+      remove_member: {
+        Args: { p_account_id: string; p_click_id: string }
+        Returns: undefined
+      }
+      revoke_licence: { Args: { p_licence_id: string }; Returns: undefined }
+      rotate_group_key: {
+        Args: {
+          p_click_id: string
+          p_expected_version: number
+          p_member_wraps: Json
+          p_new_version: number
+          p_rewrapped_content_keys?: Json
+        }
+        Returns: string
+      }
+      set_admin: {
+        Args: { p_account_id: string; p_click_id: string; p_is_admin: boolean }
+        Returns: undefined
+      }
+      set_biometric_pause: {
+        Args: { p_person_id: string; p_reason?: string }
+        Returns: undefined
+      }
+      store_embedding: {
+        Args: {
+          p_ciphertext: string
+          p_model_version: string
+          p_person_id: string
+          p_template_index: number
+        }
+        Returns: string
+      }
+      sync_subscription: {
+        Args: {
+          p_external_ref: string
+          p_provider: Database["public"]["Enums"]["subscription_provider"]
+          p_renews_at?: string
+          p_seats: number
+          p_tier?: string
+          p_trial_ends_at?: string
+        }
+        Returns: string
+      }
+      transfer_licence: {
+        Args: { p_licence_id: string; p_new_assignee: string }
+        Returns: undefined
+      }
+      update_click: {
+        Args: {
+          p_category?: Database["public"]["Enums"]["click_category"]
+          p_click_id: string
+          p_name?: string
+        }
+        Returns: undefined
+      }
+      update_person: {
+        Args: {
+          p_age_band?: Database["public"]["Enums"]["age_band"]
+          p_display_name?: string
+          p_person_id: string
+        }
+        Returns: undefined
+      }
+      update_premises: {
+        Args: { p_label?: string; p_polygon?: Json; p_premises_id: string }
+        Returns: undefined
+      }
     }
     Enums: {
       age_band: "unknown" | "infant" | "child" | "teen" | "adult"

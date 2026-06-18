@@ -120,8 +120,21 @@ column CHECK. They are documented at the relevant table and enforced in the RPCs
 | [`0002_crypto_artifact_storage.sql`](migrations/0002_crypto_artifact_storage.sql) | data-model.md §4 | enum (`wrapped_under`); `embedding`, `group_key_version`, `content_key_wrap`, `group_key_wrap` |
 | [`0003_premises.sql`](migrations/0003_premises.sql) | data-model.md §5 | enum (`premises_kind`); `premises`, `event_exclusion` |
 | [`0004_commercial.sql`](migrations/0004_commercial.sql) | data-model.md §6 | enums (`subscription_provider`, `licence_kind`); `subscription`, `licence` |
+| [`0005_predicates.sql`](migrations/0005_predicates.sql) | data-model.md §8.2 | predicate helpers: `is_self`, `is_guardian`, `is_member`, `is_admin`, `is_licence_owner`, `is_assignee` (+ `current_account_id`) |
+| [`0006_accounts_persons.sql`](migrations/0006_accounts_persons.sql) | data-model.md §7.2-§7.3 | Family 1 (account/identity) + Family 2 (person/enrolment) RPCs |
+| [`0007_clicks_membership_optin.sql`](migrations/0007_clicks_membership_optin.sql) | data-model.md §7.4-§7.5 | Family 3 (click/membership) + Family 4 (opt-in/roster) RPCs; the capture-licence rule |
+| [`0008_premises.sql`](migrations/0008_premises.sql) | data-model.md §7.6 | Family 5 (premises) RPCs; the event-exclusion event-kind-only rule |
+| [`0009_key_distribution.sql`](migrations/0009_key_distribution.sql) | data-model.md §7.7 | Family 6 (key-distribution storage port) RPCs `[P]`; opaque bytea in/out |
+| [`0010_licences_billing.sql`](migrations/0010_licences_billing.sql) | data-model.md §7.8 | Family 7 (licences/billing) RPCs |
+| [`0011_approvals_audit.sql`](migrations/0011_approvals_audit.sql) | data-model.md §7.9, §7.1 | Family 8 (approvals/audit) RPCs + the `audit_log` table |
 
-Every file ends by enabling RLS on each table it creates.
+The schema files (`0001`-`0004`) each end by enabling RLS on the tables they
+create; `0011` does the same for the `audit_log` table it adds. The RPC files
+(`0005`-`0011`) add **no** RLS policies — the tables stay deny-all — and grant
+`EXECUTE` on each function to the `authenticated` role only (revoking it from
+`public`/`anon`; internal helpers `_audit_append` and `_licence_applies_to_click`
+are revoked from `authenticated` too). Every function pins `set search_path = ''`
+and schema-qualifies all identifiers (no `function_search_path_mutable`).
 
 ## Naming and type conventions
 
@@ -160,12 +173,25 @@ Recorded inline in the migration comments and gathered here:
 
 ## What later phases add (2b/2c/2d)
 
-- **2b — RPC surface (data-model.md §7) + access control (§8).** The eight
-  `SECURITY DEFINER` RPC families, the authorisation predicates
-  (`is_self`, `is_guardian`, `is_member`, `is_admin`, `is_licence_owner`/
-  `is_assignee`), server-side audit writes, and the `EXECUTE` grants that open
-  the RPC door. The deferred constraints listed above are enforced here. This is
+- **2b — RPC surface (data-model.md §7) + access control (§8). _Built_ in
+  migrations `0005`-`0011`.** The eight `SECURITY DEFINER` RPC families, the
+  authorisation predicates (`is_self`, `is_guardian`, `is_member`, `is_admin`,
+  `is_licence_owner`/`is_assignee`), server-side audit writes (`audit_log` +
+  `_audit_append`), and the `EXECUTE` grants that open the RPC door. The deferred
+  constraints listed above are enforced here (the capture-licence rule in
+  `accept_capture`; the event-kind-only rule in `event_exclude_person`). This is
   the privacy-core layer — it gets the staging→main promotion review.
+
+  _Advisor note:_ the `0029_authenticated_security_definer_function_executable`
+  security advisor fires `WARN` on every public RPC, because the whole design is
+  "deny-all tables + `EXECUTE`-only `SECURITY DEFINER` functions for
+  `authenticated`" (§8.1). That is the intended posture, not a defect — the
+  authorisation lives inside each function body via the §8.2 predicates. The
+  advisor's remediation (revoke `EXECUTE`, or switch to `SECURITY INVOKER`) would
+  break the RPC door or the RLS bypass the functions need. A future hardening
+  option is to move the RPCs into a dedicated non-exposed schema (e.g. `api`) and
+  expose only thin wrappers; tracked as a 2c/hardening item, not in 2b scope.
+  The `function_search_path_mutable` advisor shows **zero** findings.
 - **2c — auth wiring.** Supabase email magic-link auth, the `auth.users` ↔
   `account` link, and `auth.uid()` resolution inside RPCs (§8.4).
 - **2d — the Storage Port adapter (Swift).** The client-side adapter that
