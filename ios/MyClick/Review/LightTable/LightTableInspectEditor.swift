@@ -255,6 +255,12 @@ struct LightTableInspectEditor: View {
     /// fast"). Its own state (not derived from `decisionDrag`) so the commit can pace it independently of the
     /// photo's fly-off.
     @State private var decisionHeal: CGFloat = 0
+    /// AH26 — the ZOOM-OUT during a cut/keep (Carl's chosen model). 1 = full-screen loupe; `decisionStripScale`
+    /// = pulled back to the FILM STRIP, where you actually see the row of frames. As you drag, the loupe pulls
+    /// back to the strip so the card lifts out at strip scale (a small lift that barely exposes anything, the
+    /// strip visible behind it — no full-screen black layer). On commit the strip closes, then it zooms back in
+    /// (→ 1) on the next photo. Multiplies the entry/dismiss `frameScale`.
+    @State private var decisionZoom: CGFloat = 1
     /// AH10 — whether the swipe has crossed the commit threshold (the off-screen laser/line). Latches so the
     /// "crossing" haptic fires exactly once per crossing; clears when the finger drags back inside the threshold.
     @State private var decisionCrossed = false
@@ -560,10 +566,16 @@ struct LightTableInspectEditor: View {
         let step = size.width + neighbourGap
         let slidingAtFit = !dismissing && zoom <= fitZoom + 0.001
         let decisionActive = decisionDrag != 0
-        // `decisionHeal` (0→1) slides the successor from its off-screen side into the centre slot — tracked live
-        // off the finger, then animated at the strip's pace on commit. `healDirection` is the strip's one-sided
-        // rule (next frame heals in from the RIGHT; for the last negative the previous heals in from the LEFT).
+        // The strip's ONE-SIDED close: only the SUCCESSOR-side tail shifts a step toward centre (`decisionHeal`),
+        // the other side stays put — exactly the Light Table heal. `healDirection`: next from the RIGHT (−1) or,
+        // for the last negative, previous from the LEFT (+1).
         let healDir = healDirection()
+        let healShift = step * decisionHeal
+        let leftShift = healDir > 0 ? healShift : 0     // successor on the left → left tail closes right
+        let rightShift = healDir < 0 ? -healShift : 0   // successor on the right → right tail closes left
+        // AH26 — during a cut/keep the whole reel PULLS BACK to strip scale (`decisionZoom`), so the row of frames
+        // is visible and the card lifts out at strip scale; on commit it zooms back in. Multiplies the entry scale.
+        let reelScale = frameScale * decisionZoom
         ZStack {
             // HORIZONTAL loupe-slide (paging prev/next): the side neighbours on black film. Only while a slide can
             // reveal them — NOT during a cut/keep.
@@ -580,36 +592,47 @@ struct LightTableInspectEditor: View {
                     staticFrame(next, in: size).offset(x: step + slide)
                 }
             }
-            // AH26 — the photo LIFTS OFF THE TABLE and the strip HEALS IN HORIZONTALLY (the next photo slides in
-            // from the side into centre), exactly the zoomed-out Light Table. Two stationary layers behind the
-            // lifting photo so it reveals the TABLE, never a void:
+            // AH26 — THE STRIP, revealed as the loupe pulls back (`decisionZoom` → strip scale). The card lifts OUT
+            // of its slot to the north (cut) / south (keep) and the strip CLOSES sideways behind it — exactly the
+            // zoomed-out Light Table. ±2 neighbours make the row read as a real strip; the successor-side tail
+            // shifts a step so the next photo lands centre; the slot the card rips from is real perforated film.
             if decisionActive {
-                // 1) THE FILM SLOT the card is RIPPED OUT OF — a real, empty film frame (perforated rebate bands +
-                //    gutter, dark image well), stationary behind the lifting card. Its sprocket perforations share
-                //    the SAME pitch as the card's and the successor's, so they run continuous across all three —
-                //    the card uncovers FILM (the strip), not a flat black void ("weird black section").
+                // The continuous black picture-band film the strip rides on (between the rebates only, so it never
+                // sits behind the perforation holes). Wide enough to back the whole visible row.
+                Rectangle()
+                    .fill(Color(white: 0.04))
+                    .frame(width: size.width * 5 + neighbourGap * 4,
+                           height: max(0, size.height - interFrameBandInset * 2))
+                // Left tail (fixed unless the successor is on the left).
+                if let prev2 = neighbour(at: session.currentIndex - 2) {
+                    staticFrame(prev2, in: size).offset(x: -2 * step + leftShift)
+                }
+                if let prev = neighbour(at: session.currentIndex - 1) {
+                    staticFrame(prev, in: size).offset(x: -step + leftShift)
+                }
+                // The empty film slot the card is ripped out of — perforations continuous with the rest.
                 filmSlot(in: size)
-                // 2) THE SUCCESSOR healing in from the SIDE onto the strip — left or right, NEVER from the bottom —
-                //    sliding into the centre slot as the card rips off. Sits at centre vertically, uncovered in
-                //    place as the current rises; perforations line up with the slot it slides over.
-                if let succ = decisionSuccessor() {
-                    staticFrame(succ, in: size)
-                        .offset(x: -healDir * step * (1 - decisionHeal))   // ±step (off-side) → 0 (centre) as heal → 1
+                // Right tail (fixed unless the successor is on the right). The successor lands dead-centre at heal 1.
+                if let next = neighbour(at: session.currentIndex + 1) {
+                    staticFrame(next, in: size).offset(x: step + rightShift)
+                }
+                if let next2 = neighbour(at: session.currentIndex + 2) {
+                    staticFrame(next2, in: size).offset(x: 2 * step + rightShift)
                 }
             }
-            // The current negative LIFTS OFF THE TABLE: up = cut (toward the off-screen laser), down = keep
-            // (toward the off-screen line). It is the LAST child, so it rises OVER the table + the healing
-            // successor it uncovers beneath it. No shred drawn — the laser/line are off-screen, felt.
+            // The current negative LIFTS OUT of the strip: up = cut (toward the off-screen laser), down = keep
+            // (toward the off-screen line). It is the LAST child, so it rises OVER the strip closing beneath it.
+            // No shred drawn — the laser/line are off-screen, felt.
             centreFrame(in: size)
                 .offset(x: slide)               // only the horizontal loupe-slide moves the centre sideways
-                .offset(y: decisionDrag)        // the lift off the table: up = cut, down = keep
+                .offset(y: decisionDrag)        // the lift out of the strip: up = cut, down = keep
         }
         .frame(width: size.width, height: size.height)
         // Clip the over-wide ribbon (and the peeking neighbours) to the region so the only black that shows is
         // the film under the picture window, and the rebate sprocket holes still reveal the backdrop.
         .clipped()
-        // The whole reel grows in on entry and shrinks on dismiss/exit, anchored centre.
-        .scaleEffect(frameScale, anchor: .center)
+        // The whole reel grows in on entry and shrinks on dismiss/exit, AND pulls back to strip scale on a cut/keep.
+        .scaleEffect(reelScale, anchor: .center)
     }
 
     /// The CENTRED screen-shaped negative — the interactive one. The frame itself is STATIC (it never moves
@@ -1000,6 +1023,9 @@ struct LightTableInspectEditor: View {
                         // travel, so it doesn't whip across at twice finger speed (build 517 "way too fast"); the
                         // commit then animates the remainder at the strip's pace.
                         decisionHeal = min(abs(decisionDrag) / max(region.size.height * 0.45, 1), 1)
+                        // AH26 — PULL BACK to the strip as you drag, so the card lifts out at strip scale (the row of
+                        // frames visible, no full-screen black layer). Fully pulled back by the commit point.
+                        decisionZoom = 1 - (1 - decisionStripScale) * progress
                         // AH26/#277 — feeding NORTH into the off-screen laser: a SUSTAINED buzz that rises as you
                         // push deeper, so you FEEL the photo being shredded off-screen (not just a single tap). The
                         // keep (south, toward the drying line) doesn't shred, so it has no sustained buzz.
@@ -1019,6 +1045,7 @@ struct LightTableInspectEditor: View {
                         slide = rubberBanded(value.translation.width)
                         decisionDrag = 0
                         decisionHeal = 0
+                        decisionZoom = 1
                         decisionCrossed = false
                         stopFeedBuzz()                 // a horizontal slide is never a cut — no feed buzz
                     }
@@ -1125,6 +1152,10 @@ struct LightTableInspectEditor: View {
     private let decisionCutDuration: Double = 0.75
     private let decisionKeepDuration: Double = 0.46
     private let decisionHealDuration: Double = 0.4
+    /// How far the loupe PULLS BACK to the strip during a cut/keep (Carl's chosen model): the reel scales to this
+    /// fraction so the row of frames is visible and the card lifts out at strip scale. Zooms back to 1 on commit.
+    private let decisionStripScale: CGFloat = 0.42
+    private let decisionZoomInDuration: Double = 0.4
     /// The strip's settle curve (`LightTableView`'s `.timingCurve(0.22, 0.61, 0.36, 1)`), reused so the loupe's
     /// fly-off + heal reads identically to the table closing.
     private func decisionCurve(_ duration: Double) -> Animation { .timingCurve(0.22, 0.61, 0.36, 1, duration: duration) }
@@ -1177,8 +1208,11 @@ struct LightTableInspectEditor: View {
         let off = max(trueScreenSize.height, region.height, 1200)     // lift the photo clear of the top edge
         let lift = reduceMotion ? 0.2 : decisionCutDuration
         let heal = reduceMotion ? 0.2 : decisionHealDuration
-        withAnimation(decisionCurve(heal)) { decisionHeal = 1 }       // successor settles centre at the strip's pace
-        withAnimation(decisionCurve(lift)) { decisionDrag = -off }    // the photo lifts off over the strip's fly-off span
+        withAnimation(decisionCurve(heal)) {
+            decisionHeal = 1                          // the strip closes — successor settles centre at the strip's pace
+            decisionZoom = decisionStripScale         // finish pulling back to the strip
+        }
+        withAnimation(decisionCurve(lift)) { decisionDrag = -off }    // the card lifts out over the strip's fly-off span
         DispatchQueue.main.asyncAfter(deadline: .now() + lift) {
             var swap = Transaction()
             swap.disablesAnimations = true
@@ -1187,7 +1221,9 @@ struct LightTableInspectEditor: View {
                 decisionDrag = 0
                 decisionHeal = 0
                 decisionCrossed = false
+                // NB: decisionZoom stays at strip scale here — the line below zooms it back IN to the next photo.
             }
+            withAnimation(decisionCurve(reduceMotion ? 0.2 : decisionZoomInDuration)) { decisionZoom = 1 }
         }
     }
 
@@ -1200,7 +1236,10 @@ struct LightTableInspectEditor: View {
         let off = max(trueScreenSize.height, region.height, 1200)     // drop the photo clear of the bottom edge
         let lift = reduceMotion ? 0.18 : decisionKeepDuration
         let heal = reduceMotion ? 0.18 : decisionHealDuration
-        withAnimation(decisionCurve(heal)) { decisionHeal = 1 }
+        withAnimation(decisionCurve(heal)) {
+            decisionHeal = 1
+            decisionZoom = decisionStripScale         // finish pulling back to the strip
+        }
         withAnimation(decisionCurve(lift)) { decisionDrag = off }
         DispatchQueue.main.asyncAfter(deadline: .now() + lift) {
             var swap = Transaction()
@@ -1211,17 +1250,19 @@ struct LightTableInspectEditor: View {
                 decisionHeal = 0
                 decisionCrossed = false
             }
+            withAnimation(decisionCurve(reduceMotion ? 0.2 : decisionZoomInDuration)) { decisionZoom = 1 }
         }
     }
 
-    /// Released short of the threshold — nothing decided. Spring the photo AND the heal back to centre (the
-    /// successor retreats off-screen) and silence the feed buzz.
+    /// Released short of the threshold — nothing decided. Spring the photo, the heal AND the zoom back to centre
+    /// (the strip retreats, the loupe zooms back in) and silence the feed buzz.
     private func snapDecisionBack() {
         decisionCrossed = false
         stopFeedBuzz()
         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
             decisionDrag = 0
             decisionHeal = 0
+            decisionZoom = 1
         }
     }
 
