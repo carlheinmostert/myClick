@@ -255,7 +255,11 @@ struct ViewfinderView: View {
     /// separate, not-yet-built feature, OUT OF SCOPE here — adding it later is one more `PillTool` in this array.
     private func viewfinderTools() -> [PillTool] {
         [
+            // The mic is now CARD-ONLY (`showsBarChip: false`): the bar's leading slot hosts the drill-IN handle
+            // (the Light Table entry + count), so the mic chip would crowd it. It still appears inside the tool
+            // card unchanged — tapping the card's Mic tile flips `settings.micEnabled` exactly as before.
             PillTool.toggle(spec: .mic,
+                            showsBarChip: false,
                             isOn: { settings.micEnabled },
                             activate: { settings.micEnabled.toggle() }),
         ]
@@ -273,86 +277,30 @@ struct ViewfinderView: View {
         return CGRect(x: 0, y: top, width: proxy.size.width, height: max(0, proxy.size.height - top))
     }
 
-    @ViewBuilder private var reviewPill: some View {
-        let d: CGFloat = 56
+    /// Open the Light Table — the warm-up cross-dissolve in place over the live feed (issue #153). Bumps the
+    /// open counter FIRST so the `.id(lightTableOpenCount)` mints a fresh surface (defeats the reopen-blank
+    /// regression). The drill-IN handle on the bar (part 2) calls this; it is the SAME path the old corner
+    /// reviewPill ran.
+    private func openLightTable() {
+        lightTableOpenCount += 1
+        withAnimation(.easeInOut(duration: 1.0)) { model.showReview = true }
+    }
+
+    /// THE DRILL-IN HANDLE STATE (part 2) — everything the bar's leading Light-Table entry handle paints, plus
+    /// the open action. The progress FRACTION is the in-memory burst's done-fraction (ready out of ready +
+    /// processing), exactly as the old corner reviewPill computed it; the COUNT is the shared on-table total
+    /// (`model.onTableCount`), so the handle and the Light Table's own `/ total` always agree.
+    private func inHandleState() -> FloatingToolPill.InHandle {
         let ready = queue.readyCount
         let processing = model.processingCount
         let total = ready + processing
-        // Done-fraction of the current processing batch, with `ready` and `processing` disjoint: how many
-        // of the in-flight shots have finished obscuring. The ring is shown only while processing and fills
-        // this fraction clockwise from the top (a clean determinate progress bar, not a chasing comet).
         let fraction = total > 0 ? Double(ready) / Double(total) : 1.0
-        Button {
-            // Bump the open counter FIRST so the `.id(lightTableOpenCount)` below mints a fresh Light Table
-            // surface for this open (defeats the reopen-blank regression — see `lightTableOpenCount`).
-            lightTableOpenCount += 1
-            // Warm UP into the Light Table: a slow cross-dissolve in place over the live feed (issue #153).
-            withAnimation(.easeInOut(duration: 1.0)) { model.showReview = true }
-        } label: {
-            ZStack {
-                // Background: the obscured thumbnail, or a neutral glyph until the first capture resolves.
-                // The PICTURE rolls with the phone: the thumbnail (and the placeholder glyph) counter-rotate
-                // by `model.glyphRotation` — the SAME device-driven angle that keeps the flip glyph upright —
-                // so the captured scene stays visually upright as the phone turns to landscape and back. The
-                // rotation is applied to the IMAGE CONTENT inside the circular clip; the round frame and the
-                // white rim stay fixed (the circle is orientation-symmetric, so a rolled picture still fills
-                // it). Earlier this circle was deliberately orientation-INVARIANT (build-56 rule); that is
-                // now reversed FOR THE PICTURE only — a photo printed sideways on the button read wrong in
-                // landscape. The count badge below is TEXT and stays upright (text labels don't rotate), and
-                // the progress ring is a full circle so it is orientation-agnostic either way.
-                Group {
-                    if let thumb = model.lastThumbnail {
-                        Image(decorative: thumb, scale: 1, orientation: .up)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        ZStack {
-                            Color.black.opacity(0.55)
-                            Image(systemName: "photo.stack").foregroundStyle(.white)
-                        }
-                    }
-                }
-                .rotationEffect(model.glyphRotation)
-                .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
-                .frame(width: d, height: d)
-                .clipShape(Circle())
-                // Thin white rim so the circle reads against any scene.
-                Circle().stroke(.white.opacity(0.9), lineWidth: 2)
-                    .frame(width: d, height: d)
-                // Determinate progress bar — only while a batch is processing. A clean 360° ring that
-                // starts empty at the top and fills CLOCKWISE as photos finish (`fraction` = done / batch),
-                // not a chasing comet: the arc is anchored at the top (no rotation) and only its trim length
-                // grows. White/neutral (no colour-coding); it animates smoothly to each new fraction and the
-                // whole ring fades out once nothing is processing.
-                if processing > 0 {
-                    Circle()
-                        .trim(from: 0, to: fraction)
-                        .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .frame(width: d + 6, height: d + 6)
-                        .rotationEffect(.degrees(-90))            // anchor the fill start at the top
-                        .animation(.easeInOut(duration: 0.25), value: fraction)
-                        .transition(.opacity)
-                }
-                // Count badge — the SHARED on-table TOTAL (`reviewCount` = `model.onTableCount`): the
-                // persistent pocket frames PLUS any still-processing captures (wave-lt-count). It jumps to the
-                // full total the instant shots are fired (not the old grows-as-each-finishes count), stays put
-                // while they process, and decrements only on shred / develop. The SAME number drives the Light
-                // Table's `/ total`, so the two always agree. Shown only when the table actually holds something.
-                if reviewCount > 0 {
-                    Text("\(reviewCount)").monospacedDigit()
-                        .font(.caption2.bold())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(Color.black.opacity(0.7), in: Capsule())
-                        .offset(x: d * 0.34, y: d * 0.34)
-                }
-            }
-            .frame(width: d + 10, height: d + 10)
-        }
-        .accessibilityLabel("Review queue")
-        .accessibilityValue(processing > 0
-            ? "\(reviewCount) to review, \(processing) still processing"
-            : "\(reviewCount) to review")
+        return FloatingToolPill.InHandle(
+            thumbnail: model.lastThumbnail,
+            count: reviewCount,
+            processingFraction: fraction,
+            isProcessing: processing > 0,
+            onOpen: { openLightTable() })
     }
 
     var body: some View {
@@ -424,25 +372,11 @@ struct ViewfinderView: View {
                 .padding(.horizontal, 28)
                 .padding(.bottom, 40)
             }
-            // The round light box button, parked in the bottom-right CORNER of the viewfinder (Carl's
-            // hotfix: thumb-reachable, distinct from the shutter). Tapping it opens the review screen.
-            // Shown once there is ANYTHING to show: a last-capture thumbnail to wear (the persistent
-            // camera-roll affordance — it stays put after the table empties, just like Apple's roll
-            // thumbnail), OR something on the table, OR a burst still processing. The earlier
-            // `reviewCount > 0 || processing > 0` gate dropped the whole pill the instant the table
-            // emptied, so the last-picture thumbnail vanished and the pill reappeared blank (the neutral
-            // `photo.stack` glyph) on the next shot — the regression. Keying visibility off
-            // `lastThumbnail` too keeps the last shot worn on the button between bursts; the badge and
-            // the progress ring are still independently guarded INSIDE `reviewPill` (badge only when the
-            // table holds something, ring only while processing), so an empty-table pill shows just the
-            // thumbnail — no stale count, no ring.
-            .overlay(alignment: .bottomTrailing) {
-                if model.lastThumbnail != nil || reviewCount > 0 || model.processingCount > 0 {
-                    reviewPill
-                        .padding(.trailing, 20)
-                        .padding(.bottom, 40)
-                }
-            }
+            // THE STANDALONE BOTTOM-RIGHT REVIEW PILL IS GONE (this wave, part 2). The Light Table entry point —
+            // the obscured last-shot thumbnail + the photo count + the determinate processing ring — now lives on
+            // the FLOATING TOOL BAR's leading slot as the drill-IN handle (fed by `inHandleState()` below), so
+            // there is exactly ONE entry point and it travels with the bar. The corner overlay (and its
+            // `reviewPill` builder) are removed.
         }
         .overlay(alignment: .bottomTrailing) {
             // The build number moved to Settings > Developer (Carl's request) so it no longer overlaps the
@@ -605,7 +539,11 @@ struct ViewfinderView: View {
                         onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) },
                         // The card's Mic tile glyph (and the pill chevron) counter-rotate by this so they stay
                         // upright in landscape, matching the flip / shutter glyphs and the status HUD.
-                        glyphRotation: model.glyphRotation
+                        glyphRotation: model.glyphRotation,
+                        // THE DRILL-IN HANDLE (part 2) — the Light Table entry + photo count + processing ring,
+                        // moved off the old bottom-right corner reviewPill onto the bar's leading slot. It paints
+                        // only when there is something to review; tapping it opens the Light Table.
+                        inHandle: inHandleState()
                     )
                     // The named space rides the pill (which fills the full-screen GeometryReader), so the bar's
                     // position and its drag share ONE physical-screen-aligned origin — no jump on drag-start.

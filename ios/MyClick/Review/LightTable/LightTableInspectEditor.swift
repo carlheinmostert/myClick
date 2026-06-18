@@ -83,6 +83,12 @@ struct LightTableInspectEditor: View {
     /// nil so non-host callers (previews, repro harnesses, tests) are unchanged; when present the loupe writes
     /// `zoom` into it on every change.
     var loupeZoomBinding: Binding<CGFloat>? = nil
+    /// THE ZOOM-TO-FIT COMMAND (this wave, part 3). The host bumps this monotonic tick to ask the loupe to
+    /// animate the photo back to fit WITHOUT exiting — the `.loupeZoomed` drill-out route, driven from the bar's
+    /// out-handle now that the in-loupe zoom-out reset button is gone. The loupe observes it via `.onChange` and
+    /// runs its existing `animateToFit()`. A tick (not a bool) so a repeat press re-fires even if unchanged.
+    /// Defaulted 0 for non-host callers (previews / rigs), which never drive it.
+    var zoomToFitTrigger: Int = 0
     /// AH16 — a manual mask id to SELECT when the loupe first seeds (set by a strip Blur placement), so its
     /// dashed outline + move/resize/delete handles show immediately. nil for a plain double-tap open.
     var initialSelection: UUID? = nil
@@ -394,6 +400,13 @@ struct LightTableInspectEditor: View {
         // Mirror the live photo zoom UP to the host so its floating-tool-pill surface flips between
         // `.loupeAtFit` and `.loupeZoomed`. A no-op for non-host callers (binding nil).
         .onChange(of: zoom) { _, new in loupeZoomBinding?.wrappedValue = new }
+        // THE BAR'S ZOOM-TO-FIT COMMAND (part 3). The host bumps `zoomToFitTrigger` from the drill-OUT handle on
+        // the `.loupeZoomed` surface; run the SAME `animateToFit()` the retired in-loupe reset button ran (the
+        // photo eases back to fit, the loupe stays open). Only acts when actually zoomed, so a stray tick at fit
+        // is a harmless no-op.
+        .onChange(of: zoomToFitTrigger) { _, _ in
+            if zoom > fitZoom + 0.001 { animateToFit() }
+        }
         // Loupe-slide paging swaps `frame` (a new id). Re-seed the working copy + decrypt the new original
         // for the frame now centred. The previous frame's pending edit was persisted in `commitSlide`
         // BEFORE the index advanced, so this only ever seeds a clean new frame.
@@ -850,72 +863,16 @@ struct LightTableInspectEditor: View {
 
     // MARK: chrome
 
+    /// THE LOUPE CHROME IS NOW EMPTY (this wave, part 3). The in-loupe controls — the top-right persistent xmark
+    /// EXIT and the top-left zoom-out RESET-to-fit button — are GONE: both moved onto the floating tool bar's
+    /// single drill-OUT handle (single-press = loupe-to-strip at fit / zoom-to-fit when zoomed; long-press = the
+    /// camera). The bar is the consistent, always-present back control across every depth, so the loupe no longer
+    /// carries its own. The GESTURE paths are untouched (double-tap fit<->zoom + exit-at-fit, pinch-to-dismiss,
+    /// the decision swipe) — they remain the fast path alongside the bar's button. `chrome` is kept as an empty
+    /// view so the body's composition is unchanged; if a future loupe-local affordance is needed it slots here.
     @ViewBuilder
     private var chrome: some View {
-        VStack {
-            HStack {
-                // Reset-to-fit, only while the photo is zoomed past fit. Top-LEADING (the persistent exit
-                // owns top-right now); never tucks under the Dynamic Island.
-                if zoom > doubleTapFitEpsilon {
-                    Button { animateToFit() } label: {
-                        Image(systemName: "arrow.down.right.and.arrow.up.left")
-                            .font(.title3)
-                            .foregroundStyle(.white)
-                            .frame(width: 46, height: 46)
-                            .background(.black.opacity(0.5), in: Circle())
-                            .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
-                    }
-                }
-                Spacer()
-                // THE PERSISTENT EXIT (issue #153 item 15 + item 12) — a WHITE xmark pinned TOP-RIGHT, always
-                // present at ANY zoom level. It exits through the SAME close path as a double-tap-at-fit
-                // (`close()` → persist-then-dismiss), instantly from any zoom — a guaranteed escape that never
-                // depends on a gesture landing. Double-tap semantics (item 15) are untouched; this is ADDITIVE.
-                //
-                // ITEM 12 — UNMISSABLE ON DEVICE. Carl couldn't see the exit on his iPhone 17 Pro: the previous
-                // glyph was a bare white xmark with only a faint shadow, illegible the moment it sat over a
-                // bright part of the photo (a portrait fills nearly the whole picture window, so the top-right
-                // corner is photo, not black rebate). It now rides a subtle DARK TRANSLUCENT FROSTED disc — an
-                // `.ultraThinMaterial` circle dimmed toward dark, NEVER opaque black (the frosted-backdrop rule)
-                // and accent-free (no coral / no colour-coding) — exactly matching the reset-to-fit control's
-                // weight, so it has guaranteed contrast on ANY photo while staying quiet. Same hit area.
-                Button { close() } label: {
-                    Image(systemName: "xmark")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white)
-                        // ONE corner constant for the disc's hit area (item 25 — the corner recomposed as one
-                        // piece): `chromeControlSize` is the SAME value `loupeChipTopInset` drops the frame chip
-                        // by, so the disc and the chip are geometrically tied — move one, the other follows.
-                        .frame(width: chromeControlSize, height: chromeControlSize)   // generous hit area
-                        // Frosted disc dimmed toward dark — guaranteed contrast for the white glyph on ANY
-                        // photo, never opaque black, no accent colour. Same weight as the reset-to-fit control.
-                        .background(.ultraThinMaterial, in: Circle())
-                        .background(.black.opacity(0.28), in: Circle())
-                        .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 1))
-                        .contentShape(Circle())
-                }
-                .accessibilityLabel("Close")
-                // DEVICE-TRUTH DUMP (issue #153 item 12). Report the exit disc's resolved on-screen frame so the
-                // dump records whether it rendered at all and where. No-op in normal builds.
-                .modifier(LoupeExitFrameReporter())
-            }
-            // THE TOP-RIGHT CORNER IS ONE PIECE (issue #153 item 22 + 25). Now that the loupe lays out against the
-            // TRUE glass width, the trailing-aligned exit disc seats INSIDE the real right edge (it ran off it
-            // before, when the inflated width pushed the trailing edge ~181pt past the glass). The disc sits
-            // `chromeCornerInset` in from the trailing edge; the frame chip — top-trailing inside `NegativeTrimFrame`
-            // — is dropped below it by `loupeChipTopInset`, so the two stack in the same corner without overlapping.
-            // One horizontal inset constant pins where the corner lives.
-            .padding(.horizontal, chromeCornerInset)
-            // THE CHROME RIDES THE SAME INSETS AS THE FILM (wave-4 item 13 / rig S2 caveat). The chrome `VStack`
-            // sits in the loupe's container, which `.ignoresSafeArea()` — so a raw `.padding(.top, 6)` put the
-            // xmark's upper half UNDER the system status bar (a tap at the glyph centre hit the battery/wifi
-            // cluster). Pad from the REAL safe top (the same `safeArea.top` the film's top rebate now clears),
-            // plus the film's `safeEdgeMargin`, so the WHOLE 46pt hit area lands below the status bar, sitting just
-            // inside the film's top rebate region. Visual spec otherwise unchanged: the quiet-white glyph still
-            // reads as part of the top rebate, the close path is the same.
-            .padding(.top, safeArea.top + safeEdgeMargin)
-            Spacer()
-        }
+        EmptyView()
     }
 
     // MARK: gestures

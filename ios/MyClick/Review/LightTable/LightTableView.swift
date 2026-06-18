@@ -143,6 +143,13 @@ struct LightTableView: View {
     /// the floating-tool-pill surface can switch between `.loupeAtFit` and `.loupeZoomed` (each with its own
     /// persisted rest). 1 (fit) at rest; only meaningful while `inspecting != nil`.
     @State private var loupeZoom: CGFloat = 1
+    /// A monotonic COMMAND tick the bar's drill-OUT handle bumps to ask the loupe to animate the photo back to
+    /// fit WITHOUT exiting (part 3 — the `.loupeZoomed` single-press route). The loupe observes it via
+    /// `zoomToFitTrigger` and runs its existing `animateToFit()` zoom path. A tick (not a bool) so repeated
+    /// presses each fire even if the value would otherwise be unchanged. The xmark + zoom-out button inside the
+    /// loupe are GONE; their behaviour moves to the bar out-handle, but the loupe's gesture paths (double-tap,
+    /// pinch) are kept.
+    @State private var loupeZoomToFitTick = 0
     /// THE UNDO DISC'S DRAINING-RING TRIM (issue #153 item 32). The fraction of the ring still drawn around the
     /// top-right undo disc: driven 1 → 0 with a linear animation of `undoWindowSeconds` the instant a shred arms,
     /// reset to 0 on cancel (tap) and on auto-confirm (window elapsed). The stroke EMPTYING reads the take-back
@@ -920,13 +927,9 @@ struct LightTableView: View {
             // LIVE PEAK-MEMORY HUD on the Light Table too (Carl's request) — same "current / peak" readout as
             // the viewfinder, so memory can be watched while scrolling the table (the ±5 hydration window).
             .overlay(alignment: .bottomLeading) { memoryHUD }
-            // THE BULK-SHRED UNDO DISC (pill's SHRED TABLE). Mirrors the per-photo undo disc's corner + look,
-            // shown while a bulk shred is pending (and the loupe is closed). Tapping it restores the whole batch.
-            .overlay(alignment: .topTrailing) {
-                if !pendingBulkShred.isEmpty, inspecting == nil {
-                    bulkUndoDisc
-                }
-            }
+            // THE STANDALONE BULK-SHRED UNDO DISC IS GONE (this wave, part 4). The bulk-shred take-back now rides
+            // the bar's temporary undo chip + the card's gated Undo action (both backed by `undoAvailable` /
+            // `performUndo`, which handle the single AND the bulk pending sets), so there is no separate corner disc.
             // AH34a — the STRIP "Who is this?" menu, popped IN PLACE on a detected-face tap (NO zoom). Mirrors the
             // loupe's `confirmationDialog` (`LightTableInspectEditor`): the EXISTING roster members (never an "add a
             // new person" entry — the never-mint guarantee, §4.7), the current identity marked "(identified)", a
@@ -1027,61 +1030,12 @@ struct LightTableView: View {
                     resetInFlightGestures()
                 }
             }
-            // THE TOP CONTROL BAND — ONE top safe-area inset hosting BOTH corner controls (issue #153 item 32, Carl
-            // 2026-06-12). The power switch sits leading, the undo disc trailing, with a `Spacer` between, so the two
-            // corners frame the work surface and share the SAME baseline by construction. Pinned in the safe area,
-            // anchored to the PINNED (screen-width) surface above so the over-wide filmstrip can't drag the switch
-            // off-screen. HIDDEN while the loupe is up (issue #153 loupe rebuild): the inspect surface stands alone
-            // with its own close control, so neither must show through behind it.
-            //
-            // ONE BAND, NOT TWO STACKED INSETS (item 32 regression fix). A SECOND `.safeAreaInset(edge: .top)` for the
-            // undo disc does NOT sit side-by-side with this one — SwiftUI STACKS same-edge insets: the second reserves
-            // its own full-width band and shrinks `geo.safeAreaInsets.top` for everything below. That made (a) the
-            // power switch jump DOWN ~52pt the instant a shred armed (the two corners then stepped instead of
-            // mirroring) and (b) the WHOLE table reflow, because `centreOffset` (the sacred strip nudge, line ~708)
-            // reads that same shrunk inset — so the strip lurched down on every shred-arm and back up when the window
-            // closed. Folding the disc into THIS single, always-present band means the inset never changes whether or
-            // not a shred is armed: the switch holds its corner, the strip never moves, and the two discs are level.
-            .safeAreaInset(edge: .top, spacing: 0) {
-                HStack(spacing: 0) {
-                    // The light switch — icon only, top-leading corner.
-                    Button(action: switchOff) {
-                        Image(systemName: "power")
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 46, height: 46)
-                            .background(.black.opacity(0.5), in: Circle())
-                            .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
-                    }
-                    .padding(.leading, 18)
-                    .padding(.top, 6)
-                    // A room fixture: warms in with beat 1, dims out with beat 3 (the switch is always reachable
-                    // while the room is lit, even before the film has rolled in). HIDDEN while the loupe is up
-                    // (issue #153 loupe rebuild) — the inspect surface stands alone with its own close control, so
-                    // the power switch must not show through behind it; `allowsHitTesting` off too, so even at the
-                    // fade edge it can't catch a stray touch meant for the loupe.
-                    .opacity(roomLit && inspecting == nil ? 1 : 0)
-                    .allowsHitTesting(inspecting == nil)
-
-                    Spacer(minLength: 0)
-
-                    // THE UNDO DISC — top-RIGHT, opposite the power switch (issue #153 item 32, Carl 2026-06-12).
-                    // SUPERSEDES the bottom undo capsule (item 21's `.overlay(alignment: .bottom)` +
-                    // `undoCapsuleBottomInset`), which sat "right in [the] thumb area, where you would want to shred" —
-                    // so a rapid shred run kept hitting undo. Here in the trailing corner it is FAR from every gesture
-                    // lane (strip pan, keep/cut verdict, line band all live centre/bottom), and its hit region is
-                    // EXACTLY the disc (`undoBar`'s `.contentShape(Circle())`). Nothing now blocks the bottom shred
-                    // lane. GATED on the pure `RoomStaging.undoCapsuleVisible` predicate (regression-pinned in
-                    // LightTableLayoutTests) — position-independent semantics forwarded here so body and test can never
-                    // drift: the disc shows iff a shred is pending AND the loupe is closed. The `inspecting == nil`
-                    // half is the load-bearing fence (`openInspect` calls `commitPendingShred()`, so there is nothing
-                    // to take back under an open loupe anyway). `undoBar`'s own `.padding(.top, undoDiscTopInset)` (6)
-                    // matches the switch's `.padding(.top, 6)`, so the two discs sit at the SAME vertical level.
-                    if let id = pendingUndo, RoomStaging.undoCapsuleVisible(hasPendingUndo: true, inspecting: inspecting != nil) {
-                        undoBar(id)
-                    }
-                }
-            }
+            // THE TOP CONTROL BAND IS GONE (this wave, parts 3 + 4). The standalone power switch (top-leading)
+            // and the undo disc (top-trailing) used to live in a single top `.safeAreaInset` band. Both have
+            // moved ONTO the floating tool bar: the power switch is now the bar's drill-OUT handle (single-press
+            // closes the table; long-press goes to the camera), and the undo is the bar's temporary undo chip +
+            // the card's gated Undo action. One consistent nav control, no scattered corner discs. `switchOff` is
+            // still the close path the drill-out handle routes to (via `drillOut(from:)`); the band is just gone.
             // The drying line is FURNITURE (issue #153 item 3): always present while the room is lit, not
             // gated on prints existing. When empty it shows the dashed placeholder (the keep-and-hang drop
             // target); a keep hangs a real print and retires the placeholder. It warms in with beat 1 (off
@@ -1164,7 +1118,16 @@ struct LightTableView: View {
                     glyphRotation: glyphRotation,
                     // Lift the tool card's content up by the pill frame's vertical overhang (AH15) so its bottom
                     // row sits on the VISIBLE bottom, not below it — the bar stays put; only the card moves.
-                    cardBottomInset: pillVerticalOverhang(geo: geo)
+                    cardBottomInset: pillVerticalOverhang(geo: geo),
+                    // THE DRILL-OUT HANDLE + DEPTH BREADCRUMB (part 3) — the single back control replacing the
+                    // old power icon / loupe xmark / loupe zoom-out. Single-press steps back one rung; long-press
+                    // goes straight to the camera. The breadcrumb lights the current depth.
+                    outHandle: outHandleState(for: currentPillSurface),
+                    // THE TEMPORARY UNDO (part 4) — a dashed-ring chip on the bar while a shred can be taken back,
+                    // gone the instant there's nothing to undo. Backed by the SAME undo state as the card's Undo
+                    // action, so the bar chip and the card action clear together.
+                    undoAvailable: undoAvailable,
+                    onUndo: { performUndo() }
                 )
                 .id(currentPillSurface)
                 // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
@@ -1590,6 +1553,9 @@ struct LightTableView: View {
                                 // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
                                 // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
                                 loupeZoomBinding: $loupeZoom,
+                                // The bar's drill-OUT handle bumps this to ask the loupe to zoom back to fit
+                                // (the `.loupeZoomed` single-press route) without exiting (part 3).
+                                zoomToFitTrigger: loupeZoomToFitTick,
                                 initialSelection: loupeInitialSelection,   // AH16 — select a just-placed strip mask
                                 onClose: { closeInspect() },
                                 // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
@@ -1789,6 +1755,77 @@ struct LightTableView: View {
         PillSurface.lightTable(inspecting: inspecting != nil, zoom: loupeZoom, fitZoom: 1)
     }
 
+    /// THE DRILL-OUT HANDLE state for the bar (part 3). Built from the current surface: the depth lights the
+    /// breadcrumb, the single-press steps back one rung via the pure `PillOutRoute` routing, and the long-press
+    /// goes straight to the camera from any depth. This is the SINGLE consistent back control that replaces the
+    /// three old scattered affordances (the strip power icon, the loupe xmark, the loupe zoom-out).
+    private func outHandleState(for surface: PillSurface) -> FloatingToolPill.OutHandle {
+        FloatingToolPill.OutHandle(
+            depth: PillNavDepth.from(surface: surface),
+            onSingle: { drillOut(from: surface) },
+            onToCamera: { drillOutToCamera() })
+    }
+
+    /// SINGLE-press drill-out: step back exactly one rung from `surface` (part 3). The pure `PillOutRoute`
+    /// decides which transition; the host runs the matching effect:
+    ///   - `.closeTable`     -> `switchOff()` (the Light Table closes back to the camera, EXACTLY as the old power
+    ///                          icon did — see the deviation note below).
+    ///   - `.loupeToStrip`   -> close the loupe back to the strip (`closeInspect()`, the loupe's own close path).
+    ///   - `.loupeZoomToFit` -> animate the loupe photo back to fit (bump the command tick; the loupe stays open).
+    /// `.none` (viewfinder) never reaches here — the viewfinder shows the drill-IN handle, not the out handle.
+    ///
+    /// DEVIATION FROM THE BRIEF (load-bearing): the brief said the `table` route calls `onPowerOff()` directly.
+    /// But the old power switch's action was `switchOff()`, NOT the raw `onPowerOff()` closure: `switchOff()` runs
+    /// the develop-to-Photos commit (`session.develop`, the privacy-LEAK boundary) + the warm-down choreography
+    /// and ONLY THEN dismisses via `onPowerOff()`. Calling the raw `onPowerOff()` here would silently SKIP develop,
+    /// leaving kept prints undeveloped and dropping the deliberate "I'm done — print them" action — a behaviour
+    /// regression at the leak boundary. So the drill-out on the strip routes to `switchOff()` (the faithful
+    /// power-icon behaviour); `onPowerOff()` remains what `switchOff()` calls at the end. "Close the table back to
+    /// the camera" is preserved; the develop boundary is not lost.
+    private func drillOut(from surface: PillSurface) {
+        switch PillOutRoute.single(for: surface) {
+        case .none:
+            break
+        case .closeTable:
+            switchOff()               // the faithful power-icon path: develop + warm-down, then onPowerOff()
+        case .loupeToStrip:
+            closeInspect()
+        case .loupeZoomToFit:
+            loupeZoomToFitTick += 1   // the loupe observes this and runs animateToFit() — stays in the loupe
+        }
+    }
+
+    /// LONG-press drill-out (part 3): go straight to the camera from ANY depth. Close the loupe first if it is
+    /// open (so we never leave a stale inspect overlay behind), then run the power-off (`switchOff()` — the same
+    /// develop + warm-down the strip-level drill-out runs, NOT the raw dismiss, for the same leak-boundary reason
+    /// noted in `drillOut`). The drill-in/out ladder collapses in one gesture.
+    private func drillOutToCamera() {
+        if inspecting != nil { closeInspect() }
+        switchOff()
+    }
+
+    /// Whether a take-back is available right now (part 4) — a single pending shred OR a pending bulk shred is
+    /// within its 4s window. Drives BOTH the bar's temporary undo chip (`undoAvailable` on the pill) AND the
+    /// card's gated Undo action (`isEnabled`), so the two share one truth and clear together.
+    private var undoAvailable: Bool { pendingUndo != nil || !pendingBulkShred.isEmpty }
+
+    /// Take back whatever is currently undoable (part 4) — the single pending shred (`cancelShred`, the torn
+    /// frame returns + the draining ring resets) OR the pending bulk shred (`cancelPendingBulkShred`, the whole
+    /// batch returns). Reuses the EXACT undo logic that backed the standalone discs; only the surface changed.
+    /// If both somehow held (they can't — the fences flush one before the other arms), the single is taken first.
+    private func performUndo() {
+        if let id = pendingUndo {
+            undoTask?.cancel()
+            session.cancelShred(id)
+            pendingUndo = nil
+            undoRingTrim = 0
+            return
+        }
+        if !pendingBulkShred.isEmpty {
+            cancelPendingBulkShred()
+        }
+    }
+
     /// The Light Table tools — wired to EXISTING behaviours, presented in the TOOL CARD the pill opens. The
     /// card SPLITS them by kind: the three `.toggle`s (Mic, Manual obscure, Face Markers) fill the card's
     /// TOGGLES section, the two `.action`s (Keep all, Shred all) its ACTIONS section. Every LT surface vends all
@@ -1805,14 +1842,15 @@ struct LightTableView: View {
         switch surface {
         case .table, .loupeAtFit, .loupeZoomed:
             return [
-                // MUTE — the SAME mic toggle the viewfinder has, surfaced here too (item 5): the status strip
-                // already shows the mute glyph, so the card gives you the control. Flipping it runs through the
-                // host's onChange (settings.micEnabled), which applies the audio session. Placed first to match
-                // the HUD glyph order (mic, manual obscure, markers).
+                // MUTE — the SAME mic toggle the viewfinder has, surfaced here too (item 5). It is now CARD-ONLY
+                // (`showsBarChip: false`, this wave): the bar's leading slot hosts the drill-OUT handle + depth
+                // breadcrumb, so the mic chip would crowd it — but the card still shows the control. Flipping it
+                // runs through the host's onChange (settings.micEnabled), which applies the audio session.
                 // TODO: on the camera "mute" = don't claim the mic so other audio keeps playing; on review it
                 // will mean mute the CLIP being played back — split capture-mute from playback-mute once video
                 // playback exists. For now it is one shared mute control everywhere.
                 PillTool.toggle(spec: .mic,
+                                showsBarChip: false,
                                 isOn: { micEnabled },
                                 activate: { onMicToggle() }),
                 // MANUAL OBSCURE — shared on/off toggle; while ON, touches place a manual mask (the mode gate).
@@ -1845,6 +1883,16 @@ struct LightTableView: View {
                          confirmCuePrefix: "Tap again to shred all ",
                          confirmCueCount: { session.negativeFrames.count },
                          activate: { shredTable() }),
+                // UNDO (part 4 — the gated card mirror of the bar's temporary undo chip). Takes back the pending
+                // shred (single OR bulk) within the 4s window — the SAME undo state that used to back the
+                // standalone top-right disc, now surfaced as a labelled card action alongside Keep all / Shred all.
+                // It is the SAFE, reversible action of this set (a take-back RESTORES — nothing is destroyed and
+                // nothing leaks), so it mirrors Keep all's gating: `requiresConfirm: false` (one tap, soft haptic).
+                // INERT (dimmed, can't fire) when there is nothing to undo.
+                PillTool(id: "undo", glyph: "arrow.uturn.backward", label: "Undo", kind: .action,
+                         requiresConfirm: false,
+                         isEnabled: { undoAvailable },
+                         activate: { performUndo() }),
             ]
         case .viewfinder:
             return []
@@ -2626,74 +2674,10 @@ struct LightTableView: View {
         }
     }
 
-    /// THE UNDO DISC (issue #153 item 32, Carl 2026-06-12 — supersedes the bottom "shredded — undo" capsule). The
-    /// capsule sat "right in [the] thumb area, where you would want to shred", so a quick run of cuts kept landing
-    /// on undo instead. The take-back is now a ROUND ICON in the TOP-RIGHT corner, "opposite the power down icon" —
-    /// the two corners are the room's controls framing the work surface. It is mounted in the top-trailing safe-area
-    /// inset (the mirror of the power switch's top-leading mount), FAR from every gesture lane, so consecutive
-    /// shreds can never graze it; its hit region is EXACTLY the disc (the round `Button`'s own shape).
-    ///
-    /// THE DRAINING RING reads the 4-second take-back window closing: a circular progress stroke around the disc
-    /// that EMPTIES as the window runs out — shape and motion carry the meaning, one quiet white stroke, no
-    /// colour-coding. `undoRingTrim` is driven 1 → 0 by an explicit linear `withAnimation` of `undoWindowSeconds`
-    /// when the shred arms (see `finishCut`), so the ring reaching empty and the auto-confirm firing are the same
-    /// instant (the pure mapping is `RoomStaging.undoWindowRemaining`). The stroke starts at the TOP of the disc
-    /// (`.rotationEffect(-90°)`) and drains clockwise. Even under Reduce Motion the ring still drains (it is
-    /// progress, not decoration) — the explicit `withAnimation` is honoured where a `.animation` modifier would be
-    /// stripped. Material family = the power switch's (46pt half-black circle, faint white edge) so the two corners
-    /// read as one control pair. Tapping it runs the UNCHANGED `cancelShred` restore (the torn frame returns to the
-    /// strip) and clears the ring. The accessibility id stays `lightTable.undoShred` so the SimRig taps it directly.
-    private func undoBar(_ id: UUID) -> some View {
-        Button {
-            undoTask?.cancel()
-            session.cancelShred(id)      // unchanged restore: the torn frame returns to the strip
-            pendingUndo = nil
-            undoRingTrim = 0
-        } label: {
-            Image(systemName: "arrow.uturn.backward")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: undoDiscSize, height: undoDiscSize)
-                .background(.black.opacity(0.5), in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
-                // THE DRAINING RING — a circular progress stroke ringing the disc, trimmed to the window's remaining
-                // fraction (`undoRingTrim`, 1 → 0). Starts at the top of the disc and drains clockwise; inset by half
-                // its own width so the stroke sits just outside the disc's faint edge, not on top of the glyph.
-                .overlay(
-                    Circle()
-                        .trim(from: 0, to: undoRingTrim)
-                        .stroke(.white, style: StrokeStyle(lineWidth: undoRingWidth, lineCap: .round))
-                        .rotationEffect(.degrees(-90))   // begin the stroke at 12 o'clock, not 3 o'clock
-                        .padding(undoRingWidth / 2)
-                )
-        }
-        // Exactly the disc is hit-testable — far from every gesture lane and round, so a stray shred swipe can
-        // never reach it (the structural answer to "you keep clicking on undo").
-        .contentShape(Circle())
-        .accessibilityIdentifier("lightTable.undoShred")
-        .padding(.trailing, undoDiscTrailingInset)
-        .padding(.top, undoDiscTopInset)
-    }
-
-    /// THE BULK-SHRED UNDO DISC (the pill's SHRED TABLE backstop). Same corner + material as the per-photo undo
-    /// disc; tapping it restores the WHOLE batch (`cancelPendingBulkShred` — every armed negative returns to the
-    /// strip). Shown only while a bulk shred is pending; the 4s window then makes it permanent automatically.
-    private var bulkUndoDisc: some View {
-        Button {
-            cancelPendingBulkShred()
-        } label: {
-            Image(systemName: "arrow.uturn.backward")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: undoDiscSize, height: undoDiscSize)
-                .background(.black.opacity(0.5), in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
-        }
-        .contentShape(Circle())
-        .accessibilityIdentifier("lightTable.undoBulkShred")
-        .padding(.trailing, undoDiscTrailingInset)
-        .padding(.top, undoDiscTopInset)
-    }
+    // THE STANDALONE UNDO DISCS (`undoBar` / `bulkUndoDisc`) ARE GONE (this wave, part 4). Their take-back logic
+    // lives on in `performUndo()` (single + bulk), surfaced now as the bar's temporary undo chip and the card's
+    // gated Undo action. The `finishCut` draining-ring writes (`undoRingTrim`) are retained but no longer painted —
+    // they cost nothing and keep the cut path unchanged; the visible take-back affordance is the bar chip.
 
     // MARK: empty state (nothing left to decide)
 
