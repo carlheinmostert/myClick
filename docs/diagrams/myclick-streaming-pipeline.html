@@ -1,0 +1,825 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myClick — the myClick Streaming pipeline</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --accent:#e6b34d; --leave:#d98a5b;
+    --node:#1b212b; --node-stroke:#3a4452;
+    --flow:#5b6675; --flowhead:#8a93a1;
+    /* ===== instructive colour layer: WHERE THE PHOTO CAN BE READ =====
+       green = readable plaintext, and only ever ON A DEVICE.
+       blue  = encrypted ciphertext — in transit and on the blind relay. */
+    --ram:#5fbf8f;     /* green — readable plaintext, device-only            */
+    --async:#5aa9e6;   /* blue  — encrypted ciphertext, in transit / server  */
+    --queue:#b08ad9;   /* violet — dashed ACCESS edges (key access, lifecycle)*/
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px;-webkit-font-smoothing:antialiased}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  h1{font-size:22px;margin:0 0 2px;font-weight:650}
+  .draft{display:inline-block;font:700 10px ui-monospace,Menlo,monospace;letter-spacing:.08em;
+    color:#d9b06a;background:#23200f;border:1px solid #5a4d24;border-radius:6px;
+    padding:2px 7px;margin-left:10px;vertical-align:middle;text-transform:uppercase}
+  .sub{color:var(--dim);margin:0 0 16px;max-width:1000px}
+  .sub b{color:var(--ink)} .sub .gold{color:var(--accent);font-weight:600}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .stage{position:relative}
+  svg{display:block;width:100%;height:auto}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:22px;align-items:start;margin-top:18px}
+  @media(max-width:1080px){.row{grid-template-columns:1fr}}
+  h2.h{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  td{padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  td:first-child{color:var(--dim);white-space:nowrap;padding-right:10px}
+  .legend li{margin:7px 0;color:var(--dim);font-size:13px}
+  .legend b{color:var(--ink)} .legend .key{color:var(--accent);font-weight:700}
+  .foot{color:var(--dim);font-size:12px;margin-top:16px;max-width:1000px}
+  .foot b{color:var(--ink)} .foot code{color:#cdd5e0;background:#12161c;padding:1px 4px;border-radius:4px;font-size:11px}
+
+  /* ===== pan/zoom control cluster ===== */
+  .zoomctl{
+    position:absolute;top:14px;right:14px;z-index:30;
+    display:flex;flex-direction:column;gap:6px;align-items:stretch;
+    background:rgba(12,14,18,.82);border:1px solid var(--node-stroke);
+    border-radius:11px;padding:6px;backdrop-filter:blur(6px);
+    box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .zoomctl button{
+    appearance:none;cursor:pointer;font:600 15px -apple-system,Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:#1b212b;border:1px solid var(--node-stroke);
+    border-radius:8px;width:34px;height:30px;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    transition:background .12s ease,border-color .12s ease}
+  .zoomctl button:hover{background:#232c39;border-color:var(--accent)}
+  .zoomctl button:active{background:#2a3543}
+  .zoomctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .zoomctl .reset{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+    width:34px;height:26px;color:var(--dim)}
+  .zoomctl .reset:hover{color:var(--ink)}
+  .zoomlevel{font:600 10px ui-monospace,Menlo,monospace;color:var(--dim);
+    text-align:center;padding:1px 0 2px;user-select:none}
+
+  /* drag affordance on the diagram surface */
+  #diagram{touch-action:none}
+  #diagram.grab{cursor:grab}
+  #diagram.grabbing{cursor:grabbing}
+
+  /* tooltip */
+  #tip{
+    position:fixed;z-index:50;max-width:360px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-title .num{display:inline-block;min-width:18px;height:18px;line-height:18px;
+    text-align:center;border-radius:50%;background:var(--accent);color:#0f1115;
+    font-weight:800;font-size:11px;margin-right:7px}
+  #tip .tt-title .num.edge{border-radius:4px}
+  #tip .tt-body{color:#cfd6df}
+  #tip.kind-ram{border-left-color:var(--ram)}
+  #tip.kind-ram .tt-title .num{background:var(--ram)}
+  #tip.kind-cipher{border-left-color:var(--async)}
+  #tip.kind-cipher .tt-title .num{background:var(--async)}
+
+  /* svg interactive affordance */
+  .hit{cursor:default}
+  g.node-g{cursor:default}
+  g.node-g:hover .node-bg{stroke:var(--accent)}
+</style>
+</head>
+<body>
+  <h2 class="sr-only">This diagram traces myClick Streaming, a draft post-version-one-point-zero feature: a photo taken inside a Click on a photographer's phone is run through the normal recognise-and-blur pipeline, then for the one shared copy any recognised child whose family left distribution off is blurred too; the shared copy is encrypted under the Click's group key, which crosses the encryption boundary so that everything leaving the device is ciphertext; the encrypted blob is uploaded to a relay server that holds no key and cannot read it, where the server gates which encrypted files it hands out by checking only two things it is allowed to see, whether you are a guardian with distribution consent in this Click and whether you have an active subscription or trial, and where the blob expires on a configurable time-to-live and is crypto-shredded by discarding its key; an entitled guardian's phone downloads the ciphertext and decrypts it with the same Click group key, which only members hold, into a private in-app gallery that is encrypted at rest, where the guardian saves it into Apple Photos or lets it expire; a non-subscriber is shown only a count of waiting photos, never a blurred image. Colour marks one axis only, where the photo can be read: green means readable plaintext and exists only on a device, blue means encrypted ciphertext in transit or on the blind relay; the encryption boundary is also drawn as a labelled divider so colour is never the only signal. The diagram can be zoomed, panned by dragging, and reset; every step carries a round number, every solid flow edge a square F badge, and every dashed access edge a square A badge.</h2>
+
+  <h1>myClick — the myClick Streaming pipeline<span class="draft" title="Draft, conceptual, post-v1.0 — depends on the v1.0 social-Click foundations">Draft · post-v1.0</span></h1>
+  <p class="sub">A photo flows from a photographer's phone to a guardian's phone through a relay that never holds a key. Colour marks the one axis that matters: <b style="color:var(--ram)">green = readable plaintext</b>, and it only ever exists <b>on a device</b> (the two phone zones); <b style="color:var(--async)">blue = encrypted ciphertext</b> — in transit and on the <b>blind relay server</b>, which cannot read it. The <b>encryption boundary</b> (between steps 3 and 4) is where plaintext becomes ciphertext; the matching <b>decryption boundary</b> (before step 7) is where it becomes readable again, only on a member's device. Numbers and the solid-vs-dashed lines carry the diagram on their own — colour just reinforces it. Hover any node or edge for the detail; zoom with the controls top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
+
+  <div class="card stage">
+    <!-- ===== floating zoom / pan controls ===== -->
+    <div class="zoomctl" role="group" aria-label="Diagram zoom and pan controls">
+      <button id="zoomIn"  type="button" aria-label="Zoom in"  title="Zoom in">+</button>
+      <div class="zoomlevel" id="zoomLevel" aria-hidden="true">100%</div>
+      <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
+    </div>
+
+    <svg id="diagram" viewBox="0 0 1200 1180" role="img"
+         aria-label="Numbered myClick Streaming pipeline: capture, recognise and blur, encrypt under the Click group key, a blind relay that gates downloads and crypto-shreds on a time-to-live, then decrypt only on a guardian's device into a private gallery. Zoomable and pannable.">
+      <defs>
+        <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
+        <marker id="ramhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5fbf8f"/></marker>
+        <marker id="cipherhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5aa9e6"/></marker>
+        <marker id="queuehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#b08ad9"/></marker>
+      </defs>
+      <style>
+        .node-bg{fill:#1b212b;stroke:#3a4452;stroke-width:1.4}
+        .dia-bg{fill:#12161c;stroke:#6b7686;stroke-width:1.4}
+        /* zone backdrops (decorative, not nodes) */
+        .zone-dev{fill:#101c16;stroke:#27452f;stroke-width:1.2}
+        .zone-srv{fill:#0e1822;stroke:#244055;stroke-width:1.2}
+        .zone-lbl{fill:#7f8a96;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.12em}
+        .zone-lbl-dev{fill:#6fae87}
+        .zone-lbl-srv{fill:#5f97c4}
+        .boundary{stroke:#d98a5b;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+        .boundary-lbl{fill:#dca77f;font:700 10.5px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.04em}
+
+        /* ===== INSTRUCTIVE COLOUR LAYER — node tints =====
+           green = readable plaintext (device-only); blue = ciphertext (blind relay).
+           Colour REINFORCES the numbers/shape/labels; the diagram still
+           parses with zero colour (numbering + solid-vs-dashed carry it). */
+        .ram-bg{stroke:var(--ram);stroke-width:1.9}     /* plaintext, on a device */
+        .cipher-bg{stroke:var(--async);stroke-width:1.9} /* ciphertext, on the relay */
+        .gate-bg{stroke:var(--async);stroke-width:2.4}   /* the gate decision, emphasised */
+        .key-bg{fill:#13241b;stroke:var(--ram);stroke-width:2}  /* the Click group key resource */
+        g.node-g:hover .ram-bg,
+        g.node-g:hover .key-bg{stroke:var(--ram)}
+        g.node-g:hover .cipher-bg,
+        g.node-g:hover .gate-bg{stroke:var(--async)}
+
+        .t{fill:#e7ebf0;font:600 13.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .ts{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .tcode{fill:#cdd5e0;font:10.5px ui-monospace,Menlo,monospace}
+        .fl{stroke:#5b6675;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
+        .ac{stroke:#b08ad9;stroke-width:1.5;stroke-dasharray:5 4;fill:none;stroke-linejoin:round}
+        /* ===== INSTRUCTIVE COLOUR LAYER — edge tints (override the base .fl stroke) ===== */
+        .fl.ram{stroke:var(--ram);stroke-width:2}        /* plaintext hand-offs, on a device */
+        .fl.cipher{stroke:var(--async);stroke-width:2}   /* ciphertext hand-offs, off the device */
+        .nd{fill:#c5a6e6;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .edgelbl{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .badge{fill:#e6b34d}
+        .bt{fill:#0f1115;font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
+        /* connector reference badges (square, to read distinctly from round step badges) */
+        .ebadge-bg{fill:#0f1115;stroke-width:1.3}
+        .ebadge-flow{stroke:#8a93a1}
+        .ebadge-acc{stroke:#b08ad9}
+        .ebt{font:800 10px ui-monospace,Menlo,monospace}
+        .ebt-flow{fill:#c4ccd8}
+        .ebt-acc{fill:#d9c1ef}
+        g.edge-g{cursor:default}
+        g.edge-g:focus{outline:none}
+        g.edge-g:focus-visible .ebadge-bg{stroke:var(--accent);stroke-width:2}
+      </style>
+
+      <!-- ============================================================
+           VIEWPORT: every diagram element lives inside this single <g>.
+           Pan/zoom is applied as transform="translate(tx,ty) scale(s)"
+           on #viewport — the layout never changes, only the transform.
+           ============================================================ -->
+      <g id="viewport">
+
+      <!-- ================= ZONE BACKDROPS (decorative) ================= -->
+      <rect class="zone-dev" x="20"  y="40"  width="1160" height="320" rx="14"/>
+      <text class="zone-lbl zone-lbl-dev" x="40" y="64">PHOTOGRAPHER'S PHONE · plaintext, on the device</text>
+
+      <rect class="zone-srv" x="20"  y="430" width="1160" height="280" rx="14"/>
+      <text class="zone-lbl zone-lbl-srv" x="40" y="454">RELAY SERVER · BLIND · only ever ciphertext, holds no key</text>
+
+      <rect class="zone-dev" x="20"  y="780" width="1160" height="360" rx="14"/>
+      <text class="zone-lbl zone-lbl-dev" x="40" y="804">GUARDIAN'S PHONE · plaintext again, on the device</text>
+
+      <!-- ================= ENCRYPTION / DECRYPTION BOUNDARIES ================= -->
+      <path class="boundary" d="M20,395 L1180,395"/>
+      <text class="boundary-lbl" x="600" y="388" text-anchor="middle">ENCRYPTION BOUNDARY — plaintext above (on the device) · ciphertext below (once it leaves)</text>
+
+      <path class="boundary" d="M20,745 L1180,745"/>
+      <text class="boundary-lbl" x="600" y="738" text-anchor="middle">DECRYPTION BOUNDARY — ciphertext above · plaintext again below (only on a member's device)</text>
+
+      <!-- ================= SOLID FLOW EDGES (orthogonal) ================= -->
+      <!-- 1 capture -> 2 recognise+blur -->
+      <path class="fl ram flowedge"    data-edge="F1" data-tip="F1" d="M430,112 L430,150" marker-end="url(#ramhead)"/>
+      <!-- 2 recognise+blur -> 3 encrypt -->
+      <path class="fl ram flowedge"    data-edge="F2" data-tip="F2" d="M430,222 L430,260" marker-end="url(#ramhead)"/>
+      <!-- 3 encrypt -> 4 store ciphertext: crosses the encryption boundary -->
+      <path class="fl cipher flowedge" data-edge="F3" data-tip="F3" d="M430,320 L430,470" marker-end="url(#cipherhead)"/>
+      <!-- 4 store ciphertext -> 5 gate downloads -->
+      <path class="fl cipher flowedge" data-edge="F4" data-tip="F4" d="M430,530 L430,560" marker-end="url(#cipherhead)"/>
+      <!-- 5 gate downloads (entitled) -> 7 decrypt: crosses the decryption boundary -->
+      <path class="fl cipher flowedge" data-edge="F5" data-tip="F5" d="M430,652 L430,830" marker-end="url(#cipherhead)"/>
+      <!-- 7 decrypt -> 8 private gallery -->
+      <path class="fl ram flowedge"    data-edge="F6" data-tip="F6" d="M430,890 L430,920" marker-end="url(#ramhead)"/>
+      <!-- 8 private gallery -> 9 save or expire -->
+      <path class="fl ram flowedge"    data-edge="F7" data-tip="F7" d="M430,992 L430,1022" marker-end="url(#ramhead)"/>
+
+      <!-- ================= DASHED ACCESS EDGES (orthogonal) ================= -->
+      <!-- A1 store(4) -> expire+crypto-shred(6): TTL lifecycle, to the right -->
+      <path class="ac accedge" data-edge="A1" data-tip="A1" d="M590,500 L700,500" marker-end="url(#queuehead)"/>
+      <!-- A2 gate(5) -> count only(10): not entitled, to the right -->
+      <path class="ac accedge" data-edge="A2" data-tip="A2" d="M530,560 L700,560" marker-end="url(#queuehead)"/>
+      <!-- A3 click group key(11) -> encrypt(3): up the left corridor then right into encrypt -->
+      <path class="ac accedge" data-edge="A3" data-tip="A3" d="M210,300 L240,300 L240,290 L270,290" marker-end="url(#queuehead)"/>
+      <!-- A4 click group key(11) -> decrypt(7): down the left corridor then right into decrypt -->
+      <path class="ac accedge" data-edge="A4" data-tip="A4" d="M120,484 L120,790 L240,790 L270,790" marker-end="url(#queuehead)"/>
+
+      <!-- ================= NODES ================= -->
+
+      <!-- 11 Click group key (green resource, left column) -->
+      <g class="node-g" data-tip="t11" data-kind="ram">
+        <rect class="key-bg" x="30" y="400" width="180" height="84" rx="10"/>
+        <text class="t" x="120" y="432" text-anchor="middle">Click group key</text>
+        <text class="ts" x="120" y="450" text-anchor="middle">on members' devices</text>
+        <text class="ts" x="120" y="466" text-anchor="middle">NEVER on the server</text>
+        <circle class="badge" cx="48" cy="421" r="11"/><text class="bt" x="48" y="425" text-anchor="middle">11</text>
+      </g>
+
+      <!-- 1 Capture (plaintext, photographer device) -->
+      <g class="node-g" data-tip="t1" data-kind="ram">
+        <rect class="node-bg ram-bg" x="270" y="60" width="320" height="52" rx="9"/>
+        <text class="t" x="438" y="84" text-anchor="middle">Capture</text>
+        <text class="ts" x="438" y="101" text-anchor="middle">a photo taken inside a Click</text>
+        <circle class="badge" cx="288" cy="81" r="11"/><text class="bt" x="288" y="85" text-anchor="middle">1</text>
+      </g>
+
+      <!-- 2 Recognise + blur (plaintext) -->
+      <g class="node-g" data-tip="t2" data-kind="ram">
+        <rect class="node-bg ram-bg" x="264" y="150" width="332" height="72" rx="9"/>
+        <text class="t" x="438" y="174" text-anchor="middle">Recognise + blur</text>
+        <text class="ts" x="438" y="192" text-anchor="middle">strangers blurred · then sharing-off children too,</text>
+        <text class="ts" x="438" y="208" text-anchor="middle">for the one shared copy (the two-version rule)</text>
+        <circle class="badge" cx="282" cy="171" r="11"/><text class="bt" x="282" y="175" text-anchor="middle">2</text>
+      </g>
+
+      <!-- 3 Encrypt (the encryption boundary; output is ciphertext) -->
+      <g class="node-g" data-tip="t3" data-kind="ram">
+        <rect class="node-bg ram-bg" x="270" y="260" width="320" height="60" rx="9"/>
+        <text class="t" x="438" y="284" text-anchor="middle">Encrypt under the Click group key</text>
+        <text class="ts" x="438" y="302" text-anchor="middle">the shared copy is sealed · output is ciphertext</text>
+        <circle class="badge" cx="288" cy="281" r="11"/><text class="bt" x="288" y="285" text-anchor="middle">3</text>
+      </g>
+
+      <!-- 4 Store ciphertext (blind relay) -->
+      <g class="node-g" data-tip="t4" data-kind="cipher">
+        <rect class="node-bg cipher-bg" x="270" y="470" width="320" height="60" rx="9"/>
+        <text class="t" x="438" y="494" text-anchor="middle">Store ciphertext</text>
+        <text class="ts" x="438" y="512" text-anchor="middle">the relay holds the blob and holds no key</text>
+        <circle class="badge" cx="288" cy="491" r="11"/><text class="bt" x="288" y="495" text-anchor="middle">4</text>
+      </g>
+
+      <!-- 5 Gate downloads (decision diamond, blind relay) -->
+      <g class="node-g" data-tip="t5" data-kind="cipher">
+        <polygon class="dia-bg gate-bg" points="430,560 530,612 430,664 330,612"/>
+        <text class="t" x="430" y="606" text-anchor="middle">gate</text>
+        <text class="t" x="430" y="624" text-anchor="middle">downloads?</text>
+        <circle class="badge" cx="430" cy="572" r="11"/><text class="bt" x="430" y="576" text-anchor="middle">5</text>
+      </g>
+      <text class="edgelbl" x="448" y="690" text-anchor="middle">entitled</text>
+      <text class="edgelbl" x="615" y="552" text-anchor="middle">not entitled</text>
+
+      <!-- 6 Expire + crypto-shred (blind relay, right column) -->
+      <g class="node-g" data-tip="t6" data-kind="cipher">
+        <rect class="node-bg cipher-bg" x="700" y="470" width="300" height="60" rx="9"/>
+        <text class="t" x="850" y="494" text-anchor="middle">Expire + crypto-shred</text>
+        <text class="ts" x="850" y="512" text-anchor="middle">TTL: default 1 month, max 3 · discard the key</text>
+        <circle class="badge" cx="718" cy="491" r="11"/><text class="bt" x="718" y="495" text-anchor="middle">6</text>
+      </g>
+
+      <!-- 10 Count only (blind relay, right column) -->
+      <g class="node-g" data-tip="t10" data-kind="cipher">
+        <rect class="node-bg cipher-bg" x="700" y="582" width="300" height="60" rx="9"/>
+        <text class="t" x="850" y="606" text-anchor="middle">Count only</text>
+        <text class="ts" x="850" y="624" text-anchor="middle">non-subscriber sees a count + a reminder</text>
+        <circle class="badge" cx="718" cy="603" r="11"/><text class="bt" x="718" y="607" text-anchor="middle">10</text>
+      </g>
+
+      <!-- 7 Decrypt (plaintext again, guardian device) -->
+      <g class="node-g" data-tip="t7" data-kind="ram">
+        <rect class="node-bg ram-bg" x="270" y="830" width="320" height="60" rx="9"/>
+        <text class="t" x="438" y="854" text-anchor="middle">Decrypt with the Click group key</text>
+        <text class="ts" x="438" y="872" text-anchor="middle">only members hold the key</text>
+        <circle class="badge" cx="288" cy="851" r="11"/><text class="bt" x="288" y="855" text-anchor="middle">7</text>
+      </g>
+
+      <!-- 8 Private gallery (plaintext, encrypted at rest) -->
+      <g class="node-g" data-tip="t8" data-kind="ram">
+        <rect class="node-bg ram-bg" x="264" y="920" width="332" height="72" rx="9"/>
+        <text class="t" x="438" y="944" text-anchor="middle">Private gallery</text>
+        <text class="ts" x="438" y="962" text-anchor="middle">private in-app gallery · encrypted at rest on device</text>
+        <text class="ts" x="438" y="978" text-anchor="middle">awaiting the guardian's action</text>
+        <circle class="badge" cx="282" cy="941" r="11"/><text class="bt" x="282" y="945" text-anchor="middle">8</text>
+      </g>
+
+      <!-- 9 Save or expire (plaintext, guardian device) -->
+      <g class="node-g" data-tip="t9" data-kind="ram">
+        <rect class="node-bg ram-bg" x="264" y="1022" width="332" height="72" rx="9"/>
+        <text class="t" x="438" y="1046" text-anchor="middle">Save or expire</text>
+        <text class="ts" x="438" y="1064" text-anchor="middle">save into Apple Photos (forward-only after) ·</text>
+        <text class="ts" x="438" y="1080" text-anchor="middle">or let it expire (real pull-back while unsaved)</text>
+        <circle class="badge" cx="282" cy="1043" r="11"/><text class="bt" x="282" y="1047" text-anchor="middle">9</text>
+      </g>
+
+      <!-- connector reference badges are injected here by script, inside #viewport -->
+      <g id="edgeBadges"></g>
+
+      </g><!-- /#viewport -->
+    </svg>
+  </div>
+
+  <!-- ===================== READ PANELS ===================== -->
+  <div class="row">
+    <div class="card legend">
+      <h2 class="h">What the colours mean</h2>
+      <ul style="padding-left:18px;margin:0 0 14px">
+        <li><b style="color:var(--ram)">Green = readable plaintext, on a device.</b> The photo can be read here — and green only ever appears in the two phone zones (steps 1–3 on the photographer's phone, 7–9 on the guardian's). The Click group key (11) is green too: it lives only on members' devices.</li>
+        <li><b style="color:var(--async)">Blue = encrypted ciphertext.</b> In transit and on the <b>relay server (the blind middle zone)</b>. The server holds the blob (4), gates downloads (5), and crypto-shreds on a clock (6) — but it holds no key, so it can never read the photo.</li>
+        <li><b style="color:var(--leave)">The encryption boundary</b> (between 3 and 4) is drawn as a labelled divider: plaintext above, ciphertext below. The matching <b>decryption boundary</b> (before 7) is where ciphertext becomes readable again — only on a member's device.</li>
+        <li><b>Greyscale-safe:</b> colour only reinforces — the numbers, the zone bands, the two boundary dividers, and the solid-vs-dashed lines carry the whole diagram with no colour at all. (Colourblind-safe: green and blue are also separated by zone and by the boundary labels.)</li>
+      </ul>
+      <h2 class="h">How to read it</h2>
+      <ul style="padding-left:18px;margin:0">
+        <li><b>Numbered boxes</b> = the steps, 1–11. Reference them by number.</li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge (F1, F2, …); <span style="color:var(--queue);font-weight:700">A#</span> = a dashed access edge (A1–A4). Round number = a step. Say "step 5 / flow F5 / access A2".</li>
+        <li><b>The two consents (2):</b> Recognition (keep my child visible — today's opt-in) and Distribution (let other families receive copies — new) are separate, set per child per Click, parent-controlled. Hover step 2 for the full two-version rule.</li>
+        <li><b>The gate (5)</b> decides <i>which</i> encrypted files the relay hands out — not whether it can read them. It can't, either way.</li>
+        <li><b>Line-jumps:</b> where a connector hops over another with a little arc, the two lines cross but do <i>not</i> connect.</li>
+        <li><b>Pan &amp; zoom:</b> use the +/− buttons or scroll / pinch over the diagram to zoom; drag the background to pan; <b>Reset</b> restores the default view.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2 class="h">What can and cannot be undone</h2>
+      <table>
+        <tr><td>While unsaved in the gallery (8)</td><td>can be genuinely <b>pulled back</b> if consent is withdrawn — real retroactive removal</td></tr>
+        <tr><td>Once saved into Apple Photos (9)</td><td>revocation is <b>forward-only</b> — we cannot reach into a camera roll</td></tr>
+        <tr><td>Server-side retention (6)</td><td>TTL default <b>1 month</b>, max 3, per-Click · crypto-shred = discard the key</td></tr>
+      </table>
+      <h2 class="h" style="margin-top:14px">The photo rule (2)</h2>
+      <table>
+        <tr><td>Photographer's own copy</td><td>strangers blurred</td></tr>
+        <tr><td>The one shared copy</td><td>strangers <b>and</b> sharing-off children blurred</td></tr>
+        <tr><td>Per recipient</td><td><b>never</b> a different version — at most two ever exist</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <p class="foot"><b>Status: draft, conceptual, post-v1.0.</b> myClick Streaming depends on the v1.0 social-Click foundations — per-Click group keys, recognition rosters, the obscuring pipeline — already working; the normative cryptography and data-flow follow in <code>PROTOCOL.md</code> (protocol-spec-first). <b>Responsible Convenience:</b> protect and receive. The server is <b>blind</b> — it gates <i>which</i> encrypted files it hands out by two things it is allowed to see (a guardian with distribution consent, and an active subscription or trial), and never holds a key or sees a photo. <b>E2EE</b> (end-to-end encrypted): only the photographer's and guardians' devices ever hold the Click group key, so nothing readable is ever stored on our servers, at any resolution.</p>
+
+  <div id="tip" role="tooltip" aria-hidden="true"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ============================================================
+     1) TOOLTIP CONTENT — every tooltip is self-contained:
+        each acronym is expanded inline the first time it appears
+        within that tooltip.
+     ============================================================ */
+  var TIPS = {
+    t1: { n:"1", title:"Capture", kind:"ram", body:
+      "A photo is taken inside a Click (a private circle of people who consent to recognise each other's children at specified places) on the photographer's phone. The frame is plaintext (readable) and stays on the device — green marks that. Everything green only ever exists on a device; nothing readable leaves." },
+
+    t2: { n:"2", title:"Recognise + blur", kind:"ram", body:
+      "The normal on-device pipeline blurs strangers. Then, for the ONE SHARED copy, any recognised child whose family left Distribution OFF is blurred too — exactly as a stranger would be. TWO CONSENTS, separate and parent-controlled, set per child per Click: Recognition (keep my child visible in this Click's photos — today's opt-in) and Distribution (let other families in this Click receive copies — new). THE PHOTO RULE: at most two versions ever exist — the photographer's own copy (strangers blurred) and the one shared copy (strangers + sharing-off children blurred). Never a per-recipient version. This is plaintext, on the device (green)." },
+
+    t3: { n:"3", title:"Encrypt under the Click group key", kind:"ram", body:
+      "The shared copy is sealed under the Click's group key (a Signal-style ratcheted key only Click members hold). THIS IS THE ENCRYPTION BOUNDARY: above it the photo is readable plaintext, on the device; the output is ciphertext (E2EE — end-to-end encrypted: only the sender's and recipients' devices can decrypt). After this step the photo can no longer be read by anyone without the key." },
+
+    t4: { n:"4", title:"Store ciphertext", kind:"cipher", body:
+      "The relay server holds the encrypted blob and holds NO key, so it cannot read the photo. This is the first stop below the encryption boundary — blue marks ciphertext. The relay is a delivery pipe, not a vault: it relays the obscured, encrypted output and never sees a readable child image at any resolution." },
+
+    t5: { n:"5", title:"Gate downloads", kind:"cipher", body:
+      "The server checks two things it IS allowed to see: (1) are you a guardian with Distribution consent in this Click, and (2) do you have an active subscription or trial. On yes, it hands over the encrypted blob (go to step 7). On no, it returns only a count (step 10). It gates WHICH encrypted files it hands out — NOT whether it can read them. It can't, either way: it holds no key. That is what makes a paywall possible with no privacy compromise." },
+
+    t6: { n:"6", title:"Expire + crypto-shred", kind:"cipher", body:
+      "The stored blob lives for a TTL (time-to-live — how long a file is kept before it is automatically discarded): default one month, maximum three, configurable per Click. Then it is CRYPTO-SHREDDED — we discard the key, not merely delete the file, so it is unrecoverable. A service that forgets on a clock is easier to trust and to defend to a regulator: short, configurable retention is a data-minimisation win under POPIA (South Africa's Protection of Personal Information Act) and GDPR (the EU General Data Protection Regulation)." },
+
+    t7: { n:"7", title:"Decrypt with the Click group key", kind:"ram", body:
+      "The guardian's device unwraps the blob with the SAME Click group key (the ratcheted per-Click key), which only members hold — never the server. THIS IS THE DECRYPTION BOUNDARY: above it the photo is ciphertext; here it becomes readable plaintext again, and only ever on a member's device (green). The server could not have done this — it has no key." },
+
+    t8: { n:"8", title:"Private gallery", kind:"ram", body:
+      "The photo lands in a PRIVATE in-app gallery, encrypted at rest on the device (the stored file is itself encrypted so the photo is not readable from disk without the app's key), awaiting the guardian's action. It is held here until the guardian saves it into Apple Photos or lets it expire. Plaintext, on the device (green)." },
+
+    t9: { n:"9", title:"Save or expire", kind:"ram", body:
+      "The guardian saves the photo into Apple Photos (the system camera roll), or lets it expire. WHAT CAN AND CANNOT BE UNDONE: while it is still UNSAVED in the gallery, the photo can be genuinely PULLED BACK if consent is withdrawn — real retroactive removal, something myClick has never been able to offer before. Once SAVED into Apple Photos, revocation is FORWARD-ONLY — we cannot reach into someone's camera roll. Stated plainly, as always." },
+
+    t10:{ n:"10", title:"Count only", kind:"cipher", body:
+      "A non-subscriber is NEVER shown a blurred 'ransom' image of their child. They see only a COUNT of waiting photos and a reminder — the honest nudge to subscribe. The server returns this when the gate (step 5) finds no active subscription or trial; it still holds no key and reads no photo. Blue marks that everything here is ciphertext on the blind relay." },
+
+    t11:{ n:"11", title:"Click group key", kind:"ram", body:
+      "The per-Click group key (a Signal-style ratcheted key that rotates on every membership change) is held ONLY on Click members' devices, NEVER on the server. It is the reason the relay is structurally unable to decrypt anything: the same key seals the shared copy at step 3 and unwraps it at step 7, and the server never has it. Green marks that this key only ever lives on a device." },
+
+    /* ---- connector reference edges: solid flow F#, dashed access A# ---- */
+    F1: { n:"F1", edge:true, title:"flow F1 · Capture → Recognise + blur", body:
+      "Solid flow edge, plaintext on the device (green). The captured frame is handed to the recognise-and-blur pipeline. Still readable, still on the photographer's phone." },
+    F2: { n:"F2", edge:true, title:"flow F2 · Recognise + blur → Encrypt", body:
+      "Solid flow edge, plaintext on the device (green). The finished shared copy (strangers and sharing-off children blurred) moves to the encrypt step." },
+    F3: { n:"F3", edge:true, title:"flow F3 · Encrypt → Store ciphertext (upload)", body:
+      "Solid flow edge — this is THE LINE THAT CROSSES THE ENCRYPTION BOUNDARY. It uploads CIPHERTEXT (blue): the sealed blob leaves the device for the relay. Everything below this point is encrypted and unreadable without the Click group key." },
+    F4: { n:"F4", edge:true, title:"flow F4 · Store ciphertext → Gate downloads", body:
+      "Solid flow edge, ciphertext on the blind relay (blue). The stored encrypted blob is checked against the download gate when a guardian's device asks for it." },
+    F5: { n:"F5", edge:true, title:"flow F5 · entitled → download ciphertext → Decrypt", body:
+      "Solid flow edge — the gate's ENTITLED branch. The encrypted blob is downloaded (still ciphertext, blue) and crosses the DECRYPTION BOUNDARY into the guardian's device, where step 7 unwraps it." },
+    F6: { n:"F6", edge:true, title:"flow F6 · Decrypt → Private gallery", body:
+      "Solid flow edge, plaintext again on the device (green). The decrypted photo lands in the private in-app gallery, encrypted at rest." },
+    F7: { n:"F7", edge:true, title:"flow F7 · Private gallery → Save or expire", body:
+      "Solid flow edge, plaintext on the device (green). From the gallery the guardian either saves the photo into Apple Photos or lets it expire." },
+
+    A1: { n:"A1", edge:true, title:"access A1 · Store ciphertext → Expire + crypto-shred", body:
+      "Dashed access edge — the TTL (time-to-live) lifecycle. The stored blob is held for the retention window (default one month, max three, per-Click), then crypto-shredded: the key is discarded, not just the file. The relay never reads the blob to do this." },
+    A2: { n:"A2", edge:true, title:"access A2 · Gate downloads → Count only", body:
+      "Dashed access edge — the gate's NOT-ENTITLED branch. With no active subscription or trial, the server returns only a count of waiting photos and a reminder, never a blurred image. It still holds no key and reads no photo." },
+    A3: { n:"A3", edge:true, title:"access A3 · Click group key → Encrypt", body:
+      "Dashed access edge. The Click group key (held only on the photographer's device) is used to SEAL the shared copy at step 3. The server never sees this key, which is why the upload is ciphertext it cannot read." },
+    A4: { n:"A4", edge:true, title:"access A4 · Click group key → Decrypt", body:
+      "Dashed access edge. The SAME Click group key (held only on the guardian's device) UNWRAPS the blob at step 7. Only members hold it; the server never could decrypt because it never had it." }
+  };
+
+  /* ============================================================
+     2) HOVER TOOLTIP SYSTEM — positioned HTML div (not SVG <title>)
+        The tooltip reads screen-space cursor coordinates
+        (evt.clientX/Y) and getBoundingClientRect(), which already
+        reflect the viewport transform — so hover detection and
+        placement stay correct at any zoom or pan.
+     ============================================================ */
+  var tip = document.getElementById('tip');
+  var current = null;
+
+  function showTip(key, evt){
+    var data = TIPS[key];
+    if(!data){ return; }
+    var numClass = 'num' + (data.edge ? ' edge' : '');
+    var numHtml = data.n ? '<span class="'+numClass+'">'+escapeHtml(data.n)+'</span>' : '';
+    var kindCls = data.kind === 'ram' ? ' kind-ram' : (data.kind === 'cipher' ? ' kind-cipher' : '');
+    tip.className = 'show' + kindCls;
+    tip.innerHTML =
+      '<div class="tt-title">'+numHtml+escapeHtml(data.title)+'</div>'+
+      '<div class="tt-body">'+escapeHtml(data.body)+'</div>';
+    tip.setAttribute('aria-hidden','false');
+    positionTip(evt);
+  }
+  function hideTip(){
+    tip.className = '';
+    tip.setAttribute('aria-hidden','true');
+    current = null;
+  }
+  function positionTip(evt){
+    var pad = 16;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = evt.clientX + 18;
+    var y = evt.clientY + 18;
+    if(x + tw + pad > window.innerWidth){ x = evt.clientX - tw - 18; }
+    if(x < pad){ x = pad; }
+    if(y + th + pad > window.innerHeight){ y = evt.clientY - th - 18; }
+    if(y < pad){ y = pad; }
+    tip.style.left = x + 'px';
+    tip.style.top  = y + 'px';
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+
+  // Shared wiring for any element that carries a data-tip key (nodes + edges + badges).
+  function wireTip(el, key, role){
+    el.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
+    el.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
+    el.addEventListener('mouseleave', hideTip);
+    el.setAttribute('tabindex','0');
+    el.setAttribute('role', role || 'img');
+    var d = TIPS[key];
+    if(d){ el.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
+    el.addEventListener('focus', function(){
+      var r = el.getBoundingClientRect();
+      showTip(key, { clientX:r.left + r.width/2, clientY:r.top + r.height/2 });
+    });
+    el.addEventListener('blur', hideTip);
+  }
+
+  var groups = document.querySelectorAll('#diagram g.node-g');
+  Array.prototype.forEach.call(groups, function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
+  });
+
+  /* ============================================================
+     3) CONNECTOR REFERENCE BADGES
+        Every routed connector (solid flow F#, dashed access A#)
+        gets a small SQUARE badge at a clear point on the path so it
+        reads distinctly from the ROUND step badges 1–11.
+        Computed from the ORIGINAL path geometry, BEFORE the
+        line-jump pass rebuilds the "d" — and injected inside
+        #viewport so badges pan/zoom with everything else.
+     ============================================================ */
+  var svg = document.getElementById('diagram');
+  var badgeLayer = document.getElementById('edgeBadges');
+
+  // Parse a path "d" made only of M/L commands into a list of points.
+  function parsePts(d){
+    var pts = [];
+    var re = /([ML])\s*(-?\d+(?:\.\d+)?)[ ,]+(-?\d+(?:\.\d+)?)/g, m;
+    while((m = re.exec(d))){ pts.push({x:parseFloat(m[2]), y:parseFloat(m[3])}); }
+    return pts;
+  }
+  // Build axis-aligned segments from a point list.
+  function segsOf(pts){
+    var segs = [];
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      if(Math.abs(a.x-b.x) < 0.01 || Math.abs(a.y-b.y) < 0.01){
+        segs.push({a:a, b:b,
+          horiz: Math.abs(a.y-b.y) < 0.01,
+          vert:  Math.abs(a.x-b.x) < 0.01});
+      }
+    }
+    return segs;
+  }
+
+  // Choose a badge anchor: the midpoint of the LONGEST segment of the path,
+  // nudged off the exact centre when that midpoint risks a line-jump arc.
+  function badgeAnchor(pts){
+    var segs = segsOf(pts);
+    if(!segs.length){
+      // fall back to the geometric midpoint of the first→last point
+      var a0 = pts[0], b0 = pts[pts.length-1];
+      return { x:(a0.x+b0.x)/2, y:(a0.y+b0.y)/2 };
+    }
+    // longest segment
+    var best = segs[0], bestLen = -1;
+    segs.forEach(function(s){
+      var len = s.horiz ? Math.abs(s.b.x-s.a.x) : Math.abs(s.b.y-s.a.y);
+      if(len > bestLen){ bestLen = len; best = s; }
+    });
+    return { x:(best.a.x+best.b.x)/2, y:(best.a.y+best.b.y)/2 };
+  }
+
+  var EDGE_W = 19, EDGE_H = 15; // square-ish badge (clearly not a round step badge)
+
+  function makeEdgeBadge(p, label, isFlow, tipKey){
+    var g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','edge-g');
+    g.setAttribute('data-tip', tipKey);
+    var rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x', (p.x - EDGE_W/2).toFixed(1));
+    rect.setAttribute('y', (p.y - EDGE_H/2).toFixed(1));
+    rect.setAttribute('width', EDGE_W);
+    rect.setAttribute('height', EDGE_H);
+    rect.setAttribute('rx', 3);
+    rect.setAttribute('class', 'ebadge-bg ' + (isFlow ? 'ebadge-flow' : 'ebadge-acc'));
+    var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + 3.5).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('class', 'ebt ' + (isFlow ? 'ebt-flow' : 'ebt-acc'));
+    txt.textContent = label;
+    g.appendChild(rect);
+    g.appendChild(txt);
+    return g;
+  }
+
+  // Build badges from original geometry BEFORE the line-jump rebuild.
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p){
+      var label = p.getAttribute('data-edge');
+      var tipKey = p.getAttribute('data-tip');
+      if(!label){ return; }
+      var isFlow = p.classList.contains('flowedge');
+      var pts = parsePts(p.getAttribute('d'));
+      var anchor = badgeAnchor(pts);
+      var badge = makeEdgeBadge(anchor, label, isFlow, tipKey);
+      badgeLayer.appendChild(badge);
+      wireTip(badge, tipKey, 'img');
+    });
+
+  /* ============================================================
+     4) LINE-JUMPS — post-process every orthogonal connector.
+        (must run AFTER badges are computed, since it mutates
+        each path's "d".)
+     ============================================================ */
+  // Find the crossing point of a horizontal seg and a vertical seg ONLY when it is
+  // a true X-crossing: the point must lie STRICTLY INTERIOR to BOTH segments.
+  function crossHV(h, v){
+    var hx1 = Math.min(h.a.x, h.b.x), hx2 = Math.max(h.a.x, h.b.x);
+    var hy  = h.a.y;
+    var vy1 = Math.min(v.a.y, v.b.y), vy2 = Math.max(v.a.y, v.b.y);
+    var vx  = v.a.x;
+    var eps = 2;
+    var insideH = vx > hx1 + eps && vx < hx2 - eps;
+    var insideV = hy > vy1 + eps && hy < vy2 - eps;
+    if(insideH && insideV){ return {x:vx, y:hy}; }
+    return null;
+  }
+
+  var edges = [];
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p, idx){
+      var d = p.getAttribute('d');
+      var pts = parsePts(d);
+      edges.push({ el:p, idx:idx, pts:pts, segs:segsOf(pts) });
+    });
+
+  var R = 7;
+
+  edges.forEach(function(later){
+    var hops = [];
+    later.segs.forEach(function(ls, si){
+      edges.forEach(function(earlier){
+        if(earlier.idx >= later.idx){ return; }
+        earlier.segs.forEach(function(es){
+          var cp = null;
+          if(ls.horiz && es.vert){ cp = crossHV(ls, es); }
+          else if(ls.vert && es.horiz){ cp = crossHV(es, ls); }
+          if(cp){
+            var onH = ls.horiz && Math.abs(cp.y - ls.a.y) < 0.5 &&
+                      cp.x > Math.min(ls.a.x,ls.b.x)+0.5 && cp.x < Math.max(ls.a.x,ls.b.x)-0.5;
+            var onV = ls.vert && Math.abs(cp.x - ls.a.x) < 0.5 &&
+                      cp.y > Math.min(ls.a.y,ls.b.y)+0.5 && cp.y < Math.max(ls.a.y,ls.b.y)-0.5;
+            if(onH || onV){ hops.push({segIndex:si, point:cp, horiz:ls.horiz}); }
+          }
+        });
+      });
+    });
+    if(hops.length){ rebuildWithHops(later, hops); }
+  });
+
+  function rebuildWithHops(edge, hops){
+    var pts = edge.pts;
+    var bySeg = {};
+    hops.forEach(function(h){
+      (bySeg[h.segIndex] = bySeg[h.segIndex] || []).push(h);
+    });
+
+    var d = 'M' + fmt(pts[0]);
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      var segHops = bySeg[i];
+      if(!segHops || !segHops.length){
+        d += ' L' + fmt(b);
+        continue;
+      }
+      var horiz = Math.abs(a.y-b.y) < 0.01;
+      var dir = horiz ? Math.sign(b.x-a.x) : Math.sign(b.y-a.y);
+      var seen = {};
+      segHops = segHops.filter(function(h){
+        var k = Math.round(h.point.x)+','+Math.round(h.point.y);
+        if(seen[k]) return false; seen[k]=1; return true;
+      }).sort(function(p,q){
+        return horiz ? (p.point.x-q.point.x)*dir : (p.point.y-q.point.y)*dir;
+      });
+      segHops.forEach(function(h){
+        if(horiz){
+          var preX = h.point.x - dir*R;
+          var postX = h.point.x + dir*R;
+          d += ' L' + fmt({x:preX, y:a.y});
+          var sweep = dir > 0 ? 1 : 0;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + fmt({x:postX, y:a.y});
+        } else {
+          var preY = h.point.y - dir*R;
+          var postY = h.point.y + dir*R;
+          d += ' L' + fmt({x:a.x, y:preY});
+          var sweepV = dir > 0 ? 0 : 1;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweepV + ' ' + fmt({x:a.x, y:postY});
+        }
+      });
+      d += ' L' + fmt(b);
+    }
+    edge.el.setAttribute('d', d);
+  }
+  function fmt(p){ return (Math.round(p.x*100)/100) + ',' + (Math.round(p.y*100)/100); }
+
+  /* ============================================================
+     5) PAN + ZOOM
+        Implemented purely as a transform on #viewport:
+            translate(tx,ty) scale(s)
+        Nothing is re-laid-out. The SVG user-space size is fixed by
+        the viewBox (1200 x 1180); we keep our own tx/ty/s state and
+        re-apply the transform on every change.
+     ============================================================ */
+  var viewport = document.getElementById('viewport');
+  var zoomLevelEl = document.getElementById('zoomLevel');
+
+  var VB_W = 1200, VB_H = 1180;     // viewBox user units
+  var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
+  var state = { s:1, tx:0, ty:0 };
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function applyTransform(){
+    viewport.setAttribute('transform',
+      'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
+    zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
+    svg.setAttribute('aria-label',
+      'Numbered myClick Streaming pipeline. Zoom ' + Math.round(state.s*100) + ' percent.');
+  }
+  function r2(n){ return Math.round(n*100)/100; }
+  function r4(n){ return Math.round(n*10000)/10000; }
+
+  // Convert a clientX/clientY (screen px) into SVG user-space coordinates,
+  // accounting for the viewBox→viewport scaling and our current transform.
+  function clientToUser(clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    var ux = (clientX - rect.left) / rect.width  * VB_W;
+    var uy = (clientY - rect.top)  / rect.height * VB_H;
+    return { x:(ux - state.tx) / state.s, y:(uy - state.ty) / state.s };
+  }
+
+  // Zoom by `factor`, keeping the content point under (clientX,clientY) fixed.
+  function zoomBy(factor, clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    if(clientX == null){ clientX = rect.left + rect.width/2; }
+    if(clientY == null){ clientY = rect.top  + rect.height/2; }
+    var fx = (clientX - rect.left) / rect.width  * VB_W;
+    var fy = (clientY - rect.top)  / rect.height * VB_H;
+    var newS = clamp(state.s * factor, MIN_S, MAX_S);
+    if(newS === state.s){ return; }
+    var cx = (fx - state.tx) / state.s;
+    var cy = (fy - state.ty) / state.s;
+    state.tx = fx - cx * newS;
+    state.ty = fy - cy * newS;
+    state.s  = newS;
+    applyTransform();
+  }
+
+  function resetView(){
+    state.s = 1; state.tx = 0; state.ty = 0;
+    applyTransform();
+  }
+
+  document.getElementById('zoomIn').addEventListener('click', function(){ zoomBy(STEP); });
+  document.getElementById('zoomOut').addEventListener('click', function(){ zoomBy(1/STEP); });
+  document.getElementById('zoomReset').addEventListener('click', resetView);
+
+  // ---- wheel / trackpad-pinch zoom, centred on the cursor ----
+  svg.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? STEP : 1/STEP;
+    factor = Math.pow(factor, Math.min(1, Math.abs(e.deltaY)/100 + 0.25));
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive:false });
+
+  /* ============================================================
+     6) DRAG-TO-PAN
+     ============================================================ */
+  var panning = false, panStart = null, moved = false;
+
+  svg.classList.add('grab');
+
+  function isInteractive(target){
+    return !!(target.closest && (target.closest('g.node-g') || target.closest('g.edge-g')));
+  }
+
+  svg.addEventListener('pointerdown', function(e){
+    if(e.button !== 0) return;
+    if(isInteractive(e.target)) return;
+    panning = true; moved = false;
+    panStart = { x:e.clientX, y:e.clientY, tx:state.tx, ty:state.ty };
+    svg.classList.add('grabbing');
+    svg.classList.remove('grab');
+    hideTip();
+    try { svg.setPointerCapture(e.pointerId); } catch(_){}
+  });
+
+  svg.addEventListener('pointermove', function(e){
+    if(!panning) return;
+    var rect = svg.getBoundingClientRect();
+    var dx = (e.clientX - panStart.x) / rect.width  * VB_W;
+    var dy = (e.clientY - panStart.y) / rect.height * VB_H;
+    if(Math.abs(e.clientX-panStart.x) + Math.abs(e.clientY-panStart.y) > 3){ moved = true; }
+    state.tx = panStart.tx + dx;
+    state.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  function endPan(e){
+    if(!panning) return;
+    panning = false;
+    svg.classList.remove('grabbing');
+    svg.classList.add('grab');
+    try { svg.releasePointerCapture(e.pointerId); } catch(_){}
+  }
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+  svg.addEventListener('pointerleave', function(e){ if(panning) endPan(e); });
+
+  // ---- keyboard: zoom controls reachable; arrow-pan when SVG focused ----
+  svg.setAttribute('tabindex','0');
+  svg.addEventListener('keydown', function(e){
+    var pan = 40;
+    if(e.key === '+' || e.key === '='){ zoomBy(STEP); e.preventDefault(); }
+    else if(e.key === '-' || e.key === '_'){ zoomBy(1/STEP); e.preventDefault(); }
+    else if(e.key === '0'){ resetView(); e.preventDefault(); }
+    else if(e.key === 'ArrowLeft'){ state.tx += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowRight'){ state.tx -= pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowUp'){ state.ty += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowDown'){ state.ty -= pan; applyTransform(); e.preventDefault(); }
+  });
+
+  applyTransform();
+
+})();
+</script>
+</body>
+</html>

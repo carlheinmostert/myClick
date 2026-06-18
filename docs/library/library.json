@@ -129,6 +129,12 @@
           "file": "docs/diagrams/post-shutter-pipeline.html",
           "title": "Post-shutter pipeline",
           "desc": "Interactive walkthrough of everything after the shutter press — the numbered activity flow colour-split into the synchronous/instant path (gold: cue + tray placeholder + compressed capture) and the asynchronous heavy path (blue: decode, recognise on the serial Neural-Engine actor, obscure ONCE and reuse the render for both pocket and thumbnail), with the permit gate as the backpressure boundary now capped at 3 concurrent captures. The green write path persists per-item sealed sidecars (ADR-0008: orig/render/thumb blobs + a meta.enc commit marker) off the main actor and concurrently — the old serial single-writer is gone — then frees the original. Three destinations: on-screen, encrypted disk, Apple Photos (the one thing that leaves the device). Hover any step or connector for a plain-English explanation with every acronym spelled out."
+        },
+        {
+          "file": "docs/diagrams/myclick-streaming-pipeline.html",
+          "title": "myClick Streaming pipeline",
+          "desc": "The blind-relay E2EE data flow for myClick Streaming (draft, post-v1.0): capture -> recognise+blur (the two-version rule) -> encrypt under the Click group key -> a relay that holds no key and cannot read the blob (gates download by consent + subscription, crypto-shreds on a TTL) -> decrypt only on a guardian's device into a private gallery. Colour axis: green = readable plaintext (device-only), blue = encrypted ciphertext (in transit / server-blind), with the encryption boundary drawn structurally too.",
+          "badge": "draft"
         }
       ]
     },
