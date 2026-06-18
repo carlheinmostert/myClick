@@ -9,6 +9,11 @@ options:
 packages:
   RecognitionKit:
     path: RecognitionKit
+  # Slice 2 (2d) — the iOS gateway to the backend RPC door. supabase-swift gives
+  # the Supabase client (auth + PostgREST .rpc(...)) the Backend layer wraps.
+  Supabase:
+    url: https://github.com/supabase/supabase-swift.git
+    exactVersion: "2.48.0"
 
 settings:
   base:
@@ -68,6 +73,8 @@ targets:
     dependencies:
       - package: RecognitionKit
         product: RecognitionKit
+      - package: Supabase
+        product: Supabase
 
   MyClickTests:
     type: bundle.unit-test
@@ -81,6 +88,10 @@ targets:
       - target: MyClick
       - package: RecognitionKit
         product: RecognitionKit
+      # Backend tests touch Supabase-typed surfaces (e.g. Backend.client returns a
+      # SupabaseClient), so the test target must also link the Supabase product.
+      - package: Supabase
+        product: Supabase
 
 schemes:
   MyClick:
