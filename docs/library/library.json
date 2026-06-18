@@ -139,8 +139,13 @@
         {
           "file": "docs/diagrams/myclick-streaming-storage-delivery.html",
           "title": "myClick Streaming — storage & delivery",
-          "desc": "The proposed server relay layer (draft, post-v1.0): one encrypted blob in object storage plus a metadata row; the app server gates entitlement (guardian + distribution consent + subscription) and issues signed URLs but is never on the byte path and holds no key; CDN edge fan-out, one blob to many guardians; crypto-shred on a TTL. Drawn as data plane (solid, ciphertext bytes) vs control plane (dashed, metadata + entitlement); green = plaintext on-device, blue = ciphertext / server-side.",
+          "desc": "The proposed server relay layer (draft, post-v1.0): one encrypted blob in object storage plus a metadata row; the app server gates entitlement (guardian + distribution consent + subscription) and issues a cacheable URL but is never on the byte path and holds no key; CDN edge fan-out, one blob to many guardians; crypto-shred on a TTL. Drawn as data plane (solid, ciphertext bytes) vs control plane (dashed, metadata + entitlement); green = plaintext on-device, blue = ciphertext / server-side.",
           "badge": "draft"
+        },
+        {
+          "file": "docs/diagrams/myclick-build-roadmap.html",
+          "title": "myClick build roadmap",
+          "desc": "The risk-first v1.0 build sequence in implementation-plan spec order (Carl's decision 2026-06-18: full social stack in spec order). Three phase-bands: the camera that sees faces (Slices 1, 1.5 — built); the Click / v1.0 social foundation (Slices 2-7 — backend, crypto, Clicks + group keys, premises, Mode B, billing — next); and beyond v1.0 (Later + myClick Streaming, gated on the social foundation). Colour encodes build status."
         }
       ]
     },

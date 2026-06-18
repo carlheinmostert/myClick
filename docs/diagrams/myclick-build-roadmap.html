@@ -1,0 +1,830 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myClick — the build roadmap</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --accent:#e6b34d; --leave:#d98a5b;
+    --node:#1b212b; --node-stroke:#3a4452;
+    --flow:#5b6675; --flowhead:#8a93a1;
+    /* ===== instructive colour layer: BUILD STATUS =====
+       This roadmap's one semantic axis is STATUS. Colour only reinforces —
+       every node also carries a STATUS TAG (DONE / ACTIVE / NEXT / POST-V1.0)
+       and the numbers + the band grouping carry the diagram with no colour. */
+    --done:#5fbf8f;     /* green — built (shipped / device-validated)         */
+    --active:#e6b34d;   /* gold  — active now (in flight on staging)          */
+    --next:#5aa9e6;     /* blue  — not yet started (the next phase)           */
+    --later:#7d8794;    /* muted — post-v1.0 / draft (dashed treatment)       */
+    --dep:#b08ad9;      /* violet — dashed cross-dependency (gating) edges     */
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px;-webkit-font-smoothing:antialiased}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  h1{font-size:22px;margin:0 0 2px;font-weight:650}
+  .draft{display:inline-block;font:700 10px ui-monospace,Menlo,monospace;letter-spacing:.08em;
+    color:#cdd5e0;background:#1a1f27;border:1px solid #3a4452;border-radius:6px;
+    padding:2px 7px;margin-left:10px;vertical-align:middle;text-transform:uppercase}
+  .sub{color:var(--dim);margin:0 0 16px;max-width:1020px}
+  .sub b{color:var(--ink)} .sub .gold{color:var(--accent);font-weight:600}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .stage{position:relative}
+  svg{display:block;width:100%;height:auto}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:22px;align-items:start;margin-top:18px}
+  @media(max-width:1080px){.row{grid-template-columns:1fr}}
+  h2.h{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  td{padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  td:first-child{color:var(--dim);white-space:nowrap;padding-right:10px}
+  .legend li{margin:7px 0;color:var(--dim);font-size:13px}
+  .legend b{color:var(--ink)} .legend .key{color:var(--accent);font-weight:700}
+  .foot{color:var(--dim);font-size:12px;margin-top:16px;max-width:1020px}
+  .foot b{color:var(--ink)} .foot code{color:#cdd5e0;background:#12161c;padding:1px 4px;border-radius:4px;font-size:11px}
+
+  /* ===== pan/zoom control cluster ===== */
+  .zoomctl{
+    position:absolute;top:14px;right:14px;z-index:30;
+    display:flex;flex-direction:column;gap:6px;align-items:stretch;
+    background:rgba(12,14,18,.82);border:1px solid var(--node-stroke);
+    border-radius:11px;padding:6px;backdrop-filter:blur(6px);
+    box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .zoomctl button{
+    appearance:none;cursor:pointer;font:600 15px -apple-system,Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:#1b212b;border:1px solid var(--node-stroke);
+    border-radius:8px;width:34px;height:30px;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    transition:background .12s ease,border-color .12s ease}
+  .zoomctl button:hover{background:#232c39;border-color:var(--accent)}
+  .zoomctl button:active{background:#2a3543}
+  .zoomctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .zoomctl .reset{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+    width:34px;height:26px;color:var(--dim)}
+  .zoomctl .reset:hover{color:var(--ink)}
+  .zoomlevel{font:600 10px ui-monospace,Menlo,monospace;color:var(--dim);
+    text-align:center;padding:1px 0 2px;user-select:none}
+
+  /* drag affordance on the diagram surface */
+  #diagram{touch-action:none}
+  #diagram.grab{cursor:grab}
+  #diagram.grabbing{cursor:grabbing}
+
+  /* tooltip */
+  #tip{
+    position:fixed;z-index:50;max-width:380px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-title .num{display:inline-block;min-width:18px;height:18px;line-height:18px;
+    text-align:center;border-radius:50%;background:var(--accent);color:#0f1115;
+    font-weight:800;font-size:11px;margin-right:7px;padding:0 4px}
+  #tip .tt-title .num.edge{border-radius:4px}
+  #tip .tt-body{color:#cfd6df}
+  #tip.kind-done{border-left-color:var(--done)}
+  #tip.kind-done .tt-title .num{background:var(--done)}
+  #tip.kind-active{border-left-color:var(--active)}
+  #tip.kind-active .tt-title .num{background:var(--active)}
+  #tip.kind-next{border-left-color:var(--next)}
+  #tip.kind-next .tt-title .num{background:var(--next)}
+  #tip.kind-later{border-left-color:var(--later)}
+  #tip.kind-later .tt-title .num{background:var(--later)}
+
+  /* svg interactive affordance */
+  .hit{cursor:default}
+  g.node-g{cursor:default}
+  g.node-g:hover .node-bg{stroke:var(--accent)}
+</style>
+</head>
+<body>
+  <h2 class="sr-only">This diagram is the myClick build roadmap: the risk-first version-one-point-zero slice sequence, in the implementation-plan specification order, grouped into three phase bands. Phase A, the camera that sees faces, is built: slice one, the local recognition spike, is done and device-validated, and slice one-point-five, the rigorous capture pipeline and Light Table review, is active now on staging. Phase B, the Click and the version-one-point-zero social foundation, is the next phase and is currently a blank page: slice two is the backend foundation with accounts and a server for the social graph, slice three is the crypto core that encrypts the enrolled biometrics at rest, slice four is the keystone that builds Clicks, membership and the per-Click group-key ratchet, slice five is premises and geofencing and the active-Clicks chip, slice six is Mode B batch import and review-by-grid for the school workflow, and slice seven is licences and billing. Phase C, beyond version one, is the Later bucket of notifications, settings, audit feed and obscuring polish, plus myClick Streaming, the parent-side return path that is gated on the social foundation and depends on slices two, three and four. The main build sequence runs as solid flow edges F1 through F8 down the spine; a dashed access edge A1 runs from myClick Streaming back to slice four to mark that it is gated on the social foundation. Colour marks one axis only, build status: green is built, gold is active now, blue is not yet started, and a muted dashed treatment is post-version-one draft; every node also carries a status tag and a number, so the roadmap reads with no colour at all. The diagram can be zoomed, panned by dragging, and reset.</h2>
+
+  <h1>myClick — the build roadmap<span class="draft" title="The risk-first v1.0 slice sequence, in implementation-plan spec order">Spec order · v1.0</span></h1>
+  <p class="sub">The risk-first v1.0 build sequence, in <b>implementation-plan spec order</b> (Carl's decision, 2026-06-18: build the full social stack in spec order, not a re-shuffled one). Colour marks the one axis that matters here — <b>build status</b>: <b style="color:var(--done)">green = built</b>, <b style="color:var(--active)">gold = active now</b>, <b style="color:var(--next)">blue = not yet started</b> (the next phase), <b style="color:var(--later)">muted/dashed = post-v1.0 draft</b>. The three <b>phase bands</b> are the key insight: <b style="color:var(--done)">A — the camera that sees faces</b> is built; <b style="color:var(--next)">B — the Click, the v1.0 social foundation</b> (Slices 2–7) is the <b>next target and currently a blank page</b>; <b style="color:var(--later)">C — beyond v1.0</b>. Numbers and the status tags carry the diagram on their own — colour just reinforces it. Hover any slice or connector for the detail; zoom top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
+
+  <div class="card stage">
+    <!-- ===== floating zoom / pan controls ===== -->
+    <div class="zoomctl" role="group" aria-label="Diagram zoom and pan controls">
+      <button id="zoomIn"  type="button" aria-label="Zoom in"  title="Zoom in">+</button>
+      <div class="zoomlevel" id="zoomLevel" aria-hidden="true">100%</div>
+      <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
+    </div>
+
+    <svg id="diagram" viewBox="0 0 1200 1320" role="img"
+         aria-label="The myClick build roadmap: a numbered v1.0 slice sequence in spec order, grouped into three phase bands — the built camera (Slices 1, 1.5), the next-up social foundation (Slices 2 to 7), and beyond v1.0 (Later and myClick Streaming). Colour marks build status. Zoomable and pannable.">
+      <defs>
+        <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
+        <marker id="dephead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#b08ad9"/></marker>
+        <!-- status-tinted flow arrowheads -->
+        <marker id="donehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5fbf8f"/></marker>
+        <marker id="nexthead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5aa9e6"/></marker>
+        <marker id="laterhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#7d8794"/></marker>
+      </defs>
+      <style>
+        .node-bg{fill:#1b212b;stroke:#3a4452;stroke-width:1.4}
+        /* ===== STATUS-TINTED NODE BORDERS (the one semantic axis) ===== */
+        .done-bg{stroke:var(--done);stroke-width:1.9}      /* built */
+        .active-bg{stroke:var(--active);stroke-width:2.3}  /* active now (emphasised) */
+        .next-bg{stroke:var(--next);stroke-width:1.7}      /* not started */
+        .keystone-bg{stroke:var(--next);stroke-width:2.6}  /* Slice 4 — THE keystone, emphasised */
+        .later-bg{stroke:var(--later);stroke-width:1.6;stroke-dasharray:6 4} /* post-v1.0 / draft */
+        g.node-g:hover .done-bg{stroke:var(--done)}
+        g.node-g:hover .active-bg{stroke:var(--active)}
+        g.node-g:hover .next-bg,
+        g.node-g:hover .keystone-bg{stroke:var(--next)}
+        g.node-g:hover .later-bg{stroke:var(--later)}
+
+        .t{fill:#e7ebf0;font:600 13.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .ts{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .tdep{fill:#cdd5e0;font:700 10.5px ui-monospace,Menlo,monospace}
+
+        /* phase-band backdrops (decorative, NOT nodes) */
+        .band-a{fill:#101a14;stroke:#2c4636;stroke-width:1.2}
+        .band-b{fill:#0f1620;stroke:#26384c;stroke-width:1.2}
+        .band-c{fill:#15171c;stroke:#333a44;stroke-width:1.2}
+        .band-lbl{font:800 12px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.06em}
+        .band-lbl-a{fill:#7fc9a3} .band-lbl-b{fill:#7fb0d9} .band-lbl-c{fill:#9aa4b2}
+        .band-sub{font:600 10.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .band-sub-a{fill:#5f8a73} .band-sub-b{fill:#5f7e9c} .band-sub-c{fill:#71798a}
+
+        /* status tag chips inside nodes */
+        .tag{font:800 9.5px ui-monospace,Menlo,monospace;letter-spacing:.04em}
+        .tag-done{fill:#0f1115} .tag-active{fill:#0f1115} .tag-next{fill:#0f1115} .tag-later{fill:#e7ebf0}
+        .tagbox-done{fill:var(--done)} .tagbox-active{fill:var(--active)}
+        .tagbox-next{fill:var(--next)} .tagbox-later{fill:none;stroke:var(--later);stroke-width:1.1;stroke-dasharray:3 3}
+
+        .fl{stroke:#5b6675;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
+        .fl.done{stroke:var(--done);stroke-width:2}      /* F1: between built slices */
+        .fl.active{stroke:var(--active);stroke-width:2}  /* F2: into the active slice's downstream */
+        .fl.next{stroke:var(--next);stroke-width:2}      /* F3-F8: the not-yet-built spine */
+        .fl.later{stroke:var(--later);stroke-width:1.8;stroke-dasharray:4 4} /* F8 into Later */
+        .ac{stroke:#b08ad9;stroke-width:1.6;stroke-dasharray:5 4;fill:none;stroke-linejoin:round} /* dashed dependency */
+
+        .badge-done{fill:var(--done)} .badge-active{fill:var(--active)}
+        .badge-next{fill:var(--next)} .badge-later{fill:var(--later)}
+        .bt{fill:#0f1115;font:800 11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .bt-later{fill:#e7ebf0}
+        .ndl{fill:#c5a6e6;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+
+        /* connector reference badges (square, distinct from round step badges) */
+        .ebadge-bg{fill:#0f1115;stroke-width:1.3}
+        .ebadge-flow{stroke:#8a93a1}
+        .ebadge-acc{stroke:#b08ad9}
+        .ebt{font:800 10px ui-monospace,Menlo,monospace}
+        .ebt-flow{fill:#c4ccd8}
+        .ebt-acc{fill:#d9c1ef}
+        g.edge-g{cursor:default}
+        g.edge-g:focus{outline:none}
+        g.edge-g:focus-visible .ebadge-bg{stroke:var(--accent);stroke-width:2}
+      </style>
+
+      <!-- ============================================================
+           VIEWPORT: every diagram element lives inside this single <g>.
+           Pan/zoom is one transform on #viewport — the layout never moves.
+           ============================================================ -->
+      <g id="viewport">
+
+      <!-- ================= PHASE-BAND BACKDROPS (drawn first, behind everything) ================= -->
+      <!-- Band A — built -->
+      <rect class="band-a" x="40" y="44" width="640" height="244" rx="14"/>
+      <text class="band-lbl band-lbl-a" x="64" y="72">PHASE A — “The camera that sees faces”</text>
+      <text class="band-sub band-sub-a" x="64" y="90">BUILT · the on-device camera + recognition + review</text>
+
+      <!-- Band B — next (the social foundation) -->
+      <rect class="band-b" x="40" y="304" width="640" height="668" rx="14"/>
+      <text class="band-lbl band-lbl-b" x="64" y="332">PHASE B — “The Click · the v1.0 social foundation”</text>
+      <text class="band-sub band-sub-b" x="64" y="350">THE NEXT TARGET · Slices 2–7 are currently a blank page</text>
+
+      <!-- Band C — beyond v1.0 -->
+      <rect class="band-c" x="40" y="988" width="1130" height="288" rx="14"/>
+      <text class="band-lbl band-lbl-c" x="64" y="1016">PHASE C — “Beyond v1.0”</text>
+      <text class="band-sub band-sub-c" x="64" y="1034">POST-v1.0 · the Later bucket + myClick Streaming (gated on the social foundation)</text>
+
+      <!-- ================= SOLID FLOW SPINE (orthogonal) ================= -->
+      <!-- F1 : Slice 1 -> Slice 1.5 (built -> active) -->
+      <path class="fl done flowedge"   data-edge="F1" data-tip="F1" d="M300,148 L300,176" marker-end="url(#donehead)"/>
+      <!-- F2 : Slice 1.5 -> Slice 2 (active -> next; crosses the Phase A/B band edge) -->
+      <path class="fl active flowedge" data-edge="F2" data-tip="F2" d="M300,256 L300,360" marker-end="url(#nexthead)"/>
+      <!-- F3 : Slice 2 -> Slice 3 -->
+      <path class="fl next flowedge"   data-edge="F3" data-tip="F3" d="M300,440 L300,468" marker-end="url(#nexthead)"/>
+      <!-- F4 : Slice 3 -> Slice 4 -->
+      <path class="fl next flowedge"   data-edge="F4" data-tip="F4" d="M300,548 L300,576" marker-end="url(#nexthead)"/>
+      <!-- F5 : Slice 4 -> Slice 5 -->
+      <path class="fl next flowedge"   data-edge="F5" data-tip="F5" d="M300,664 L300,692" marker-end="url(#nexthead)"/>
+      <!-- F6 : Slice 5 -> Slice 6 -->
+      <path class="fl next flowedge"   data-edge="F6" data-tip="F6" d="M300,772 L300,800" marker-end="url(#nexthead)"/>
+      <!-- F7 : Slice 6 -> Slice 7 -->
+      <path class="fl next flowedge"   data-edge="F7" data-tip="F7" d="M300,880 L300,908" marker-end="url(#nexthead)"/>
+      <!-- F8 : Slice 7 -> Later (next -> post-v1.0; crosses the Phase B/C band edge) -->
+      <path class="fl later flowedge"  data-edge="F8" data-tip="F8" d="M300,988 L300,1064" marker-end="url(#laterhead)"/>
+
+      <!-- ================= NODES ================= -->
+
+      <!-- 1 Slice 1 — Local recognition spike — DONE -->
+      <g class="node-g" data-tip="s1" data-kind="done">
+        <rect class="node-bg done-bg" x="150" y="88" width="300" height="60" rx="9"/>
+        <text class="t"  x="312" y="112" text-anchor="middle">Slice 1 · Local recognition spike</text>
+        <text class="ts" x="312" y="131" text-anchor="middle">enrol a face · viewfinder keeps it sharp, blurs strangers</text>
+        <circle class="badge-done" cx="168" cy="109" r="11"/><text class="bt" x="168" y="113" text-anchor="middle">1</text>
+        <rect class="tagbox-done" x="372" y="98" width="60" height="15" rx="3"/>
+        <text class="tag tag-done" x="402" y="109" text-anchor="middle">DONE · b7</text>
+      </g>
+
+      <!-- 1.5 Slice 1.5 — Rigorous capture pipeline + Light Table — ACTIVE -->
+      <g class="node-g" data-tip="s15" data-kind="active">
+        <rect class="node-bg active-bg" x="150" y="176" width="300" height="80" rx="9"/>
+        <text class="t"  x="312" y="200" text-anchor="middle">Slice 1.5 · Capture pipeline + Light Table</text>
+        <text class="ts" x="312" y="219" text-anchor="middle">recall-maximising async shutter · post-shutter</text>
+        <text class="ts" x="312" y="235" text-anchor="middle">human review before anything saves to Photos</text>
+        <circle class="badge-active" cx="168" cy="197" r="11"/><text class="bt" x="168" y="201" text-anchor="middle">1.5</text>
+        <rect class="tagbox-active" x="382" y="186" width="52" height="15" rx="3"/>
+        <text class="tag tag-active" x="408" y="197" text-anchor="middle">ACTIVE</text>
+      </g>
+
+      <!-- 2 Slice 2 — Backend foundation [A] — NEXT -->
+      <g class="node-g" data-tip="s2" data-kind="next">
+        <rect class="node-bg next-bg" x="150" y="360" width="300" height="80" rx="9"/>
+        <text class="t"  x="312" y="384" text-anchor="middle">Slice 2 · Backend foundation</text>
+        <text class="ts" x="312" y="403" text-anchor="middle">accounts + a server for the social graph</text>
+        <text class="ts" x="312" y="419" text-anchor="middle">Supabase schema · RPCs · deny-all RLS · magic-link</text>
+        <text class="tdep" x="312" y="433" text-anchor="middle">[A] backend</text>
+        <circle class="badge-next" cx="168" cy="381" r="11"/><text class="bt" x="168" y="385" text-anchor="middle">2</text>
+        <rect class="tagbox-next" x="386" y="370" width="48" height="15" rx="3"/>
+        <text class="tag tag-next" x="410" y="381" text-anchor="middle">NEXT</text>
+      </g>
+
+      <!-- 3 Slice 3 — Crypto core [B] — NEXT -->
+      <g class="node-g" data-tip="s3" data-kind="next">
+        <rect class="node-bg next-bg" x="150" y="468" width="300" height="80" rx="9"/>
+        <text class="t"  x="312" y="492" text-anchor="middle">Slice 3 · Crypto core</text>
+        <text class="ts" x="312" y="511" text-anchor="middle">E2EE — Secure Enclave + vault keys · iCloud escrow</text>
+        <text class="ts" x="312" y="527" text-anchor="middle">protocol storage-port adapter</text>
+        <text class="tdep" x="312" y="541" text-anchor="middle">[B] crypto core</text>
+        <circle class="badge-next" cx="168" cy="489" r="11"/><text class="bt" x="168" y="493" text-anchor="middle">3</text>
+        <rect class="tagbox-next" x="386" y="478" width="48" height="15" rx="3"/>
+        <text class="tag tag-next" x="410" y="489" text-anchor="middle">NEXT</text>
+      </g>
+
+      <!-- 4 Slice 4 — Clicks + membership + group-key ratchet [E] — NEXT · KEYSTONE -->
+      <g class="node-g" data-tip="s4" data-kind="next">
+        <rect class="node-bg keystone-bg" x="140" y="576" width="320" height="88" rx="9"/>
+        <text class="t"  x="312" y="600" text-anchor="middle">Slice 4 · Clicks + membership + group key</text>
+        <text class="ts" x="312" y="619" text-anchor="middle">THE KEYSTONE — the actual Click primitive</text>
+        <text class="ts" x="312" y="635" text-anchor="middle">per-child opt-in roster · Signal-style group-key ratchet</text>
+        <text class="tdep" x="312" y="650" text-anchor="middle">[E] Clicks / group-key · rotates on every membership change</text>
+        <circle class="badge-next" cx="158" cy="597" r="11"/><text class="bt" x="158" y="601" text-anchor="middle">4</text>
+        <rect class="tagbox-next" x="396" y="586" width="52" height="15" rx="3"/>
+        <text class="tag tag-next" x="422" y="597" text-anchor="middle">KEYSTN</text>
+      </g>
+
+      <!-- 5 Slice 5 — Premises + geofencing + active-Clicks chip [F] — NEXT -->
+      <g class="node-g" data-tip="s5" data-kind="next">
+        <rect class="node-bg next-bg" x="150" y="692" width="300" height="80" rx="9"/>
+        <text class="t"  x="312" y="716" text-anchor="middle">Slice 5 · Premises + geofencing</text>
+        <text class="ts" x="312" y="735" text-anchor="middle">polygon scopes · recognition-context-by-union</text>
+        <text class="ts" x="312" y="751" text-anchor="middle">(active Clicks filtered by premises) · viewfinder chip</text>
+        <text class="tdep" x="312" y="765" text-anchor="middle">[F] premises</text>
+        <circle class="badge-next" cx="168" cy="713" r="11"/><text class="bt" x="168" y="717" text-anchor="middle">5</text>
+        <rect class="tagbox-next" x="386" y="702" width="48" height="15" rx="3"/>
+        <text class="tag tag-next" x="410" y="713" text-anchor="middle">NEXT</text>
+      </g>
+
+      <!-- 6 Slice 6 — Mode B batch import + review-by-grid [G] — NEXT -->
+      <g class="node-g" data-tip="s6" data-kind="next">
+        <rect class="node-bg next-bg" x="150" y="800" width="300" height="80" rx="9"/>
+        <text class="t"  x="312" y="824" text-anchor="middle">Slice 6 · Mode B import + review-by-grid</text>
+        <text class="ts" x="312" y="843" text-anchor="middle">the school workflow — import a shoot, pick the Click,</text>
+        <text class="ts" x="312" y="859" text-anchor="middle">batch-obscure, review by grid, export</text>
+        <text class="tdep" x="312" y="873" text-anchor="middle">[G] Mode B</text>
+        <circle class="badge-next" cx="168" cy="821" r="11"/><text class="bt" x="168" y="825" text-anchor="middle">6</text>
+        <rect class="tagbox-next" x="386" y="810" width="48" height="15" rx="3"/>
+        <text class="tag tag-next" x="410" y="821" text-anchor="middle">NEXT</text>
+      </g>
+
+      <!-- 7 Slice 7 — Licences + billing [H] — NEXT -->
+      <g class="node-g" data-tip="s7" data-kind="next">
+        <rect class="node-bg next-bg" x="150" y="908" width="300" height="80" rx="9"/>
+        <text class="t"  x="312" y="932" text-anchor="middle">Slice 7 · Licences + billing</text>
+        <text class="ts" x="312" y="951" text-anchor="middle">revenue — capturers pay, subjects free</text>
+        <text class="ts" x="312" y="967" text-anchor="middle">StoreKit 2 IAP for individuals · web/invoice for orgs</text>
+        <text class="tdep" x="312" y="981" text-anchor="middle">[H] billing</text>
+        <circle class="badge-next" cx="168" cy="929" r="11"/><text class="bt" x="168" y="933" text-anchor="middle">7</text>
+        <rect class="tagbox-next" x="386" y="918" width="48" height="15" rx="3"/>
+        <text class="tag tag-next" x="410" y="929" text-anchor="middle">NEXT</text>
+      </g>
+
+      <!-- 8 Later — POST-V1.0 -->
+      <g class="node-g" data-tip="later" data-kind="later">
+        <rect class="node-bg later-bg" x="150" y="1064" width="300" height="62" rx="9"/>
+        <text class="t"  x="312" y="1090" text-anchor="middle">Later</text>
+        <text class="ts" x="312" y="1109" text-anchor="middle">notifications · settings · audit feed · obscuring polish</text>
+        <circle class="badge-later" cx="168" cy="1085" r="11"/><text class="bt bt-later" x="168" y="1089" text-anchor="middle">8</text>
+        <rect class="tagbox-later" x="378" y="1074" width="56" height="15" rx="3"/>
+        <text class="tag tag-later" x="406" y="1085" text-anchor="middle">v1.0+</text>
+      </g>
+
+      <!-- 9 myClick Streaming — POST-V1.0 (draft) -->
+      <g class="node-g" data-tip="stream" data-kind="later">
+        <rect class="node-bg later-bg" x="720" y="1064" width="380" height="80" rx="9"/>
+        <text class="t"  x="910" y="1088" text-anchor="middle">myClick Streaming</text>
+        <text class="ts" x="910" y="1107" text-anchor="middle">the parent-side return path — obscured photos of your</text>
+        <text class="ts" x="910" y="1123" text-anchor="middle">child stream into a private E2EE gallery (myClick Pass)</text>
+        <circle class="badge-later" cx="738" cy="1085" r="11"/><text class="bt bt-later" x="738" y="1089" text-anchor="middle">9</text>
+        <rect class="tagbox-later" x="1012" y="1074" width="76" height="15" rx="3"/>
+        <text class="tag tag-later" x="1050" y="1085" text-anchor="middle">DRAFT v1.0+</text>
+      </g>
+
+      <!-- ================= DASHED CROSS-DEPENDENCY (gating) ================= -->
+      <!-- A1 : myClick Streaming (9) -> Slice 4 (4) — gated on the social foundation (Slices 2-4).
+           Routes up the open right corridor (x=1150), across the top of the Phase-C band gap,
+           then left into Slice 4's right edge. -->
+      <path class="ac accedge" data-edge="A1" data-tip="A1"
+            d="M1100,1078 L1150,1078 L1150,620 L460,620" marker-end="url(#dephead)"/>
+      <text class="ndl" x="1166" y="850" text-anchor="middle" transform="rotate(90 1166 850)">gated on the social foundation (Slices 2–4)</text>
+
+      <!-- connector reference badges injected here by script, inside #viewport -->
+      <g id="edgeBadges"></g>
+
+      </g><!-- /#viewport -->
+    </svg>
+  </div>
+
+  <!-- ===================== READ PANELS ===================== -->
+  <div class="row">
+    <div class="card legend">
+      <h2 class="h">What the colours mean — build status</h2>
+      <ul style="padding-left:18px;margin:0 0 14px">
+        <li><b style="color:var(--done)">Green = built.</b> Slice 1 (device-validated, build 7) and Slice 1.5 (on staging). Phase A — “the camera that sees faces” — works today.</li>
+        <li><b style="color:var(--active)">Gold = active now.</b> Slice 1.5 is in flight on staging — device-validation and feel-tuning ongoing.</li>
+        <li><b style="color:var(--next)">Blue = not yet started.</b> Slices 2–7 — the whole v1.0 social foundation. This half is currently <b>a blank page</b> and is the <b>next target</b>.</li>
+        <li><b style="color:var(--later)">Muted / dashed = post-v1.0 draft.</b> The Later bucket and myClick Streaming. Streaming is <b>gated on the social foundation</b> (it needs Slices 2–4 first).</li>
+        <li><b>Greyscale-safe:</b> every node also carries a status tag (DONE / ACTIVE / NEXT / KEYSTN / v1.0+) and a number — colour only reinforces.</li>
+      </ul>
+      <h2 class="h">How to read it</h2>
+      <ul style="padding-left:18px;margin:0">
+        <li><b>Three phase bands.</b> A (built) · B (the next-up social foundation, Slices 2–7) · C (beyond v1.0). The band grouping is the key insight.</li>
+        <li><b>Numbered boxes</b> = the build sequence, in spec order. Reference them by number (Slice 4, Slice 1.5, …).</li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge in the main sequence (F1…F8); <span style="color:var(--dep);font-weight:700">A#</span> = a dashed dependency edge (A1). Round number = a slice; square <span class="key">F</span>/<span style="color:var(--dep);font-weight:700">A</span> = an edge.</li>
+        <li><b>Dependency [A]–[H]</b> tags on Slices 2–7 are the subsystem map (A backend, B crypto, E Clicks/group-key, F premises, G Mode B, H billing).</li>
+        <li><b>Pan &amp; zoom:</b> use the +/− buttons or scroll / pinch to zoom; drag the background to pan; <b>Reset</b> restores the default view.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2 class="h">The sequence, at a glance</h2>
+      <table>
+        <tr><td>Phase A · built</td><td><b style="color:var(--done)">Slice 1</b> · <b style="color:var(--active)">Slice 1.5</b></td></tr>
+        <tr><td>Phase B · next</td><td><b style="color:var(--next)">Slices 2 → 7</b> (backend, crypto, Clicks, premises, Mode B, billing)</td></tr>
+        <tr><td>Phase C · post-v1.0</td><td><b style="color:var(--later)">Later</b> · <b style="color:var(--later)">myClick Streaming</b></td></tr>
+      </table>
+      <h2 class="h" style="margin-top:14px">The keystone</h2>
+      <table>
+        <tr><td>Slice 4</td><td>Clicks + membership + the group-key ratchet — what turns a single-phone camera into <i>myClick</i>.</td></tr>
+        <tr><td>Slice 3 closes</td><td>a privacy gap: today the enrolled biometrics sit as plaintext on the device; the crypto core encrypts them at rest.</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <p class="foot"><b>Order = the implementation-plan spec order.</b> Carl's decision (2026-06-18) was to build the full social stack in spec order — Backend (2) → Crypto (3) → Clicks (4) → Premises (5) → Mode B (6) → Billing (7) — not a re-shuffled one. <b>Slices 2–7 are NOT built</b> — Phase B is the next phase and is currently a blank page; only Phase A (the camera that sees faces) exists. <b>The data model is already fully specified</b> in <code>data-model.md</code>, so Slice 2 is "build what's drawn." <b>myClick Streaming</b> (the parent-side return path; its opt-in / recognition-sharing flow is named <b>myClick Pass</b>) is post-v1.0 and <b>gated on the social foundation</b> — it depends on Slices 2, 3 and 4 (the dashed access edge A1 marks that gate).</p>
+
+  <div id="tip" role="tooltip" aria-hidden="true"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ============================================================
+     1) TOOLTIP CONTENT — every tooltip is self-contained: each
+        acronym is expanded inline the first time it appears within
+        that tooltip.
+     ============================================================ */
+  var TIPS = {
+    s1: { n:"1", kind:"done", title:"Slice 1 · Local recognition spike — DONE", body:
+      "BUILT and device-validated on Carl's iPhone (build 7). Subsystems C (enrolment) + D (Mode A camera). You enrol a face; the live viewfinder keeps that enrolled face sharp and blurs strangers; the shutter writes the obscured photo. This slice retired the #1 kill-risk — does on-device recognition actually work — and the answer was yes. (Mode A = a photo taken with the myClick camera; the original frame is held in memory only, obscured, then written to Apple Photos.)" },
+
+    s15:{ n:"1.5", kind:"active", title:"Slice 1.5 · Capture pipeline + Light Table — ACTIVE", body:
+      "ACTIVE now, on staging — device-validation and feel-tuning ongoing. Subsystem D (capture quality). Two halves: (1) a recall-maximising asynchronous shutter — tiling, an over-detect bias, rotation/burst union, a person-head fallback, and a dual-detector seam — so distant or awkward faces are still caught; and (2) post-shutter HUMAN review (the Light Table) so a person checks every capture before anything saves to Apple Photos. Recall-maximising = biased to catch every face, because a missed face leaks and an over-blur is safe (fail-closed)." },
+
+    s2: { n:"2", kind:"next", title:"Slice 2 · Backend foundation [A] — NOT STARTED (next up)", body:
+      "NOT STARTED — the first slice of Phase B, the social foundation. Accounts + a server to hold the social graph: a Supabase (the Postgres backend) schema, SECURITY DEFINER RPCs (remote procedure calls — the only way the app reads or writes, never direct database access), deny-all RLS (row-level security — every row is private until a rule explicitly allows it), and email magic-link auth (sign-in via a one-time emailed link, no password). The data model is ALREADY fully specified in data-model.md, so this slice is 'build what's drawn.' Dependency tag [A] = backend." },
+
+    s3: { n:"3", kind:"next", title:"Slice 3 · Crypto core [B] — NOT STARTED", body:
+      "NOT STARTED. This is E2EE (end-to-end encrypted — only the user's devices can decrypt; the server never can): a Secure Enclave identity key (a key sealed in the iPhone's tamper-resistant chip), vault keys, iCloud Keychain escrow (so keys survive a device loss), and the protocol storage-port adapter. IMPORTANT: this is where the enrolled biometrics — TODAY stored as plaintext on the device — get encrypted at rest. That is a privacy-critical gap this slice closes. Dependency tag [B] = crypto core." },
+
+    s4: { n:"4", kind:"next", title:"Slice 4 · Clicks + membership + group key [E] — THE KEYSTONE", body:
+      "NOT STARTED — and THE KEYSTONE of v1.0. This builds the actual Click primitive: accounts join Clicks, each child gets a per-child opt-in roster entry, and a Signal-style per-Click GROUP KEY is distributed and rotated on EVERY membership change (so a removed member's future photos respect the new key within seconds). A Click is the universal grouping primitive — your family is a Click, a class is a Click, a school's photo group is a Click. This slice is what turns a single-phone camera into myClick. Dependency tag [E] = Clicks / group-key." },
+
+    s5: { n:"5", kind:"next", title:"Slice 5 · Premises + geofencing [F] — NOT STARTED", body:
+      "NOT STARTED. Premises are polygon scopes drawn on a map (e.g. school grounds), and this slice wires up recognition-context-by-union: the recognition set is the photographer's active Clicks filtered by the premises they're inside, computed automatically rather than chosen at the shutter. A viewfinder chip shows which Clicks are currently contributing. Geofencing = the device knows when you're inside a drawn boundary. Dependency tag [F] = premises." },
+
+    s6: { n:"6", kind:"next", title:"Slice 6 · Mode B batch import + review-by-grid [G] — NOT STARTED", body:
+      "NOT STARTED — the school workflow. Mode B = a batch of externally-taken photos (a DSLR shoot, an AirDrop delivery) imported into myClick. The user explicitly picks the Click context at import time (the one place the recognition context is a manual choice), then myClick batch-obscures every unconsented child, lets the user review by grid, and exports the obscured set. It replaces the manual spreadsheet-and-Photoshop touch-up schools do today. Dependency tag [G] = Mode B." },
+
+    s7: { n:"7", kind:"next", title:"Slice 7 · Licences + billing [H] — NOT STARTED", body:
+      "NOT STARTED — revenue. The photographer-licence model: the people who CAPTURE photos pay; the subjects (the families being recognised) are free. StoreKit 2 IAP (in-app purchase — Apple's on-device subscription system) for individuals, and a web / invoice path for organisations (schools). Dependency tag [H] = billing." },
+
+    later:{ n:"8", kind:"later", title:"Later — POST-v1.0", body:
+      "NOT STARTED, and intentionally deferred to after the core v1.0 slices: notifications (via Apple's push service), the settings surface, an audit feed, and signature-obscuring polish (refining the look of the blur/icon used to hide a face). The catch-all bucket of nice-to-haves that don't gate launch." },
+
+    stream:{ n:"9", kind:"later", title:"myClick Streaming — POST-v1.0 (draft)", body:
+      "DRAFT, post-v1.0. The parent-side return path: obscured photos of YOUR child stream back into a private, E2EE (end-to-end encrypted) in-app gallery, so a parent who wasn't holding the camera still receives the shots of their own kid. Its sibling name myClick Pass is the product name for the opt-in / recognition-sharing flow a family turns on to participate. GATED on the social foundation — it cannot exist until Slices 2 (backend), 3 (crypto) and 4 (Clicks + group key) are built, because it rides the same accounts, E2EE and per-Click group key. The dashed edge A1 marks that gate." },
+
+    /* ---- connector reference edges: solid flow F#, dashed dependency A# ---- */
+    F1: { n:"F1", edge:true, title:"flow F1 · Slice 1 → Slice 1.5", body:
+      "Solid flow edge (green — between built slices). The recognition spike (1) is the base the rigorous capture pipeline (1.5) is built on top of." },
+    F2: { n:"F2", edge:true, title:"flow F2 · Slice 1.5 → Slice 2", body:
+      "Solid flow edge — the seam between the built camera (Phase A) and the not-yet-started social foundation (Phase B). After capture + review are solid, the next build is the backend. Gold-to-blue: leaving the active slice, into the next phase." },
+    F3: { n:"F3", edge:true, title:"flow F3 · Slice 2 → Slice 3", body:
+      "Solid flow edge (blue — the not-yet-built spine). With accounts + the server in place, the crypto core can encrypt what's stored." },
+    F4: { n:"F4", edge:true, title:"flow F4 · Slice 3 → Slice 4", body:
+      "Solid flow edge. With E2EE (end-to-end encryption) in place, the per-Click group key (the keystone, Slice 4) can be distributed and rotated safely." },
+    F5: { n:"F5", edge:true, title:"flow F5 · Slice 4 → Slice 5", body:
+      "Solid flow edge. With Clicks + membership built, premises can scope which Clicks are active where." },
+    F6: { n:"F6", edge:true, title:"flow F6 · Slice 5 → Slice 6", body:
+      "Solid flow edge. With the social + premises model in place, Mode B batch import (the school workflow) can pick a Click context and obscure a whole shoot." },
+    F7: { n:"F7", edge:true, title:"flow F7 · Slice 6 → Slice 7", body:
+      "Solid flow edge. With the product complete end-to-end, licences + billing turn it into revenue." },
+    F8: { n:"F8", edge:true, title:"flow F8 · Slice 7 → Later", body:
+      "Solid flow edge (muted dashed — crossing into Phase C, post-v1.0). After the v1.0 slices, the Later bucket (notifications, settings, audit feed, polish) follows." },
+
+    A1: { n:"A1", edge:true, title:"access A1 · myClick Streaming → Slice 4 (the gate)", body:
+      "Dashed DEPENDENCY edge. myClick Streaming (9) is gated on the social foundation — it depends on Slices 2 (backend), 3 (crypto) and 4 (Clicks + group key), drawn here as a single dependency back to the keystone Slice 4. Streaming rides the same accounts, the same E2EE (end-to-end encryption) and the same per-Click group key, so none of it can be built until those slices exist." }
+  };
+
+  /* ============================================================
+     2) HOVER TOOLTIP SYSTEM — positioned HTML div (not SVG <title>).
+        Reads screen-space cursor coords (clientX/Y), which already
+        reflect the viewport transform — so hover + placement stay
+        correct at any zoom or pan.
+     ============================================================ */
+  var tip = document.getElementById('tip');
+  var current = null;
+
+  function showTip(key, evt){
+    var data = TIPS[key];
+    if(!data){ return; }
+    var numClass = 'num' + (data.edge ? ' edge' : '');
+    var numHtml = data.n ? '<span class="'+numClass+'">'+escapeHtml(data.n)+'</span>' : '';
+    var kindCls = data.kind ? ' kind-' + data.kind : '';
+    tip.className = 'show' + kindCls;
+    tip.innerHTML =
+      '<div class="tt-title">'+numHtml+escapeHtml(data.title)+'</div>'+
+      '<div class="tt-body">'+escapeHtml(data.body)+'</div>';
+    tip.setAttribute('aria-hidden','false');
+    positionTip(evt);
+  }
+  function hideTip(){
+    tip.className = '';
+    tip.setAttribute('aria-hidden','true');
+    current = null;
+  }
+  function positionTip(evt){
+    var pad = 16;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = evt.clientX + 18;
+    var y = evt.clientY + 18;
+    if(x + tw + pad > window.innerWidth){ x = evt.clientX - tw - 18; }
+    if(x < pad){ x = pad; }
+    if(y + th + pad > window.innerHeight){ y = evt.clientY - th - 18; }
+    if(y < pad){ y = pad; }
+    tip.style.left = x + 'px';
+    tip.style.top  = y + 'px';
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+
+  // Shared wiring for any element that carries a data-tip key (nodes + edges + badges).
+  function wireTip(el, key, role){
+    el.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
+    el.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
+    el.addEventListener('mouseleave', hideTip);
+    el.setAttribute('tabindex','0');
+    el.setAttribute('role', role || 'img');
+    var d = TIPS[key];
+    if(d){ el.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
+    el.addEventListener('focus', function(){
+      var r = el.getBoundingClientRect();
+      showTip(key, { clientX:r.left + r.width/2, clientY:r.top + r.height/2 });
+    });
+    el.addEventListener('blur', hideTip);
+  }
+
+  var svg = document.getElementById('diagram');
+  var groups = svg.querySelectorAll('g.node-g');
+  Array.prototype.forEach.call(groups, function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
+  });
+
+  /* ============================================================
+     3) CONNECTOR REFERENCE BADGES
+        Every routed connector (solid flow F#, dashed dependency A#)
+        gets a small SQUARE badge at a clear point on the path so it
+        reads distinctly from the ROUND step badges. Computed from the
+        ORIGINAL path geometry, BEFORE the line-jump pass rebuilds "d".
+     ============================================================ */
+  var badgeLayer = document.getElementById('edgeBadges');
+
+  function parsePts(d){
+    var pts = [];
+    var re = /([ML])\s*(-?\d+(?:\.\d+)?)[ ,]+(-?\d+(?:\.\d+)?)/g, m;
+    while((m = re.exec(d))){ pts.push({x:parseFloat(m[2]), y:parseFloat(m[3])}); }
+    return pts;
+  }
+  function segsOf(pts){
+    var segs = [];
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      if(Math.abs(a.x-b.x) < 0.01 || Math.abs(a.y-b.y) < 0.01){
+        segs.push({a:a, b:b,
+          horiz: Math.abs(a.y-b.y) < 0.01,
+          vert:  Math.abs(a.x-b.x) < 0.01});
+      }
+    }
+    return segs;
+  }
+  function badgeAnchor(pts){
+    var segs = segsOf(pts);
+    if(!segs.length){
+      var a0 = pts[0], b0 = pts[pts.length-1];
+      return { x:(a0.x+b0.x)/2, y:(a0.y+b0.y)/2 };
+    }
+    var best = segs[0], bestLen = -1;
+    segs.forEach(function(s){
+      var len = s.horiz ? Math.abs(s.b.x-s.a.x) : Math.abs(s.b.y-s.a.y);
+      if(len > bestLen){ bestLen = len; best = s; }
+    });
+    return { x:(best.a.x+best.b.x)/2, y:(best.a.y+best.b.y)/2 };
+  }
+
+  var EDGE_W = 19, EDGE_H = 15;
+
+  function makeEdgeBadge(p, label, isFlow, tipKey){
+    var g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','edge-g');
+    g.setAttribute('data-tip', tipKey);
+    var rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x', (p.x - EDGE_W/2).toFixed(1));
+    rect.setAttribute('y', (p.y - EDGE_H/2).toFixed(1));
+    rect.setAttribute('width', EDGE_W);
+    rect.setAttribute('height', EDGE_H);
+    rect.setAttribute('rx', 3);
+    rect.setAttribute('class', 'ebadge-bg ' + (isFlow ? 'ebadge-flow' : 'ebadge-acc'));
+    var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + 3.5).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('class', 'ebt ' + (isFlow ? 'ebt-flow' : 'ebt-acc'));
+    txt.textContent = label;
+    g.appendChild(rect);
+    g.appendChild(txt);
+    return g;
+  }
+
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p){
+      var label = p.getAttribute('data-edge');
+      var tipKey = p.getAttribute('data-tip');
+      if(!label){ return; }
+      var isFlow = p.classList.contains('flowedge');
+      var pts = parsePts(p.getAttribute('d'));
+      var anchor = badgeAnchor(pts);
+      var badge = makeEdgeBadge(anchor, label, isFlow, tipKey);
+      badgeLayer.appendChild(badge);
+      wireTip(badge, tipKey, 'img');
+    });
+
+  /* ============================================================
+     4) LINE-JUMPS — post-process every orthogonal connector.
+        Runs AFTER badges (it mutates each path's "d").
+     ============================================================ */
+  function crossHV(h, v){
+    var hx1 = Math.min(h.a.x, h.b.x), hx2 = Math.max(h.a.x, h.b.x);
+    var hy  = h.a.y;
+    var vy1 = Math.min(v.a.y, v.b.y), vy2 = Math.max(v.a.y, v.b.y);
+    var vx  = v.a.x;
+    var eps = 2;
+    var insideH = vx > hx1 + eps && vx < hx2 - eps;
+    var insideV = hy > vy1 + eps && hy < vy2 - eps;
+    if(insideH && insideV){ return {x:vx, y:hy}; }
+    return null;
+  }
+
+  var edges = [];
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p, idx){
+      var d = p.getAttribute('d');
+      var pts = parsePts(d);
+      edges.push({ el:p, idx:idx, pts:pts, segs:segsOf(pts) });
+    });
+
+  var R = 7;
+
+  edges.forEach(function(later){
+    var hops = [];
+    later.segs.forEach(function(ls, si){
+      edges.forEach(function(earlier){
+        if(earlier.idx >= later.idx){ return; }
+        earlier.segs.forEach(function(es){
+          var cp = null;
+          if(ls.horiz && es.vert){ cp = crossHV(ls, es); }
+          else if(ls.vert && es.horiz){ cp = crossHV(es, ls); }
+          if(cp){
+            var onH = ls.horiz && Math.abs(cp.y - ls.a.y) < 0.5 &&
+                      cp.x > Math.min(ls.a.x,ls.b.x)+0.5 && cp.x < Math.max(ls.a.x,ls.b.x)-0.5;
+            var onV = ls.vert && Math.abs(cp.x - ls.a.x) < 0.5 &&
+                      cp.y > Math.min(ls.a.y,ls.b.y)+0.5 && cp.y < Math.max(ls.a.y,ls.b.y)-0.5;
+            if(onH || onV){ hops.push({segIndex:si, point:cp, horiz:ls.horiz}); }
+          }
+        });
+      });
+    });
+    if(hops.length){ rebuildWithHops(later, hops); }
+  });
+
+  function rebuildWithHops(edge, hops){
+    var pts = edge.pts;
+    var bySeg = {};
+    hops.forEach(function(h){
+      (bySeg[h.segIndex] = bySeg[h.segIndex] || []).push(h);
+    });
+
+    var d = 'M' + fmt(pts[0]);
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      var segHops = bySeg[i];
+      if(!segHops || !segHops.length){
+        d += ' L' + fmt(b);
+        continue;
+      }
+      var horiz = Math.abs(a.y-b.y) < 0.01;
+      var dir = horiz ? Math.sign(b.x-a.x) : Math.sign(b.y-a.y);
+      var seen = {};
+      segHops = segHops.filter(function(h){
+        var k = Math.round(h.point.x)+','+Math.round(h.point.y);
+        if(seen[k]) return false; seen[k]=1; return true;
+      }).sort(function(p,q){
+        return horiz ? (p.point.x-q.point.x)*dir : (p.point.y-q.point.y)*dir;
+      });
+      segHops.forEach(function(h){
+        if(horiz){
+          var preX = h.point.x - dir*R;
+          var postX = h.point.x + dir*R;
+          d += ' L' + fmt({x:preX, y:a.y});
+          var sweep = dir > 0 ? 1 : 0;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + fmt({x:postX, y:a.y});
+        } else {
+          var preY = h.point.y - dir*R;
+          var postY = h.point.y + dir*R;
+          d += ' L' + fmt({x:a.x, y:preY});
+          var sweepV = dir > 0 ? 0 : 1;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweepV + ' ' + fmt({x:a.x, y:postY});
+        }
+      });
+      d += ' L' + fmt(b);
+    }
+    edge.el.setAttribute('d', d);
+  }
+  function fmt(p){ return (Math.round(p.x*100)/100) + ',' + (Math.round(p.y*100)/100); }
+
+  /* ============================================================
+     5) PAN + ZOOM — one transform on #viewport: translate(tx,ty) scale(s).
+     ============================================================ */
+  var viewport = document.getElementById('viewport');
+  var zoomLevelEl = document.getElementById('zoomLevel');
+
+  var VB_W = 1200, VB_H = 1320;
+  var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
+  var state = { s:1, tx:0, ty:0 };
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function applyTransform(){
+    viewport.setAttribute('transform',
+      'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
+    zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
+    svg.setAttribute('aria-label',
+      'myClick build roadmap. Zoom ' + Math.round(state.s*100) + ' percent.');
+  }
+  function r2(n){ return Math.round(n*100)/100; }
+  function r4(n){ return Math.round(n*10000)/10000; }
+
+  function clientToUser(clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    var ux = (clientX - rect.left) / rect.width  * VB_W;
+    var uy = (clientY - rect.top)  / rect.height * VB_H;
+    return { x:(ux - state.tx) / state.s, y:(uy - state.ty) / state.s };
+  }
+
+  function zoomBy(factor, clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    if(clientX == null){ clientX = rect.left + rect.width/2; }
+    if(clientY == null){ clientY = rect.top  + rect.height/2; }
+    var fx = (clientX - rect.left) / rect.width  * VB_W;
+    var fy = (clientY - rect.top)  / rect.height * VB_H;
+    var newS = clamp(state.s * factor, MIN_S, MAX_S);
+    if(newS === state.s){ return; }
+    var cx = (fx - state.tx) / state.s;
+    var cy = (fy - state.ty) / state.s;
+    state.tx = fx - cx * newS;
+    state.ty = fy - cy * newS;
+    state.s  = newS;
+    applyTransform();
+  }
+
+  function resetView(){
+    state.s = 1; state.tx = 0; state.ty = 0;
+    applyTransform();
+  }
+
+  document.getElementById('zoomIn').addEventListener('click', function(){ zoomBy(STEP); });
+  document.getElementById('zoomOut').addEventListener('click', function(){ zoomBy(1/STEP); });
+  document.getElementById('zoomReset').addEventListener('click', resetView);
+
+  svg.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? STEP : 1/STEP;
+    factor = Math.pow(factor, Math.min(1, Math.abs(e.deltaY)/100 + 0.25));
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive:false });
+
+  /* ============================================================
+     6) DRAG-TO-PAN
+     ============================================================ */
+  var panning = false, panStart = null, moved = false;
+
+  svg.classList.add('grab');
+
+  function isInteractive(target){
+    return !!(target.closest && (target.closest('g.node-g') || target.closest('g.edge-g')));
+  }
+
+  svg.addEventListener('pointerdown', function(e){
+    if(e.button !== 0) return;
+    if(isInteractive(e.target)) return;
+    panning = true; moved = false;
+    panStart = { x:e.clientX, y:e.clientY, tx:state.tx, ty:state.ty };
+    svg.classList.add('grabbing');
+    svg.classList.remove('grab');
+    hideTip();
+    try { svg.setPointerCapture(e.pointerId); } catch(_){}
+  });
+
+  svg.addEventListener('pointermove', function(e){
+    if(!panning) return;
+    var rect = svg.getBoundingClientRect();
+    var dx = (e.clientX - panStart.x) / rect.width  * VB_W;
+    var dy = (e.clientY - panStart.y) / rect.height * VB_H;
+    if(Math.abs(e.clientX-panStart.x) + Math.abs(e.clientY-panStart.y) > 3){ moved = true; }
+    state.tx = panStart.tx + dx;
+    state.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  function endPan(e){
+    if(!panning) return;
+    panning = false;
+    svg.classList.remove('grabbing');
+    svg.classList.add('grab');
+    try { svg.releasePointerCapture(e.pointerId); } catch(_){}
+  }
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+  svg.addEventListener('pointerleave', function(e){ if(panning) endPan(e); });
+
+  svg.setAttribute('tabindex','0');
+  svg.addEventListener('keydown', function(e){
+    var pan = 40;
+    if(e.key === '+' || e.key === '='){ zoomBy(STEP); e.preventDefault(); }
+    else if(e.key === '-' || e.key === '_'){ zoomBy(1/STEP); e.preventDefault(); }
+    else if(e.key === '0'){ resetView(); e.preventDefault(); }
+    else if(e.key === 'ArrowLeft'){ state.tx += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowRight'){ state.tx -= pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowUp'){ state.ty += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowDown'){ state.ty -= pan; applyTransform(); e.preventDefault(); }
+  });
+
+  applyTransform();
+
+})();
+</script>
+</body>
+</html>
