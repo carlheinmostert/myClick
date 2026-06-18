@@ -9,7 +9,8 @@
 5. [Migration files](#migration-files)
 6. [Naming and type conventions](#naming-and-type-conventions)
 7. [Assumptions where the spec was silent](#assumptions-where-the-spec-was-silent)
-8. [What later phases add (2b/2c/2d)](#what-later-phases-add-2b2c2d)
+8. [Auth in v1 (email magic link)](#auth-in-v1-email-magic-link)
+9. [What later phases add (2b/2c/2d)](#what-later-phases-add-2b2c2d)
 
 ---
 
@@ -127,6 +128,7 @@ column CHECK. They are documented at the relevant table and enforced in the RPCs
 | [`0009_key_distribution.sql`](migrations/0009_key_distribution.sql) | data-model.md §7.7 | Family 6 (key-distribution storage port) RPCs `[P]`; opaque bytea in/out |
 | [`0010_licences_billing.sql`](migrations/0010_licences_billing.sql) | data-model.md §7.8 | Family 7 (licences/billing) RPCs |
 | [`0011_approvals_audit.sql`](migrations/0011_approvals_audit.sql) | data-model.md §7.9, §7.1 | Family 8 (approvals/audit) RPCs + the `audit_log` table |
+| [`0012_auth_wiring.sql`](migrations/0012_auth_wiring.sql) | data-model.md §8.4 | Auth wiring (2c): FK `account.id` → `auth.users(id)` `ON DELETE CASCADE`; drops the `gen_random_uuid()` default on `account.id` (it must equal `auth.uid()`). No RPCs, no RLS policies. |
 
 The schema files (`0001`-`0004`) each end by enabling RLS on the tables they
 create; `0011` does the same for the `audit_log` table it adds. The RPC files
@@ -166,10 +168,66 @@ Recorded inline in the migration comments and gathered here:
 3. **`account.licence_state`** (§3.1) — kept as a denormalised `text` convenience
    stamp; the authoritative entitlement lives in `subscription`/`licence`.
    Nullable until the RPC layer computes it.
-4. **No FK from `account` to `auth.users`** — auth wiring is Phase 2c; the link
-   (`auth.uid()` → `account.id`, §8.4) is added then.
+4. **FK from `account` to `auth.users`** — added in Phase 2c (`0012`). The link
+   (`auth.uid()` → `account.id`, §8.4) is now `account.id` → `auth.users(id)`
+   `ON DELETE CASCADE`, and the `gen_random_uuid()` default on `account.id` is
+   dropped (the id must equal `auth.uid()`, set by `create_account`). See
+   [Auth in v1](#auth-in-v1-email-magic-link).
 5. **`subscription.provider` value `apple_iap`** — the spec writes the value as
    `apple_iap` (§6.1); used verbatim.
+
+## Auth in v1 (email magic link)
+
+v1 authentication is **Supabase email magic link only** (data-model.md §8.4).
+There are no federated logins, so App Store Review Guideline 4.8 does not apply.
+Inside an RPC, `auth.uid()` resolves to `account_id`.
+
+### The v1 auth flow
+
+1. The client calls `supabase.auth.signInWithOtp({ email })`. Supabase emails a
+   magic link (a one-time link / OTP).
+2. On **first** sign-in via that link, GoTrue mints the `auth.users` row for that
+   email and issues a JWT whose `sub` claim is the new user's UUID.
+3. The client calls **`create_account(auth_ref, identity_pubkey)`** (the explicit
+   provisioning entry point). Inside it, `account.id := auth.uid()` (= the JWT
+   `sub`), and the FK to `auth.users(id)` is satisfied because step 2 created that
+   row. `create_account` also mints the account's `free_personal` licence and is
+   idempotent, so a repeat call is a safe no-op.
+
+There is **no auto-provision trigger** on `auth.users`: provisioning is a
+deliberate client action, matching §8.4. (The auth row appearing does not, by
+itself, create an `account` row.)
+
+### What the FK guarantees (and the delete semantics)
+
+`0012` adds `account.id` → `auth.users(id)` `ON DELETE CASCADE` and drops the
+`gen_random_uuid()` default on `account.id`:
+
+- **Every account is backed by a real auth user** — `create_account` cannot mint
+  an `account` for a `sub` that has no `auth.users` row (it fails on the FK).
+- **`ON DELETE CASCADE` is the right-to-erasure hard-delete path.**
+  `close_account()` is a **soft** delete (stamps `closed_at`; a 30-day grace
+  precedes erasure) and never touches `auth.users`, so the cascade does not fire
+  during the grace window. The **hard** delete is performed by deleting the
+  `auth.users` row; the cascade then removes `public.account`, which in turn
+  cascades through the existing 2a ownership FKs (memberships, guardianships,
+  licences, embeddings, …), cleaning up every dependent application and crypto
+  artifact in one shot.
+
+### Config that needs the Supabase dashboard for PRODUCTION (Carl's gate)
+
+These are **dashboard / project-config** items, not migrations — they are **not**
+applied here and must be set by Carl on the production project before launch:
+
+- **Custom SMTP provider** for magic-link deliverability (the built-in email
+  sender is rate-limited and not for production volume).
+- **Site URL + redirect-URL allow-list** so magic links return to the app's
+  deep-link / universal-link target.
+- **The magic-link email template** (sender, subject, body — founder voice).
+
+> **Dev/staging needs none of the above to test.** Supabase's built-in
+> (rate-limited) email sender works out of the box, so the flow above can be
+> exercised on staging without any SMTP/redirect/template configuration.
 
 ## What later phases add (2b/2c/2d)
 
@@ -192,8 +250,13 @@ Recorded inline in the migration comments and gathered here:
   option is to move the RPCs into a dedicated non-exposed schema (e.g. `api`) and
   expose only thin wrappers; tracked as a 2c/hardening item, not in 2b scope.
   The `function_search_path_mutable` advisor shows **zero** findings.
-- **2c — auth wiring.** Supabase email magic-link auth, the `auth.users` ↔
-  `account` link, and `auth.uid()` resolution inside RPCs (§8.4).
+- **2c — auth wiring. _Built_ in migration `0012`.** The `auth.users` ↔
+  `account` FK (`ON DELETE CASCADE`), the dropped `gen_random_uuid()` default on
+  `account.id`, and the documented email-magic-link flow (§8.4). `auth.uid()`
+  resolution inside RPCs already shipped in 2b (`create_account` sets
+  `account.id := auth.uid()`). See [Auth in v1](#auth-in-v1-email-magic-link).
+  The production-only dashboard config (SMTP, redirect allow-list, email
+  template) is Carl's gate, listed there.
 - **2d — the Storage Port adapter (Swift).** The client-side adapter that
   satisfies the protocol's abstract Storage Port by calling the family-6
   key-distribution RPCs, plus the app-domain client calls. This is where Swift
