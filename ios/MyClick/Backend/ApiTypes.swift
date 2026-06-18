@@ -37,6 +37,35 @@ enum WrappedUnder: String, Codable, Sendable {
     case groupKey = "group_key"
 }
 
+/// `public.subscription_provider` (0004). Where a subscription was bought.
+enum SubscriptionProvider: String, Codable, Sendable {
+    case appleIAP = "apple_iap"
+    case web
+    case invoice
+}
+
+// MARK: - GeoJSON polygon (opaque-ish jsonb the premises RPCs carry)
+
+/// A GeoJSON Polygon, the jsonb shape `premises.polygon` holds (0003 / 0008).
+///
+/// The server stores it verbatim — there is **no** server-side geo engine in v1;
+/// point-in-polygon runs on-device (data-model.md §5.1). So this type only has to
+/// round-trip the standard GeoJSON Polygon shape the client produces:
+/// `{ "type": "Polygon", "coordinates": [[[lon, lat], …]] }`. The outer array is the
+/// list of linear rings (first = exterior, rest = holes); each ring is a list of
+/// `[longitude, latitude]` pairs.
+struct GeoJSONPolygon: Codable, Sendable, Equatable {
+    /// Always `"Polygon"` for this type; fixed so callers can't mis-tag the geometry.
+    var type: String
+    /// Rings of `[longitude, latitude]` coordinate pairs (exterior ring first).
+    var coordinates: [[[Double]]]
+
+    init(coordinates: [[[Double]]]) {
+        self.type = "Polygon"
+        self.coordinates = coordinates
+    }
+}
+
 // MARK: - Family 1: Account and identity
 
 struct CreateAccountParams: Encodable, Sendable {
@@ -260,5 +289,589 @@ struct RosterCiphertextRow: Decodable, Sendable {
         case modelVersion = "model_version"
         case groupKeyVersionID = "group_key_version_id"
         case wrappedContentKeyBase64 = "wrapped_content_key"
+    }
+}
+
+// =====================================================================================
+// MARK: - 2d follow-up: remaining RPC params + DTOs (data-model.md §7; migrations 0006–0011)
+// =====================================================================================
+//
+// Same conventions as above: CodingKeys map camelCase → the `p_`-prefixed snake_case
+// params; enums serialise as their Postgres labels; ciphertext / wrapped keys cross as
+// base64 `String`; nested jsonb-array elements use bare (un-prefixed) field names because
+// they are object fields, not RPC parameters.
+
+// MARK: - Family 1 remainder: account data export
+
+// `export_my_data()` takes no params and returns `jsonb`. It needs no Params struct;
+// `ApiClient.exportMyData()` decodes the opaque object into `ExportedAccountData` below.
+
+/// The opaque `jsonb` blob `export_my_data` returns (0006). Its internal shape is owned
+/// by the RPC (a POPIA/GDPR data-subject export); the client carries it verbatim, so we
+/// model it as a passthrough JSON value rather than pinning a schema that lives server-side.
+typealias ExportedAccountData = JSONValue
+
+// MARK: - Family 2 remainder: person + guardianship lifecycle
+
+struct UpdatePersonParams: Encodable, Sendable {
+    var personID: UUID
+    /// New display name. `nil` leaves it unchanged (the RPC defaults the arg to null).
+    var displayName: String?
+    /// New age band. `nil` leaves it unchanged.
+    var ageBand: AgeBand?
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+        case displayName = "p_display_name"
+        case ageBand = "p_age_band"
+    }
+
+    init(personID: UUID, displayName: String? = nil, ageBand: AgeBand? = nil) {
+        self.personID = personID
+        self.displayName = displayName
+        self.ageBand = ageBand
+    }
+}
+
+struct ProposeGuardianParams: Encodable, Sendable {
+    var personID: UUID
+    /// The account being invited to co-guardian the person. Half of a two-sided grant.
+    var accountID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+        case accountID = "p_account_id"
+    }
+}
+
+struct AcceptGuardianParams: Encodable, Sendable {
+    var personID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+    }
+}
+
+struct HandoverPersonParams: Encodable, Sendable {
+    var personID: UUID
+    /// The account that becomes the person's new primary guardian.
+    var newAccountID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+        case newAccountID = "p_new_account_id"
+    }
+}
+
+struct SetBiometricPauseParams: Encodable, Sendable {
+    var personID: UUID
+    /// Optional free-text reason recorded with the pause.
+    var reason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+        case reason = "p_reason"
+    }
+
+    init(personID: UUID, reason: String? = nil) {
+        self.personID = personID
+        self.reason = reason
+    }
+}
+
+// MARK: - Family 3 remainder: click governance
+
+struct UpdateClickParams: Encodable, Sendable {
+    var clickID: UUID
+    /// New name. `nil` leaves it unchanged.
+    var name: String?
+    /// New category. `nil` leaves it unchanged.
+    var category: ClickCategory?
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case name = "p_name"
+        case category = "p_category"
+    }
+
+    init(clickID: UUID, name: String? = nil, category: ClickCategory? = nil) {
+        self.clickID = clickID
+        self.name = name
+        self.category = category
+    }
+}
+
+struct SetAdminParams: Encodable, Sendable {
+    var clickID: UUID
+    var accountID: UUID
+    /// Whether the member becomes (true) or loses (false) governance rights.
+    var isAdmin: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case accountID = "p_account_id"
+        case isAdmin = "p_is_admin"
+    }
+}
+
+struct RemoveMemberParams: Encodable, Sendable {
+    var clickID: UUID
+    var accountID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case accountID = "p_account_id"
+    }
+}
+
+// `leave_click(p_click_id)`, `archive_click(p_click_id)`, `delete_click(p_click_id)` all
+// take just a click id — they reuse `FetchClickParams` (`p_click_id`), defined above.
+
+// MARK: - Family 4 remainder: opt-in rejection / opt-out
+
+struct RejectOptinParams: Encodable, Sendable {
+    var optinID: UUID
+    /// Optional free-text reason recorded with the rejection.
+    var reason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case optinID = "p_optin_id"
+        case reason = "p_reason"
+    }
+
+    init(optinID: UUID, reason: String? = nil) {
+        self.optinID = optinID
+        self.reason = reason
+    }
+}
+
+struct OptOutPersonParams: Encodable, Sendable {
+    var clickID: UUID
+    var personID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case personID = "p_person_id"
+    }
+}
+
+// MARK: - Family 5: premises (0008)
+
+struct AddPremisesParams: Encodable, Sendable {
+    var clickID: UUID
+    var label: String
+    /// The GeoJSON polygon; carried verbatim into the `polygon` jsonb column.
+    var polygon: GeoJSONPolygon
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case label = "p_label"
+        case polygon = "p_polygon"
+    }
+}
+
+struct AddEventPremisesParams: Encodable, Sendable {
+    var clickID: UUID
+    var label: String
+    var polygon: GeoJSONPolygon
+    var startAt: Date
+    var endAt: Date
+    /// Optional notification copy dispatched to parents by the notification layer.
+    var notifyCopy: String?
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case label = "p_label"
+        case polygon = "p_polygon"
+        case startAt = "p_start_at"
+        case endAt = "p_end_at"
+        case notifyCopy = "p_notify_copy"
+    }
+
+    init(clickID: UUID, label: String, polygon: GeoJSONPolygon,
+         startAt: Date, endAt: Date, notifyCopy: String? = nil) {
+        self.clickID = clickID
+        self.label = label
+        self.polygon = polygon
+        self.startAt = startAt
+        self.endAt = endAt
+        self.notifyCopy = notifyCopy
+    }
+}
+
+struct ExtendEventParams: Encodable, Sendable {
+    var premisesID: UUID
+    var newEndAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case premisesID = "p_premises_id"
+        case newEndAt = "p_new_end_at"
+    }
+}
+
+struct UpdatePremisesParams: Encodable, Sendable {
+    var premisesID: UUID
+    /// New label. `nil` leaves it unchanged.
+    var label: String?
+    /// New polygon. `nil` leaves it unchanged.
+    var polygon: GeoJSONPolygon?
+
+    enum CodingKeys: String, CodingKey {
+        case premisesID = "p_premises_id"
+        case label = "p_label"
+        case polygon = "p_polygon"
+    }
+
+    init(premisesID: UUID, label: String? = nil, polygon: GeoJSONPolygon? = nil) {
+        self.premisesID = premisesID
+        self.label = label
+        self.polygon = polygon
+    }
+}
+
+struct DeletePremisesParams: Encodable, Sendable {
+    var premisesID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case premisesID = "p_premises_id"
+    }
+}
+
+struct EventExcludePersonParams: Encodable, Sendable {
+    var premisesID: UUID
+    var personID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case premisesID = "p_premises_id"
+        case personID = "p_person_id"
+    }
+}
+
+// MARK: - Family 6 remainder: content-key wraps, rotation, pubkey fetch (0009)
+
+/// One element of `put_content_key_wraps`'s `wraps[]` jsonb array (0009). A vault wrap
+/// carries `wrappedUnder == .vaultKey` and **no** `groupKeyVersionID`; a group wrap
+/// carries `.groupKey` **and** a `groupKeyVersionID`. The RPC raises if that invariant
+/// is violated, so callers construct via the two factory helpers.
+struct ContentKeyWrap: Encodable, Sendable {
+    var wrappedUnder: WrappedUnder
+    /// Required for a group-key wrap; must be absent for a vault-key wrap.
+    var groupKeyVersionID: UUID?
+    /// The person's content key sealed under the chosen key, base64.
+    var wrappedContentKeyBase64: String
+
+    enum CodingKeys: String, CodingKey {
+        case wrappedUnder = "wrapped_under"
+        case groupKeyVersionID = "group_key_version_id"
+        case wrappedContentKeyBase64 = "wrapped_content_key"
+    }
+
+    /// A wrap sealed under the person's vault key (no group-key version).
+    static func vault(wrappedContentKeyBase64: String) -> ContentKeyWrap {
+        ContentKeyWrap(wrappedUnder: .vaultKey, groupKeyVersionID: nil,
+                       wrappedContentKeyBase64: wrappedContentKeyBase64)
+    }
+
+    /// A wrap sealed under a specific Click group-key version.
+    static func group(versionID: UUID, wrappedContentKeyBase64: String) -> ContentKeyWrap {
+        ContentKeyWrap(wrappedUnder: .groupKey, groupKeyVersionID: versionID,
+                       wrappedContentKeyBase64: wrappedContentKeyBase64)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(wrappedUnder, forKey: .wrappedUnder)
+        // Omit the group-key version for a vault wrap (the RPC rejects a stray value).
+        try c.encodeIfPresent(groupKeyVersionID, forKey: .groupKeyVersionID)
+        try c.encode(wrappedContentKeyBase64, forKey: .wrappedContentKeyBase64)
+    }
+}
+
+struct PutContentKeyWrapsParams: Encodable, Sendable {
+    var personID: UUID
+    var wraps: [ContentKeyWrap]
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+        case wraps = "p_wraps"
+    }
+}
+
+/// One element of `rotate_group_key`'s `rewrapped_content_keys[]` jsonb array (0009).
+/// The wrap is always under the *new* group-key version, so only the person id and the
+/// re-wrapped key travel (the version is implied by the rotation).
+struct RewrappedContentKey: Encodable, Sendable {
+    var personID: UUID
+    /// The person's content key re-sealed under the new group-key version, base64.
+    var wrappedContentKeyBase64: String
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "person_id"
+        case wrappedContentKeyBase64 = "wrapped_content_key"
+    }
+}
+
+struct RotateGroupKeyParams: Encodable, Sendable {
+    var clickID: UUID
+    /// The version the caller believes is current (optimistic-concurrency guard).
+    var expectedVersion: Int
+    /// The new version to install (must be `expectedVersion + 1`, enforced server-side).
+    var newVersion: Int
+    /// The new-version group-key wrap per remaining member.
+    var memberWraps: [MemberWrap]
+    /// Roster content keys re-wrapped under the new version (carry-over). May be empty.
+    var rewrappedContentKeys: [RewrappedContentKey]
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case expectedVersion = "p_expected_version"
+        case newVersion = "p_new_version"
+        case memberWraps = "p_member_wraps"
+        case rewrappedContentKeys = "p_rewrapped_content_keys"
+    }
+
+    init(clickID: UUID, expectedVersion: Int, newVersion: Int,
+         memberWraps: [MemberWrap], rewrappedContentKeys: [RewrappedContentKey] = []) {
+        self.clickID = clickID
+        self.expectedVersion = expectedVersion
+        self.newVersion = newVersion
+        self.memberWraps = memberWraps
+        self.rewrappedContentKeys = rewrappedContentKeys
+    }
+}
+
+struct FetchAccountPubkeyParams: Encodable, Sendable {
+    var accountID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case accountID = "p_account_id"
+    }
+}
+
+// MARK: - Family 7: licences and billing (0010)
+
+struct SyncSubscriptionParams: Encodable, Sendable {
+    var provider: SubscriptionProvider
+    /// The provider's external reference (e.g. an Apple original transaction id).
+    var externalRef: String
+    var seats: Int
+    /// Optional tier label. `nil` lets the RPC default it.
+    var tier: String?
+    /// Optional renewal timestamp. `nil` leaves it unset.
+    var renewsAt: Date?
+    /// Optional trial-end timestamp. `nil` leaves it unset.
+    var trialEndsAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case provider = "p_provider"
+        case externalRef = "p_external_ref"
+        case seats = "p_seats"
+        case tier = "p_tier"
+        case renewsAt = "p_renews_at"
+        case trialEndsAt = "p_trial_ends_at"
+    }
+
+    init(provider: SubscriptionProvider, externalRef: String, seats: Int,
+         tier: String? = nil, renewsAt: Date? = nil, trialEndsAt: Date? = nil) {
+        self.provider = provider
+        self.externalRef = externalRef
+        self.seats = seats
+        self.tier = tier
+        self.renewsAt = renewsAt
+        self.trialEndsAt = trialEndsAt
+    }
+}
+
+struct AssignLicenceParams: Encodable, Sendable {
+    var licenceID: UUID
+    var assigneeAccountID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case licenceID = "p_licence_id"
+        case assigneeAccountID = "p_assignee_account_id"
+    }
+}
+
+struct AcceptLicenceParams: Encodable, Sendable {
+    var licenceID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case licenceID = "p_licence_id"
+    }
+}
+
+struct RevokeLicenceParams: Encodable, Sendable {
+    var licenceID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case licenceID = "p_licence_id"
+    }
+}
+
+struct TransferLicenceParams: Encodable, Sendable {
+    var licenceID: UUID
+    var newAssignee: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case licenceID = "p_licence_id"
+        case newAssignee = "p_new_assignee"
+    }
+}
+
+// MARK: - Family 8: approvals and audit (0011)
+
+struct BulkApproveParams: Encodable, Sendable {
+    /// The opt-in ids to approve in one batch (all must be in Clicks the caller admins).
+    var optinIDs: [UUID]
+
+    enum CodingKeys: String, CodingKey {
+        case optinIDs = "p_optin_ids"
+    }
+}
+
+struct BulkRejectParams: Encodable, Sendable {
+    var optinIDs: [UUID]
+    /// Optional free-text reason recorded with each rejection.
+    var reason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case optinIDs = "p_optin_ids"
+        case reason = "p_reason"
+    }
+
+    init(optinIDs: [UUID], reason: String? = nil) {
+        self.optinIDs = optinIDs
+        self.reason = reason
+    }
+}
+
+/// Optional filters for `fetch_audit_log`'s `p_filters` jsonb (0011). The RPC reads
+/// `action`, `since`, and `limit` out of the object; all are optional. We omit nil
+/// fields so the server falls back to its own defaults (e.g. limit 500).
+struct AuditLogFilters: Encodable, Sendable {
+    /// Restrict to one action label. `nil` → all actions.
+    var action: String?
+    /// Only entries at or after this instant. `nil` → no lower bound.
+    var since: Date?
+    /// Cap on rows returned. `nil` → the server default (500).
+    var limit: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case action
+        case since
+        case limit
+    }
+
+    init(action: String? = nil, since: Date? = nil, limit: Int? = nil) {
+        self.action = action
+        self.since = since
+        self.limit = limit
+    }
+}
+
+struct FetchAuditLogParams: Encodable, Sendable {
+    var clickID: UUID
+    var filters: AuditLogFilters
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case filters = "p_filters"
+    }
+
+    init(clickID: UUID, filters: AuditLogFilters = AuditLogFilters()) {
+        self.clickID = clickID
+        self.filters = filters
+    }
+}
+
+// MARK: - Family 8 row types (table-returning RPCs)
+
+/// One row of `get_pending_approvals` (0011). `outlierFlag` is a server-side placeholder
+/// (`false`) — outlier scoring is on-device, consistent with no server biometric.
+struct PendingApprovalRow: Decodable, Sendable {
+    let optinID: UUID
+    let personID: UUID
+    let displayName: String
+    let optedInAt: Date
+    let consentRef: String?
+    let outlierFlag: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case optinID = "optin_id"
+        case personID = "person_id"
+        case displayName = "display_name"
+        case optedInAt = "opted_in_at"
+        case consentRef = "consent_ref"
+        case outlierFlag = "outlier_flag"
+    }
+}
+
+/// One row of `fetch_audit_log` (0011). The audit feed is plaintext metadata only — no
+/// biometric content — gated to Click admins. `detail` is opaque jsonb.
+struct AuditLogRow: Decodable, Sendable {
+    let id: UUID
+    let actorID: UUID
+    let action: String
+    let targetKind: String?
+    let targetID: UUID?
+    /// Opaque per-action metadata; the RPC owns its shape, so we carry it as JSON.
+    let detail: JSONValue
+    let createdAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case actorID = "actor_id"
+        case action
+        case targetKind = "target_kind"
+        case targetID = "target_id"
+        case detail
+        case createdAt = "created_at"
+    }
+}
+
+// MARK: - JSONValue: a passthrough for opaque jsonb the layer only carries
+
+/// A minimal JSON value type for `jsonb` payloads whose internal shape is owned by the
+/// RPC (the `export_my_data` blob, an audit row's `detail`). Mirrors the layer's
+/// "carry the bytes, the core owns the meaning" philosophy: we round-trip the value
+/// without pinning a schema that lives server-side.
+enum JSONValue: Codable, Sendable, Equatable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() {
+            self = .null
+        } else if let b = try? c.decode(Bool.self) {
+            self = .bool(b)
+        } else if let n = try? c.decode(Double.self) {
+            self = .number(n)
+        } else if let s = try? c.decode(String.self) {
+            self = .string(s)
+        } else if let a = try? c.decode([JSONValue].self) {
+            self = .array(a)
+        } else if let o = try? c.decode([String: JSONValue].self) {
+            self = .object(o)
+        } else {
+            throw DecodingError.dataCorruptedError(
+                in: c, debugDescription: "unsupported JSON value")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .null: try c.encodeNil()
+        case .bool(let b): try c.encode(b)
+        case .number(let n): try c.encode(n)
+        case .string(let s): try c.encode(s)
+        case .array(let a): try c.encode(a)
+        case .object(let o): try c.encode(o)
+        }
     }
 }

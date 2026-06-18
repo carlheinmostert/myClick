@@ -13,13 +13,15 @@ import Supabase
 /// which the RPCs resolve to the calling account and gate on (`is_guardian`, `is_admin`,
 /// `is_member`, …). So app-domain calls do not pass the caller's own account id.
 ///
-/// **Coverage note (2d):** this wraps the *core* flows — account lifecycle, person /
-/// enrolment, click + invite/join, capture propose/accept, opt-in + approve, and the
-/// family-6 key-distribution storage port. The remaining RPCs (full premises CRUD,
-/// licences/billing, the approvals/audit family, co-guardian propose/accept, handover,
-/// rotation, `put_content_key_wraps`, `fetch_account_pubkey`) are marked
-/// `TODO(2d-follow-up)` below and listed in the phase report. They are mechanical
-/// additions following the exact same pattern.
+/// **Coverage (complete as of the 2d follow-up):** every `SECURITY DEFINER` RPC across
+/// families 1–8 (migrations 0006–0012) is wrapped here — account lifecycle + data
+/// export, person / enrolment + guardianship (propose/accept/handover/biometric pause),
+/// click + invite/join + governance (update/admin/leave/remove/archive/delete), capture
+/// propose/accept, opt-in + approve/reject/opt-out, premises CRUD + event lifecycle, the
+/// family-6 key-distribution storage port (store/distribute/fetch + content-key wraps,
+/// rotation, account pubkey), licences/billing, and the approvals/audit family. The audit
+/// log is append-only server-side; the client only reads it (`fetchAuditLog`) and exports
+/// the consent CSV — there is no client-side audit append.
 final class ApiClient {
     private let client: SupabaseClient
 
@@ -168,19 +170,299 @@ final class ApiClient {
         try await callTable("fetch_roster_ciphertext", params: FetchClickParams(clickID: clickID))
     }
 
-    // MARK: - TODO(2d-follow-up): remaining RPCs (mechanical, same pattern)
-    //
-    // Family 1: publish_identity_key (done), export_my_data() -> jsonb
-    // Family 2: propose_guardian/accept_guardian [2], update_person, handover_person [2],
-    //           set_biometric_pause
-    // Family 3: update_click, set_admin, leave_click, remove_member, archive_click,
-    //           delete_click
-    // Family 4: reject_optin, opt_out_person, event_exclude_person
-    // Family 5 (premises): add_premises, add_event_premises, extend_event,
-    //           update_premises, delete_premises
-    // Family 6: put_content_key_wraps, rotate_group_key, fetch_account_pubkey
-    // Family 7 (licences/billing): per 0010
-    // Family 8 (approvals/audit): per 0011 (note: audit is server-side; no client append)
+    // MARK: - Family 1 remainder: account data export (data-model.md §7.2)
+
+    /// Export the caller's full data subject record (POPIA/GDPR). Self-scoped; no params.
+    /// Returns the opaque `jsonb` blob the RPC assembles — its shape is owned server-side.
+    func exportMyData() async throws -> ExportedAccountData {
+        try await client.rpc("export_my_data").execute().value
+    }
+
+    // MARK: - Family 2 remainder: person + guardianship lifecycle (data-model.md §7.3)
+
+    /// Edit a person's display name and/or age band. Guardian-gated. `nil` args leave the
+    /// corresponding field unchanged.
+    func updatePerson(personID: UUID, displayName: String? = nil, ageBand: AgeBand? = nil) async throws {
+        try await callVoid(
+            "update_person",
+            params: UpdatePersonParams(personID: personID, displayName: displayName, ageBand: ageBand)
+        )
+    }
+
+    /// Propose a co-guardian for a person (the propose half of a two-sided grant).
+    /// Guardian-gated.
+    func proposeGuardian(personID: UUID, accountID: UUID) async throws {
+        try await callVoid(
+            "propose_guardian",
+            params: ProposeGuardianParams(personID: personID, accountID: accountID)
+        )
+    }
+
+    /// Accept a co-guardian invitation for oneself (the accept half). Mints the
+    /// guardianship row.
+    func acceptGuardian(personID: UUID) async throws {
+        try await callVoid("accept_guardian", params: AcceptGuardianParams(personID: personID))
+    }
+
+    /// Hand a person's primary guardianship to another account. Guardian-gated.
+    func handoverPerson(personID: UUID, newAccountID: UUID) async throws {
+        try await callVoid(
+            "handover_person",
+            params: HandoverPersonParams(personID: personID, newAccountID: newAccountID)
+        )
+    }
+
+    /// Pause (or record the reason for pausing) a person's biometric processing.
+    /// Guardian-gated.
+    func setBiometricPause(personID: UUID, reason: String? = nil) async throws {
+        try await callVoid(
+            "set_biometric_pause",
+            params: SetBiometricPauseParams(personID: personID, reason: reason)
+        )
+    }
+
+    // MARK: - Family 3 remainder: click governance (data-model.md §7.4)
+
+    /// Edit a Click's name and/or category. Admin-gated. `nil` args leave fields unchanged.
+    func updateClick(clickID: UUID, name: String? = nil, category: ClickCategory? = nil) async throws {
+        try await callVoid(
+            "update_click",
+            params: UpdateClickParams(clickID: clickID, name: name, category: category)
+        )
+    }
+
+    /// Grant or revoke a member's admin (governance) rights. Admin-gated.
+    func setAdmin(clickID: UUID, accountID: UUID, isAdmin: Bool) async throws {
+        try await callVoid(
+            "set_admin",
+            params: SetAdminParams(clickID: clickID, accountID: accountID, isAdmin: isAdmin)
+        )
+    }
+
+    /// Leave a Click oneself. Self-scoped to the caller's own membership.
+    func leaveClick(clickID: UUID) async throws {
+        try await callVoid("leave_click", params: FetchClickParams(clickID: clickID))
+    }
+
+    /// Remove another member from a Click. Admin-gated.
+    func removeMember(clickID: UUID, accountID: UUID) async throws {
+        try await callVoid(
+            "remove_member",
+            params: RemoveMemberParams(clickID: clickID, accountID: accountID)
+        )
+    }
+
+    /// Archive a Click (soft, reversible). Admin-gated.
+    func archiveClick(clickID: UUID) async throws {
+        try await callVoid("archive_click", params: FetchClickParams(clickID: clickID))
+    }
+
+    /// Delete a Click (hard). Admin-gated.
+    func deleteClick(clickID: UUID) async throws {
+        try await callVoid("delete_click", params: FetchClickParams(clickID: clickID))
+    }
+
+    // MARK: - Family 4 remainder: opt-in rejection / opt-out (data-model.md §7.5)
+
+    /// Admin rejects a pending opt-in. The accept half's negative path.
+    func rejectOptin(optinID: UUID, reason: String? = nil) async throws {
+        try await callVoid("reject_optin", params: RejectOptinParams(optinID: optinID, reason: reason))
+    }
+
+    /// A guardian opts a person back out of a Click (revokes recognition consent).
+    /// Guardian-gated.
+    func optOutPerson(clickID: UUID, personID: UUID) async throws {
+        try await callVoid(
+            "opt_out_person",
+            params: OptOutPersonParams(clickID: clickID, personID: personID)
+        )
+    }
+
+    // MARK: - Family 5: premises (data-model.md §7.6)
+
+    /// Add a permanent premises geofence to a Click. Admin-gated. Returns the premises id.
+    @discardableResult
+    func addPremises(clickID: UUID, label: String, polygon: GeoJSONPolygon) async throws -> UUID {
+        try await callReturning(
+            "add_premises",
+            params: AddPremisesParams(clickID: clickID, label: label, polygon: polygon)
+        )
+    }
+
+    /// Add a time-bounded event premises (fires parent notifications). Admin-gated.
+    /// Returns the premises id.
+    @discardableResult
+    func addEventPremises(
+        clickID: UUID,
+        label: String,
+        polygon: GeoJSONPolygon,
+        startAt: Date,
+        endAt: Date,
+        notifyCopy: String? = nil
+    ) async throws -> UUID {
+        try await callReturning(
+            "add_event_premises",
+            params: AddEventPremisesParams(
+                clickID: clickID, label: label, polygon: polygon,
+                startAt: startAt, endAt: endAt, notifyCopy: notifyCopy
+            )
+        )
+    }
+
+    /// Extend an event premises' end time. Admin-gated.
+    func extendEvent(premisesID: UUID, newEndAt: Date) async throws {
+        try await callVoid(
+            "extend_event",
+            params: ExtendEventParams(premisesID: premisesID, newEndAt: newEndAt)
+        )
+    }
+
+    /// Edit a premises' label and/or polygon. Admin-gated. `nil` args leave fields unchanged.
+    func updatePremises(premisesID: UUID, label: String? = nil, polygon: GeoJSONPolygon? = nil) async throws {
+        try await callVoid(
+            "update_premises",
+            params: UpdatePremisesParams(premisesID: premisesID, label: label, polygon: polygon)
+        )
+    }
+
+    /// Delete a premises geofence. Admin-gated.
+    func deletePremises(premisesID: UUID) async throws {
+        try await callVoid("delete_premises", params: DeletePremisesParams(premisesID: premisesID))
+    }
+
+    /// Exclude a specific person from an event premises' recognition. Admin-gated.
+    func eventExcludePerson(premisesID: UUID, personID: UUID) async throws {
+        try await callVoid(
+            "event_exclude_person",
+            params: EventExcludePersonParams(premisesID: premisesID, personID: personID)
+        )
+    }
+
+    // MARK: - Family 6 remainder: content-key wraps, rotation, pubkey (data-model.md §7.7) [P]
+
+    /// Store a person's content-key wraps (vault and/or group). Guardian-gated; upserts
+    /// each wrap in place. Returns the number of wraps written.
+    @discardableResult
+    func putContentKeyWraps(personID: UUID, wraps: [ContentKeyWrap]) async throws -> Int {
+        try await callReturning(
+            "put_content_key_wraps",
+            params: PutContentKeyWrapsParams(personID: personID, wraps: wraps)
+        )
+    }
+
+    /// Rotate a Click's group key with optimistic concurrency on `expectedVersion`
+    /// (PROTOCOL.md §6.5). Admin-gated. Installs `newVersion`, stores each member's new
+    /// wrap, and carries over any re-wrapped roster content keys. Returns the new
+    /// group-key-version id.
+    @discardableResult
+    func rotateGroupKey(
+        clickID: UUID,
+        expectedVersion: Int,
+        newVersion: Int,
+        memberWraps: [MemberWrap],
+        rewrappedContentKeys: [RewrappedContentKey] = []
+    ) async throws -> UUID {
+        try await callReturning(
+            "rotate_group_key",
+            params: RotateGroupKeyParams(
+                clickID: clickID,
+                expectedVersion: expectedVersion,
+                newVersion: newVersion,
+                memberWraps: memberWraps,
+                rewrappedContentKeys: rewrappedContentKeys
+            )
+        )
+    }
+
+    /// Fetch an account's identity public key (the wrap target; public by construction).
+    /// Returns base64, or `nil` if the account has not published a key yet.
+    func fetchAccountPubkey(accountID: UUID) async throws -> String? {
+        try await client.rpc(
+            "fetch_account_pubkey",
+            params: FetchAccountPubkeyParams(accountID: accountID)
+        ).execute().value
+    }
+
+    // MARK: - Family 7: licences and billing (data-model.md §7.8)
+
+    /// Reconcile a subscription from the billing provider (e.g. an Apple IAP receipt).
+    /// Idempotent on (provider, externalRef). Returns the subscription id.
+    @discardableResult
+    func syncSubscription(
+        provider: SubscriptionProvider,
+        externalRef: String,
+        seats: Int,
+        tier: String? = nil,
+        renewsAt: Date? = nil,
+        trialEndsAt: Date? = nil
+    ) async throws -> UUID {
+        try await callReturning(
+            "sync_subscription",
+            params: SyncSubscriptionParams(
+                provider: provider, externalRef: externalRef, seats: seats,
+                tier: tier, renewsAt: renewsAt, trialEndsAt: trialEndsAt
+            )
+        )
+    }
+
+    /// Offer a licence seat to another account (the propose half). Subscription-owner-gated.
+    func assignLicence(licenceID: UUID, assigneeAccountID: UUID) async throws {
+        try await callVoid(
+            "assign_licence",
+            params: AssignLicenceParams(licenceID: licenceID, assigneeAccountID: assigneeAccountID)
+        )
+    }
+
+    /// Accept a licence seat offered to oneself (the accept half).
+    func acceptLicence(licenceID: UUID) async throws {
+        try await callVoid("accept_licence", params: AcceptLicenceParams(licenceID: licenceID))
+    }
+
+    /// Revoke a licence seat. Subscription-owner-gated.
+    func revokeLicence(licenceID: UUID) async throws {
+        try await callVoid("revoke_licence", params: RevokeLicenceParams(licenceID: licenceID))
+    }
+
+    /// Transfer a licence seat to a different account. Subscription-owner-gated.
+    func transferLicence(licenceID: UUID, newAssignee: UUID) async throws {
+        try await callVoid(
+            "transfer_licence",
+            params: TransferLicenceParams(licenceID: licenceID, newAssignee: newAssignee)
+        )
+    }
+
+    // MARK: - Family 8: approvals and audit (data-model.md §7.9)
+
+    /// List a Click's pending opt-ins for the admin approval queue. Admin-gated.
+    /// `outlierFlag` is a server-side placeholder — outlier scoring is on-device.
+    func getPendingApprovals(clickID: UUID) async throws -> [PendingApprovalRow] {
+        try await callTable("get_pending_approvals", params: FetchClickParams(clickID: clickID))
+    }
+
+    /// Approve many opt-ins in one batch (all must be in Clicks the caller admins; a
+    /// foreign one aborts the whole batch). Returns the count approved.
+    @discardableResult
+    func bulkApprove(optinIDs: [UUID]) async throws -> Int {
+        try await callReturning("bulk_approve", params: BulkApproveParams(optinIDs: optinIDs))
+    }
+
+    /// Reject many opt-ins in one batch. Returns the count rejected.
+    @discardableResult
+    func bulkReject(optinIDs: [UUID], reason: String? = nil) async throws -> Int {
+        try await callReturning("bulk_reject", params: BulkRejectParams(optinIDs: optinIDs, reason: reason))
+    }
+
+    /// Fetch a Click's audit feed (plaintext metadata only) with optional filters.
+    /// Admin-gated. A table-returning RPC.
+    func fetchAuditLog(clickID: UUID, filters: AuditLogFilters = AuditLogFilters()) async throws -> [AuditLogRow] {
+        try await callTable("fetch_audit_log", params: FetchAuditLogParams(clickID: clickID, filters: filters))
+    }
+
+    /// Export a Click's consent record as CSV (the school compliance artefact).
+    /// Admin-gated. Returns the CSV text.
+    func exportClickConsentCSV(clickID: UUID) async throws -> String {
+        try await callReturning("export_click_consent_csv", params: FetchClickParams(clickID: clickID))
+    }
 
     // MARK: - RPC plumbing
 
