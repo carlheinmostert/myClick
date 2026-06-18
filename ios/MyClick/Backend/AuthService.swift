@@ -19,6 +19,16 @@ import Supabase
 /// `auth.uid()` inside every RPC resolves to this signed-in account, so the typed
 /// `ApiClient` calls automatically carry the principal — no account id is passed.
 final class AuthService {
+    /// The deep-link the magic link returns to, reopening the app.
+    ///
+    /// Matches the `myclick` URL scheme registered in `project.yml`'s
+    /// `CFBundleURLTypes` and the redirect URL configured on the production Supabase
+    /// project's dashboard (`Authentication > URL Configuration > Redirect URLs`).
+    /// `signIn` passes this by default, so the magic link always comes back to the
+    /// scheme the app actually catches in `onOpenURL`. This is the single place the
+    /// callback URL is spelled out in the app.
+    static let callbackURL = URL(string: "myclick://login-callback")!
+
     private let client: SupabaseClient
 
     init(client: SupabaseClient) {
@@ -28,11 +38,13 @@ final class AuthService {
     /// Request a magic link for `email`. Supabase emails a one-time link / OTP.
     ///
     /// `redirectTo` is the deep-link / universal-link the magic link should return to
-    /// (so the tap reopens the app). On staging the built-in (rate-limited) email
-    /// sender works with no SMTP/redirect/template configuration; production needs the
-    /// dashboard config Carl owns (supabase/README.md). Defaults to `nil` — Supabase's
-    /// configured Site URL is then used.
-    func signIn(email: String, redirectTo: URL? = nil) async throws {
+    /// (so the tap reopens the app). Defaults to ``callbackURL`` (`myclick://login-callback`)
+    /// — the registered URL scheme the app catches in `onOpenURL` and the redirect URL
+    /// configured on the production Supabase dashboard. Pass an explicit value only to
+    /// override (e.g. a test). The built-in (rate-limited) email sender works on staging
+    /// with no SMTP/template configuration; production needs the dashboard config Carl
+    /// owns (supabase/README.md).
+    func signIn(email: String, redirectTo: URL? = callbackURL) async throws {
         try await client.auth.signInWithOTP(email: email, redirectTo: redirectTo)
     }
 

@@ -27,13 +27,14 @@ final class BackendApiTypesTests: XCTestCase {
 
     // MARK: - Config pointer
 
-    func test_supabaseConfig_pointsAtStagingBranch() {
-        // The 2d client must point at the staging branch (gjwsgizrruxhviuffhqj) where the
-        // full RPC surface lives, until Carl promotes. If someone swaps the URL to
-        // production prematurely, isStagingBranch flips and this fails loudly.
-        XCTAssertEqual(SupabaseConfig.url.host, "gjwsgizrruxhviuffhqj.supabase.co")
-        XCTAssertTrue(SupabaseConfig.isStagingBranch,
-                      "2d points at the staging branch; flip this + the URL together at promotion")
+    func test_supabaseConfig_pointsAtProduction() {
+        // The client now points at the PRODUCTION project (wmfunnzchykqkkeuqmev), which
+        // carries the full RPC surface after the staging->main promotion. If someone
+        // points it back at a non-production branch, isStagingBranch flips true and this
+        // fails loudly.
+        XCTAssertEqual(SupabaseConfig.url.host, "wmfunnzchykqkkeuqmev.supabase.co")
+        XCTAssertFalse(SupabaseConfig.isStagingBranch,
+                       "the app points at production; isStagingBranch must be false")
         // The publishable key is the modern public key form, never a service-role key.
         XCTAssertTrue(SupabaseConfig.publishableKey.hasPrefix("sb_publishable_"))
     }

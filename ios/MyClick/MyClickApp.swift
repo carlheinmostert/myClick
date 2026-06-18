@@ -8,6 +8,27 @@ struct MyClickApp: App {
 
     var body: some Scene {
         WindowGroup {
+            rootView
+                // Catch the magic-link callback. The OS hands us `myclick://login-callback`
+                // (see AuthService.callbackURL + the CFBundleURLTypes scheme in project.yml)
+                // when the user taps the link from their email. We exchange it for a session
+                // off the main actor; on success the stored session makes subsequent RPCs
+                // authenticated and the existing flow proceeds. On failure we fail gracefully
+                // — log and carry on, never crash (no exception-driven control flow).
+                .onOpenURL { url in
+                    Task {
+                        do {
+                            _ = try await Backend.auth.handle(url: url)
+                        } catch {
+                            print("[Auth] magic-link callback failed for \(url): \(error)")
+                        }
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var rootView: some View {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-LoupeShapeRepro") {
                 LoupeShapeReproHarness()
@@ -80,7 +101,6 @@ struct MyClickApp: App {
             #else
             mainScene
             #endif
-        }
     }
 
     @ViewBuilder
