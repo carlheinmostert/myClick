@@ -584,14 +584,14 @@ struct LightTableInspectEditor: View {
             // from the side into centre), exactly the zoomed-out Light Table. Two stationary layers behind the
             // lifting photo so it reveals the TABLE, never a void:
             if decisionActive {
-                // 1) THE TABLE — a stationary full-screen black film. The photo lifts OFF this; what shows behind
-                //    is the table surface (the strip), not the app backdrop ("coming off the black").
-                Rectangle()
-                    .fill(Color(white: 0.04))
-                    .frame(width: size.width, height: size.height)
-                // 2) THE SUCCESSOR healing in from the SIDE on the table — left or right, NEVER from the bottom —
-                //    sliding into the centre slot as the photo lifts off. Sits at centre vertically, so it is
-                //    uncovered in place as the current rises.
+                // 1) THE FILM SLOT the card is RIPPED OUT OF — a real, empty film frame (perforated rebate bands +
+                //    gutter, dark image well), stationary behind the lifting card. Its sprocket perforations share
+                //    the SAME pitch as the card's and the successor's, so they run continuous across all three —
+                //    the card uncovers FILM (the strip), not a flat black void ("weird black section").
+                filmSlot(in: size)
+                // 2) THE SUCCESSOR healing in from the SIDE onto the strip — left or right, NEVER from the bottom —
+                //    sliding into the centre slot as the card rips off. Sits at centre vertically, uncovered in
+                //    place as the current rises; perforations line up with the slot it slides over.
                 if let succ = decisionSuccessor() {
                     staticFrame(succ, in: size)
                         .offset(x: -healDir * step * (1 - decisionHeal))   // ±step (off-side) → 0 (centre) as heal → 1
@@ -710,6 +710,17 @@ struct LightTableInspectEditor: View {
                     .scaledToFit()
                     .frame(width: ap.size.width, height: ap.size.height)
             }
+        }
+        .frame(width: size.width, height: size.height)
+    }
+
+    /// AH26 — the empty FILM SLOT a cut/keep card is ripped out of. A real `NegativeTrimFrame` (so it carries the
+    /// SAME perforated rebate bands + gutter at the SAME pitch as the card and the successor), with an empty dark
+    /// image well and no number chip. Rendered stationary at centre behind the lifting card, so what the card
+    /// uncovers reads as continuous film — the strip the card is torn from — never a flat black void.
+    private func filmSlot(in size: CGSize) -> some View {
+        NegativeTrimFrame(frameNumber: "", positionLabel: "", chipAlignment: .topTrailing) {
+            Color(white: 0.06)
         }
         .frame(width: size.width, height: size.height)
     }
