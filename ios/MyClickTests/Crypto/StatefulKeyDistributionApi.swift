@@ -50,6 +50,27 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
     /// this to say "this child is on this Click's roster".
     var optins: [UUID: Set<UUID>] = [:]   // clickID -> personIDs
 
+    /// Click membership, the `is_member` gate migration 0009 puts on the two fetch RPCs.
+    /// Distribution/rotation update this from the member wraps installed for a version (a
+    /// member, canonically, is "whoever the current group-key version is wrapped for" — §2);
+    /// a member dropped from a rotation is no longer in this set, so their roster/group-key
+    /// fetches are rejected (the access half of revocation, §9.1; the crypto half is the
+    /// rotated key). The current member is the max-version member set.
+    private var membersByVersion: [UUID: Set<UUID>] = [:]   // versionID -> accountIDs wrapped for
+
+    /// The current members of a click = whoever the LATEST version was wrapped for (§2
+    /// "membership is defined by key possession ... the current group-key version has been
+    /// wrapped for your identity key").
+    private func currentMembers(of clickID: UUID) -> Set<UUID> {
+        guard let latest = versions.filter({ $0.clickID == clickID }).max(by: { $0.version < $1.version })
+        else { return [] }
+        return membersByVersion[latest.id] ?? []
+    }
+
+    private func isMember(_ accountID: UUID, of clickID: UUID) -> Bool {
+        currentMembers(of: clickID).contains(accountID)
+    }
+
     // MARK: - Embedding + content-key wraps (guardian path)
 
     @discardableResult
@@ -85,6 +106,7 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
         let versionID = ensureVersion(clickID: clickID, version: version)
         for mw in memberWraps {
             groupKeyWraps[VersionAccount(versionID: versionID, accountID: mw.accountID)] = mw.wrappedGroupKeyBase64
+            membersByVersion[versionID, default: []].insert(mw.accountID)
         }
         return versionID
     }
@@ -106,6 +128,7 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
         let versionID = ensureVersion(clickID: clickID, version: newVersion)
         for mw in memberWraps {
             groupKeyWraps[VersionAccount(versionID: versionID, accountID: mw.accountID)] = mw.wrappedGroupKeyBase64
+            membersByVersion[versionID, default: []].insert(mw.accountID)
         }
         for rw in rewrappedContentKeys {
             groupContentWraps[PersonVersion(personID: rw.personID, versionID: versionID)] = rw.wrappedContentKeyBase64
@@ -116,7 +139,10 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
     // MARK: - Member fetch path (gated by currentAccountID)
 
     func fetchMyGroupKeyWraps(clickID: UUID) async throws -> [GroupKeyWrapRow] {
-        versions
+        // migration 0009: is_member-gated. A removed member (not in the current member set)
+        // is rejected — the access half of revocation (§9.1).
+        guard isMember(currentAccountID, of: clickID) else { return [] }
+        return versions
             .filter { $0.clickID == clickID }
             .sorted { $0.version < $1.version }
             .compactMap { vr -> GroupKeyWrapRow? in
@@ -127,6 +153,8 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
     }
 
     func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextRow] {
+        // migration 0009: is_member-gated. A removed member is rejected (§8.3.1 / §9.1).
+        guard isMember(currentAccountID, of: clickID) else { return [] }
         let clickVersionIDs = Set(versions.filter { $0.clickID == clickID }.map(\.id))
         let approved = optins[clickID] ?? []
         var rows: [RosterCiphertextRow] = []

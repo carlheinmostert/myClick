@@ -10,6 +10,10 @@ struct GroupKeyVersionRef: Equatable {
     let versionID: UUID
     /// The recovered group key for that version.
     let key: GroupKey
+    /// The integer generation stamp (§2). Lets the member prefer the newest version it holds
+    /// when the same person is wrapped under several versions after a rotation (§7.3).
+    /// Defaults to `0` when unknown (e.g. an opt-in ref the caller builds by hand).
+    var version: Int = 0
 }
 
 /// The result of distributing or rotating: the new version row's id and its integer stamp.
@@ -103,7 +107,8 @@ struct GroupKeyService {
             // A wrap that fails to open is skipped, not fatal — a member may legitimately
             // hold a subset; fail-closed means an un-openable version simply yields no key.
             guard let key = try? KeyWrap.unwrap(row.wrappedGroupKey, with: identity) else { continue }
-            held[row.groupKeyVersionID] = GroupKeyVersionRef(versionID: row.groupKeyVersionID, key: GroupKey(key))
+            held[row.groupKeyVersionID] = GroupKeyVersionRef(
+                versionID: row.groupKeyVersionID, key: GroupKey(key), version: row.version)
         }
         return held
     }
@@ -122,16 +127,25 @@ struct GroupKeyService {
         let held = try await fetchHeldGroupKeys(clickID: clickID, identity: identity)
         let rows = try await storagePort.fetchRosterCiphertext(clickID: clickID)
 
-        // Group rows by person, decrypting each row under the group key for its version.
-        // A person's content key is opened once per version present; cache it so a 6-slot
-        // person costs one content-key unwrap, not six.
+        // After a rotation, the SAME person's content key is wrapped under several versions
+        // (the opt-in version plus each carry-over version), and a member may hold more than
+        // one. The roster must be ONE template set per person, not a copy per version. So for
+        // each (person, templateIndex) slot we keep the decryption under the **newest version
+        // the member holds** and ignore the older duplicates — the newest version is the live
+        // one a removed member cannot have, so preferring it is also the strictest reading of
+        // "the roster is sealed under the latest version" (§7.3 / §9.1).
         var contentKeyCache: [ContentKeyCacheKey: SymmetricKey] = [:]
-        var rosterSlots: [UUID: [(index: Int, plaintext: Data)]] = [:]
+        // (person, templateIndex) -> (versionUsed, plaintext) — keep the highest version seen.
+        var bestSlot: [SlotKey: (version: Int, plaintext: Data)] = [:]
 
         for row in rows {
             guard let versionRef = held[row.groupKeyVersionID] else {
                 continue   // this member does not hold the row's version → cannot decrypt it
             }
+            let slotKey = SlotKey(personID: row.personID, templateIndex: row.templateIndex)
+            // Skip a row we already covered with a newer (or equal) version.
+            if let existing = bestSlot[slotKey], existing.version >= versionRef.version { continue }
+
             let cacheKey = ContentKeyCacheKey(personID: row.personID, versionID: row.groupKeyVersionID)
             let contentKey: SymmetricKey
             if let cached = contentKeyCache[cacheKey] {
@@ -146,10 +160,14 @@ struct GroupKeyService {
             guard let plaintext = try? BlobCrypto.open(row.embeddingCiphertext, with: contentKey) else {
                 continue
             }
-            rosterSlots[row.personID, default: []].append((row.templateIndex, plaintext))
+            bestSlot[slotKey] = (versionRef.version, plaintext)
         }
 
-        // Sort each person's templates by slot index and drop the index.
+        // Regroup the winning slots per person, in slot order.
+        var rosterSlots: [UUID: [(index: Int, plaintext: Data)]] = [:]
+        for (slot, value) in bestSlot {
+            rosterSlots[slot.personID, default: []].append((slot.templateIndex, value.plaintext))
+        }
         var roster: [UUID: [Data]] = [:]
         for (personID, slots) in rosterSlots {
             roster[personID] = slots.sorted { $0.index < $1.index }.map(\.plaintext)
@@ -222,5 +240,10 @@ struct GroupKeyService {
     private struct ContentKeyCacheKey: Hashable {
         let personID: UUID
         let versionID: UUID
+    }
+
+    private struct SlotKey: Hashable {
+        let personID: UUID
+        let templateIndex: Int
     }
 }
