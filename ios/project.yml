@@ -88,6 +88,10 @@ targets:
       - target: MyClick
       - package: RecognitionKit
         product: RecognitionKit
+      # Backend tests touch Supabase-typed surfaces (e.g. Backend.client returns a
+      # SupabaseClient), so the test target must also link the Supabase product.
+      - package: Supabase
+        product: Supabase
 
 schemes:
   MyClick:
