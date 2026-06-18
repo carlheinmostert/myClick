@@ -5,6 +5,10 @@ import RecognitionKit
 struct MyClickApp: App {
     @StateObject private var viewfinder = ViewfinderModel()
     @StateObject private var settings = AppSettings()
+    // The view-facing mirror of the auth session. Injected into the nav stack so the
+    // Settings -> Account view binds to it, and poked by `onOpenURL` (below) after the
+    // magic-link callback so that view flips to signed-in once the round-trip lands.
+    @StateObject private var session = AuthSessionModel()
 
     var body: some Scene {
         WindowGroup {
@@ -19,6 +23,9 @@ struct MyClickApp: App {
                     Task {
                         do {
                             _ = try await Backend.auth.handle(url: url)
+                            // Success: poke the published session so an open Account view
+                            // flips from signed-out to signed-in. `refresh` is @MainActor.
+                            await session.refresh()
                         } catch {
                             print("[Auth] magic-link callback failed for \(url): \(error)")
                         }
@@ -124,5 +131,8 @@ struct MyClickApp: App {
             // Inject app settings into the whole navigation stack so destinations pushed from the toolbar
             // (People -> Enroll) can read the gated developer readout flag via @EnvironmentObject.
             .environmentObject(settings)
+            // Inject the auth session so Settings -> Account (SignInView) binds to the same model the
+            // onOpenURL magic-link handler refreshes — the view flips signed-in after the callback.
+            .environmentObject(session)
     }
 }
