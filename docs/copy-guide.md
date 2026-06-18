@@ -177,5 +177,7 @@ Reference samples that pattern-match the voice. Use as a calibration tool when d
 | The act of leaving a Click | *"Withdraw consent"* | *"Unsubscribe", "Leave", "Quit"* |
 | The school's role in an institutional Click | *"The school's photographers"* | *"Authorised users", "System administrators"* |
 | The act of capturing under a Click | *"Take a photo under [Click name]"* | *"Record an event", "Capture content"* |
+| The feature that lets a child you guard be recognised inside another Click | *"myClick Pass"* — product name; the everyday act stays *"opt in"* | *"Cross-Click sharing", "Biometric sharing", "Roster sync"* |
+| The feature that streams photos of your child back to you | *"myClick Streaming"* | *"Guardian Photo Streaming", "Photo feed", "Auto-share"* |
 
 This vocabulary stays consistent across the app, marketing surfaces, and founder content. Drift here weakens the brand; consistency reinforces it.

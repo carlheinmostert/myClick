@@ -59,6 +59,8 @@ See the core entity model (D1) and its three concrete object diagrams in the com
 | `Membership` | The `Account` to `Click` link. | `canCapture`; `isAdmin`; `state` |
 | `OptIn` | The `Person` to `Click` link — the recognition roster. | `state`; `optedInAt` |
 
+The product-facing name for the opt-in flow is **myClick Pass**; `OptIn` remains the technical term.
+
 `authProvider` is a discriminator rather than a hard binding. v1 ships email magic link only; adding a federated provider later changes the set of allowed `authProvider` values, not the schema, so the door to "Sign in with Apple" or similar stays open without migration.
 
 ### 3.2 Guardianship and the co-parent solution

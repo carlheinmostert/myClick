@@ -250,7 +250,7 @@ The parent does **not** need to re-consent. Consent extends implicitly from the 
 A subtle but important point: you can be a member of a Click without being biometrically enrolled in it. Two common cases:
 
 - **School staff**: the marketing officer is a member of "Greenfield Admin Photos" with `can_capture = true` and `is_admin = true`, but `is_biometrically_enrolled = false`. She's not in the recognition roster — when she takes school photos, her own face gets obscured (she's a bystander to the children, who are the subjects), but she has rights to take and process the photos.
-- **A parent opting their child in**: when you join a class Click to opt your child in, you don't need to enrol your *own* face in that Click. You're authenticated-only — you have the right to manage your child's membership, but you're not yourself part of the Click's recognition roster.
+- **A parent opting their child in** (the product-facing name for this flow is **myClick Pass**): when you join a class Click to opt your child in, you don't need to enrol your *own* face in that Click. You're authenticated-only — you have the right to manage your child's membership, but you're not yourself part of the Click's recognition roster.
 
 This is what avoids the "second account" problem. The same human account can be biometrically enrolled in some Clicks and authenticated-only in others. One account, multiple roles in multiple Clicks.
 
