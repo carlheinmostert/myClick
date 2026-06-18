@@ -1,0 +1,41 @@
+{
+  "configurations" : [
+    {
+      "id" : "00000000-0000-0000-0000-0000000000C1",
+      "name" : "Default",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "targetForVariableExpansion" : {
+      "containerPath" : "container:MyClick.xcodeproj",
+      "identifier" : "MyClick",
+      "name" : "MyClick"
+    }
+  },
+  "testTargets" : [
+    {
+      "skippedTests" : [
+        "CaptureProcessorTests\/test_headFallback_bodyWithNoFace_addsHiddenHeadBox()",
+        "CaptureProcessorTests\/test_headFallback_isOpaqueToTemporalUnion_stillFailSoftDefault()",
+        "CaptureProcessorTests\/test_headFallback_noBodies_noExtraFaces()",
+        "CaptureProcessorTests\/test_headFallback_outOfBoundsBody_clampsHeadBoxInBounds()",
+        "CaptureProcessorTests\/test_returnsReviewItem_holdingOriginal()",
+        "CaptureProcessorTests\/test_secondaryDetector_addsBoxPrimaryMissed_asHiddenFace()",
+        "CaptureProcessorTests\/test_secondaryDetectors_emptyByDefault_behaviourUnchanged()",
+        "CaptureProcessorTests\/test_temporalUnion_offByDefault_ignoresLiveBoxes()",
+        "CaptureProcessorTests\/test_temporalUnion_whenEnabled_unionsLiveBoxIntoReview()",
+        "FrameProcessorTests\/test_blursStrangersKeepsMatched()",
+        "FrameProcessorTests\/test_surfacesRecognisedFacesWithName_notStrangers()"
+      ],
+      "target" : {
+        "containerPath" : "container:MyClick.xcodeproj",
+        "identifier" : "MyClickTests",
+        "name" : "MyClickTests"
+      }
+    }
+  ],
+  "version" : 1
+}

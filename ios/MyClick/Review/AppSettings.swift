@@ -1,26 +1,348 @@
 // MyClick/Review/AppSettings.swift
 import SwiftUI
+#if MYCLICK_DEVELOPER
+import RecognitionKit
+#endif
 
-/// How the next card arrives in review. Evaluation toggle for now; graduates to a real user
-/// setting only if both styles are loved on device (see spec §7).
+/// How the next card arrives in review. Review standardises on `expose` (issue #71): `deck` is kept in
+/// the enum so the `CardStackBackground` switch stays exhaustive, but it is no longer user-selectable.
 enum CardAdvanceStyle: String, CaseIterable, Identifiable {
     case deck, expose
     var id: String { rawValue }
     var label: String { self == .deck ? "Deck" : "Exposé" }
 }
 
-/// App-level settings. One toggle today; UserDefaults-backed and injectable for tests.
+/// App-level settings. UserDefaults-backed and injectable for tests.
 final class AppSettings: ObservableObject {
     private let defaults: UserDefaults
-    private static let advanceKey = "cardAdvanceStyle"
+    private static let captureDebugKey = "showCaptureDebug"
+    private static let shutterLatencyKey = "showShutterLatency"
+    private static let cameraDiagnosticKey = "showCameraDiagnostic"
+    private static let captureThresholdKey = "captureThreshold"
+    private static let acknowledgedResponsibilityVersionKey = "acknowledgedResponsibilityVersion"
+    private static let pauseDetectionDuringBurstKey = "pauseDetectionDuringBurst"
+    private static let showPeakMemoryKey = "showPeakMemory"
+    private static let pillRestsKey = "pillRests"
+    private static let spokenPosePromptsKey = "spokenPosePrompts"
+    private static let micKey = "micEnabled"
+    #if MYCLICK_DEVELOPER
+    private static let matchThresholdOverrideKey = "matchThresholdOverride"
+    private static let minFaceRatioOverrideKey = "minFaceRatioOverride"
+    #endif
 
-    @Published var cardAdvanceStyle: CardAdvanceStyle {
-        didSet { defaults.set(cardAdvanceStyle.rawValue, forKey: Self.advanceKey) }
+    /// The default composite capture threshold (0...1) on the enrolment harvest score. Mirrors the
+    /// `EnrolmentModel` default; an absent UserDefaults key seeds from this so a first run never reads the
+    /// nonsense 0.0 that `UserDefaults.double` returns for a missing key.
+    static let captureThresholdDefault: Double = 0.5
+
+    /// The intended-fix default for the live-detection burst suspend (wave-suspend-detect). DEFAULT TRUE:
+    /// pausing the live preview overlay detection while a capture burst is being obscured is the lever, so a
+    /// fresh install gets it ON. Turning it OFF restores the old every-burst-runs-detection behaviour (the
+    /// A/B baseline). A constant so the default lives in one place and the "absent key" seed below matches it.
+    static let pauseDetectionDuringBurstDefault: Bool = true
+
+    /// The default for spoken pose prompts during guided enrolment. DEFAULT TRUE: the voice is most needed
+    /// exactly where the screen is useless — front-camera self-enrolment, where the operator can't see the
+    /// instruction while their head turns — so a fresh install gets it ON. The coordinator further defers
+    /// to VoiceOver (never doubles the system screen reader) at runtime; this is only the user-facing
+    /// preference. A constant so the default lives in one place and the "absent key" seed below matches it.
+    static let spokenPosePromptsDefault: Bool = true
+
+    /// The review next-card style. Standardised on Exposé (issue #71): the "Next-card style" setting was
+    /// removed, so this is now a fixed value rather than a stored/user-selectable preference.
+    let cardAdvanceStyle: CardAdvanceStyle = .expose
+
+    /// Developer-only: show the per-capture quality breakdown and set summary during enrolment. The UI that
+    /// reads this is itself compiled out of release builds (`#if MYCLICK_DEVELOPER`), so this only gates the
+    /// readout inside an internal build. Default OFF.
+    @Published var showCaptureDebug: Bool {
+        didSet { defaults.set(showCaptureDebug, forKey: Self.captureDebugKey) }
+    }
+
+    /// Developer-only: append the shutter latency (e.g. "120ms") to the viewfinder build readout. A
+    /// timing diagnostic, not an end-user feature, so it defaults OFF and the build readout shows the
+    /// build number alone unless this is turned on (issue #71). A fuller developer panel is parked in #102.
+    @Published var showShutterLatency: Bool {
+        didSet { defaults.set(showShutterLatency, forKey: Self.shutterLatencyKey) }
+    }
+
+    /// Developer-only: show the live `cam` diagnostic line in the viewfinder (cached vs actual camera
+    /// position, applied orientation, last camera-switch result). Its own toggle so the camera diagnostic
+    /// can be turned on by name when a camera-flip issue recurs (issue #102), independent of the
+    /// capture-quality readout. The UI that reads this is itself compiled out of release builds
+    /// (`#if MYCLICK_DEVELOPER`), so this only gates the line inside an internal build. Default OFF.
+    @Published var showCameraDiagnostic: Bool {
+        didSet { defaults.set(showCameraDiagnostic, forKey: Self.cameraDiagnosticKey) }
+    }
+
+    /// The live composite capture threshold (0...1) the enrolment harvest loop uses to decide whether a
+    /// frame is good enough to fill a slot. Surfaced as a slider in Settings > Developer (dev builds only),
+    /// but the value itself is NOT compiled out: `EnrolmentModel` (a production file) reads it every run,
+    /// defaulting to `captureThresholdDefault` (0.5) when the key is unset. UserDefaults-backed so it
+    /// survives relaunch, and `@Published` so the enrolment view can mirror live drags onto the model
+    /// without a re-arm. In a release build the slider is gone, so this simply stays at 0.5 unless a prior
+    /// developer build wrote a different value — acceptable, because the public default is the constant.
+    @Published var captureThreshold: Double {
+        didSet { defaults.set(captureThreshold, forKey: Self.captureThresholdKey) }
+    }
+
+    /// The `ResponsibilityNote.version` the user last acknowledged on the enrolled-people list. `0` (the
+    /// UserDefaults default for a missing key) means never acknowledged, so the first enrol attempt forces
+    /// the acknowledgment sheet. When the note wording materially changes and `ResponsibilityNote.version`
+    /// is bumped past this stored value, the gate re-fires. Not dev-gated — this is a production consent
+    /// gate that ships in every build. UserDefaults-backed so it survives relaunch.
+    @Published var acknowledgedResponsibilityVersion: Int {
+        didSet { defaults.set(acknowledgedResponsibilityVersion, forKey: Self.acknowledgedResponsibilityVersionKey) }
+    }
+
+    /// The live-detection burst suspend lever (wave-suspend-detect, the rapid-fire MEMORY fix). When TRUE
+    /// (the default), the live PREVIEW overlay detect -> embed -> match pass is SKIPPED while a capture
+    /// burst is in flight (`processingCount > 0`), so its Vision + MobileFaceNet working set is freed for
+    /// the obscure pass that is tipping the process over the Jetsam ceiling. The preview IMAGE keeps
+    /// drawing (framing is unaffected); only the recognition OVERLAY pauses, and the overlay boxes are
+    /// cleared so no stale box floats over a moving scene. When FALSE, behaviour is exactly as before (the
+    /// A/B baseline). NOT dev-gated as a property — the camera reads it in every build (mirrored to the
+    /// camera queue via `ViewfinderModel`), exactly like `captureThreshold`; only its Settings UI is
+    /// MYCLICK_DEVELOPER-gated so it can be A/B tested on an internal build. It NEVER affects capture-time
+    /// obscuring: every captured photo still gets the full detection + obscure pass (fail-closed). Seeds
+    /// from `pauseDetectionDuringBurstDefault` (TRUE) on a fresh install. UserDefaults-backed (survives
+    /// relaunch) and `@Published` so a live flip applies without a re-arm.
+    @Published var pauseDetectionDuringBurst: Bool {
+        didSet { defaults.set(pauseDetectionDuringBurst, forKey: Self.pauseDetectionDuringBurstKey) }
+    }
+
+    /// Developer-only: show a LIVE peak-memory readout at the bottom-left of the viewfinder (wave-lazy-render —
+    /// the burst-memory measurement HUD). Reads `MemoryWatchdog.shared` (the `phys_footprint` high-water mark
+    /// the system scores for a memory kill) and updates ~twice a second, so Carl can watch a rapid-fire burst's
+    /// footprint live and confirm the lazy-render fix keeps it flat. Gated on this toggle AND `#if DEBUG` (the
+    /// watchdog is DEBUG-only). Default OFF — the default viewfinder corner stays clean.
+    @Published var showPeakMemory: Bool {
+        didSet { defaults.set(showPeakMemory, forKey: Self.showPeakMemoryKey) }
+    }
+
+    /// The FLOATING TOOL PILL's resting position PER SURFACE (the draggable, edge-snapping adjustments pill —
+    /// see `FloatingToolPill`). Keyed by `PillSurface.rawValue`, each entry a normalized `PillRest` (anchor +
+    /// snapped edge). One combined dictionary persisted under a single key (JSON-encoded), so adding a fourth
+    /// surface later doesn't add another UserDefaults key. Each surface remembers where its pill rests
+    /// INDEPENDENTLY — moving the strip pill never touches the loupe pill. Absent / un-decodable -> an empty
+    /// dictionary, and `pillRest(for:)` then falls back to `PillRest.defaultRest(for:)` (no nil / zero leak).
+    @Published var pillRests: [String: PillRest] {
+        didSet { defaults.set(try? JSONEncoder().encode(pillRests), forKey: Self.pillRestsKey) }
+    }
+
+    /// Spoken pose prompts during guided enrolment. When TRUE (the default), the on-device voice reads each
+    /// guided-capture prompt aloud — the pose nudge, the "Find <name> again" subject-lost line, and the
+    /// get-ready countdown — so the instruction lands by ear when the operator's head is turned away from the
+    /// screen (especially front-camera self-enrolment). Output-only, fully on-device (`AVSpeechSynthesizer`),
+    /// no network, nothing persisted; the coordinator additionally stays silent whenever VoiceOver is running
+    /// so the system screen reader is never doubled. Applies to the WHOLE guided sweep — initial enrolment and
+    /// recapture, both cameras — off the same prompt stream. A production setting (ships in every build).
+    /// Seeds from `spokenPosePromptsDefault` (TRUE) on a fresh install; UserDefaults-backed (survives relaunch)
+    /// and `@Published` so a live flip mutes/unmutes the voice without leaving and re-entering enrolment.
+    @Published var spokenPosePrompts: Bool {
+        didSet { defaults.set(spokenPosePrompts, forKey: Self.spokenPosePromptsKey) }
+    }
+
+    #if MYCLICK_DEVELOPER
+    /// Developer-only: a live override for the recognition match cut-off, surfaced as a slider in
+    /// Settings > Developer. Lets Carl tune the threshold on-device without a rebuild. UserDefaults-backed
+    /// so it survives relaunch; defaults to `Matcher.defaultThreshold` (the calibrated 0.40 constant).
+    /// PRODUCTION NEVER READS THIS — the whole property is compiled out of release via MYCLICK_DEVELOPER,
+    /// so the public build always uses the 0.40 constant. Sourced into the pipeline via
+    /// `effectiveMatchThreshold` at camera-open / next-capture construction (not per-frame live).
+    @Published var matchThresholdOverride: Double {
+        didSet { defaults.set(matchThresholdOverride, forKey: Self.matchThresholdOverrideKey) }
+    }
+
+    /// The match threshold the recognition pipeline should actually use. In developer builds this is the
+    /// live slider override; in release builds this symbol does not exist and call sites fall back to the
+    /// `Matcher.defaultThreshold` constant directly. Centralising the choice here keeps the production
+    /// guarantee legible: there is exactly one dev-only place the value can diverge from the constant.
+    var effectiveMatchThreshold: Double { matchThresholdOverride }
+
+    /// Developer-only: a live override for the still path's tiled-detector `minFaceRatioInTile` floor
+    /// (issue #130 / closing #51), surfaced as a slider in Settings > Developer. Lets Carl tune the
+    /// small-face recall floor on-device without a rebuild. UserDefaults-backed so it survives relaunch;
+    /// defaults to `TiledFaceDetector.defaultMinFaceRatioInTile` (0.06). PRODUCTION NEVER READS THIS — the
+    /// whole property is compiled out of release via MYCLICK_DEVELOPER, so the public build always uses
+    /// the constant. Sourced into the capture pipeline via the camera's `start()` re-source, so it applies
+    /// on the next camera open (same as the match-threshold slider).
+    @Published var minFaceRatioOverride: Double {
+        didSet { defaults.set(minFaceRatioOverride, forKey: Self.minFaceRatioOverrideKey) }
+    }
+    #endif
+
+    /// Whether the microphone is claimed. Defaults to FALSE (muted): the camera then uses a polite
+    /// mixing audio session so other apps' audio (music, YouTube, podcasts) keeps playing while the
+    /// camera is open. The viewfinder mic toggle drives this; ViewfinderView applies it to the camera.
+    @Published var micEnabled: Bool {
+        didSet { defaults.set(micEnabled, forKey: Self.micKey) }
     }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        let raw = defaults.string(forKey: Self.advanceKey) ?? CardAdvanceStyle.deck.rawValue
-        self.cardAdvanceStyle = CardAdvanceStyle(rawValue: raw) ?? .deck
+        self.showCaptureDebug = defaults.bool(forKey: Self.captureDebugKey)   // absent key -> false
+        self.showShutterLatency = defaults.bool(forKey: Self.shutterLatencyKey) // absent key -> false
+        self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
+        self.showPeakMemory = defaults.bool(forKey: Self.showPeakMemoryKey) // absent key -> false
+        // Absent / un-decodable key -> an empty map; `pillRest(for:)` then falls back to the per-surface
+        // default, so a first run shows the pill at its sensible resting edge rather than at (0,0).
+        if let data = defaults.data(forKey: Self.pillRestsKey),
+           let decoded = try? JSONDecoder().decode([String: PillRest].self, from: data) {
+            self.pillRests = decoded
+        } else {
+            self.pillRests = [:]
+        }
+        // Absent key -> use the 0.5 default (UserDefaults.double returns 0.0 for a missing key, which would
+        // mean "capture every frame"), so seed explicitly from the constant on first run.
+        if defaults.object(forKey: Self.captureThresholdKey) == nil {
+            self.captureThreshold = Self.captureThresholdDefault
+        } else {
+            self.captureThreshold = defaults.double(forKey: Self.captureThresholdKey)
+        }
+        // Absent key -> 0 ("never acknowledged"), which is exactly the state that forces the first-enrol
+        // acknowledgment, so the integer default is correct here with no explicit seeding.
+        self.acknowledgedResponsibilityVersion = defaults.integer(forKey: Self.acknowledgedResponsibilityVersionKey)
+        // Absent key -> the TRUE default (UserDefaults.bool returns false for a missing key, which would
+        // ship the lever OFF on every fresh install — the opposite of the intended fix), so seed explicitly
+        // from the constant on first run.
+        if defaults.object(forKey: Self.pauseDetectionDuringBurstKey) == nil {
+            self.pauseDetectionDuringBurst = Self.pauseDetectionDuringBurstDefault
+        } else {
+            self.pauseDetectionDuringBurst = defaults.bool(forKey: Self.pauseDetectionDuringBurstKey)
+        }
+        // Absent key -> the TRUE default (UserDefaults.bool returns false for a missing key, which would
+        // ship the voice OFF on every fresh install — the opposite of the intended default), so seed
+        // explicitly from the constant on first run.
+        if defaults.object(forKey: Self.spokenPosePromptsKey) == nil {
+            self.spokenPosePrompts = Self.spokenPosePromptsDefault
+        } else {
+            self.spokenPosePrompts = defaults.bool(forKey: Self.spokenPosePromptsKey)
+        }
+        #if MYCLICK_DEVELOPER
+        // Absent key -> use the calibrated default (UserDefaults.double returns 0.0 for a missing key,
+        // which would be a nonsense threshold), so seed explicitly from the constant on first run.
+        if defaults.object(forKey: Self.matchThresholdOverrideKey) == nil {
+            self.matchThresholdOverride = Matcher.defaultThreshold
+        } else {
+            self.matchThresholdOverride = defaults.double(forKey: Self.matchThresholdOverrideKey)
+        }
+        // Absent key -> the calibrated 0.06 default (UserDefaults.double returns 0.0 for a missing key,
+        // which would mean "accept every in-tile detection"), so seed explicitly from the constant.
+        if defaults.object(forKey: Self.minFaceRatioOverrideKey) == nil {
+            self.minFaceRatioOverride = TiledFaceDetector.defaultMinFaceRatioInTile
+        } else {
+            self.minFaceRatioOverride = defaults.double(forKey: Self.minFaceRatioOverrideKey)
+        }
+        #endif
+        // Absent key -> muted, so a fresh install never seizes the audio channel.
+        self.micEnabled = (defaults.object(forKey: Self.micKey) as? Bool) ?? false
     }
+
+    /// Reader for the live-detection burst-suspend lever for call sites without an `AppSettings` instance in
+    /// hand — the `ViewfinderModel` re-sources it at camera-open (`start()`) the same way it re-sources the
+    /// threshold. NOT dev-gated: the camera honours this lever in every build (only its Settings UI is
+    /// MYCLICK_DEVELOPER-gated). Reads the persisted value from `UserDefaults.standard`, falling back to the
+    /// TRUE default when unset (an absent key must not read back as `false`, which would ship the lever OFF).
+    static func storedPauseDetectionDuringBurst(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: pauseDetectionDuringBurstKey) == nil { return pauseDetectionDuringBurstDefault }
+        return defaults.bool(forKey: pauseDetectionDuringBurstKey)
+    }
+
+    /// Construction-free reader for the peak-memory HUD toggle, so surfaces without an `AppSettings` in hand
+    /// (the Light Table) can gate the HUD too. Absent key reads back as `false` (HUD OFF by default).
+    static func storedShowPeakMemory(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: showPeakMemoryKey)
+    }
+
+    // MARK: - Light Table toggle persistence (AH11)
+
+    private static let manualObscureKey = "lt.manualObscureMode"
+    private static let showMarkersKey = "lt.showMarkers"
+
+    /// The Light Table's Blur (manual-obscure) toggle, persisted so it survives a kill (AH11). Absent key ->
+    /// OFF (never start in placement mode — the browse-safe default).
+    static func storedManualObscureMode(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: manualObscureKey)
+    }
+    static func storeManualObscureMode(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: manualObscureKey)
+    }
+
+    /// The Light Table's Face Markers toggle, persisted (AH11). Absent key -> ON (the sticky default — an
+    /// absent key must NOT read back as `false`, which would hide the markers on a first run).
+    static func storedShowMarkers(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: showMarkersKey) == nil { return true }
+        return defaults.bool(forKey: showMarkersKey)
+    }
+    static func storeShowMarkers(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: showMarkersKey)
+    }
+
+    // MARK: - Floating tool pill rest (per-surface position persistence)
+
+    /// The persisted resting position for one surface's pill IN A GIVEN ORIENTATION (item 13), falling back to
+    /// the surface's layout-safe default when nothing is stored for that surface+orientation yet. Keyed by the
+    /// composite `PillRestKey`, so portrait and landscape remember independent positions. The viewfinder reads
+    /// this through its live `AppSettings` instance.
+    func pillRest(for surface: PillSurface, orientation: PillOrientation) -> PillRest {
+        pillRests[PillRestKey.make(surface: surface, orientation: orientation)] ?? .defaultRest(for: surface)
+    }
+
+    /// Persist a new resting position for one surface's pill IN A GIVEN ORIENTATION (item 13). Mutating the
+    /// `@Published` dictionary fires the `didSet` writer, so the rest survives relaunch; only THIS
+    /// surface+orientation entry changes (the other orientation, and other surfaces, are untouched).
+    func setPillRest(_ rest: PillRest, for surface: PillSurface, orientation: PillOrientation) {
+        pillRests[PillRestKey.make(surface: surface, orientation: orientation)] = rest
+    }
+
+    /// Construction-free reader for a surface's pill rest IN A GIVEN ORIENTATION (item 13), so the Light Table
+    /// (which does NOT hold an `AppSettings` instance, and whose view is `.id`-reminted on every surface change)
+    /// can read the same store the viewfinder writes. Decodes the combined dictionary straight from UserDefaults;
+    /// an absent / un-decodable key, or a missing surface+orientation entry, falls back to
+    /// `PillRest.defaultRest(for:)`.
+    static func storedPillRest(for surface: PillSurface, orientation: PillOrientation,
+                               defaults: UserDefaults = .standard) -> PillRest {
+        guard let data = defaults.data(forKey: pillRestsKey),
+              let decoded = try? JSONDecoder().decode([String: PillRest].self, from: data),
+              let rest = decoded[PillRestKey.make(surface: surface, orientation: orientation)] else {
+            return .defaultRest(for: surface)
+        }
+        return rest
+    }
+
+    /// Construction-free writer for a surface's pill rest IN A GIVEN ORIENTATION (item 13) — the Light Table's
+    /// `onRestChanged` calls this on every snap. Reads the combined dictionary, patches this surface+orientation
+    /// entry, and re-encodes, so it agrees byte-for-byte with the instance `setPillRest` path (same composite
+    /// key, same `[String: PillRest]` shape).
+    static func storedSetPillRest(_ rest: PillRest, for surface: PillSurface, orientation: PillOrientation,
+                                  defaults: UserDefaults = .standard) {
+        var map: [String: PillRest] = [:]
+        if let data = defaults.data(forKey: pillRestsKey),
+           let decoded = try? JSONDecoder().decode([String: PillRest].self, from: data) {
+            map = decoded
+        }
+        map[PillRestKey.make(surface: surface, orientation: orientation)] = rest
+        defaults.set(try? JSONEncoder().encode(map), forKey: pillRestsKey)
+    }
+
+    #if MYCLICK_DEVELOPER
+    /// Construction-time reader for call sites that build the recognition pipeline before an `AppSettings`
+    /// instance is in hand (the app root creates the `ViewfinderModel` `@StateObject` alongside settings).
+    /// Reads the persisted override straight from `UserDefaults.standard`, falling back to the calibrated
+    /// default when unset. Dev-only — release builds never compile this and use the constant unchanged.
+    static func storedEffectiveMatchThreshold(defaults: UserDefaults = .standard) -> Double {
+        if defaults.object(forKey: matchThresholdOverrideKey) == nil { return Matcher.defaultThreshold }
+        return defaults.double(forKey: matchThresholdOverrideKey)
+    }
+
+    /// Construction-time reader for the tiled-detector floor override, symmetric to
+    /// `storedEffectiveMatchThreshold`. Reads the persisted override from `UserDefaults.standard`,
+    /// falling back to `TiledFaceDetector.defaultMinFaceRatioInTile` when unset. Dev-only — release
+    /// builds never compile this and use the constant unchanged.
+    static func storedEffectiveMinFaceRatio(defaults: UserDefaults = .standard) -> Double {
+        if defaults.object(forKey: minFaceRatioOverrideKey) == nil { return TiledFaceDetector.defaultMinFaceRatioInTile }
+        return defaults.double(forKey: minFaceRatioOverrideKey)
+    }
+    #endif
 }

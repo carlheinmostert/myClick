@@ -1,24 +1,332 @@
 // MyClick/Settings/SettingsView.swift
 import SwiftUI
+#if MYCLICK_DEVELOPER
+import RecognitionKit
+import UniformTypeIdentifiers
+#endif
 
-/// App settings. One row today (the review next-card style); laid out as a Form so more settings
-/// drop in as their own rows/sections later.
+/// App settings. Laid out as a Form so more settings drop in as their own rows/sections later. The
+/// review next-card style is no longer a setting (issue #71): review standardises on Exposé, so the
+/// only section shipping today is the developer tooling (internal builds only).
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
 
+    #if MYCLICK_DEVELOPER
+    /// The SAME live `RosterStore` the recognition pipeline reads from (injected from the app root via
+    /// `viewfinder.store`), so "Export roster" dumps exactly what is enrolled right now. Dev-only: this
+    /// reference exists solely to back the JSON-export affordance below and is compiled out of release.
+    let rosterStore: RosterStore
+
+    /// Temp-file URL of the most recent export, set when "Export roster" is tapped. Drives the
+    /// `ShareLink` so Carl can AirDrop / Save the file. `nil` until the first successful export.
+    @State private var exportURL: URL?
+    /// Surfaced if encoding/writing the export fails — no silent fallback; the dev sees why.
+    @State private var exportError: String?
+
+    /// Drives the `.fileImporter` for "Import roster (JSON)". Symmetric to Export: pick a plaintext
+    /// `[EnrolledPerson]` JSON file (the same shape Export writes) and add each person via the encrypting
+    /// `RosterStore.add` so they land encrypted at rest. Dev-only; compiled out of release.
+    @State private var showImporter = false
+    /// Outcome of the most recent import — a plain sentence (added N, skipped M duplicates) or a loud
+    /// failure reason. No silent fallback; the dev always sees what happened.
+    @State private var importResult: String?
+
+    #if DEBUG
+    /// The session peak-memory readout (wave-suspend-detect — the measurement instrument). Bumped on the
+    /// Reset tap so the `Peak memory` row re-reads the watchdog; the watchdog is the source of truth, this
+    /// is just a refresh nudge. `#if DEBUG` because the watchdog itself is DEBUG-only (the row degrades to
+    /// an "unavailable" line in a release-with-MYCLICK_DEVELOPER build, where DEBUG is absent).
+    @State private var peakMemoryRefresh = 0
+
+    /// The VM-category breakdown shown under "Peak memory" (wave-membreakdown — the leak-locator). Holds the
+    /// lines currently displayed; `breakdownIsLive` says whether they are the AT-PEAK breakdown (read from the
+    /// persisted peak file — the breakdown that explains the peak number and matches what's pulled off-device)
+    /// or a fresh LIVE walk of the present moment. Defaults to the at-peak breakdown so the readout maps to the
+    /// "Peak memory" number directly above it. Held in `@State` so the readout is stable between taps.
+    @State private var breakdownLines: [(name: String, mb: Double)] = []
+    /// false = showing the at-peak breakdown (matches the peak number); true = showing a live walk of now.
+    @State private var breakdownIsLive = false
+    #endif
+    #endif
+
     var body: some View {
         Form {
+            // Enrolment (ships in every build — a real end-user setting, not dev tooling).
             Section {
-                Picker("Next-card style", selection: $settings.cardAdvanceStyle) {
-                    ForEach(CardAdvanceStyle.allCases) { Text($0.label).tag($0) }
-                }
+                // Spoken pose prompts. ON by default: during guided enrolment the on-device voice reads each
+                // prompt aloud — the pose nudge, the "Find <name> again" line, the get-ready countdown — so
+                // the instruction lands by ear when you can't see the screen (turning your head, or holding
+                // the phone front-camera for a selfie enrolment). On-device only; the voice steps aside when
+                // VoiceOver is on. Applies to first enrolment and recapture alike.
+                Toggle("Read prompts aloud", isOn: $settings.spokenPosePrompts)
             } header: {
-                Text("Review")
+                Text("Enrolment")
             } footer: {
-                Text("How upcoming photos appear while you review. Deck stacks them behind the current photo; Exposé shows a filmstrip of what's next.")
+                Text("During guided enrolment, a voice reads each instruction aloud — \u{201C}turn your head to the left\u{201D}, \u{201C}find them again\u{201D}, the get-ready count — so you can follow it without watching the screen. Handy when you're enrolling yourself on the front camera. It's on-device, nothing is recorded, and it stays quiet while VoiceOver is running.")
             }
+
+            // Developer tooling. The whole section is compiled out of the public App Store build via the
+            // MYCLICK_DEVELOPER flag, so end users never see capture internals (ADR-0004).
+            #if MYCLICK_DEVELOPER
+            Section {
+                // Build number (issue #71). Moved here off the viewfinder corner (Carl's request) where it
+                // overlapped the Light Table button. Stamped from the git commit count at build time.
+                LabeledContent("Build", value: "\(BuildInfo.number)")
+
+                #if DEBUG
+                // Session peak memory (wave-suspend-detect — the measurement instrument). The highest
+                // process `phys_footprint` seen this session, the metric Jetsam scores. The watchdog
+                // persists it so a value SURVIVES a Jetsam kill — after a crash the row shows the last-
+                // written peak on relaunch. Reset lowers the tracked peak to the current footprint so a
+                // fresh A/B measurement starts from now. DEBUG-only (the watchdog is DEBUG-gated); in a
+                // release-with-MYCLICK_DEVELOPER build this row is simply absent.
+                LabeledContent("Peak memory") {
+                    Text("\(Int(MemoryWatchdog.shared.peakMB.rounded())) MB")
+                        .monospacedDigit()
+                        .id(peakMemoryRefresh)   // re-read after a Reset tap
+                }
+                Button("Reset peak memory") {
+                    MemoryWatchdog.shared.reset()
+                    peakMemoryRefresh &+= 1
+                }
+                .font(.footnote)
+
+                // VM-category breakdown (wave-membreakdown — the leak-locator). Splits the resident footprint
+                // by the kernel's VM user-tag (the same breakdown Instruments' VM Tracker shows) so the leak's
+                // CATEGORY is visible on-device without a profiler: a stuck pile under "IOSurface" means GPU /
+                // CoreImage image buffers aren't released; under "CGImage" a retained CGImage; under "malloc
+                // heap" a retained Swift object.
+                //
+                // TWO MODES, clearly labelled so the readout never lies about WHICH MOMENT it measures:
+                //  - PEAK (default): the breakdown captured at the session peak, read from the persisted peak
+                //    file — it EXPLAINS the "Peak memory" number above and is byte-identical to what the parent
+                //    pulls with devicectl. This is what survives a Jetsam kill.
+                //  - CURRENT (live): a fresh VM walk of right now. After a crash + relaunch the app is idle, so
+                //    this ranks completely differently from the peak — useful only to inspect a pile that is
+                //    still stuck while the app stays foregrounded.
+                // Numbers only.
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(breakdownIsLive ? "Memory breakdown — current (live)" : "Memory breakdown — at peak")
+                        .font(.subheadline.weight(.semibold))
+                    if breakdownLines.isEmpty {
+                        Text(breakdownIsLive ? "Tap to walk the VM regions."
+                                             : "No peak recorded yet — burst, then reopen.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(Array(breakdownLines.prefix(8).enumerated()), id: \.offset) { _, cat in
+                            HStack {
+                                Text(cat.name)
+                                Spacer()
+                                Text("\(Int(cat.mb.rounded())) MB").monospacedDigit()
+                            }
+                            .font(.caption.monospaced())
+                        }
+                    }
+                    HStack(spacing: 12) {
+                        Button("At peak") { showPeakBreakdown() }
+                            .disabled(!breakdownIsLive)
+                        Button("Current (live)") { showLiveBreakdown() }
+                            .disabled(breakdownIsLive)
+                    }
+                    .font(.footnote)
+                    .padding(.top, 2)
+                }
+                .onAppear {
+                    if breakdownLines.isEmpty { showPeakBreakdown() }
+                }
+
+                // Live peak-memory HUD on the viewfinder (wave-lazy-render). When ON, a small "peak NNN MB"
+                // readout rides the bottom-LEFT of the viewfinder and updates ~twice a second, so a rapid-fire
+                // burst's footprint can be watched live on device. DEBUG-only (the watchdog is). Default OFF.
+                Toggle("Peak memory HUD", isOn: $settings.showPeakMemory)
+                #endif
+
+                Toggle("Capture quality readout", isOn: $settings.showCaptureDebug)
+                Toggle("Camera diagnostic", isOn: $settings.showCameraDiagnostic)
+                Toggle("Shutter latency", isOn: $settings.showShutterLatency)
+
+                // Pause live detection during a burst (wave-suspend-detect — the rapid-fire MEMORY lever).
+                // ON (the default) skips the LIVE PREVIEW overlay detection while a capture burst is being
+                // obscured, freeing its Vision + MobileFaceNet working set for the obscure pass that tips
+                // the process over the Jetsam ceiling; the preview image keeps drawing and capture-time
+                // obscuring is untouched (every captured photo is still fully obscured). OFF restores the
+                // old every-burst-runs-detection behaviour — the A/B baseline. Applies live.
+                Toggle("Pause detection during burst", isOn: $settings.pauseDetectionDuringBurst)
+
+                // Match threshold override (dev-only). Live value label + slider over the calibrated
+                // working band, plus a one-tap reset to the 0.40 default. Re-sourced by the camera on its
+                // next open (see ViewfinderModel.start), so there is no per-frame live wiring to do here.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Match threshold: \(settings.matchThresholdOverride, format: .number.precision(.fractionLength(2)))")
+                    Slider(value: $settings.matchThresholdOverride, in: 0.20...0.70, step: 0.01)
+                    Button("Reset to default (0.40)") {
+                        settings.matchThresholdOverride = Matcher.defaultThreshold
+                    }
+                    .font(.footnote)
+                }
+
+                // Min face-in-tile floor (dev-only, issue #130 / closing #51). The smallest a detected
+                // face may be relative to its tile before the still path's tiled detector rejects it.
+                // Lower = recovers smaller frontal faces (and risks edge-crop false positives). Re-sourced
+                // by the camera on its next open (see ViewfinderModel.start), like the match threshold.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Min face-in-tile: \(settings.minFaceRatioOverride, format: .number.precision(.fractionLength(2)))")
+                    Slider(value: $settings.minFaceRatioOverride, in: 0.0...0.30, step: 0.01)
+                    Button("Reset to default (0.06)") {
+                        settings.minFaceRatioOverride = TiledFaceDetector.defaultMinFaceRatioInTile
+                    }
+                    .font(.footnote)
+                }
+
+                // Capture threshold (dev-only). The composite quality bar the enrolment harvest loop uses
+                // to decide whether a frame fills a slot. Unlike the match threshold, this is read LIVE on
+                // the camera queue every frame, so dragging it takes effect immediately without re-arming.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Capture threshold: \(settings.captureThreshold, format: .number.precision(.fractionLength(2)))")
+                    Slider(value: $settings.captureThreshold, in: 0.0...1.0, step: 0.01)
+                    Button("Reset to default (0.50)") {
+                        settings.captureThreshold = AppSettings.captureThresholdDefault
+                    }
+                    .font(.footnote)
+                }
+
+                // Export the current decrypted roster as plaintext `[EnrolledPerson]` JSON so it can be
+                // dropped into the test bench at `ios/testbench/fixtures/roster.json`. The file is written
+                // to the temporary directory ONLY (never the persistent app container) — no plaintext
+                // biometric lands in durable storage. Two-step: build the file, then share it.
+                Button("Export roster (JSON)") { exportRoster() }
+
+                if let exportURL {
+                    ShareLink(item: exportURL) {
+                        Label("Share roster.json", systemImage: "square.and.arrow.up")
+                    }
+                }
+
+                if let exportError {
+                    Text(exportError)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                // Import the symmetric counterpart: a plaintext [EnrolledPerson] JSON file (the exact shape
+                // Export writes) is decoded and each person is added via RosterStore.add, so they are
+                // encrypted at rest. Generic importer only — no roster/biometric data is bundled or committed.
+                Button("Import roster (JSON)") { showImporter = true }
+
+                if let importResult {
+                    Text(importResult)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                // Encrypted face-crop sidecar readout (ADR-0007). Sidecars are default-on with NO user
+                // toggle (Carl's call: the gallery IS the transparency story), so the only surface here
+                // is a passive count/size line for the developer. Reads the journal, decrypts nothing.
+                Text(sidecarReadout)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Developer")
+            } footer: {
+                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment. Camera diagnostic shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result. Shutter latency appends the capture time to the build readout. Pause detection during burst skips the live preview face overlay while a capture burst is being obscured, freeing memory for the obscure pass (captured photos are still fully obscured); turn it off to A/B against the old behaviour. Peak memory is the highest process footprint seen this session — the metric the system uses to decide a memory kill — and it survives a kill so the value is still there after a crash; Reset clears it to the current footprint. Memory breakdown splits the current footprint by category (IOSurface, malloc heap, CoreImage, CGImage, and so on) the same way Instruments' VM Tracker does, so you can see WHICH kind of memory is stuck after a burst without a profiler; Refresh re-walks it. The breakdown is also written to files in the app's Documents (at the peak and periodically) so it can be pulled off the device. Match threshold is the recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open. Capture threshold is the quality bar a frame must clear to fill an enrolment slot. Lower = fills faster (and accepts softer shots); higher = stricter. Applies live while enrolling. Export roster writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json. Internal builds only.")
+            }
+            #endif
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+        #if MYCLICK_DEVELOPER
+        // Document picker for "Import roster (JSON)". Reads a plaintext [EnrolledPerson] JSON file and adds
+        // each person via the encrypting RosterStore.add. Restricted to JSON; security-scoped access is
+        // opened around the read so a file outside the sandbox can be decoded.
+        .fileImporter(isPresented: $showImporter,
+                      allowedContentTypes: [.json],
+                      allowsMultipleSelection: false) { result in
+            importRoster(result)
+        }
+        #endif
     }
+
+    #if MYCLICK_DEVELOPER
+    /// The face-crop sidecar count/size line, e.g. "Face-crop sidecars: 20 crops, 96 KB on disk
+    /// (encrypted)". Counts journal records and ciphertext bytes only — nothing is decrypted to render
+    /// this. "none wired" appears only if a store was constructed without the sidecar integration.
+    private var sidecarReadout: String {
+        guard let sidecars = rosterStore.sidecars else { return "Face-crop sidecars: none wired" }
+        let (count, bytes) = sidecars.stats()
+        let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        return "Face-crop sidecars: \(count) crop\(count == 1 ? "" : "s"), \(size) on disk (encrypted)"
+    }
+
+    /// Encode the live roster as pretty-printed `[EnrolledPerson]` JSON — the EXACT shape the test bench
+    /// decodes from `fixtures/roster.json` — and write it to a temp file for sharing. Writes nowhere
+    /// durable; fails loud into `exportError` rather than silently.
+    private func exportRoster() {
+        exportError = nil
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(rosterStore.all())
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("roster.json")
+            try data.write(to: url, options: .atomic)
+            exportURL = url
+        } catch {
+            exportURL = nil
+            exportError = "Export failed: \(error.localizedDescription)"
+        }
+    }
+
+    /// Decode a picked plaintext `[EnrolledPerson]` JSON file (the exact shape `exportRoster` writes) and
+    /// add each person to the live `RosterStore` (which encrypts at rest). Duplicates are merged by id:
+    /// a person whose id already exists is skipped, never duplicated. Fails loud into `importResult`; no
+    /// silent fallback. Generic importer — it carries no bundled data and writes nothing to git.
+    private func importRoster(_ result: Result<[URL], Error>) {
+        importResult = nil
+        do {
+            let urls = try result.get()
+            guard let url = urls.first else { return }   // user cancelled
+
+            // The picked file is outside the sandbox; open security-scoped access around the read.
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+            let data = try Data(contentsOf: url)
+            let people = try JSONDecoder().decode([EnrolledPerson].self, from: data)
+
+            let existingIDs = Set(rosterStore.all().map(\.id))
+            var added = 0
+            var skipped = 0
+            for person in people {
+                if existingIDs.contains(person.id) {
+                    skipped += 1   // merge by id: an already-present person is skipped, not duplicated
+                    continue
+                }
+                try rosterStore.add(person)   // encrypts at rest
+                added += 1
+            }
+            let peopleWord = added == 1 ? "person" : "people"
+            importResult = skipped > 0
+                ? "Imported \(added) \(peopleWord), skipped \(skipped) already present."
+                : "Imported \(added) \(peopleWord)."
+        } catch {
+            importResult = "Import failed: \(error.localizedDescription)"
+        }
+    }
+
+    #if DEBUG
+    /// Load the AT-PEAK breakdown (from the persisted peak file) into the readout — the breakdown that
+    /// explains the "Peak memory" number above it and is identical to what's pulled off-device. Default view.
+    private func showPeakBreakdown() {
+        breakdownIsLive = false
+        breakdownLines = MemoryWatchdog.shared.peakBreakdown().map { (name: $0.name, mb: $0.mb) }
+    }
+
+    /// Walk the VM regions LIVE and show the present moment's breakdown — useful only to inspect a pile that
+    /// is still stuck while the app stays foregrounded (after a crash + relaunch this is just the idle app).
+    private func showLiveBreakdown() {
+        breakdownIsLive = true
+        breakdownLines = MemoryWatchdog.shared.currentBreakdown.categories.map { (name: $0.name, mb: $0.mb) }
+    }
+    #endif
+    #endif
 }

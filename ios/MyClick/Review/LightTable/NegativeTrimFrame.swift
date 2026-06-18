@@ -1,0 +1,168 @@
+import SwiftUI
+
+/// One film frame on the continuous 35mm strip: the negative IMAGE area, with a black film rebate band
+/// above and below, each band carrying a continuous row of TRANSPARENT sprocket perforations running the
+/// full width of the frame. The image is inset horizontally by a black GUTTER — the frame-line a real
+/// negative has between pictures (they are not edge-to-edge) — and its frame number rides the photo's
+/// TOP-RIGHT corner. No corner radius — the plate butts flush against its neighbours so the three plates
+/// in `LightTableView` read as ONE strip: the perforations run continuous across the flush boundaries,
+/// and only the IMAGES are separated, by the black gutters meeting between butted plates.
+///
+/// `trimHidden` drops the rebates entirely and renders the content full-bleed — the zoom-inspect mode,
+/// where the film trim gets out of the way so the photo can fill the plate.
+///
+/// THE TRANSPARENT-PERFORATION TRICK. Real 35mm film has punched holes you can see through; here the
+/// holes must reveal the frosted live viewfinder (`FrostedViewfinderBackdrop`) that sits BEHIND the whole
+/// filmstrip in the parent ZStack. We can't just draw light-gray rectangles — that reads as plastic, not
+/// a hole. Instead each rebate is a black bar with the sprocket holes PUNCHED OUT of it: the holes are
+/// rounded rectangles drawn in `.blendMode(.destinationOut)`, which erases the band's pixels where they
+/// land, leaving genuine transparency. The punch is wrapped in `.compositingGroup()` so destinationOut is
+/// scoped to JUST that band (band = destination, holes = source) and does not erase the photo or anything
+/// else on the plate. Because the band is now actually transparent there, the parent ZStack composites
+/// the backdrop straight through the holes. The negative image in the centre is fully opaque and never
+/// touched by the punch — only the two rebate bands carry holes.
+///
+/// (The parent must NOT paint an opaque black background behind the strip, or the holes would reveal that
+/// black instead of the backdrop. The black the strip needs comes from the rebate bands themselves and
+/// the thin frame-line the parent draws between butted plates.)
+struct NegativeTrimFrame<Content: View>: View {
+    /// The text of the single corner chip. As of wave-lt-count this carries the plain `index / total`
+    /// numbering (the old non-unique `3B · NN` film code was removed). Pass "" to draw no chip.
+    let frameNumber: String
+    /// DEPRECATED / unrendered (wave-lt-count): the old design plumbed a second `index / total` here but
+    /// nothing ever drew it — the one visible chip is `frameNumber`. Kept on the API so existing call sites
+    /// and harnesses compile unchanged; callers now pass "".
+    let positionLabel: String
+    var trimHidden: Bool = false
+    /// Where the frame-number chip rides on the picture. Defaults to TOP-TRAILING — the strip's external look,
+    /// which is Carl-passed and must not move. The full-screen loupe ALSO rides TOP-TRAILING (issue #153 item 25
+    /// — "the photo number is top right in the strip mode"; the loupe must match), differing only by a positive
+    /// `chipTopInset` that drops the chip below the loupe's persistent top-right exit disc (issue #153, rig S1).
+    var chipAlignment: Alignment = .topTrailing
+    /// Extra inset between the chip and the picture's top edge, ON TOP OF the chip's own 6pt margin. 0 in the
+    /// strip (no change). The loupe passes a positive value so the top-trailing chip drops below the loupe's 46pt
+    /// top chrome row, clearing the persistent exit disc it would otherwise sit directly under.
+    var chipTopInset: CGFloat = 0
+    @ViewBuilder var content: () -> Content
+
+    /// Height of each black rebate band (top + bottom). The perforation row lives inside it.
+    private let rebate: CGFloat = 26
+    /// One sprocket hole, sized to read like 35mm perforations: small rounded rectangles, taller than wide.
+    private let holeSize = CGSize(width: 11, height: 14)
+    /// Centre-to-centre spacing of the perforations. Chosen so a whole number of holes tiles the plate
+    /// width edge-to-edge and — crucially — so the pitch is identical on every plate, letting the rows line
+    /// up seamlessly across the flush plate boundaries (one continuous run of holes across the whole strip).
+    private let holePitch: CGFloat = 22
+    /// The horizontal inset of the negative image inside its plate — the black GUTTER on each side. Two
+    /// butted plates show 2x this as the black frame-line between pictures: a real negative is NOT edge-to-
+    /// edge, there is film between frames (Carl). The perforation rebates stay full-width, so the holes run
+    /// continuous across the strip while only the IMAGES are separated. Device-tunable.
+    private let gutter: CGFloat = 6
+
+    var body: some View {
+        if trimHidden {
+            // Inspect mode: full-bleed photo, no film trim. Keep the slight rounding from the old design so
+            // the zoomed plate still reads as a card rather than a hard rectangle.
+            content().clipShape(RoundedRectangle(cornerRadius: 6))
+        } else {
+            ZStack {
+                // The black film behind the image band — it shows through the horizontal GUTTERS as the
+                // frame-line between butted frames. Opaque, but confined BETWEEN the rebates, so it is never
+                // behind a transparent perforation hole (which would then reveal black, not the backdrop).
+                Color(white: 0.04)
+                    .padding(.vertical, rebate)
+                // The negative image: inset vertically (between the rebates) AND horizontally (the gutter =
+                // the black frame-line between pictures). Its frame number rides the photo's TOP-RIGHT corner.
+                content()
+                    // The single number chip. `frameNumber` now carries the plain `index / total` label
+                    // (wave-lt-count repurposed it; the non-unique `3B · NN` film code is gone and
+                    // `positionLabel` is no longer rendered). Suppressed when empty so a blank string draws
+                    // no chip at all.
+                    .overlay(alignment: chipAlignment) { if !frameNumber.isEmpty { numberChip } }
+                    .padding(.vertical, rebate)
+                    .padding(.horizontal, gutter)
+                // The two black rebate bands with their punched-through perforations.
+                VStack(spacing: 0) {
+                    rebateBand()
+                    Spacer(minLength: 0)
+                    rebateBand()
+                }
+            }
+            // No corner radius and no clip: the plate is a flush rectangle that butts against its neighbours
+            // so the strip reads continuous. Only the inset image (with its gutters) sits between the rebates.
+        }
+    }
+
+    /// The frame number on the photo's top corner — TOP-RIGHT in BOTH the strip and the loupe (Carl: off the film
+    /// top, onto the picture; item 25 keeps the loupe matching the strip), the loupe merely dropping it below the
+    /// exit disc via `chipTopInset` (see `chipAlignment`). Small light monospaced text on a dark translucent chip
+    /// so it stays legible over any photo. UI-only — a display label derived from the frame's strip position; it
+    /// is never written to the encrypted pocket.
+    private var numberChip: some View {
+        Text(frameNumber)
+            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            // 6pt margin off the picture corner everywhere; the loupe adds `chipTopInset` to the TOP so the
+            // top-trailing chip drops clear of the loupe's exit disc (the strip passes 0, so it is unchanged).
+            .padding(.top, 6 + chipTopInset)
+            .padding([.leading, .trailing, .bottom], 6)
+            // DEVICE-TRUTH DUMP (issue #153 item 25). Report the chip's resolved on-screen frame up to the loupe
+            // when the diagnostic is enabled, so the dump records where the chip actually seated. No-op in normal
+            // builds (gated inside `reportLoupeChromeFrame`); only meaningful in the loupe, where the chip rides
+            // the named loupe coordinate space — in the strip it reports into a space nobody collects, harmlessly.
+            .modifier(LoupeChipFrameReporter())
+    }
+
+    /// A single black rebate band: a continuous, full-width row of TRANSPARENT sprocket holes punched out
+    /// of the black.
+    ///
+    /// The holes are drawn with `Canvas` (one transparent path per hole) so the perforation pitch is exact
+    /// and width-independent — every plate uses the same `holePitch`, so the rows align across butted plate
+    /// edges. The `.blendMode(.destinationOut)` + `.compositingGroup()` is what makes the holes real
+    /// transparency (see the type comment): the group is the black bar, the canvas erases the holes from it.
+    private func rebateBand() -> some View {
+        // The black bar with holes punched clean through it. Composited as its own group so the
+        // destinationOut erase is confined to this band and reveals the backdrop behind the strip.
+        Rectangle()
+            .fill(Color(white: 0.04))
+            .overlay {
+                Canvas { ctx, size in
+                    // Tile the holes from the left edge across the full width, centred vertically in the
+                    // band. A small left margin keeps the first hole off the very edge; the constant
+                    // pitch (not a width-derived spacing) is what makes neighbouring plates line up.
+                    let margin = holePitch / 2
+                    var x = margin
+                    while x <= size.width - margin + 0.5 {
+                        let rect = CGRect(x: x - holeSize.width / 2,
+                                          y: (size.height - holeSize.height) / 2,
+                                          width: holeSize.width,
+                                          height: holeSize.height)
+                        ctx.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(.black))
+                        x += holePitch
+                    }
+                }
+                // `.destinationOut` erases the band wherever the canvas painted a hole; the canvas colour
+                // is irrelevant (only its coverage matters), so opaque black gives a clean full erase.
+                .blendMode(.destinationOut)
+            }
+            // Confine destinationOut to the bar + its hole overlay: the bar is the destination, the holes
+            // the source. Without this group the erase would punch through the whole plate, not just here.
+            .compositingGroup()
+            .frame(height: rebate)
+    }
+}
+
+/// Reports the frame-number chip's resolved on-screen frame up to the loupe's diagnostic dump (issue #153 item
+/// 25). DEBUG-only and launch-arg gated inside `reportLoupeChromeFrame`; a plain identity modifier in release, so
+/// `NegativeTrimFrame` carries zero overhead and no new dependency in shipping builds.
+private struct LoupeChipFrameReporter: ViewModifier {
+    func body(content: Content) -> some View {
+        #if DEBUG
+        content.reportLoupeChromeFrame(.chip, in: LoupeDiagnostic.loupeSpace)
+        #else
+        content
+        #endif
+    }
+}

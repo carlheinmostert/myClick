@@ -28,16 +28,16 @@ enum MaskCanvas {
 /// the box stay sharp - that is the point. Coordinates: `boxes` are top-left origin pixel rects;
 /// CoreImage is bottom-left origin, so Y is flipped to match FaceObscurer's convention.
 struct EllipseObscurer: ImageObscuring {
-    var blurScale: Double = 0.6
-    var minRadius: Double = 8
+    // Shared tuning (blur scale/floor, feather scale/floor) lives in RecognitionConfig.
+    let config: RecognitionConfig
     /// Ellipse grows the box outward so it never clips the face: wider and noticeably taller.
+    /// These expansions are strategy-specific geometry, not shared tuning, so they stay here.
     var widthExpand: Double = 0.10
     var heightExpand: Double = 0.25
-    /// Feather radius as a fraction of box width (soft mask edge).
-    var featherScale: Double = 0.12
-    var minFeather: Double = 3
 
-    private let ciContext = CIContext(options: [.workingColorSpace: NSNull()])
+    init(config: RecognitionConfig = .default) {
+        self.config = config
+    }
 
     func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? {
         guard !boxes.isEmpty else { return image }
@@ -50,8 +50,7 @@ struct EllipseObscurer: ImageObscuring {
         }
 
         // Radius scales with the largest face so big heads blur enough; min keeps small faces safe.
-        let maxBoxWidth = boxes.map { Double($0.width) }.max() ?? minRadius
-        let radius = max(minRadius, maxBoxWidth * blurScale)
+        let radius = obscureRadii(for: boxes, config: config).blur
         let blurred = base.clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
             .cropped(to: extent)
@@ -61,15 +60,16 @@ struct EllipseObscurer: ImageObscuring {
             kCIInputMaskImageKey: mask,
         ])
 
-        return ciContext.createCGImage(composited, from: extent)
+        // Heap-backed (not GPU/IOSurface-backed) — the burst-memory fix; see `renderObscured` in ObscurerSupport.
+        return renderObscured(composited, from: extent)
     }
 
     /// Build a single soft-edged white-on-black mask: a filled ellipse per box (expanded outward),
-    /// unioned by max-compositing, then Gaussian-blurred to feather the edges. Returns nil only if
-    /// the black base image can't be created.
+    /// unioned by max-compositing, then Gaussian-blurred to feather the edges. Returns nil if the
+    /// black base image can't be created or any ellipse filter is unavailable (fail-closed: a nil
+    /// mask propagates to obscure() returning nil rather than leaking the clear original).
     func featheredEllipseMask(for boxes: [CGRect], imageHeight h: CGFloat, extent: CGRect) -> CIImage? {
         guard var mask = MaskCanvas.black(extent: extent) else { return nil }
-        var maxFeather = minFeather
         for box in boxes {
             let dw = box.width * widthExpand
             let dh = box.height * heightExpand
@@ -77,30 +77,33 @@ struct EllipseObscurer: ImageObscuring {
             let grown = box.insetBy(dx: -dw, dy: -dh)
             // Flip Y: top-left rect -> bottom-left CoreImage rect.
             let ciRect = CGRect(x: grown.minX, y: h - grown.maxY, width: grown.width, height: grown.height)
-            let ellipse = filledEllipse(in: ciRect, extent: extent)
+            guard let ellipse = filledEllipse(in: ciRect, extent: extent) else { return nil }
             mask = ellipse.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: mask])
-            maxFeather = max(maxFeather, Double(box.width) * featherScale)
         }
-        // Feather the union so the blur blends rather than showing a hard ellipse edge.
-        return mask.clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: maxFeather])
-            .cropped(to: extent)
+        // Feather the union OUTWARD ONLY so the soft edge lives entirely outside the face and the
+        // opaque core stays a hard 1.0 — a plain Gaussian here would erode inward and leave a
+        // translucent ring over the face (see featherOutward). Feather radius derives from the
+        // largest face, identically to the blur radius.
+        let feather = obscureRadii(for: boxes, config: config).feather
+        return featherOutward(mask, radius: feather, config: config, extent: extent)
     }
 
     /// A white filled ellipse inscribed in `rect`, on a transparent canvas cropped to `extent`.
-    private func filledEllipse(in rect: CGRect, extent: CGRect) -> CIImage {
+    /// Returns nil if the CIRadialGradient filter is unavailable or yields no output (fail-closed:
+    /// the caller propagates nil so we never blend with an unbuilt mask).
+    private func filledEllipse(in rect: CGRect, extent: CGRect) -> CIImage? {
         // CIRadialGradient gives a soft disc; squash via a transform to fit the rect's aspect,
         // and threshold-free feathering happens later. Use a simple radial: white inside, black out.
         let cx = rect.midX, cy = rect.midY
         let rx = max(rect.width / 2, 1), ry = max(rect.height / 2, 1)
         // Build a unit circle radial, then scale to (rx, ry) and translate to (cx, cy).
-        let gradient = CIFilter(name: "CIRadialGradient", parameters: [
+        guard let filter = CIFilter(name: "CIRadialGradient", parameters: [
             "inputCenter": CIVector(x: 0, y: 0),
             "inputRadius0": 0.92,
             "inputRadius1": 1.0,
             "inputColor0": CIColor.white,
             "inputColor1": CIColor.black,
-        ])!.outputImage!
+        ]), let gradient = filter.outputImage else { return nil }
         let transform = CGAffineTransform(translationX: cx, y: cy)
             .scaledBy(x: rx, y: ry)
         return gradient.transformed(by: transform).cropped(to: extent)

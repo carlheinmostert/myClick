@@ -55,20 +55,25 @@ struct ZoomableImageView: UIViewRepresentable {
     // Marker interaction callbacks -> ReviewQueue (model stays in SwiftUI).
     var onAddFace: (CGPoint) -> Void = { _ in }          // empty-image tap, IMAGE px
     var onSelectFace: (UUID) -> Void = { _ in }          // manual ellipse tapped
-    var onToggleDetected: (UUID) -> Void = { _ in }      // detected marker tapped
+    var onToggleDetected: (UUID) -> Void = { _ in }      // detected marker tapped (kept/shown -> hide)
+    var onWhoIsThis: (UUID) -> Void = { _ in }           // OBSCURED detected marker tapped -> "Who is this?"
     var onUpdateFace: (UUID, CGRect) -> Void = { _, _ in } // manual moved/resized, IMAGE px
     var onRemoveFace: (UUID) -> Void = { _ in }          // manual delete handle
     var onDeselect: () -> Void = {}                      // empty tap while a face is selected
 
-    // Triage swipe callbacks (unchanged from build 43).
+    // Triage swipe callbacks (vertical axis: down=save, up=discard).
     var onTriageChanged: (CGSize) -> Void = { _ in }
     var onTriageEnded: (CGSize) -> Void = { _ in }
     var onTriageCancelled: () -> Void = {}
 
+    // Browse callbacks (horizontal axis: left/right scrolls the carousel, non-destructive).
+    var onBrowseChanged: (CGFloat) -> Void = { _ in }   // horizontal offset during drag
+    var onBrowseEnded: (CGFloat) -> Void = { _ in }     // committed horizontal swipe
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UIScrollView {
-        let scroll = UIScrollView()
+        let scroll = FittingScrollView()
         scroll.delegate = context.coordinator
         scroll.minimumZoomScale = 1
         scroll.maximumZoomScale = maxZoom
@@ -94,6 +99,11 @@ struct ZoomableImageView: UIViewRepresentable {
         let annotation = MarkerAnnotationView()
         annotation.imageSize = imageSize
         annotation.delegate = context.coordinator
+        // The scroll view's own pan must yield to a handle MOVE/RESIZE drag while zoomed (issue #70):
+        // handles stay live past fit now, and the scroll pan is enabled past fit, so without this a
+        // handle drag would also pan the photo. The annotation view re-applies the require(toFail:) on
+        // every handle rebuild.
+        annotation.scrollPanToYield = scroll.panGestureRecognizer
         container.addSubview(annotation)
 
         scroll.addSubview(container)
@@ -101,6 +111,11 @@ struct ZoomableImageView: UIViewRepresentable {
         context.coordinator.imageView = imageView
         context.coordinator.annotation = annotation
         context.coordinator.scrollView = scroll
+
+        // Wire the layout callback so `layoutForFit` re-runs when UIKit assigns real bounds.
+        scroll.onBoundsChanged = { [weak coord = context.coordinator] scroll in
+            coord?.layoutIfNeeded(scroll: scroll)
+        }
 
         // Manual-ellipse SELECT tap lives ON the annotation view (its hitTest claims only the ellipse
         // shapes, so this fires only when a manual ellipse is under the finger). Empty / detected taps
@@ -208,6 +223,16 @@ struct ZoomableImageView: UIViewRepresentable {
             publishZoom()
         }
 
+        /// Called from `FittingScrollView.layoutSubviews` via the `onBoundsChanged` callback. Re-runs
+        /// `layoutForFit` whenever UIKit assigns (or changes) the scroll view's real bounds — guaranteeing
+        /// the photo opens fit-to-screen even on first appearance, when `updateUIView` may have fired
+        /// before the frame was known.
+        func layoutIfNeeded(scroll: UIScrollView) {
+            guard scroll.bounds.size != lastBoundsSize else { return }
+            lastBoundsSize = scroll.bounds.size
+            layoutForFit(scroll: scroll)
+        }
+
         /// Size the CONTAINER (and its photo + annotation children) to the aspect-fit rect of the bitmap
         /// inside the card and pin the zoom to 1. The container IS the drawn image at zoom 1; the scroll
         /// view then scales it. Content size == the fit rect; the centring inset floats it centred.
@@ -308,19 +333,34 @@ struct ZoomableImageView: UIViewRepresentable {
             let p = gr.location(in: container)
             let containerSize = container.bounds.size
             let imgPt = imagePoint(fromContainerPoint: p, imageSize: parent.imageSize, containerSize: containerSize)
+            // Belt-and-braces (issue #70, symptom 2): if the tap lands inside a selected ellipse's handle
+            // (move / resize / DELETE), bail unconditionally — at ANY zoom — so a delete tap can never be
+            // read as "add a new blur". The handle's own recognisers own the interaction; this just stops
+            // the superview's single-tap from also firing. The annotation view's frame equals the
+            // container's, so the container-space tap point is already in the annotation view's space.
+            if let annotation = annotation, annotation.pointHitsHandle(p) { return }
             // A MANUAL ellipse under the finger is owned by the annotation view's OWN select recogniser
             // (it claimed the touch in `hitTest`). Both recognisers can fire for the same tap (the
             // scroll-view singleTap also gets touches that land on subviews), so bail here when a manual
-            // ellipse is hit — otherwise a select would also be read as a deselect/add. Only fires when
-            // the markers are interactive (at fit); while zoomed the annotation layer is off and every
-            // tap reaches here, but selection isn't a zoomed action so this guard is moot there.
-            if parent.markersInteractive,
-               parent.markers.reversed().first(where: { $0.isManual && $0.imageRect.contains(imgPt) }) != nil {
+            // ellipse is hit — otherwise a select would also be read as a deselect/add. Tests the drawn
+            // OVAL (not the bounding rect) in image space so it agrees with the annotation view's hit-test
+            // (issue #70, symptom 4): a corner tap can't select-then-deselect. Runs at ANY zoom now that
+            // the marker layer stays interactive past fit (issue #70, symptom 1) — editing zones while
+            // zoomed is the point of inspect mode, so the bail must hold there too.
+            if parent.markers.reversed().first(where: { $0.isManual && ellipseContains(imgPt, in: $0.imageRect) }) != nil {
                 return
             }
             // Detected marker under the finger? Hit-test in image px (the markers are in image space).
+            // Route by state (slice d2): an OBSCURED detected face (a stranger / fail-closed / head-fallback
+            // blur) offers "Who is this?" — the correction entry point. A SHOWN (kept) detected face keeps the
+            // plain toggle-to-hide. The "Who is this?" sheet itself still offers "Show anyway" so revealing a
+            // stranger without identifying remains one tap away.
             if let detected = parent.markers.reversed().first(where: { !$0.isManual && $0.imageRect.contains(imgPt) }) {
-                parent.onToggleDetected(detected.id)
+                if detected.isHidden {
+                    parent.onWhoIsThis(detected.id)
+                } else {
+                    parent.onToggleDetected(detected.id)
+                }
                 return
             }
             // A selection present -> a tap on empty space deselects first (swallows the add).
@@ -335,21 +375,51 @@ struct ZoomableImageView: UIViewRepresentable {
 
         // MARK: triage swipe (build 43, unchanged)
 
+        /// Axis enum to lock the drag direction once determined on .began / first .changed.
+        private enum DragAxis { case undetermined, horizontal, vertical }
+        private var dragAxis: DragAxis = .undetermined
+
         @objc func handleTriagePan(_ gr: UIPanGestureRecognizer) {
             guard let scroll = scrollView else { return }
             guard scroll.zoomScale <= scroll.minimumZoomScale + 0.001 else { return }
             let t = gr.translation(in: scroll)
             let offset = CGSize(width: t.x, height: t.y)
+
             switch gr.state {
-            case .began, .changed:
-                triageActive = true
-                parent.onTriageChanged(offset)
-            case .ended:
-                if triageActive { parent.onTriageEnded(offset) }
+            case .began:
+                dragAxis = .undetermined
                 triageActive = false
+            case .changed:
+                // Lock axis once we have enough movement to distinguish horizontal vs vertical.
+                if dragAxis == .undetermined, (abs(t.x) > 4 || abs(t.y) > 4) {
+                    dragAxis = abs(t.x) > abs(t.y) ? .horizontal : .vertical
+                }
+                switch dragAxis {
+                case .horizontal:
+                    parent.onBrowseChanged(t.x)
+                case .vertical:
+                    triageActive = true
+                    parent.onTriageChanged(offset)
+                case .undetermined:
+                    break
+                }
+            case .ended:
+                switch dragAxis {
+                case .horizontal:
+                    parent.onBrowseEnded(t.x)
+                case .vertical:
+                    if triageActive { parent.onTriageEnded(offset) }
+                case .undetermined:
+                    parent.onTriageCancelled()
+                }
+                triageActive = false
+                dragAxis = .undetermined
             case .cancelled, .failed:
                 if triageActive { parent.onTriageCancelled() }
+                // For a cancelled horizontal browse, call onBrowseEnded with 0 to spring back.
+                if dragAxis == .horizontal { parent.onBrowseEnded(0) }
                 triageActive = false
+                dragAxis = .undetermined
             default:
                 break
             }
@@ -364,15 +434,17 @@ struct ZoomableImageView: UIViewRepresentable {
             true
         }
 
-        /// Don't let the single-finger TRIAGE swipe start on a marker HANDLE: a handle drag (move/resize)
-        /// must own the gesture, not fire a save/discard swipe. The handle's own pan recogniser lives on
-        /// the handle subview inside the annotation layer; the triage pan lives on the scroll view and
-        /// (because recognisers on a superview get subview touches) would otherwise also fire. Rejecting
-        /// the touch here when it lands inside the annotation view's interactive hit-test region keeps the
-        /// handle drag clean. Empty-image / detected-marker touches return true so the triage swipe still
-        /// works everywhere else. The single TAP is unaffected (it isn't a pan).
+        /// Don't let the single-finger TRIAGE swipe or the SINGLE TAP start on a marker HANDLE. A handle
+        /// drag (move/resize) must own the gesture, not fire a save/discard swipe. Equally, a delete-handle
+        /// tap must NOT also fire the scroll-view's singleTap (which would immediately re-add the blur that
+        /// was just deleted). The handle's own recognisers live on the handle subview inside the annotation
+        /// layer; the triage pan and singleTap live on the scroll view and (because recognisers on a
+        /// superview get subview touches) would otherwise also fire. Rejecting both here when the touch
+        /// lands on a handle keeps the delete and drag interactions clean. Empty-image / detected-marker /
+        /// ellipse-body touches return true so the triage swipe and tap still work everywhere else.
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard gestureRecognizer === triagePan, let annotation = annotation, annotation.isUserInteractionEnabled else { return true }
+            guard (gestureRecognizer === triagePan || gestureRecognizer === singleTap),
+                  let annotation = annotation, annotation.isUserInteractionEnabled else { return true }
             // hitTest returns a handle (or the annotation view for a manual ellipse) only on a marker;
             // nil on empty space. Reject the triage pan only when it would start ON a handle, so a
             // 1-finger drag of a handle resizes/moves rather than swiping the card away.
@@ -390,5 +462,20 @@ struct ZoomableImageView: UIViewRepresentable {
         func annotationDidTapManual(id: UUID) { parent.onSelectFace(id) }
         func annotationDidUpdateManual(id: UUID, imageRect: CGRect) { parent.onUpdateFace(id, imageRect) }
         func annotationDidRemoveManual(id: UUID) { parent.onRemoveFace(id) }
+    }
+}
+
+// MARK: - FittingScrollView
+
+/// A `UIScrollView` subclass that fires a callback in `layoutSubviews`, giving the coordinator a chance
+/// to call `layoutForFit` after UIKit assigns the scroll view's real frame. Without this, `updateUIView`
+/// can fire before the bounds are known and `layoutForFit` bails on the zero-bounds guard, leaving the
+/// photo fully zoomed-in on first appearance.
+private final class FittingScrollView: UIScrollView {
+    var onBoundsChanged: ((UIScrollView) -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onBoundsChanged?(self)
     }
 }

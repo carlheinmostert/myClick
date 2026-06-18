@@ -24,6 +24,17 @@ private struct NoFaceDetector: FaceDetecting {
 private struct NoBodyDetector: HumanBodyDetecting {
     func detectBodies(in image: CGImage) -> [CGRect] { [] }
 }
+/// A fake correction that returns a pre-set outcome and records what it was asked to teach (slice d2),
+/// so the queue's identify wiring is testable without Vision/CoreML.
+private final class FakeCorrection: FaceCorrecting {
+    var outcome: CorrectionService.TeachOutcome
+    private(set) var taughtPersonID: UUID?
+    private(set) var taughtCount = 0
+    init(_ outcome: CorrectionService.TeachOutcome) { self.outcome = outcome }
+    func teach(personID: UUID, faceRect: CGRect, in original: CGImage) -> CorrectionService.TeachOutcome {
+        taughtPersonID = personID; taughtCount += 1; return outcome
+    }
+}
 
 @MainActor
 final class ReviewQueueTests: XCTestCase {
@@ -301,5 +312,316 @@ final class ReviewQueueTests: XCTestCase {
         XCTAssertEqual(q.items.map(\.id), [a.id, b.id, c.id])
         XCTAssertEqual(q.currentIndex, 1)
         XCTAssertEqual(q.current?.id, b.id)
+    }
+
+    // MARK: - asynchronous capture pipeline (issue #40)
+
+    func test_enqueuePlaceholder_addsProcessingCard_countBumps() {
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        q.enqueuePlaceholder(id: id, original: solid())
+        XCTAssertEqual(q.count, 1, "the placeholder lands in the tray immediately")
+        XCTAssertEqual(q.current?.id, id)
+        XCTAssertEqual(q.current?.status, .processing)
+        XCTAssertTrue(q.current?.faces.isEmpty ?? false, "a placeholder carries no decided faces yet")
+    }
+
+    func test_resolve_turnsPlaceholderIntoReadyItem_byId() {
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        q.enqueuePlaceholder(id: id, original: solid())
+        // The finished item the deferred obscure pass produced (note: same id).
+        let finished = ReviewItem(id: id, original: solid(),
+                                  faces: [ReviewFace(rect: CGRect(x: 0, y: 0, width: 2, height: 2),
+                                                     isMatch: false, isHidden: true)])
+        q.resolve(id: id, with: finished)
+        XCTAssertEqual(q.count, 1, "resolve replaces in place — no extra card")
+        XCTAssertEqual(q.current?.status, .ready, "the resolved card is ready to render/save")
+        XCTAssertEqual(q.current?.faces.count, 1, "the decided faces are now present")
+    }
+
+    func test_resolve_isNoop_ifPlaceholderWasDiscardedMeanwhile() {
+        // The photographer discards the placeholder while it processes; the late resolve must not
+        // resurrect it. Fail-closed + idempotent: a resolve for a missing id does nothing.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        q.enqueuePlaceholder(id: id, original: solid())
+        q.discard()
+        XCTAssertEqual(q.count, 0)
+        q.resolve(id: id, with: ReviewItem(id: id, original: solid(), faces: []))
+        XCTAssertEqual(q.count, 0, "a resolve for a discarded placeholder is a no-op")
+    }
+
+    func test_markFailed_setsFailedStatus_andReleasesOriginal() {
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        q.enqueuePlaceholder(id: id, original: solid())
+        q.markFailed(id: id)
+        XCTAssertEqual(q.current?.status, .failed)
+        XCTAssertNil(q.current?.original, "an unobscurable frame is released, never held")
+        XCTAssertEqual(q.count, 1, "the failed card is HELD in the tray (fail-loud, never a silent drop)")
+    }
+
+    func test_obscured_returnsNil_forProcessingPlaceholder_failClosed() {
+        // FAIL-CLOSED: a placeholder has no safe render — the raw original must NEVER reach the screen
+        // before the obscure pass has decided the faces. A pass-through obscurer would return the raw
+        // image if it were ever called; the status guard means it is not.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        q.enqueuePlaceholder(id: UUID(), original: solid())
+        XCTAssertNil(q.obscured(q.current!), "a processing placeholder produces no obscured render")
+    }
+
+    func test_obscured_returnsNil_forFailedCard_failClosed() {
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        q.enqueuePlaceholder(id: id, original: solid())
+        q.markFailed(id: id)
+        XCTAssertNil(q.obscured(q.current!), "a failed card produces no obscured render")
+    }
+
+    func test_save_refusesProcessingPlaceholder_failClosed() async {
+        // FAIL-CLOSED: you cannot save a photo whose faces have not been decided. The save must refuse,
+        // write nothing, keep the placeholder in the tray, and surface a message.
+        let saver = FakeSaver()
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: saver)
+        q.enqueuePlaceholder(id: UUID(), original: solid())
+        let ok = await q.save()
+        XCTAssertFalse(ok, "a processing placeholder is not saveable")
+        XCTAssertEqual(saver.saved.count, 0, "nothing unobscured is ever written")
+        XCTAssertEqual(q.count, 1, "the placeholder stays in the tray")
+        XCTAssertNotNil(q.lastError)
+    }
+
+    func test_save_refusesFailedCard_failClosed() async {
+        let saver = FakeSaver()
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: saver)
+        let id = UUID()
+        q.enqueuePlaceholder(id: id, original: solid())
+        q.markFailed(id: id)
+        let ok = await q.save()
+        XCTAssertFalse(ok, "a failed card is not saveable")
+        XCTAssertEqual(saver.saved.count, 0, "a failed pass never leaks")
+        XCTAssertEqual(q.count, 1, "the failed card is held for the user to discard / retake")
+    }
+
+    func test_toggleFace_isNoop_onProcessingPlaceholder() {
+        // A placeholder has no decided faces to toggle; the guard makes this a safe no-op.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        q.enqueuePlaceholder(id: UUID(), original: solid())
+        q.toggleFace(0)   // must not crash / must not change anything
+        XCTAssertTrue(q.current?.faces.isEmpty ?? false)
+    }
+
+    func test_addManualFace_isNoop_onProcessingPlaceholder() {
+        // No held, decided card to reverse-detect against: addManualFace returns nil and adds nothing.
+        let mc = ManualFaceCapture(faceDetector: NoFaceDetector(), bodyDetector: NoBodyDetector())
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(), manualCapture: mc)
+        q.enqueuePlaceholder(id: UUID(), original: solid())
+        XCTAssertNil(q.addManualFace(atImagePoint: CGPoint(x: 2, y: 2)))
+        XCTAssertTrue(q.current?.faces.isEmpty ?? false)
+    }
+
+    func test_placeholder_resolvesWhileOnAnotherCard_currentIndexUnchanged() {
+        // The photographer is reviewing card 0 when a background pass resolves a placeholder at index 1.
+        // The resolve must not yank the current index off the card they are reviewing.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let a = item()                       // a ready card, index 0
+        q.enqueue(a)
+        let pid = UUID()
+        q.enqueuePlaceholder(id: pid, original: solid())   // index 1
+        XCTAssertEqual(q.currentIndex, 0)
+        q.resolve(id: pid, with: ReviewItem(id: pid, original: solid(), faces: []))
+        XCTAssertEqual(q.currentIndex, 0, "resolving a back-of-tray placeholder leaves the focus put")
+        XCTAssertEqual(q.items[1].status, .ready)
+    }
+
+    // MARK: - "Who is this?" correction (slice d2, PROTOCOL §4.7)
+
+    private let alice = (id: UUID(), name: "Alice")
+
+    /// A card with one OBSCURED stranger face (the wrongly-blurred face the user identifies).
+    private func strangerItem() -> ReviewItem {
+        ReviewItem(id: UUID(), original: solid(),
+                   faces: [ReviewFace(rect: CGRect(x: 0, y: 0, width: 2, height: 2), isMatch: false, isHidden: true)])
+    }
+
+    func test_rosterMembers_offersExistingMembers_only() {
+        // The picker source is the live roster snapshot — existing people only, never an "add new" entry.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: FakeCorrection(.taught),
+                            rosterMembers: { [self.alice] })
+        XCTAssertEqual(q.rosterMembers().map(\.id), [alice.id])
+        XCTAssertEqual(q.rosterMembers().map(\.name), ["Alice"])
+    }
+
+    func test_identify_unblursAndTeaches_onSuccess() {
+        let correction = FakeCorrection(.taught)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueue(strangerItem())
+        let faceId = q.current!.faces.first!.id
+        XCTAssertEqual(q.current?.hiddenCount, 1)
+
+        let outcome = q.identify(faceID: faceId, asPersonID: alice.id)
+
+        XCTAssertEqual(outcome, .taughtAndUnblurred)
+        // Un-blurred AND re-labelled as the named member (so the caption reads it and the obscure drops it).
+        let face = q.current!.faces.first!
+        XCTAssertFalse(face.isHidden, "the identified face is un-blurred in this photo")
+        XCTAssertTrue(face.isMatch, "it is now a recognised member")
+        XCTAssertEqual(face.name, "Alice", "the member name is stamped for the review caption")
+        XCTAssertEqual(q.current?.hiddenCount, 0, "it left the blur set")
+        XCTAssertEqual(correction.taughtPersonID, alice.id, "the profile is taught for the SELECTED member")
+    }
+
+    func test_identify_unblursButReportsNote_whenCropTooPoor() {
+        // The gate-refusal split (§4.7): the face still un-blurs here, but the profile is NOT taught and the
+        // caller is told so (never silently swallowed).
+        let correction = FakeCorrection(.tooPoorToLearn)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueue(strangerItem())
+        let faceId = q.current!.faces.first!.id
+
+        let outcome = q.identify(faceID: faceId, asPersonID: alice.id)
+
+        XCTAssertEqual(outcome, .unblurredOnly(name: "Alice"), "the un-blur stands; the note carries the name")
+        XCTAssertFalse(q.current!.faces.first!.isHidden, "still un-blurred even when too poor to teach")
+        XCTAssertTrue(q.current!.faces.first!.isMatch)
+    }
+
+    func test_identify_unknownPerson_stillUnblurs_reportsOutcome() {
+        // Should never occur (the picker only offers existing members), but if the core's never-mint guard
+        // fires we still un-blur and report it (fail-loud, no crash, no silent swallow).
+        let correction = FakeCorrection(.unknownPerson)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueue(strangerItem())
+        let faceId = q.current!.faces.first!.id
+
+        let outcome = q.identify(faceID: faceId, asPersonID: alice.id)
+
+        XCTAssertEqual(outcome, .unblurredOnly(name: "Alice"))
+        XCTAssertFalse(q.current!.faces.first!.isHidden)
+    }
+
+    func test_identify_notConfirmed_keepsBlur_teachesNothing() {
+        // PROXIMITY GUARD (spec §14): when reverse-detection cannot confirm the face under the finger,
+        // NOTHING is taught and NOTHING is un-blurred — a tap can never silently reveal (or teach) a
+        // different face than the one the user indicated. The honest refusal carries the name for the copy.
+        let correction = FakeCorrection(.faceNotConfirmed)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueue(strangerItem())
+        let faceId = q.current!.faces.first!.id
+
+        let outcome = q.identify(faceID: faceId, asPersonID: alice.id)
+
+        XCTAssertEqual(outcome, .notConfirmed(name: "Alice"))
+        let face = q.current!.faces.first!
+        XCTAssertTrue(face.isHidden, "an unconfirmed face STAYS blurred (fail-closed)")
+        XCTAssertFalse(face.isMatch, "it was not re-labelled as a recognised member")
+        XCTAssertEqual(face.name, "", "no name is stamped on a face we could not confirm")
+        XCTAssertEqual(q.current?.hiddenCount, 1, "the face never left the blur set")
+    }
+
+    func test_identify_storageFailed_stillUnblurs_reportsStorageNotQuality() {
+        // HONEST FAILURE (spec §14): a write failure un-blurs here (identity is the user's assertion) but
+        // surfaces as a STORAGE failure — never dressed up as a quality refusal.
+        let correction = FakeCorrection(.storageFailed)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueue(strangerItem())
+        let faceId = q.current!.faces.first!.id
+
+        let outcome = q.identify(faceID: faceId, asPersonID: alice.id)
+
+        XCTAssertEqual(outcome, .storageFailed(name: "Alice"), "storage is reported as storage")
+        XCTAssertFalse(q.current!.faces.first!.isHidden, "the un-blur stands — the photo is the user's call")
+        XCTAssertTrue(q.current!.faces.first!.isMatch)
+    }
+
+    func test_identify_noop_whenNoCorrectionWired() {
+        // No correction collaborator: identify does nothing and the face stays obscured (the default
+        // construction site is unchanged).
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        q.enqueue(strangerItem())
+        let faceId = q.current!.faces.first!.id
+        XCTAssertEqual(q.identify(faceID: faceId, asPersonID: alice.id), .noop)
+        XCTAssertTrue(q.current!.faces.first!.isHidden, "nothing changed without a correction collaborator")
+    }
+
+    func test_identify_noop_forUnknownFaceId() {
+        let correction = FakeCorrection(.taught)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueue(strangerItem())
+        XCTAssertEqual(q.identify(faceID: UUID(), asPersonID: alice.id), .noop)
+        XCTAssertEqual(correction.taughtCount, 0, "an unknown face id never reaches the teach path")
+    }
+
+    func test_identify_noop_onProcessingPlaceholder() {
+        // A placeholder has no held, decided card to correct against: identify is a guarded no-op.
+        let correction = FakeCorrection(.taught)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueuePlaceholder(id: UUID(), original: solid())
+        XCTAssertEqual(q.identify(faceID: UUID(), asPersonID: alice.id), .noop)
+        XCTAssertEqual(correction.taughtCount, 0)
+    }
+
+    // MARK: - releaseOriginal (burst-memory leak fix: drop the tray decode after pocket-persist succeeds)
+
+    func test_releaseOriginal_nullsOriginal_keepsReadyAndFaces_andCounts() {
+        // Once a `.ready` capture is durably in the pocket, the tray's in-RAM decoded original is
+        // redundant and is released — but the item stays `.ready`, keeps its decided faces, and the
+        // ring/badge counts (count + readyCount) must NOT change (only the ~48 MB decode is freed).
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        let ready = ReviewItem(id: id, original: solid(),
+                               faces: [ReviewFace(rect: CGRect(x: 0, y: 0, width: 2, height: 2),
+                                                  isMatch: false, isHidden: true)])
+        q.enqueue(ready)
+        let countBefore = q.count, readyBefore = q.readyCount
+        q.releaseOriginal(id: id)
+        XCTAssertNil(q.current?.original, "the decoded original is dropped once the pocket has the frame")
+        XCTAssertEqual(q.current?.status, .ready, "the card stays ready — still a counted, saveable card")
+        XCTAssertEqual(q.current?.faces.count, 1, "the decided faces are kept")
+        XCTAssertEqual(q.count, countBefore, "releasing the original does not change the tray size")
+        XCTAssertEqual(q.readyCount, readyBefore, "the ready ring/badge count is unaffected")
+    }
+
+    func test_releaseOriginal_preservesRecognitionUnavailableBanner() {
+        // The "recognition was wholly unavailable" banner flag must survive the release (it drives a
+        // review-screen banner; it is not recoverable from the pocket).
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        var ready = ReviewItem(id: id, original: solid(), faces: [])
+        ready.recognitionUnavailable = true
+        q.enqueue(ready)
+        q.releaseOriginal(id: id)
+        XCTAssertEqual(q.current?.recognitionUnavailable, true, "the banner state is preserved across release")
+    }
+
+    func test_releaseOriginal_isNoop_forAbsentId() {
+        // Idempotent + fail-closed: a release for an id not in the tray does nothing (no crash, no
+        // mutation). This covers the case where the card was discarded before the pocket write returned.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        q.enqueue(item())
+        let countBefore = q.count
+        q.releaseOriginal(id: UUID())   // a different, absent id
+        XCTAssertEqual(q.count, countBefore)
+        XCTAssertNotNil(q.current?.original, "an unrelated card's original is untouched")
+    }
+
+    func test_releaseOriginal_isNoop_forNonReadyCard() {
+        // Only a `.ready` card is ever released (the success path's persist-succeeded call). A
+        // `.processing` placeholder keeps its original for the eventual resolve; release must skip it.
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver())
+        let id = UUID()
+        q.enqueuePlaceholder(id: id, original: solid())
+        q.releaseOriginal(id: id)
+        XCTAssertEqual(q.current?.status, .processing)
+        XCTAssertNotNil(q.current?.original, "a processing placeholder keeps its original for the resolve")
     }
 }

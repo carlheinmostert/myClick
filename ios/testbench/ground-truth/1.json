@@ -1,0 +1,13 @@
+{
+  "faces": [
+    {
+      "expected_decision": "recognised",
+      "expected_person": "lauren",
+      "expected_score_min": 0,
+      "index": 0
+    }
+  ],
+  "hash": "e9198ce9441efc3b5002cea42064cad19d6989a17d852c5e5fe2a2fe47cd0ade",
+  "photo": "8DDCAEAD-73F8-4FD8-BB3B-24D7EDD44B2C.JPG",
+  "test_case": 1
+}

@@ -1,0 +1,49 @@
+{
+  "cases" : [
+    {
+      "hash" : "e9198ce9441efc3b5002cea42064cad19d6989a17d852c5e5fe2a2fe47cd0ade",
+      "number" : 1,
+      "photo" : "8DDCAEAD-73F8-4FD8-BB3B-24D7EDD44B2C.JPG"
+    },
+    {
+      "hash" : "a916d9a71a8f531e7ff3e3336e0537610dd05ab588200bbc49df862aeb3de62e",
+      "number" : 2,
+      "photo" : "IMG_1764.JPG"
+    },
+    {
+      "hash" : "4fda9900adde725607bf9137c27f248007b36581fa800c45f07f4834ec9adbf5",
+      "number" : 3,
+      "photo" : "IMG_1769.JPG"
+    },
+    {
+      "hash" : "b7e22d73e00d94842c6b5415c826d09daa79887e785001722e8a2ed03b1724a9",
+      "number" : 4,
+      "photo" : "IMG_1772.JPG"
+    },
+    {
+      "hash" : "620ef58cbb1361d90bd76e8d34fc67671cd4db4e703a7472fb92891f6be832a0",
+      "number" : 5,
+      "photo" : "IMG_1844.HEIC"
+    },
+    {
+      "hash" : "ea0b5d7c5290100381e2394bc0ef11efd149a4f5aaba32780dcfbcf0ccc71c61",
+      "number" : 6,
+      "photo" : "IMG_1849.JPG"
+    },
+    {
+      "hash" : "c41e6fa55fb44e0bdd83be17dd7d34d54cdcc081111f96c1d6ad50a8519a509c",
+      "number" : 7,
+      "photo" : "IMG_2007.HEIC"
+    },
+    {
+      "hash" : "932fbb3b82b8f2474e2363ebab15c6635a65f6afc874b525eb0903743b47444f",
+      "number" : 8,
+      "photo" : "IMG_2008.JPG"
+    },
+    {
+      "hash" : "119661fe724419b255804166f1cdab12d9488aa69f7c29270a95d9788af913e2",
+      "number" : 9,
+      "photo" : "IMG_2015.JPG"
+    }
+  ]
+}

@@ -1,0 +1,209 @@
+import Foundation
+import CryptoKit
+import CoreGraphics
+
+/// A persisted face decision, mirroring ReviewFace so a stored frame re-reviews
+/// identically to the live path. CGRect is Codable via Foundation.
+struct FaceRecord: Codable, Equatable {
+    /// The face's STABLE identity, persisted so a reopened frame seeds the SAME `ReviewFace.id` it had before
+    /// (AH25). Without it a fresh UUID was minted on every reopen, so a just-placed strip mask's returned id
+    /// never matched any reopened face — `selectedFaceId` stayed nil and the loupe's move/resize/delete handles
+    /// never drew on auto-open.
+    ///
+    /// OPTIONAL (defaulted nil) so legacy sidecars written before this field decode cleanly: the explicit
+    /// `init(from:)` below `decodeIfPresent`s it, mapping a missing key to nil, and the bridge mints a fresh id
+    /// for a nil — every legacy face gets a stable id from its first reopen onward. Privacy-inert review-UX
+    /// metadata riding inside the already-encrypted per-item sidecar; it crosses no device boundary.
+    var id: UUID? = nil
+    var rect: CGRect
+    var isMatch: Bool
+    var isHidden: Bool
+    var source: String      // "detected" | "manual"
+    var shape: String       // "rect" | ...
+    /// The matched person's NAME for a recognised (detected + matched) face — the only faces the loupe / review
+    /// captions (AH27). Empty for strangers, fail-closed obscures, manual blurs, and any face we don't have
+    /// consent to remember. WITHOUT this field the name was dropped at persist time, so a frame reopened from the
+    /// pocket seeded every recognised face with `name == ""` and `caption(for:)` drew nothing — the recognised
+    /// person's name never appeared under the marker. Carried here so the capture-time match survives reopen.
+    ///
+    /// OPTIONAL (defaulted nil) so legacy sidecars written before this field decode cleanly: a nil `name` is a
+    /// legacy record with no captured name, treated as empty (no caption) — the same as a stranger. Privacy-inert
+    /// review-UX metadata, riding inside the already-encrypted per-item sidecar; it crosses no device boundary
+    /// (the SwiftUI caption overlay is never written into the saved photo).
+    var name: String? = nil
+}
+
+/// One pocket item's metadata. Holds the wrapped content key — removing the record
+/// is the crypto-shred (the key is gone, the blobs become unrecoverable).
+///
+/// `displayOrder` is the persistent STRIP ORDER (issue #153 item 2 — Carl: "users curate by splicing; order
+/// must survive reopen"). It is privacy-inert review-UX metadata that rides INSIDE this already-encrypted
+/// journal — no biometric, no key, no lane, no state; it crosses no device boundary and changes nothing the
+/// server can see (the protocol-first step confirmed it is out of scope for PROTOCOL.md and belongs in the
+/// app-domain data model). It is OPTIONAL so legacy journals written before this key decode cleanly: a nil
+/// `displayOrder` is a legacy item, sorted by `createdAt` and assigned a key lazily on its first order write.
+/// The order space IS the `createdAt` timestamp space — appends land just after the latest, splices at the
+/// midpoint between neighbours — so keyed (new) and unkeyed (legacy) records compare in one total order.
+struct PocketRecord: Codable, Equatable, Identifiable {
+    let id: UUID
+    var state: PocketState
+    let createdAt: Date
+    var decidedAt: Date?
+    var savedToPhotos: Bool
+    let wrappedContentKey: Data
+    let originalBlob: String
+    let renderBlob: String
+    /// The encrypted SMALL-THUMBNAIL blob (wave-lazy-render). Generated cheaply at persist time so `loadAll`
+    /// brings in thumbnails only — never the full 12-megapixel render for every frame (the burst-crash leak).
+    /// OPTIONAL so legacy journals written before thumbnails existed decode cleanly: a nil `thumbnailBlob` is a
+    /// legacy record whose thumbnail `loadAll` derives on the fly by downscaling the full render blob (a
+    /// one-time cost per legacy item, paid on load, not held).
+    var thumbnailBlob: String? = nil
+    var faces: [FaceRecord]
+    var displayOrder: Double? = nil
+
+    /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
+    /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
+    /// (`PocketOrder`), keyed and unkeyed records sort in one consistent order with no misordering at the seam.
+    var effectiveOrder: Double { displayOrder ?? createdAt.timeIntervalSince1970 }
+}
+
+enum PocketState: String, Codable { case undecided, stamped }
+
+/// The encrypted metadata index — one sealed SIDECAR per item (`<id>.meta.enc`), not one shared journal file
+/// (ADR-0008). Each sidecar is whole-file AES-256-GCM under the SAME device store key and the SAME `BlobCrypto`
+/// sealing the monolithic `journal.enc` used: no new key material, no key-hierarchy change. The sidecar content
+/// is exactly one `PocketRecord` — schema-identical to a journal record — so the wrapped per-item content key,
+/// blob refs, face-set, and strip-order key all ride inside it, and crypto-shred stays "delete the sidecar +
+/// the blobs."
+///
+/// WHY per-item (ADR-0008): the single `journal.enc` was a read-modify-write of one shared file on every
+/// mutation — O(N) per write, O(N²) across a burst — and a single corruption point for the whole table. The
+/// blobs were already per-item sealed files (`<id>.orig.enc`, `.render.enc`, `.thumb.enc`); only the metadata
+/// index was monolithic. Splitting it to one sidecar per item makes every single-item write O(1), removes the
+/// shared file (so writes for different items never contend), and isolates a torn write to one item.
+///
+/// ATOMICITY (ADR-0008 §Atomicity): the sidecar is the COMMIT MARKER. The store writes the three blobs first
+/// and the sidecar LAST, via `upsert`, which temp-writes then atomically renames. A torn write (blobs, no
+/// sidecar) leaves orphan blobs that `reconcile` deletes; a sidecar referencing a missing blob is dropped on
+/// `reconcile`. Per-item crash atomicity, no global lock.
+struct PocketJournal {
+    /// The store directory the sidecars live in (alongside the per-item blobs). The sidecar journal works off
+    /// the directory, not a single hardcoded file URL — the `<id>.meta.enc` naming is the only coupling.
+    let directory: URL
+    let storeKey: SymmetricKey
+
+    /// The sidecar suffix. A `*.meta.enc` file is a metadata sidecar; every other `*.enc` is a blob.
+    static let sidecarSuffix = ".meta.enc"
+
+    private func sidecarURL(_ id: UUID) -> URL {
+        directory.appendingPathComponent("\(id)\(Self.sidecarSuffix)")
+    }
+
+    /// Every record: enumerate `*.meta.enc`, decrypt + decode each. Order is NOT defined here — the store sorts
+    /// by `effectiveOrder`. A sidecar that fails to decode throws loud (`journalCorrupt`) — no silent skip.
+    func load() throws -> [PocketRecord] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        var records: [PocketRecord] = []
+        for name in names where name.hasSuffix(Self.sidecarSuffix) {
+            let ciphertext = try Data(contentsOf: directory.appendingPathComponent(name))
+            let plaintext = try BlobCrypto.open(ciphertext, with: storeKey)
+            do { records.append(try JSONDecoder().decode(PocketRecord.self, from: plaintext)) }
+            catch { throw StoreError.journalCorrupt }
+        }
+        return records
+    }
+
+    /// One item by id — decrypt JUST `<id>.meta.enc` (O(1)). Returns nil if the sidecar is absent (the item was
+    /// shredded, or never committed). The single-item store methods use this instead of `load().first(where:)`,
+    /// so a keep / reorder / face-fix touches one small file, not the whole table.
+    func loadOne(_ id: UUID) throws -> PocketRecord? {
+        let url = sidecarURL(id)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let plaintext = try BlobCrypto.open(try Data(contentsOf: url), with: storeKey)
+        do { return try JSONDecoder().decode(PocketRecord.self, from: plaintext) }
+        catch { throw StoreError.journalCorrupt }
+    }
+
+    /// Write ONLY `<record.id>.meta.enc` (O(1)). Atomic: seal to a temp file, then atomic rename — so a reader
+    /// never sees a half-written sidecar, and a crash mid-write leaves either the old sidecar or the new one,
+    /// never a torn one. Sets `NSFileProtectionComplete` + `isExcludedFromBackup`, exactly as the old whole-file
+    /// `save` did on `journal.enc` — the security posture is identical, only the physical form changed.
+    func upsert(_ record: PocketRecord) throws {
+        let plaintext = try JSONEncoder().encode(record)
+        let ciphertext = try BlobCrypto.seal(plaintext, with: storeKey)
+        var url = sidecarURL(record.id)
+        // `.atomic` writes to a temp file and renames into place — the atomicity the commit marker relies on.
+        try ciphertext.write(to: url, options: [.atomic, .completeFileProtection])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+    }
+
+    /// Crypto-shred the item's metadata: delete `<id>.meta.enc`. The wrapped content key lived inside it, so it
+    /// is gone with the file — the blobs are now unrecoverable (the store deletes them too). Idempotent: a
+    /// missing sidecar is a no-op (the item was already shredded).
+    func remove(_ id: UUID) throws {
+        let url = sidecarURL(id)
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
+    // MARK: - Migration off the monolithic journal (ADR-0008 §Migration)
+
+    /// The legacy whole-file journal name. Retained only so migration can find and retire it.
+    static let legacyJournalName = "journal.enc"
+
+    /// One-time, crash-safe migration from the monolithic `journal.enc` to per-item sidecars (ADR-0008). If a
+    /// legacy journal exists, decode it whole, write one `<id>.meta.enc` per record (idempotent — an id whose
+    /// sidecar already exists is skipped, so a re-run after a mid-migration crash continues where it left off),
+    /// then delete `journal.enc`. The journal is removed ONLY after every sidecar is written, so a crash before
+    /// that point re-runs the migration; a crash after it is a clean no-op (no legacy file to find). A no-op if
+    /// no legacy journal is present.
+    func migrateLegacyJournalIfPresent() throws {
+        let legacyURL = directory.appendingPathComponent(Self.legacyJournalName)
+        guard FileManager.default.fileExists(atPath: legacyURL.path) else { return }
+        let plaintext = try BlobCrypto.open(try Data(contentsOf: legacyURL), with: storeKey)
+        let records: [PocketRecord]
+        do { records = try JSONDecoder().decode([PocketRecord].self, from: plaintext) }
+        catch { throw StoreError.journalCorrupt }
+        for record in records where !FileManager.default.fileExists(atPath: sidecarURL(record.id).path) {
+            try upsert(record)
+        }
+        // All sidecars are on disk; retiring the journal is now safe (a crash here just re-runs the no-op).
+        try FileManager.default.removeItem(at: legacyURL)
+    }
+}
+
+/// The strip-order arithmetic (issue #153 item 2). The order space is the `createdAt` TIMESTAMP space, so legacy
+/// unkeyed records (sorted by `createdAt`) and new keyed records compare in one total order with no seam. Pure
+/// math — no I/O — so the store delegates to it and the layout tests pin it.
+enum PocketOrder {
+    /// The gap left after the latest existing order when APPENDING a fresh capture, in the timestamp space.
+    /// One second is wide relative to any midpoint-splice resolution we need within a single review session.
+    static let appendStride: Double = 1.0
+
+    /// The order for a new END-OF-STRIP append: just past the largest effective order present (or, on an empty
+    /// pocket, the supplied `now` so a first capture sits at "now" in the shared timestamp space). `existing`
+    /// is every current record's effective order.
+    static func appendOrder(after existing: [Double], now: Double) -> Double {
+        (existing.max() ?? now) + appendStride
+    }
+
+    /// The order that SPLICES strictly between `lower` and `upper` (the midpoint). Used when a take-back inserts
+    /// a returning print between two neighbours in the strip. When there is no neighbour on a side the caller
+    /// passes `nil`, and we step a full stride off the present one so the splice lands just outside it:
+    ///   - both nil (empty strip)  -> `fallback` (the centre's own order, or `now`)
+    ///   - only `lower`            -> `lower + appendStride`  (splice after the last item)
+    ///   - only `upper`            -> `upper - appendStride`  (splice before the first item)
+    ///   - both present            -> `(lower + upper) / 2`   (dead between the neighbours)
+    static func spliceOrder(between lower: Double?, and upper: Double?, fallback: Double) -> Double {
+        switch (lower, upper) {
+        case let (l?, u?): return (l + u) / 2
+        case let (l?, nil): return l + appendStride
+        case let (nil, u?): return u - appendStride
+        case (nil, nil): return fallback
+        }
+    }
+}

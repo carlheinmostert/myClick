@@ -25,27 +25,123 @@ final class ReviewQueue: ObservableObject {
     private let obscurer: ImageObscuring
     private let saver: PhotoSaving
     private let manualCapture: ManualFaceCapture
+    /// The "Who is this?" correction collaborator (slice d2). nil disables identify entirely — the picker is
+    /// then empty and `identify` is a no-op — so existing call sites / tests that don't wire it are unchanged.
+    /// When present, it teaches the named member's profile from a corrected crop (PROTOCOL §4.7, via the d1
+    /// core). The roster MEMBERS for the picker come from `rosterMembers`, snapshotted live each time so a
+    /// just-finished enrolment shows up.
+    private let correction: (any FaceCorrecting)?
+    /// Live snapshot of the roster members (id + name) for the "Who is this?" picker — only EXISTING people,
+    /// so the picker can never offer "add a new person" (the never-mint guarantee, §4.7 step 1). Returns []
+    /// when no correction collaborator is wired.
+    private let rosterMembersProvider: () -> [(id: UUID, name: String)]
 
     private enum Disposition { case discarded, skipped }
     private var lastDispatched: (item: ReviewItem, disposition: Disposition)?
 
-    init(obscurer: ImageObscuring, saver: PhotoSaving, manualCapture: ManualFaceCapture = ManualFaceCapture()) {
+    init(obscurer: ImageObscuring, saver: PhotoSaving, manualCapture: ManualFaceCapture = ManualFaceCapture(),
+         correction: (any FaceCorrecting)? = nil,
+         rosterMembers: @escaping () -> [(id: UUID, name: String)] = { [] }) {
         self.obscurer = obscurer
         self.saver = saver
         self.manualCapture = manualCapture
+        self.correction = correction
+        self.rosterMembersProvider = rosterMembers
     }
 
     var current: ReviewItem? { items.indices.contains(currentIndex) ? items[currentIndex] : nil }
+    /// Total tray size — every card, including `.processing` placeholders (still cooking) and `.failed`
+    /// cards. Drives the "is the tray non-empty?" visibility check, NOT a "ready to review" count.
     var count: Int { items.count }
+    /// How many cards are actually `.ready` (faces decided, safe to render/save) — the truly-reviewable
+    /// count, excluding in-flight placeholders and failed cards. This is the number the light box badge
+    /// and progress ring mean by "ready"; using `count` there double-counts the in-flight shots that
+    /// `ViewfinderModel.processingCount` already tracks (issue #40).
+    var readyCount: Int { items.lazy.filter { $0.status == .ready }.count }
+
+    #if DEBUG
+    /// DEBUG burst-leak diagnosis: how many tray items still hold a full-res decoded original in memory.
+    /// `releaseOriginal` should keep this near the in-flight cap; if it climbs with a burst the originals are
+    /// being retained (a copy survives `releaseOriginal`). Read by `RetentionProbe`.
+    var liveOriginalCount: Int { items.lazy.filter { $0.original != nil }.count }
+    #endif
 
     func enqueue(_ item: ReviewItem) { items.append(item) }
+
+    // MARK: - Asynchronous capture pipeline (issue #40)
+    //
+    // The shutter is decoupled from processing. A press drops a `.processing` PLACEHOLDER into the tray
+    // immediately (so the count bumps and the photographer sees their shot is "in the oven"), the
+    // viewfinder is freed, and the heavy obscure pass runs OFF the critical path. When it finishes it
+    // RESOLVES the placeholder in place — by id, so a scrub/another capture in the meantime can never
+    // resolve the wrong card — to `.ready` (the finished, safe, saveable card) or `.failed` (a loud
+    // retry/discard card). FAIL-CLOSED: a placeholder is never saveable and never renders the raw
+    // original; only a `.ready` item ever produces a usable obscured image (see `obscuredImage`).
+
+    /// Drop a `.processing` placeholder for a just-pressed shutter. `currentIndex` is left untouched so
+    /// the photographer keeps reviewing whatever card they were on; the placeholder appends at the back.
+    func enqueuePlaceholder(id: UUID, original: CGImage) {
+        items.append(.placeholder(id: id, original: original))
+    }
+
+    /// Resolve a placeholder (by id) into the finished, safe item the obscure pass produced. The
+    /// resolved item carries `.ready` so it becomes renderable + saveable. If the placeholder is gone
+    /// (the user discarded it while it processed), this is a no-op — fail-closed and idempotent, no
+    /// exception-driven control flow. The `currentIndex` is re-clamped in case the array changed.
+    func resolve(id: UUID, with resolved: ReviewItem) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        // BURST-MEMORY LEAK FIX: keep the SLOT's id (the `captureID` this card was enqueued under), NOT the
+        // pipeline's freshly-minted `ReviewItem(id: UUID(), …)`. `releaseOriginal`/`markFailed` are keyed by the
+        // captureID; if resolve adopts the pipeline's UUID the card can no longer be found by captureID, so the
+        // post-persist `releaseOriginal(captureID)` silently no-ops and the ~48 MB decoded original is never
+        // freed — across a burst that stacks ~one full-res original per shot (≈1.5 GB CoreImage) into a Jetsam.
+        var ready = ReviewItem(id: id, original: resolved.original, faces: resolved.faces, status: .ready)
+        ready.recognitionUnavailable = resolved.recognitionUnavailable
+        items[i] = ready
+        clampIndex()
+    }
+
+    /// Mark a placeholder (by id) as `.failed` — the obscure pass could not make the photo safe. The
+    /// card stays in the tray as a loud "couldn't make this safe — retry / discard" card; it is NEVER
+    /// auto-saved and NEVER leaked (a failed item has no usable obscured render). The held original is
+    /// released so an unobscurable frame is not retained. No-op if the placeholder is already gone.
+    func markFailed(id: UUID) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        // Drop the in-memory original: we could not decide its faces, so we must not keep showing or
+        // holding it. Rebuild the item with a nil original and `.failed` status.
+        items[i] = ReviewItem(id: items[i].id, original: nil, faces: [], status: .failed)
+        clampIndex()
+    }
+
+    /// Release the in-memory decoded original from a `.ready` tray item once it has been SUCCESSFULLY
+    /// persisted to the encrypted pocket (the Light Table's on-disk store). After persist succeeds the
+    /// obscured render AND the encrypted original both live on disk, so the ~48 MB full-res decode held
+    /// here in RAM is redundant — and during a rapid burst it is exactly what stacks up (~48 MB per
+    /// `.ready` shot) and tips the process over Jetsam. Dropping it the instant the pocket has the frame
+    /// bounds the resident decoded originals to the in-flight cap.
+    ///
+    /// This rebuilds the item with `original: nil` but KEEPS it `.ready` and KEEPS its decided faces — so
+    /// it does NOT change `items.count` or `readyCount` (the ring/badge are unaffected) and the item is
+    /// still a fully-decided, counted, saveable card. On the healthy Light Table path the teach + save
+    /// re-fetch the original from the pocket via `decryptOriginal`, NOT from here, so this loses nothing
+    /// recoverable. No-op (idempotent, no exception-driven control flow) if the id is gone or the item is
+    /// not `.ready` — only the success path's persist-succeeded call ever reaches a `.ready` item with an
+    /// original. Mirrors how `markFailed` rebuilds an item, but stays `.ready` and keeps the faces.
+    func releaseOriginal(id: UUID) {
+        guard let i = items.firstIndex(where: { $0.id == id }), items[i].status == .ready else { return }
+        var dropped = ReviewItem(id: items[i].id, original: nil, faces: items[i].faces, status: .ready)
+        dropped.recognitionUnavailable = items[i].recognitionUnavailable   // keep the banner state intact
+        items[i] = dropped
+    }
 
     /// Obscured render of an item (for display and save). Nil if rendering fails.
     func obscured(_ item: ReviewItem) -> CGImage? { obscuredImage(for: item, using: obscurer) }
 
-    /// Flip a face's hide/show state on the current card (tap-to-fix).
+    /// Flip a face's hide/show state on the current card (tap-to-fix). Only a `.ready` card has decided
+    /// faces to toggle; a placeholder/failed card has none, so this is a guarded no-op there.
     func toggleFace(_ index: Int) {
-        guard items.indices.contains(currentIndex), items[currentIndex].faces.indices.contains(index) else { return }
+        guard items.indices.contains(currentIndex), items[currentIndex].status == .ready,
+              items[currentIndex].faces.indices.contains(index) else { return }
         items[currentIndex].faces[index].isHidden.toggle()
     }
 
@@ -59,8 +155,11 @@ final class ReviewQueue: ObservableObject {
     /// no second tap. Returns nil only if there is no current item (nothing was added).
     @discardableResult
     func addManualFace(atImagePoint imagePoint: CGPoint) -> UUID? {
-        guard items.indices.contains(currentIndex) else { return nil }
-        let face = manualCapture.face(atImagePoint: imagePoint, in: items[currentIndex].original)
+        // Only a `.ready` card has a held original to reverse-detect against; a placeholder/failed card
+        // is not editable (it has no decided faces and may have released its frame). Guarded no-op there.
+        guard items.indices.contains(currentIndex), items[currentIndex].status == .ready,
+              let original = items[currentIndex].original else { return nil }
+        let face = manualCapture.face(atImagePoint: imagePoint, in: original)
         items[currentIndex].faces.append(face)
         return face.id
     }
@@ -79,6 +178,92 @@ final class ReviewQueue: ObservableObject {
     func removeFace(id: UUID) {
         guard items.indices.contains(currentIndex) else { return }
         items[currentIndex].faces.removeAll { $0.id == id }
+    }
+
+    // MARK: - "Who is this?" correction (slice d2, PROTOCOL §4.7)
+
+    /// The EXISTING roster members the "Who is this?" picker offers (id + name). Only ever existing people —
+    /// there is NO "add a new person" entry — so a correction can only re-label among already-consented
+    /// members and never mints a biometric for a non-consenting subject (§4.7 step 1). Empty when no
+    /// correction collaborator is wired.
+    func rosterMembers() -> [(id: UUID, name: String)] { rosterMembersProvider() }
+
+    /// The result of identifying a wrongly-obscured face as a roster member. For every CONFIRMED-face
+    /// outcome the face is un-blurred in THIS photo (identity is the user's assertion — §4.7: a human looked
+    /// at a specific face and chose to act); the one exception is `.notConfirmed` (proximity guard, spec
+    /// §14): reverse-detection could not confirm the face under the finger, so nothing is taught AND nothing
+    /// is un-blurred (fail-closed — "Show anyway" remains the explicit reveal path). Every refusal carries
+    /// its honest reason so the view never shows a misleading note.
+    enum IdentifyOutcome: Equatable {
+        /// Un-blurred AND the member's profile learned this capture (cleared the quality gate).
+        case taughtAndUnblurred
+        /// Un-blurred, but the crop was too poor to fold into the profile (gate refused, or align/embed
+        /// failed). The note tells the user honestly. Carries the member's name for the copy.
+        case unblurredOnly(name: String)
+        /// NOT un-blurred and nothing taught: reverse-detection could not confirm the tapped face (none
+        /// found, or only a non-overlapping neighbour — proximity guard, spec §14). Carries the member's
+        /// name for the honest refusal copy.
+        case notConfirmed(name: String)
+        /// Un-blurred, but the profile WRITE failed (storage, not quality — spec §14: honest failure).
+        /// Carries the member's name for the copy.
+        case storageFailed(name: String)
+        /// Nothing happened: no current card, the face id wasn't found, or no correction collaborator wired.
+        case noop
+    }
+
+    /// Identify the obscured face `faceID` on the current card as roster member `personID`: teach that
+    /// member's profile from the in-memory crop (best-effort + quality-gated, PROTOCOL §4.7 via the d1 core
+    /// `appendCorrection`) and un-blur it in this photo (re-label it a recognised member).
+    ///
+    /// The TEACH runs first because its outcome gates the un-blur: when reverse-detection cannot CONFIRM the
+    /// tapped face (`.faceNotConfirmed`, proximity guard spec §14) the face stays blurred — we will not
+    /// reveal (or teach) a face we could not confirm is the one under the finger. Every other outcome
+    /// un-blurs: it flips the face to `isMatch = true`, `isHidden = false`, and stamps the member's name so
+    /// the review caption reads it (and the obscure re-runs with this face no longer in the blur set); a
+    /// poor crop or a failed write un-blurs here but does NOT improve the profile, and that split is
+    /// reported in the outcome (never silently swallowed). Only a `.ready` card has a held original to
+    /// correct against; a placeholder/failed card is a guarded no-op.
+    @discardableResult
+    func identify(faceID: UUID, asPersonID personID: UUID) -> IdentifyOutcome {
+        guard let correction,
+              items.indices.contains(currentIndex), items[currentIndex].status == .ready,
+              let original = items[currentIndex].original,
+              let faceIndex = items[currentIndex].faces.firstIndex(where: { $0.id == faceID })
+        else { return .noop }
+
+        let name = rosterMembersProvider().first(where: { $0.id == personID })?.name ?? ""
+        let faceRect = items[currentIndex].faces[faceIndex].rect
+
+        // TEACH FIRST: hand the in-memory original + face rect to the correction service, which crops ->
+        // confirms the tapped face -> scores -> aligns -> embeds -> zeroes the crop -> calls the d1 core.
+        let outcome = correction.teach(personID: personID, faceRect: faceRect, in: original)
+
+        // The proximity guard refused: the face under the finger could not be confirmed, so it stays
+        // blurred and nothing was learned. The view surfaces the honest line (spec §14).
+        if outcome == .faceNotConfirmed { return .notConfirmed(name: name) }
+
+        // UN-BLUR (every confirmed-face outcome): re-label the face as the named recognised member. The
+        // obscure render (driven by `blurRects` = hidden faces) drops it on the next render, and the caption
+        // picks up the name.
+        items[currentIndex].faces[faceIndex].isMatch = true
+        items[currentIndex].faces[faceIndex].isHidden = false
+        items[currentIndex].faces[faceIndex].name = name
+
+        switch outcome {
+        case .taught:
+            return .taughtAndUnblurred
+        case .storageFailed:
+            // The capture was good — the WRITE failed. Honest split: un-blurred here, profile not updated,
+            // and the note says storage, not "too blurry" (spec §14).
+            return .storageFailed(name: name)
+        case .tooPoorToLearn, .unknownPerson:
+            // `.unknownPerson` should never occur (the picker only offers existing members), but if it does we
+            // still un-blurred and we report it the same honest way rather than crashing (fail-loud, no silent
+            // swallow). Either way the profile was not improved this time.
+            return .unblurredOnly(name: name)
+        case .faceNotConfirmed:
+            return .notConfirmed(name: name)   // unreachable (handled above); keeps the switch exhaustive
+        }
     }
 
     /// Point the review card at the item at `index` (carousel scrub / tap). Clamps to a valid index;
@@ -100,7 +285,15 @@ final class ReviewQueue: ObservableObject {
     /// during the await can never drop the wrong card (FIX 7).
     @discardableResult
     func save() async -> Bool {
-        guard let item = current, let out = obscured(item) else {
+        // FAIL-CLOSED (issue #40): only a `.ready` card can be saved. A `.processing` placeholder has
+        // not had its faces decided and a `.failed` card could not be made safe — neither produces a
+        // usable obscured render (`obscured` returns nil for both), so the guard below already refuses
+        // them. The explicit status check makes the intent unmistakable and gives a clear message.
+        guard let item = current, item.status == .ready else {
+            lastError = "This photo isn't ready to save yet. Nothing was written."
+            return false
+        }
+        guard let out = obscured(item) else {
             lastError = "Couldn't prepare this photo to save. Nothing was written."
             return false
         }

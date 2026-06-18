@@ -1,6 +1,9 @@
 // MyClickTests/AppSettingsTests.swift
 import XCTest
 @testable import MyClick
+#if MYCLICK_DEVELOPER
+import RecognitionKit
+#endif
 
 final class AppSettingsTests: XCTestCase {
     private func suite() -> UserDefaults {
@@ -8,15 +11,215 @@ final class AppSettingsTests: XCTestCase {
         return d
     }
 
-    func test_defaultsToDeck() {
-        XCTAssertEqual(AppSettings(defaults: suite()).cardAdvanceStyle, .deck)
+    // Review standardises on Exposé (issue #71): the next-card-style setting was removed, so the
+    // value is fixed rather than stored/selectable.
+    func test_cardAdvanceStyleIsAlwaysExpose() {
+        XCTAssertEqual(AppSettings(defaults: suite()).cardAdvanceStyle, .expose)
     }
 
-    func test_persistsAcrossInstances() {
+    func test_shutterLatencyDefaultsOff() {
+        XCTAssertFalse(AppSettings(defaults: suite()).showShutterLatency)
+    }
+
+    func test_shutterLatencyPersistsAcrossInstances() {
         let d = suite()
         let a = AppSettings(defaults: d)
-        a.cardAdvanceStyle = .expose
+        a.showShutterLatency = true
         let b = AppSettings(defaults: d)
-        XCTAssertEqual(b.cardAdvanceStyle, .expose)
+        XCTAssertTrue(b.showShutterLatency)
+    }
+
+    // The camera diagnostic gets its own toggle (issue #102), independent of the capture-quality readout.
+    func test_cameraDiagnosticDefaultsOff() {
+        XCTAssertFalse(AppSettings(defaults: suite()).showCameraDiagnostic)
+    }
+
+    func test_cameraDiagnosticPersistsAcrossInstances() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.showCameraDiagnostic = true
+        let b = AppSettings(defaults: d)
+        XCTAssertTrue(b.showCameraDiagnostic)
+    }
+
+    // The capture threshold seeds from its 0.5 default on first run (an absent key must NOT read back as
+    // 0.0, which would mean "capture every frame"). Not dev-gated: EnrolmentModel reads it in all builds.
+    func test_captureThresholdDefaultsToConstant() {
+        let s = AppSettings(defaults: suite())
+        XCTAssertEqual(s.captureThreshold, AppSettings.captureThresholdDefault, accuracy: 1e-9)
+        XCTAssertEqual(AppSettings.captureThresholdDefault, 0.5, accuracy: 1e-9)
+    }
+
+    func test_captureThresholdPersistsAcrossInstances() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.captureThreshold = 0.62
+        let b = AppSettings(defaults: d)
+        XCTAssertEqual(b.captureThreshold, 0.62, accuracy: 1e-9)
+    }
+
+    // MARK: - Biometric-responsibility acknowledgment (feedback item 1)
+
+    // A fresh install has acknowledged nothing (key absent -> 0), so the first enrol attempt must show the
+    // gate against the current note version.
+    func test_acknowledgedResponsibilityVersionDefaultsToZero() {
+        XCTAssertEqual(AppSettings(defaults: suite()).acknowledgedResponsibilityVersion, 0)
+        XCTAssertTrue(ResponsibilityGate.requiresAcknowledgment(
+            acknowledgedVersion: AppSettings(defaults: suite()).acknowledgedResponsibilityVersion,
+            currentVersion: ResponsibilityNote.version))
+    }
+
+    func test_acknowledgedResponsibilityVersionPersistsAcrossInstances() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.acknowledgedResponsibilityVersion = ResponsibilityNote.version
+        let b = AppSettings(defaults: d)
+        XCTAssertEqual(b.acknowledgedResponsibilityVersion, ResponsibilityNote.version)
+    }
+
+    // The gate fires when the acknowledged version is older than the current note version...
+    func test_gateRequiresAcknowledgmentWhenAcknowledgedIsOlder() {
+        XCTAssertTrue(ResponsibilityGate.requiresAcknowledgment(acknowledgedVersion: 0, currentVersion: 1))
+        XCTAssertTrue(ResponsibilityGate.requiresAcknowledgment(acknowledgedVersion: 1, currentVersion: 2))
+    }
+
+    // ...and does NOT fire when the user has already acknowledged the current version (proceed straight to
+    // enrolment, no sheet).
+    func test_gateProceedsWithoutSheetWhenAcknowledgedEqualsCurrent() {
+        XCTAssertFalse(ResponsibilityGate.requiresAcknowledgment(acknowledgedVersion: 1, currentVersion: 1))
+        // Defensive: a stored value ahead of the current note (e.g. a downgrade) must not re-fire.
+        XCTAssertFalse(ResponsibilityGate.requiresAcknowledgment(acknowledgedVersion: 2, currentVersion: 1))
+    }
+
+    // Acknowledging records the current version, after which the gate no longer fires at that version.
+    func test_acknowledgingSetsAcknowledgedToCurrentAndClearsGate() {
+        let s = AppSettings(defaults: suite())
+        XCTAssertTrue(ResponsibilityGate.requiresAcknowledgment(
+            acknowledgedVersion: s.acknowledgedResponsibilityVersion))
+        // Simulate the "I understand" action.
+        s.acknowledgedResponsibilityVersion = ResponsibilityNote.version
+        XCTAssertEqual(s.acknowledgedResponsibilityVersion, ResponsibilityNote.version)
+        XCTAssertFalse(ResponsibilityGate.requiresAcknowledgment(
+            acknowledgedVersion: s.acknowledgedResponsibilityVersion))
+    }
+
+    // Bumping the note version re-triggers the gate for a user who acknowledged the previous wording.
+    func test_bumpingNoteVersionReTriggersGate() {
+        let alreadyAcknowledged = ResponsibilityNote.version
+        // A future wording change bumps the version; the previously-acknowledged user is now stale.
+        let bumpedVersion = ResponsibilityNote.version + 1
+        XCTAssertFalse(ResponsibilityGate.requiresAcknowledgment(
+            acknowledgedVersion: alreadyAcknowledged, currentVersion: ResponsibilityNote.version))
+        XCTAssertTrue(ResponsibilityGate.requiresAcknowledgment(
+            acknowledgedVersion: alreadyAcknowledged, currentVersion: bumpedVersion))
+    }
+
+    // MARK: - Pause detection during burst (wave-suspend-detect — the rapid-fire MEMORY lever)
+
+    // The lever DEFAULTS ON: it is the intended fix, so a fresh install must ship with it enabled. An absent
+    // UserDefaults key must NOT read back as false (UserDefaults.bool's default), which would ship it off.
+    func test_pauseDetectionDuringBurstDefaultsTrue() {
+        XCTAssertTrue(AppSettings(defaults: suite()).pauseDetectionDuringBurst)
+        XCTAssertTrue(AppSettings.pauseDetectionDuringBurstDefault)
+    }
+
+    // The static reader (used by the camera at open, with no AppSettings instance in hand) also defaults to
+    // TRUE when the key is unset, matching the instance.
+    func test_storedPauseDetectionDuringBurstDefaultsTrueWhenUnset() {
+        XCTAssertTrue(AppSettings.storedPauseDetectionDuringBurst(defaults: suite()))
+    }
+
+    // Flipping the lever persists across instances, and the static reader sees the same persisted value the
+    // instance does (the camera re-sources via the static reader at open).
+    func test_pauseDetectionDuringBurstPersistsAndStaticReaderMatches() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.pauseDetectionDuringBurst = false              // turn the lever OFF (the A/B baseline)
+        let b = AppSettings(defaults: d)
+        XCTAssertFalse(b.pauseDetectionDuringBurst)
+        XCTAssertFalse(AppSettings.storedPauseDetectionDuringBurst(defaults: d))
+        // ...and back on.
+        b.pauseDetectionDuringBurst = true
+        XCTAssertTrue(AppSettings.storedPauseDetectionDuringBurst(defaults: d))
+    }
+
+    // Spoken pose prompts DEFAULT ON: the voice is most needed exactly where the screen is useless
+    // (front-camera self-enrolment), so a fresh install ships with it enabled. An absent UserDefaults key
+    // must NOT read back as false (UserDefaults.bool's default), which would ship the voice off.
+    func test_spokenPosePromptsDefaultsTrue() {
+        XCTAssertTrue(AppSettings(defaults: suite()).spokenPosePrompts)
+        XCTAssertTrue(AppSettings.spokenPosePromptsDefault)
+    }
+
+    // The toggle persists across instances (UserDefaults-backed), so a flip survives relaunch.
+    func test_spokenPosePromptsPersistsAcrossInstances() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.spokenPosePrompts = false
+        XCTAssertFalse(AppSettings(defaults: d).spokenPosePrompts)
+        let b = AppSettings(defaults: d)
+        b.spokenPosePrompts = true
+        XCTAssertTrue(AppSettings(defaults: d).spokenPosePrompts)
+    }
+
+    #if MYCLICK_DEVELOPER
+    // The dev-only threshold override seeds from the calibrated constant on first run (an absent key must
+    // NOT read back as 0.0, which would be a nonsense threshold), and `effectiveMatchThreshold` mirrors it.
+    func test_matchThresholdOverrideDefaultsToConstant() {
+        let s = AppSettings(defaults: suite())
+        XCTAssertEqual(s.matchThresholdOverride, Matcher.defaultThreshold, accuracy: 1e-9)
+        XCTAssertEqual(s.effectiveMatchThreshold, Matcher.defaultThreshold, accuracy: 1e-9)
+    }
+
+    func test_matchThresholdOverridePersistsAndStaticReaderMatches() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.matchThresholdOverride = 0.55
+        let b = AppSettings(defaults: d)
+        XCTAssertEqual(b.matchThresholdOverride, 0.55, accuracy: 1e-9)
+        // The construction-time static reader sees the same persisted value the instance does.
+        XCTAssertEqual(AppSettings.storedEffectiveMatchThreshold(defaults: d), 0.55, accuracy: 1e-9)
+    }
+
+    func test_storedEffectiveMatchThresholdDefaultsToConstantWhenUnset() {
+        XCTAssertEqual(AppSettings.storedEffectiveMatchThreshold(defaults: suite()),
+                       Matcher.defaultThreshold, accuracy: 1e-9)
+    }
+
+    // The dev-only tiled-detector floor override (#130 / closing #51) seeds from the calibrated 0.06
+    // constant on first run (an absent key must NOT read back as 0.0, which would accept every in-tile
+    // detection). Symmetric to the match-threshold override.
+    func test_minFaceRatioOverrideDefaultsToConstant() {
+        let s = AppSettings(defaults: suite())
+        XCTAssertEqual(s.minFaceRatioOverride, TiledFaceDetector.defaultMinFaceRatioInTile, accuracy: 1e-9)
+        XCTAssertEqual(TiledFaceDetector.defaultMinFaceRatioInTile, 0.06, accuracy: 1e-9)
+    }
+
+    func test_minFaceRatioOverridePersistsAndStaticReaderMatches() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.minFaceRatioOverride = 0.09
+        let b = AppSettings(defaults: d)
+        XCTAssertEqual(b.minFaceRatioOverride, 0.09, accuracy: 1e-9)
+        XCTAssertEqual(AppSettings.storedEffectiveMinFaceRatio(defaults: d), 0.09, accuracy: 1e-9)
+    }
+
+    func test_storedEffectiveMinFaceRatioDefaultsToConstantWhenUnset() {
+        XCTAssertEqual(AppSettings.storedEffectiveMinFaceRatio(defaults: suite()),
+                       TiledFaceDetector.defaultMinFaceRatioInTile, accuracy: 1e-9)
+    }
+    #endif
+
+    func test_micDefaultsToMuted() {
+        // A fresh install must never seize the audio channel: muted by default.
+        XCTAssertFalse(AppSettings(defaults: suite()).micEnabled)
+    }
+
+    func test_micPersistsAcrossInstances() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.micEnabled = true
+        let b = AppSettings(defaults: d)
+        XCTAssertTrue(b.micEnabled)
     }
 }

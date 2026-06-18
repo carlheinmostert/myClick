@@ -18,6 +18,40 @@ final class ReviewModelTests: XCTestCase {
         XCTAssertEqual(item.blurRects.first?.minX, 20)
     }
 
+    // AH33 — BLURRING a recognised face CLEARS its identity: the loupe's Blur action runs through
+    // `ReviewFace.setHidden(true)`, which must drop the match + name so the face becomes a hidden UNNAMED face.
+    func test_setHidden_blurringMatchedFace_clearsNameAndMatch() {
+        var f = ReviewFace(rect: CGRect(x: 0, y: 0, width: 10, height: 10),
+                           isMatch: true, isHidden: false, name: "Mia")
+        f.setHidden(true)                  // BLUR
+        XCTAssertTrue(f.isHidden)
+        XCTAssertFalse(f.isMatch)          // identity cleared
+        XCTAssertEqual(f.name, "")         // name cleared
+    }
+
+    // AH33 — blur-then-unblur does NOT restore the old name: the unblur direction never touches identity, so the
+    // face comes back VISIBLE and UNNAMED (the user re-identifies via the menu if they want it back).
+    func test_setHidden_blurThenUnblur_doesNotRestoreName() {
+        var f = ReviewFace(rect: CGRect(x: 0, y: 0, width: 10, height: 10),
+                           isMatch: true, isHidden: false, name: "Mia")
+        f.setHidden(true)                  // BLUR -> identity gone
+        f.setHidden(false)                 // UNBLUR
+        XCTAssertFalse(f.isHidden)         // visible again
+        XCTAssertFalse(f.isMatch)          // ...but NOT re-matched
+        XCTAssertEqual(f.name, "")         // ...and NOT renamed
+    }
+
+    // AH33 — UNBLURRING (revealing) never clears identity on its own: a recognised face revealed (e.g. the user
+    // keeps a known person sharp) keeps its name + match.
+    func test_setHidden_unblurringMatchedFace_keepsIdentity() {
+        var f = ReviewFace(rect: CGRect(x: 0, y: 0, width: 10, height: 10),
+                           isMatch: true, isHidden: true, name: "Sam")
+        f.setHidden(false)                 // UNBLUR a recognised (but obscured) face
+        XCTAssertFalse(f.isHidden)
+        XCTAssertTrue(f.isMatch)           // identity preserved
+        XCTAssertEqual(f.name, "Sam")
+    }
+
     static func solid() -> CGImage {
         let ctx = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!

@@ -9,6 +9,11 @@ options:
 packages:
   RecognitionKit:
     path: RecognitionKit
+  # Slice 2 (2d) — the iOS gateway to the backend RPC door. supabase-swift gives
+  # the Supabase client (auth + PostgREST .rpc(...)) the Backend layer wraps.
+  Supabase:
+    url: https://github.com/supabase/supabase-swift.git
+    exactVersion: "2.48.0"
 
 settings:
   base:
@@ -22,20 +27,54 @@ targets:
     platform: iOS
     sources:
       - path: MyClick
+        # BuildInfo.swift is tracked only as a bootstrap default and is overwritten by
+        # the pre-build script from the git commit count; it stays in the compile
+        # sources. Exclude the template and the xcconfig from the compile-sources phase
+        # so they aren't treated as Swift to compile.
+        excludes:
+          - "BuildInfo.swift.template"
+          - "BuildNumber.xcconfig"
+    # CFBundleVersion (CURRENT_PROJECT_VERSION) is read from the generated xcconfig so
+    # it stays in lock-step with the on-screen build number. The pre-build script
+    # phase below regenerates both before each build from the git commit count.
+    configFiles:
+      Debug: MyClick/BuildNumber.xcconfig
+      Release: MyClick/BuildNumber.xcconfig
+    preBuildScripts:
+      - name: Stamp build number from git commit count
+        # Auto-derives the build number so it can never be hand-forgotten or drift
+        # between the on-screen readout and CFBundleVersion (issue #128). Runs before
+        # the compile-sources phase. Always exits 0 on a shallow/absent repo (falls
+        # back gracefully) so it can never fail a build.
+        basedOnDependencyAnalysis: false
+        script: |
+          "${SRCROOT}/scripts/generate-build-info.sh"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios
         MARKETING_VERSION: "0.1"
-        CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: "1"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait"
         INFOPLIST_KEY_NSCameraUsageDescription: "MyClick uses the camera to recognise your enrolled people and blur everyone else before a photo is saved."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "MyClick uses the microphone only when you switch the mic on to record sound with a video. With the mic muted (the default), other apps' audio keeps playing while the camera is open."
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "MyClick saves the obscured photo to your library. The original is never written to disk."
+      configs:
+        # MYCLICK_DEVELOPER gates the in-app capture-quality readout (Settings > Developer + the enrolment
+        # debug breakdown). It is set for BOTH current configs so Carl's local Debug AND Release device
+        # builds include it. Debug also keeps Xcode's default DEBUG condition.
+        # FUTURE: the public App Store configuration MUST OMIT MYCLICK_DEVELOPER so the readout and the
+        # Developer section are compiled out of a shipped release (privacy posture, ADR-0004).
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER"
     dependencies:
       - package: RecognitionKit
         product: RecognitionKit
+      - package: Supabase
+        product: Supabase
 
   MyClickTests:
     type: bundle.unit-test
@@ -49,6 +88,10 @@ targets:
       - target: MyClick
       - package: RecognitionKit
         product: RecognitionKit
+      # Backend tests touch Supabase-typed surfaces (e.g. Backend.client returns a
+      # SupabaseClient), so the test target must also link the Supabase product.
+      - package: Supabase
+        product: Supabase
 
 schemes:
   MyClick:
@@ -57,5 +100,19 @@ schemes:
         MyClick: all
         MyClickTests: [test]
     test:
+      # Two test plans (issue #148):
+      #   MyClick.xctestplan (default) — skips the 11 hardware-dependent
+      #     Vision/CoreML tests that fail on a headless CI runner (no Neural
+      #     Engine / GPU). This mirrors the CI workflow's -skip-testing list so a
+      #     plain local `xcodebuild test` and the CI gate agree on what runs.
+      #   MyClick-DeviceTests.xctestplan — runs ONLY those 11. Select this plan
+      #     and run on a connected device (real ANE/GPU) to cover the
+      #     capture / obscure / recognition core. See ios/MyClick-DeviceTests.md.
+      # CI is unaffected: ios-ci.yml passes its own -skip-testing flags and does
+      # not reference a test plan.
+      testPlans:
+        - path: MyClick.xctestplan
+          defaultPlan: true
+        - path: MyClick-DeviceTests.xctestplan
       targets:
         - MyClickTests

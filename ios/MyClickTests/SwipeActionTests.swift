@@ -5,96 +5,99 @@ import CoreGraphics
 
 final class SwipeActionTests: XCTestCase {
     let t: CGFloat = 80
-    func test_left_isSave()     { XCTAssertEqual(swipeAction(translation: CGSize(width: -90, height: 5), threshold: t), .save) }
-    func test_right_isUndo()    { XCTAssertEqual(swipeAction(translation: CGSize(width: 90, height: -5), threshold: t), .undo) }
-    func test_up_isSkip()       { XCTAssertEqual(swipeAction(translation: CGSize(width: 5, height: -90), threshold: t), .skip) }
-    func test_down_isDiscard()  { XCTAssertEqual(swipeAction(translation: CGSize(width: -5, height: 90), threshold: t), .discard) }
-    func test_belowThreshold_isNone() { XCTAssertEqual(swipeAction(translation: CGSize(width: -40, height: 10), threshold: t), .none) }
+    // Vertical-swipe triage: up = discard, down = save; horizontal (either direction) = browse (.none).
+    func test_left_isBrowse()   { XCTAssertEqual(swipeAction(translation: CGSize(width: -90, height: 5), threshold: t), .none) }
+    func test_right_isBrowse()  { XCTAssertEqual(swipeAction(translation: CGSize(width: 90, height: -5), threshold: t), .none) }
+    func test_up_isDiscard()    { XCTAssertEqual(swipeAction(translation: CGSize(width: 5, height: -90), threshold: t), .discard) }
+    func test_down_isSave()     { XCTAssertEqual(swipeAction(translation: CGSize(width: -5, height: 90), threshold: t), .save) }
+    func test_belowThreshold_isNone() { XCTAssertEqual(swipeAction(translation: CGSize(width: 10, height: -40), threshold: t), .none) }
     func test_diagonalDominantAxisWins() {
-        // horizontal magnitude wins the tie-break toward save/undo
-        XCTAssertEqual(swipeAction(translation: CGSize(width: -100, height: 90), threshold: t), .save)
+        // horizontal magnitude wins the tie-break toward browse (.none), not a triage action
+        XCTAssertEqual(swipeAction(translation: CGSize(width: -100, height: 90), threshold: t), .none)
     }
 
     // MARK: discard pixelation mapping (CHANGE 3)
     func test_pixelate_zeroDrag_isZero() {
         XCTAssertEqual(discardPixelateAmount(dragHeight: 0, threshold: t), 0, accuracy: 0.0001)
     }
-    func test_pixelate_negativeDrag_isZero() {
-        // upward drag (skip direction) never pixelates the discard preview
-        XCTAssertEqual(discardPixelateAmount(dragHeight: -50, threshold: t), 0, accuracy: 0.0001)
+    func test_pixelate_downwardDrag_isZero() {
+        // downward drag (save direction) never pixelates the discard preview; pixelation keys off the UP drag
+        XCTAssertEqual(discardPixelateAmount(dragHeight: 50, threshold: t), 0, accuracy: 0.0001)
     }
     func test_pixelate_atThreshold_isPartial() {
-        // at exactly the threshold the card is partway pixelated (1 / 1.3)
-        XCTAssertEqual(discardPixelateAmount(dragHeight: t, threshold: t), 1 / 1.3, accuracy: 0.0001)
+        // at exactly the (upward) threshold the card is partway pixelated (1 / 1.3)
+        XCTAssertEqual(discardPixelateAmount(dragHeight: -t, threshold: t), 1 / 1.3, accuracy: 0.0001)
     }
     func test_pixelate_at1Point3xThreshold_isOne() {
-        XCTAssertEqual(discardPixelateAmount(dragHeight: t * 1.3, threshold: t), 1, accuracy: 0.0001)
+        XCTAssertEqual(discardPixelateAmount(dragHeight: -t * 1.3, threshold: t), 1, accuracy: 0.0001)
     }
     func test_pixelate_aboveClamps_toOne() {
-        XCTAssertEqual(discardPixelateAmount(dragHeight: t * 5, threshold: t), 1, accuracy: 0.0001)
+        XCTAssertEqual(discardPixelateAmount(dragHeight: -t * 5, threshold: t), 1, accuracy: 0.0001)
     }
     func test_pixelate_zeroThreshold_isZero() {
         XCTAssertEqual(discardPixelateAmount(dragHeight: 100, threshold: 0), 0, accuracy: 0.0001)
     }
 
-    // MARK: discard drag-down live shrink mapping (FIX 2)
-    // The discard mirror of the save fold: the live card shrinks as it is dragged DOWN, so the deep
-    // shrink reads the same on a TAP (drag 0 -> scale 1, full shrink comes from the pour) and a DRAG
-    // (pre-shrunk here, then the pour continues from this scale).
+    // MARK: discard drag-up live shrink mapping (FIX 2)
+    // The discard live shrink is tied to discardPixelateAmount, which keys off the UP (negative) drag:
+    // the live card shrinks as it is dragged UP, so the deep shrink reads the same on a TAP (drag 0 ->
+    // scale 1, full shrink comes from the pour) and a DRAG (pre-shrunk here, then the pour continues).
     func test_dragShrink_tap_isFullSize() {
         // A TAP is drag.height == 0 -> the live card is at full size; the pour does the whole shrink.
         XCTAssertEqual(discardDragShrink(dragHeight: 0, threshold: t), 1, accuracy: 0.0001)
     }
-    func test_dragShrink_upwardDrag_isFullSize() {
-        // Upward drag (skip direction) never shrinks the discard card.
-        XCTAssertEqual(discardDragShrink(dragHeight: -50, threshold: t), 1, accuracy: 0.0001)
+    func test_dragShrink_downwardDrag_isFullSize() {
+        // Downward drag (save direction) never shrinks the discard card; shrink keys off the UP drag.
+        XCTAssertEqual(discardDragShrink(dragHeight: 50, threshold: t), 1, accuracy: 0.0001)
     }
     func test_dragShrink_atThreshold_isPartial() {
-        // At the discard threshold the card is partly shrunk: scale = 1 - maxShrink * (1/1.3).
+        // At the (upward) discard threshold the card is partly shrunk: scale = 1 - maxShrink * (1/1.3).
         let expected = 1 - 0.45 * (1 / 1.3)
-        XCTAssertEqual(discardDragShrink(dragHeight: t, threshold: t), expected, accuracy: 0.0001)
+        XCTAssertEqual(discardDragShrink(dragHeight: -t, threshold: t), expected, accuracy: 0.0001)
     }
     func test_dragShrink_atFullPixelation_reachesMinScale() {
-        // At 1.3x threshold (full pixelation) the live card is shrunk by the whole maxShrink amount,
+        // At -1.3x threshold (full pixelation) the live card is shrunk by the whole maxShrink amount,
         // so the pour CONTINUES from here down to the deep in-bin scale.
-        XCTAssertEqual(discardDragShrink(dragHeight: t * 1.3, threshold: t), 1 - 0.45, accuracy: 0.0001)
+        XCTAssertEqual(discardDragShrink(dragHeight: -t * 1.3, threshold: t), 1 - 0.45, accuracy: 0.0001)
     }
     func test_dragShrink_aboveClamps() {
-        XCTAssertEqual(discardDragShrink(dragHeight: t * 5, threshold: t), 1 - 0.45, accuracy: 0.0001)
+        XCTAssertEqual(discardDragShrink(dragHeight: -t * 5, threshold: t), 1 - 0.45, accuracy: 0.0001)
     }
     func test_dragShrink_isMonotonicNonIncreasing() {
-        // Dragging further down never grows the card back.
-        let a = discardDragShrink(dragHeight: t * 0.3, threshold: t)
-        let b = discardDragShrink(dragHeight: t * 0.8, threshold: t)
-        let c = discardDragShrink(dragHeight: t * 1.3, threshold: t)
+        // Dragging further UP never grows the card back.
+        let a = discardDragShrink(dragHeight: -t * 0.3, threshold: t)
+        let b = discardDragShrink(dragHeight: -t * 0.8, threshold: t)
+        let c = discardDragShrink(dragHeight: -t * 1.3, threshold: t)
         XCTAssertGreaterThanOrEqual(a, b)
         XCTAssertGreaterThanOrEqual(b, c)
     }
     func test_dragShrink_customMaxShrink_isHonoured() {
         // The device-tunable depth scales the live shrink.
-        XCTAssertEqual(discardDragShrink(dragHeight: t * 1.3, threshold: t, maxShrink: 0.6), 0.4, accuracy: 0.0001)
+        XCTAssertEqual(discardDragShrink(dragHeight: -t * 1.3, threshold: t, maxShrink: 0.6), 0.4, accuracy: 0.0001)
     }
 
     // MARK: save drag-driven fold mapping (CHANGE 1)
-    func test_saveFold_rightDrag_isZero() {
-        // rightward drag (undo direction) never folds the save card
-        XCTAssertEqual(saveDragFold(dragWidth: 90, threshold: t), 0, accuracy: 0.0001)
+    // The save drag is now VERTICAL-DOWN (build 61: the save-drag became vertical): a DOWNWARD
+    // (positive dragHeight) drag folds; upward/zero never folds. Mirrors discardPixelateAmount.
+    func test_saveFold_upDrag_isZero() {
+        // upward drag (discard direction) never folds the save card
+        XCTAssertEqual(saveDragFold(dragHeight: -90, threshold: t), 0, accuracy: 0.0001)
     }
     func test_saveFold_zeroDrag_isZero() {
-        XCTAssertEqual(saveDragFold(dragWidth: 0, threshold: t), 0, accuracy: 0.0001)
+        XCTAssertEqual(saveDragFold(dragHeight: 0, threshold: t), 0, accuracy: 0.0001)
     }
     func test_saveFold_atThreshold_isPartial() {
-        // at exactly the (left) threshold the card is partway folded (1 / 1.3)
-        XCTAssertEqual(saveDragFold(dragWidth: -t, threshold: t), 1 / 1.3, accuracy: 0.0001)
+        // at exactly the (down) threshold the card is partway folded (1 / 1.3)
+        XCTAssertEqual(saveDragFold(dragHeight: t, threshold: t), 1 / 1.3, accuracy: 0.0001)
     }
     func test_saveFold_at1Point3xThreshold_isOne() {
-        XCTAssertEqual(saveDragFold(dragWidth: -t * 1.3, threshold: t), 1, accuracy: 0.0001)
+        XCTAssertEqual(saveDragFold(dragHeight: t * 1.3, threshold: t), 1, accuracy: 0.0001)
     }
     func test_saveFold_aboveClamps_toOne() {
-        XCTAssertEqual(saveDragFold(dragWidth: -t * 5, threshold: t), 1, accuracy: 0.0001)
+        XCTAssertEqual(saveDragFold(dragHeight: t * 5, threshold: t), 1, accuracy: 0.0001)
     }
     func test_saveFold_zeroThreshold_isZero() {
-        XCTAssertEqual(saveDragFold(dragWidth: -100, threshold: 0), 0, accuracy: 0.0001)
+        XCTAssertEqual(saveDragFold(dragHeight: 100, threshold: 0), 0, accuracy: 0.0001)
     }
 
     // MARK: discard drag-down block-size ramp (CHANGE 2)

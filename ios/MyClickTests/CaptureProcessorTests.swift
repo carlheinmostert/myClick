@@ -26,6 +26,17 @@ private struct FakeSecondaryDetector: FaceDetecting {
     func detectFaces(in image: CGImage) throws -> [FaceBox] { boxes }
 }
 
+private struct TiledDetectorError: Error {}
+
+/// A tiled (first-pass) detector that always throws — stands in for the tiled pass failing at
+/// runtime (Vision error, OOM, a bad frame). Lets the still pipeline's fail-closed contract be
+/// asserted deterministically without a real Vision/hardware run. The tiled pass is the ONE
+/// load-bearing detector: its throw must fail the whole still (return nil), never degrade to an
+/// unobscured result.
+private struct ThrowingTiledDetector: TiledFaceDetecting {
+    func detectFaces(in image: CGImage) throws -> [FaceBox] { throw TiledDetectorError() }
+}
+
 final class CaptureProcessorTests: XCTestCase {
     private func solid() -> CGImage {
         let ctx = CGContext(data: nil, width: 50, height: 50, bitsPerComponent: 8, bytesPerRow: 200,
@@ -39,8 +50,33 @@ final class CaptureProcessorTests: XCTestCase {
         let img = solid()
         let item = proc.process(img, roster: [])
         XCTAssertNotNil(item)
-        XCTAssertEqual(item?.original.width, 50)   // original retained, not pre-obscured
+        // `original` is optional since issue #40 (a placeholder/failed card may hold none); a freshly
+        // processed item always holds it. `process` produces a `.ready` item.
+        XCTAssertEqual(item?.status, .ready)
+        XCTAssertEqual(item?.original?.width, 50)   // original retained, not pre-obscured
         XCTAssertEqual(item?.faces.count, 0)        // no faces in a solid image
+    }
+
+    // MARK: - Fail-closed: tiled-detector throw
+
+    func test_tiledDetectorThrows_failsClosed_returnsNil() {
+        // The tiled pass is the ONE load-bearing detector. If it throws, the engine returns nil and
+        // `process` must return nil — nothing enters the review tray. The alternative (returning an
+        // item with unobscured faces) would leak; this is the core privacy contract under test.
+        let proc = CaptureProcessor(detector: ThrowingTiledDetector(), pipeline: NoFacePipeline())
+        let item = proc.process(solid(), roster: [])
+        XCTAssertNil(item, "a tiled-detector throw must fail closed (nil), never return unobscured faces")
+    }
+
+    func test_tiledDetectorThrows_failsClosed_evenWhenSecondaryWouldFindFace() {
+        // A fail-soft secondary detector reports a box, so the union WOULD otherwise produce a face.
+        // The tiled throw must still dominate: the still fails closed (nil) rather than surfacing the
+        // secondary's box. Proves the tiled pass is load-bearing, not bypassable by the additive union.
+        let extra = FaceBox(rect: CGRect(x: 10, y: 10, width: 20, height: 20))
+        let proc = CaptureProcessor(detector: ThrowingTiledDetector(), pipeline: NoFacePipeline(),
+                                    secondaryDetectors: [FakeSecondaryDetector(boxes: [extra])])
+        let item = proc.process(solid(), roster: [])
+        XCTAssertNil(item, "tiled throw fails closed even when a secondary detector would add a box")
     }
 
     func test_temporalUnion_offByDefault_ignoresLiveBoxes() {
