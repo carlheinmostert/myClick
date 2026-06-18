@@ -11,6 +11,11 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
 
+    /// The auth session, injected from the app root (same model `onOpenURL` refreshes
+    /// after the magic-link callback). Backs the "Sign in / Account" row below so its
+    /// label tracks the signed-in state without this view holding any session logic.
+    @EnvironmentObject private var session: AuthSessionModel
+
     #if MYCLICK_DEVELOPER
     /// The SAME live `RosterStore` the recognition pipeline reads from (injected from the app root via
     /// `viewfinder.store`), so "Export roster" dumps exactly what is enrolled right now. Dev-only: this
@@ -51,6 +56,24 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            // Account (ships in every build). A reachable entry point to the email magic-link
+            // sign-in flow — it does NOT gate the camera or any local flow (the app opens
+            // straight to the camera with a local roster). The row label tracks the session:
+            // "Account" once signed in, "Sign in" otherwise. Tapping pushes SignInView.
+            Section {
+                NavigationLink {
+                    SignInView(session: session)
+                } label: {
+                    LabeledContent(session.isSignedIn ? "Account" : "Sign in") {
+                        Text(session.isSignedIn ? "Signed in" : "Signed out")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } footer: {
+                Text("Sign in with an email magic link to connect this device to your account. The camera and your local people work without signing in.")
+            }
+            .task { await session.refresh() }
+
             // Enrolment (ships in every build — a real end-user setting, not dev tooling).
             Section {
                 // Spoken pose prompts. ON by default: during guided enrolment the on-device voice reads each
