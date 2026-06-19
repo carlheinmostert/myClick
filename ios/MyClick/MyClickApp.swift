@@ -23,11 +23,25 @@ struct MyClickApp: App {
                     Task {
                         do {
                             _ = try await Backend.auth.handle(url: url)
-                            // Success: poke the published session so an open Account view
-                            // flips from signed-out to signed-in. `refresh` is @MainActor.
-                            await session.refresh()
+                            // Success: refresh the published session (flips an open Account
+                            // view to signed-in) AND provision the backend account — the
+                            // Slice-0 step (mint keys + create_account), idempotent and run
+                            // on every sign-in seam. `refreshAndProvision` is @MainActor and
+                            // publishes its in-flight/success/failure state to the session
+                            // model, which SignInView renders.
+                            try await session.refreshAndProvision()
                         } catch {
-                            print("[Auth] magic-link callback failed for \(url): \(error)")
+                            // Fail loud: the provisioning failure is already published to
+                            // `session.provisioning` (mapped to a public message in SignInView);
+                            // the handshake/provisioning error is also logged here. Never
+                            // swallowed silently, never crashes the app.
+                            //
+                            // SECURITY: never log `url`. The magic-link callback URL carries the
+                            // Supabase access/refresh tokens in its query — logging it would leak
+                            // live credentials into the device console, Xcode logs, and crash
+                            // reports. Log the error only (the full technical detail goes to the
+                            // private auth log via AuthDiagnostics).
+                            AuthDiagnostics.log.error("magic-link callback / provisioning failed: \(error.localizedDescription, privacy: .private)")
                         }
                     }
                 }
