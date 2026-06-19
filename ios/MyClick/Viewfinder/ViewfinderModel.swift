@@ -156,6 +156,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// value means recognition is degraded (everyone is obscured) and the viewfinder must say so
     /// loudly — never a silent fail. Founder-voice, plain English.
     @Published private(set) var rosterUnavailableBanner: String?
+    /// The RAW roster outcome behind the banner/card (Slice 4). The thin-banner String above is the
+    /// derived form the transient capsule reads; this is the richer value the soft-gate CARD is built
+    /// from (`nudge(for:)`), so a DURABLE outcome (signed out / empty roster / no active Click) can
+    /// show an honest card with one founder-voice line and one CTA, while the TRANSIENT outcome stays
+    /// the thin auto-fading banner. Set on the main thread by `refreshRoster()`; defaults to `.signedOut`
+    /// (the cold pre-sign-in state) so the card is honest from launch until the first decrypt lands.
+    @Published private(set) var rosterOutcome: BackendRosterProvider.RosterOutcome = .signedOut
     /// THE single saved/review-path obscurer (the real person-segmentation cutout), used to render each
     /// capture's obscured image EXACTLY ONCE per shot (ADR-0008 follow-on a). That one render is reused for
     /// BOTH the Light Table pocket blob AND the round light box thumbnail — the pocket write no longer
@@ -547,7 +554,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
         let snapshot = await backendRoster.currentRoster()
         rosterLock.lock(); rosterSnapshot = snapshot.roster; rosterLock.unlock()
         let banner = Self.banner(for: snapshot.outcome)
-        await MainActor.run { self.rosterUnavailableBanner = banner }
+        await MainActor.run {
+            self.rosterUnavailableBanner = banner
+            // Publish the raw outcome too (Slice 4): the soft-gate CARD reads this richer value via
+            // `nudge(for:)`, so a durable outcome shows an honest card + CTA while the transient one
+            // stays the thin banner. The two never disagree — both derive from the SAME outcome.
+            self.rosterOutcome = snapshot.outcome
+        }
     }
 
     /// The loud, non-blocking viewfinder banner for a fail-closed roster outcome, or `nil` when the
@@ -558,8 +571,78 @@ final class ViewfinderModel: NSObject, ObservableObject {
         case .ready:          return nil
         case .signedOut:      return "Sign in to recognise your Click — everyone's blurred until then."
         case .noActiveClick:  return "No active Click yet — everyone's blurred."
-        case .decryptFailed:  return "Can't reach your Click — everyone's blurred."
+        case .decryptFailed:  return "Can't reach your Click right now — everyone's blurred to be safe."
         case .emptyRoster:    return "No one's in your Click yet — everyone's blurred."
+        }
+    }
+
+    // MARK: - Soft-gate nudge (Slice 4) — honest CARD for durable states, thin banner for the transient one
+
+    /// What the soft-gate surface should show for a fail-closed roster outcome — the PURE mapping the
+    /// view renders (unit-tested across all five outcomes). Carl's locked choice: the DURABLE outcomes
+    /// (signed out, empty roster, no active Click) become a restrained honest CARD low on screen with ONE
+    /// founder-voice line + ONE clear button; the TRANSIENT outcome (decrypt failed — also the permanent
+    /// simulator state) stays the thin auto-fading banner with no button; `.ready` shows nothing.
+    struct NudgeState: Equatable {
+        /// How the nudge is surfaced. `.card` = the honest card with a CTA; `.banner` = the thin
+        /// auto-fading capsule (no CTA); `.none` = nothing (the healthy `.ready` state).
+        enum Style: Equatable { case card, banner, none }
+
+        /// What the card's one button does. Each maps to the only HONEST paths to recognition (there is
+        /// no Clicks create/join feature yet — issue #71): sign in, enrol someone, or re-run provisioning.
+        enum Action: Equatable {
+            /// Navigate to the sign-in screen (signed out).
+            case signIn
+            /// Navigate to the People screen, which owns the enrol entry point (empty roster).
+            case enrol
+            /// Re-run provisioning then re-fetch the roster (provisioning incomplete — rare).
+            case retry
+        }
+
+        /// The card's single call to action: a button label + the action it performs. `nil` for the
+        /// transient banner and the healthy state.
+        struct CTA: Equatable {
+            let label: String
+            let action: Action
+        }
+
+        let style: Style
+        /// The founder-voice line. Empty only when `style == .none`.
+        let message: String
+        /// The single CTA, present only on a `.card`.
+        let cta: CTA?
+
+        static let none = NudgeState(style: .none, message: "", cta: nil)
+    }
+
+    /// The PURE soft-gate mapping (Slice 4): a roster outcome -> the nudge surface to show. Founder voice,
+    /// honest that everyone is blurred while recognition is degraded. Unit-tested across every outcome.
+    static func nudge(for outcome: BackendRosterProvider.RosterOutcome) -> NudgeState {
+        switch outcome {
+        case .ready:
+            return .none
+        case .signedOut:
+            return NudgeState(
+                style: .card,
+                message: "Everyone's blurred until you sign in — then myClick recognises your people.",
+                cta: .init(label: "Sign in", action: .signIn))
+        case .emptyRoster:
+            return NudgeState(
+                style: .card,
+                message: "No one's in your Click yet — enrol someone so myClick can recognise them.",
+                cta: .init(label: "Enrol someone", action: .enrol))
+        case .noActiveClick:
+            return NudgeState(
+                style: .card,
+                message: "Still setting up your Click — everyone's blurred until it's ready.",
+                cta: .init(label: "Try again", action: .retry))
+        case .decryptFailed:
+            // The TRANSIENT outcome (also the permanent simulator state): the thin auto-fading banner,
+            // no button — there's nothing the user can DO about a momentary can't-reach-the-Click.
+            return NudgeState(
+                style: .banner,
+                message: "Can't reach your Click right now — everyone's blurred to be safe.",
+                cta: nil)
         }
     }
 
