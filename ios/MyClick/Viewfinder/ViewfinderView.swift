@@ -66,7 +66,6 @@ struct ViewfinderView: View {
     // Placeholder affordance for the future "Clicks" feature (issue #71). The icon ships now to signal the
     // shared-face-data direction; tapping it just shows a "coming soon" note. No Clicks feature is built yet —
     // that is a separate, larger track. Moved here off the old system nav bar in Layer 1 (floating tool pill).
-    @State private var showClicksComingSoon = false
     // `showReview` now lives on the model (so the app-level nav bar can hide while the Light Table is up).
     // Async pipeline (issue #40): opacity of the white shutter-blink overlay. Driven by `model.shutterFlash`
     // (bumped at the press instant): we snap it to ~0.85 and animate back to 0, so every press gives an
@@ -323,15 +322,14 @@ struct ViewfinderView: View {
             }
             .accessibilityLabel("Family")
 
-            // "Clicks" entry point (issue #71). Placeholder only — tapping it shows a "coming soon" note rather
-            // than opening anything, since no Clicks feature is built yet.
-            Button {
-                showClicksComingSoon = true
+            // "Clicks" entry point (issue #71). Pushes the real Clicks browse list (Plan 2) — the
+            // caller's Clicks, a create flow, and per-Click detail. Replaces the #71 placeholder.
+            NavigationLink {
+                ClicksListView()
             } label: {
                 navChip("person.line.dotted.person")
             }
             .accessibilityLabel("Clicks")
-            .accessibilityHint("Shared face-data circles. Coming soon.")
 
             NavigationLink {
                 // SettingsView's developer section (MYCLICK_DEVELOPER only) needs the live RosterStore so
@@ -767,13 +765,6 @@ struct ViewfinderView: View {
             Button("OK") { model.lastError = nil }
         } message: {
             Text(model.lastError ?? "")
-        }
-        // Placeholder "coming soon" note for the Clicks chip (issue #71). Plain, honest copy in the founder
-        // voice; no feature behind it yet. Moved here off the old system nav bar in Layer 1 (floating tool pill).
-        .alert("Clicks", isPresented: $showClicksComingSoon) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Clicks — shared circles of people who recognise each other's children — are coming soon.")
         }
     }
 }
