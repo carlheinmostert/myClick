@@ -300,4 +300,56 @@ final class AccountProvisionerTests: XCTestCase {
         XCTAssertEqual(clickApi.calls.count, 1, "retry after a failure should issue exactly one create_click")
         XCTAssertEqual(stamp.activeClickID(forAccount: accountID), clickApi.returnedClickID)
     }
+
+    /// (e) `create_click` SUCCEEDS but the group-key distribution THROWS — the error PROPAGATES
+    ///     (fail-loud, not swallowed) and the account is left UN-stamped, so the failure is never
+    ///     silently committed and the next sign-in retries.
+    ///
+    /// Honest partial-failure semantics: this is the path where `ensureFirstClick` is NOT atomic.
+    /// There is no server-side reconciliation in this v1 bridge, so a create-success +
+    /// distribute-FAIL leaves an ORPHANED Click server-side (the RPC already minted it, its admin
+    /// membership, and group_key_version 1) AND no local stamp. Because the stamp is the only
+    /// "already minted" signal we have (no list-my-clicks RPC yet), the retry below proceeds and
+    /// creates a SECOND Click — exactly what would happen in production. We assert that real
+    /// behaviour rather than an idealized "exactly one Click": the orphan-on-partial-failure is a
+    /// known v1 bridge limitation, tracked for the list-my-clicks RPC backlog. The point verified
+    /// here is fail-loud + no-stamp, NOT atomicity.
+    func test_ensureFirstClick_propagatesGroupKeyDistributionError_andDoesNotStamp() async throws {
+        let (core, idStore, vaultStore, port) = try makeCoreWithPort()
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let clickApi = MockClickApi()                 // create_click SUCCEEDS
+        port.distributeGroupKeyError = ClickFailed()  // but distribution THROWS
+        let stamp = MockClickStamp()
+        let provisioner = AccountProvisioner(
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, clickStamp: stamp)
+        let accountID = UUID()
+
+        do {
+            _ = try await provisioner.ensureFirstClick(accountID: accountID)
+            XCTFail("expected the group-key distribution error to propagate (fail loud), but it was swallowed")
+        } catch is ClickFailed {
+            // expected — the distribution error reached the caller, not absorbed.
+        }
+
+        // (3) NO active-Click stamp written — the failure was not silently committed.
+        XCTAssertNil(stamp.activeClickID(forAccount: accountID))
+        // (1) the Click WAS created before distribution ran — i.e. distribution was reached and
+        //     attempted (the create_click call landed first). This is the orphaned Click.
+        XCTAssertEqual(clickApi.calls.count, 1, "create_click runs before distribution; the Click was minted")
+        // No distribution was recorded — the mock threw before appending.
+        XCTAssertTrue(port.distributedGroupKeys.isEmpty)
+
+        // Retry after the distribution path recovers. Because there is no stamp and no
+        // list-my-clicks RPC, the retry proceeds and creates a SECOND Click — the honest
+        // orphan-on-partial-failure behaviour of the v1 bridge (tracked: list-my-clicks RPC).
+        port.distributeGroupKeyError = nil
+        let retry = try await provisioner.ensureFirstClick(accountID: accountID)
+        XCTAssertEqual(retry, .created(clickID: clickApi.returnedClickID))
+        XCTAssertEqual(clickApi.calls.count, 2, "no stamp + no reconciliation → the retry creates a SECOND Click")
+        XCTAssertEqual(port.distributedGroupKeys.count, 1, "the recovered retry distributes group-key v1 once")
+        // Only now, after both halves succeed, is the active-Click id stamped.
+        XCTAssertEqual(stamp.activeClickID(forAccount: accountID), clickApi.returnedClickID)
+    }
 }

@@ -106,6 +106,14 @@ final class AuthSessionModel: ObservableObject {
             // Slice 1: give the account its first family Click + group-key v1 held by self.
             // Idempotent (skips if already stamped) and fail-loud — chained right after
             // provisioning so the identity key is bootstrapped and published first.
+            //
+            // Maintainer note: the idempotency here rides on a deliberately-simple v1 bridge —
+            // the local active-Click stamp (see `ClickStampStore`). It stores only the Click id
+            // with NO validation, so a corrupted or stale stamped id is NOT caught at this seam;
+            // it would surface downstream instead (e.g. the viewfinder failing to load a group
+            // key for a Click that no longer exists, or never did). The real fix is the
+            // server-side list-my-clicks read RPC (backlog), which would let provisioning verify
+            // the stamp against the source of truth instead of trusting it blind.
             _ = try await provisioner.ensureFirstClick(accountID: accountID)
             provisioning = .clickReady
         } catch {
