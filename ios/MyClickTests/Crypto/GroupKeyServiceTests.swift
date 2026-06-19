@@ -54,6 +54,77 @@ final class GroupKeyServiceTests: XCTestCase {
         XCTAssertEqual(held[v1.versionID]?.key, groupKey)       // byte-for-byte the group key
     }
 
+    // MARK: - Admit distributes the CURRENT key (§6.2): no rotation, new member recovers the SAME key
+
+    func test_admit_distributesCurrentKey_newMemberRecoversIt_noRotation() async throws {
+        let admin = makeIdentity()
+        let newcomer = makeIdentity()
+        let adminID = UUID(), newcomerID = UUID()
+        let clickID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let port = ApiClientStoragePort(api: api)
+        let service = GroupKeyService(storagePort: port)
+
+        // The new member has published an identity key (the wrap target the admin fetches).
+        api.pubkeys[newcomerID] = newcomer.publicKey.x963Representation.base64EncodedString()
+
+        // Admin mints v1 and holds it; the newcomer is NOT yet wrapped for it.
+        let groupKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey, members: [(adminID, admin.publicKey)])
+        XCTAssertEqual(v1.version, 1)
+
+        // Before admit: the newcomer holds nothing.
+        api.currentAccountID = newcomerID
+        let before = try await service.fetchHeldGroupKeys(clickID: clickID, identity: newcomer)
+        XCTAssertTrue(before.isEmpty)
+
+        // Admit: distribute the CURRENT version (v1) to the newcomer — one wrap, no rotation.
+        try await service.distributeCurrentKey(
+            toNewMember: newcomerID,
+            currentVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey, version: v1.version),
+            inClick: clickID)
+
+        // The newcomer now recovers the SAME group key, still at version 1 (no rotation happened).
+        let held = try await service.fetchHeldGroupKeys(clickID: clickID, identity: newcomer)
+        XCTAssertEqual(held.count, 1)
+        XCTAssertEqual(held[v1.versionID]?.key, groupKey)        // byte-for-byte the current key
+        XCTAssertEqual(held[v1.versionID]?.version, 1)           // CURRENT version, not bumped
+
+        // The admin's existing wrap is untouched — admit added, never re-keyed.
+        api.currentAccountID = adminID
+        let adminHeld = try await service.fetchHeldGroupKeys(clickID: clickID, identity: admin)
+        XCTAssertEqual(adminHeld[v1.versionID]?.key, groupKey)
+    }
+
+    // MARK: - Admit fails loud for a member with no published key (§6.2): never a keyless member
+
+    func test_admit_noPublishedKey_failsLoud() async throws {
+        let admin = makeIdentity()
+        let adminID = UUID(), newcomerID = UUID()
+        let clickID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let port = ApiClientStoragePort(api: api)
+        let service = GroupKeyService(storagePort: port)
+        // NOTE: api.pubkeys[newcomerID] is deliberately NOT set — the member never published a key.
+
+        let groupKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey, members: [(adminID, admin.publicKey)])
+
+        do {
+            try await service.distributeCurrentKey(
+                toNewMember: newcomerID,
+                currentVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey, version: v1.version),
+                inClick: clickID)
+            XCTFail("distributing to a member with no published key must fail loud")
+        } catch GroupKeyService.DistributeError.noPublishedKey(let accountID) {
+            XCTAssertEqual(accountID, newcomerID)
+        }
+    }
+
     // MARK: - The `.group` wrap (§6.3): a member decrypts an opted-in child; a non-member cannot
 
     func test_optIn_memberDecryptsChildEmbedding_nonMemberCannot() async throws {

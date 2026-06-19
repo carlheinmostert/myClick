@@ -159,6 +159,44 @@ final class CryptoCore {
             groupKeyVersion: groupKeyVersion)
     }
 
+    // MARK: - Admin: admit a new member → distribute the CURRENT group key (§6.2)
+
+    /// Hand the Click's **current** group key to a freshly-admitted member (PROTOCOL.md §6.2) —
+    /// the cryptographic half of an admin admitting a pending member. The admin holds the current
+    /// group key as a member; this recovers the newest held version with the account's own
+    /// bootstrapped identity key (the private half performs the ECDH on the Secure Enclave),
+    /// then wraps that current key under the new member's identity public key and stores ONE
+    /// extra wrap at the SAME version (`GroupKeyService.distributeCurrentKey`).
+    ///
+    /// **No rotation.** Admission is an ADD: it mints no new version and re-wraps no content key.
+    /// Distributing the current key is sufficient and correct for a join (the new member gains
+    /// access; nobody is being cut off), and it is far cheaper than a re-key. Rotation is reserved
+    /// for leave/remove, where forward-only revocation is the point (§6.4 / §9).
+    ///
+    /// **Fail loud, never activate a keyless member.** Throws `notBootstrapped` if the admin's
+    /// identity key isn't established, `NoCurrentGroupKeyError` if the admin holds no group key for
+    /// the Click (it can't grant what it doesn't hold), and propagates the new member's
+    /// missing/malformed-pubkey errors from `GroupKeyService`. The caller MUST treat any throw as
+    /// "distribution failed" and NOT proceed to `admit_member`, so a member is never flipped to
+    /// active without a group key to decrypt the roster with.
+    func distributeCurrentGroupKey(toNewMember newMemberID: UUID, inClick clickID: UUID) async throws {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        // The admin recovers the version it currently holds (the live, newest one) and hands it to
+        // the new member. No held key → the admin cannot distribute; fail loud (it must never
+        // silently admit a member it can't actually key).
+        let held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
+        guard let current = held.values.max(by: { $0.version < $1.version }) else {
+            throw NoCurrentGroupKeyError(clickID: clickID)
+        }
+        try await groupKeyService().distributeCurrentKey(
+            toNewMember: newMemberID, currentVersion: current, inClick: clickID)
+    }
+
+    /// Raised when an admin tries to admit a member to a Click for which the admin holds no group
+    /// key — there is nothing to distribute. Surfaced loudly so the admit orchestration aborts
+    /// before flipping the membership active (no keyless member, §6.2).
+    struct NoCurrentGroupKeyError: Error, Equatable { let clickID: UUID }
+
     enum CryptoCoreError: Error, Equatable {
         case notBootstrapped
     }
