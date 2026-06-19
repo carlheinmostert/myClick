@@ -45,10 +45,23 @@ struct ViewfinderView: View {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
+    /// The signed-in auth session, injected at the app root over the whole nav stack (same instance the
+    /// nav-chip-pushed SignInView + RosterListView bind to). The Slice-4 soft-gate card's "Try again" CTA
+    /// re-runs `refreshAndProvision()` through it; reading it here also lets the People-route push the
+    /// roster screen wired exactly like the People chip.
+    @EnvironmentObject private var session: AuthSessionModel
     /// App lifecycle, watched so the recognition roster re-decrypts on FOREGROUND (Slice 3 refresh
     /// trigger): a backgrounded app may have signed in, switched Click, or had its session refreshed
     /// elsewhere, so coming back to the foreground re-fetches the backend roster fail-closed.
     @Environment(\.scenePhase) private var scenePhase
+    /// Programmatic destination for the Slice-4 soft-gate CARD's CTA (sign-in / People). The nav chips
+    /// keep their own `NavigationLink`s; this drives a SEPARATE `.navigationDestination(item:)` so the
+    /// card can push a screen without touching the chip links. `.retry` doesn't navigate (it re-provisions
+    /// in place), so it is NOT a route case.
+    @State private var nudgeRoute: NudgeRoute?
+    /// True while the card's "Try again" re-provision + re-fetch is in flight, so a double-tap can't fire
+    /// two provisioning round-trips.
+    @State private var retryingProvision = false
     @State private var showError = false
     // Placeholder affordance for the future "Clicks" feature (issue #71). The icon ships now to signal the
     // shared-face-data direction; tapping it just shows a "coming soon" note. No Clicks feature is built yet —
@@ -161,6 +174,95 @@ struct ViewfinderView: View {
     /// fraction is separately driven by the in-memory burst (`queue.readyCount` out of ready +
     /// `processingCount`) — it tracks the current batch's PROGRESS, not the on-table total.
     private var reviewCount: Int { model.onTableCount }
+
+    // MARK: - soft-gate nudge card (Slice 4)
+
+    /// Where the soft-gate card's CTA pushes. Hashable so it can key a `.navigationDestination(item:)`,
+    /// separate from the nav chips' own links. `.retry` is NOT here — it re-provisions in place rather
+    /// than navigating, so it never becomes a route.
+    private enum NudgeRoute: Hashable {
+        /// The sign-in screen (the `.signedOut` card CTA).
+        case signIn
+        /// The People screen — RosterListView, which owns the ResponsibilityGate + enrol entry (the
+        /// `.emptyRoster` card CTA).
+        case people
+    }
+
+    /// THE SOFT-GATE CARD (Slice 4, Carl's locked choice for the DURABLE outcomes). A restrained, honest
+    /// card low on the screen with ONE founder-voice line and ONE clear button, shown only when the
+    /// published `rosterOutcome` maps to a `.card` nudge (signed out / empty roster / no active Click).
+    /// Monochrome (translucent dark + white, no colour-coding — house rule), and it slots BELOW the
+    /// floating tool pill in the z-order (mounted as an overlay BEFORE the pill overlay) so it never traps
+    /// the draggable pill, and well above the bottom bar so it never overlaps the shutter. Hidden during
+    /// the Light Table review. Counter-rotation is unnecessary — the card is centred body text, not a
+    /// glyph, and the interface re-lays it out per orientation (it reads upright in both, like the banner).
+    @ViewBuilder private func softGateCard(_ nudge: ViewfinderModel.NudgeState) -> some View {
+        VStack(spacing: 12) {
+            Text(nudge.message)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let cta = nudge.cta {
+                Button {
+                    handleNudgeCTA(cta.action)
+                } label: {
+                    HStack(spacing: 6) {
+                        if cta.action == .retry && retryingProvision {
+                            ProgressView().tint(.black)
+                        }
+                        Text(cta.label).font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 20).padding(.vertical, 10)
+                    .background(.white, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                // The retry button disables itself while a re-provision round-trip is in flight so a
+                // double-tap can't fire two; the navigating CTAs never need it.
+                .disabled(cta.action == .retry && retryingProvision)
+                .accessibilityLabel(cta.label)
+            }
+        }
+        .padding(.horizontal, 20).padding(.vertical, 18)
+        .frame(maxWidth: 360)
+        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(.white.opacity(0.22), lineWidth: 1))
+        .padding(.horizontal, 24)
+        // Sit LOW on the screen but clear of the bottom control bar (shutter + flip live there). This
+        // bottom inset keeps the card above them in BOTH orientations (the bar is gravity-bottom either
+        // way), while the alignment(.bottom) of the hosting overlay anchors it down here.
+        .padding(.bottom, 132)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Recognition unavailable. \(nudge.message)")
+    }
+
+    /// Run the soft-gate card's CTA. `.signIn` / `.enrol` push the corresponding screen on the existing
+    /// nav stack (a successful sign-in / enrol re-fires `refreshRoster()` through the app's existing
+    /// triggers, clearing the card); `.retry` re-runs provisioning in place then re-fetches the roster.
+    private func handleNudgeCTA(_ action: ViewfinderModel.NudgeState.Action) {
+        switch action {
+        case .signIn:
+            nudgeRoute = .signIn
+        case .enrol:
+            nudgeRoute = .people
+        case .retry:
+            guard !retryingProvision else { return }
+            retryingProvision = true
+            Task {
+                // Best-effort, fail-loud-but-not-crashy: refreshAndProvision publishes its own
+                // in-flight/failure state to `session.provisioning` (and SignInView renders it); any
+                // throw is logged, never crashes. Either way we re-fetch the roster afterward, so the
+                // card updates to the new outcome (clears on success, stays on a still-degraded state).
+                do { try await session.refreshAndProvision() }
+                catch { AuthDiagnostics.log.error("soft-gate retry provisioning failed: \(error.localizedDescription, privacy: .private)") }
+                await model.refreshRoster()
+                await MainActor.run { retryingProvision = false }
+            }
+        }
+    }
 
     // MARK: - floating nav chips (People / Clicks / Settings)
 
@@ -311,7 +413,11 @@ struct ViewfinderView: View {
     }
 
     var body: some View {
-        ZStack {
+        // Map the roster outcome to its nudge ONCE per body pass, so the transient banner (.banner) and the
+        // soft-gate card (.card) overlays below provably branch on the SAME value and the mapper runs once.
+        // `.animation(value:)` stays keyed on the raw `model.rosterOutcome`.
+        let nudge = ViewfinderModel.nudge(for: model.rosterOutcome)
+        return ZStack {
             Color.black.ignoresSafeArea()
                 // CAPTURE THE DEVICE-TRUE SAFE AREA + SIZE (issue #153 items 12 + 14 + 22). This backdrop
                 // `.ignoresSafeArea()`s, so a GeometryReader behind it spans the full glass and reports the REAL
@@ -529,15 +635,15 @@ struct ViewfinderView: View {
                     .padding(.top, 8)
             }
         }
-        // THE FAIL-CLOSED BANNER (Slice 3). When the recognition roster could not be loaded from the
-        // decrypted backend roster — signed out, no active Click, the decrypt failed (the SIMULATOR's
-        // software-key unwrap failure lands here), or no one is opted in yet — the camera obscures EVERYONE
-        // and this loud, non-blocking banner says so plainly. It is `.allowsHitTesting(false)` so it never
-        // eats a shutter / pill touch, and hidden during the Light Table review. Non-nil ONLY in a degraded
-        // state; nil (no banner) on the healthy `.ready` path. This is the "never a silent fail" surface.
+        // THE TRANSIENT FAIL-CLOSED BANNER (Slice 3 → Slice 4). The thin top capsule now carries ONLY the
+        // TRANSIENT outcome (`.decryptFailed` — can't reach the Click right now; also the permanent
+        // simulator state): a loud, non-blocking, button-less capsule. The DURABLE outcomes (signed out /
+        // empty roster / no active Click) are surfaced by the honest soft-gate CARD below instead. It is
+        // `.allowsHitTesting(false)` so it never eats a shutter / pill touch, and hidden during the Light
+        // Table review. `nudge.style == .banner` is the only thing on this surface now.
         .overlay(alignment: .top) {
-            if !model.showReview, let banner = model.rosterUnavailableBanner {
-                Text(banner)
+            if !model.showReview, nudge.style == .banner {
+                Text(nudge.message)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
@@ -548,10 +654,35 @@ struct ViewfinderView: View {
                     .padding(.top, 8)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .allowsHitTesting(false)
-                    .accessibilityLabel("Recognition unavailable. \(banner)")
+                    .accessibilityLabel("Recognition unavailable. \(nudge.message)")
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: model.rosterUnavailableBanner)
+        // THE SOFT-GATE CARD (Slice 4). Mounted BEFORE the floating tool pill overlay below, so it renders
+        // UNDER the pill in the z-order and can never trap the draggable pill; anchored to the BOTTOM but
+        // padded clear of the control bar so it never overlaps the shutter. Shown only for a `.card` nudge
+        // (the durable outcomes) and hidden during the Light Table review. The transient banner above and
+        // this card are mutually exclusive by construction (a given outcome maps to exactly one style).
+        .overlay(alignment: .bottom) {
+            if !model.showReview, nudge.style == .card {
+                softGateCard(nudge)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: model.rosterOutcome)
+        // The soft-gate card's CTA destinations (Slice 4), driven separately from the nav-chip links so
+        // the card can push without touching them. People is wired EXACTLY like the People chip (same
+        // store, pipeline, and async refresh-on-change); SignIn binds the shared session. A successful
+        // sign-in / enrol re-fires refreshRoster() via the app's existing triggers, clearing the card.
+        .navigationDestination(item: $nudgeRoute) { route in
+            switch route {
+            case .signIn:
+                SignInView(session: session)
+            case .people:
+                RosterListView(
+                    store: model.store,
+                    pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
+                    onChange: { Task { await model.refreshRoster() } })
+            }
+        }
         // THE FLOATING TOOL PILL on the viewfinder — a TAP opens the TOOL CARD (now with the Mic toggle on it;
         // see `viewfinderTools()`). The card is toggles-only on this surface (no actions yet). The pill is only
         // mounted while the Light Table is NOT covering the viewfinder (the table vends its own pill + card), so

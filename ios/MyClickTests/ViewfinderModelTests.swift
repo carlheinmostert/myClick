@@ -218,6 +218,72 @@ final class ViewfinderModelTests: XCTestCase {
         // refresh, so no reader ever saw a half-written snapshot.
     }
 
+    // MARK: - Soft-gate nudge mapper (Slice 4: durable -> honest card, transient -> thin banner)
+
+    func test_nudge_ready_isNone() {
+        let nudge = ViewfinderModel.nudge(for: .ready)
+        XCTAssertEqual(nudge.style, .none)
+        XCTAssertTrue(nudge.message.isEmpty)
+        XCTAssertNil(nudge.cta)
+    }
+
+    func test_nudge_signedOut_isCardWithSignInCTA() {
+        let nudge = ViewfinderModel.nudge(for: .signedOut)
+        XCTAssertEqual(nudge.style, .card, "a durable outcome is an honest card, not a thin banner")
+        XCTAssertFalse(nudge.message.isEmpty)
+        XCTAssertTrue(nudge.message.contains("blurred"), "founder voice: honest that everyone is blurred")
+        XCTAssertEqual(nudge.cta?.action, .signIn)
+        XCTAssertEqual(nudge.cta?.label, "Sign in")
+    }
+
+    func test_nudge_emptyRoster_isCardWithEnrolCTA() {
+        let nudge = ViewfinderModel.nudge(for: .emptyRoster)
+        XCTAssertEqual(nudge.style, .card)
+        XCTAssertFalse(nudge.message.isEmpty)
+        XCTAssertEqual(nudge.cta?.action, .enrol)
+        XCTAssertEqual(nudge.cta?.label, "Enrol someone")
+    }
+
+    func test_nudge_noActiveClick_isCardWithRetryCTA() {
+        let nudge = ViewfinderModel.nudge(for: .noActiveClick)
+        XCTAssertEqual(nudge.style, .card)
+        XCTAssertFalse(nudge.message.isEmpty)
+        XCTAssertEqual(nudge.cta?.action, .retry)
+        XCTAssertEqual(nudge.cta?.label, "Try again")
+    }
+
+    func test_nudge_decryptFailed_isTransientBannerWithNoCTA() {
+        // The TRANSIENT (also the permanent sim) outcome stays the thin, auto-fading capsule — no button.
+        let nudge = ViewfinderModel.nudge(for: .decryptFailed)
+        XCTAssertEqual(nudge.style, .banner, "decrypt-failed is the transient outcome — a thin banner, not a card")
+        XCTAssertFalse(nudge.message.isEmpty)
+        XCTAssertTrue(nudge.message.contains("blurred"))
+        XCTAssertNil(nudge.cta, "the transient banner carries no call to action")
+    }
+
+    // The legacy thin-banner string mapper is kept (the transient banner reads it). Only the durable
+    // outcomes are promoted to the card; the banner string must stay nil on .ready and non-nil for the
+    // transient decrypt-failed outcome.
+    func test_banner_stillNilOnReady_andSetOnDecryptFailed() {
+        XCTAssertNil(ViewfinderModel.banner(for: .ready))
+        XCTAssertNotNil(ViewfinderModel.banner(for: .decryptFailed))
+    }
+
+    @MainActor
+    func test_refreshRoster_publishesOutcomeForTheCard() async {
+        // The view builds the card from the published outcome (richer than the derived String). A
+        // signed-out provider must publish `.signedOut` so the card renders the Sign-in CTA.
+        let store = tempStore()
+        let model = ViewfinderModel(store: store, backendRoster: BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: nil),
+            crypto: FakeDecrypt(result: .success([:])),
+            clickStamp: FakeClickStamp(),
+            names: RosterStoreNameSource(store: store)))
+        await model.refreshRoster()
+        XCTAssertEqual(model.rosterOutcome, .signedOut)
+        XCTAssertEqual(ViewfinderModel.nudge(for: model.rosterOutcome).cta?.action, .signIn)
+    }
+
     // MARK: - light box thumbnail (the round review pill's circular background)
 
     /// A solid opaque CGImage to stand in for a captured frame.

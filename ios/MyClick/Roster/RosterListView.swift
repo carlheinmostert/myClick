@@ -38,6 +38,22 @@ struct RosterListView: View {
     // message via AuthDiagnostics; the full technical error is logged privately. nil = no failure.
     @State private var backendWriteFailure: String?
 
+    // MARK: - Slice 4: one-time local-roster import state
+
+    // The honest confirm before the ONE-TIME import of this device's legacy local people into the active
+    // Click. Driven by the explicit affordance below; runs the (idempotent) importer on confirm.
+    @State private var showImportConfirm = false
+    // The aggregated result line shown after a run ("Added X · Y already in your Click · couldn't add Z").
+    // nil = no result pending. Founder voice; fail-loud (a failed person is named with its reason).
+    @State private var importResultLine: String?
+    // True while the one-time import is running, so the affordance shows progress and a re-tap can't fire
+    // two concurrent runs.
+    @State private var importing = false
+    // The local people count captured when the screen appeared / reloaded — the import SOURCE size, the
+    // live N the affordance shows. Read from RosterStore.all() (the local roster is NOT retired; it is the
+    // additive import source). Recomputed in `reload()`.
+    @State private var localPeopleCount = 0
+
     // The biometric-responsibility acknowledgment sheet (forced at the first enrol attempt and again on any
     // material wording change). Presented only when the gate fires; on "I understand" we record the version
     // and proceed into enrolment.
@@ -117,6 +133,31 @@ struct RosterListView: View {
                     }
                 } label: {
                     Label("Enroll a Person", systemImage: "person.crop.circle.badge.plus")
+                }
+            }
+
+            // ONE-TIME local-roster import (Slice 4). Shown ONLY when this device has legacy people enrolled
+            // locally, the account is signed in WITH an active Click, and the import hasn't already been run
+            // for this account. The local roster is NOT retired — this is the ADDITIVE bridge that pushes
+            // those people into the Click as E2EE ciphertext via the idempotent backend writer, so the
+            // camera (which recognises ONLY from the decrypted backend roster) can see them. Explicit and
+            // one-time (house rule); never auto-runs.
+            if showImportAffordance {
+                Section {
+                    Button {
+                        showImportConfirm = true
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                if importing { ProgressView() }
+                                Text("Bring your saved people into your Click")
+                            }
+                            Text("^[\(localPeopleCount) person](inflect: true) enrolled on this device. They'll be added end-to-end encrypted — the server still can't read them.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(importing)
+                    .accessibilityIdentifier("import-local-roster")
                 }
             }
 
@@ -209,10 +250,81 @@ struct RosterListView: View {
         } message: {
             Text(backendWriteFailure ?? "")
         }
+        // Slice 4: the ONE-TIME import's honest confirm. Names plainly what it does and the encryption
+        // promise; the primary action runs the import, Cancel does nothing. Founder voice, no colour.
+        .confirmationDialog("Bring your saved people into your Click?",
+                            isPresented: $showImportConfirm, titleVisibility: .visible) {
+            Button("Add to my Click") { runLocalRosterImport() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("^[\(localPeopleCount) person](inflect: true) enrolled on this device will be added to your Click, end-to-end encrypted. The server still can't read them, and this only needs doing once.")
+        }
+        // Slice 4: the aggregated result, fail-loud. One line names every bucket — added, already present,
+        // and any that failed (with their reason). An alert keeps it loud-enough-to-notice without a new
+        // surface; the done flag is stamped only on a fully-successful run (handled in `runLocalRosterImport`).
+        .alert("Import to your Click",
+               isPresented: Binding(get: { importResultLine != nil },
+                                    set: { if !$0 { importResultLine = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importResultLine ?? "")
+        }
+    }
+
+    /// Whether the one-time local-roster import affordance should appear. ALL must hold: signed in (an
+    /// account to opt people in under), an active Click stamped (somewhere to write — the writer throws
+    /// NoActiveClickError otherwise), at least one person enrolled locally (something to import), and the
+    /// per-account import-done flag NOT yet set (one-time). A partial-failure run leaves the flag unset, so
+    /// the affordance stays until a clean run completes. Computed from live state so it disappears the
+    /// instant a successful import stamps the flag.
+    private var showImportAffordance: Bool {
+        guard let accountID = session.accountID else { return false }
+        guard AppSettings.storedActiveClickID(forAccount: accountID) != nil else { return false }
+        guard localPeopleCount > 0 else { return false }
+        return !AppSettings.hasImportedLocalRoster(forAccount: accountID)
+    }
+
+    /// Run the Slice-4 one-time import: push this device's local people into the active Click via the
+    /// idempotent backend writer, aggregate the outcome, surface it, and — ONLY on a fully-successful run —
+    /// stamp the per-account import-done flag so the affordance never re-appears. Then re-decrypt the
+    /// backend roster so the migrated people show up in recognition. Sequenced only when the account is
+    /// Click-ready; a per-person NoActiveClick/NoHeldGroupKey error is surfaced honestly in the summary,
+    /// never crashes. Fail-loud + aggregated — never the single-person fire-and-forget alert.
+    private func runLocalRosterImport() {
+        guard let accountID = session.accountID, !importing else { return }
+        let people = store.all()                       // the live import source (local roster not retired)
+        guard !people.isEmpty else { return }
+        importing = true
+        Task {
+            let importer = LocalRosterImporter(
+                writer: enrolmentWriter,
+                // Curate every thrown error to a public-facing line (never the raw error, which can name
+                // RPCs / SQL); the full technical error is logged privately by AuthDiagnostics.
+                reason: { AuthDiagnostics.userFacingMessage(for: $0, context: .provisioning) })
+            let summary = await importer.run(people: people,
+                                             accountID: accountID,
+                                             modelVersion: Backend.embedderModelVersion)
+            // Stamp the done flag ONLY when nothing failed — a partial run stays retriable (the writer is
+            // idempotent on person.id, so a retry resends only what didn't land).
+            if summary.allSucceeded {
+                AppSettings.markLocalRosterImported(forAccount: accountID)
+            }
+            await MainActor.run {
+                importResultLine = summary.summaryLine
+                importing = false
+                reload()              // refresh the local count + the affordance visibility
+                // Re-decrypt the backend roster so the just-migrated people appear in recognition (Slice 3
+                // refresh trigger). Kept INSIDE the MainActor.run so the whole completion runs on the main
+                // actor with one isolation story; onChange spawns the refreshRoster Task, so behaviour is
+                // unchanged. Fail-closed throughout; never reads the local plaintext roster for templates.
+                onChange()
+            }
+        }
     }
 
     private func reload() {
         people = store.all()
+        localPeopleCount = people.count
         onChange()
     }
 
