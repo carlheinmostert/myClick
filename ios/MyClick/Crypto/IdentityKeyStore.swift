@@ -43,6 +43,23 @@ struct IdentityKeyStore {
         !forceSoftwareKey && SecureEnclave.isAvailable
     }
 
+    /// Guard the software fallback so it can only ever run where it is legitimate: the
+    /// iOS Simulator (no Enclave hardware) or a test that explicitly forced it
+    /// (`forceSoftwareKey`). If the software path is about to be taken on a **real
+    /// device**, that is a defect — a device must mint its identity key in the Secure
+    /// Enclave (PROTOCOL.md §3.1, §10.2) — so we fail loud rather than silently writing a
+    /// non-Enclave key to a phone (CLAUDE.md "no silent fallbacks"). `SecureEnclave.
+    /// isAvailable` is already false on the simulator, so this branch is normally only
+    /// reached there; the assertion is belt-and-braces for the impossible case.
+    private func assertSoftwarePathIsLegitimate() {
+        precondition(
+            DeviceEnvironment.isSimulator || forceSoftwareKey,
+            "IdentityKeyStore selected the software-key fallback on a real device. The "
+                + "identity key MUST be minted in the Secure Enclave on hardware "
+                + "(PROTOCOL.md §3.1). This is a defect, not a runtime condition to absorb."
+        )
+    }
+
     /// Returns the identity key, generating and persisting it on first use. Stable across
     /// calls (the published public key never changes once minted).
     func loadOrCreate() throws -> IdentityKey {
@@ -58,6 +75,7 @@ struct IdentityKeyStore {
         if useSecureEnclave {
             return IdentityKey(backing: .secureEnclave(try SecureEnclave.P256.KeyAgreement.PrivateKey()))
         } else {
+            assertSoftwarePathIsLegitimate()
             return IdentityKey(backing: .software(P256.KeyAgreement.PrivateKey()))
         }
     }
@@ -76,6 +94,7 @@ struct IdentityKeyStore {
             let k = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: data)
             return IdentityKey(backing: .secureEnclave(k))
         } else {
+            assertSoftwarePathIsLegitimate()
             let k = try P256.KeyAgreement.PrivateKey(rawRepresentation: data)
             return IdentityKey(backing: .software(k))
         }

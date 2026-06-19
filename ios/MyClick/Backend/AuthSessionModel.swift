@@ -25,23 +25,77 @@ final class AuthSessionModel: ObservableObject {
     /// signed out. The single piece of session state the UI binds to.
     @Published private(set) var accountID: UUID?
 
+    /// The on-screen provisioning state for the signed-in account (Slice 0). Drives the
+    /// "Account provisioned · identity key published" line in the signed-in section so the
+    /// sign-in → RPC → Secure Enclave → RPC round-trip is visibly confirmed. Reset on
+    /// sign-out so it can never bleed across accounts.
+    @Published private(set) var provisioning: ProvisioningState = .idle
+
+    /// The lifecycle of the Slice-0 account-provisioning step, surfaced in the UI.
+    enum ProvisioningState: Equatable {
+        /// Not started (signed out, or a fresh sign-in not yet provisioned).
+        case idle
+        /// In flight: minting/loading keys and calling `create_account`.
+        case provisioning
+        /// Done: the account row exists and the identity public key is published.
+        case provisioned
+        /// Failed loud — the message is shown verbatim and never swallowed.
+        case failed(String)
+    }
+
     /// True iff a session exists. Derived from `accountID` so there is one source of
     /// truth for "signed in?" and the two can never disagree.
     var isSignedIn: Bool { accountID != nil }
 
     private let auth: AuthService
+    private let provisioner: AccountProvisioner
 
-    /// Build the model over the app's shared `AuthService`. Defaults to
-    /// `Backend.auth` so call sites stay terse; an explicit service is injectable
-    /// for tests.
-    init(auth: AuthService = Backend.auth) {
+    /// Build the model over the app's shared `AuthService` + `AccountProvisioner`. Defaults
+    /// to the `Backend` singletons so call sites stay terse; explicit collaborators are
+    /// injectable for tests.
+    init(auth: AuthService = Backend.auth,
+         provisioner: AccountProvisioner = Backend.provisioner) {
         self.auth = auth
+        self.provisioner = provisioner
     }
 
     /// Re-read the current session from `AuthService` and publish it. Idempotent and
     /// safe to call repeatedly: on `.onAppear`, after `signIn`, after the magic-link
     /// callback, and after `signOut`. A no-op write when nothing changed.
+    ///
+    /// On a transition to signed-out it also clears the provisioning state so a prior
+    /// account's success/failure line can't linger.
     func refresh() async {
         accountID = await auth.currentAccountID()
+        if accountID == nil { provisioning = .idle }
+    }
+
+    /// Re-read the session and, if signed in, provision the backend account (Slice 0).
+    ///
+    /// Call this from every sign-in success seam — password sign-in, sign-up that returns a
+    /// session, and the magic-link callback. It is idempotent and fail-loud:
+    ///
+    ///   * publishes the in-flight / success / failure state to ``provisioning`` for the UI;
+    ///   * runs `AccountProvisioner.ensureProvisioned` (bootstrap keys → `create_account`),
+    ///     which is itself idempotent — safe to call on every sign-in;
+    ///   * on error, records `.failed(message)` (shown verbatim) and **rethrows** so the
+    ///     calling view's own status line shows it too. Nothing is swallowed.
+    ///
+    /// - Throws: any error from key bootstrap or the `create_account` RPC.
+    func refreshAndProvision() async throws {
+        await refresh()
+        guard let accountID else { return }
+
+        // The auth ref the account row stores is the signed-in email.
+        let authRef = (await auth.currentSession())?.user.email ?? ""
+
+        provisioning = .provisioning
+        do {
+            _ = try await provisioner.ensureProvisioned(accountID: accountID, authRef: authRef)
+            provisioning = .provisioned
+        } catch {
+            provisioning = .failed(error.localizedDescription)
+            throw error
+        }
     }
 }

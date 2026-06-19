@@ -150,6 +150,10 @@ struct SignInView: View {
                     .multilineTextAlignment(.trailing)
             }
 
+            // Slice 0: the visible proof of the sign-in → RPC → Secure Enclave → RPC
+            // round-trip. Shows in-flight / success / fail-loud state for provisioning.
+            provisioningRow
+
             Button(role: .destructive) {
                 Task { await signOut() }
             } label: {
@@ -160,6 +164,39 @@ struct SignInView: View {
             Text("Signed in")
         } footer: {
             Text("This is your account id — the same id every backend call resolves to. Signing out clears the session on this device.")
+        }
+    }
+
+    /// The Slice-0 provisioning status row. Renders the account-provisioning outcome the
+    /// shared session model publishes: in-flight, the success line
+    /// ("Account provisioned · identity key published"), or a fail-loud error in red.
+    @ViewBuilder private var provisioningRow: some View {
+        switch session.provisioning {
+        case .idle:
+            EmptyView()
+        case .provisioning:
+            LabeledContent("Provisioning") {
+                HStack(spacing: 6) {
+                    ProgressView()
+                    Text("Publishing identity key…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        case .provisioned:
+            LabeledContent("Provisioning") {
+                Text("Account provisioned · identity key published")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+        case .failed(let message):
+            LabeledContent("Provisioning") {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.trailing)
+            }
         }
     }
 
@@ -227,7 +264,9 @@ struct SignInView: View {
         defer { isWorking = false }
         do {
             try await Backend.auth.signInPassword(email: address, password: password)
-            await session.refresh()
+            // Provision the backend account (mint keys + create_account) on every sign-in.
+            // Idempotent and fail-loud: an error here surfaces in this same status line.
+            try await session.refreshAndProvision()
         } catch {
             signInStatus = StatusLine(text: error.localizedDescription, isError: true)
         }
@@ -245,7 +284,9 @@ struct SignInView: View {
         do {
             switch try await Backend.auth.signUpPassword(email: address, password: password) {
             case .signedIn:
-                await session.refresh()
+                // A session exists immediately — provision now (same idempotent, fail-loud
+                // step as password sign-in). An error surfaces in this status line.
+                try await session.refreshAndProvision()
             case .confirmationEmailSent:
                 signInStatus = StatusLine(
                     text: "Account created. Check your email to confirm it, then sign in.",
