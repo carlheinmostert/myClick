@@ -330,6 +330,11 @@
           "file": "docs/superpowers/plans/2026-06-19-clicks-ios-browse.md",
           "title": "Plan — Clicks iOS browse (slice 1, plan 2 of 4)",
           "desc": "Implementation plan for the iOS Clicks list / create-a-Click (family/school/peer, mint-with-default) / Click detail (inline rename, type, member count) screens, built on Plan 1's list_my_clicks read. New Clicks/ feature folder + ApiClient wrappers + a unit-testable model; replaces the #71 'coming soon' chip. Member list with names deferred (account-identity gap); recognition unchanged. Second of four plans."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-19-clicks-invite-join.md",
+          "title": "Plan — Clicks invite & join (slice 1, plan 3 of 4)",
+          "desc": "Implementation plan for invite generation + the two-link myclick://join?code= deep-link + the join screen: an InviteLinks helper (build/parse/share), a JoinView + JoinViewModel (peek -> preview -> join, signed-in-gated), the onOpenURL join branch, and the Click-detail Invite section (createInvite -> ShareLink -> revoke). Membership only; per-child opt-in + crypto wrap + approval are Plan 4. Unit + rig verified. Third of four plans."
         }
       ]
     },
