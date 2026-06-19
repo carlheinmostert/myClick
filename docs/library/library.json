@@ -287,6 +287,11 @@
           "desc": "Design for the first slice of the visible Light Table (#153): the persistent pocket-backed review surface — light-switch persistence vs Develop-to-Photos, 2-axis keep/cut-shred/page gestures, negative-trim film frame, frosted live-viewfinder backdrop, shred undo window. Static (motion + polish are slices 2-3). Builds on ADR-0006."
         },
         {
+          "file": "docs/superpowers/specs/2026-06-19-clicks-see-create-invite-design.md",
+          "title": "Spec — Clicks slice 1 (see, create & invite)",
+          "desc": "Design for the first Clicks slice: create Clicks, invite people via a two-link app-link invite, join as members, opt an already-enrolled child in, admin approves, child enters the Click's end-to-end-encrypted roster. Adds the read foundation (list-my-clicks / list-members) and a durable revocable invite; camera recognition stays unchanged. Grounds the build in the locked v1-ux-spec and data-model."
+        },
+        {
           "file": "docs/superpowers/plans/2026-05-28-recognition-spike.md",
           "title": "Plan — Recognition spike",
           "desc": "Implementation plan for Slice 1."
