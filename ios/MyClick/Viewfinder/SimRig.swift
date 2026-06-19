@@ -29,12 +29,31 @@ enum SimRig {
     private static let lock = NSLock()
     private static var forced = false
 
-    /// True when a camera-less rig is active for this process: a rig launch arg is present, OR a harness has
-    /// forced it on. Read on the camera queue by `CameraSession`; the force flag is lock-guarded.
+    /// True when the camera-less path should run for this process: a rig launch arg is present, OR a harness
+    /// has forced it on, OR this is a plain interactive launch on a Simulator (which has no camera). Read on
+    /// the camera queue by `CameraSession`; the force flag is lock-guarded.
     static var active: Bool {
         let args = ProcessInfo.processInfo.arguments
         if launchArguments.contains(where: args.contains) { return true }
-        lock.lock(); defer { lock.unlock() }; return forced
+        lock.lock(); let isForced = forced; lock.unlock()
+        if isForced { return true }
+        // ANY interactive Simulator launch has no camera hardware, so it must take the same camera-less
+        // seeded path the rigs use — otherwise `CameraSession.addInput` trips the developer
+        // `assertionFailure` on launch and the app dies before any screen is reachable. That crash is what
+        // blocked using the Simulator as a second-user test rig. RUNTIME-gated (reads the Simulator-only
+        // `SIMULATOR_UDID` / `SIMULATOR_DEVICE_NAME` env markers, never a `#if`), so it is false on a real
+        // device — the device build is byte-identical and always takes the real-camera path. Excluded under
+        // XCTest, which stays dormant and drives detection frames in directly.
+        return isInteractiveSimulator
+    }
+
+    /// True when this process is an interactive app launch ON a Simulator (no camera), and NOT an XCTest run.
+    /// Runtime-only (Simulator env markers + the XCTest class probe); always false on real hardware.
+    private static var isInteractiveSimulator: Bool {
+        let env = ProcessInfo.processInfo.environment
+        let onSimulator = env["SIMULATOR_UDID"] != nil || env["SIMULATOR_DEVICE_NAME"] != nil
+        let underXCTest = NSClassFromString("XCTestCase") != nil
+        return onSimulator && !underXCTest
     }
 
     /// Force the gate on for the shutter-feedback rig. Called from `ShutterFeedbackRig.init` so the model's
