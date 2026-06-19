@@ -128,6 +128,12 @@ struct ClickDetailView: View {
 
             inviteSection
 
+            // Admin-only: the queue of accounts who joined by invite and are waiting to be let in.
+            // Admitting one hands them the Click's group key (the crypto) and flips them active.
+            if isAdmin {
+                PendingMembersSection(clickID: clickID, onAdmitted: onChange)
+            }
+
             dangerZone
         }
         .navigationTitle("Click")
@@ -307,5 +313,113 @@ struct ClickDetailView: View {
         case .school: return "School"
         case .peer:   return "Peer cohort"
         }
+    }
+}
+
+/// The admin-only "Pending members" Section: the queue of accounts who joined by invite and are
+/// waiting to be let in (migration 0017 / PROTOCOL.md §6.2). Each row is a freshly-joined account;
+/// admitting one **distributes the Click's group key to them, then flips them active** — that order
+/// is the model's invariant, so a member is never activated without a key (no keyless member).
+///
+/// Owns its own `@StateObject` model so the rest of `ClickDetailView` (which has several inits and
+/// no model of its own) stays untouched; it loads on appear and fails loud. **Identity gap:** there
+/// is no member display-name yet (deferred — the account-identity decision), so each row shows an
+/// honest short label — "New member" + a truncated account id — never a fake name. Monochrome
+/// throughout (state via words/weight, never colour); works in both orientations (a plain List).
+///
+/// Not `private` so the DEBUG `PendingMembersRig` (in JoinRig.swift) can mount it directly with a
+/// seeded model; the production caller (`ClickDetailView`) and the rig are its only references.
+struct PendingMembersSection: View {
+    let clickID: UUID
+    /// Called after a successful admit so the parent list can reload its member count.
+    var onAdmitted: () -> Void = {}
+
+    @StateObject private var model: PendingMembersModel
+
+    init(clickID: UUID, onAdmitted: @escaping () -> Void = {}) {
+        self.clickID = clickID
+        self.onAdmitted = onAdmitted
+        _model = StateObject(wrappedValue: PendingMembersModel(clickID: clickID))
+    }
+
+    #if DEBUG
+    /// DEBUG seam: inject a model already seeded by a fake so the camera-less rig can render the
+    /// pending list (production lacks migration 0017 — it's on the Supabase staging branch).
+    init(clickID: UUID, model: PendingMembersModel, onAdmitted: @escaping () -> Void = {}) {
+        self.clickID = clickID
+        self.onAdmitted = onAdmitted
+        _model = StateObject(wrappedValue: model)
+    }
+    #endif
+
+    var body: some View {
+        Section {
+            switch model.state {
+            case .loading:
+                HStack { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(message).font(.callout).foregroundStyle(.secondary)
+                    Button("Try again") { Task { await model.load() } }
+                }
+            case .loaded(let rows):
+                if rows.isEmpty {
+                    Text("No one's waiting to join right now.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    ForEach(rows) { member in
+                        pendingRow(member)
+                    }
+                }
+            }
+        } header: {
+            Text("Pending members")
+        } footer: {
+            Text("Admitting hands them the key so they can take part. Until then they're waiting — they can't see this Click's roster.")
+                .font(.caption)
+        }
+        .task { await model.load() }
+        // A failed admit fails loud; the member stays in the list so the admin can retry.
+        .alert("Couldn't admit them",
+               isPresented: Binding(get: { model.admitFailure != nil },
+                                    set: { if !$0 { model.admitFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.admitFailure ?? "")
+        }
+    }
+
+    /// One pending account: the honest label (no name yet) + an Admit button (a spinner while its
+    /// own admit is in flight). The button disables for every row while ANY admit runs (one at a
+    /// time), so a double-tap can't race the crypto.
+    @ViewBuilder private func pendingRow(_ member: PendingMemberRow) -> some View {
+        let isAdmittingThis = model.admitting == member.accountID
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("New member").font(.body)
+                Text("ID \(Self.shortID(member.accountID))")
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 12)
+            if isAdmittingThis {
+                ProgressView()
+            } else {
+                Button("Admit") {
+                    Task {
+                        await model.admit(member.accountID)
+                        if model.admitFailure == nil { onAdmitted() }
+                    }
+                }
+                .buttonStyle(.bordered)
+                // Disable EVERY row's button while any admit is in flight (one at a time).
+                .disabled(model.admitting != nil)
+            }
+        }
+    }
+
+    /// A short, honest stand-in for a member's name until named members land: the first block of
+    /// the account UUID. Enough to tell two pending rows apart without inventing a name.
+    static func shortID(_ id: UUID) -> String {
+        String(id.uuidString.prefix(8))
     }
 }

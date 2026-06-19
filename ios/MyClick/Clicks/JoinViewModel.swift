@@ -1,8 +1,9 @@
 import Foundation
 
-/// The peek -> preview -> join state machine behind `JoinView` (Plan 3). Membership only:
-/// joining puts you in the Click as a member — it does NOT opt any child in or change what
-/// the camera recognises (that is Plan 4). Both reads (`peek`) and the write (`join`) are
+/// The peek -> preview -> join state machine behind `JoinView` (Plan 3). Request only: since
+/// migration 0017 a join is PENDING — it mints a pending membership and an admin admits you later
+/// (PROTOCOL.md §6.2). It does NOT make you a member yet, does NOT opt any child in, and does NOT
+/// change what the camera recognises (that is Plan 4). Both reads (`peek`) and the write (`join`) are
 /// authenticated, so the model gates on a signed-in check first and re-`load`s once sign-in
 /// lands. Fail-loud throughout — a failed peek or join lands in `.error`, never a silent
 /// fallback, and the API is reached only through the narrow `InvitesApi` seam so the model

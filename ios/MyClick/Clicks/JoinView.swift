@@ -1,9 +1,10 @@
 import SwiftUI
 
 /// The invite-join sheet (Plan 3). Driven by an invite token, it peeks the invite, shows what
-/// you'd be joining, and joins you — as a MEMBER. It is deliberately honest: joining puts you in
-/// the Click; it does NOT opt any child in or change what the camera recognises (that's Plan 4),
-/// and the copy never implies otherwise.
+/// you'd be joining, and sends a join REQUEST. Since migration 0017 a join is PENDING: it mints a
+/// pending membership and an admin admits you later (PROTOCOL.md §6.2). It is deliberately honest:
+/// asking to join does NOT make you a member yet, does NOT opt any child in, and does NOT change
+/// what the camera recognises (that's Plan 4) — and the copy never implies otherwise.
 ///
 /// Auth-gated: both the peek and the join are authenticated calls, so a signed-out invitee lands
 /// on `.needsSignIn` with a Sign in control (presented as a sheet over this one). Completing
@@ -61,18 +62,18 @@ struct JoinView: View {
         case .preview(let row):
             messageStack(
                 title: "You've been invited to join \(row.clickName).",
-                body: "\(ClickDetailView.categoryLabel(row.clickCategory)) · \(Self.memberCountPhrase(row.memberCount)). Joining adds you as a member — it doesn't bring your children in or change what your camera recognises."
+                body: "\(ClickDetailView.categoryLabel(row.clickCategory)) · \(Self.memberCountPhrase(row.memberCount)). Asking to join sends a request — an admin lets you in. It doesn't bring your children in or change what your camera recognises."
             ) {
-                primaryButton("Join") { Task { await model.join() } }
+                primaryButton("Ask to join") { Task { await model.join() } }
             }
 
         case .joining:
-            ProgressView("Joining…")
+            ProgressView("Sending your request…")
 
         case .joined(let name):
             messageStack(
-                title: "You've joined \(name).",
-                body: "You're a member now. Opting a child in comes next — that's a separate, deliberate step."
+                title: "You've asked to join \(name).",
+                body: "An admin will let you in — you're not in yet. Once they admit you, you'll be a member. Opting a child in comes after that, as a separate step."
             ) {
                 primaryButton("Done") { dismiss() }
             }

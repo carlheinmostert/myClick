@@ -187,6 +187,12 @@ struct MyClickApp: App {
                 // Click with an invite token pre-seeded, so the Share + Revoke state renders camera-less
                 // (production lacks the durable-invite migration). Gated by `-InviteSectionRig`.
                 InviteSectionRig()
+            } else if PendingMembersRig.isActive {
+                // The PENDING-MEMBERS admit rig (admit flow): mounts the REAL PendingMembersSection for
+                // an admin Click with two pending accounts seeded, so the admit queue + per-row Admit
+                // renders camera-less and the real distribute-then-admit orchestration runs against
+                // succeeding fakes (production lacks migration 0017). Gated by `-PendingMembersRig`.
+                PendingMembersRig()
             } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {
                 // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
                 // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.

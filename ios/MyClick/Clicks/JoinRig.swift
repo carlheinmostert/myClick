@@ -61,4 +61,54 @@ struct InviteSectionRig: View {
         }
     }
 }
+
+/// THE PENDING-MEMBERS VISUAL RIG. Mounts the REAL `PendingMembersSection` (the admin admit queue)
+/// for a school Click with two pending accounts already seeded, so the "Pending members" list +
+/// per-row "Admit" renders camera-less — without the live `list_pending_members` / `admit_member`
+/// (migration 0017 lives on the Supabase *staging* branch; production lacks it). Tapping "Admit"
+/// runs the REAL distribute-then-admit orchestration against in-memory fakes that succeed, so the
+/// row drops out. Gated by `-PendingMembersRig`; DEBUG-only.
+struct PendingMembersRig: View {
+    static var isActive: Bool {
+        ProcessInfo.processInfo.arguments.contains("-PendingMembersRig")
+    }
+
+    private static let clickID = UUID()
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("About") {
+                    LabeledContent("Type") { Text("School").font(.subheadline.weight(.medium)) }
+                    LabeledContent("Members") { Text("27 members").foregroundStyle(.secondary) }
+                }
+                PendingMembersSection(
+                    clickID: Self.clickID,
+                    model: PendingMembersModel(
+                        clickID: Self.clickID,
+                        api: FakePendingAdminApi(),
+                        distributor: FakeOkDistributor()))
+            }
+            .navigationTitle("Click")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+/// A deterministic fake returning two pending accounts and a successful admit, mirroring the shape
+/// `list_pending_members` / `admit_member` emit.
+private final class FakePendingAdminApi: MembershipAdminApi, @unchecked Sendable {
+    func listPendingMembers(clickID: UUID) async throws -> [PendingMemberRow] {
+        [PendingMemberRow(accountID: UUID(uuidString: "AAAAAAAA-0000-0000-0000-000000000001")!,
+                          joinedAt: Date(timeIntervalSince1970: 1_718_000_000)),
+         PendingMemberRow(accountID: UUID(uuidString: "BBBBBBBB-0000-0000-0000-000000000002")!,
+                          joinedAt: Date(timeIntervalSince1970: 1_718_100_000))]
+    }
+    func admitMember(clickID: UUID, accountID: UUID) async throws {}
+}
+
+/// A no-op distributor that always succeeds — the rig exercises the orchestration UI, not the crypto.
+private final class FakeOkDistributor: GroupKeyDistributing, @unchecked Sendable {
+    func distributeCurrentGroupKey(toNewMember newMemberID: UUID, inClick clickID: UUID) async throws {}
+}
 #endif
