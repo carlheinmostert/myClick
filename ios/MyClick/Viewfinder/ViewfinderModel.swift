@@ -155,6 +155,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// normally. Set on the main thread by `refreshRoster()` from the provider's outcome: a non-nil
     /// value means recognition is degraded (everyone is obscured) and the viewfinder must say so
     /// loudly — never a silent fail. Founder-voice, plain English.
+    /// NOTE: RETAINED ONLY for the Slice-3 banner test contract (`ViewfinderModelTests`). The VIEW now
+    /// renders from `rosterOutcome` via `nudge(for:)`; this derived String is no longer read by the UI.
     @Published private(set) var rosterUnavailableBanner: String?
     /// The RAW roster outcome behind the banner/card (Slice 4). The thin-banner String above is the
     /// derived form the transient capsule reads; this is the richer value the soft-gate CARD is built

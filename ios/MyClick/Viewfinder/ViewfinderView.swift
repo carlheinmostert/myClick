@@ -413,7 +413,11 @@ struct ViewfinderView: View {
     }
 
     var body: some View {
-        ZStack {
+        // Map the roster outcome to its nudge ONCE per body pass, so the transient banner (.banner) and the
+        // soft-gate card (.card) overlays below provably branch on the SAME value and the mapper runs once.
+        // `.animation(value:)` stays keyed on the raw `model.rosterOutcome`.
+        let nudge = ViewfinderModel.nudge(for: model.rosterOutcome)
+        return ZStack {
             Color.black.ignoresSafeArea()
                 // CAPTURE THE DEVICE-TRUE SAFE AREA + SIZE (issue #153 items 12 + 14 + 22). This backdrop
                 // `.ignoresSafeArea()`s, so a GeometryReader behind it spans the full glass and reports the REAL
@@ -638,7 +642,6 @@ struct ViewfinderView: View {
         // `.allowsHitTesting(false)` so it never eats a shutter / pill touch, and hidden during the Light
         // Table review. `nudge.style == .banner` is the only thing on this surface now.
         .overlay(alignment: .top) {
-            let nudge = ViewfinderModel.nudge(for: model.rosterOutcome)
             if !model.showReview, nudge.style == .banner {
                 Text(nudge.message)
                     .font(.footnote.weight(.semibold))
@@ -660,7 +663,6 @@ struct ViewfinderView: View {
         // (the durable outcomes) and hidden during the Light Table review. The transient banner above and
         // this card are mutually exclusive by construction (a given outcome maps to exactly one style).
         .overlay(alignment: .bottom) {
-            let nudge = ViewfinderModel.nudge(for: model.rosterOutcome)
             if !model.showReview, nudge.style == .card {
                 softGateCard(nudge)
             }

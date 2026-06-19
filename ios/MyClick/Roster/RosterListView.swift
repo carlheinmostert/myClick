@@ -313,10 +313,12 @@ struct RosterListView: View {
                 importResultLine = summary.summaryLine
                 importing = false
                 reload()              // refresh the local count + the affordance visibility
+                // Re-decrypt the backend roster so the just-migrated people appear in recognition (Slice 3
+                // refresh trigger). Kept INSIDE the MainActor.run so the whole completion runs on the main
+                // actor with one isolation story; onChange spawns the refreshRoster Task, so behaviour is
+                // unchanged. Fail-closed throughout; never reads the local plaintext roster for templates.
+                onChange()
             }
-            // Re-decrypt the backend roster so the just-migrated people appear in recognition (Slice 3
-            // refresh trigger). Fail-closed throughout; never reads the local plaintext roster for templates.
-            onChange()
         }
     }
 

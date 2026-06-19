@@ -34,6 +34,11 @@ import RecognitionKit
 struct ShutterFeedbackRig: View {
     @StateObject private var model: ViewfinderModel
     @StateObject private var settings = AppSettings()
+    // The real `ViewfinderView` declares `@EnvironmentObject private var session: AuthSessionModel`
+    // (the Slice-4 soft-gate card's "Try again" CTA re-provisions through it). Production injects it in
+    // `mainScene`; this rig must too, or SwiftUI traps when the body resolves the missing env object.
+    // The rig never signs in, so a fresh signed-out `AuthSessionModel` is the right self-contained instance.
+    @StateObject private var session = AuthSessionModel()
 
     init() {
         // Force the camera-less SimRig path on for this process BEFORE the model builds its `CameraSession`,
@@ -57,6 +62,9 @@ struct ShutterFeedbackRig: View {
             // device-shaped frames instead of opening hardware), so the real press path runs end to end.
             ViewfinderView(model: model, queue: model.reviewQueue, settings: settings)
                 .tint(.white)
+                // Mirror mainScene's injection: the real ViewfinderView reads `session` via
+                // @EnvironmentObject, so supply the rig's self-contained instance.
+                .environmentObject(session)
 
             ShutterRigReadout()
                 .padding(.top, 8)
