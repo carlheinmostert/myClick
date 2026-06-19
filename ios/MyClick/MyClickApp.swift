@@ -45,6 +45,14 @@ struct MyClickApp: App {
                         }
                     }
                 }
+                // Restore the persisted auth session on COLD LAUNCH so `session.accountID` is
+                // available app-wide immediately — not only after the user happens to open
+                // Settings or Sign-in (whose own `.task { refresh() }` was previously the ONLY
+                // launch-time refresh). Without this, anything that depends on the signed-in
+                // account — notably enrolment's backend dual-write, which guards on
+                // `session.accountID` — silently no-ops after a fresh launch until the Account
+                // screen is visited. Idempotent and cheap: just reads the stored session.
+                .task { await session.refresh() }
         }
     }
 
