@@ -110,6 +110,27 @@ final class ApiClient {
         try await callVoid("accept_capture", params: AcceptCaptureParams(clickID: clickID))
     }
 
+    // MARK: - Family 3 reads + invite lifecycle (migration 0016)
+
+    /// List the caller's Clicks for the browse list (member-scoped, no params). Each row
+    /// carries the membership flags + a member **count** (a named roster is deferred — the
+    /// account-identity gap). A table-returning RPC.
+    func listMyClicks() async throws -> [MyClickRow] {
+        try await callTableNoParams("list_my_clicks")
+    }
+
+    /// Preview an invite before joining (Plan 3). Returns `nil` when the token is invalid,
+    /// expired, or revoked — the RPC yields no rows, which is a normal not-found, not an error.
+    func peekInvite(token: String) async throws -> PeekInviteRow? {
+        let rows: [PeekInviteRow] = try await callTable("peek_invite", params: PeekInviteParams(token: token))
+        return rows.first
+    }
+
+    /// Revoke a still-pending invite token so it can no longer be joined. Admin-gated.
+    func revokeInvite(token: String) async throws {
+        try await callVoid("revoke_invite", params: RevokeInviteParams(token: token))
+    }
+
     // MARK: - Family 4: Opt-in and roster (data-model.md §7.5)
 
     /// A guardian opts a child into a Click (pending). Guardian-gated. Returns the
@@ -494,4 +515,21 @@ final class ApiClient {
     ) async throws -> [R] {
         try await client.rpc(name, params: params).execute().value
     }
+
+    /// Call a no-parameter table-returning RPC (e.g. `list_my_clicks`), decoding the rows.
+    private func callTableNoParams<R: Decodable & Sendable>(_ name: String) async throws -> [R] {
+        try await client.rpc(name).execute().value
+    }
 }
+
+// MARK: - ClicksReadApi seam (Plan 2)
+
+/// The narrow read surface `ClicksListModel` depends on — exactly the one family-3 read it
+/// needs — so the model is unit-testable with a fake instead of a live `SupabaseClient`
+/// (mirrors `ClickProvisioningApi` / `AccountProvisioningApi`). `ApiClient` already implements
+/// `listMyClicks`, so the conformance adds nothing to its behaviour.
+protocol ClicksReadApi: Sendable {
+    func listMyClicks() async throws -> [MyClickRow]
+}
+
+extension ApiClient: ClicksReadApi {}
