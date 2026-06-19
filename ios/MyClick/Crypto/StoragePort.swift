@@ -1,5 +1,47 @@
 import Foundation
 
+// MARK: - Group-key Storage Port DTOs (Slice 4)
+
+/// One member's group-key wrap, carried across the port as **opaque bytes** (PROTOCOL.md
+/// §2 "GroupKeyWrap", §6.2). The `wrappedGroupKey` is the Click group key sealed under this
+/// member's identity public key (`KeyWrap.wrap`), so only that member's Secure Enclave can
+/// unwrap it. The port translates this to the RPC's base64 `MemberWrap` — the server stores
+/// the bytes and routes them; it never holds a usable group key (§5.2).
+struct GroupKeyMemberWrap: Equatable {
+    let accountID: UUID
+    let wrappedGroupKey: Data
+}
+
+/// One person's content key re-wrapped under a new group-key version (PROTOCOL.md §6.4 step
+/// 3, §9.1 "the content-keys are re-wrapped under the new key"). Opaque bytes. Carried on
+/// rotation so the roster survives the version bump without re-encrypting any embedding.
+struct GroupRewrappedContentKey: Equatable {
+    let personID: UUID
+    let wrappedContentKey: Data
+}
+
+/// One row of a member's group-key wraps for a Click (PROTOCOL.md §7.3 roster decrypt). A
+/// member may hold several versions; `version` tells which roster wraps this key opens.
+/// Opaque bytes — the Secure Enclave unwraps `wrappedGroupKey`.
+struct GroupKeyWrapEntry: Equatable {
+    let groupKeyVersionID: UUID
+    let version: Int
+    let wrappedGroupKey: Data
+}
+
+/// One row of a Click's roster ciphertext (PROTOCOL.md §7.3, §6.3). Per opted-in person and
+/// template slot: the embedding ciphertext and the person's content key wrapped under the
+/// Click group-key version named by `groupKeyVersionID`. All opaque bytes; the member
+/// decrypts on-device with the group key of the matching version.
+struct RosterCiphertextEntry: Equatable {
+    let personID: UUID
+    let templateIndex: Int
+    let embeddingCiphertext: Data
+    let modelVersion: String?
+    let groupKeyVersionID: UUID
+    let wrappedContentKey: Data
+}
+
 /// The Storage Port (data-model.md §2; PROTOCOL.md §5).
 ///
 /// The protocol core depends only on this abstract interface. It "traffics *only* in
@@ -8,10 +50,10 @@ import Foundation
 /// approval" (data-model §2). The concrete adapter (`ApiClientStoragePort`) implements it
 /// by calling the family-6 RPCs — the only family the adapter calls.
 ///
-/// Slice 3 defines the **owner / vault-key** operations. The group-key operations
-/// (distribute / rotate / fetch-my-group-key-wraps) are Slice 4; their seams are declared
-/// here as documented TODOs so the port's shape is visible, but they are intentionally not
-/// implemented in this slice.
+/// Slice 3 defined the **owner / vault-key** operations. Slice 4 adds the **group-key**
+/// operations — distribute / rotate / opt-in group wrap / member roster fetch — at the seams
+/// the Slice-3 README named. All payloads stay opaque bytes + ids; no new cryptography and
+/// no change to the owner path or the RPC layer.
 protocol StoragePort {
 
     /// Store one owned (vault-side) template: the embedding ciphertext for the slot, plus
@@ -40,6 +82,57 @@ protocol StoragePort {
     /// Fetch an account's identity public key — the wrap target (public by construction,
     /// §5.1). Opaque bytes; `nil` if the account has not published a key yet.
     func fetchAccountPublicKey(accountID: UUID) async throws -> Data?
+
+    // MARK: - Group-key operations (Slice 4)
+
+    /// Add the `.group` content-key wrap of a person's content key, under a specific Click
+    /// group-key version (PROTOCOL.md §6.3 / §4.1 step 7 "opted into a Click"). This is the
+    /// guardian opt-in write: the embedding and content key are unchanged; only the outer
+    /// group wrap is added, alongside the vault wrap already written. Maps to
+    /// `put_content_key_wraps` with one `.group` wrap. Opaque bytes.
+    func storeGroupContentKeyWrap(
+        personID: UUID,
+        groupKeyVersionID: UUID,
+        wrappedContentKey: Data
+    ) async throws
+
+    /// Distribute a Click group-key version on admit (PROTOCOL.md §6.2). The admin's device
+    /// has wrapped the group key under each current member's identity public key; this hands
+    /// the per-member wraps to the server to deliver. Maps to `distribute_group_key`
+    /// (is_admin-gated). Idempotent on (version, account). Opaque bytes.
+    @discardableResult
+    func distributeGroupKey(
+        clickID: UUID,
+        version: Int,
+        memberWraps: [GroupKeyMemberWrap]
+    ) async throws -> UUID
+
+    /// Rotate the Click group key on a membership change (PROTOCOL.md §6.4, §6.5, §9.1).
+    /// Mints `newVersion`, distributes the per-member wraps of the new key, and re-wraps the
+    /// roster content keys under the new version. **Optimistic concurrency**: `expectedVersion`
+    /// is the version the caller believes is current; the server rejects a stale rotation
+    /// (errcode 40001) so two racing admins serialise — the second refetches and retries
+    /// (§6.5). Maps to `rotate_group_key` (is_admin-gated). Opaque bytes.
+    @discardableResult
+    func rotateGroupKey(
+        clickID: UUID,
+        expectedVersion: Int,
+        newVersion: Int,
+        memberWraps: [GroupKeyMemberWrap],
+        rewrappedContentKeys: [GroupRewrappedContentKey]
+    ) async throws -> UUID
+
+    /// Fetch the calling member's group-key wraps for a Click (PROTOCOL.md §7.3). One row
+    /// per version wrapped for this member; the Secure Enclave unwraps each. Maps to
+    /// `fetch_my_group_key_wraps` (is_member-gated). Opaque bytes.
+    func fetchMyGroupKeyWraps(clickID: UUID) async throws -> [GroupKeyWrapEntry]
+
+    /// Fetch a Click's roster ciphertext for on-device recognition (PROTOCOL.md §7.3, §6.3).
+    /// Per approved-opt-in person and template slot: the embedding ciphertext and the
+    /// content-key group wrap(s) for this Click's versions. Maps to `fetch_roster_ciphertext`
+    /// (is_member-gated; secrecy beyond membership is crypto-gated, not access-gated). Opaque
+    /// bytes — the member decrypts on-device with the held group key of the matching version.
+    func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextEntry]
 }
 
 /// The concrete Storage Port: implements the abstract port by calling the family-6 RPCs
@@ -99,24 +192,84 @@ struct ApiClientStoragePort: StoragePort {
         return Data(base64Encoded: base64)
     }
 
-    // MARK: - Slice-4 seams (group-key path — NOT implemented in Slice 3)
+    // MARK: - Group-key operations (Slice 4)
     //
-    // These are the join points where the per-Click GROUP-KEY ratchet attaches. They are
-    // intentionally absent from the `StoragePort` protocol surface above (so Slice 3 ships
-    // only the owner path) and are listed here as the explicit hand-off:
-    //
-    //   * storeGroupContentKeyWrap(personID:groupKeyVersionID:wrappedContentKey:)
-    //       → api.putContentKeyWraps(personID:, wraps: [.group(versionID:, ...)])
-    //       Adds the group-key wrap of a person's content key (§6.3), alongside the vault
-    //       wrap this slice already writes.
-    //   * distributeGroupKey(clickID:version:memberWraps:)
-    //       → api.distributeGroupKey(...)            (admit; §6.2)
-    //   * rotateGroupKey(clickID:expectedVersion:newVersion:memberWraps:rewrappedContentKeys:)
-    //       → api.rotateGroupKey(...)                (membership change; §6.4/§6.5)
-    //   * fetchMyGroupKeyWraps(clickID:) / fetchRosterCiphertext(clickID:)
-    //       → api.fetchMyGroupKeyWraps(...) / api.fetchRosterCiphertext(...)   (§7.3)
-    //
-    // The underlying `KeyDistributionApi` already exposes all of these, so Slice 4 extends
-    // the `StoragePort` protocol and adds the (still opaque) translations here — no change
-    // to the owner path, no change to the RPC layer.
+    // Pure translation, exactly like the owner path above: opaque `Data` ⇄ base64 ⇄ RPC.
+    // The adapter performs no cryptography and holds no key — all sealing (the group key
+    // under member pubkeys; content keys under the group key) happens in `GroupKeyService`
+    // before the bytes reach the port. That is what keeps the port "opaque ciphertext only".
+
+    func storeGroupContentKeyWrap(
+        personID: UUID,
+        groupKeyVersionID: UUID,
+        wrappedContentKey: Data
+    ) async throws {
+        // One `.group` content-key wrap (§6.3). The RPC upserts the (person, version) wrap,
+        // leaving the person's vault wrap and embedding ciphertext untouched.
+        try await api.putContentKeyWraps(
+            personID: personID,
+            wraps: [.group(
+                versionID: groupKeyVersionID,
+                wrappedContentKeyBase64: wrappedContentKey.base64EncodedString())])
+    }
+
+    @discardableResult
+    func distributeGroupKey(
+        clickID: UUID,
+        version: Int,
+        memberWraps: [GroupKeyMemberWrap]
+    ) async throws -> UUID {
+        try await api.distributeGroupKey(
+            clickID: clickID,
+            version: version,
+            memberWraps: memberWraps.map {
+                MemberWrap(accountID: $0.accountID,
+                           wrappedGroupKeyBase64: $0.wrappedGroupKey.base64EncodedString())
+            })
+    }
+
+    @discardableResult
+    func rotateGroupKey(
+        clickID: UUID,
+        expectedVersion: Int,
+        newVersion: Int,
+        memberWraps: [GroupKeyMemberWrap],
+        rewrappedContentKeys: [GroupRewrappedContentKey]
+    ) async throws -> UUID {
+        // The server enforces the optimistic-concurrency guard on expectedVersion (§6.5);
+        // a stale rotation throws (errcode 40001) and the caller refetches and retries.
+        try await api.rotateGroupKey(
+            clickID: clickID,
+            expectedVersion: expectedVersion,
+            newVersion: newVersion,
+            memberWraps: memberWraps.map {
+                MemberWrap(accountID: $0.accountID,
+                           wrappedGroupKeyBase64: $0.wrappedGroupKey.base64EncodedString())
+            },
+            rewrappedContentKeys: rewrappedContentKeys.map {
+                RewrappedContentKey(personID: $0.personID,
+                                    wrappedContentKeyBase64: $0.wrappedContentKey.base64EncodedString())
+            })
+    }
+
+    func fetchMyGroupKeyWraps(clickID: UUID) async throws -> [GroupKeyWrapEntry] {
+        try await api.fetchMyGroupKeyWraps(clickID: clickID).map { row in
+            GroupKeyWrapEntry(
+                groupKeyVersionID: row.groupKeyVersionID,
+                version: row.version,
+                wrappedGroupKey: Data(base64Encoded: row.wrappedGroupKeyBase64) ?? Data())
+        }
+    }
+
+    func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextEntry] {
+        try await api.fetchRosterCiphertext(clickID: clickID).map { row in
+            RosterCiphertextEntry(
+                personID: row.personID,
+                templateIndex: row.templateIndex,
+                embeddingCiphertext: Data(base64Encoded: row.embeddingCiphertextBase64) ?? Data(),
+                modelVersion: row.modelVersion,
+                groupKeyVersionID: row.groupKeyVersionID,
+                wrappedContentKey: Data(base64Encoded: row.wrappedContentKeyBase64) ?? Data())
+        }
+    }
 }

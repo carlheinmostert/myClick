@@ -1,0 +1,240 @@
+import XCTest
+import CryptoKit
+@testable import MyClick
+
+/// End-to-end tests for the per-Click group-key ratchet (PROTOCOL.md §6, §9).
+///
+/// These drive all three roles — admin (create/rotate/distribute), guardian (opt-in →
+/// `.group` wrap), member (fetch + decrypt roster) — through the **stateful** family-6
+/// double, so the round-trips exercise real server-shaped state: distribution reaches the
+/// right member, the `.group` indirection lets a member decrypt an opted-in child, a
+/// NON-member cannot, and rotation/revocation re-keys the remaining members while locking
+/// out the removed one. The server-can't-decrypt invariant (§5.2) is preserved throughout —
+/// everything crossing the port is opaque ciphertext + ids.
+final class GroupKeyServiceTests: XCTestCase {
+
+    // Software identity keys (the SE path is device-only; the sim uses the software
+    // fallback, exactly as the other crypto tests do).
+    private func makeIdentity() -> IdentityKey {
+        IdentityKey(backing: .software(P256.KeyAgreement.PrivateKey()))
+    }
+
+    /// A person enrolled by a guardian: a single content key + one embedding, already sealed
+    /// owner-side. Returns the content key (so the test can opt them in) and the ciphertext.
+    private func enrol(_ embedding: Data, vault: VaultCryptoService) throws -> (contentKey: SymmetricKey, ciphertext: Data) {
+        let ck = try vault.newPersonContentKey()
+        let ct = try vault.encryptTemplate(embedding, with: ck)
+        return (ck, ct)
+    }
+
+    // MARK: - Distribution round-trip (§6.2): a member unwraps the group key with its identity key
+
+    func test_distribute_memberUnwrapsGroupKey() async throws {
+        let admin = makeIdentity()
+        let member = makeIdentity()
+        let adminID = UUID(), memberID = UUID()
+        let clickID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let port = ApiClientStoragePort(api: api)
+        let service = GroupKeyService(storagePort: port)
+
+        // Admin mints v1 and distributes it to both members (wrapped under each pubkey).
+        let groupKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID,
+            groupKey: groupKey,
+            members: [(adminID, admin.publicKey), (memberID, member.publicKey)])
+        XCTAssertEqual(v1.version, 1)
+
+        // The member fetches and unwraps its wrap → recovers the SAME group key.
+        api.currentAccountID = memberID
+        let held = try await service.fetchHeldGroupKeys(clickID: clickID, identity: member)
+        XCTAssertEqual(held.count, 1)
+        XCTAssertEqual(held[v1.versionID]?.key, groupKey)       // byte-for-byte the group key
+    }
+
+    // MARK: - The `.group` wrap (§6.3): a member decrypts an opted-in child; a non-member cannot
+
+    func test_optIn_memberDecryptsChildEmbedding_nonMemberCannot() async throws {
+        let admin = makeIdentity()
+        let member = makeIdentity()
+        let outsider = makeIdentity()
+        let adminID = UUID(), memberID = UUID(), outsiderID = UUID()
+        let clickID = UUID()
+        let childID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let port = ApiClientStoragePort(api: api)
+        let service = GroupKeyService(storagePort: port)
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        // Enrol a child (owner-side) and approve their opt-in to the Click.
+        let plaintext = Data("CHILD-FACE-VECTOR".utf8)
+        let person = try enrol(plaintext, vault: vault)
+        api.optins[clickID] = [childID]
+        // Push the child's embedding ciphertext so the roster fetch can return it.
+        _ = try await api.storeEmbedding(
+            personID: childID, templateIndex: 0,
+            ciphertextBase64: person.ciphertext.base64EncodedString(), modelVersion: "mfn-v1")
+
+        // Admin distributes v1 to admin + member (NOT the outsider).
+        let groupKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey,
+            members: [(adminID, admin.publicKey), (memberID, member.publicKey)])
+
+        // Guardian opts the child into the Click: add the `.group` wrap of the child's
+        // content key under the group key (the embedding + content key are unchanged).
+        try await service.optInPerson(
+            personID: childID, contentKey: person.contentKey,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey))
+
+        // The MEMBER decrypts the roster → recovers the child's plaintext embedding.
+        api.currentAccountID = memberID
+        let roster = try await service.decryptRoster(clickID: clickID, identity: member)
+        let childTemplates = try XCTUnwrap(roster[childID])
+        XCTAssertEqual(childTemplates, [plaintext])             // exact plaintext recovered
+
+        // The NON-MEMBER (outsider) holds no group key for this Click → cannot decrypt.
+        api.currentAccountID = outsiderID
+        let outsiderRoster = try await service.decryptRoster(clickID: clickID, identity: outsider)
+        XCTAssertTrue(outsiderRoster.isEmpty)                   // nothing decryptable for them
+    }
+
+    // MARK: - Rotation / revocation (§6.4, §9): removed member's old key cannot decrypt the new roster
+
+    func test_rotation_removedMemberLockedOut_remainingMemberRekeyed() async throws {
+        let admin = makeIdentity()
+        let staying = makeIdentity()
+        let removed = makeIdentity()
+        let adminID = UUID(), stayingID = UUID(), removedID = UUID()
+        let clickID = UUID()
+        let childID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let port = ApiClientStoragePort(api: api)
+        let service = GroupKeyService(storagePort: port)
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        // Enrol + opt in a child.
+        let plaintext = Data("CHILD-V1".utf8)
+        let person = try enrol(plaintext, vault: vault)
+        api.optins[clickID] = [childID]
+        _ = try await api.storeEmbedding(
+            personID: childID, templateIndex: 0,
+            ciphertextBase64: person.ciphertext.base64EncodedString(), modelVersion: "mfn-v1")
+
+        // v1 distributed to admin + staying + removed; child opted in under v1.
+        let key1 = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: key1,
+            members: [(adminID, admin.publicKey), (stayingID, staying.publicKey), (removedID, removed.publicKey)])
+        try await service.optInPerson(
+            personID: childID, contentKey: person.contentKey,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: key1))
+
+        // The removed member CAN decrypt under v1 (before rotation).
+        api.currentAccountID = removedID
+        let beforeRotation = try await service.decryptRoster(clickID: clickID, identity: removed)
+        XCTAssertEqual(beforeRotation[childID], [plaintext])
+
+        // --- Membership change: remove `removed`. Admin rotates to v2. ---
+        // The admin (a member) recovers the roster content keys, then re-keys for the
+        // REMAINING members only (admin + staying), re-wrapping content keys under v2.
+        api.currentAccountID = adminID
+        let v2 = try await service.rotate(
+            clickID: clickID,
+            expectedVersion: 1,
+            remainingMembers: [(adminID, admin.publicKey), (stayingID, staying.publicKey)],
+            rosterContentKeys: [(childID, person.contentKey)])
+        XCTAssertEqual(v2.version, 2)
+
+        // The STAYING member is re-keyed: still decrypts the child (now under v2).
+        api.currentAccountID = stayingID
+        let stayingRoster = try await service.decryptRoster(clickID: clickID, identity: staying)
+        XCTAssertEqual(stayingRoster[childID], [plaintext])
+
+        // The REMOVED member holds only the dead v1 key: it received no v2 wrap, and the
+        // roster is now sealed under v2 → it can decrypt NOTHING in the new roster (§9.1).
+        api.currentAccountID = removedID
+        let removedRoster = try await service.decryptRoster(clickID: clickID, identity: removed)
+        XCTAssertTrue(removedRoster.isEmpty, "a removed member must not decrypt the post-rotation roster")
+    }
+
+    // MARK: - Optimistic concurrency (§6.5): a stale expected_version rotation is rejected
+
+    func test_rotation_staleVersion_isRejected() async throws {
+        let admin = makeIdentity()
+        let adminID = UUID()
+        let clickID = UUID()
+
+        let api = StatefulKeyDistributionApi(currentAccountID: adminID)
+        let port = ApiClientStoragePort(api: api)
+        let service = GroupKeyService(storagePort: port)
+
+        // v1 in place.
+        _ = try await service.createAndDistribute(
+            clickID: clickID, groupKey: GroupKey.generate(),
+            members: [(adminID, admin.publicKey)])
+
+        // First rotation 1 → 2 lands.
+        _ = try await service.rotate(
+            clickID: clickID, expectedVersion: 1,
+            remainingMembers: [(adminID, admin.publicKey)], rosterContentKeys: [])
+
+        // A second admin still believing the version is 1 tries to rotate 1 → 2 again.
+        // The server's optimistic-concurrency guard rejects it (the live version is 2).
+        do {
+            _ = try await service.rotate(
+                clickID: clickID, expectedVersion: 1,
+                remainingMembers: [(adminID, admin.publicKey)], rosterContentKeys: [])
+            XCTFail("stale rotation should have been rejected")
+        } catch StatefulKeyDistributionApi.RpcError.staleRotation(let expected, let current) {
+            XCTAssertEqual(expected, 1)
+            XCTAssertEqual(current, 2)   // the live version moved on under us
+        }
+    }
+
+    // MARK: - The server never sees a usable group key or a plaintext embedding (§5.2)
+
+    func test_serverNeverHoldsUsableKeyOrPlaintext() async throws {
+        let admin = makeIdentity()
+        let adminID = UUID()
+        let clickID = UUID(), childID = UUID()
+
+        let api = StatefulKeyDistributionApi(currentAccountID: adminID)
+        let port = ApiClientStoragePort(api: api)
+        let service = GroupKeyService(storagePort: port)
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        let plaintext = Data("PLAINTEXT-CHILD-VECTOR".utf8)
+        let person = try enrol(plaintext, vault: vault)
+        api.optins[clickID] = [childID]
+        _ = try await api.storeEmbedding(
+            personID: childID, templateIndex: 0,
+            ciphertextBase64: person.ciphertext.base64EncodedString(), modelVersion: "mfn-v1")
+
+        let groupKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey, members: [(adminID, admin.publicKey)])
+        try await service.optInPerson(
+            personID: childID, contentKey: person.contentKey,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey))
+
+        // Reconstitute every opaque byte the roster fetch + group-key fetch would hand a
+        // member (the same bytes the server holds). None equals the plaintext embedding nor
+        // the raw group-key bytes.
+        api.currentAccountID = adminID
+        var serverHeld = Data()
+        for row in try await api.fetchRosterCiphertext(clickID: clickID) {
+            serverHeld.append(Data(base64Encoded: row.embeddingCiphertextBase64) ?? Data())
+            serverHeld.append(Data(base64Encoded: row.wrappedContentKeyBase64) ?? Data())
+        }
+        for row in try await api.fetchMyGroupKeyWraps(clickID: clickID) {
+            serverHeld.append(Data(base64Encoded: row.wrappedGroupKeyBase64) ?? Data())
+        }
+        XCTAssertNil(serverHeld.range(of: plaintext), "plaintext embedding must never cross the port")
+        XCTAssertNil(serverHeld.range(of: groupKey.symmetricKey.rawBytes), "raw group key must never cross the port")
+    }
+}

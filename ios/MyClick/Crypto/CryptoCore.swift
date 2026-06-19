@@ -66,10 +66,40 @@ final class CryptoCore {
             templateCiphertexts: sealed.templateCiphertexts,
             wrappedContentKey: sealed.wrappedContentKey,
             modelVersion: modelVersion)
-        // NOTE (Slice 4): when the person is opted into a Click, ALSO wrap this person's
-        // content key under that Click's group key and store it as a `.group` wrap (§6.3).
-        // The content key is the same; only the outer wrap is added. See `VaultCryptoService
-        // .wrapContentKey(_:under:)` and the `StoragePort` Slice-4 seams.
+        // When the person is opted into a Click, the guardian additionally writes the
+        // `.group` wrap of this same content key via `optInOwnedPerson(...)` below (§6.3).
+        // The owner-side vault wrap stored here is unchanged; only the outer group wrap is
+        // added. The content key is recovered from this vault wrap at opt-in time, so it is
+        // never re-minted — "one embedding, many locks" (§3 / §6.3).
+    }
+
+    /// The Slice-4 group-key ratchet, bound to the same Storage Port (§6).
+    func groupKeyService() -> GroupKeyService {
+        GroupKeyService(storagePort: storagePort)
+    }
+
+    // MARK: - Guardian: opt an owned person into a Click (§6.3)
+
+    /// Opt an owned person into a Click: add the `.group` wrap of this person's existing
+    /// content key, under the Click's group key (§6.3). The owner already holds the person's
+    /// content key wrapped under their vault key (written at enrolment); this recovers it with
+    /// the vault key and re-wraps it under the group key — the embedding and content key are
+    /// unchanged, only the outer wrap is added (§6.3 "one embedding, many locks").
+    ///
+    /// `vaultWrappedContentKey` is the person's vault-wrapped content key (the owner-private
+    /// wrap the owner can fetch back for their own person); `groupKeyVersion` names the Click
+    /// group-key version and its key (the guardian obtained the key as a member of the Click).
+    func optInOwnedPerson(
+        personID: UUID,
+        vaultWrappedContentKey: Data,
+        groupKeyVersion: GroupKeyVersionRef
+    ) async throws {
+        // Recover the person's content key with the vault key (never re-minted, §6.3).
+        let contentKey = try vaultCrypto().unwrapContentKeyFromVault(vaultWrappedContentKey)
+        try await groupKeyService().optInPerson(
+            personID: personID,
+            contentKey: contentKey,
+            groupKeyVersion: groupKeyVersion)
     }
 
     enum CryptoCoreError: Error, Equatable {
