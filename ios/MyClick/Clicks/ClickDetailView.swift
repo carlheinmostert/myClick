@@ -47,6 +47,23 @@ struct ClickDetailView: View {
         _committedName = State(initialValue: name)
     }
 
+    #if DEBUG
+    /// Seed the screen with an already-generated invite token so the camera-less invite rig can
+    /// render the "Share invite + Revoke" state without a live `createInvite` (production lacks the
+    /// durable-invite migration). DEBUG-only; the production inits are untouched.
+    init(clickID: UUID, name: String, category: ClickCategory, isAdmin: Bool,
+         memberCount: Int, seededInviteToken: String) {
+        self.clickID = clickID
+        self.category = category
+        self.isAdmin = isAdmin
+        self.memberCount = memberCount
+        self.isFamily = category == .family
+        _editedName = State(initialValue: name)
+        _committedName = State(initialValue: name)
+        _inviteToken = State(initialValue: seededInviteToken)
+    }
+    #endif
+
     @Environment(\.dismiss) private var dismiss
 
     /// The live text in the rename field, and the last value we successfully persisted (the one

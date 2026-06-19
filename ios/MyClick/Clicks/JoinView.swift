@@ -55,17 +55,15 @@ struct JoinView: View {
                 title: "You've been invited to a myClick circle.",
                 body: "Sign in to see what it is and join."
             ) {
-                Button("Sign in") { showSignIn = true }
-                    .buttonStyle(.borderedProminent)
+                primaryButton("Sign in") { showSignIn = true }
             }
 
         case .preview(let row):
             messageStack(
                 title: "You've been invited to join \(row.clickName).",
-                body: "\(ClickDetailView.categoryLabel(row.clickCategory)) · ^[\(row.memberCount) member](inflect: true). Joining adds you as a member — it doesn't bring your children in or change what your camera recognises."
+                body: "\(ClickDetailView.categoryLabel(row.clickCategory)) · \(Self.memberCountPhrase(row.memberCount)). Joining adds you as a member — it doesn't bring your children in or change what your camera recognises."
             ) {
-                Button("Join") { Task { await model.join() } }
-                    .buttonStyle(.borderedProminent)
+                primaryButton("Join") { Task { await model.join() } }
             }
 
         case .joining:
@@ -76,8 +74,7 @@ struct JoinView: View {
                 title: "You've joined \(name).",
                 body: "You're a member now. Opting a child in comes next — that's a separate, deliberate step."
             ) {
-                Button("Done") { dismiss() }
-                    .buttonStyle(.borderedProminent)
+                primaryButton("Done") { dismiss() }
             }
 
         case .invalid:
@@ -85,16 +82,47 @@ struct JoinView: View {
                 title: "This invite is no longer valid.",
                 body: "It may have expired or been revoked. Ask whoever invited you for a fresh link."
             ) {
-                Button("Close") { dismiss() }
+                secondaryButton("Close") { dismiss() }
             }
 
         case .error(let msg):
             messageStack(title: "Something went wrong.", body: msg) {
-                Button("Try again") { Task { await model.load() } }
-                    .buttonStyle(.borderedProminent)
-                Button("Close") { dismiss() }
+                primaryButton("Try again") { Task { await model.load() } }
+                secondaryButton("Close") { dismiss() }
             }
         }
+    }
+
+    /// The one prominent action per state. Monochrome by construction: a filled capsule in the
+    /// label-primary colour (black on light, white on dark) so it reads clearly without depending
+    /// on the pending accent — and never relies on a tint that the sheet (or a rig) may set white.
+    @ViewBuilder
+    private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.primary)
+        .controlSize(.large)
+    }
+
+    /// A quieter action (Close). A bordered outline, again accent-independent.
+    @ViewBuilder
+    private func secondaryButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .tint(.primary)
+        .controlSize(.large)
+    }
+
+    /// Plain pluralisation for the member count. (A `^[…](inflect:)` markdown token only inflects
+    /// inside a `LocalizedStringKey` literal, not an interpolated String — so we render it directly.)
+    static func memberCountPhrase(_ count: Int) -> String {
+        count == 1 ? "1 member" : "\(count) members"
     }
 
     /// A centred title + body + actions stack — the one layout every state reuses, so spacing and
@@ -115,6 +143,7 @@ struct JoinView: View {
                 .multilineTextAlignment(.center)
             VStack(spacing: 8) { actions() }
                 .padding(.top, 8)
+                .frame(maxWidth: 360)
         }
     }
 }

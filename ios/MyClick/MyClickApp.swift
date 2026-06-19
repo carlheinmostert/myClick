@@ -176,6 +176,17 @@ struct MyClickApp: App {
                 // be screenshotted on the camera-less sim (production lacks list_my_clicks). Gated by
                 // `-ClicksBrowseRig`.
                 ClicksBrowseRig()
+            } else if JoinRig.isActive {
+                // The Clicks-JOIN visual rig (Plan 3): mounts the REAL JoinView with a fake InvitesApi
+                // returning a sample invite preview + a successful join, so the invite-preview and
+                // joined-confirmation screens render camera-less (production lacks peek_invite/join_click,
+                // which live on the Supabase staging branch). Gated by `-JoinRig`.
+                JoinRig()
+            } else if InviteSectionRig.isActive {
+                // The invite-SECTION visual rig (Plan 3): mounts the REAL ClickDetailView for an admin
+                // Click with an invite token pre-seeded, so the Share + Revoke state renders camera-less
+                // (production lacks the durable-invite migration). Gated by `-InviteSectionRig`.
+                InviteSectionRig()
             } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {
                 // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
                 // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.
