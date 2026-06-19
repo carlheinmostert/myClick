@@ -325,6 +325,11 @@
           "file": "docs/superpowers/plans/2026-06-19-clicks-backend-foundation.md",
           "title": "Plan — Clicks backend foundation (slice 1, plan 1 of 4)",
           "desc": "Implementation plan for the Clicks read foundation + durable invite: one additive migration (0016) adding list_my_clicks + peek_invite reads and a durable, revocable, redemption-tracked invite table (create_invite/join_click rewritten to use it; revoke_invite). join_click mints active membership. Bite-sized, verified via the Supabase MCP on the staging branch. First of four plans for the see/create/invite slice."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-19-clicks-ios-browse.md",
+          "title": "Plan — Clicks iOS browse (slice 1, plan 2 of 4)",
+          "desc": "Implementation plan for the iOS Clicks list / create-a-Click (family/school/peer, mint-with-default) / Click detail (inline rename, type, member count) screens, built on Plan 1's list_my_clicks read. New Clicks/ feature folder + ApiClient wrappers + a unit-testable model; replaces the #71 'coming soon' chip. Member list with names deferred (account-identity gap); recognition unchanged. Second of four plans."
         }
       ]
     },
