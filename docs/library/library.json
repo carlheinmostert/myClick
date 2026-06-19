@@ -320,6 +320,11 @@
           "file": "docs/research/2026-06-11-wwdc26-beta-test-plan.md",
           "title": "WWDC26 beta test plan",
           "desc": "Turns the WWDC26 research verdicts into six testable workstreams across the iOS 27 beta cycle (June-September 2026): camera launch APIs, Core AI next-embedder prototype, tap-to-segment, Flow B disk-posture audit, Liquid Glass, and the child-safety APIs. Phased, with exit criteria and decision points."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-19-clicks-backend-foundation.md",
+          "title": "Plan — Clicks backend foundation (slice 1, plan 1 of 4)",
+          "desc": "Implementation plan for the Clicks read foundation + durable invite: one additive migration (0016) adding list_my_clicks + peek_invite reads and a durable, revocable, redemption-tracked invite table (create_invite/join_click rewritten to use it; revoke_invite). join_click mints active membership. Bite-sized, verified via the Supabase MCP on the staging branch. First of four plans for the see/create/invite slice."
         }
       ]
     },
