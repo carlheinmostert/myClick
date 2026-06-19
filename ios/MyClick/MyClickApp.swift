@@ -10,6 +10,17 @@ struct MyClickApp: App {
     // magic-link callback so that view flips to signed-in once the round-trip lands.
     @StateObject private var session = AuthSessionModel()
 
+    /// A pending Click-invite token captured from a `myclick://join?code=…` deep-link (Plan 3).
+    /// Setting it presents the join sheet over whatever's on screen; cleared when the sheet
+    /// dismisses. Identifiable so it drives `.sheet(item:)`.
+    @State private var pendingJoin: JoinToken?
+
+    /// A one-shot wrapper so a fresh token (even the same value twice) re-presents the sheet.
+    private struct JoinToken: Identifiable {
+        let id = UUID()
+        let value: String
+    }
+
     var body: some Scene {
         WindowGroup {
             rootView
@@ -20,6 +31,14 @@ struct MyClickApp: App {
                 // authenticated and the existing flow proceeds. On failure we fail gracefully
                 // — log and carry on, never crash (no exception-driven control flow).
                 .onOpenURL { url in
+                    // Plan 3 — Click-invite deep-link. A `myclick://join?code=<token>` URL is NOT an
+                    // auth callback: route it to the join sheet and return BEFORE the magic-link path
+                    // below ever sees it. The existing auth Task is left byte-for-byte unchanged — only
+                    // this early guard is added, so the magic-link callback still exchanges as before.
+                    if let token = InviteLinks.token(from: url) {
+                        pendingJoin = JoinToken(value: token)
+                        return
+                    }
                     Task {
                         do {
                             _ = try await Backend.auth.handle(url: url)
@@ -73,6 +92,16 @@ struct MyClickApp: App {
                     catch {
                         AuthDiagnostics.log.error("launch provisioning failed: \(error.localizedDescription, privacy: .private)")
                     }
+                }
+                // Plan 3 — present the Click-invite join sheet when a `myclick://join?code=…` link
+                // arrives (set by the `onOpenURL` guard above). Attached on the root so it overlays
+                // the camera without disturbing the viewfinder's own NavigationStack. The signed-in
+                // gate is derived live from the shared session, and the session is injected so the
+                // sheet's `.onChange(session.accountID)` reload (and its Sign in sheet) work.
+                .sheet(item: $pendingJoin) { join in
+                    JoinView(model: JoinViewModel(token: join.value,
+                                                  isSignedIn: { session.accountID != nil }))
+                        .environmentObject(session)
                 }
         }
     }
