@@ -533,3 +533,16 @@ protocol ClicksReadApi: Sendable {
 }
 
 extension ApiClient: ClicksReadApi {}
+
+// MARK: - InvitesApi seam (Plan 3)
+
+/// The narrow surface `JoinViewModel` depends on — the two family-3 invite RPCs it needs to
+/// peek an invite and join — so the model is unit-testable with a fake instead of a live
+/// `SupabaseClient` (mirrors `ClicksReadApi`). `ApiClient` already implements both methods, so
+/// the conformance adds nothing to its behaviour.
+protocol InvitesApi: Sendable {
+    func peekInvite(token: String) async throws -> PeekInviteRow?
+    func joinClick(inviteToken: String) async throws -> UUID
+}
+
+extension ApiClient: InvitesApi {}
