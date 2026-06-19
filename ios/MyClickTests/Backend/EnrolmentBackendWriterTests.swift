@@ -42,6 +42,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         private(set) var approvedOptinIDs: [UUID] = []
         let returnedOptinID = UUID()
         var optInError: Error?
+        var approveError: Error?
 
         @discardableResult
         func optInPerson(clickID: UUID, personID: UUID, consentRef: String?) async throws -> UUID {
@@ -49,7 +50,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
             optInCalls.append(OptInCall(clickID: clickID, personID: personID))
             return returnedOptinID
         }
-        func approveOptin(optinID: UUID) async throws { approvedOptinIDs.append(optinID) }
+        func approveOptin(optinID: UUID) async throws {
+            if let approveError { throw approveError }
+            approvedOptinIDs.append(optinID)
+        }
     }
 
     /// In-memory `ClickStampStore` — the per-account active-Click store stand-in.
@@ -61,6 +65,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
     private struct CreatePersonFailed: Error, Equatable {}
     private struct OptInFailed: Error, Equatable {}
+    private struct ApproveFailed: Error, Equatable {}
 
     /// The shared family Click context a test builds: the isolated core + its stores, the
     /// stateful API, the self account id, and a SEPARATE member who also holds the same group key
@@ -204,6 +209,84 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         for buffer in observed {
             XCTAssertEqual(buffer.count, Embedding.byteLength, "a full 2048-byte template buffer")
             XCTAssertTrue(buffer.allSatisfy { $0 == 0 }, "every byte must be zeroed after sealing")
+        }
+    }
+
+    /// The zeroing is UNCONDITIONAL — a `defer` placed the instant the templates are sealed wipes
+    /// the plaintext on EVERY exit path, including a thrown error from a step AFTER sealing. Here
+    /// the opt-in throws (a post-seal step): assert the zeroing seam STILL fired with all-zero
+    /// buffers (raw biometrics did not linger despite the failure) AND the error still propagated
+    /// (fail-loud preserved — the defer only guarantees the wipe, it does not swallow the error).
+    func test_write_zeroesTemplatesEvenOnOptInError() async throws {
+        let clickID = UUID()
+        let ctx = try await makeClickContext(clickID: clickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+        let core = ctx.core; let accountID = ctx.accountID
+
+        let optInApi = MockOptInApi()
+        optInApi.optInError = OptInFailed()   // throws AFTER sealing, in the post-seal opt-in step
+        let stamp = MockClickStamp()
+        stamp.setActiveClickID(clickID, forAccount: accountID)
+
+        let zeroedBox = ZeroedBox()
+        let writer = EnrolmentBackendWriter(
+            crypto: core, personApi: MockPersonApi(), optInApi: optInApi,
+            clickStamp: stamp, onTemplatesZeroed: { zeroedBox.record($0) })
+
+        do {
+            _ = try await writer.write(
+                person: person(name: "Judy", embeddingCount: 3), accountID: accountID, modelVersion: "mfn-v1")
+            XCTFail("expected the opt-in error to propagate (fail loud)")
+        } catch is OptInFailed {
+            // expected — the error still reaches the caller despite the defer'd wipe.
+        }
+
+        // The wipe happened regardless of the thrown error: the seam fired with the real-length,
+        // all-zero template buffers.
+        let observed = zeroedBox.buffers
+        XCTAssertEqual(observed.count, 3, "one buffer per embedding, zeroed even on the error path")
+        for buffer in observed {
+            XCTAssertEqual(buffer.count, Embedding.byteLength, "a full 2048-byte template buffer")
+            XCTAssertTrue(buffer.allSatisfy { $0 == 0 },
+                          "every byte must be zeroed even when a post-seal step throws")
+        }
+    }
+
+    /// Same guarantee for a DIFFERENT post-seal throwing step — the admin auto-approve. (The
+    /// held-group-key fetch is a concrete `CryptoCore` method that only throws when the core is
+    /// un-bootstrapped, which would fail BEFORE sealing; `approveOptin` is the next injectable
+    /// step that throws strictly AFTER the seal, so it exercises the same defer'd-wipe property.)
+    /// The plaintext must still be zeroed and the error must still propagate.
+    func test_write_zeroesTemplatesEvenOnApproveError() async throws {
+        let clickID = UUID()
+        let ctx = try await makeClickContext(clickID: clickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+        let core = ctx.core; let accountID = ctx.accountID
+
+        let optInApi = MockOptInApi()
+        optInApi.approveError = ApproveFailed()   // throws AFTER sealing, in the post-seal approve step
+        let stamp = MockClickStamp()
+        stamp.setActiveClickID(clickID, forAccount: accountID)
+
+        let zeroedBox = ZeroedBox()
+        let writer = EnrolmentBackendWriter(
+            crypto: core, personApi: MockPersonApi(), optInApi: optInApi,
+            clickStamp: stamp, onTemplatesZeroed: { zeroedBox.record($0) })
+
+        do {
+            _ = try await writer.write(
+                person: person(name: "Mallory", embeddingCount: 2), accountID: accountID, modelVersion: "mfn-v1")
+            XCTFail("expected the approve error to propagate (fail loud)")
+        } catch is ApproveFailed {
+            // expected.
+        }
+
+        let observed = zeroedBox.buffers
+        XCTAssertEqual(observed.count, 2, "one buffer per embedding, zeroed even on the error path")
+        for buffer in observed {
+            XCTAssertEqual(buffer.count, Embedding.byteLength, "a full 2048-byte template buffer")
+            XCTAssertTrue(buffer.allSatisfy { $0 == 0 },
+                          "every byte must be zeroed even when a post-seal step throws")
         }
     }
 

@@ -165,13 +165,21 @@ actor EnrolmentBackendWriter {
         let vaultWrappedContentKey = try await crypto.enrolOwnedPerson(
             personID: serverID, templates: templates, modelVersion: modelVersion)
 
-        // §4.6: zero the in-memory plaintext templates now that they are sealed. The embeddings
-        // remain in the local roster (encrypted at rest there); THESE derived blobs are scratch.
-        for i in templates.indices { templates[i].resetBytes(in: 0..<templates[i].count) }
-        // Verification seam (test-only; nil in production): hand back the now-zeroed buffers so a
-        // test can prove the wipe happened before they are dropped.
-        onTemplatesZeroed?(templates)
-        templates.removeAll(keepingCapacity: false)
+        // §4.6 / ADR-0007: zero the in-memory plaintext templates the INSTANT they are sealed —
+        // UNCONDITIONALLY, on every exit path. The remaining steps (held-group-key fetch, opt-in,
+        // approve, group-wrap) can each throw; this `defer` guarantees the plaintext is wiped even
+        // when one of them fails, closing the window where a thrown error after sealing but before
+        // the wipe would leave raw biometrics lingering in RAM. The templates are never read again
+        // after sealing, so wiping them here is safe. The embeddings still live in the local roster
+        // (encrypted at rest there); THESE derived blobs are scratch.
+        defer {
+            for i in templates.indices { templates[i].resetBytes(in: 0..<templates[i].count) }
+            // Verification seam (test-only; nil in production): hand back the now-zeroed buffers so
+            // a test can prove the wipe happened before they are dropped — on success AND on a
+            // thrown error from any of the steps below.
+            onTemplatesZeroed?(templates)
+            templates.removeAll(keepingCapacity: false)
+        }
 
         // 4. Opt the person into the active Click so they enter the recognition roster.
         //    Fetch the held group-key version FIRST — opt-in must wrap the content key under a
