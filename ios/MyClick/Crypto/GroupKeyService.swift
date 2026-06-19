@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import os
 
 /// A held group-key version: the server-assigned version row id paired with the symmetric
 /// key the holder recovered for it (PROTOCOL.md §2, §6). Used wherever a caller needs to
@@ -45,6 +46,14 @@ struct DistributedGroupKey: Equatable {
 ///     decrypt the opted-in roster for matching, §7.3).
 struct GroupKeyService {
     private let storagePort: StoragePort
+
+    /// Dedicated, privacy-safe logger for the group-key recovery path. It records *that* an
+    /// unwrap failed and *why* (the error case + the wrap's byte length) — never any key
+    /// material, plaintext, or wrap bytes. A held-group-key fetch that silently returns empty
+    /// is the failure that stalls enrolment at opt-in (the writer then fails loud with
+    /// `NoHeldGroupKeyError`); this logger turns a previously invisible skip into a line a
+    /// future on-device run can be read back from the device log to pinpoint the cause.
+    private static let log = Logger(subsystem: "camera.myclick", category: "GroupKeyService")
 
     init(storagePort: StoragePort) {
         self.storagePort = storagePort
@@ -106,7 +115,17 @@ struct GroupKeyService {
         for row in rows {
             // A wrap that fails to open is skipped, not fatal — a member may legitimately
             // hold a subset; fail-closed means an un-openable version simply yields no key.
-            guard let key = try? KeyWrap.unwrap(row.wrappedGroupKey, with: identity) else { continue }
+            // But log WHY before skipping: an empty `held` map (every wrap failing) is what
+            // stalls enrolment at opt-in, and a silent `try?` left no trace on-device. The log
+            // is privacy-safe — error case + wrap length only, never key/wrap bytes.
+            let key: SymmetricKey
+            do {
+                key = try KeyWrap.unwrap(row.wrappedGroupKey, with: identity)
+            } catch {
+                Self.log.error(
+                    "Group-key unwrap failed for version \(row.version, privacy: .public); skipping (fail-closed). wrapBytes=\(row.wrappedGroupKey.count, privacy: .public) error=\(String(describing: error), privacy: .public)")
+                continue
+            }
             held[row.groupKeyVersionID] = GroupKeyVersionRef(
                 versionID: row.groupKeyVersionID, key: GroupKey(key), version: row.version)
         }

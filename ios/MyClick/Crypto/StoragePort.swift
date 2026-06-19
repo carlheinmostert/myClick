@@ -146,6 +146,24 @@ struct ApiClientStoragePort: StoragePort {
 
     init(api: KeyDistributionApi) { self.api = api }
 
+    /// Decode opaque bytes the server returned as base64.
+    ///
+    /// **Why `.ignoreUnknownCharacters` is load-bearing.** Every base64 the RPCs return is
+    /// produced by PostgreSQL `encode(bytea, 'base64')`, which follows the MIME/PEM convention
+    /// of inserting a `\n` every 64 output characters (RFC 2045). Any blob whose base64 is
+    /// longer than 64 chars — which is *every* wrap and ciphertext here (a 126-byte group-key
+    /// wrap → 170 chars / 2 newlines; a 65-byte identity pubkey → 89 chars / 1 newline) — comes
+    /// back with embedded newlines. `Data(base64Encoded:)` with the DEFAULT options rejects any
+    /// whitespace and returns `nil`, so without this flag every multi-line wrap silently decoded
+    /// to nothing — the held-group-key fetch came back empty on a real backend and enrolment
+    /// failed at opt-in. The Swift-side encoder (`base64EncodedString()`) emits no newlines, so
+    /// the mock-backed unit tests round-tripped fine and never caught it; only a live Postgres
+    /// reproduces the newlines. `.ignoreUnknownCharacters` skips the newlines and decodes the
+    /// payload; it does not weaken validation of the actual base64 alphabet.
+    private static func decodeServerBase64(_ base64: String) -> Data? {
+        Data(base64Encoded: base64, options: .ignoreUnknownCharacters)
+    }
+
     func storeOwnedTemplate(
         personID: UUID,
         templateIndex: Int,
@@ -189,7 +207,7 @@ struct ApiClientStoragePort: StoragePort {
 
     func fetchAccountPublicKey(accountID: UUID) async throws -> Data? {
         guard let base64 = try await api.fetchAccountPubkey(accountID: accountID) else { return nil }
-        return Data(base64Encoded: base64)
+        return Self.decodeServerBase64(base64)
     }
 
     // MARK: - Group-key operations (Slice 4)
@@ -257,7 +275,7 @@ struct ApiClientStoragePort: StoragePort {
             GroupKeyWrapEntry(
                 groupKeyVersionID: row.groupKeyVersionID,
                 version: row.version,
-                wrappedGroupKey: Data(base64Encoded: row.wrappedGroupKeyBase64) ?? Data())
+                wrappedGroupKey: Self.decodeServerBase64(row.wrappedGroupKeyBase64) ?? Data())
         }
     }
 
@@ -266,10 +284,10 @@ struct ApiClientStoragePort: StoragePort {
             RosterCiphertextEntry(
                 personID: row.personID,
                 templateIndex: row.templateIndex,
-                embeddingCiphertext: Data(base64Encoded: row.embeddingCiphertextBase64) ?? Data(),
+                embeddingCiphertext: Self.decodeServerBase64(row.embeddingCiphertextBase64) ?? Data(),
                 modelVersion: row.modelVersion,
                 groupKeyVersionID: row.groupKeyVersionID,
-                wrappedContentKey: Data(base64Encoded: row.wrappedContentKeyBase64) ?? Data())
+                wrappedContentKey: Self.decodeServerBase64(row.wrappedContentKeyBase64) ?? Data())
         }
     }
 }
