@@ -1,9 +1,15 @@
 import SwiftUI
 
-/// Create a Click (Plan 2): pick one of three category presets, and on the tap we mint the
-/// Click immediately with a sensible default name and land on its detail to rename inline —
-/// never a blank form (the house rule). Monochrome; the selected/affordance state reads via
-/// shape and weight, never colour.
+/// Create a Click (Plan 2): pick a category preset — School or Peer cohort — and on the tap we
+/// mint the Click immediately with a sensible default name and land on its detail to rename
+/// inline — never a blank form (the house rule). Monochrome; the selected/affordance state reads
+/// via shape and weight, never colour.
+///
+/// **No Family preset.** The account's family Click is established at onboarding
+/// (`AccountProvisioner.ensureFirstClick` mints "My family"); a second family-category Click is
+/// semantically broken — `create_click` has no family-uniqueness guard, and `ClickDetailView`
+/// hides Leave for any family Click, so a second one could be neither left nor meaningfully
+/// managed. So the picker offers only the circles a user legitimately creates more of.
 ///
 /// **Recognition context is untouched.** Creating a new (non-family) Click must NOT change which
 /// roster the camera recognises, so this flow deliberately does not call
@@ -28,8 +34,6 @@ struct CreateClickView: View {
     }
 
     private let presets: [Preset] = [
-        Preset(category: .family, title: "Family",
-               blurb: "Everyone can take photos and shares their own children. The simplest circle — a household."),
         Preset(category: .school, title: "School",
                blurb: "Admins and chosen staff take photos; everyone else just opts their child in. The safe shape for a big group."),
         Preset(category: .peer, title: "Peer cohort",
@@ -100,11 +104,14 @@ struct CreateClickView: View {
     }
 
     /// A sensible starter name per category — the user renames it inline on the detail screen.
+    /// The picker only ever offers School and Peer cohort (no Family preset — the family Click is
+    /// established at onboarding), so `.family` is unreachable here; it falls through to the
+    /// generic "New circle" rather than ever minting a "family"-named Click from this flow.
     static func defaultName(for category: ClickCategory) -> String {
         switch category {
-        case .family: return "New family"
         case .school: return "New school Click"
         case .peer:   return "New circle"
+        case .family: return "New circle"
         }
     }
 

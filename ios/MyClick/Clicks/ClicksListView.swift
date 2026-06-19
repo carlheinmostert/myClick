@@ -26,7 +26,7 @@ struct ClicksListView: View {
             Section {
                 if model.isEmpty {
                     // Honest empty state — does NOT promise camera behaviour this slice doesn't deliver.
-                    Text("No Clicks yet. Your family is your first one; create a class or school Click to share who the camera recognises.")
+                    Text("No Clicks yet. Your family is your first one — create a class or school Click to start a shared circle.")
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(model.clicks) { row in
