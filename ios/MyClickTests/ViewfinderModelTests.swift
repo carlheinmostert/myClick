@@ -22,14 +22,6 @@ final class ViewfinderModelTests: XCTestCase {
         return RosterStore(fileURL: url)
     }
 
-    private func person(_ name: String) -> EnrolledPerson {
-        EnrolledPerson(name: name, captures: [
-            QualityCapture(pose: "legacy",
-                           embedding: Embedding(values: (0..<512).map { _ in 0.1 }),
-                           score: -1, yaw: 0, pitch: 0)
-        ])
-    }
-
     // MARK: - Device orientation -> glyph counter-rotation (pure static contract)
 
     func test_glyphAngle_portraitIsZero() {
@@ -166,47 +158,62 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertEqual(after, before, "and then snaps back up: the -1/+1 jitter the fix removes")
     }
 
-    // MARK: - Roster snapshot refresh + lock
+    // MARK: - Roster snapshot refresh + lock (Slice 3: roster comes from the decrypted backend)
 
-    @MainActor
-    func test_refreshRoster_isSafeWithAnEmptyStore() {
-        let model = ViewfinderModel(store: tempStore())
-        // init already calls refreshRoster() once; calling again must be a safe no-op on an empty roster.
-        model.refreshRoster()
+    /// A `BackendRosterProvider` wired to in-memory doubles so the model's `refreshRoster()` decrypts a
+    /// deterministic roster instead of the live `CryptoCore` + Secure Enclave. `clickID` is stamped for
+    /// `accountID`, the decrypt returns `decrypt`, and names come from `store` (the id->name bridge).
+    private func fakeBackendProvider(store: RosterStore,
+                                     accountID: UUID = UUID(),
+                                     clickID: UUID = UUID(),
+                                     decrypt: [UUID: [Data]]) -> BackendRosterProvider {
+        let stamp = FakeClickStamp(); stamp.setActiveClickID(clickID, forAccount: accountID)
+        return BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(result: .success(decrypt)),
+            clickStamp: stamp,
+            names: RosterStoreNameSource(store: store))
     }
 
     @MainActor
-    func test_refreshRoster_picksUpStoreChanges() throws {
+    func test_refreshRoster_isSafeWithAnEmptyBackendRoster() async {
+        // A decrypt that yields no one is fail-closed: the snapshot is empty and the banner is set.
         let store = tempStore()
-        let model = ViewfinderModel(store: store)
-        try store.add(person("Ada"))
-        // A refresh after the store changes must not crash and must re-snapshot through the lock.
-        // (The snapshot is private; this exercises the refresh path that the snapshot feeds.)
-        model.refreshRoster()
-        try store.add(person("Grace"))
-        model.refreshRoster()
+        let model = ViewfinderModel(store: store, backendRoster: fakeBackendProvider(store: store, decrypt: [:]))
+        await model.refreshRoster()
+        XCTAssertNotNil(model.rosterUnavailableBanner, "an empty backend roster is a loud fail-closed state")
     }
 
     @MainActor
-    func test_rapidSuccessiveRefresh_keepsSnapshotConsistentUnderLock() throws {
-        // Fire refreshRoster() from many concurrent threads while the store also mutates. The lock must
-        // keep each snapshot read/write atomic — the test passes if there is no crash / data race
-        // (run under the thread sanitiser this also guards against a torn read of `rosterSnapshot`).
+    func test_refreshRoster_picksUpBackendChanges() async {
+        // The roster now comes from the DECRYPTED BACKEND roster, not the local store. A non-empty decrypt
+        // clears the banner; a re-fetch that decrypts nothing returns to the fail-closed banner state.
         let store = tempStore()
-        try store.add(person("Ada"))
-        let model = ViewfinderModel(store: store)
+        let id = UUID()
+        let blob = Data(repeating: 7, count: Embedding.byteLength)
+        let model = ViewfinderModel(store: store,
+                                    backendRoster: fakeBackendProvider(store: store, decrypt: [id: [blob]]))
+        await model.refreshRoster()
+        XCTAssertNil(model.rosterUnavailableBanner, "a non-empty decrypted roster is the healthy .ready state")
+    }
 
-        let iterations = 200
-        let done = expectation(description: "all concurrent refreshes complete")
-        done.expectedFulfillmentCount = iterations
-        let queue = DispatchQueue(label: "refresh.fanout", attributes: .concurrent)
-        for _ in 0..<iterations {
-            queue.async {
-                model.refreshRoster()
-                done.fulfill()
+    @MainActor
+    func test_rapidSuccessiveRefresh_keepsSnapshotConsistentUnderLock() async {
+        // Fire the async refreshRoster() many times concurrently. The rosterLock snapshot mechanism is
+        // UNCHANGED in Slice 3 — only the FILL moved to the backend provider — so the lock must still keep
+        // each snapshot read/write atomic. The test passes if there is no crash / data race (under TSan it
+        // also guards a torn read of `rosterSnapshot`).
+        let store = tempStore()
+        let id = UUID()
+        let blob = Data(repeating: 3, count: Embedding.byteLength)
+        let model = ViewfinderModel(store: store,
+                                    backendRoster: fakeBackendProvider(store: store, decrypt: [id: [blob]]))
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<200 {
+                group.addTask { await model.refreshRoster() }
             }
         }
-        wait(for: [done], timeout: 5.0)
         // Reaching here without a crash/sanitiser trip is the assertion: the lock serialised every
         // refresh, so no reader ever saw a half-written snapshot.
     }

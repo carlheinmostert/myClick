@@ -142,6 +142,20 @@ final class ViewfinderModel: NSObject, ObservableObject {
     private let pipelineLock = NSLock()
     private let rosterLock = NSLock()
     private var rosterSnapshot: [EnrolledPerson] = []
+    /// Builds the recognition roster from the DECRYPTED BACKEND roster (Slice 3) — the camera now
+    /// recognises the people opted into the active Click by decrypting their templates on-device with
+    /// the Secure Enclave identity key + held group keys, NOT by reading the local plaintext roster.
+    /// Fail-closed throughout: every failure (signed out, no active Click, decrypt throws — e.g. the
+    /// simulator's software-key unwrap failure — or an empty roster) yields an EMPTY snapshot
+    /// (everyone obscured) and a loud banner; the local plaintext roster is NEVER read for recognition
+    /// templates. The local `store` is still WRITTEN by enrolment's dual-write and is read here ONLY as
+    /// the id -> display-name bridge (the names are not in the roster ciphertext).
+    private let backendRoster: BackendRosterProvider
+    /// The fail-closed banner copy for the viewfinder, or `nil` when the recognition roster loaded
+    /// normally. Set on the main thread by `refreshRoster()` from the provider's outcome: a non-nil
+    /// value means recognition is degraded (everyone is obscured) and the viewfinder must say so
+    /// loudly — never a silent fail. Founder-voice, plain English.
+    @Published private(set) var rosterUnavailableBanner: String?
     /// THE single saved/review-path obscurer (the real person-segmentation cutout), used to render each
     /// capture's obscured image EXACTLY ONCE per shot (ADR-0008 follow-on a). That one render is reused for
     /// BOTH the Light Table pocket blob AND the round light box thumbnail — the pocket write no longer
@@ -237,8 +251,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     @MainActor
     init(threshold: Double = RecognitionConfig.default.matchThreshold,
          store: RosterStore = RosterStore.production(),
+         backendRoster: BackendRosterProvider? = nil,
          shutterFeedback: ShutterFeedbackFiring = SystemShutterFeedback()) {
         self.store = store
+        // Slice 3: the recognition roster comes from the decrypted backend roster, with the local
+        // `store` used only as the id -> name bridge. Default to the production provider over the same
+        // store; tests inject a double. (Resolved in the body, not the parameter default, because the
+        // default needs `store`, which a default expression can't reference.)
+        self.backendRoster = backendRoster ?? BackendRosterProvider.production(store: store)
         self.shutterFeedback = shutterFeedback
         (self.processor, self.capturePipeline) = Self.buildPipelines(threshold: threshold,
                                                                      minFaceRatio: Self.currentMinFaceRatio())
@@ -310,14 +330,21 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
         super.init()
         // The teach -> live-roster-refresh hook (finding 9): the viewfinder + capture pipeline must see a
-        // corrected template on the very next frame/shot. `refreshRoster()` is lock-guarded, so firing it
-        // from the main-actor identify path is safe alongside the camera queue's readers.
-        teachRelay.handler = { [weak self] in self?.refreshRoster() }
+        // corrected template on the very next frame/shot. `refreshRoster()` is now async (it decrypts the
+        // backend roster), lock-guarded, so firing it in a detached Task from the main-actor identify path
+        // is safe alongside the camera queue's readers. (Slice 3 caveat: a local-only "Who is this?"
+        // correction is not yet dual-written to the backend, so this refresh re-reads the backend roster —
+        // dual-writing corrections is a later slice; the hook stays so the refresh fires at the right time.)
+        teachRelay.handler = { [weak self] in Task { await self?.refreshRoster() } }
         camera.delegate = self
         // Mirror the camera's switching flag into our @Published so the flip button can disable while a
         // switch is in flight (issue #4). The callback is delivered on the main thread by CameraSession.
         camera.onSwitchingChanged = { [weak self] value in self?.isSwitching = value }
-        refreshRoster()
+        // Seed the recognition roster from the decrypted backend roster (Slice 3) off the init path. On a
+        // cold launch the auth session + crypto are bootstrapped asynchronously (MyClickApp's launch task),
+        // so this first fetch may land fail-closed (empty + banner) until that completes and a foreground /
+        // sign-in trigger re-fetches; that is the correct fail-closed behaviour, never a local-roster read.
+        Task { await refreshRoster() }
         startObservingOrientation()
         // Reflect the persistent Light Table count on the viewfinder pill from launch, and keep it live
         // as the table changes (keep / shred / develop): the pocket is the source of truth, not the
@@ -501,10 +528,39 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
     }
 
-    /// Re-snapshot the roster (call after enrolment changes it).
-    func refreshRoster() {
-        let r = store.all()
-        rosterLock.lock(); rosterSnapshot = r; rosterLock.unlock()
+    /// Re-snapshot the recognition roster from the DECRYPTED BACKEND roster (Slice 3). Call after a
+    /// sign-in, on app foreground, and after an enrolment opt-in. The camera now recognises the people
+    /// opted into the active Click by decrypting their templates on-device with the Secure Enclave
+    /// identity key + held group keys — it no longer reads the local plaintext roster for recognition.
+    ///
+    /// FAIL-CLOSED: the provider folds EVERY failure (signed out, no active Click, decrypt throws — the
+    /// simulator's software-key unwrap failure lands here — or an empty roster) into an EMPTY snapshot,
+    /// so on any failure the camera obscures everyone; the local plaintext roster is NEVER read for
+    /// recognition templates. The snapshot FILL is the only thing that changed in Slice 3 — the
+    /// `rosterLock` snapshot mechanism, `currentRoster()`, and the Matcher's consumption are unchanged.
+    /// The provider's outcome drives a loud, non-blocking banner so the degraded state is visible.
+    ///
+    /// Async because the decrypt is an async Storage-Port round-trip; it hops to the main actor to
+    /// publish the banner and takes `rosterLock` for the snapshot write (the same lock the camera-queue
+    /// reader takes), so it is safe to call alongside the frame callback.
+    func refreshRoster() async {
+        let snapshot = await backendRoster.currentRoster()
+        rosterLock.lock(); rosterSnapshot = snapshot.roster; rosterLock.unlock()
+        let banner = Self.banner(for: snapshot.outcome)
+        await MainActor.run { self.rosterUnavailableBanner = banner }
+    }
+
+    /// The loud, non-blocking viewfinder banner for a fail-closed roster outcome, or `nil` when the
+    /// roster loaded normally (`.ready`). Founder-voice, plain English — honest that everyone is
+    /// blurred while the Click roster can't be reached. A pure mapping so it is unit-testable.
+    static func banner(for outcome: BackendRosterProvider.RosterOutcome) -> String? {
+        switch outcome {
+        case .ready:          return nil
+        case .signedOut:      return "Sign in to recognise your Click — everyone's blurred until then."
+        case .noActiveClick:  return "No active Click yet — everyone's blurred."
+        case .decryptFailed:  return "Can't reach your Click — everyone's blurred."
+        case .emptyRoster:    return "No one's in your Click yet — everyone's blurred."
+        }
     }
 
     private func currentRoster() -> [EnrolledPerson] {

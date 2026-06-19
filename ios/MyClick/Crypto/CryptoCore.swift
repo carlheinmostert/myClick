@@ -108,6 +108,28 @@ final class CryptoCore {
         return held.values.max { $0.version < $1.version }
     }
 
+    /// Decrypt a Click's opted-in roster into the plaintext templates this account matches
+    /// against (PROTOCOL.md §7.3) — the Slice-3 camera read. Recovers the held group keys
+    /// with the account's own bootstrapped identity key (its private half performs the ECDH;
+    /// on a Secure Enclave device the scalar never leaves the chip) and hands back
+    /// `personID -> plaintext 2048-byte template blobs` (in slot order).
+    ///
+    /// This is the camera-roster counterpart of `heldGroupKeyVersion`: the recognition path
+    /// needs the DECRYPTED roster, not just a version ref, and the account's identity key is
+    /// held privately here — so this seam exposes the decrypt without ever surfacing the
+    /// private key. `bootstrap()` must have run first; throws `notBootstrapped` otherwise —
+    /// fail loud, never a fresh key (so a missed bootstrap reads as fail-closed downstream,
+    /// never as an unexpected key that could decrypt the wrong thing).
+    ///
+    /// FAIL-CLOSED: a decrypt this account cannot perform (no held key for a row's version, a
+    /// wrap it cannot open) simply yields no template for that row — a removed member, holding
+    /// only a dead version, recovers nothing (§9.1). The caller owns the §7.3 zeroing of the
+    /// returned plaintext when it is done with it.
+    func decryptRoster(clickID: UUID) async throws -> [UUID: [Data]] {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        return try await groupKeyService().decryptRoster(clickID: clickID, identity: identityKey)
+    }
+
     /// The Slice-4 group-key ratchet, bound to the same Storage Port (§6).
     func groupKeyService() -> GroupKeyService {
         GroupKeyService(storagePort: storagePort)

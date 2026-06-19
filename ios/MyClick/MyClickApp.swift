@@ -30,6 +30,10 @@ struct MyClickApp: App {
                             // publishes its in-flight/success/failure state to the session
                             // model, which SignInView renders.
                             try await session.refreshAndProvision()
+                            // Slice 3 refresh trigger (sign-in): the account is now provisioned with its
+                            // active Click + held group key, so re-decrypt the backend roster to bring the
+                            // camera's recognition set up to date. Fail-closed — never reads the local roster.
+                            await viewfinder.refreshRoster()
                         } catch {
                             // Fail loud: the provisioning failure is already published to
                             // `session.provisioning` (mapped to a public message in SignInView);
@@ -57,7 +61,15 @@ struct MyClickApp: App {
                 // session.provisioning. Wrapped so a launch-time failure (e.g. offline) is logged,
                 // never crashes the app.
                 .task {
-                    do { try await session.refreshAndProvision() }
+                    do {
+                        try await session.refreshAndProvision()
+                        // Slice 3 refresh trigger (cold-launch sign-in): once the restored session is
+                        // provisioned and the crypto is bootstrapped, re-decrypt the backend roster so the
+                        // camera recognises the active Click from launch. The model's own init fetch may have
+                        // run before this completed (landing fail-closed); this catches it up. Fail-closed —
+                        // never reads the local plaintext roster.
+                        await viewfinder.refreshRoster()
+                    }
                     catch {
                         AuthDiagnostics.log.error("launch provisioning failed: \(error.localizedDescription, privacy: .private)")
                     }

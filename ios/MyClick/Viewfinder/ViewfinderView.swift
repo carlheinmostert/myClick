@@ -45,6 +45,10 @@ struct ViewfinderView: View {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
+    /// App lifecycle, watched so the recognition roster re-decrypts on FOREGROUND (Slice 3 refresh
+    /// trigger): a backgrounded app may have signed in, switched Click, or had its session refreshed
+    /// elsewhere, so coming back to the foreground re-fetches the backend roster fail-closed.
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showError = false
     // Placeholder affordance for the future "Clicks" feature (issue #71). The icon ships now to signal the
     // shared-face-data direction; tapping it just shows a "coming soon" note. No Clicks feature is built yet —
@@ -207,7 +211,10 @@ struct ViewfinderView: View {
                     // matching tracks the same value the camera uses. The override branch is compiled out
                     // of release.
                     pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
-                    onChange: { model.refreshRoster() }
+                    // After an enrolment opt-in (Slice 3 refresh trigger): the dual-write has just opted the
+                    // person into the active Click, so re-decrypt the backend roster to pick them up. The
+                    // refresh is async now (it decrypts on-device); fire it off the main-actor closure.
+                    onChange: { Task { await model.refreshRoster() } }
                 )
             } label: {
                 navChip("person.2")
@@ -522,6 +529,29 @@ struct ViewfinderView: View {
                     .padding(.top, 8)
             }
         }
+        // THE FAIL-CLOSED BANNER (Slice 3). When the recognition roster could not be loaded from the
+        // decrypted backend roster — signed out, no active Click, the decrypt failed (the SIMULATOR's
+        // software-key unwrap failure lands here), or no one is opted in yet — the camera obscures EVERYONE
+        // and this loud, non-blocking banner says so plainly. It is `.allowsHitTesting(false)` so it never
+        // eats a shutter / pill touch, and hidden during the Light Table review. Non-nil ONLY in a degraded
+        // state; nil (no banner) on the healthy `.ready` path. This is the "never a silent fail" surface.
+        .overlay(alignment: .top) {
+            if !model.showReview, let banner = model.rosterUnavailableBanner {
+                Text(banner)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
+                    .padding(.horizontal, 24)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                    .accessibilityLabel("Recognition unavailable. \(banner)")
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: model.rosterUnavailableBanner)
         // THE FLOATING TOOL PILL on the viewfinder — a TAP opens the TOOL CARD (now with the Mic toggle on it;
         // see `viewfinderTools()`). The card is toggles-only on this surface (no actions yet). The pill is only
         // mounted while the Light Table is NOT covering the viewfinder (the table vends its own pill + card), so
@@ -556,6 +586,11 @@ struct ViewfinderView: View {
         }
         .onAppear {
             model.start()
+            // Slice 3 refresh trigger (appear): re-decrypt the backend roster when the viewfinder
+            // appears. The cold-launch fetch in the model's init may have landed fail-closed before the
+            // auth session + crypto finished bootstrapping (MyClickApp's async launch task); this catches
+            // it up once the camera screen is shown. Fail-closed throughout — never reads the local roster.
+            Task { await model.refreshRoster() }
             // Apply the persisted mic state so the polite (muted) audio session is in force from the
             // first frame — this is what keeps other audio playing when the camera opens.
             model.applyMicrophone(enabled: settings.micEnabled)
@@ -578,6 +613,13 @@ struct ViewfinderView: View {
             #endif
         }
         .onDisappear { model.stop() }
+        // Slice 3 refresh trigger (foreground): re-decrypt the backend roster whenever the app returns to
+        // the foreground. A backgrounded app may have signed in / switched Click / had its session
+        // refreshed; coming back re-fetches fail-closed so the recognition roster is current. Never reads
+        // the local plaintext roster — a failure simply yields the empty (everyone-obscured) snapshot.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await model.refreshRoster() } }
+        }
         // Apply a live flip of the mic toggle to the running camera's audio session immediately, so
         // turning the mic on/off takes effect without re-opening the camera (the onAppear above applies
         // the persisted state on open; this covers a flip while the camera is live).
