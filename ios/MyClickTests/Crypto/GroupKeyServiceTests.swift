@@ -173,6 +173,160 @@ final class GroupKeyServiceTests: XCTestCase {
         XCTAssertTrue(outsiderRoster.isEmpty)                   // nothing decryptable for them
     }
 
+    // MARK: - Child-key recovery (§6.3): recover an opted-in person's content key from a Click roster
+
+    func test_recoverContentKey_returnsTheSameContentKeyTheRosterWasSealedUnder() async throws {
+        let admin = makeIdentity()
+        let adminID = UUID()
+        let clickID = UUID()
+        let childID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let port = ApiClientStoragePort(api: api)
+        let service = GroupKeyService(storagePort: port)
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        // Enrol + opt a child into the (source) Click under v1.
+        let plaintext = Data("CHILD-FACE-VECTOR".utf8)
+        let person = try enrol(plaintext, vault: vault)
+        api.optins[clickID] = [childID]
+        _ = try await api.storeEmbedding(
+            personID: childID, templateIndex: 0,
+            ciphertextBase64: person.ciphertext.base64EncodedString(), modelVersion: "mfn-v1")
+
+        let groupKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey, members: [(adminID, admin.publicKey)])
+        try await service.optInPerson(
+            personID: childID, contentKey: person.contentKey,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey))
+
+        // Recover the child's content key from the roster — it is byte-for-byte the SAME content key
+        // the embedding was sealed under (the recovery does not re-mint; "one embedding, many locks").
+        api.currentAccountID = adminID
+        let recovered = try await service.recoverContentKey(
+            personID: childID, fromClick: clickID, identity: admin)
+        XCTAssertEqual(recovered.rawBytes, person.contentKey.rawBytes)
+        // And the recovered key actually opens the child's embedding ciphertext.
+        XCTAssertEqual(try BlobCrypto.open(person.ciphertext, with: recovered), plaintext)
+    }
+
+    func test_recoverContentKey_personNotInRoster_failsLoud() async throws {
+        let admin = makeIdentity()
+        let adminID = UUID()
+        let clickID = UUID()
+        let absentChild = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let port = ApiClientStoragePort(api: api)
+        let service = GroupKeyService(storagePort: port)
+
+        // A Click with a group key but NO opted-in child for `absentChild`.
+        let groupKey = GroupKey.generate()
+        _ = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey, members: [(adminID, admin.publicKey)])
+
+        api.currentAccountID = adminID
+        do {
+            _ = try await service.recoverContentKey(personID: absentChild, fromClick: clickID, identity: admin)
+            XCTFail("recovering a content key for a person not in the roster must fail loud")
+        } catch GroupKeyService.RecoveryError.contentKeyNotRecovered(let p, let c) {
+            XCTAssertEqual(p, absentChild)
+            XCTAssertEqual(c, clickID)
+        }
+    }
+
+    func test_recoverContentKey_nonMemberHoldsNoKey_failsLoud() async throws {
+        let admin = makeIdentity()
+        let outsider = makeIdentity()
+        let adminID = UUID(), outsiderID = UUID()
+        let clickID = UUID()
+        let childID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let port = ApiClientStoragePort(api: api)
+        let service = GroupKeyService(storagePort: port)
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        // A child opted in under v1, distributed ONLY to the admin (not the outsider).
+        let person = try enrol(Data("CHILD".utf8), vault: vault)
+        api.optins[clickID] = [childID]
+        _ = try await api.storeEmbedding(
+            personID: childID, templateIndex: 0,
+            ciphertextBase64: person.ciphertext.base64EncodedString(), modelVersion: "mfn-v1")
+        let groupKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey, members: [(adminID, admin.publicKey)])
+        try await service.optInPerson(
+            personID: childID, contentKey: person.contentKey,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey))
+
+        // The outsider holds no group key for this Click → cannot recover the content key (fail loud,
+        // never a wrong key). Even though the roster row exists, the wrap is unopenable for them.
+        api.currentAccountID = outsiderID
+        do {
+            _ = try await service.recoverContentKey(personID: childID, fromClick: clickID, identity: outsider)
+            XCTFail("a non-member must not recover the content key")
+        } catch GroupKeyService.RecoveryError.contentKeyNotRecovered {
+            // expected — fail-closed
+        }
+    }
+
+    // MARK: - Cross-Click opt-in round-trip (§6.3): recover from source, re-wrap under TARGET
+
+    func test_crossClickOptIn_recoverFromSource_rewrapUnderTarget_targetMemberDecrypts() async throws {
+        // The guardian is a member of BOTH the source (family) Click and the target Click. A SECOND
+        // account is a member of the TARGET Click only. After the cross-Click opt-in, the target
+        // member can decrypt the child — using the SAME content key, re-wrapped under the target key.
+        let guardian = makeIdentity()
+        let targetMember = makeIdentity()
+        let guardianID = UUID(), targetMemberID = UUID()
+        let sourceClickID = UUID(), targetClickID = UUID()
+        let childID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let port = ApiClientStoragePort(api: api)
+        let service = GroupKeyService(storagePort: port)
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        // Enrol + opt the child into the SOURCE Click (the guardian's family Click).
+        let plaintext = Data("CROSS-CLICK-CHILD".utf8)
+        let person = try enrol(plaintext, vault: vault)
+        _ = try await api.storeEmbedding(
+            personID: childID, templateIndex: 0,
+            ciphertextBase64: person.ciphertext.base64EncodedString(), modelVersion: "mfn-v1")
+        api.optins[sourceClickID] = [childID]
+        let sourceKey = GroupKey.generate()
+        let sourceV1 = try await service.createAndDistribute(
+            clickID: sourceClickID, groupKey: sourceKey, members: [(guardianID, guardian.publicKey)])
+        try await service.optInPerson(
+            personID: childID, contentKey: person.contentKey,
+            groupKeyVersion: GroupKeyVersionRef(versionID: sourceV1.versionID, key: sourceKey))
+
+        // The TARGET Click exists with the guardian + targetMember admitted (both hold its key).
+        let targetKey = GroupKey.generate()
+        let targetV1 = try await service.createAndDistribute(
+            clickID: targetClickID, groupKey: targetKey,
+            members: [(guardianID, guardian.publicKey), (targetMemberID, targetMember.publicKey)])
+        // The child is opted into the TARGET (the approved opt-in gates the roster fetch).
+        api.optins[targetClickID] = [childID]
+
+        // --- The cross-Click opt-in, as the orchestration runs it ---
+        // 1. recover the content key from the SOURCE roster (the guardian holds the source key).
+        api.currentAccountID = guardianID
+        let recovered = try await service.recoverContentKey(
+            personID: childID, fromClick: sourceClickID, identity: guardian)
+        // 2. re-wrap under the TARGET Click's current group key version.
+        try await service.optInPerson(
+            personID: childID, contentKey: recovered,
+            groupKeyVersion: GroupKeyVersionRef(versionID: targetV1.versionID, key: targetKey))
+
+        // The TARGET member (who never held the source key) now decrypts the child via the target key.
+        api.currentAccountID = targetMemberID
+        let roster = try await service.decryptRoster(clickID: targetClickID, identity: targetMember)
+        XCTAssertEqual(roster[childID], [plaintext], "the target member recovers the SAME plaintext")
+    }
+
     // MARK: - Rotation / revocation (§6.4, §9): removed member's old key cannot decrypt the new roster
 
     func test_rotation_removedMemberLockedOut_remainingMemberRekeyed() async throws {

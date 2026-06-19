@@ -258,6 +258,64 @@ struct GroupKeyService {
         return roster
     }
 
+    // MARK: - Guardian: recover an opted-in person's content key from a Click's roster (§6.3)
+
+    /// Recover the CONTENT KEY of one person from a Click's roster, using the member's held group
+    /// key for the row's version (PROTOCOL.md §6.3 indirection, §7.3 read). This is the exact
+    /// unwrap `decryptRoster` performs internally — `BlobCrypto.unwrap(row.wrappedContentKey, under:
+    /// heldGroupKey)` — but it RETURNS the recovered content key for the requested `personID`
+    /// instead of opening the embedding and discarding the key. The cross-Click opt-in needs the
+    /// content key itself (to re-wrap it under a DIFFERENT Click's group key), not the plaintext
+    /// template, so this is its own seam rather than a flag on `decryptRoster`.
+    ///
+    /// **Use only with a Click the member legitimately holds the key for.** Typically the guardian's
+    /// own family Click, where the child is opted in and the guardian holds the group key. The same
+    /// fail-closed discipline as `decryptRoster` applies: a version this member does not hold, or a
+    /// wrap it cannot open, is skipped — but if NO row yields the person's content key the method
+    /// throws `RecoveryError.contentKeyNotRecovered` (fail loud), because a cross-Click opt-in that
+    /// silently proceeded with no key would write nothing useful into the target Click.
+    ///
+    /// When the same person is wrapped under several versions (after a rotation), the NEWEST version
+    /// the member holds wins — the live one a removed member cannot have — matching `decryptRoster`'s
+    /// slot-preference rule (§7.3 / §9.1).
+    ///
+    /// > The caller owns zeroing the returned `SymmetricKey`'s influence: `SymmetricKey` is a
+    /// > value type CryptoKit zeroes on deallocation, so dropping the returned key (and any copy)
+    /// > after the re-wrap is sufficient; the cross-Click opt-in does exactly that in a `defer`.
+    func recoverContentKey(
+        personID: UUID, fromClick clickID: UUID, identity: IdentityKey
+    ) async throws -> SymmetricKey {
+        let held = try await fetchHeldGroupKeys(clickID: clickID, identity: identity)
+        let rows = try await storagePort.fetchRosterCiphertext(clickID: clickID)
+
+        // Prefer the content key recovered under the NEWEST version we hold (the live one). We unwrap
+        // ONLY the content key — never the embedding — so this builds no plaintext template anywhere.
+        var best: (version: Int, contentKey: SymmetricKey)?
+        for row in rows where row.personID == personID {
+            guard let versionRef = held[row.groupKeyVersionID] else { continue } // version not held
+            if let existing = best, existing.version >= versionRef.version { continue }
+            guard let ck = try? BlobCrypto.unwrap(row.wrappedContentKey, under: versionRef.key.symmetricKey) else {
+                continue // a wrap we hold the version for but cannot open → skip, fail-closed
+            }
+            best = (versionRef.version, ck)
+        }
+
+        guard let recovered = best?.contentKey else {
+            // Fail loud: the person isn't in the roster under any version we hold, or no wrap opened.
+            // A cross-Click opt-in must NOT proceed with no content key (it would wrap nothing usable).
+            throw RecoveryError.contentKeyNotRecovered(personID: personID, clickID: clickID)
+        }
+        return recovered
+    }
+
+    /// Why a `recoverContentKey` can refuse to proceed. Fail-loud: a cross-Click opt-in that
+    /// recovered no content key must abort, never write a degenerate roster row.
+    enum RecoveryError: Error, Equatable {
+        /// The person was not found in the source Click's roster under any version this member holds,
+        /// or every candidate wrap failed to open — there is no content key to re-wrap.
+        case contentKeyNotRecovered(personID: UUID, clickID: UUID)
+    }
+
     // MARK: - Admin: rotate / revoke (§6.4, §6.5, §9)
 
     /// Rotate the Click group key on a membership change — the engine of revocation

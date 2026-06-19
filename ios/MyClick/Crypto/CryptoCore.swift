@@ -159,6 +159,49 @@ final class CryptoCore {
             groupKeyVersion: groupKeyVersion)
     }
 
+    // MARK: - Guardian: recover an owned child's content key from a source Click (§6.3)
+
+    /// Recover an owned child's CONTENT KEY by decrypting the source Click's group-wrap for that
+    /// person — the recovery half of a CROSS-Click opt-in (PROTOCOL.md §6.3). The guardian already
+    /// holds the source Click's group key as a member; this recovers the held version with the
+    /// account's own bootstrapped identity key (the private half performs the ECDH on the Secure
+    /// Enclave) and returns the child's content key, which the caller then re-wraps under a
+    /// DIFFERENT (target) Click's group key via `GroupKeyService.optInPerson`.
+    ///
+    /// `fromFamilyClick` is the SOURCE Click the child is already opted into — for the running app
+    /// this is the guardian's active family Click (its content key is wrapped under that Click's
+    /// group key, written at enrolment). The content key is NEVER re-minted — "one embedding, many
+    /// locks" (§3 / §6.3): the same content key already protecting the child's embedding is the one
+    /// re-wrapped under the target Click, so a member of the target Click decrypts the SAME templates.
+    ///
+    /// **Fail loud, never silently key-less.** Throws `notBootstrapped` if the account's identity
+    /// key isn't established (never a fresh key — a missed bootstrap reads as fail-closed, never as
+    /// an unexpected key that could decrypt the wrong thing), and propagates
+    /// `GroupKeyService.RecoveryError.contentKeyNotRecovered` when the child isn't found in the
+    /// source roster under any version the guardian holds (so a cross-Click opt-in aborts rather
+    /// than writing a degenerate wrap).
+    func recoverOwnedContentKey(personID: UUID, fromFamilyClick familyClickID: UUID) async throws -> SymmetricKey {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        return try await groupKeyService().recoverContentKey(
+            personID: personID, fromClick: familyClickID, identity: identityKey)
+    }
+
+    /// Add the `.group` wrap of an already-recovered content key under a TARGET Click's group-key
+    /// version (PROTOCOL.md §6.3) — the wrap half of a cross-Click opt-in. Distinct from
+    /// `optInOwnedPerson(personID:vaultWrappedContentKey:groupKeyVersion:)`: that one recovers the
+    /// content key from the OWNER's vault wrap, whereas a cross-Click opt-in recovers it from the
+    /// SOURCE Click's group wrap (`recoverOwnedContentKey`) — the content key is the same value
+    /// either way ("one embedding, many locks"), but the recovery source differs. The embedding and
+    /// content key are unchanged; only the outer wrap under the target Click's group key is added.
+    func wrapRecoveredContentKey(
+        personID: UUID,
+        contentKey: SymmetricKey,
+        intoGroupKeyVersion groupKeyVersion: GroupKeyVersionRef
+    ) async throws {
+        try await groupKeyService().optInPerson(
+            personID: personID, contentKey: contentKey, groupKeyVersion: groupKeyVersion)
+    }
+
     // MARK: - Admin: admit a new member → distribute the CURRENT group key (§6.2)
 
     /// Hand the Click's **current** group key to a freshly-admitted member (PROTOCOL.md §6.2) —
