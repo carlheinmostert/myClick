@@ -168,6 +168,47 @@ final class RosterStore {
         }
     }
 
+    /// Reconcile a person's id from a client-minted `from` id to the canonical `to` id — the
+    /// Slice-2 dual-write reconciliation. When enrolment also writes a person to the backend, the
+    /// **backend** mints the canonical person id; this re-keys the local roster record to that id
+    /// so the local roster and the backend agree on one id (which Slice 3's camera read depends on).
+    ///
+    /// Re-keying is by IDENTITY ONLY — the person's name, captures, and every capture id are
+    /// untouched, so the 1:1 capture<->sidecar lifecycle (ADR-0007) is unaffected and NOTHING is
+    /// shredded. Idempotent and merge-safe so the repeated auto-saves of one enrolment session can
+    /// each call it without harm:
+    ///
+    ///   - `from == to` is a no-op.
+    ///   - `from` absent (already reconciled on an earlier save) is a no-op — never an error.
+    ///   - If BOTH ids are present (a later save re-created the `from` record under the model id
+    ///     before this reconcile ran), the `to` record is kept and replaced with the freshest
+    ///     captures + name (the `from` record's, which is the just-saved state), and the stray
+    ///     `from` record is dropped. The captures carried over are the same capture ids, so no
+    ///     sidecar is orphaned.
+    ///
+    /// Respects the same fail-loud guard as every other writer (`save()` refuses to clobber a
+    /// present-but-unreadable roster).
+    func reconcilePersonID(from: UUID, to: UUID) throws {
+        guard from != to else { return }
+        try queue.sync {
+            guard let fromIndex = people.firstIndex(where: { $0.id == from }) else {
+                return   // already reconciled (or never present) — idempotent no-op, not an error
+            }
+            let fresh = people[fromIndex]
+            if let toIndex = people.firstIndex(where: { $0.id == to }) {
+                // Both present: keep the canonical `to` record, take the freshest name + captures
+                // from the just-saved `from` record, then drop the stray `from` record.
+                people[toIndex].name = fresh.name
+                people[toIndex].captures = fresh.captures
+                people.remove(at: fromIndex)
+            } else {
+                // Only `from` present: re-key it to the canonical id in place (same name + captures).
+                people[fromIndex] = EnrolledPerson(id: to, name: fresh.name, captures: fresh.captures)
+            }
+            try save()
+        }
+    }
+
     func rename(_ id: UUID, to name: String) throws {
         try queue.sync {
             guard let i = people.firstIndex(where: { $0.id == id }) else { return }

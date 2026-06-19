@@ -67,9 +67,17 @@ final class CryptoCore {
     /// The caller is responsible for the §4.6 zeroing of the in-memory plaintext templates
     /// after this returns (the crops/embeddings are the enrolment session's, not the
     /// crypto core's, to hold).
+    ///
+    /// Returns the person's **vault-wrapped content key** — the owner-private wrap the server
+    /// also stored. A caller that immediately opts the same person into a Click (Slice 2's
+    /// enrol-and-opt-in dual write) passes this straight to `optInOwnedPerson(...)` so the
+    /// `.group` wrap is the SAME content key, never a re-minted one — "one embedding, many
+    /// locks" (§3 / §6.3). `@discardableResult` so existing callers that only enrol are
+    /// unaffected.
+    @discardableResult
     func enrolOwnedPerson(
         personID: UUID, templates: [Data], modelVersion: String
-    ) async throws {
+    ) async throws -> Data {
         let sealed = try vaultCrypto().sealTemplateSet(templates)
         try await storagePort.storeOwnedTemplateSet(
             personID: personID,
@@ -81,6 +89,23 @@ final class CryptoCore {
         // The owner-side vault wrap stored here is unchanged; only the outer group wrap is
         // added. The content key is recovered from this vault wrap at opt-in time, so it is
         // never re-minted — "one embedding, many locks" (§3 / §6.3).
+        return sealed.wrappedContentKey
+    }
+
+    /// The newest Click group-key version this account currently holds for `clickID`, or `nil`
+    /// when it holds none (PROTOCOL.md §7.3). Recovers the held versions with the account's own
+    /// bootstrapped identity key — the private half performs the ECDH on the Secure Enclave —
+    /// and returns the highest-generation one (the live version a removed member cannot have).
+    ///
+    /// This is the held-group-key fetch the guardian opt-in needs: the active Click's group-key
+    /// version under which a freshly-enrolled owned person's content key is re-wrapped, so the
+    /// person enters the Click's recognition roster. `bootstrap()` must have run first (the
+    /// account's identity key is required); throws `notBootstrapped` otherwise — fail loud.
+    func heldGroupKeyVersion(forClick clickID: UUID) async throws -> GroupKeyVersionRef? {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        let held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
+        // Prefer the newest generation the member holds (the live one; §7.3 / §9.1).
+        return held.values.max { $0.version < $1.version }
     }
 
     /// The Slice-4 group-key ratchet, bound to the same Storage Port (§6).

@@ -1,5 +1,6 @@
 import Foundation
 import Supabase
+import RecognitionKit
 
 /// The single shared Supabase client, configured from `SupabaseConfig`.
 ///
@@ -38,4 +39,17 @@ enum Backend {
     /// its first family Click with group-key v1 held by self. Both steps are idempotent and
     /// fail-loud; the active-Click id is persisted via `AppSettings` (the v1 idempotency bridge).
     static let provisioner = AccountProvisioner(crypto: crypto, api: api, clickApi: api)
+
+    /// Writes a freshly-enrolled person to the backend as E2EE ciphertext and opts them into
+    /// the account's active Click (Slice 2). The dual-write companion to the local-roster
+    /// `RosterStore.upsert` — `create_person` (canonical id) + `crypto.enrolOwnedPerson` (seal
+    /// + store opaque ciphertext) + opt-in/auto-approve. Reuses the same `crypto` + `api`.
+    static let enrolmentWriter = EnrolmentBackendWriter(crypto: crypto, personApi: api, optInApi: api)
+
+    /// The embedder model version, as the wire string the family-6 `store_embedding` RPC stamps
+    /// on each template (data-model.md §7.7). Derived from the single source of truth
+    /// (`MobileFaceNetEmbedder.modelVersion`, an Int) so the wire tag and the model can never
+    /// drift apart — bump the Int and this string follows. The matching read path (Slice 3)
+    /// reads it back from the roster ciphertext rows.
+    static let embedderModelVersion = "mfn-v\(MobileFaceNetEmbedder.modelVersion)"
 }

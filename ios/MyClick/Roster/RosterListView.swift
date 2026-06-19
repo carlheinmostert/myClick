@@ -8,9 +8,35 @@ struct RosterListView: View {
     let onChange: () -> Void
     @State private var people: [EnrolledPerson] = []
 
+    init(store: RosterStore,
+         pipeline: RecognitionPipeline,
+         enrolmentWriter: EnrolmentBackendWriter = Backend.enrolmentWriter,
+         onChange: @escaping () -> Void) {
+        self.store = store
+        self.pipeline = pipeline
+        self.enrolmentWriter = enrolmentWriter
+        self.onChange = onChange
+    }
+
     // Settings carry the persisted `acknowledgedResponsibilityVersion`. Injected as an EnvironmentObject by
     // the app root over the whole navigation stack, so this pushed destination can read and update it.
     @EnvironmentObject private var settings: AppSettings
+
+    // The signed-in auth session, injected at the app root over the whole nav stack. Read for the
+    // account id the Slice-2 dual-write opts the enrolled person in under (the family-Click admin).
+    @EnvironmentObject private var session: AuthSessionModel
+
+    // The Slice-2 backend dual-write: when a person is enrolled, ALSO write their embeddings to the
+    // backend as E2EE ciphertext and opt them into the active Click. Additive to the local-roster
+    // write below (the camera keeps reading the local roster this slice). Defaults to the shared
+    // `Backend.enrolmentWriter`; injectable for previews/tests.
+    let enrolmentWriter: EnrolmentBackendWriter
+
+    // "Saved securely to your Click" confirmation, shown briefly after a successful backend write.
+    @State private var savedToClickConfirmation = false
+    // A FAILED backend dual-write, surfaced LOUDLY (never swallowed): a curated, public-facing
+    // message via AuthDiagnostics; the full technical error is logged privately. nil = no failure.
+    @State private var backendWriteFailure: String?
 
     // The biometric-responsibility acknowledgment sheet (forced at the first enrol attempt and again on any
     // material wording change). Presented only when the gate fires; on "I understand" we record the version
@@ -138,8 +164,16 @@ struct RosterListView: View {
                           }) { person in
                 // Idempotent upsert: enrolment auto-saves on every trigger (leave / completion /
                 // Next), all carrying the same stable id, so repeated commits update one record.
+                // This is the LOCAL half of the Slice-2 DUAL-WRITE — kept unchanged so the camera
+                // keeps recognising from the local roster this slice.
                 try? store.upsert(person)
                 reload()
+                // The BACKEND half: also write the person's embeddings to the backend as E2EE
+                // ciphertext and opt them into the active Click. Fire-and-forget on the main actor's
+                // task — the local roster (and thus the camera) is already updated above, so the
+                // user is never blocked on the network. Fail-loud: a backend/crypto error surfaces a
+                // curated alert, never a silent local-only fallback.
+                writeEnrolledPersonToBackend(person)
             }
         }
         // The forced acknowledgment sheet. A single primary action ("I understand") records the current
@@ -155,11 +189,68 @@ struct RosterListView: View {
                 onCancel: { showResponsibilitySheet = false }
             )
         }
+        // Slice-2 confirmation: a calm, brief "Saved securely to your Click" once the backend
+        // dual-write lands (embeddings sealed + opted into the Click). Plain founder-voice copy,
+        // no colour-coding. An alert keeps it loud-enough-to-notice without a new banner surface.
+        .alert("Saved securely to your Click",
+               isPresented: $savedToClickConfirmation) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Their face stays encrypted — only your Click can recognise them, and the server can't read any of it.")
+        }
+        // Slice-2 fail-loud: a backend/crypto write error is surfaced (curated message), never
+        // swallowed and never a silent local-only fallback. The person is still in the local roster
+        // (the dual-write's local half ran), so the camera keeps working — but we say plainly that
+        // the secure backend copy did NOT save.
+        .alert("Couldn't save to your Click",
+               isPresented: Binding(get: { backendWriteFailure != nil },
+                                    set: { if !$0 { backendWriteFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(backendWriteFailure ?? "")
+        }
     }
 
     private func reload() {
         people = store.all()
         onChange()
+    }
+
+    /// The BACKEND half of the Slice-2 dual-write: write the just-enrolled person's embeddings to
+    /// the backend as E2EE ciphertext and opt them into the active Click, then reconcile the local
+    /// roster record's id to the canonical server id and surface the "Saved securely to your Click"
+    /// confirmation. Fail-loud: any backend/crypto error is shown in a curated alert (full error
+    /// logged privately via AuthDiagnostics) — never a silent local-only fallback.
+    ///
+    /// Requires a signed-in account (the family-Click admin the person is opted in under). With no
+    /// session there is no Click to write to, so we skip the backend write silently — NOT a
+    /// swallowed failure but the honest "not signed in yet" state (Slice 1 provisions the Click on
+    /// sign-in; until then enrolment stays local-only and the camera still works).
+    private func writeEnrolledPersonToBackend(_ person: EnrolledPerson) {
+        guard let accountID = session.accountID else { return }
+        let localID = person.id
+        Task {
+            do {
+                let result = try await enrolmentWriter.write(
+                    person: person,
+                    accountID: accountID,
+                    modelVersion: Backend.embedderModelVersion)
+                // Reconcile the local roster record to the canonical server id (dual-write
+                // consistency for Slice 3). Idempotent across the repeated auto-saves of one session.
+                try store.reconcilePersonID(from: localID, to: result.serverPersonID)
+                await MainActor.run {
+                    reload()
+                    // Confirm ONCE per session: only the call that actually wrote shows the banner,
+                    // so the repeated auto-saves (review / Next / leave) don't re-flash it.
+                    if result.newlyWritten { savedToClickConfirmation = true }
+                }
+            } catch {
+                // Fail loud — surface a curated message; never swallow, never silently fall back to
+                // local-only without telling the user. The full technical error is logged privately.
+                let message = AuthDiagnostics.userFacingMessage(for: error, context: .provisioning)
+                await MainActor.run { backendWriteFailure = message }
+            }
+        }
     }
 
     /// The row's aggregate-score label: the person's mean scored-capture quality rendered as a 0-100
