@@ -8,9 +8,14 @@ import RecognitionKit
 /// `primary` guardianship — so the enrol-to-backend orchestration can be unit-tested with a
 /// test double instead of a live `SupabaseClient`. `ApiClient` already implements
 /// `createPerson`, so the conformance adds nothing to its behaviour.
+///
+/// The phone owns the person id (migration 0013): the caller passes the client-generated id
+/// and `create_person` is idempotent on it (first call creates, a guardian retry no-ops), so
+/// the returned id always equals the passed `id`. That is what makes the enrolment write
+/// resumable and retry-safe — a retry finishes the SAME person, never a duplicate.
 protocol PersonProvisioningApi {
     @discardableResult
-    func createPerson(displayName: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID
+    func createPerson(id: UUID, displayName: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID
 }
 
 extension ApiClient: PersonProvisioningApi {}
@@ -37,9 +42,10 @@ extension ApiClient: OptInApi {}
 /// ## What it does (additive to the existing local-roster write)
 ///
 /// On the FIRST save of a given enrolment session it:
-///   1. mints the server person id with `create_person` — **the backend id is canonical**, so
-///      the returned id replaces the locally-minted one for BOTH the local roster record and
-///      every backend record, keeping the two consistent for Slice 3 (the camera switch-over);
+///   1. registers the person on the backend with `create_person`, passing the person's OWN
+///      client-generated id — **the phone owns the person id** (migration 0013). `create_person`
+///      is idempotent on that id, so the local id IS the server id; there is nothing to
+///      reconcile and a retry finishes the SAME person rather than minting a duplicate;
 ///   2. seals the person's per-pose embeddings under ONE fresh content key, wraps that key
 ///      under the account vault key, and pushes ONLY opaque ciphertext across the Storage Port
 ///      (`CryptoCore.enrolOwnedPerson` → family-6 RPCs) — the server can decrypt nothing;
@@ -53,12 +59,14 @@ extension ApiClient: OptInApi {}
 /// ## Dual-write, fire-once
 ///
 /// The enrolment flow auto-saves repeatedly under one stable session id (leave / review /
-/// Next), so the writer is keyed by that session id: the first call for a session does the
-/// full backend write and records the local→server id mapping; later calls for the SAME
-/// session short-circuit (the person is already on the backend this slice — no re-`create_person`,
-/// no duplicate roster rows). The local roster write is left entirely to the caller (the
-/// existing `RosterStore.upsert`), so the camera keeps recognising from the local roster
-/// unchanged this slice. The writer only *reconciles the id* the caller persists locally.
+/// Next), so the writer is keyed by the person's id: the first call for a person does the full
+/// backend write and remembers it; later calls for the SAME person short-circuit in-process (no
+/// re-`create_person`, no duplicate roster rows). The local roster write is left entirely to the
+/// caller (the existing `RosterStore.upsert`); because the phone owns the id, the local id and
+/// the server id are the same value, so there is no id to reconcile after the write. And because
+/// `create_person` is idempotent on that id, even a write that escapes the in-process guard (a
+/// fresh process retrying a previously-failed save) resumes the SAME person rather than
+/// duplicating it.
 ///
 /// ## Fail loud
 ///
@@ -72,13 +80,14 @@ actor EnrolmentBackendWriter {
     private let optInApi: OptInApi
     private let clickStamp: ClickStampStore
 
-    /// Local enrolment-session id → canonical server person id, for the lifetime of this
-    /// process. A populated entry means "this session's person is already on the backend";
-    /// the writer reuses the mapped server id and does not re-`create_person`. The mapping is
-    /// the fire-once guard for the repeated auto-saves of one enrolment session — the durable
-    /// cross-launch story is the reconciled local roster id (which becomes the server id), to
-    /// be backed by a server-side read RPC in a later slice (backlog).
-    private var serverPersonID: [UUID: UUID] = [:]
+    /// The set of person ids already written to the backend in THIS process — the in-process
+    /// fire-once guard for the repeated auto-saves of one enrolment session. A member means
+    /// "this person is already on the backend"; the writer short-circuits and does not
+    /// re-`create_person`. The phone owns the person id (migration 0013), so the durable
+    /// cross-launch story needs no id reconciliation — the local id IS the server id — and a
+    /// retry that escapes this in-process guard (a fresh process) resumes the SAME person
+    /// because `create_person` is idempotent on that id.
+    private var writtenPersonIDs: Set<UUID> = []
 
     /// Test-only observation seam for the §4.6 zeroing: invoked with the template buffers
     /// IMMEDIATELY AFTER they are zeroed in place, so a test can assert they were actually wiped
@@ -108,34 +117,40 @@ actor EnrolmentBackendWriter {
     /// loudly rather than silently storing embeddings that are opted into nothing.
     struct NoActiveClickError: Error { let accountID: UUID }
 
-    /// The outcome of a `write`: the canonical server person id to persist locally, and whether
-    /// THIS call actually performed the backend write (vs returned the already-written session's
-    /// cached id). The caller shows the "Saved securely to your Click" confirmation only when
-    /// `newlyWritten` is true, so the repeated auto-saves of one enrolment session confirm ONCE.
+    /// The outcome of a `write`: the canonical person id (== the client-supplied `person.id`,
+    /// since the phone owns the id — there is nothing to reconcile), and whether THIS call
+    /// actually performed the backend write (vs short-circuited because the person was already
+    /// written this process). The caller shows the "Saved securely to your Click" confirmation
+    /// only when `newlyWritten` is true, so the repeated auto-saves of one session confirm ONCE.
     struct Result: Equatable {
         let serverPersonID: UUID
         let newlyWritten: Bool
     }
 
     /// Write `person` to the backend as E2EE ciphertext and opt them into the account's active
-    /// Click. Returns the **canonical person id** the caller should persist locally — the server
-    /// person id (so local + backend stay consistent for Slice 3) — plus whether this call did the
-    /// write. Repeated calls for the same `person.id` within this process return the already-minted
-    /// server id with `newlyWritten == false` and do NOT re-write.
+    /// Click. Returns the **canonical person id** (== `person.id`, since the phone owns the id —
+    /// the caller's local record needs no re-keying) plus whether this call did the write.
+    /// Repeated calls for the same `person.id` within this process return `newlyWritten == false`
+    /// and do NOT re-write; and because `create_person` is idempotent on that id, a retry that
+    /// escapes the in-process guard resumes the SAME person rather than duplicating it.
     ///
     /// - Parameters:
     ///   - person: the freshly-enrolled person (its embeddings are sealed; the plaintext blobs
-    ///     derived from them are zeroed after sealing).
+    ///     derived from them are zeroed after sealing). Its `id` is the canonical person id.
     ///   - accountID: the signed-in account (the guardian + the family-Click admin).
     ///   - modelVersion: the embedder model version stamped on each stored template.
-    /// - Returns: the canonical server person id + whether this call wrote (dual-write reconciliation).
+    /// - Returns: the canonical person id (== `person.id`) + whether this call wrote.
     /// - Throws: any backend / crypto error (fail loud), never swallowed.
     @discardableResult
     func write(person: EnrolledPerson, accountID: UUID, modelVersion: String) async throws -> Result {
+        // The phone owns the id: the person's own id is canonical end to end (local roster +
+        // every backend record). Nothing to reconcile.
+        let personID = person.id
+
         // Fire-once per enrolment session: a later auto-save (leave / review / Next) for the
-        // same local id reuses the canonical server id and does not re-create_person.
-        if let existing = serverPersonID[person.id] {
-            return Result(serverPersonID: existing, newlyWritten: false)
+        // same person short-circuits in-process and does not re-create_person.
+        if writtenPersonIDs.contains(personID) {
+            return Result(serverPersonID: personID, newlyWritten: false)
         }
 
         // The recognition context the person is opted into — the account's active family Click
@@ -144,11 +159,12 @@ actor EnrolmentBackendWriter {
             throw NoActiveClickError(accountID: accountID)
         }
 
-        // 1. Mint the server person id FIRST — the backend id is canonical (the integration
-        //    decision). We use it as the EnrolledPerson.id for BOTH the local roster entry and
-        //    the backend records, reconciling the client-minted UUID to it.
+        // 1. Register the person on the backend at the SAME id the client already holds — the
+        //    phone owns the id (migration 0013). create_person is idempotent on it, so a retry
+        //    finishes the same person; the returned id always equals personID.
         let displayName = person.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let serverID = try await personApi.createPerson(
+            id: personID,
             displayName: displayName.isEmpty ? person.name : displayName,
             isSelf: false,
             ageBand: .unknown)
@@ -208,9 +224,12 @@ actor EnrolmentBackendWriter {
             vaultWrappedContentKey: vaultWrappedContentKey,
             groupKeyVersion: groupKeyVersion)
 
-        // Record the mapping only AFTER the whole round-trip succeeded — a partial failure leaves
-        // the session unmapped so the next auto-save retries cleanly (fail-loud, no half-state).
-        serverPersonID[person.id] = serverID
+        // Mark written only AFTER the whole round-trip succeeded — a partial failure leaves the
+        // person unmarked so the next auto-save retries cleanly. The retry is safe to resume:
+        // create_person is idempotent on personID and every downstream step is keyed by it, so a
+        // retry finishes the SAME person (no duplicate, no orphan in the roster — the roster is
+        // gated on the approved opt-in, the last step).
+        writtenPersonIDs.insert(personID)
         return Result(serverPersonID: serverID, newlyWritten: true)
     }
 }

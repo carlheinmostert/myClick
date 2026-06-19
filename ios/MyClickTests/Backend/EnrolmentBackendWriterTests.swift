@@ -18,19 +18,20 @@ import RecognitionKit
 /// invariant is asserted at the opaque Storage Port boundary — without a live `SupabaseClient`.
 final class EnrolmentBackendWriterTests: XCTestCase {
 
-    /// Records what the writer hands to `create_person`, and returns a fixed server id the tests
-    /// assert becomes the person's canonical id. Can be primed to throw (fail-loud path).
+    /// Records what the writer hands to `create_person`, including the CLIENT-SUPPLIED id (the
+    /// phone owns the person id — migration 0013). Mirrors the idempotent RPC by ECHOING the
+    /// passed id back, so the tests can assert the returned id equals the client id (no re-mint).
+    /// Can be primed to throw (fail-loud path).
     private final class MockPersonApi: PersonProvisioningApi {
-        struct CreateCall: Equatable { let displayName: String; let isSelf: Bool; let ageBand: AgeBand }
+        struct CreateCall: Equatable { let id: UUID; let displayName: String; let isSelf: Bool; let ageBand: AgeBand }
         private(set) var calls: [CreateCall] = []
-        let returnedPersonID = UUID()
         var errorToThrow: Error?
 
         @discardableResult
-        func createPerson(displayName: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID {
+        func createPerson(id: UUID, displayName: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID {
             if let errorToThrow { throw errorToThrow }
-            calls.append(CreateCall(displayName: displayName, isSelf: isSelf, ageBand: ageBand))
-            return returnedPersonID
+            calls.append(CreateCall(id: id, displayName: displayName, isSelf: isSelf, ageBand: ageBand))
+            return id   // idempotent RPC: the returned id is always the client-supplied id.
         }
     }
 
@@ -125,10 +126,11 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
     // MARK: - (a)(b)(c) the happy-path dual-write end to end
 
-    /// (a) `create_person` is called once and its server id becomes the person's canonical id
-    ///     (the writer returns it for the caller to persist locally); (b) `enrolOwnedPerson`
-    ///     sealed each embedding blob under the model version, with only opaque ciphertext across
-    ///     the port; (c) the person was opted into the ACTIVE Click and auto-approved.
+    /// (a) `create_person` is called once WITH the client-supplied person id (the phone owns the
+    ///     id), and the canonical id the writer returns equals that client id — no re-mint, nothing
+    ///     to reconcile; (b) `enrolOwnedPerson` sealed each embedding blob under the model version,
+    ///     with only opaque ciphertext across the port; (c) the person was opted into the ACTIVE
+    ///     Click and auto-approved.
     func test_write_mintsPerson_sealsEmbeddings_andOptsIntoActiveClick() async throws {
         let clickID = UUID()
         let ctx = try await makeClickContext(clickID: clickID)
@@ -147,11 +149,13 @@ final class EnrolmentBackendWriterTests: XCTestCase {
             person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
         let serverID = result.serverPersonID
 
-        // (a) create_person once, and the returned server id is the canonical id, newly written.
+        // (a) create_person once, called with the CLIENT id, and the returned canonical id equals
+        //     that client id (the phone owns the id — no re-mint), newly written.
         XCTAssertEqual(personApi.calls.count, 1)
+        XCTAssertEqual(personApi.calls.first?.id, p.id, "create_person is called with the client-supplied person id")
         XCTAssertEqual(personApi.calls.first?.displayName, "Charlie")
         XCTAssertEqual(personApi.calls.first?.isSelf, false)
-        XCTAssertEqual(serverID, personApi.returnedPersonID)
+        XCTAssertEqual(serverID, p.id, "the canonical id is the client id — nothing to reconcile")
         XCTAssertTrue(result.newlyWritten, "the first write actually performed the backend write")
 
         // The roster scope is membership-gated server-side — read it as a member to inspect.
@@ -301,8 +305,9 @@ final class EnrolmentBackendWriterTests: XCTestCase {
     // MARK: - fire-once across the repeated auto-saves of one session
 
     /// The enrolment flow auto-saves repeatedly under one session id; the writer is fire-once —
-    /// a later call for the SAME person id reuses the canonical server id and does NOT re-create
-    /// the person or re-opt-in.
+    /// a later call for the SAME person id short-circuits and does NOT re-create the person or
+    /// re-opt-in. A retry never mints a duplicate: create_person is called exactly once and with
+    /// the SAME client id (the phone owns the id).
     func test_write_isFireOnce_perEnrolmentSession() async throws {
         let clickID = UUID()
         let ctx = try await makeClickContext(clickID: clickID)
@@ -320,20 +325,24 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let first = try await writer.write(person: p, accountID: accountID, modelVersion: "mfn-v1")
         let second = try await writer.write(person: p, accountID: accountID, modelVersion: "mfn-v1")
 
-        XCTAssertEqual(first.serverPersonID, second.serverPersonID, "repeat saves return the same canonical server id")
+        XCTAssertEqual(first.serverPersonID, second.serverPersonID, "repeat saves return the same canonical id")
+        XCTAssertEqual(first.serverPersonID, p.id, "the canonical id is the client id (phone owns the id)")
         XCTAssertTrue(first.newlyWritten, "the first save performed the write")
-        XCTAssertFalse(second.newlyWritten, "the second save returned the cached id without re-writing")
+        XCTAssertFalse(second.newlyWritten, "the second save short-circuited without re-writing")
         XCTAssertEqual(personApi.calls.count, 1, "create_person runs exactly once per session")
+        XCTAssertEqual(personApi.calls.map(\.id), [p.id],
+                       "the single create_person uses the client id — a retry would never mint a different person")
         XCTAssertEqual(optInApi.optInCalls.count, 1, "opt-in runs exactly once per session")
         XCTAssertEqual(optInApi.approvedOptinIDs.count, 1, "approve runs exactly once per session")
     }
 
-    // MARK: - (d) the local roster write still happens (dual-write), reconciled to the server id
+    // MARK: - (d) the local roster write still happens (dual-write), already agreeing on one id
 
-    /// (d) the existing LOCAL roster write is preserved (dual-write) and the local record is
-    ///     reconciled to the canonical server id, so local + backend agree on one id (Slice 3).
-    ///     Exercises the real `RosterStore.reconcilePersonID` the UI closure calls after the write.
-    func test_dualWrite_localRecordReconciledToServerID() async throws {
+    /// (d) the existing LOCAL roster write is preserved (dual-write) and — because the phone owns
+    ///     the person id (migration 0013) — the local record and the canonical id the writer
+    ///     returns are ALREADY the same value. There is nothing to reconcile: the local record
+    ///     keeps `p.id` and the backend write returns that same id.
+    func test_dualWrite_localRecordAndServerIDAgree_noReconcile() async throws {
         let clickID = UUID()
         let ctx = try await makeClickContext(clickID: clickID)
         defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
@@ -346,21 +355,21 @@ final class EnrolmentBackendWriterTests: XCTestCase {
             crypto: core, personApi: personApi, optInApi: MockOptInApi(), clickStamp: stamp)
 
         // The local roster the camera reads — write the person locally FIRST (the dual-write's
-        // local half), exactly as the UI closure does, under the client-minted id.
+        // local half), exactly as the UI closure does, under the client-owned id.
         let store = makeIsolatedRosterStore()
         let p = person(name: "Frank", embeddingCount: 2)
         try store.upsert(p)
         XCTAssertEqual(store.all().map(\.id), [p.id], "local write happened (dual-write local half)")
 
-        // The backend half mints the canonical id; reconcile the local record to it.
+        // The backend half registers the person at the SAME id and returns it; no reconcile step.
         let serverID = try await writer.write(person: p, accountID: accountID, modelVersion: "mfn-v1").serverPersonID
-        try store.reconcilePersonID(from: p.id, to: serverID)
+        XCTAssertEqual(serverID, p.id, "the backend write returns the client id — local + backend already agree")
 
         let localPeople = store.all()
         XCTAssertEqual(localPeople.count, 1, "still exactly one local record (no duplicate)")
-        XCTAssertEqual(localPeople.first?.id, serverID, "local record re-keyed to the canonical server id")
+        XCTAssertEqual(localPeople.first?.id, p.id, "local record keeps the client id — nothing re-keyed")
         XCTAssertEqual(localPeople.first?.name, "Frank")
-        XCTAssertEqual(localPeople.first?.captures.count, 2, "captures preserved through reconciliation")
+        XCTAssertEqual(localPeople.first?.captures.count, 2, "captures preserved")
     }
 
     // MARK: - (f) fail-loud — backend errors propagate, never swallowed

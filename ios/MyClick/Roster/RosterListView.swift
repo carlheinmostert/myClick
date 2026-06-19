@@ -217,10 +217,11 @@ struct RosterListView: View {
     }
 
     /// The BACKEND half of the Slice-2 dual-write: write the just-enrolled person's embeddings to
-    /// the backend as E2EE ciphertext and opt them into the active Click, then reconcile the local
-    /// roster record's id to the canonical server id and surface the "Saved securely to your Click"
-    /// confirmation. Fail-loud: any backend/crypto error is shown in a curated alert (full error
-    /// logged privately via AuthDiagnostics) — never a silent local-only fallback.
+    /// the backend as E2EE ciphertext and opt them into the active Click, then surface the "Saved
+    /// securely to your Click" confirmation. The phone owns the person id (migration 0013), so the
+    /// local roster record and the backend records already share one id — there is nothing to
+    /// reconcile after the write. Fail-loud: any backend/crypto error is shown in a curated alert
+    /// (full error logged privately via AuthDiagnostics) — never a silent local-only fallback.
     ///
     /// Requires a signed-in account (the family-Click admin the person is opted in under). With no
     /// session there is no Click to write to, so we skip the backend write silently — NOT a
@@ -228,16 +229,14 @@ struct RosterListView: View {
     /// sign-in; until then enrolment stays local-only and the camera still works).
     private func writeEnrolledPersonToBackend(_ person: EnrolledPerson) {
         guard let accountID = session.accountID else { return }
-        let localID = person.id
         Task {
             do {
                 let result = try await enrolmentWriter.write(
                     person: person,
                     accountID: accountID,
                     modelVersion: Backend.embedderModelVersion)
-                // Reconcile the local roster record to the canonical server id (dual-write
-                // consistency for Slice 3). Idempotent across the repeated auto-saves of one session.
-                try store.reconcilePersonID(from: localID, to: result.serverPersonID)
+                // No id reconciliation: the phone owns the id, so the local roster record and the
+                // backend records already agree on person.id (== result.serverPersonID).
                 await MainActor.run {
                     reload()
                     // Confirm ONCE per session: only the call that actually wrote shows the banner,

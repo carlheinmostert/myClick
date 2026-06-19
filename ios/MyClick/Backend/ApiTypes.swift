@@ -103,18 +103,25 @@ struct PublishIdentityKeyParams: Encodable, Sendable {
 // MARK: - Family 2: Person and enrolment
 
 struct CreatePersonParams: Encodable, Sendable {
+    /// The CLIENT-SUPPLIED person id (the phone owns the id — see migration 0013). The
+    /// idempotent RPC creates the person at this id on first call and no-ops on a guardian
+    /// retry, so the returned id always equals this one. This is what makes the enrolment
+    /// write resumable and retry-safe (no duplicate person on retry).
+    var id: UUID
     var displayName: String
     /// Distinguishes the holder's own face from a dependent's. Defaults to `false`.
     var isSelf: Bool
     var ageBand: AgeBand
 
     enum CodingKeys: String, CodingKey {
+        case id = "p_id"
         case displayName = "p_display_name"
         case isSelf = "p_is_self"
         case ageBand = "p_age_band"
     }
 
-    init(displayName: String, isSelf: Bool = false, ageBand: AgeBand = .unknown) {
+    init(id: UUID, displayName: String, isSelf: Bool = false, ageBand: AgeBand = .unknown) {
+        self.id = id
         self.displayName = displayName
         self.isSelf = isSelf
         self.ageBand = ageBand
