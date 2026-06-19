@@ -45,14 +45,23 @@ struct MyClickApp: App {
                         }
                     }
                 }
-                // Restore the persisted auth session on COLD LAUNCH so `session.accountID` is
-                // available app-wide immediately — not only after the user happens to open
-                // Settings or Sign-in (whose own `.task { refresh() }` was previously the ONLY
-                // launch-time refresh). Without this, anything that depends on the signed-in
-                // account — notably enrolment's backend dual-write, which guards on
-                // `session.accountID` — silently no-ops after a fresh launch until the Account
-                // screen is visited. Idempotent and cheap: just reads the stored session.
-                .task { await session.refresh() }
+                // Restore the persisted auth session AND bootstrap the crypto (identity + vault
+                // keys) on COLD LAUNCH, so the signed-in account is fully live app-wide before the
+                // user does anything — not only after they open Settings/Sign-in. Without this:
+                //   - session.accountID is nil, so enrolment's backend dual-write silently no-ops; and
+                //   - CryptoCore is unbootstrapped, so enrolment's vault-key sealing throws
+                //     `notBootstrapped` before any embedding is stored (vaultCrypto() requires the
+                //     vault key that bootstrap() loads).
+                // refreshAndProvision is idempotent (createAccount/createClick are; bootstrap
+                // loads-or-mints the keys) and publishes any in-flight/failure state to
+                // session.provisioning. Wrapped so a launch-time failure (e.g. offline) is logged,
+                // never crashes the app.
+                .task {
+                    do { try await session.refreshAndProvision() }
+                    catch {
+                        AuthDiagnostics.log.error("launch provisioning failed: \(error.localizedDescription, privacy: .private)")
+                    }
+                }
         }
     }
 
