@@ -326,6 +326,46 @@ final class AppSettings: ObservableObject {
         defaults.set(try? JSONEncoder().encode(map), forKey: pillRestsKey)
     }
 
+    // MARK: - Active Click (the current recognition context) — Slice 1
+
+    /// The persisted "active Click" id PER ACCOUNT (Slice 1: the single current recognition
+    /// context later slices read). Stored as a `[accountID: clickID]` string→string map under
+    /// one key, so adding a second account never adds another UserDefaults key. Keyed by
+    /// account so the stamp can never bleed across a sign-out + sign-in as a different person.
+    ///
+    /// **This store doubles as the Slice-1 idempotency stamp.** There is no "list my Clicks"
+    /// read RPC yet, so a *stored* active-Click id is how `AccountProvisioner.ensureFirstClick`
+    /// knows it has already minted this account's family Click — and skips creating a second one
+    /// on the next sign-in. This is a v1 BRIDGE, to be replaced by a server-side list-my-clicks
+    /// RPC (backlog): a stored id means "already created"; an absent id means "create one". It
+    /// is deliberately simple and obvious so it cannot silently mask a real divergence — a wrong
+    /// id here surfaces immediately as a missing/incorrect recognition context, not a silent
+    /// fallback (CLAUDE.md "no silent fallbacks").
+    private static let activeClickIDsKey = "activeClickIDsByAccount"
+
+    /// The stored active-Click id for an account, or `nil` if none has been minted yet.
+    /// Absent / un-decodable map, or a missing account entry, reads back as `nil`.
+    static func storedActiveClickID(forAccount accountID: UUID, defaults: UserDefaults = .standard) -> UUID? {
+        guard let map = decodeActiveClickMap(defaults),
+              let raw = map[accountID.uuidString] else { return nil }
+        return UUID(uuidString: raw)
+    }
+
+    /// Persist the active-Click id for an account (the Slice-1 stamp). Patches only this
+    /// account's entry; other accounts' entries are untouched. Idempotent: re-writing the same
+    /// id is a no-op in effect.
+    static func storeActiveClickID(_ clickID: UUID, forAccount accountID: UUID, defaults: UserDefaults = .standard) {
+        var map = decodeActiveClickMap(defaults) ?? [:]
+        map[accountID.uuidString] = clickID.uuidString
+        defaults.set(try? JSONEncoder().encode(map), forKey: activeClickIDsKey)
+    }
+
+    private static func decodeActiveClickMap(_ defaults: UserDefaults) -> [String: String]? {
+        guard let data = defaults.data(forKey: activeClickIDsKey),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
+        return decoded
+    }
+
     #if MYCLICK_DEVELOPER
     /// Construction-time reader for call sites that build the recognition pipeline before an `AppSettings`
     /// instance is in hand (the app root creates the `ViewfinderModel` `@StateObject` alongside settings).

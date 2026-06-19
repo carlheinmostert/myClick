@@ -31,9 +31,11 @@ enum Backend {
     /// pushes only opaque ciphertext across the port (`ApiClientStoragePort` → family-6 RPCs).
     static let crypto = CryptoCore(storagePort: ApiClientStoragePort(api: api))
 
-    /// Provisions the backend account after sign-in (data-model.md §7.2). Ties
+    /// Provisions the backend account after sign-in (data-model.md §7.2 + §7.4). Ties
     /// `crypto.bootstrap()` (mint/load keys, get the identity public key) to
-    /// `api.createAccount(...)` (mint the account row + publish the key) in one idempotent,
-    /// fail-loud step run on every sign-in. The Slice-0 tracer bullet.
-    static let provisioner = AccountProvisioner(crypto: crypto, api: api)
+    /// `api.createAccount(...)` (mint the account row + publish the key), then — Slice 1 —
+    /// `api.createClick(...)` + `GroupKeyService.createAndDistribute(...)` to give the account
+    /// its first family Click with group-key v1 held by self. Both steps are idempotent and
+    /// fail-loud; the active-Click id is persisted via `AppSettings` (the v1 idempotency bridge).
+    static let provisioner = AccountProvisioner(crypto: crypto, api: api, clickApi: api)
 }

@@ -31,14 +31,21 @@ final class AuthSessionModel: ObservableObject {
     /// sign-out so it can never bleed across accounts.
     @Published private(set) var provisioning: ProvisioningState = .idle
 
-    /// The lifecycle of the Slice-0 account-provisioning step, surfaced in the UI.
+    /// The lifecycle of the account-provisioning + first-Click steps (Slice 0 + Slice 1),
+    /// surfaced in the UI as a single progressing status row.
     enum ProvisioningState: Equatable {
         /// Not started (signed out, or a fresh sign-in not yet provisioned).
         case idle
         /// In flight: minting/loading keys and calling `create_account`.
         case provisioning
-        /// Done: the account row exists and the identity public key is published.
+        /// Account row exists and the identity public key is published (Slice 0). Transient —
+        /// the first-Click step (Slice 1) runs immediately after and advances this to
+        /// `.clickReady`. Kept as its own case so a Slice-1 failure can still show the Slice-0
+        /// success line truthfully.
         case provisioned
+        /// First (family) Click exists with group-key v1 held by self (Slice 1) — the terminal
+        /// success state. The visible "Your family Click is ready" line.
+        case clickReady
         /// Failed loud — carries a short, public-facing message (mapped via `AuthDiagnostics`,
         /// not the raw error) that the UI shows; the full technical error is logged privately.
         case failed(String)
@@ -96,6 +103,11 @@ final class AuthSessionModel: ObservableObject {
         do {
             _ = try await provisioner.ensureProvisioned(accountID: accountID, authRef: authRef)
             provisioning = .provisioned
+            // Slice 1: give the account its first family Click + group-key v1 held by self.
+            // Idempotent (skips if already stamped) and fail-loud — chained right after
+            // provisioning so the identity key is bootstrapped and published first.
+            _ = try await provisioner.ensureFirstClick(accountID: accountID)
+            provisioning = .clickReady
         } catch {
             // Fail loud, but show a curated message — never the raw error, which can name RPCs,
             // internal field names, or SQL. `AuthDiagnostics` logs the full technical error

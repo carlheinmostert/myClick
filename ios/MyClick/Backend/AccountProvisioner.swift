@@ -14,6 +14,45 @@ protocol AccountProvisioningApi {
 
 extension ApiClient: AccountProvisioningApi {}
 
+/// The narrow Click-creation surface the provisioner depends on for Slice 1 (data-model.md
+/// §7.4). Mirrors `AccountProvisioningApi`: it names exactly the one family-3 method the
+/// provisioner calls — `create_click`, which server-side also mints the creator's admin
+/// membership and the first `group_key_version` — so the first-Click orchestration can be
+/// unit-tested with a test double instead of a live `SupabaseClient`. `ApiClient` already
+/// implements `createClick`, so the conformance adds nothing to its behaviour.
+protocol ClickProvisioningApi {
+    @discardableResult
+    func createClick(name: String, category: ClickCategory) async throws -> UUID
+}
+
+extension ApiClient: ClickProvisioningApi {}
+
+/// The persistence seam for the active-Click id, isolated so the provisioner can be unit-tested
+/// without `UserDefaults` global state (data-model.md §7.4; CLAUDE.md "no exception-driven
+/// control flow" → an idempotent stamp). The production binding is `AppSettings`'
+/// per-account active-Click store; a test substitutes an in-memory double.
+///
+/// **This stamp is the Slice-1 idempotency bridge.** There is no "list my Clicks" read RPC
+/// yet, so a *stored* active-Click id is the only signal that this account's family Click was
+/// already minted. A stored id means "skip creation"; an absent id means "create one". To be
+/// replaced by a server-side list-my-clicks RPC (backlog); kept deliberately simple so it
+/// cannot silently mask a real divergence.
+protocol ClickStampStore: Sendable {
+    func activeClickID(forAccount accountID: UUID) -> UUID?
+    func setActiveClickID(_ clickID: UUID, forAccount accountID: UUID)
+}
+
+/// The production `ClickStampStore`: the per-account active-Click store on `AppSettings`,
+/// backed by `UserDefaults`.
+struct AppSettingsClickStampStore: ClickStampStore {
+    func activeClickID(forAccount accountID: UUID) -> UUID? {
+        AppSettings.storedActiveClickID(forAccount: accountID)
+    }
+    func setActiveClickID(_ clickID: UUID, forAccount accountID: UUID) {
+        AppSettings.storeActiveClickID(clickID, forAccount: accountID)
+    }
+}
+
 /// Provisions the backend account after sign-in — the Slice-0 tracer bullet.
 ///
 /// The contract (AuthService docs; data-model.md §7.2): on first sign-in GoTrue mints the
@@ -40,20 +79,54 @@ extension ApiClient: AccountProvisioningApi {}
 actor AccountProvisioner {
     private let crypto: CryptoCore
     private let api: AccountProvisioningApi
+    private let clickApi: ClickProvisioningApi
+    private let clickStamp: ClickStampStore
+
+    /// The active-Click name the first family Click is minted with. The first Click a parent
+    /// account creates is surfaced in UI as "your family" (CLAUDE.md key domain model); under
+    /// the hood it is just a `.family`-category Click.
+    static let firstClickName = "My family"
 
     /// The account ids successfully provisioned this launch. Cleared implicitly by process
     /// restart (the server is the durable source of truth; this is only a cheap fast-path).
     private var provisioned: Set<UUID> = []
 
-    init(crypto: CryptoCore, api: AccountProvisioningApi) {
+    /// The account ids whose first Click has been ensured this launch (the in-process fast-path
+    /// twin of `provisioned`). The durable cross-launch idempotency is the persisted active-Click
+    /// stamp (`ClickStampStore`); this only skips repeat work within one launch.
+    private var firstClickEnsured: Set<UUID> = []
+
+    init(crypto: CryptoCore,
+         api: AccountProvisioningApi,
+         clickApi: ClickProvisioningApi,
+         clickStamp: ClickStampStore = AppSettingsClickStampStore()) {
         self.crypto = crypto
         self.api = api
+        self.clickApi = clickApi
+        self.clickStamp = clickStamp
     }
 
     /// The on-screen outcome of the last provisioning attempt, for the signed-in UI.
     enum Outcome: Equatable {
         /// The account row exists and the identity public key was published.
         case provisioned
+    }
+
+    /// The on-screen outcome of ensuring the account's first (family) Click, for the signed-in
+    /// UI. Either case means "a family Click + held group key exists for this account" — the
+    /// distinction is only whether THIS call minted it or found it already stamped.
+    enum ClickOutcome: Equatable {
+        /// A new family Click was minted and its group-key v1 distributed to self this call.
+        case created(clickID: UUID)
+        /// A family Click was already stamped for this account; no new Click was created.
+        case alreadyPresent(clickID: UUID)
+
+        /// The active-Click id, whichever path produced it.
+        var clickID: UUID {
+            switch self {
+            case .created(let id), .alreadyPresent(let id): return id
+            }
+        }
     }
 
     /// Ensure the signed-in account is provisioned and its identity key published.
@@ -84,5 +157,66 @@ actor AccountProvisioner {
         // Only mark provisioned AFTER a successful round-trip, so a failure retries.
         provisioned.insert(accountID)
         return .provisioned
+    }
+
+    /// Ensure the signed-in account has its first (family) Click, with group-key v1 distributed
+    /// to self — the Slice-1 step. Run right after `ensureProvisioned` (so the identity key is
+    /// bootstrapped and published), and ONLY if the account has no Click yet.
+    ///
+    /// On a first run for an un-stamped account it:
+    ///   1. calls `create_click` with name "My family" and the `.family` category — the RPC also
+    ///      mints the creator's admin membership and the first `group_key_version` server-side;
+    ///   2. mints a fresh AES-256 group key and distributes it to the SOLE initial member (self),
+    ///      wrapped under the account's OWN identity public key via `GroupKeyService`
+    ///      (`createAndDistribute`, version 1) — only self's Secure Enclave can unwrap it; the
+    ///      server stores opaque wraps and never holds a usable group key (PROTOCOL.md §5.2/§6.2);
+    ///   3. persists the returned Click id as the active recognition context (and the stamp).
+    ///
+    /// **Idempotency (the v1 bridge).** There is no "list my Clicks" read RPC yet, so the
+    /// persisted active-Click id IS the stamp: if one is already stored for this account, this
+    /// returns `.alreadyPresent` WITHOUT creating a second Click. A process-local set additionally
+    /// short-circuits repeat calls within one launch. This bridge is to be replaced by a
+    /// server-side list-my-clicks RPC (backlog) — see `ClickStampStore`.
+    ///
+    /// **Fail loud.** Any error from `create_click`, the group-key distribution, or the identity
+    /// public key (not bootstrapped) propagates to the caller; nothing is swallowed (CLAUDE.md
+    /// "no silent fallbacks"). The active-Click id is stamped only AFTER both the Click and its
+    /// group-key distribution succeed, so a partial failure leaves the account un-stamped and the
+    /// next sign-in retries cleanly.
+    ///
+    /// - Parameter accountID: the signed-in account's id (the sole initial member, and the
+    ///   per-account stamp key).
+    /// - Returns: `.created(clickID:)` if this call minted the Click, else `.alreadyPresent(clickID:)`.
+    /// - Throws: any error from `create_click`, group-key distribution, or `ownIdentityPublicKey()`.
+    @discardableResult
+    func ensureFirstClick(accountID: UUID) async throws -> ClickOutcome {
+        // Fast-path: already ensured this launch.
+        if firstClickEnsured.contains(accountID),
+           let existing = clickStamp.activeClickID(forAccount: accountID) {
+            return .alreadyPresent(clickID: existing)
+        }
+        // Durable bridge stamp: a stored active-Click id means this account's family Click was
+        // already minted — skip creation (no second family Click on a later sign-in).
+        if let existing = clickStamp.activeClickID(forAccount: accountID) {
+            firstClickEnsured.insert(accountID)
+            return .alreadyPresent(clickID: existing)
+        }
+
+        // 1. Mint the family Click. The RPC also mints our admin membership + group_key_version 1.
+        let clickID = try await clickApi.createClick(name: Self.firstClickName, category: .family)
+
+        // 2. Distribute a fresh group key (v1) to the sole initial member — self — wrapped under
+        //    our OWN identity public key (reused from the Slice-0 bootstrap, never re-minted).
+        let myPublicKey = try crypto.ownIdentityPublicKey()
+        try await crypto.groupKeyService().createAndDistribute(
+            clickID: clickID,
+            groupKey: GroupKey.generate(),
+            members: [(accountID: accountID, identityPublicKey: myPublicKey)])
+
+        // 3. Persist the active-Click id only AFTER both succeeded — this is both the current
+        //    recognition context later slices read AND the idempotency stamp (the v1 bridge).
+        clickStamp.setActiveClickID(clickID, forAccount: accountID)
+        firstClickEnsured.insert(accountID)
+        return .created(clickID: clickID)
     }
 }

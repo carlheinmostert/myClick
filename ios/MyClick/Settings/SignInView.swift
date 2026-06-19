@@ -150,9 +150,11 @@ struct SignInView: View {
                     .multilineTextAlignment(.trailing)
             }
 
-            // Slice 0: the visible proof of the sign-in → RPC → Secure Enclave → RPC
-            // round-trip. Shows in-flight / success / fail-loud state for provisioning.
+            // Slice 0 + Slice 1: the visible proof of the sign-in → RPC → Secure Enclave → RPC
+            // round-trip, then the first-Click + group-key-v1 step. Shows in-flight / success /
+            // fail-loud state, and — once the family Click is ready — the readiness line.
             provisioningRow
+            clickReadyRow
 
             Button(role: .destructive) {
                 Task { await signOut() }
@@ -169,7 +171,9 @@ struct SignInView: View {
 
     /// The Slice-0 provisioning status row. Renders the account-provisioning outcome the
     /// shared session model publishes: in-flight, the success line
-    /// ("Account provisioned · identity key published"), or a fail-loud error in red.
+    /// ("Account provisioned · identity key published"), or a fail-loud error in red. The
+    /// success line stays shown once provisioning has happened, including after Slice 1's
+    /// first-Click step advances the state to `.clickReady`.
     @ViewBuilder private var provisioningRow: some View {
         switch session.provisioning {
         case .idle:
@@ -183,7 +187,7 @@ struct SignInView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-        case .provisioned:
+        case .provisioned, .clickReady:
             LabeledContent("Provisioning") {
                 Text("Account provisioned · identity key published")
                     .font(.footnote)
@@ -197,6 +201,33 @@ struct SignInView: View {
                     .foregroundStyle(.red)
                     .multilineTextAlignment(.trailing)
             }
+        }
+    }
+
+    /// The Slice-1 first-Click status row. Sits under the Slice-0 line. Shows the family-Click
+    /// step in flight after provisioning, then the visible "Your family Click is ready" line
+    /// once the Click exists with its group-key v1 held by self. Hidden until provisioning has
+    /// at least reached `.provisioned`; failures surface in the provisioning row above.
+    @ViewBuilder private var clickReadyRow: some View {
+        switch session.provisioning {
+        case .provisioned:
+            LabeledContent("Your Click") {
+                HStack(spacing: 6) {
+                    ProgressView()
+                    Text("Setting up your family Click…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        case .clickReady:
+            LabeledContent("Your Click") {
+                Text("Your family Click is ready")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+        case .idle, .provisioning, .failed:
+            EmptyView()
         }
     }
 

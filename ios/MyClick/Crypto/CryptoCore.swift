@@ -49,6 +49,16 @@ final class CryptoCore {
         return VaultCryptoService(vaultKey: vaultKey)
     }
 
+    /// The account's **own** identity public key, as a CryptoKit wrap target (§3.1). This is
+    /// the already-bootstrapped key — it is never re-minted here; `bootstrap()` must have run
+    /// first (the provisioner calls it before this). Returned so the group-key ratchet can
+    /// wrap the Click group key under self when self is the sole initial member (Slice 1).
+    /// Throws `notBootstrapped` if called before `bootstrap()` — fail loud, never a fresh key.
+    func ownIdentityPublicKey() throws -> P256.KeyAgreement.PublicKey {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        return identityKey.publicKey
+    }
+
     /// Enrol an owned person: seal their whole template set under ONE fresh content key
     /// (§4.3, §6.3), wrap that content key under the vault key, and push the opaque
     /// ciphertexts + the single wrap across the Storage Port (§4.1 steps 7–8). The

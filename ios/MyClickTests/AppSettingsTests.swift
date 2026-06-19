@@ -210,6 +210,37 @@ final class AppSettingsTests: XCTestCase {
     }
     #endif
 
+    // MARK: - Active Click store (Slice 1 — the current recognition context + idempotency stamp)
+
+    // A fresh install has no active Click for any account: an absent key / missing entry reads back
+    // as nil (NOT a zero UUID), which is exactly the "create one" signal the provisioner keys on.
+    func test_activeClickIDDefaultsToNilWhenUnset() {
+        XCTAssertNil(AppSettings.storedActiveClickID(forAccount: UUID(), defaults: suite()))
+    }
+
+    // Storing and reading back the active Click round-trips for the same account, and survives a
+    // fresh read from the same defaults (UserDefaults-backed → survives relaunch).
+    func test_activeClickIDPersistsForAccount() {
+        let d = suite()
+        let account = UUID()
+        let click = UUID()
+        XCTAssertNil(AppSettings.storedActiveClickID(forAccount: account, defaults: d))
+        AppSettings.storeActiveClickID(click, forAccount: account, defaults: d)
+        XCTAssertEqual(AppSettings.storedActiveClickID(forAccount: account, defaults: d), click)
+    }
+
+    // The stamp is keyed PER ACCOUNT: storing one account's active Click must not leak to another
+    // account (so a sign-out + sign-in as a different person can never read the wrong context).
+    func test_activeClickIDIsPerAccount() {
+        let d = suite()
+        let accountA = UUID(), accountB = UUID()
+        let clickA = UUID()
+        AppSettings.storeActiveClickID(clickA, forAccount: accountA, defaults: d)
+        XCTAssertEqual(AppSettings.storedActiveClickID(forAccount: accountA, defaults: d), clickA)
+        XCTAssertNil(AppSettings.storedActiveClickID(forAccount: accountB, defaults: d),
+                     "account B must not see account A's active Click")
+    }
+
     func test_micDefaultsToMuted() {
         // A fresh install must never seize the audio channel: muted by default.
         XCTAssertFalse(AppSettings(defaults: suite()).micEnabled)
