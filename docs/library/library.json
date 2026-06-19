@@ -146,6 +146,11 @@
           "file": "docs/diagrams/myclick-build-roadmap.html",
           "title": "myClick build roadmap",
           "desc": "The risk-first v1.0 build sequence in implementation-plan spec order (Carl's decision 2026-06-18: full social stack in spec order). Three phase-bands: the camera that sees faces (Slices 1, 1.5 — built); the Click / v1.0 social foundation (Slices 2-7 — backend, crypto, Clicks + group keys, premises, Mode B, billing — next); and beyond v1.0 (Later + myClick Streaming, gated on the social foundation). Colour encodes build status."
+        },
+        {
+          "file": "docs/diagrams/integration-plan.html",
+          "title": "Backend integration plan",
+          "desc": "How the merged backend + crypto core wire into the camera — today-vs-target, the four seams, and the five-slice build ladder."
         }
       ]
     },
