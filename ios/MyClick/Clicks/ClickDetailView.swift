@@ -60,6 +60,14 @@ struct ClickDetailView: View {
     @State private var confirmArchive = false
     @State private var dangerFailure: String?
 
+    /// The current invite token for this Click, once an admin has generated one (nil = none
+    /// outstanding). Holding it locally lets us flip the Section between "Create" and
+    /// "Share + Revoke" without a refetch. A short-lived, per-screen value — not persisted.
+    @State private var inviteToken: String?
+    /// A failed create / revoke fails loud here (surfaced via the same alert as the danger zone).
+    @State private var inviteFailure: String?
+    @State private var confirmRevoke = false
+
     var body: some View {
         List {
             // INLINE RENAME (house rule): tap the dashed-underlined name to edit in place, no Save
@@ -101,9 +109,7 @@ struct ClickDetailView: View {
                 }
             }
 
-            // Plan 3: Invite section here.
-            // (createInvite → two-link share via myclick://join?code=<token>, plus revoke. The
-            //  wrappers already exist; this slice intentionally ships browse + rename only.)
+            inviteSection
 
             dangerZone
         }
@@ -132,6 +138,48 @@ struct ClickDetailView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(dangerFailure ?? "")
+        }
+        // REVOKE INVITE confirm — honest about the one-sided effect: it stops NEW joins, it does
+        // not remove anyone already in (revocation is forward-only).
+        .confirmationDialog("Revoke this invite?",
+                            isPresented: $confirmRevoke, titleVisibility: .visible) {
+            Button("Revoke", role: .destructive) { runRevoke() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The link stops working, so no one new can join with it. It doesn't remove anyone who already joined.")
+        }
+        // A failed create / revoke fails loud, on its own alert so the message is exact.
+        .alert("Couldn't do that",
+               isPresented: Binding(get: { inviteFailure != nil },
+                                    set: { if !$0 { inviteFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(inviteFailure ?? "")
+        }
+    }
+
+    /// The Invite block — admin-only. Before an invite exists: a single "Create an invite link"
+    /// button. After: a `ShareLink` carrying the two-link message (install placeholder + the
+    /// `myclick://join?code=<token>` app-link) and a "Revoke this invite" button. Founder-voice,
+    /// honest — the link lets someone join this Click *as a member*; it does not opt anyone's
+    /// child in (that's a later, deliberate step). Nothing here for a non-admin.
+    @ViewBuilder private var inviteSection: some View {
+        if isAdmin {
+            Section {
+                if let token = inviteToken {
+                    ShareLink(item: InviteLinks.shareMessage(token: token, clickName: committedName)) {
+                        Label("Share invite", systemImage: "square.and.arrow.up")
+                    }
+                    Button("Revoke this invite", role: .destructive) { confirmRevoke = true }
+                } else {
+                    Button("Create an invite link") { runCreateInvite() }
+                }
+            } header: {
+                Text("Invite")
+            } footer: {
+                Text("Anyone with the link can join this Click as a member. It doesn't bring their children in — opting a child in is a separate step they take themselves.")
+                    .font(.caption)
+            }
         }
     }
 
@@ -203,6 +251,33 @@ struct ClickDetailView: View {
                 dismiss()
             } catch {
                 dangerFailure = "Couldn't archive this Click right now. Try again in a moment."
+            }
+        }
+    }
+
+    /// Mint an invite token (admin-gated RPC) and reveal the Share + Revoke controls. Fails loud —
+    /// a failed create leaves the section on "Create an invite link" and shows a message.
+    private func runCreateInvite() {
+        Task {
+            do {
+                inviteToken = try await Backend.api.createInvite(clickID: clickID)
+                Haptics.tap()
+            } catch {
+                inviteFailure = "Couldn't create an invite. Check your connection and try again."
+            }
+        }
+    }
+
+    /// Revoke the outstanding invite token (admin-gated). On success the section returns to
+    /// "Create an invite link". Fails loud — a failed revoke leaves the token in place and says so.
+    private func runRevoke() {
+        guard let token = inviteToken else { return }
+        Task {
+            do {
+                try await Backend.api.revokeInvite(token: token)
+                inviteToken = nil
+            } catch {
+                inviteFailure = "Couldn't revoke that invite right now. Try again in a moment."
             }
         }
     }
