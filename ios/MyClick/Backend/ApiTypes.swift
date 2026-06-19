@@ -887,8 +887,9 @@ struct FetchAuditLogParams: Encodable, Sendable {
 // MARK: - Family 8 row types (table-returning RPCs)
 
 /// One row of `get_pending_approvals` (0011). `outlierFlag` is a server-side placeholder
-/// (`false`) — outlier scoring is on-device, consistent with no server biometric.
-struct PendingApprovalRow: Decodable, Sendable {
+/// (`false`) — outlier scoring is on-device, consistent with no server biometric. `Equatable` so
+/// `PendingApprovalsModel.State` (which carries `[PendingApprovalRow]`) is `Equatable` for the view.
+struct PendingApprovalRow: Decodable, Sendable, Equatable {
     let optinID: UUID
     let personID: UUID
     let displayName: String
