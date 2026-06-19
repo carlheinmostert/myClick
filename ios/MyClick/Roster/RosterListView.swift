@@ -187,7 +187,7 @@ struct RosterListView: View {
                 .listRowBackground(Color.clear)
             }
         }
-        .navigationTitle("People")
+        .navigationTitle("Family")
         .onAppear(perform: reload)
         // Programmatic push into enrolment. Driven by `startEnrolment` so the gate can sit in front of the
         // navigation — set true either directly (already acknowledged) or by the sheet's "I understand".

@@ -321,7 +321,7 @@ struct ViewfinderView: View {
             } label: {
                 navChip("person.2")
             }
-            .accessibilityLabel("People")
+            .accessibilityLabel("Family")
 
             // "Clicks" entry point (issue #71). Placeholder only — tapping it shows a "coming soon" note rather
             // than opening anything, since no Clicks feature is built yet.
