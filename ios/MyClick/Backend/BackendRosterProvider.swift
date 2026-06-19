@@ -182,14 +182,19 @@ struct BackendRosterProvider {
 
         // (5) Reconstruct [EnrolledPerson]: names from the local id->name bridge, templates from the
         //     decrypted blobs. The name bridge is a DISPLAY lookup only — the recognition templates
-        //     come exclusively from the decrypted backend roster.
+        //     come exclusively from the decrypted backend roster. A person whose every blob was
+        //     malformed reconstructs to ZERO captures, which can never match anything (the Matcher
+        //     scores nothing for a capture-less person); such a person is DROPPED from the recognition
+        //     roster rather than carried as dead weight — fail-closed (they would be obscured anyway,
+        //     and they must not count as a recognised member).
         let nameByID = names.nameByID()
-        let roster: [EnrolledPerson] = decrypted.map { personID, blobs in
-            reconstruct(personID: personID, name: nameByID[personID], blobs: blobs)
+        let roster: [EnrolledPerson] = decrypted.compactMap { personID, blobs -> EnrolledPerson? in
+            let person = reconstruct(personID: personID, name: nameByID[personID], blobs: blobs)
+            return person.captures.isEmpty ? nil : person
         }
-        // A non-empty decrypt could still reconstruct to zero usable people if every blob was the
-        // wrong length (a contract violation) — guard rather than report `.ready` with an empty
-        // roster, so the banner never lies. Fail-closed: empty + the decrypt-failed reason.
+        // A non-empty decrypt could still reconstruct to zero usable people if EVERY person's blobs
+        // were malformed (a contract violation) — report it fail-closed rather than as a `.ready`
+        // empty roster, so the banner never lies.
         guard !roster.isEmpty else { return .empty(.decryptFailed) }
         return RosterSnapshot(roster: roster, outcome: .ready)
     }

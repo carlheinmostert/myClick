@@ -107,9 +107,18 @@ final class BackendRosterProviderTests: XCTestCase {
             XCTAssertFalse(capture.isCorrection)
             XCTAssertNil(capture.variant)
         }
-        // The reconstructed embeddings ARE the decrypted blobs (the templates came from the backend roster).
-        XCTAssertEqual(Set((byID[personA]?.embeddings ?? []).map(\.blob)), [a0, a1])
-        XCTAssertEqual((byID[personB]?.embeddings ?? []).map(\.blob), [b0])
+        // The reconstructed embeddings ARE the decrypted templates (from the backend roster). Compared
+        // by cosine ~1.0, not byte-exact blobs: Embedding(blob:) L2-normalises, so the recovered vector
+        // points the SAME direction as its source blob (cosine 1.0) even if the bytes shift by a ULP —
+        // and cosine direction is exactly what the Matcher consumes.
+        func matchesSomeSource(_ recovered: Embedding, _ sources: [Data]) -> Bool {
+            sources.contains { recovered.cosineSimilarity(to: Embedding(blob: $0)) > 0.9999 }
+        }
+        for e in (byID[personA]?.embeddings ?? []) {
+            XCTAssertTrue(matchesSomeSource(e, [a0, a1]), "personA's recovered templates are their decrypted blobs")
+        }
+        XCTAssertTrue(matchesSomeSource(byID[personB]!.embeddings[0], [b0]),
+                      "personB's recovered template is their decrypted blob")
     }
 
     /// A person the decrypt names by id but the local cache does NOT name gets a neutral, non-blank
