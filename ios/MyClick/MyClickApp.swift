@@ -141,6 +141,12 @@ struct MyClickApp: App {
                 // fit, and a placed manual mask's outline + handles can be screenshotted + real-tapped. Gated by
                 // `-LightTableRepro`.
                 LightTableReproHarness()
+            } else if ClicksBrowseRig.isActive {
+                // The Clicks-browse visual rig (Plan 2): mounts the REAL ClicksListView with a fake
+                // ClicksReadApi returning a few sample Clicks, so the list / create / detail screens can
+                // be screenshotted on the camera-less sim (production lacks list_my_clicks). Gated by
+                // `-ClicksBrowseRig`.
+                ClicksBrowseRig()
             } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {
                 // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
                 // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.

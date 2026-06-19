@@ -6,7 +6,20 @@ import SwiftUI
 /// in structure + house style: a single `List`, monochrome (state via words/weight, never
 /// colour), founder-voice copy honest about what this slice does and doesn't do.
 struct ClicksListView: View {
-    @StateObject private var model = ClicksListModel()
+    @StateObject private var model: ClicksListModel
+
+    init() {
+        _model = StateObject(wrappedValue: ClicksListModel())
+    }
+
+    #if DEBUG
+    /// Seed the view with a preconstructed model — used by the camera-less Clicks browse rig to
+    /// render the real list against a fake `ClicksReadApi` (production lacks `list_my_clicks`, so
+    /// the live list can't fetch real data on the sim). DEBUG-only; the production init is untouched.
+    init(model: ClicksListModel) {
+        _model = StateObject(wrappedValue: model)
+    }
+    #endif
 
     var body: some View {
         List {
