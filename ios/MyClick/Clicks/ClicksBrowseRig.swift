@@ -16,12 +16,17 @@ struct ClicksBrowseRig: View {
     }
 
     @StateObject private var model = ClicksListModel(api: FakeBrowseApi())
+    /// `ClickDetailView` (pushed from the list) reads `@EnvironmentObject AuthSessionModel` for the
+    /// opt-in sheet's account id, so the rig provides one (its account id stays nil — the rig only
+    /// screenshots the browse + detail chrome, not the live opt-in).
+    @StateObject private var session = AuthSessionModel()
 
     var body: some View {
         NavigationStack {
             ClicksListView(model: model)
                 .tint(.white)
         }
+        .environmentObject(session)
     }
 }
 

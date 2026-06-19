@@ -193,6 +193,19 @@ struct MyClickApp: App {
                 // renders camera-less and the real distribute-then-admit orchestration runs against
                 // succeeding fakes (production lacks migration 0017). Gated by `-PendingMembersRig`.
                 PendingMembersRig()
+            } else if OptInChildRig.isActive {
+                // The CROSS-CLICK OPT-IN consent rig: mounts the REAL OptInChildView with fake crypto +
+                // opt-in collaborators, so the child picker, consent copy, read-back gate, and Accept
+                // render camera-less and the real recover → opt-in → wrap orchestration runs against
+                // succeeding fakes (the live crypto round-trip needs staging-branch RPCs). Gated by
+                // `-OptInChildRig`.
+                OptInChildRig()
+            } else if OptInApprovalsRig.isActive {
+                // The ADMIN APPROVALS rig: mounts the REAL PendingApprovalsSection for an admin Click
+                // with two named pending opt-ins seeded, so the approvals list + per-row Approve/Reject
+                // renders camera-less and the real approve/reject runs against succeeding fakes. Gated
+                // by `-OptInApprovalsRig`.
+                OptInApprovalsRig()
             } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {
                 // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
                 // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.

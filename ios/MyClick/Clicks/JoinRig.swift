@@ -59,6 +59,8 @@ struct InviteSectionRig: View {
                             isAdmin: true, memberCount: 27,
                             seededInviteToken: "11111111-1111-1111-1111-111111111111")
         }
+        // ClickDetailView reads @EnvironmentObject AuthSessionModel (the opt-in sheet's account id).
+        .environmentObject(AuthSessionModel())
     }
 }
 
