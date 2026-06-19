@@ -223,6 +223,11 @@
           "file": "docs/adr/0009-front-camera-preview-only-mirroring-and-enrolment-quality-instrumentation.md",
           "title": "ADR 0009 — Front-camera preview-only mirroring + enrolment-quality instrumentation",
           "desc": "Front camera now mirrors only the live PREVIEW; stored/embedded frames (Mode-A still, enrolment crop/embedding/sidecar/snapshot) are TRUE orientation, produced by flip-then-re-detect. Forward-only: existing front-camera enrolments are stale and need re-enrolment (a flip is not a MobileFaceNet isometry). Supersedes the front-camera mirror of ADR-0002. Adds dev-only enrolment-quality instrumentation (per-capture eyesAligned, SetQuality.cohesion) — gate deferred until calibrated on post-#287 bench data. PROTOCOL.md unchanged. #287/#282, PR #289."
+        },
+        {
+          "file": "docs/adr/0010-enrolment-write-idempotency-resumable-partial-failure-safe-writes.md",
+          "title": "ADR 0010 — Enrolment write idempotency (phone-owned person id)",
+          "desc": "The enrolment backend write is a non-atomic sequence of RPCs; a partial failure left an ORPHAN person and a retry minted a DUPLICATE (observed on device). Fix: the PHONE owns the person id and create_person becomes idempotent on it (create-or-resume, guardian-gated against hijack), which — since every other step is already idempotent on the person id — makes the whole write resumable and retry-safe. Two shaping facts: the roster is gated on the APPROVED opt-in (the last step), so a half-written person is invisible to recognition (benign blast radius), and create_person was the ONLY non-idempotent step. Cleanup sweep deferred to the read-RPC work (#320). Future hardening (not built): atomic make-live RPC; model-upgrade re-embed versioning. create_person signature change + Swift caller update; local reconcilePersonID becomes unnecessary. PROTOCOL §4.9 + data-model §7.3/§7.5 updated."
         }
       ]
     },

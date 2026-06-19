@@ -197,13 +197,15 @@ Notation: `[P]` marks a protocol-port function (opaque ciphertext and IDs only, 
 
 | Function | Effect |
 |----------|--------|
-| `create_person(display_name, is_self, age_band)` | Mints a `Person` plus the caller's `primary` `Guardianship` |
+| `create_person(id, display_name, is_self, age_band)` | Mints a `Person` (under the **client-supplied `id`**) plus the caller's `primary` `Guardianship`. **Idempotent on `id`**: create-or-resume |
 | `propose_guardian(person_id, account_id)` `[2]` | Proposes adding a co-parent |
 | `accept_guardian(person_id)` `[2]` | The proposed co-parent accepts |
 | `update_person(person_id, ...)` | Renames or updates age band |
 | `reenroll_person(person_id)` | Supersedes stale templates (new ciphertext stored via family 6) |
 | `handover_person(person_id, new_account_id)` `[2]` | Age-16 primary-guardianship re-point |
 | `set_biometric_pause(person_id, reason)` | Co-parent claim pause (v1: support-triggered) |
+
+**The client owns the person id; the enrolment write is idempotent and resumable.** The enrolment backend write is a non-atomic sequence of RPCs (`create_person` → `store_embedding` × N → `put_content_key_wraps` → `fetch_my_group_key_wraps` → `put_content_key_wraps` → `opt_in_person` → `approve_optin`). To make that sequence safe to retry, the **client generates the person UUID** (it already holds the local `EnrolledPerson.id`) and passes it to `create_person`, which is **idempotent on that id**: if the id does not exist it creates the person and the caller's primary guardianship; if it exists and the caller is a guardian it is a no-op returning the same id (the resume path); if it exists and the caller is *not* a guardian it is rejected (no id hijack). Because every downstream step is already idempotent on the person id (`store_embedding` upserts on `(person_id, template_index)`; `put_content_key_wraps` upserts; `opt_in_person`/`approve_optin` are idempotent), making `create_person` idempotent makes the **whole write resumable**: a retry finishes the *same* person, never a duplicate, and there is no client↔server id reconciliation because the local id *is* the server id. This is recorded in [ADR-0010](adr/0010-enrolment-write-idempotency-resumable-partial-failure-safe-writes.md). A scheduled cleanup sweep of persons with no approved opt-in older than a few minutes (abandoned/failed enrolments) lands with the read-RPC work ([#320](https://github.com/carlheinmostert/myClick/issues/320)); it is hygiene, not safety, because a half-written person is already invisible to recognition (see §7.5).
 
 ### 7.4 Family 3 — Click and membership
 
@@ -230,6 +232,8 @@ Notation: `[P]` marks a protocol-port function (opaque ciphertext and IDs only, 
 | `reject_optin(optin_id, reason)` | Admin rejects |
 | `opt_out_person(click_id, person_id)` | Triggers rotation plus wrap removal |
 | `event_exclude_person(premises_id, person_id)` | Per-child event opt-out |
+
+**The roster is gated on the *approved* opt-in — which is the partial-write safety property.** `fetch_roster_ciphertext` (§7.7) returns only persons whose opt-in `state = 'approved'`, and the make-live opt-in (`opt_in_person` then `approve_optin`) is the **last** step of the enrolment write (§7.3). So a person whose write failed before those steps has no approved opt-in and is **invisible to recognition** — the camera never sees a half-written person, and it cannot cause a wrong match or a leak. This is the same gate as the school consent flow: *pending means not in the roster*, whether the pending state is because an admin has not yet approved or because the write did not finish. The blast radius of a partial enrolment write is therefore junk rows and (absent idempotency) duplicates — never unsafe recognition. See [ADR-0010](adr/0010-enrolment-write-idempotency-resumable-partial-failure-safe-writes.md).
 
 ### 7.6 Family 5 — Premises
 
