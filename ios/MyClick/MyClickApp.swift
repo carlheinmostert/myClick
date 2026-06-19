@@ -32,10 +32,16 @@ struct MyClickApp: App {
                             try await session.refreshAndProvision()
                         } catch {
                             // Fail loud: the provisioning failure is already published to
-                            // `session.provisioning` (shown verbatim in SignInView); the
-                            // handshake/provisioning error is also logged here. Never
+                            // `session.provisioning` (mapped to a public message in SignInView);
+                            // the handshake/provisioning error is also logged here. Never
                             // swallowed silently, never crashes the app.
-                            print("[Auth] magic-link callback / provisioning failed for \(url): \(error)")
+                            //
+                            // SECURITY: never log `url`. The magic-link callback URL carries the
+                            // Supabase access/refresh tokens in its query — logging it would leak
+                            // live credentials into the device console, Xcode logs, and crash
+                            // reports. Log the error only (the full technical detail goes to the
+                            // private auth log via AuthDiagnostics).
+                            AuthDiagnostics.log.error("magic-link callback / provisioning failed: \(error.localizedDescription, privacy: .private)")
                         }
                     }
                 }

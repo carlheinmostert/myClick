@@ -39,7 +39,8 @@ final class AuthSessionModel: ObservableObject {
         case provisioning
         /// Done: the account row exists and the identity public key is published.
         case provisioned
-        /// Failed loud — the message is shown verbatim and never swallowed.
+        /// Failed loud — carries a short, public-facing message (mapped via `AuthDiagnostics`,
+        /// not the raw error) that the UI shows; the full technical error is logged privately.
         case failed(String)
     }
 
@@ -78,8 +79,10 @@ final class AuthSessionModel: ObservableObject {
     ///   * publishes the in-flight / success / failure state to ``provisioning`` for the UI;
     ///   * runs `AccountProvisioner.ensureProvisioned` (bootstrap keys → `create_account`),
     ///     which is itself idempotent — safe to call on every sign-in;
-    ///   * on error, records `.failed(message)` (shown verbatim) and **rethrows** so the
-    ///     calling view's own status line shows it too. Nothing is swallowed.
+    ///   * on error, records `.failed(message)` — a short, public-facing message (the full
+    ///     technical error is logged privately via `AuthDiagnostics`, never the raw text in the
+    ///     UI) — and **rethrows** so the calling view's own status line shows it too. Nothing is
+    ///     swallowed.
     ///
     /// - Throws: any error from key bootstrap or the `create_account` RPC.
     func refreshAndProvision() async throws {
@@ -94,7 +97,10 @@ final class AuthSessionModel: ObservableObject {
             _ = try await provisioner.ensureProvisioned(accountID: accountID, authRef: authRef)
             provisioning = .provisioned
         } catch {
-            provisioning = .failed(error.localizedDescription)
+            // Fail loud, but show a curated message — never the raw error, which can name RPCs,
+            // internal field names, or SQL. `AuthDiagnostics` logs the full technical error
+            // privately for diagnosis and returns the public-facing line.
+            provisioning = .failed(AuthDiagnostics.userFacingMessage(for: error, context: .provisioning))
             throw error
         }
     }

@@ -268,7 +268,12 @@ struct SignInView: View {
             // Idempotent and fail-loud: an error here surfaces in this same status line.
             try await session.refreshAndProvision()
         } catch {
-            signInStatus = StatusLine(text: error.localizedDescription, isError: true)
+            // Fail loud, public-facing: a curated message in the UI; the full technical error
+            // is logged privately (never the raw text, which can name backend internals).
+            signInStatus = StatusLine(
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .signIn),
+                isError: true
+            )
         }
     }
 
@@ -294,7 +299,10 @@ struct SignInView: View {
                 )
             }
         } catch {
-            signInStatus = StatusLine(text: error.localizedDescription, isError: true)
+            signInStatus = StatusLine(
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .createAccount),
+                isError: true
+            )
         }
     }
 
@@ -311,7 +319,10 @@ struct SignInView: View {
             try await Backend.auth.signIn(email: address)
             signInStatus = StatusLine(text: "Check your email for a sign-in link.", isError: false)
         } catch {
-            signInStatus = StatusLine(text: error.localizedDescription, isError: true)
+            signInStatus = StatusLine(
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .signIn),
+                isError: true
+            )
         }
     }
 
@@ -329,7 +340,10 @@ struct SignInView: View {
             newPassword = ""
             accountStatus = StatusLine(text: "Password saved. You can use it to sign in next time.", isError: false)
         } catch {
-            accountStatus = StatusLine(text: error.localizedDescription, isError: true)
+            accountStatus = StatusLine(
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .setPassword),
+                isError: true
+            )
         }
     }
 
@@ -343,7 +357,10 @@ struct SignInView: View {
             try await Backend.auth.signOut()
             await session.refresh()
         } catch {
-            accountStatus = StatusLine(text: error.localizedDescription, isError: true)
+            accountStatus = StatusLine(
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .signOut),
+                isError: true
+            )
         }
     }
 }
