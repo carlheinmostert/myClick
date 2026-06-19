@@ -168,6 +168,11 @@ final class RosterStore {
         }
     }
 
+    // NOTE: `reconcilePersonID(from:to:)` was removed when the phone took ownership of the person
+    // id (migration 0013). The backend no longer mints a fresh canonical id, so the local roster
+    // record and the backend records already share one id (the client-generated `EnrolledPerson.id`)
+    // — there is nothing to reconcile after the enrolment write.
+
     func rename(_ id: UUID, to name: String) throws {
         try queue.sync {
             guard let i = people.firstIndex(where: { $0.id == id }) else { return }

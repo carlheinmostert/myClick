@@ -37,6 +37,11 @@ final class MockKeyDistributionApi: KeyDistributionApi {
     var rosterRows: [RosterCiphertextRow] = []
     var groupKeyRows: [GroupKeyWrapRow] = []
 
+    /// When set, every `distributeGroupKey` throws this BEFORE recording the call — to exercise
+    /// the group-key-distribution fail-loud path (mirrors `MockClickApi.errorToThrow`). Default
+    /// `nil` leaves the happy path untouched, so other suites that share this mock are unaffected.
+    var distributeGroupKeyError: Error?
+
     @discardableResult
     func storeEmbedding(
         personID: UUID, templateIndex: Int, ciphertextBase64: String, modelVersion: String
@@ -55,6 +60,7 @@ final class MockKeyDistributionApi: KeyDistributionApi {
 
     @discardableResult
     func distributeGroupKey(clickID: UUID, version: Int, memberWraps: [MemberWrap]) async throws -> UUID {
+        if let distributeGroupKeyError { throw distributeGroupKeyError }
         distributedGroupKeys.append((clickID, version, memberWraps))
         return UUID()
     }

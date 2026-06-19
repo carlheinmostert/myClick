@@ -77,8 +77,9 @@ final class AuthService {
     ///
     /// Unlike ``signIn(email:)`` (magic link), this needs no email round-trip: on success a
     /// `Session` exists immediately and subsequent RPC calls are authenticated. Wrong
-    /// password / unknown account / unconfirmed email surface as a thrown error whose
-    /// `localizedDescription` the UI shows verbatim — no silent fallback.
+    /// password / unknown account / unconfirmed email surface as a thrown error — fail-loud,
+    /// no silent fallback. The UI maps it to a short public message via `AuthDiagnostics` and
+    /// logs the full technical error privately (it never shows the raw `localizedDescription`).
     func signInPassword(email: String, password: String) async throws {
         try await client.auth.signIn(email: email, password: password)
     }
@@ -97,7 +98,8 @@ final class AuthService {
     ///
     /// We branch on the presence of a session in the `AuthResponse` (not on a thrown error):
     /// the confirmation-email case is an expected outcome, not a failure, so it is not
-    /// exception-driven. Only genuine errors throw, and their message is surfaced as-is.
+    /// exception-driven. Only genuine errors throw; the UI surfaces a short public message via
+    /// `AuthDiagnostics` (the full technical error is logged privately, never shown as-is).
     @discardableResult
     func signUpPassword(email: String, password: String) async throws -> SignUpOutcome {
         let response = try await client.auth.signUp(email: email, password: password)

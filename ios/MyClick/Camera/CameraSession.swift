@@ -589,9 +589,9 @@ final class CameraSession: NSObject {
                 // Surface it loudly (project rule: no silent fallbacks) so the owner can show an error
                 // state instead of waiting forever on frames that never come. The delegate is the
                 // load-bearing fail-loud signal (drives the `.noInput` UI); the assertion is a developer
-                // trap, suppressed only under XCTest where the camera-less Simulator host would otherwise
-                // crash the whole test run on launch.
-                if !isRunningUnderXCTest {
+                // trap, suppressed under XCTest AND on any interactive Simulator (both camera-less hosts
+                // where it would otherwise crash on launch). The real-device path keeps the assert.
+                if !isRunningUnderXCTest && !SimRig.active {
                     assertionFailure("CameraSession could not attach a video input for the requested position")
                 }
                 delegate?.cameraSessionDidFailInput(self)
@@ -610,8 +610,9 @@ final class CameraSession: NSObject {
     /// still has a working camera or is mid-retry (no false `.noInput`).
     private func announceInputFailure(for _: AVCaptureDevice.Position) {
         // The delegate is the load-bearing fail-loud signal; the assertion is a developer trap suppressed
-        // under XCTest (the camera-less Simulator host would otherwise crash the test run on launch).
-        if !isRunningUnderXCTest {
+        // under XCTest AND on any interactive Simulator (both camera-less hosts where it would otherwise
+        // crash on launch). The real-device path keeps the assert.
+        if !isRunningUnderXCTest && !SimRig.active {
             assertionFailure("CameraSession could not attach a video input for the requested position")
         }
         delegate?.cameraSessionDidFailInput(self)

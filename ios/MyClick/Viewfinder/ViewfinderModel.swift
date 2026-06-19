@@ -142,6 +142,29 @@ final class ViewfinderModel: NSObject, ObservableObject {
     private let pipelineLock = NSLock()
     private let rosterLock = NSLock()
     private var rosterSnapshot: [EnrolledPerson] = []
+    /// Builds the recognition roster from the DECRYPTED BACKEND roster (Slice 3) — the camera now
+    /// recognises the people opted into the active Click by decrypting their templates on-device with
+    /// the Secure Enclave identity key + held group keys, NOT by reading the local plaintext roster.
+    /// Fail-closed throughout: every failure (signed out, no active Click, decrypt throws — e.g. the
+    /// simulator's software-key unwrap failure — or an empty roster) yields an EMPTY snapshot
+    /// (everyone obscured) and a loud banner; the local plaintext roster is NEVER read for recognition
+    /// templates. The local `store` is still WRITTEN by enrolment's dual-write and is read here ONLY as
+    /// the id -> display-name bridge (the names are not in the roster ciphertext).
+    private let backendRoster: BackendRosterProvider
+    /// The fail-closed banner copy for the viewfinder, or `nil` when the recognition roster loaded
+    /// normally. Set on the main thread by `refreshRoster()` from the provider's outcome: a non-nil
+    /// value means recognition is degraded (everyone is obscured) and the viewfinder must say so
+    /// loudly — never a silent fail. Founder-voice, plain English.
+    /// NOTE: RETAINED ONLY for the Slice-3 banner test contract (`ViewfinderModelTests`). The VIEW now
+    /// renders from `rosterOutcome` via `nudge(for:)`; this derived String is no longer read by the UI.
+    @Published private(set) var rosterUnavailableBanner: String?
+    /// The RAW roster outcome behind the banner/card (Slice 4). The thin-banner String above is the
+    /// derived form the transient capsule reads; this is the richer value the soft-gate CARD is built
+    /// from (`nudge(for:)`), so a DURABLE outcome (signed out / empty roster / no active Click) can
+    /// show an honest card with one founder-voice line and one CTA, while the TRANSIENT outcome stays
+    /// the thin auto-fading banner. Set on the main thread by `refreshRoster()`; defaults to `.signedOut`
+    /// (the cold pre-sign-in state) so the card is honest from launch until the first decrypt lands.
+    @Published private(set) var rosterOutcome: BackendRosterProvider.RosterOutcome = .signedOut
     /// THE single saved/review-path obscurer (the real person-segmentation cutout), used to render each
     /// capture's obscured image EXACTLY ONCE per shot (ADR-0008 follow-on a). That one render is reused for
     /// BOTH the Light Table pocket blob AND the round light box thumbnail — the pocket write no longer
@@ -237,8 +260,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     @MainActor
     init(threshold: Double = RecognitionConfig.default.matchThreshold,
          store: RosterStore = RosterStore.production(),
+         backendRoster: BackendRosterProvider? = nil,
          shutterFeedback: ShutterFeedbackFiring = SystemShutterFeedback()) {
         self.store = store
+        // Slice 3: the recognition roster comes from the decrypted backend roster, with the local
+        // `store` used only as the id -> name bridge. Default to the production provider over the same
+        // store; tests inject a double. (Resolved in the body, not the parameter default, because the
+        // default needs `store`, which a default expression can't reference.)
+        self.backendRoster = backendRoster ?? BackendRosterProvider.production(store: store)
         self.shutterFeedback = shutterFeedback
         (self.processor, self.capturePipeline) = Self.buildPipelines(threshold: threshold,
                                                                      minFaceRatio: Self.currentMinFaceRatio())
@@ -310,14 +339,21 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
         super.init()
         // The teach -> live-roster-refresh hook (finding 9): the viewfinder + capture pipeline must see a
-        // corrected template on the very next frame/shot. `refreshRoster()` is lock-guarded, so firing it
-        // from the main-actor identify path is safe alongside the camera queue's readers.
-        teachRelay.handler = { [weak self] in self?.refreshRoster() }
+        // corrected template on the very next frame/shot. `refreshRoster()` is now async (it decrypts the
+        // backend roster), lock-guarded, so firing it in a detached Task from the main-actor identify path
+        // is safe alongside the camera queue's readers. (Slice 3 caveat: a local-only "Who is this?"
+        // correction is not yet dual-written to the backend, so this refresh re-reads the backend roster —
+        // dual-writing corrections is a later slice; the hook stays so the refresh fires at the right time.)
+        teachRelay.handler = { [weak self] in Task { await self?.refreshRoster() } }
         camera.delegate = self
         // Mirror the camera's switching flag into our @Published so the flip button can disable while a
         // switch is in flight (issue #4). The callback is delivered on the main thread by CameraSession.
         camera.onSwitchingChanged = { [weak self] value in self?.isSwitching = value }
-        refreshRoster()
+        // Seed the recognition roster from the decrypted backend roster (Slice 3) off the init path. On a
+        // cold launch the auth session + crypto are bootstrapped asynchronously (MyClickApp's launch task),
+        // so this first fetch may land fail-closed (empty + banner) until that completes and a foreground /
+        // sign-in trigger re-fetches; that is the correct fail-closed behaviour, never a local-roster read.
+        Task { await refreshRoster() }
         startObservingOrientation()
         // Reflect the persistent Light Table count on the viewfinder pill from launch, and keep it live
         // as the table changes (keep / shred / develop): the pocket is the source of truth, not the
@@ -501,10 +537,115 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
     }
 
-    /// Re-snapshot the roster (call after enrolment changes it).
-    func refreshRoster() {
-        let r = store.all()
-        rosterLock.lock(); rosterSnapshot = r; rosterLock.unlock()
+    /// Re-snapshot the recognition roster from the DECRYPTED BACKEND roster (Slice 3). Call after a
+    /// sign-in, on app foreground, and after an enrolment opt-in. The camera now recognises the people
+    /// opted into the active Click by decrypting their templates on-device with the Secure Enclave
+    /// identity key + held group keys — it no longer reads the local plaintext roster for recognition.
+    ///
+    /// FAIL-CLOSED: the provider folds EVERY failure (signed out, no active Click, decrypt throws — the
+    /// simulator's software-key unwrap failure lands here — or an empty roster) into an EMPTY snapshot,
+    /// so on any failure the camera obscures everyone; the local plaintext roster is NEVER read for
+    /// recognition templates. The snapshot FILL is the only thing that changed in Slice 3 — the
+    /// `rosterLock` snapshot mechanism, `currentRoster()`, and the Matcher's consumption are unchanged.
+    /// The provider's outcome drives a loud, non-blocking banner so the degraded state is visible.
+    ///
+    /// Async because the decrypt is an async Storage-Port round-trip; it hops to the main actor to
+    /// publish the banner and takes `rosterLock` for the snapshot write (the same lock the camera-queue
+    /// reader takes), so it is safe to call alongside the frame callback.
+    func refreshRoster() async {
+        let snapshot = await backendRoster.currentRoster()
+        rosterLock.lock(); rosterSnapshot = snapshot.roster; rosterLock.unlock()
+        let banner = Self.banner(for: snapshot.outcome)
+        await MainActor.run {
+            self.rosterUnavailableBanner = banner
+            // Publish the raw outcome too (Slice 4): the soft-gate CARD reads this richer value via
+            // `nudge(for:)`, so a durable outcome shows an honest card + CTA while the transient one
+            // stays the thin banner. The two never disagree — both derive from the SAME outcome.
+            self.rosterOutcome = snapshot.outcome
+        }
+    }
+
+    /// The loud, non-blocking viewfinder banner for a fail-closed roster outcome, or `nil` when the
+    /// roster loaded normally (`.ready`). Founder-voice, plain English — honest that everyone is
+    /// blurred while the Click roster can't be reached. A pure mapping so it is unit-testable.
+    static func banner(for outcome: BackendRosterProvider.RosterOutcome) -> String? {
+        switch outcome {
+        case .ready:          return nil
+        case .signedOut:      return "Sign in to recognise your Click — everyone's blurred until then."
+        case .noActiveClick:  return "No active Click yet — everyone's blurred."
+        case .decryptFailed:  return "Can't reach your Click right now — everyone's blurred to be safe."
+        case .emptyRoster:    return "No one's in your Click yet — everyone's blurred."
+        }
+    }
+
+    // MARK: - Soft-gate nudge (Slice 4) — honest CARD for durable states, thin banner for the transient one
+
+    /// What the soft-gate surface should show for a fail-closed roster outcome — the PURE mapping the
+    /// view renders (unit-tested across all five outcomes). Carl's locked choice: the DURABLE outcomes
+    /// (signed out, empty roster, no active Click) become a restrained honest CARD low on screen with ONE
+    /// founder-voice line + ONE clear button; the TRANSIENT outcome (decrypt failed — also the permanent
+    /// simulator state) stays the thin auto-fading banner with no button; `.ready` shows nothing.
+    struct NudgeState: Equatable {
+        /// How the nudge is surfaced. `.card` = the honest card with a CTA; `.banner` = the thin
+        /// auto-fading capsule (no CTA); `.none` = nothing (the healthy `.ready` state).
+        enum Style: Equatable { case card, banner, none }
+
+        /// What the card's one button does. Each maps to the only HONEST paths to recognition (there is
+        /// no Clicks create/join feature yet — issue #71): sign in, enrol someone, or re-run provisioning.
+        enum Action: Equatable {
+            /// Navigate to the sign-in screen (signed out).
+            case signIn
+            /// Navigate to the People screen, which owns the enrol entry point (empty roster).
+            case enrol
+            /// Re-run provisioning then re-fetch the roster (provisioning incomplete — rare).
+            case retry
+        }
+
+        /// The card's single call to action: a button label + the action it performs. `nil` for the
+        /// transient banner and the healthy state.
+        struct CTA: Equatable {
+            let label: String
+            let action: Action
+        }
+
+        let style: Style
+        /// The founder-voice line. Empty only when `style == .none`.
+        let message: String
+        /// The single CTA, present only on a `.card`.
+        let cta: CTA?
+
+        static let none = NudgeState(style: .none, message: "", cta: nil)
+    }
+
+    /// The PURE soft-gate mapping (Slice 4): a roster outcome -> the nudge surface to show. Founder voice,
+    /// honest that everyone is blurred while recognition is degraded. Unit-tested across every outcome.
+    static func nudge(for outcome: BackendRosterProvider.RosterOutcome) -> NudgeState {
+        switch outcome {
+        case .ready:
+            return .none
+        case .signedOut:
+            return NudgeState(
+                style: .card,
+                message: "Everyone's blurred until you sign in — then myClick recognises your people.",
+                cta: .init(label: "Sign in", action: .signIn))
+        case .emptyRoster:
+            return NudgeState(
+                style: .card,
+                message: "No one's in your Click yet — enrol someone so myClick can recognise them.",
+                cta: .init(label: "Enrol someone", action: .enrol))
+        case .noActiveClick:
+            return NudgeState(
+                style: .card,
+                message: "Still setting up your Click — everyone's blurred until it's ready.",
+                cta: .init(label: "Try again", action: .retry))
+        case .decryptFailed:
+            // The TRANSIENT outcome (also the permanent simulator state): the thin auto-fading banner,
+            // no button — there's nothing the user can DO about a momentary can't-reach-the-Click.
+            return NudgeState(
+                style: .banner,
+                message: "Can't reach your Click right now — everyone's blurred to be safe.",
+                cta: nil)
+        }
     }
 
     private func currentRoster() -> [EnrolledPerson] {

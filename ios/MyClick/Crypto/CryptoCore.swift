@@ -49,6 +49,16 @@ final class CryptoCore {
         return VaultCryptoService(vaultKey: vaultKey)
     }
 
+    /// The account's **own** identity public key, as a CryptoKit wrap target (§3.1). This is
+    /// the already-bootstrapped key — it is never re-minted here; `bootstrap()` must have run
+    /// first (the provisioner calls it before this). Returned so the group-key ratchet can
+    /// wrap the Click group key under self when self is the sole initial member (Slice 1).
+    /// Throws `notBootstrapped` if called before `bootstrap()` — fail loud, never a fresh key.
+    func ownIdentityPublicKey() throws -> P256.KeyAgreement.PublicKey {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        return identityKey.publicKey
+    }
+
     /// Enrol an owned person: seal their whole template set under ONE fresh content key
     /// (§4.3, §6.3), wrap that content key under the vault key, and push the opaque
     /// ciphertexts + the single wrap across the Storage Port (§4.1 steps 7–8). The
@@ -57,9 +67,17 @@ final class CryptoCore {
     /// The caller is responsible for the §4.6 zeroing of the in-memory plaintext templates
     /// after this returns (the crops/embeddings are the enrolment session's, not the
     /// crypto core's, to hold).
+    ///
+    /// Returns the person's **vault-wrapped content key** — the owner-private wrap the server
+    /// also stored. A caller that immediately opts the same person into a Click (Slice 2's
+    /// enrol-and-opt-in dual write) passes this straight to `optInOwnedPerson(...)` so the
+    /// `.group` wrap is the SAME content key, never a re-minted one — "one embedding, many
+    /// locks" (§3 / §6.3). `@discardableResult` so existing callers that only enrol are
+    /// unaffected.
+    @discardableResult
     func enrolOwnedPerson(
         personID: UUID, templates: [Data], modelVersion: String
-    ) async throws {
+    ) async throws -> Data {
         let sealed = try vaultCrypto().sealTemplateSet(templates)
         try await storagePort.storeOwnedTemplateSet(
             personID: personID,
@@ -71,6 +89,45 @@ final class CryptoCore {
         // The owner-side vault wrap stored here is unchanged; only the outer group wrap is
         // added. The content key is recovered from this vault wrap at opt-in time, so it is
         // never re-minted — "one embedding, many locks" (§3 / §6.3).
+        return sealed.wrappedContentKey
+    }
+
+    /// The newest Click group-key version this account currently holds for `clickID`, or `nil`
+    /// when it holds none (PROTOCOL.md §7.3). Recovers the held versions with the account's own
+    /// bootstrapped identity key — the private half performs the ECDH on the Secure Enclave —
+    /// and returns the highest-generation one (the live version a removed member cannot have).
+    ///
+    /// This is the held-group-key fetch the guardian opt-in needs: the active Click's group-key
+    /// version under which a freshly-enrolled owned person's content key is re-wrapped, so the
+    /// person enters the Click's recognition roster. `bootstrap()` must have run first (the
+    /// account's identity key is required); throws `notBootstrapped` otherwise — fail loud.
+    func heldGroupKeyVersion(forClick clickID: UUID) async throws -> GroupKeyVersionRef? {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        let held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
+        // Prefer the newest generation the member holds (the live one; §7.3 / §9.1).
+        return held.values.max { $0.version < $1.version }
+    }
+
+    /// Decrypt a Click's opted-in roster into the plaintext templates this account matches
+    /// against (PROTOCOL.md §7.3) — the Slice-3 camera read. Recovers the held group keys
+    /// with the account's own bootstrapped identity key (its private half performs the ECDH;
+    /// on a Secure Enclave device the scalar never leaves the chip) and hands back
+    /// `personID -> plaintext 2048-byte template blobs` (in slot order).
+    ///
+    /// This is the camera-roster counterpart of `heldGroupKeyVersion`: the recognition path
+    /// needs the DECRYPTED roster, not just a version ref, and the account's identity key is
+    /// held privately here — so this seam exposes the decrypt without ever surfacing the
+    /// private key. `bootstrap()` must have run first; throws `notBootstrapped` otherwise —
+    /// fail loud, never a fresh key (so a missed bootstrap reads as fail-closed downstream,
+    /// never as an unexpected key that could decrypt the wrong thing).
+    ///
+    /// FAIL-CLOSED: a decrypt this account cannot perform (no held key for a row's version, a
+    /// wrap it cannot open) simply yields no template for that row — a removed member, holding
+    /// only a dead version, recovers nothing (§9.1). The caller owns the §7.3 zeroing of the
+    /// returned plaintext when it is done with it.
+    func decryptRoster(clickID: UUID) async throws -> [UUID: [Data]] {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        return try await groupKeyService().decryptRoster(clickID: clickID, identity: identityKey)
     }
 
     /// The Slice-4 group-key ratchet, bound to the same Storage Port (§6).

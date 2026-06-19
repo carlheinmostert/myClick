@@ -150,6 +150,12 @@ struct SignInView: View {
                     .multilineTextAlignment(.trailing)
             }
 
+            // Slice 0 + Slice 1: the visible proof of the sign-in → RPC → Secure Enclave → RPC
+            // round-trip, then the first-Click + group-key-v1 step. Shows in-flight / success /
+            // fail-loud state, and — once the family Click is ready — the readiness line.
+            provisioningRow
+            clickReadyRow
+
             Button(role: .destructive) {
                 Task { await signOut() }
             } label: {
@@ -160,6 +166,68 @@ struct SignInView: View {
             Text("Signed in")
         } footer: {
             Text("This is your account id — the same id every backend call resolves to. Signing out clears the session on this device.")
+        }
+    }
+
+    /// The Slice-0 provisioning status row. Renders the account-provisioning outcome the
+    /// shared session model publishes: in-flight, the success line
+    /// ("Account provisioned · identity key published"), or a fail-loud error in red. The
+    /// success line stays shown once provisioning has happened, including after Slice 1's
+    /// first-Click step advances the state to `.clickReady`.
+    @ViewBuilder private var provisioningRow: some View {
+        switch session.provisioning {
+        case .idle:
+            EmptyView()
+        case .provisioning:
+            LabeledContent("Provisioning") {
+                HStack(spacing: 6) {
+                    ProgressView()
+                    Text("Publishing identity key…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        case .provisioned, .clickReady:
+            LabeledContent("Provisioning") {
+                Text("Account provisioned · identity key published")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+        case .failed(let message):
+            LabeledContent("Provisioning") {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+    }
+
+    /// The Slice-1 first-Click status row. Sits under the Slice-0 line. Shows the family-Click
+    /// step in flight after provisioning, then the visible "Your family Click is ready" line
+    /// once the Click exists with its group-key v1 held by self. Hidden until provisioning has
+    /// at least reached `.provisioned`; failures surface in the provisioning row above.
+    @ViewBuilder private var clickReadyRow: some View {
+        switch session.provisioning {
+        case .provisioned:
+            LabeledContent("Your Click") {
+                HStack(spacing: 6) {
+                    ProgressView()
+                    Text("Setting up your family Click…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        case .clickReady:
+            LabeledContent("Your Click") {
+                Text("Your family Click is ready")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+        case .idle, .provisioning, .failed:
+            EmptyView()
         }
     }
 
@@ -227,9 +295,16 @@ struct SignInView: View {
         defer { isWorking = false }
         do {
             try await Backend.auth.signInPassword(email: address, password: password)
-            await session.refresh()
+            // Provision the backend account (mint keys + create_account) on every sign-in.
+            // Idempotent and fail-loud: an error here surfaces in this same status line.
+            try await session.refreshAndProvision()
         } catch {
-            signInStatus = StatusLine(text: error.localizedDescription, isError: true)
+            // Fail loud, public-facing: a curated message in the UI; the full technical error
+            // is logged privately (never the raw text, which can name backend internals).
+            signInStatus = StatusLine(
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .signIn),
+                isError: true
+            )
         }
     }
 
@@ -245,7 +320,9 @@ struct SignInView: View {
         do {
             switch try await Backend.auth.signUpPassword(email: address, password: password) {
             case .signedIn:
-                await session.refresh()
+                // A session exists immediately — provision now (same idempotent, fail-loud
+                // step as password sign-in). An error surfaces in this status line.
+                try await session.refreshAndProvision()
             case .confirmationEmailSent:
                 signInStatus = StatusLine(
                     text: "Account created. Check your email to confirm it, then sign in.",
@@ -253,7 +330,10 @@ struct SignInView: View {
                 )
             }
         } catch {
-            signInStatus = StatusLine(text: error.localizedDescription, isError: true)
+            signInStatus = StatusLine(
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .createAccount),
+                isError: true
+            )
         }
     }
 
@@ -270,7 +350,10 @@ struct SignInView: View {
             try await Backend.auth.signIn(email: address)
             signInStatus = StatusLine(text: "Check your email for a sign-in link.", isError: false)
         } catch {
-            signInStatus = StatusLine(text: error.localizedDescription, isError: true)
+            signInStatus = StatusLine(
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .signIn),
+                isError: true
+            )
         }
     }
 
@@ -288,7 +371,10 @@ struct SignInView: View {
             newPassword = ""
             accountStatus = StatusLine(text: "Password saved. You can use it to sign in next time.", isError: false)
         } catch {
-            accountStatus = StatusLine(text: error.localizedDescription, isError: true)
+            accountStatus = StatusLine(
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .setPassword),
+                isError: true
+            )
         }
     }
 
@@ -302,7 +388,10 @@ struct SignInView: View {
             try await Backend.auth.signOut()
             await session.refresh()
         } catch {
-            accountStatus = StatusLine(text: error.localizedDescription, isError: true)
+            accountStatus = StatusLine(
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .signOut),
+                isError: true
+            )
         }
     }
 }

@@ -210,6 +210,75 @@ final class AppSettingsTests: XCTestCase {
     }
     #endif
 
+    // MARK: - Active Click store (Slice 1 — the current recognition context + idempotency stamp)
+
+    // A fresh install has no active Click for any account: an absent key / missing entry reads back
+    // as nil (NOT a zero UUID), which is exactly the "create one" signal the provisioner keys on.
+    func test_activeClickIDDefaultsToNilWhenUnset() {
+        XCTAssertNil(AppSettings.storedActiveClickID(forAccount: UUID(), defaults: suite()))
+    }
+
+    // Storing and reading back the active Click round-trips for the same account, and survives a
+    // fresh read from the same defaults (UserDefaults-backed → survives relaunch).
+    func test_activeClickIDPersistsForAccount() {
+        let d = suite()
+        let account = UUID()
+        let click = UUID()
+        XCTAssertNil(AppSettings.storedActiveClickID(forAccount: account, defaults: d))
+        AppSettings.storeActiveClickID(click, forAccount: account, defaults: d)
+        XCTAssertEqual(AppSettings.storedActiveClickID(forAccount: account, defaults: d), click)
+    }
+
+    // The stamp is keyed PER ACCOUNT: storing one account's active Click must not leak to another
+    // account (so a sign-out + sign-in as a different person can never read the wrong context).
+    func test_activeClickIDIsPerAccount() {
+        let d = suite()
+        let accountA = UUID(), accountB = UUID()
+        let clickA = UUID()
+        AppSettings.storeActiveClickID(clickA, forAccount: accountA, defaults: d)
+        XCTAssertEqual(AppSettings.storedActiveClickID(forAccount: accountA, defaults: d), clickA)
+        XCTAssertNil(AppSettings.storedActiveClickID(forAccount: accountB, defaults: d),
+                     "account B must not see account A's active Click")
+    }
+
+    // MARK: - Local-roster import-done stamp (Slice 4 — one-time legacy import)
+
+    // A fresh install has imported nothing for any account: an absent key / missing entry reads back
+    // as false (NOT crashing), which is exactly the "the import affordance may still show" signal.
+    func test_localRosterImportedDefaultsToFalseWhenUnset() {
+        XCTAssertFalse(AppSettings.hasImportedLocalRoster(forAccount: UUID(), defaults: suite()))
+    }
+
+    // Stamping and reading back the import-done flag round-trips for the same account, and survives a
+    // fresh read from the same defaults (UserDefaults-backed → survives relaunch).
+    func test_localRosterImportedPersistsForAccount() {
+        let d = suite()
+        let account = UUID()
+        XCTAssertFalse(AppSettings.hasImportedLocalRoster(forAccount: account, defaults: d))
+        AppSettings.markLocalRosterImported(forAccount: account, defaults: d)
+        XCTAssertTrue(AppSettings.hasImportedLocalRoster(forAccount: account, defaults: d))
+    }
+
+    // The stamp is keyed PER ACCOUNT: marking one account imported must not leak to another account
+    // (so a sign-out + sign-in as a different person still gets the one-time import offered).
+    func test_localRosterImportedIsPerAccount() {
+        let d = suite()
+        let accountA = UUID(), accountB = UUID()
+        AppSettings.markLocalRosterImported(forAccount: accountA, defaults: d)
+        XCTAssertTrue(AppSettings.hasImportedLocalRoster(forAccount: accountA, defaults: d))
+        XCTAssertFalse(AppSettings.hasImportedLocalRoster(forAccount: accountB, defaults: d),
+                       "account B must not inherit account A's import-done stamp")
+    }
+
+    // Marking is idempotent — re-marking the same account stays true (a retried/duplicate set is a no-op).
+    func test_localRosterImportedMarkIsIdempotent() {
+        let d = suite()
+        let account = UUID()
+        AppSettings.markLocalRosterImported(forAccount: account, defaults: d)
+        AppSettings.markLocalRosterImported(forAccount: account, defaults: d)
+        XCTAssertTrue(AppSettings.hasImportedLocalRoster(forAccount: account, defaults: d))
+    }
+
     func test_micDefaultsToMuted() {
         // A fresh install must never seize the audio channel: muted by default.
         XCTAssertFalse(AppSettings(defaults: suite()).micEnabled)

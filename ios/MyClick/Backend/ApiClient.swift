@@ -55,12 +55,15 @@ final class ApiClient {
 
     // MARK: - Family 2: Person and enrolment (data-model.md §7.3)
 
-    /// Mint a person plus the caller's `primary` guardianship. Returns the person id.
+    /// Mint a person at the CLIENT-SUPPLIED `id` plus the caller's `primary` guardianship.
+    /// Idempotent on `id` (migration 0013 — the phone owns the person id): first call creates,
+    /// a guardian retry is a no-op, and the returned id always equals the passed `id`, so the
+    /// enrolment write is resumable and a retry never mints a duplicate person.
     @discardableResult
-    func createPerson(displayName: String, isSelf: Bool = false, ageBand: AgeBand = .unknown) async throws -> UUID {
+    func createPerson(id: UUID, displayName: String, isSelf: Bool = false, ageBand: AgeBand = .unknown) async throws -> UUID {
         try await callReturning(
             "create_person",
-            params: CreatePersonParams(displayName: displayName, isSelf: isSelf, ageBand: ageBand)
+            params: CreatePersonParams(id: id, displayName: displayName, isSelf: isSelf, ageBand: ageBand)
         )
     }
 

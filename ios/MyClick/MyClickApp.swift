@@ -23,12 +23,55 @@ struct MyClickApp: App {
                     Task {
                         do {
                             _ = try await Backend.auth.handle(url: url)
-                            // Success: poke the published session so an open Account view
-                            // flips from signed-out to signed-in. `refresh` is @MainActor.
-                            await session.refresh()
+                            // Success: refresh the published session (flips an open Account
+                            // view to signed-in) AND provision the backend account — the
+                            // Slice-0 step (mint keys + create_account), idempotent and run
+                            // on every sign-in seam. `refreshAndProvision` is @MainActor and
+                            // publishes its in-flight/success/failure state to the session
+                            // model, which SignInView renders.
+                            try await session.refreshAndProvision()
+                            // Slice 3 refresh trigger (sign-in): the account is now provisioned with its
+                            // active Click + held group key, so re-decrypt the backend roster to bring the
+                            // camera's recognition set up to date. Fail-closed — never reads the local roster.
+                            await viewfinder.refreshRoster()
                         } catch {
-                            print("[Auth] magic-link callback failed for \(url): \(error)")
+                            // Fail loud: the provisioning failure is already published to
+                            // `session.provisioning` (mapped to a public message in SignInView);
+                            // the handshake/provisioning error is also logged here. Never
+                            // swallowed silently, never crashes the app.
+                            //
+                            // SECURITY: never log `url`. The magic-link callback URL carries the
+                            // Supabase access/refresh tokens in its query — logging it would leak
+                            // live credentials into the device console, Xcode logs, and crash
+                            // reports. Log the error only (the full technical detail goes to the
+                            // private auth log via AuthDiagnostics).
+                            AuthDiagnostics.log.error("magic-link callback / provisioning failed: \(error.localizedDescription, privacy: .private)")
                         }
+                    }
+                }
+                // Restore the persisted auth session AND bootstrap the crypto (identity + vault
+                // keys) on COLD LAUNCH, so the signed-in account is fully live app-wide before the
+                // user does anything — not only after they open Settings/Sign-in. Without this:
+                //   - session.accountID is nil, so enrolment's backend dual-write silently no-ops; and
+                //   - CryptoCore is unbootstrapped, so enrolment's vault-key sealing throws
+                //     `notBootstrapped` before any embedding is stored (vaultCrypto() requires the
+                //     vault key that bootstrap() loads).
+                // refreshAndProvision is idempotent (createAccount/createClick are; bootstrap
+                // loads-or-mints the keys) and publishes any in-flight/failure state to
+                // session.provisioning. Wrapped so a launch-time failure (e.g. offline) is logged,
+                // never crashes the app.
+                .task {
+                    do {
+                        try await session.refreshAndProvision()
+                        // Slice 3 refresh trigger (cold-launch sign-in): once the restored session is
+                        // provisioned and the crypto is bootstrapped, re-decrypt the backend roster so the
+                        // camera recognises the active Click from launch. The model's own init fetch may have
+                        // run before this completed (landing fail-closed); this catches it up. Fail-closed —
+                        // never reads the local plaintext roster.
+                        await viewfinder.refreshRoster()
+                    }
+                    catch {
+                        AuthDiagnostics.log.error("launch provisioning failed: \(error.localizedDescription, privacy: .private)")
                     }
                 }
         }

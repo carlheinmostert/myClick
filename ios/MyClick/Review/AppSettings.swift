@@ -326,6 +326,82 @@ final class AppSettings: ObservableObject {
         defaults.set(try? JSONEncoder().encode(map), forKey: pillRestsKey)
     }
 
+    // MARK: - Active Click (the current recognition context) — Slice 1
+
+    /// The persisted "active Click" id PER ACCOUNT (Slice 1: the single current recognition
+    /// context later slices read). Stored as a `[accountID: clickID]` string→string map under
+    /// one key, so adding a second account never adds another UserDefaults key. Keyed by
+    /// account so the stamp can never bleed across a sign-out + sign-in as a different person.
+    ///
+    /// **This store doubles as the Slice-1 idempotency stamp.** There is no "list my Clicks"
+    /// read RPC yet, so a *stored* active-Click id is how `AccountProvisioner.ensureFirstClick`
+    /// knows it has already minted this account's family Click — and skips creating a second one
+    /// on the next sign-in. This is a v1 BRIDGE, to be replaced by a server-side list-my-clicks
+    /// RPC (backlog): a stored id means "already created"; an absent id means "create one". It
+    /// is deliberately simple and obvious so it cannot silently mask a real divergence — a wrong
+    /// id here surfaces immediately as a missing/incorrect recognition context, not a silent
+    /// fallback (CLAUDE.md "no silent fallbacks").
+    private static let activeClickIDsKey = "activeClickIDsByAccount"
+
+    /// The stored active-Click id for an account, or `nil` if none has been minted yet.
+    /// Absent / un-decodable map, or a missing account entry, reads back as `nil`.
+    static func storedActiveClickID(forAccount accountID: UUID, defaults: UserDefaults = .standard) -> UUID? {
+        guard let map = decodeActiveClickMap(defaults),
+              let raw = map[accountID.uuidString] else { return nil }
+        return UUID(uuidString: raw)
+    }
+
+    /// Persist the active-Click id for an account (the Slice-1 stamp). Patches only this
+    /// account's entry; other accounts' entries are untouched. Idempotent: re-writing the same
+    /// id is a no-op in effect.
+    static func storeActiveClickID(_ clickID: UUID, forAccount accountID: UUID, defaults: UserDefaults = .standard) {
+        var map = decodeActiveClickMap(defaults) ?? [:]
+        map[accountID.uuidString] = clickID.uuidString
+        defaults.set(try? JSONEncoder().encode(map), forKey: activeClickIDsKey)
+    }
+
+    private static func decodeActiveClickMap(_ defaults: UserDefaults) -> [String: String]? {
+        guard let data = defaults.data(forKey: activeClickIDsKey),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
+        return decoded
+    }
+
+    // MARK: - Local-roster import stamp (Slice 4 — the ONE-TIME legacy import)
+
+    /// The set of accounts that have already run the one-time "bring my saved people into my Click"
+    /// import (Slice 4), persisted PER ACCOUNT in the SAME idiom as the active-Click stamp above: a
+    /// JSON-encoded list of account-id strings under a single key, so adding accounts never adds
+    /// UserDefaults keys. Keyed by account so the offer is presented once PER account — a sign-out +
+    /// sign-in as a different person is still offered the import for their own legacy roster.
+    ///
+    /// This stamp is set ONLY on a FULLY-successful import run (nothing failed); a partial-failure run
+    /// leaves it unset so the user can retry the failed remainder (the writer is idempotent on
+    /// `person.id`, so a retry re-sends only what didn't land). It is a plain "already offered + done"
+    /// marker — never a silent fallback: with it set, the affordance simply doesn't appear (the people
+    /// are in the Click), and re-running enrolment + dual-write is the path for anyone added later.
+    private static let importedLocalRosterAccountsKey = "importedLocalRosterAccounts"
+
+    /// Whether the one-time local-roster import has already completed for this account. Absent key /
+    /// missing entry / un-decodable list reads back as `false` (NOT yet imported), so a first run is
+    /// offered the import.
+    static func hasImportedLocalRoster(forAccount accountID: UUID, defaults: UserDefaults = .standard) -> Bool {
+        decodeImportedAccounts(defaults).contains(accountID.uuidString)
+    }
+
+    /// Stamp the one-time local-roster import as done for this account. Patches only this account's
+    /// entry; other accounts' entries are untouched. Idempotent: re-marking is a no-op in effect.
+    static func markLocalRosterImported(forAccount accountID: UUID, defaults: UserDefaults = .standard) {
+        var accounts = decodeImportedAccounts(defaults)
+        accounts.insert(accountID.uuidString)
+        defaults.set(try? JSONEncoder().encode(Array(accounts)), forKey: importedLocalRosterAccountsKey)
+    }
+
+    private static func decodeImportedAccounts(_ defaults: UserDefaults) -> Set<String> {
+        guard let data = defaults.data(forKey: importedLocalRosterAccountsKey),
+              let decoded = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return Set(decoded)
+    }
+
     #if MYCLICK_DEVELOPER
     /// Construction-time reader for call sites that build the recognition pipeline before an `AppSettings`
     /// instance is in hand (the app root creates the `ViewfinderModel` `@StateObject` alongside settings).
