@@ -131,6 +131,24 @@ final class ApiClient {
         try await callVoid("revoke_invite", params: RevokeInviteParams(token: token))
     }
 
+    // MARK: - Family 3 admit-gated membership (migration 0017, PROTOCOL.md §6.2)
+
+    /// List the accounts awaiting admission to a Click (state='pending') for the admin's admit
+    /// queue. Admin-gated *inside the query* — a non-admin caller gets an empty result (the
+    /// pending queue is invisible to non-admins), not an error. A table-returning RPC.
+    func listPendingMembers(clickID: UUID) async throws -> [PendingMemberRow] {
+        try await callTable("list_pending_members", params: FetchClickParams(clickID: clickID))
+    }
+
+    /// Admit a pending member: flips their membership pending → active (admin-gated; idempotent
+    /// no-op for a non-pending member). NOTE: the group-key DISTRIBUTION is the admin device's
+    /// job (`GroupKeyService` / `CryptoCore.distributeCurrentGroupKey` + `distribute_group_key`),
+    /// done BEFORE this call — this RPC only flips the state, so a member is never activated
+    /// without first holding the Click's group key.
+    func admitMember(clickID: UUID, accountID: UUID) async throws {
+        try await callVoid("admit_member", params: AdmitMemberParams(clickID: clickID, accountID: accountID))
+    }
+
     // MARK: - Family 4: Opt-in and roster (data-model.md §7.5)
 
     /// A guardian opts a child into a Click (pending). Guardian-gated. Returns the
@@ -546,3 +564,19 @@ protocol InvitesApi: Sendable {
 }
 
 extension ApiClient: InvitesApi {}
+
+// MARK: - MembershipAdminApi seam (admit flow)
+
+/// The narrow admin-side membership surface the admit model depends on — exactly the two
+/// family-3 RPCs (migration 0017) it needs to list pending members and flip one to active — so
+/// `PendingMembersModel` is unit-testable with a fake instead of a live `SupabaseClient`
+/// (mirrors `ClicksReadApi` / `InvitesApi`). The group-key DISTRIBUTION that must precede an
+/// admit is NOT on this seam — it goes through `CryptoCore` (the admin's identity key lives
+/// there), and the model wires the two together so admit can never run without distribution.
+/// `ApiClient` already implements both methods, so the conformance adds nothing to its behaviour.
+protocol MembershipAdminApi: Sendable {
+    func listPendingMembers(clickID: UUID) async throws -> [PendingMemberRow]
+    func admitMember(clickID: UUID, accountID: UUID) async throws
+}
+
+extension ApiClient: MembershipAdminApi {}

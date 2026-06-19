@@ -249,6 +249,38 @@ struct RevokeInviteParams: Encodable, Sendable {
     enum CodingKeys: String, CodingKey { case token = "p_invite_token" }
 }
 
+// MARK: - Family 3 admit-gated membership (migration 0017, PROTOCOL.md §6.2)
+
+/// One row of `list_pending_members(click_id)` (0017) — an account awaiting an admin's
+/// admission to a Click (state='pending'). The CodingKeys map to the BARE column names the RPC
+/// emits (no `p_` prefix), like the other row types. A *named* member is deferred (the
+/// account-identity gap, recorded for Carl); the admit queue shows a short honest label built
+/// from the account id. `Identifiable` via `accountID` so it drops straight into a `ForEach`.
+struct PendingMemberRow: Decodable, Sendable, Identifiable, Equatable {
+    /// The account awaiting admission. The admit target + the wrap target whose pubkey the
+    /// admin's device fetches to distribute the group key.
+    let accountID: UUID
+    /// When they joined (membership created_at) — orders the admit queue oldest-first.
+    let joinedAt: Date
+
+    var id: UUID { accountID }
+
+    enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case joinedAt = "joined_at"
+    }
+}
+
+struct AdmitMemberParams: Encodable, Sendable {
+    var clickID: UUID
+    var accountID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case accountID = "p_account_id"
+    }
+}
+
 // MARK: - Family 4: Opt-in and roster
 
 struct OptInPersonParams: Encodable, Sendable {
