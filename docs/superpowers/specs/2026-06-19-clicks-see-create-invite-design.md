@@ -60,9 +60,11 @@ Two actors — the admin (you) and an invited parent:
 
 1. **Admin — create the Click** (type: family / school / peer; type presets defaults, name edited inline).
 2. **Admin — invite** (the app mints an invite and hands over the two links to share).
-3. **Parent — join + opt a child in** (install if needed, tap the join link → member; on the same consent screen, toggle which already-enrolled child to bring in → pending).
-4. **Admin — approve** the opt-in.
-5. **Result — the child is in the Click's end-to-end-encrypted roster.**
+3. **Parent — join** (install if needed, tap the join link → a **PENDING** member). *(Realigned — see [ADR-0011](../../adr/0011-click-membership-key-distribution-rides-on-admin-admission.md).)*
+4. **Admin — admit the joiner.** Admission is what hands the group key over to the joiner's device (`PROTOCOL.md` §6.2); only after this does the joiner hold the Click's group key and can opt a child in.
+5. **Parent — opt a child in** (on the consent screen, toggle which already-enrolled child to bring in → pending; the device recovers the child's content key from the family roster and re-wraps it under this Click's group key — see §8).
+6. **Admin — approve** the opt-in.
+7. **Result — the child is in the Click's end-to-end-encrypted roster.**
 
 The camera recognising shared kids across Clicks is the *next* slice (multi-Click recognition).
 
@@ -73,7 +75,7 @@ The camera recognising shared kids across Clicks is the *next* slice (multi-Clic
 - **D1 — Slice depth = through child-sharing (the data loop).** The slice ends when a shared child is in the Click's roster. The camera recognising across Clicks is a later slice; it stays unchanged here.
 - **D2 — Invite = two links.** An App Store download link, plus a `myclick://join?code=<token>` app-link that carries the invite as a parameter. The user installs (if needed) then taps the join link; the app reads the token off the link (the re-tap carries it through install — no third-party deferred-deep-link SDK). The `https` Universal/magic link is a later upgrade of the *same* idea (it needs a hosted file + page; see §12).
 - **D3 — The invite is a durable, signed, revocable record** — not the current stateless forgeable token. One **reusable** link with an expiry, that the admin can **revoke**. (A school hands the same link to every parent.) Single-use links are a later option.
-- **D4 — Joining makes someone an active member immediately** (no admin-admit gate this slice). Low-risk: a bare member can neither capture nor recognise anyone until they opt a child in (which the admin approves) or are granted photographer rights (a later, billing-linked step). The spec's admin-admits-members option is a refinement for schools (see §12).
+- **D4 — Joining mints a PENDING membership; an admin ADMITS the member, and admission distributes the group key** (`PROTOCOL.md` §6.2). *Realignment from the original auto-active decision — see [ADR-0011](../../adr/0011-click-membership-key-distribution-rides-on-admin-admission.md).* The original D4 made a join an immediately-active member with no admit gate; that contradicted the locked protocol, because an auto-joined member would hold **no group key** (the key can only be handed over by an admin's device, riding on the admin-approval step) and would therefore be **crypto-inert** — active in the database but unable to decrypt the roster or wrap a child in. So a join is now a *request*: `join_click` mints `state='pending'`, the admin admits the member, and the admit step is what wraps the current group key for them (the existing `distribute_group_key` path). "Active" therefore always means "keyed." The pending-members read + admit action are IN scope for this slice (see §12).
 - **D5 — Child opt-in requires admin approval** (the consent gate). The approval surface is **minimal** — a plain pending list with approve/reject (reusing the built `get_pending_approvals` / `approve_optin` / `reject_optin`). The spec's bulk actions and outlier ("this looks suspicious") flags come later.
 - **D6 — Recognition context unchanged.** The camera still recognises the single active (family) Click. No Click-switcher is introduced. Multi-Click union-by-premises recognition is a later slice.
 
@@ -107,7 +109,7 @@ Everything is additive and follows the established "RPC door" pattern (deny-all 
 - A durable `invite` table — token hash, `click_id`, `created_by`, `expiry`, `revoked_at` (reusable; `max_uses`/`used_count` reserved for the later single-use option).
 - `create_invite(click_id, expiry)` rewritten to mint a signed, durable, server-generated token. Gate: `is_admin`.
 - `revoke_invite(token | invite_id)`. Gate: `is_admin`.
-- `join_click(token)` updated to validate against the durable record (existence, expiry, not revoked) rather than decoding a forgeable string. Membership is created `active` per **D4** (drops the current `pending` default for this slice).
+- `join_click(token)` updated to validate against the durable record (existence, expiry, not revoked) rather than decoding a forgeable string. Membership is created **`pending`** per the realigned **D4** ([ADR-0011](../../adr/0011-click-membership-key-distribution-rides-on-admin-admission.md)) — an admin then admits the joiner, and the admit step distributes the group key (`distribute_group_key`). *(The earlier draft created the membership `active`; that contradicted `PROTOCOL.md` §6.2 — see D4.)* A **pending-members read** and an **admit RPC** (which calls `distribute_group_key` for the new member) are added.
 
 **Reused as-is (already built):** `create_click`, `opt_in_person`, `approve_optin`, `reject_optin`, `get_pending_approvals`, the Family-6 key-distribution / content-key-wrap RPCs, and the predicate vocabulary.
 
@@ -123,16 +125,18 @@ Everything is additive and follows the established "RPC door" pattern (deny-all 
 
 ## 8. The cross-Click opt-in crypto flow (the genuinely new part) {#8-crypto}
 
+> **Corrected — see [ADR-0011](../../adr/0011-click-membership-key-distribution-rides-on-admin-admission.md).** The original version of this section assumed the guardian already holds *both* the child's content key and the target Click's group key. Neither is automatic: the group key is only held **after admin admission** (`PROTOCOL.md` §6.2), and the child's content key is **not** in memory (the child was enrolled in a past session) — it is recovered on-device from the guardian's family-Click roster. The corrected flow is below.
+
 Everything else in this slice is UI + read RPCs over built rails. The one genuinely new piece is **opting a child into a Click whose admin is someone else** — until now, opt-in has only ever happened for the *family* Click, where the same account is both guardian and admin, so `EnrolmentBackendWriter` does opt-in → approve → group-wrap inline.
 
-Recommended approach (avoids an asynchronous post-approval round-trip):
+The corrected flow, with the two missing pieces supplied:
 
-- The **guardian's device** (the joiner — who holds both their child's content key and, as a Click member, the Click's group key) performs, at opt-in time: `opt_in_person` (state `pending`) **and** `put_content_key_wraps([group])` — wrapping the child's content key under the Click's group key immediately.
-- The wrap sits dormant: `fetch_roster_ciphertext` only returns **approved** opt-ins, so a pending child is invisible to the roster.
-- The **admin's** `approve_optin` simply flips visibility — the wrap already exists, so no further device action is needed and the child appears in the roster on the next roster fetch.
-- A rejected/opted-out child's group wrap is cleaned up (mirror `opt_out_person`, which already deletes the group content-key wraps).
+- **(a) The guardian holds the target Click's group key only AFTER admin admission** (`PROTOCOL.md` §6.2). Per [D4](#4-decisions) (realigned), a joiner is `pending` until an admin admits them; the admit step is what wraps the group key for the guardian's device. So the guardian cannot wrap anything into the target Click until they have been admitted. This gates the whole opt-in on post-admission key possession.
+- **(b) The child's content key is recovered on-device, not handed over in memory.** The child was enrolled in a *past* session, so its content key is not sitting in memory. The guardian recovers it from **their own family-Click roster**: every enrolled child is opted into the family Click, the guardian is that Click's admin and holds its group key, so the guardian **unwraps the child's content key from the family group-wrap** (the content-key indirection of `PROTOCOL.md` §6.3 — the content key is recoverable by the owner) and then **re-wraps it under the target Click's group key**.
+- **(c) The guardian opts-in (pending) + wraps, after admission.** Once admitted (a), the guardian's device performs `opt_in_person` (state `pending`) **and** `put_content_key_wraps([group])` — the re-wrap from (b) — in one pass.
+- **(d) A separate admin approves (no auto-approve).** Because guardian ≠ admin in the cross-Click case (unlike the family case), the admin's `approve_optin` is a genuine consent gate held by someone else; there is no inline auto-approve.
 
-This keeps the cross-device handshake to "guardian wraps once, admin approves once," with no fragile "admin approved → now the guardian's phone must come back online and wrap" dependency.
+The wrap sits dormant until approval: `fetch_roster_ciphertext` only returns **approved** opt-ins, so a pending child is invisible to the roster. **The admin's `approve_optin` simply flips visibility** — the wrap already exists, so no further device action is needed and the child appears in the roster on the next roster fetch. This preserves the "approval flips visibility, no fragile post-approval round-trip" property: there is no "admin approved → now the guardian's phone must come back online and wrap" dependency, because the wrap was already written at opt-in time (c). A rejected/opted-out child's group wrap is cleaned up (mirror `opt_out_person`, which already deletes the group content-key wraps).
 
 ---
 
@@ -151,7 +155,9 @@ This keeps the cross-device handshake to "guardian wraps once, admin approves on
 - Member removal, admin-promotion, the full member-management surface.
 - Premises (the map-polygon editor) — Slice 5.
 - The `https` Universal-Link / web landing / OG-card invite.
-- Bulk approve/reject and outlier flags; single-use invites; admin-admits-members.
+- Bulk approve/reject and outlier flags; single-use invites.
+
+*Now IN scope (realigned — see [ADR-0011](../../adr/0011-click-membership-key-distribution-rides-on-admin-admission.md)): the admin-admits-members + key-distribution flow. Previously listed here as deferred under the auto-join (D4) decision; the protocol (`PROTOCOL.md` §6.2) requires admission to distribute the group key, so the pending-members read + admit action + `distribute_group_key`-on-admit are part of this slice's build, not a later refinement.*
 
 ---
 
@@ -170,7 +176,7 @@ In rough order:
 - **Premises (Slice 5)** — the map-polygon editor + read RPCs + the on-device point-in-polygon active gate that ⑤ depends on.
 - **Billing (Slice 7)** — photographer licences and the two-sided capture grant (where `accept_capture` is the billing moment).
 - **Invite upgrade** — the `https` Universal Link + AASA file + a minimal web landing (Vercel) + the OG preview card, replacing the app-link form without changing the model.
-- **Admin-admits-members** — re-introduce the `pending` membership gate + a pending-join read + admit UI for school Clicks.
+- ~~**Admin-admits-members**~~ — **moved INTO this slice** (realigned — see [ADR-0011](../../adr/0011-click-membership-key-distribution-rides-on-admin-admission.md)). The `pending` membership gate + pending-join read + admit UI are no longer a deferred school-Clicks refinement: the protocol (`PROTOCOL.md` §6.2) requires admission to distribute the group key, so an auto-joined member would be crypto-inert. The admit step now also runs `distribute_group_key` for the new member.
 - **Single-use invites** — activate `max_uses` / `used_count`.
 - **Revocation completeness (privacy hardening)** — make forward-immediate revocation reliable rather than admin-device-best-effort (a server rotation-needed flag/queue). Resolves the brand-promise gap noted in §1.
 - **Retire the stateless token everywhere** — once the durable invite lands, ensure no path still trusts a forgeable token.
