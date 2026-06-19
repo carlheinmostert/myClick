@@ -1,4 +1,5 @@
 import SwiftUI
+import RecognitionKit
 
 /// One Click's detail screen (Plan 2): the name as an inline-rename field (dashed underline,
 /// auto-commit on focus-out, no Save button — the house rule), a read-only type badge, the
@@ -17,9 +18,20 @@ struct ClickDetailView: View {
     /// that makes sense yet (it is the recognition home), so Leave is hidden for it; Archive
     /// stays admin-only as everywhere.
     let isFamily: Bool
+    /// Whether the account is an ACTIVE member of this Click (membership state == active). Gates the
+    /// "Bring a child in" entry: a pending / left / removed membership holds no group key, so it can't
+    /// run a cross-Click opt-in. A just-created Click (the creator) is active by construction.
+    let isActiveMember: Bool
 
     /// Called after a successful rename / leave / archive so the parent list reloads its data.
     var onChange: () -> Void = {}
+
+    /// The guardian's enrolled children — the pick list for "Bring a child in". Defaults to the live
+    /// local roster; injectable so a rig / test can seed it. A non-family Click the member belongs to
+    /// is where this matters (their family Click already recognises their kids).
+    var enrolledChildren: () -> [EnrolledPerson] = { RosterStore.production().all() }
+
+    @EnvironmentObject private var session: AuthSessionModel
 
     /// Convenience init from a browse-list row.
     init(click: MyClickRow, onChange: @escaping () -> Void = {}) {
@@ -28,6 +40,7 @@ struct ClickDetailView: View {
         self.isAdmin = click.isAdmin
         self.memberCount = click.memberCount
         self.isFamily = click.category == .family
+        self.isActiveMember = click.state == .active
         self.onChange = onChange
         _editedName = State(initialValue: click.name)
         _committedName = State(initialValue: click.name)
@@ -42,6 +55,7 @@ struct ClickDetailView: View {
         self.isAdmin = isAdmin
         self.memberCount = memberCount
         self.isFamily = category == .family
+        self.isActiveMember = true   // the creator is an active member by construction
         self.onChange = onChange
         _editedName = State(initialValue: name)
         _committedName = State(initialValue: name)
@@ -58,9 +72,27 @@ struct ClickDetailView: View {
         self.isAdmin = isAdmin
         self.memberCount = memberCount
         self.isFamily = category == .family
+        self.isActiveMember = true
         _editedName = State(initialValue: name)
         _committedName = State(initialValue: name)
         _inviteToken = State(initialValue: seededInviteToken)
+    }
+
+    /// DEBUG seam: full control over the membership/admin flags + a seeded child list, so a rig can
+    /// render the "Bring a child in" entry (and its sheet) camera-less without a live roster.
+    init(clickID: UUID, name: String, category: ClickCategory, isAdmin: Bool,
+         memberCount: Int, isActiveMember: Bool,
+         enrolledChildren: @escaping () -> [EnrolledPerson], onChange: @escaping () -> Void = {}) {
+        self.clickID = clickID
+        self.category = category
+        self.isAdmin = isAdmin
+        self.memberCount = memberCount
+        self.isFamily = category == .family
+        self.isActiveMember = isActiveMember
+        self.enrolledChildren = enrolledChildren
+        self.onChange = onChange
+        _editedName = State(initialValue: name)
+        _committedName = State(initialValue: name)
     }
     #endif
 
@@ -84,6 +116,9 @@ struct ClickDetailView: View {
     /// A failed create / revoke fails loud here (surfaced via the same alert as the danger zone).
     @State private var inviteFailure: String?
     @State private var confirmRevoke = false
+
+    /// Drives the "Bring a child in" sheet (the cross-Click opt-in). Presented over the detail screen.
+    @State private var showOptInChild = false
 
     var body: some View {
         List {
@@ -128,10 +163,22 @@ struct ClickDetailView: View {
 
             inviteSection
 
+            // MEMBER-only: bring one of your enrolled children into this Click (the cross-Click opt-in).
+            // Gated on being an ACTIVE member — a pending/left/removed membership can't opt a child in.
+            if isActiveMember {
+                bringChildInSection
+            }
+
             // Admin-only: the queue of accounts who joined by invite and are waiting to be let in.
             // Admitting one hands them the Click's group key (the crypto) and flips them active.
             if isAdmin {
                 PendingMembersSection(clickID: clickID, onAdmitted: onChange)
+            }
+
+            // Admin-only: the queue of children a guardian has asked to bring into this Click. Approving
+            // adds the child to the Click's recognition roster; rejecting declines the request.
+            if isAdmin {
+                PendingApprovalsSection(clickID: clickID, onChanged: onChange)
             }
 
             dangerZone
@@ -178,6 +225,37 @@ struct ClickDetailView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(inviteFailure ?? "")
+        }
+        // THE CROSS-CLICK OPT-IN sheet — bring one of your enrolled children into this Click.
+        .sheet(isPresented: $showOptInChild) {
+            if let accountID = session.accountID {
+                OptInChildView(model: OptInChildModel(
+                    targetClickID: clickID,
+                    targetClickName: committedName,
+                    accountID: accountID,
+                    children: enrolledChildren()))
+            }
+        }
+    }
+
+    /// MEMBER-only: the entry point to bring an enrolled child into THIS Click (the cross-Click
+    /// opt-in). Honest about what it is — it asks; an admin approves before the child is recognised.
+    /// Hidden for the family Click (your family Click already recognises your kids — there's nothing
+    /// to opt them INTO). A single row that opens the consent sheet; no blank form.
+    @ViewBuilder private var bringChildInSection: some View {
+        if !isFamily {
+            Section {
+                Button {
+                    showOptInChild = true
+                } label: {
+                    Label("Bring a child in", systemImage: "person.crop.circle.badge.plus")
+                }
+            } header: {
+                Text("Your children")
+            } footer: {
+                Text("Opt one of your enrolled children into \(committedName). You'll read what it means first, and an admin approves before they're recognised.")
+                    .font(.caption)
+            }
         }
     }
 
@@ -421,5 +499,109 @@ struct PendingMembersSection: View {
     /// the account UUID. Enough to tell two pending rows apart without inventing a name.
     static func shortID(_ id: UUID) -> String {
         String(id.uuidString.prefix(8))
+    }
+}
+
+/// The admin-only "Pending approvals" Section: the queue of children a guardian has asked to bring
+/// into this Click and is waiting for the admin to approve (data-model.md §7.5 / §7.9). Each row is a
+/// pending opt-in carrying the child's REAL `displayName` (it is available on `PendingApprovalRow` —
+/// unlike the pending-members admit queue, which has no name yet), with Approve / Reject actions.
+///
+/// Approving adds the child to the Click's recognition roster (the guardian already wrote the child's
+/// `.group` content-key wrap at opt-in, so approval is just the admin-domain flip that lets the roster
+/// fetch return the already-wrapped child — no client crypto here). Rejecting declines the request.
+///
+/// Owns its own `@StateObject` model so the rest of `ClickDetailView` stays untouched; it loads on
+/// appear and fails loud. Monochrome throughout (state via words/weight, never colour); works in both
+/// orientations (a plain List).
+///
+/// Not `private` so the DEBUG `PendingApprovalsRig` can mount it with a seeded model; the production
+/// caller (`ClickDetailView`) and the rig are its only references.
+struct PendingApprovalsSection: View {
+    let clickID: UUID
+    /// Called after a successful approve / reject so the parent list can reload its member count.
+    var onChanged: () -> Void = {}
+
+    @StateObject private var model: PendingApprovalsModel
+
+    init(clickID: UUID, onChanged: @escaping () -> Void = {}) {
+        self.clickID = clickID
+        self.onChanged = onChanged
+        _model = StateObject(wrappedValue: PendingApprovalsModel(clickID: clickID))
+    }
+
+    #if DEBUG
+    /// DEBUG seam: inject a model already seeded by a fake so the camera-less rig can render the
+    /// approvals list (production has the RPCs, but the cross-Click flow's pending rows need seeding).
+    init(clickID: UUID, model: PendingApprovalsModel, onChanged: @escaping () -> Void = {}) {
+        self.clickID = clickID
+        self.onChanged = onChanged
+        _model = StateObject(wrappedValue: model)
+    }
+    #endif
+
+    var body: some View {
+        Section {
+            switch model.state {
+            case .loading:
+                HStack { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(message).font(.callout).foregroundStyle(.secondary)
+                    Button("Try again") { Task { await model.load() } }
+                }
+            case .loaded(let rows):
+                if rows.isEmpty {
+                    Text("No children are waiting for approval right now.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    ForEach(rows, id: \.optinID) { row in
+                        approvalRow(row)
+                    }
+                }
+            }
+        } header: {
+            Text("Pending approvals")
+        } footer: {
+            Text("Approving adds this child to the Click's recognition — only members can recognise them, and the server can't read any of it.")
+                .font(.caption)
+        }
+        .task { await model.load() }
+        // A failed approve / reject fails loud; the row stays so the admin can retry.
+        .alert("Couldn't update that",
+               isPresented: Binding(get: { model.actionFailure != nil },
+                                    set: { if !$0 { model.actionFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.actionFailure ?? "")
+        }
+    }
+
+    /// One pending opt-in: the child's real name + Approve / Reject. While ANY action is in flight every
+    /// row's buttons disable (one at a time), so a double-tap can't race the backend.
+    @ViewBuilder private func approvalRow(_ row: PendingApprovalRow) -> some View {
+        let isWorkingThis = model.working == row.optinID
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.displayName).font(.body)
+                Text("Asked to join").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 12)
+            if isWorkingThis {
+                ProgressView()
+            } else {
+                Button("Reject", role: .destructive) {
+                    Task { await model.reject(row.optinID); if model.actionFailure == nil { onChanged() } }
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.working != nil)
+                Button("Approve") {
+                    Task { await model.approve(row.optinID); if model.actionFailure == nil { onChanged() } }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.primary)
+                .disabled(model.working != nil)
+            }
+        }
     }
 }
