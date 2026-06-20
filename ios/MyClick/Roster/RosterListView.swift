@@ -374,7 +374,7 @@ struct RosterListView: View {
                 // auto-save, so the edited name lands on the next save even though `write`
                 // short-circuited. Fail-soft + logged inside `syncDisplayName` — never blocks
                 // enrolment (the local name is already preserved).
-                await enrolmentWriter.syncDisplayName(personID: result.serverPersonID, displayName: person.name)
+                await enrolmentWriter.syncDisplayName(personID: result.serverPersonID, displayName: person.name, accountID: accountID)
                 await MainActor.run {
                     reload()
                     // Confirm ONCE per session: only the call that actually wrote shows the banner,
@@ -1447,9 +1447,13 @@ struct PersonDetailView: View {
         // `RosterStore` stays a pure local store; the backend sync lives here in the view layer,
         // matching where `writeEnrolledPersonToBackend` already does its backend work. Fail-soft +
         // logged inside `syncDisplayName`; a name-sync hiccup never blocks the local rename, and a
-        // later rename retries it (the RPC is idempotent).
+        // later rename retries it (the RPC is idempotent). The name is sealed under the person's
+        // content key before it leaves the device (E2EE at rest, migration 0020) — no signed-in
+        // account means no Click roster to recover the content key from, so the sync is skipped
+        // (the rename is still preserved locally and retries on the next save once signed in).
         let personID = person.id
-        Task { await enrolmentWriter.syncDisplayName(personID: personID, displayName: trimmed) }
+        guard let accountID = session.accountID else { return }
+        Task { await enrolmentWriter.syncDisplayName(personID: personID, displayName: trimmed, accountID: accountID) }
     }
 
     /// Re-sync this person's CURRENT biometric set to the backend after a look changed in this screen

@@ -18,9 +18,16 @@ struct ClicksBrowseRig: View {
     // Stable ids so the seeded exposure rows reference the SAME Clicks the list renders.
     private static let schoolID = UUID()
     private static let peerID = UUID()
+    // Stable person ids so the rig can map them to names via a local-name closure (names are E2EE
+    // at rest — migration 0020 — so the seeded rows carry no plaintext; the model resolves names
+    // from the local-name seam, which the rig fills directly with no backend).
+    private static let miaID = UUID()
+    private static let leoID = UUID()
 
     @StateObject private var model = ClicksListModel(api: FakeBrowseApi(schoolID: schoolID, peerID: peerID))
-    @StateObject private var exposure = PeopleExposureModel(api: FakeExposureApi(schoolID: schoolID, peerID: peerID))
+    @StateObject private var exposure = PeopleExposureModel(
+        api: FakeExposureApi(schoolID: schoolID, peerID: peerID, miaID: miaID, leoID: leoID),
+        localName: { id in [miaID: "Mia", leoID: "Leo"][id] })
     /// `ClickDetailView` (pushed from the list) reads `@EnvironmentObject AuthSessionModel` for the
     /// opt-in sheet's account id, so the rig provides one (its account id stays nil — the rig only
     /// screenshots the browse + detail chrome, not the live opt-in).
@@ -60,17 +67,21 @@ private final class FakeBrowseApi: ClicksReadApi, @unchecked Sendable {
 private final class FakeExposureApi: PeopleExposureReadApi, @unchecked Sendable {
     let schoolID: UUID
     let peerID: UUID
-    init(schoolID: UUID, peerID: UUID) { self.schoolID = schoolID; self.peerID = peerID }
+    let miaID: UUID
+    let leoID: UUID
+    init(schoolID: UUID, peerID: UUID, miaID: UUID, leoID: UUID) {
+        self.schoolID = schoolID; self.peerID = peerID; self.miaID = miaID; self.leoID = leoID
+    }
 
     func listMyPeopleClickExposure() async throws -> [PersonClickExposureRow] {
-        let mia = UUID()
-        let leo = UUID()
-        return [
-            PersonClickExposureRow(personID: mia, personName: "Mia", clickID: schoolID,
-                                   clickName: "Greenfield 3B", clickCategory: .school,
+        // Names are E2EE at rest (migration 0020); the read carries no plaintext. The rig marks the
+        // rows nameNeedsBackfill so the model resolves names from the rig's injected local-name seam.
+        [
+            PersonClickExposureRow(personID: miaID, personNameCiphertextBase64: nil, nameNeedsBackfill: true,
+                                   clickID: schoolID, clickName: "Greenfield 3B", clickCategory: .school,
                                    optinState: .approved, iAdmin: true),
-            PersonClickExposureRow(personID: leo, personName: "Leo", clickID: peerID,
-                                   clickName: "Saturday football", clickCategory: .peer,
+            PersonClickExposureRow(personID: leoID, personNameCiphertextBase64: nil, nameNeedsBackfill: true,
+                                   clickID: peerID, clickName: "Saturday football", clickCategory: .peer,
                                    optinState: .pending, iAdmin: false),
         ]
     }

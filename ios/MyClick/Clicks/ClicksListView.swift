@@ -143,7 +143,10 @@ struct ClicksListView: View {
         } else {
             ExposurePillWrap {
                 ForEach(people) { person in
-                    ExposurePill(label: person.personName,
+                    // The person name is E2EE at rest (migration 0020); the model resolves it on-device
+                    // (decrypt-or-local). A name that didn't resolve (fail-closed) shows no text rather
+                    // than a leaked placeholder.
+                    ExposurePill(label: exposure.displayName(forPersonID: person.personID) ?? "",
                                  status: person.optinState == .approved ? .in : .pending)
                 }
             }

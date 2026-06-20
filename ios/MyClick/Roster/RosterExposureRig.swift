@@ -80,12 +80,15 @@ private final class RosterExposureRigModel: ObservableObject {
 
             // Mia approved into a school I admin; Leo pending into a peer cohort I don't; Ava in nothing.
             let school = UUID(); let peer = UUID()
+            // Names are E2EE at rest (migration 0020): the read carries ciphertext or a
+            // nameNeedsBackfill flag. The rig seeds legacy rows (nameNeedsBackfill: true, nil
+            // ciphertext) so the model resolves names from the LOCAL roster it seeded above.
             let rows = [
-                PersonClickExposureRow(personID: mia.id, personName: "Mia", clickID: school,
-                                       clickName: "Greenfield 3B", clickCategory: .school,
+                PersonClickExposureRow(personID: mia.id, personNameCiphertextBase64: nil, nameNeedsBackfill: true,
+                                       clickID: school, clickName: "Greenfield 3B", clickCategory: .school,
                                        optinState: .approved, iAdmin: true),
-                PersonClickExposureRow(personID: leo.id, personName: "Leo", clickID: peer,
-                                       clickName: "Saturday football", clickCategory: .peer,
+                PersonClickExposureRow(personID: leo.id, personNameCiphertextBase64: nil, nameNeedsBackfill: true,
+                                       clickID: peer, clickName: "Saturday football", clickCategory: .peer,
                                        optinState: .pending, iAdmin: false),
             ]
             exposureApi = SeededExposureApi(rows: rows)
