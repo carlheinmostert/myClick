@@ -326,7 +326,7 @@ struct ViewfinderView: View {
             // caller's Clicks, a create flow, and per-Click detail. Replaces the #71 placeholder.
             NavigationLink {
                 // Hand the Clicks list the SHARED RosterStore (the same instance the DEBUG account
-                // switcher repoints) so each Click's "Bring a child in" opt-in picker reads the ACTIVE
+                // switcher repoints) so each Click's "Bring someone in" opt-in picker reads the ACTIVE
                 // account's per-account roster — not a throwaway production() instance pinned to the
                 // legacy roster.json. In a single-account production build this resolves to the same
                 // roster.json either way.

@@ -40,6 +40,31 @@ final class ClicksApiTypesTests: XCTestCase {
         }
     }
 
+    func test_optinState_roundTripsIncludingSnakeCase() throws {
+        // The wire labels are the Postgres enum labels; opted_out maps to the camelCase case.
+        XCTAssertEqual(try JSONDecoder().decode(OptInState.self, from: "\"opted_out\"".data(using: .utf8)!), .optedOut)
+        for s in [OptInState.pending, .approved, .rejected, .optedOut] {
+            let data = try JSONEncoder().encode(s)
+            XCTAssertEqual(try JSONDecoder().decode(OptInState.self, from: data), s)
+        }
+    }
+
+    func test_personClickExposureRow_decodesBareColumns() throws {
+        let json = """
+        {"person_id":"33333333-3333-3333-3333-333333333333","person_name":"Mia",
+         "click_id":"44444444-4444-4444-4444-444444444444","click_name":"Greenfield 3B",
+         "click_category":"school","optin_state":"pending","i_admin":true}
+        """.data(using: .utf8)!
+        let row = try JSONDecoder().decode(PersonClickExposureRow.self, from: json)
+        XCTAssertEqual(row.personName, "Mia")
+        XCTAssertEqual(row.clickName, "Greenfield 3B")
+        XCTAssertEqual(row.clickCategory, .school)
+        XCTAssertEqual(row.optinState, .pending)
+        XCTAssertTrue(row.iAdmin)
+        // The composite id is stable per (person, Click) so the row is `Identifiable` in a `ForEach`.
+        XCTAssertEqual(row.id, "33333333-3333-3333-3333-333333333333:44444444-4444-4444-4444-444444444444")
+    }
+
     func test_peekInviteParams_encodesPrefixedToken() throws {
         let data = try JSONEncoder().encode(PeekInviteParams(token: "abc123"))
         let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]

@@ -29,6 +29,14 @@ enum MembershipState: String, Codable, Sendable {
     case pending, active, left, removed
 }
 
+/// `public.optin_state` (0001) — the lifecycle of a person's opt-in into a Click.
+/// `pending` (a guardian asked, awaiting admin approval), `approved` (in the recognition roster),
+/// `rejected` (the admin declined), `opted_out` (the guardian withdrew). Only `pending` / `approved`
+/// are live *exposures* (the others are not in any Click's roster); the exposure read returns only those two.
+enum OptInState: String, Codable, Sendable {
+    case pending, approved, rejected, optedOut = "opted_out"
+}
+
 /// `public.age_band` (0001). Drives re-enrolment cadence; `unknown` is the default.
 enum AgeBand: String, Codable, Sendable {
     case unknown
@@ -242,6 +250,39 @@ struct PeekInviteRow: Decodable, Sendable {
 struct PeekInviteParams: Encodable, Sendable {
     var token: String
     enum CodingKeys: String, CodingKey { case token = "p_invite_token" }
+}
+
+/// One row of `list_my_people_click_exposure()` (0018) — a single (person, real Click) exposure for
+/// the caller's OWN guarded people, the data behind the two exposure-pill surfaces (Clicks UX pass
+/// items 4/5). Bare column names. The read is guardianship-gated and excludes family Clicks server-side,
+/// so a row always names a REAL Click one of the caller's people is opted into.
+///
+/// Two views slice the same flat rows: the person card groups by `personID` (a pill per Click), the
+/// Click row groups by `clickID` (a pill per person). `optinState` is `.pending` or `.approved` — the
+/// two live exposure states (the row maps them to "pending" / "in" copy). `iAdmin` drives the admin
+/// marker on a person-card pill. `Identifiable` via a composite id so a row drops straight into a
+/// `ForEach` even when one person is in several Clicks (or one Click holds several of the caller's people).
+struct PersonClickExposureRow: Decodable, Sendable, Identifiable, Equatable {
+    let personID: UUID
+    let personName: String
+    let clickID: UUID
+    let clickName: String
+    let clickCategory: ClickCategory
+    let optinState: OptInState
+    let iAdmin: Bool
+
+    /// Composite — (person, Click) is unique in the result, so this is a stable per-row id.
+    var id: String { "\(personID.uuidString):\(clickID.uuidString)" }
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "person_id"
+        case personName = "person_name"
+        case clickID = "click_id"
+        case clickName = "click_name"
+        case clickCategory = "click_category"
+        case optinState = "optin_state"
+        case iAdmin = "i_admin"
+    }
 }
 
 struct RevokeInviteParams: Encodable, Sendable {

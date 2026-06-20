@@ -227,6 +227,7 @@ Notation: `[P]` marks a protocol-port function (opaque ciphertext and IDs only, 
 | `reject_optin(optin_id, reason)` | Admin rejects |
 | `opt_out_person(click_id, person_id)` | Triggers rotation plus wrap removal |
 | `event_exclude_person(premises_id, person_id)` | Per-child event opt-out |
+| `list_my_people_click_exposure()` | Maps the caller's guarded people to the real (non-family) Clicks they're opted into (state pending/approved), with the caller's admin role per Click. Guardianship-gated; family Clicks excluded. Drives the person-card and Click-row exposure pills |
 
 ### 7.6 Family 5 — Premises
 

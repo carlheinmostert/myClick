@@ -8,13 +8,21 @@ struct RosterListView: View {
     let onChange: () -> Void
     @State private var people: [EnrolledPerson] = []
 
+    /// The per-(person, Click) exposure rows that drive each person card's Click pills (Clicks UX
+    /// pass item 4). Loaded on appear; fail-soft (a blip leaves the pills absent, never blanks the
+    /// roster). Injectable for the previews / rigs.
+    @StateObject private var exposure: PeopleExposureModel
+
+    @MainActor
     init(store: RosterStore,
          pipeline: RecognitionPipeline,
          enrolmentWriter: EnrolmentBackendWriter = Backend.enrolmentWriter,
+         exposure: PeopleExposureModel? = nil,
          onChange: @escaping () -> Void) {
         self.store = store
         self.pipeline = pipeline
         self.enrolmentWriter = enrolmentWriter
+        _exposure = StateObject(wrappedValue: exposure ?? PeopleExposureModel())
         self.onChange = onChange
     }
 
@@ -82,23 +90,29 @@ struct RosterListView: View {
                         // A pose count gives a little "is this person fully enrolled" reassurance. The
                         // trailing caption is the aggregate capture score (0-100, or "--" when nothing is
                         // scored) — a small neutral quality readout, no colour scale.
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(person.name)
-                                // The total carries the headline reassurance; the per-set breakdown below it
-                                // makes a base + glasses person read as the full count (the flat total alone
-                                // hid that the variant pass landed — base 10 + reading glasses 10 = 20).
-                                Text("^[\(person.captures.count) capture](inflect: true) on file")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                if PersonCardModel.showsBreakdown(person) {
-                                    Text(PersonCardModel.captureBreakdown(person))
-                                        .font(.caption2).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(person.name)
+                                    // The total carries the headline reassurance; the per-set breakdown below it
+                                    // makes a base + glasses person read as the full count (the flat total alone
+                                    // hid that the variant pass landed — base 10 + reading glasses 10 = 20).
+                                    Text("^[\(person.captures.count) capture](inflect: true) on file")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    if PersonCardModel.showsBreakdown(person) {
+                                        Text(PersonCardModel.captureBreakdown(person))
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                    }
                                 }
+                                Spacer()
+                                Text("score \(Self.aggregateScoreLabel(person))")
+                                    .font(.caption).monospacedDigit()
+                                    .foregroundStyle(.secondary)
                             }
-                            Spacer()
-                            Text("score \(Self.aggregateScoreLabel(person))")
-                                .font(.caption).monospacedDigit()
-                                .foregroundStyle(.secondary)
+                            // Item 4: which REAL Clicks this person is opted into (in / pending), with an
+                            // admin marker on Clicks I administer. A calm "Only in My Family" when they're in
+                            // none. No pill for the hidden family Click (the exposure read excludes it).
+                            clickExposurePills(forPerson: person.id)
                         }
                     }
                     .contextMenu {
@@ -187,8 +201,11 @@ struct RosterListView: View {
                 .listRowBackground(Color.clear)
             }
         }
-        .navigationTitle("Family")
+        .navigationTitle("My Family")
         .onAppear(perform: reload)
+        // Item 4: load the per-person Click-exposure map for the pills. Fail-soft inside the model —
+        // a blip leaves pills absent (reads as "Only in My Family"), never blanks the roster.
+        .task { await exposure.load() }
         // Programmatic push into enrolment. Driven by `startEnrolment` so the gate can sit in front of the
         // navigation — set true either directly (already acknowledged) or by the sheet's "I understand".
         .navigationDestination(isPresented: $startEnrolment) {
@@ -369,6 +386,28 @@ struct RosterListView: View {
                 // local-only without telling the user. The full technical error is logged privately.
                 let message = AuthDiagnostics.userFacingMessage(for: error, context: .provisioning)
                 await MainActor.run { backendWriteFailure = message }
+            }
+        }
+    }
+
+    /// Item 4: the per-person Click-exposure pills. For each REAL Click this person is opted into, a
+    /// pill (in / pending) with an admin marker on the Clicks I administer. When they're in no real
+    /// Click, a calm "Only in My Family" note — they're recognised at home and nowhere shared. No pill
+    /// for the family Click (the exposure read excludes it). The empty note shows only once the read has
+    /// resolved, so it doesn't flash before the first load.
+    @ViewBuilder private func clickExposurePills(forPerson personID: UUID) -> some View {
+        let clicks = exposure.clicks(forPerson: personID)
+        if clicks.isEmpty {
+            if exposure.hasLoaded {
+                ExposureEmptyNote(text: "Only in My Family")
+            }
+        } else {
+            ExposurePillWrap {
+                ForEach(clicks) { row in
+                    ExposurePill(label: row.clickName,
+                                 status: row.optinState == .approved ? .in : .pending,
+                                 showsAdmin: row.iAdmin)
+                }
             }
         }
     }

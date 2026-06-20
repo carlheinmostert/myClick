@@ -62,7 +62,7 @@ struct JoinView: View {
         case .preview(let row):
             messageStack(
                 title: "You've been invited to join \(row.clickName).",
-                body: "\(ClickDetailView.categoryLabel(row.clickCategory)) · \(Self.memberCountPhrase(row.memberCount)). Asking to join sends a request — an admin lets you in. It doesn't bring your children in or change what your camera recognises."
+                body: "\(ClickDetailView.categoryLabel(row.clickCategory)) · \(Self.memberCountPhrase(row.memberCount)). Asking to join sends a request — an admin lets you in. It doesn't bring your people in or change what your camera recognises."
             ) {
                 primaryButton("Ask to join") { Task { await model.join() } }
             }
@@ -73,7 +73,7 @@ struct JoinView: View {
         case .joined(let name):
             messageStack(
                 title: "You've asked to join \(name).",
-                body: "An admin will let you in — you're not in yet. Once they admit you, you'll be a member. Opting a child in comes after that, as a separate step."
+                body: "An admin will let you in — you're not in yet. Once they admit you, you'll be a member. Opting someone in comes after that, as a separate step."
             ) {
                 primaryButton("Done") { dismiss() }
             }
