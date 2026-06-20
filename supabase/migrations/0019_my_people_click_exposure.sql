@@ -1,4 +1,4 @@
--- 0018_my_people_click_exposure.sql
+-- 0019_my_people_click_exposure.sql
 --
 -- Implements docs/data-model.md §7.5 read foundation for the Clicks UX pass: a
 -- single guardian-scoped read that maps the caller's OWN people to the REAL
