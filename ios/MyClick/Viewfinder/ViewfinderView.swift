@@ -796,7 +796,14 @@ struct ViewfinderView: View {
         // refreshed; coming back re-fetches fail-closed so the recognition roster is current. Never reads
         // the local plaintext roster — a failure simply yields the empty (everyone-obscured) snapshot.
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await model.refreshRoster() } }
+            if phase == .active {
+                Task { await model.refreshRoster() }
+            } else {
+                // Leaving the foreground (background / inactive): the camera is no longer the active
+                // recognition surface, so stop sampling GPS immediately (spec §5.2). Returning to
+                // `.active` re-runs refreshRoster, which re-arms location when a Click is premises-gated.
+                model.stopLocationUpdates()
+            }
         }
         // Apply a live flip of the mic toggle to the running camera's audio session immediately, so
         // turning the mic on/off takes effect without re-opening the camera (the onAppear above applies

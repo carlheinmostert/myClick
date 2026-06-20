@@ -61,6 +61,12 @@ final class CoreLocationProvider: NSObject, LocationResolving, @unchecked Sendab
     private var lastCoordinate: GeoCoordinate?
     private var didRequestAuthorization = false
     private var isUpdating = false
+    /// Whether the recognition surface has ASKED to be updating (the camera is the active surface). Set
+    /// by `startUpdating`, cleared by `stopUpdating`. Distinct from `isUpdating` (whether the manager is
+    /// actually sampling) so that a `startUpdating` that arrived while authorization was still
+    /// undetermined is REMEMBERED: when the When-In-Use grant lands, the delegate begins sampling
+    /// immediately instead of waiting for an unrelated next refresh.
+    private var wantsUpdates = false
 
     /// Privacy-safe logger: it records LIFECYCLE only (authorization state changes, start/stop) and
     /// NEVER a coordinate value — the location must not appear in any log (spec §5.3).
@@ -95,6 +101,10 @@ final class CoreLocationProvider: NSObject, LocationResolving, @unchecked Sendab
     }
 
     func startUpdating() {
+        // Record the intent first: the recognition surface wants updates. Even if we cannot start yet
+        // (authorization still undetermined), remembering this lets `locationManagerDidChangeAuthorization`
+        // begin sampling the moment the grant lands.
+        wantsUpdates = true
         guard !isUpdating, isAuthorized else { return }
         isUpdating = true
         manager.startUpdatingLocation()
@@ -102,6 +112,9 @@ final class CoreLocationProvider: NSObject, LocationResolving, @unchecked Sendab
     }
 
     func stopUpdating() {
+        // The surface no longer wants updates; clear the intent so a late authorization grant does not
+        // resurrect sampling after the camera is gone.
+        wantsUpdates = false
         guard isUpdating else { return }
         isUpdating = false
         manager.stopUpdatingLocation()
@@ -134,10 +147,11 @@ extension CoreLocationProvider: CLLocationManagerDelegate {
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         Self.log.info("location authorization changed to \(manager.authorizationStatus.rawValue, privacy: .public)")
-        // If permission just landed while the camera is active, begin updating immediately.
-        if isAuthorized, isUpdating == false {
-            // Re-arm only if a prior startUpdating was requested by the recognition surface; the
-            // union calls startUpdating() on its next refresh, so we simply allow that to take.
+        // If When-In-Use just landed while the recognition surface still wants updates (the camera is
+        // active and a Click is premises-gated), begin sampling immediately — don't wait for an
+        // unrelated next refresh. `startUpdating` is idempotent and re-checks `isAuthorized`/`isUpdating`.
+        if isAuthorized, wantsUpdates, !isUpdating {
+            startUpdating()
         }
     }
 }

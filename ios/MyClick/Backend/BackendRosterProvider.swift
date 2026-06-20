@@ -204,6 +204,11 @@ struct BackendRosterProvider {
         /// premises-gated and the device is outside all their polygons, or location is unavailable.
         /// An honest, distinct state: the place, not a failure. (New.)
         case outOfPremises
+        /// The premises read FAILED, so we cannot prove where any entitled Click applies. We CANNOT
+        /// distinguish "this Click genuinely has no premises (unrestricted)" from "this Click's
+        /// premises failed to load" — so the only safe rule is to treat NONE as applicable (decrypt
+        /// nothing) and say so loudly. Re-applies on the next successful premises read (spec §9/§13).
+        case premisesUnavailable
         /// Applicable Clicks existed and EVERY decrypt failed (a genuine crypto/transport fault, or —
         /// on the simulator — the software identity key cannot unwrap a device-Enclave-wrapped group
         /// key). Distinct from "correctly empty."
@@ -265,39 +270,49 @@ struct BackendRosterProvider {
             return .empty(.noCaptureClick)
         }
 
-        // (3) Resolve premises per Click and partition into APPLICABLE vs out-of-scope. The premises
-        //     read failing means we cannot prove the device is inside any polygon — fail-closed for
-        //     premises-gated Clicks, but a no-premises Click is still applicable (it needs no read).
+        // (3) Resolve premises per Click and partition into APPLICABLE vs out-of-scope. A premises read
+        //     FAILURE is load-bearing for safety: we then CANNOT tell "this Click genuinely has no
+        //     premises (unrestricted)" from "this Click's premises failed to load." The ONLY safe rule
+        //     is fail-CLOSED — treat NO Click as applicable (decrypt nothing) and surface the distinct
+        //     `.premisesUnavailable` state. An empty map alone could NOT carry that, because an empty
+        //     map reads as "every Click is unrestricted ⇒ applicable everywhere" — the exact fail-OPEN
+        //     bug a school Click (real polygon) would hit. So we thread the failure as a flag.
         let premisesByClick: [UUID: [PremisesRow]]
+        let premisesReadFailed: Bool
         do {
             let rows = try await premises.listMyPremises()
             premisesByClick = Dictionary(grouping: rows, by: { $0.clickID })
+            premisesReadFailed = false
         } catch {
-            // Treat as "premises unknown" — every Click is then evaluated as if its premises failed
-            // to load: a Click with NO premises rows is still unrestricted-applicable, a Click that
-            // SHOULD have premises is fail-closed out. We model the read failure as an empty map so
-            // the scope resolver's per-Click logic decides consistently (and logs once here).
+            // Fail-closed: we cannot prove ANY Click's scope, so none is applicable this pass. The next
+            // successful premises read re-applies the eligible Clicks. Log once (privacy-safe — no value).
             Self.log.error(
-                "listMyPremises failed (premises-gated Clicks fail-closed out): \(String(describing: error), privacy: .public)")
+                "listMyPremises failed (fail-closed: ALL Clicks unapplicable this pass; .premisesUnavailable): \(String(describing: error), privacy: .public)")
             premisesByClick = [:]
+            premisesReadFailed = true
         }
 
-        // At least one entitled Click is premises-gated iff some entitled Click has premises rows. This
-        // is what tells the camera whether to ask for location at all (spec §5.2) — the all-unrestricted
-        // user is never prompted.
-        let locationNeeded = entitled.contains { !(premisesByClick[$0.clickID] ?? []).isEmpty }
+        // At least one entitled Click is premises-gated iff some entitled Click has premises rows — which
+        // tells the camera whether to ask for location at all (spec §5.2). On a read FAILURE we cannot
+        // know, so we conservatively report location IS needed (the safe-direction default): the camera
+        // keeps location armed so the next pass can re-scope, and the user isn't silently left without it.
+        let locationNeeded = premisesReadFailed
+            || entitled.contains { !(premisesByClick[$0.clickID] ?? []).isEmpty }
 
         let scope = Self.resolveScope(
             entitled: entitled,
             premisesByClick: premisesByClick,
-            premisesReadFailed: false,
+            premisesReadFailed: premisesReadFailed,
             coordinate: location.currentCoordinate(),
             now: now())
 
         guard !scope.applicable.isEmpty else {
-            // I have entitled Clicks, but none apply here (all premises-gated + outside, or location
-            // off). The honest "your Clicks only recognise at their places" state.
-            return .empty(.outOfPremises, locationNeeded: locationNeeded)
+            // I have entitled Clicks, but none apply here. Two honest, distinct states:
+            //   * the premises read FAILED ⇒ we can't check the places ⇒ `.premisesUnavailable`;
+            //   * the read succeeded but the place is wrong (all premises-gated + outside, or location
+            //     off) ⇒ `.outOfPremises`.
+            return .empty(premisesReadFailed ? .premisesUnavailable : .outOfPremises,
+                          locationNeeded: locationNeeded)
         }
 
         // (4) Decrypt + union the applicable Clicks. Each decrypt is fail-closed PER CLICK; the
@@ -397,21 +412,26 @@ struct BackendRosterProvider {
 
     /// Partition the entitled Clicks into APPLICABLE vs out-of-scope (PURE — the sim-testable core
     /// of the location gate, spec §10). Rules (spec §3 step 3):
-    ///   * a Click with NO premises rows is ALWAYS applicable (unrestricted, warned, always-on);
+    ///   * if `premisesReadFailed`, NO Click is applicable — fail-CLOSED. With the read failed we
+    ///     cannot distinguish a genuinely unrestricted Click (no premises) from one whose premises
+    ///     simply failed to load, so we decrypt nothing rather than risk recognising a school Click's
+    ///     roster off-premises. The caller maps the empty set to the distinct `.premisesUnavailable`
+    ///     state, which re-applies on the next successful read (spec §9/§13);
+    ///   * else, a Click with NO premises rows is ALWAYS applicable (unrestricted, warned, always-on);
     ///   * a Click WITH premises is applicable iff `coordinate` is inside one of its active polygons
     ///     (point-in-polygon, union across that Click's polygons, event-window honoured);
     ///   * if `coordinate` is `nil` (location unavailable — denied, restricted, or no fix), a
     ///     premises-gated Click is NOT applicable (fail-closed; never assumed inside), while a
     ///     no-premises Click STILL is (it needs no location).
-    /// `premisesReadFailed` is reserved for a future explicit-distinct signal; today the empty-map
-    /// path already yields the same fail-closed-out result (a premises-gated Click with no rows in
-    /// the map is treated as "premises unknown" ⇒ not applicable, because a Click that has premises
-    /// authored will normally have rows — and a no-premises Click is genuinely unrestricted).
     static func resolveScope(entitled: [MyClickRow],
                              premisesByClick: [UUID: [PremisesRow]],
                              premisesReadFailed: Bool,
                              coordinate: GeoCoordinate?,
                              now: Date) -> ScopeResolution {
+        // Fail-closed on a premises read failure: prove-nothing ⇒ apply-nothing. The empty map alone
+        // could NOT express this — an entitled Click absent from the map reads as "unrestricted ⇒
+        // applicable," which is the fail-OPEN bug. The flag overrides that, unconditionally.
+        guard !premisesReadFailed else { return ScopeResolution(applicable: []) }
         let applicable = entitled.filter { click in
             let rows = premisesByClick[click.clickID] ?? []
             if rows.isEmpty {

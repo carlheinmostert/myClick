@@ -266,6 +266,16 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertNil(nudge.cta)
     }
 
+    func test_nudge_premisesUnavailable_isTransientBannerWithNoCTA() {
+        // The premises read failed ⇒ we fail closed and can't check where Clicks apply. A transient fault
+        // with nothing the user can DO — the thin banner, no button. Re-applies on the next good read.
+        let nudge = ViewfinderModel.nudge(for: .premisesUnavailable)
+        XCTAssertEqual(nudge.style, .banner)
+        XCTAssertFalse(nudge.message.isEmpty)
+        XCTAssertTrue(nudge.message.contains("blurred"))
+        XCTAssertNil(nudge.cta)
+    }
+
     func test_nudge_decryptFailed_isTransientBannerWithNoCTA() {
         // The TRANSIENT (also the permanent sim) outcome stays the thin, auto-fading capsule — no button.
         let nudge = ViewfinderModel.nudge(for: .decryptFailed)

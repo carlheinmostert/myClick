@@ -335,6 +335,49 @@ final class BackendRosterProviderTests: XCTestCase {
         XCTAssertTrue(snapshot.locationNeeded, "a premises-gated Click means location is needed")
     }
 
+    /// THE FAIL-OPEN REGRESSION (BLOCKING): the premises read THROWS while a Click HAS premises and the
+    /// device is INSIDE that Click's polygon. Before the fix, the throw collapsed premises to an empty map,
+    /// the gated Click looked "premises-less ⇒ unrestricted ⇒ applicable EVERYWHERE," and its whole roster
+    /// recognised off-premises — a school Click leaking its roster anywhere the read failed. The fix is
+    /// fail-CLOSED: the read failure makes NO Click applicable (we can't distinguish "no premises" from
+    /// "premises failed to load"), the roster is EMPTY, and the distinct loud `.premisesUnavailable` state
+    /// fires. The coordinate being inside the polygon is the trap the old code fell into; assert it does NOT.
+    func test_scope_premisesReadFails_insidePolygon_failsClosed_notRecognised() async {
+        let gated = UUID(), person = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [gated: .success([person: [blob(seed: 1)]])]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(gated, name: "School")]),
+            premises: FakePremises(failure: FakePremises.ListFailed()),   // the premises READ throws
+            location: FakeLocation(coordinate: GeoCoordinate(longitude: 5, latitude: 5)), // INSIDE the square
+            names: FakeNames(map: [person: "Sam"]),
+            now: { self.fixedNow })
+        let snapshot = await provider.currentRoster()
+        // The school Click is NOT recognised despite the device being inside its (un-loadable) polygon.
+        XCTAssertEqual(snapshot.roster, [], "fail-closed: a premises-read failure recognises NOBODY")
+        XCTAssertFalse(snapshot.roster.contains { $0.id == person },
+                       "the gated Click's roster must NOT leak when its premises failed to load")
+        XCTAssertEqual(snapshot.outcome, .premisesUnavailable,
+                       "a read failure is its own loud state, distinct from .outOfPremises")
+        XCTAssertTrue(snapshot.locationNeeded, "location stays armed so the next pass can re-scope")
+    }
+
+    /// The PURE resolver mirror of the above: `premisesReadFailed == true` makes EVERY entitled Click
+    /// unapplicable — even a genuinely no-premises Click and even with a coordinate in hand — because we
+    /// cannot tell unrestricted from failed-to-load. (Guards the scope core directly, sim-testable.)
+    func test_resolveScope_premisesReadFailed_dropsEveryClick_evenUnrestricted() {
+        let gated = UUID(), unrestricted = UUID()
+        let scope = BackendRosterProvider.resolveScope(
+            entitled: [clickRow(gated, name: "School"), clickRow(unrestricted, name: "Braai crew")],
+            premisesByClick: [:],                 // read failed ⇒ nothing in the map
+            premisesReadFailed: true,
+            coordinate: GeoCoordinate(longitude: 5, latitude: 5),
+            now: fixedNow)
+        XCTAssertTrue(scope.applicable.isEmpty,
+                      "a premises read failure drops EVERY Click, including the unrestricted one")
+    }
+
     /// Location UNAVAILABLE (no fix) ⇒ a premises-gated Click is NOT applicable (fail-closed), while a
     /// no-premises Click STILL is. The unrestricted person is recognised; the gated one is not.
     func test_scope_locationUnavailable_premisesGatedOut_unrestrictedStaysIn() async {
@@ -442,7 +485,7 @@ final class BackendRosterProviderTests: XCTestCase {
     func test_bannerMapping_readyIsSilent_everyFailureIsLoud() {
         XCTAssertNil(ViewfinderModel.banner(for: .ready(contributing: [])))
         let failures: [BackendRosterProvider.RosterOutcome] =
-            [.signedOut, .noCaptureClick, .outOfPremises, .decryptFailed, .emptyRoster]
+            [.signedOut, .noCaptureClick, .outOfPremises, .premisesUnavailable, .decryptFailed, .emptyRoster]
         let banners = failures.map { ViewfinderModel.banner(for: $0) }
         for banner in banners { XCTAssertFalse((banner ?? "").isEmpty, "a fail-closed state must say so loudly") }
         XCTAssertEqual(Set(banners.compactMap { $0 }).count, failures.count, "each failure has its own copy")

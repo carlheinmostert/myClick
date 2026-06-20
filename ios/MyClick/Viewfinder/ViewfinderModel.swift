@@ -421,7 +421,21 @@ final class ViewfinderModel: NSObject, ObservableObject {
         liveDetectionSuspend.setPauseEnabled(AppSettings.storedPauseDetectionDuringBurst())
         camera.configure(); camera.start()
     }
-    func stop() { camera.stop() }
+    func stop() {
+        camera.stop()
+        // Stop sampling GPS the instant the camera is no longer the active recognition surface (spec
+        // §5.2). Without this, foreground location kept sampling after the camera screen disappeared.
+        // Idempotent: a no-op if updates were never started (the all-unrestricted user).
+        location.stopUpdating()
+    }
+
+    /// Stop foreground location sampling without tearing down the camera session — used on a scene-phase
+    /// move out of `.active` (background / inactive), where the camera stays configured but is no longer
+    /// the active recognition surface (spec §5.2). Returning to `.active` re-arms it via `refreshRoster`.
+    /// Idempotent (a no-op if updates were never started).
+    func stopLocationUpdates() {
+        location.stopUpdating()
+    }
 
     /// Push a live flip of the burst-suspend lever from the Settings toggle (wave-suspend-detect), so an
     /// A/B flip applies immediately without re-opening the camera. The view binds this to
@@ -602,6 +616,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         case .signedOut:      return "Sign in to recognise your Clicks — everyone's blurred until then."
         case .noCaptureClick: return "You're not in a Click you can shoot under yet — everyone's blurred."
         case .outOfPremises:  return "Your Clicks only recognise at their places — everyone's blurred here."
+        case .premisesUnavailable: return "Can't check your places right now — everyone's blurred to be safe."
         case .decryptFailed:  return "Can't reach your Clicks right now — everyone's blurred to be safe."
         case .emptyRoster:    return "No one's in your Clicks yet — everyone's blurred."
         }
@@ -674,6 +689,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
             return NudgeState(
                 style: .banner,
                 message: "Your Clicks only recognise at their places — everyone's blurred here.",
+                cta: nil)
+        case .premisesUnavailable:
+            // A TRANSIENT fault like decryptFailed: the premises read failed, so we can't check where
+            // any Click applies and fail closed. Nothing for the user to DO — the thin auto-fading
+            // banner, no button; it re-applies on the next successful read.
+            return NudgeState(
+                style: .banner,
+                message: "Can't check your places right now — everyone's blurred to be safe.",
                 cta: nil)
         case .decryptFailed:
             // The TRANSIENT outcome (also the permanent simulator state): the thin auto-fading banner,
