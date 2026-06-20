@@ -44,6 +44,8 @@ The word "isolate" in "isolate the crypto core" means *decoupled and pure*, not 
 
 The core model has one principal — the `Account` — and builds every relationship from it. There is no "Family" entity; what earlier drafts called the family is simply an account's first Click. The same account can be biometrically enrolled in some Clicks and authenticated-only in others.
 
+**No single "active Click" for the camera.** Recognition has *no* single active Click — it is the **premises-scoped union** of all the photographer's `can_capture` Clicks, computed automatically on-device (§7.5; PROTOCOL.md §7.1/§7.9). The per-account persisted Click id (the device-local stamp) is the **home (family) Click**: the self-enrolment target (a freshly-enrolled person is opted into it) and the first-Click idempotency stamp (§7.4) — **not** the camera's recognition context. The two are separate concerns kept under separate names: enrolment *writes* a person into the family Click; recognition *reads* the union of all `can_capture` Clicks.
+
 See the core entity model (D1) and its three concrete object diagrams in the companion.
 
 ### 3.1 The principal entities
@@ -212,6 +214,7 @@ Notation: `[P]` marks a protocol-port function (opaque ciphertext and IDs only, 
 | Function | Effect |
 |----------|--------|
 | `create_click(name, category)` | Mints a `Click`, the creator's admin `Membership`, and the first `GroupKeyVersion` |
+| `list_my_clicks()` | Lists the caller's Clicks (active + pending memberships) with role + member count. The membership read the recognition union filters by `can_capture` + `active`. The server-side replacement for the device-local home-Click stamp |
 | `update_click(click_id, ...)` | Updates Click settings |
 | `create_invite(click_id, expiry)` | Returns an invite token |
 | `join_click(invite_token)` | Creates a `Membership` (pending if approval is on) |
@@ -234,6 +237,8 @@ Notation: `[P]` marks a protocol-port function (opaque ciphertext and IDs only, 
 | `event_exclude_person(premises_id, person_id)` | Per-child event opt-out |
 | `list_my_people_click_exposure()` | Maps the caller's guarded people to the real (non-family) Clicks they're opted into (state pending/approved), with the caller's admin role per Click. Guardianship-gated; family Clicks excluded. The person name is returned as **base64 ciphertext** (decrypted client-side) + a `name_needs_backfill` flag (migration 0020); `click.name` stays plaintext until the follow-on sweep. Drives the person-card and Click-row exposure pills |
 
+**The camera roster is the client-side union, by design.** There is no server-side "give me my recognition roster" RPC — the server must never compute the union (it cannot decrypt anyway). The camera roster is composed *on-device* from existing reads: `list_my_clicks` (filter to `can_capture` + `active`) + `list_my_premises` (scope each by location, on-device) + per-applicable-Click `fetch_my_group_key_wraps` + `fetch_roster_ciphertext` (§7.7), then decrypt-and-merge de-duplicated by person id. Recognition is the **premises-scoped union of the photographer's `can_capture` Clicks**, computed automatically (PROTOCOL.md §7.1/§7.9) — there is no single "active Click" the camera reads.
+
 ### 7.6 Family 5 — Premises
 
 | Function | Effect |
@@ -243,6 +248,9 @@ Notation: `[P]` marks a protocol-port function (opaque ciphertext and IDs only, 
 | `extend_event(premises_id, new_end_at)` | Extends an event window; re-notifies |
 | `update_premises(...)` | Updates a premises; re-notifies |
 | `delete_premises(premises_id)` | Deletes a premises |
+| `list_my_premises()` (migration 0021) | Returns every premises (`id, click_id, kind, label, polygon, start_at, end_at`) of the caller's Clicks (active + pending memberships), as **plaintext** GeoJSON polygons (v1; premises-encryption is v2, §5.1 / PROTOCOL.md §5.5). The missing **read** that lets the client evaluate the premises-scoped recognition union on-device. It does **not** filter by `can_capture` server-side — the client lists memberships (`list_my_clicks`) and filters by `can_capture`, then runs point-in-polygon + the event-window gate locally. The device location **never** reaches the server (PROTOCOL.md §7.9): the server hands out the polygons and learns nothing about where the device is |
+
+Point-in-polygon evaluation runs **on-device** (§5.1); there is no server-side geo engine. An `event` premises returns regardless of its window — "is *now* inside `[start_at, end_at]`" is the device's call, like every other geo decision.
 
 ### 7.7 Family 6 — Key distribution `[P]`
 
