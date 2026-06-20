@@ -66,7 +66,9 @@ protocol OptInApi {
 extension ApiClient: OptInApi {}
 
 /// Writes a freshly-enrolled person to the backend as end-to-end-encrypted ciphertext and opts
-/// them into the account's active Click — the Slice-2 dual-write.
+/// them into the account's HOME (family) Click — the Slice-2 dual-write. (Recognition reads the
+/// premises-scoped union of all the photographer's can_capture Clicks separately; this write is
+/// about the enrolment TARGET — the family Click — not the camera's recognition context.)
 ///
 /// ## What it does (additive to the existing local-roster write)
 ///
@@ -107,7 +109,7 @@ actor EnrolmentBackendWriter {
     private let crypto: CryptoCore
     private let personApi: PersonProvisioningApi
     private let optInApi: OptInApi
-    private let clickStamp: ClickStampStore
+    private let homeClick: HomeClickStore
 
     /// The set of person ids already written to the backend in THIS process — the in-process
     /// fire-once guard for the repeated auto-saves of one enrolment session. A member means
@@ -127,24 +129,25 @@ actor EnrolmentBackendWriter {
     init(crypto: CryptoCore = Backend.crypto,
          personApi: PersonProvisioningApi = Backend.api,
          optInApi: OptInApi = Backend.api,
-         clickStamp: ClickStampStore = AppSettingsClickStampStore(),
+         homeClick: HomeClickStore = AppSettingsHomeClickStore(),
          onTemplatesZeroed: (@Sendable ([Data]) -> Void)? = nil) {
         self.crypto = crypto
         self.personApi = personApi
         self.optInApi = optInApi
-        self.clickStamp = clickStamp
+        self.homeClick = homeClick
         self.onTemplatesZeroed = onTemplatesZeroed
     }
 
-    /// Raised when the active Click is set but the account holds no group key for it — opt-in
+    /// Raised when the home Click is set but the account holds no group key for it — opt-in
     /// cannot proceed without a held group key to wrap the content key under, so we fail loud
     /// rather than write embeddings that no member (not even self) could ever decrypt.
     struct NoHeldGroupKeyError: Error { let clickID: UUID }
 
-    /// Raised when there is no active Click stamped for the account. Slice 1 mints a family
+    /// Raised when there is no home (family) Click stamped for the account. Slice 1 mints a family
     /// Click on first sign-in, so this should not happen in the running app; we surface it
-    /// loudly rather than silently storing embeddings that are opted into nothing.
-    struct NoActiveClickError: Error { let accountID: UUID }
+    /// loudly rather than silently storing embeddings that are opted into nothing. (Self-enrolment
+    /// always opts into the HOME Click — recognition's premises-scoped union is a separate concern.)
+    struct NoHomeClickError: Error { let accountID: UUID }
 
     /// The outcome of a `write`: the canonical person id (== the client-supplied `person.id`,
     /// since the phone owns the id — there is nothing to reconcile), and whether THIS call
@@ -182,10 +185,11 @@ actor EnrolmentBackendWriter {
             return Result(serverPersonID: personID, newlyWritten: false)
         }
 
-        // The recognition context the person is opted into — the account's active family Click
-        // (Slice 1). No active Click means there is nothing to opt into; fail loud.
-        guard let clickID = clickStamp.activeClickID(forAccount: accountID) else {
-            throw NoActiveClickError(accountID: accountID)
+        // The Click a self-enrolled person is opted into — the account's HOME (family) Click. No home
+        // Click means there is nothing to opt into; fail loud. (Recognition reads the premises-scoped
+        // union of all can_capture Clicks separately — this is the enrolment target only.)
+        guard let clickID = homeClick.homeClickID(forAccount: accountID) else {
+            throw NoHomeClickError(accountID: accountID)
         }
 
         // 1. Convert the per-pose embeddings to the crypto core's [Data] form. `Embedding.blob`
@@ -290,7 +294,7 @@ actor EnrolmentBackendWriter {
     ///
     /// E2EE at rest (migration 0020): the name is SEALED under the person's content key before it
     /// leaves the device, and `update_person` receives base64 ciphertext, never a plaintext name.
-    /// The content key is recovered from the account's active family Click roster (the same recover
+    /// The content key is recovered from the account's home (family) Click roster (the same recover
     /// path `resyncBiometrics` uses) — a rename happens long after enrolment, when no content key
     /// is in hand, so it is recovered, the name re-sealed under it, and the ciphertext sent. This
     /// doubles as the lazy-migration backfill write (spec §5.5): a legacy plaintext row is converted
@@ -302,12 +306,12 @@ actor EnrolmentBackendWriter {
     /// is deliberately gentler than `write`'s fail-loud alert: a missed name sync is cosmetic and
     /// self-healing, not a lost biometric. Crucially, a SEAL failure is also caught-and-logged and
     /// the write is skipped — it is NEVER a fall-back to sending a plaintext name (spec §5.6: never
-    /// a plaintext fallback). No active Click means there is no roster to recover the content key
+    /// a plaintext fallback). No home Click means there is no roster to recover the content key
     /// from, so the sync is skipped (the same honest "not opted in yet" state the write path skips).
     func syncDisplayName(personID: UUID, displayName: String, accountID: UUID) async {
         let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        guard let clickID = clickStamp.activeClickID(forAccount: accountID) else { return }
+        guard let clickID = homeClick.homeClickID(forAccount: accountID) else { return }
         do {
             // Seal under the person's existing content key (recovered from the Click roster), then
             // send ciphertext. A seal failure throws here and is caught below — never a plaintext send.
@@ -359,10 +363,10 @@ actor EnrolmentBackendWriter {
     func resyncBiometrics(person: EnrolledPerson, accountID: UUID, modelVersion: String) async {
         let personID = person.id
 
-        // The Click the person was opted into at `write` (their active family Click) — the roster the
-        // content key is recovered from. No active Click means the person was never opted in, so there
+        // The Click the person was opted into at `write` (their home (family) Click) — the roster the
+        // content key is recovered from. No home Click means the person was never opted in, so there
         // is nothing to re-sync against; skip (the normal write path fails loud on this case).
-        guard let clickID = clickStamp.activeClickID(forAccount: accountID) else { return }
+        guard let clickID = homeClick.homeClickID(forAccount: accountID) else { return }
 
         // Convert the current per-pose embeddings to the crypto core's [Data] form, held in a `var`
         // so the plaintext can be zeroed in place after sealing (§4.6 — raw biometrics must not linger).

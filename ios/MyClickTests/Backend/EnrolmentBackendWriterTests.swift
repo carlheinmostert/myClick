@@ -78,11 +78,11 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         }
     }
 
-    /// In-memory `ClickStampStore` — the per-account active-Click store stand-in.
-    private final class MockClickStamp: ClickStampStore, @unchecked Sendable {
+    /// In-memory `HomeClickStore` — the per-account home-Click store stand-in.
+    private final class MockHomeClick: HomeClickStore, @unchecked Sendable {
         private var map: [UUID: UUID] = [:]
-        func activeClickID(forAccount accountID: UUID) -> UUID? { map[accountID] }
-        func setActiveClickID(_ clickID: UUID, forAccount accountID: UUID) { map[accountID] = clickID }
+        func homeClickID(forAccount accountID: UUID) -> UUID? { map[accountID] }
+        func setHomeClickID(_ clickID: UUID, forAccount accountID: UUID) { map[accountID] = clickID }
     }
 
     private struct CreatePersonFailed: Error, Equatable {}
@@ -159,11 +159,11 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
         let personApi = MockPersonApi()
         let optInApi = MockOptInApi()
-        let stamp = MockClickStamp()
-        stamp.setActiveClickID(clickID, forAccount: ctx.accountID)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
 
         let writer = EnrolmentBackendWriter(
-            crypto: ctx.core, personApi: personApi, optInApi: optInApi, clickStamp: stamp)
+            crypto: ctx.core, personApi: personApi, optInApi: optInApi, homeClick: stamp)
 
         let p = person(name: "Charlie", embeddingCount: 6)
         let result = try await writer.write(
@@ -230,13 +230,13 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
         let core = ctx.core; let accountID = ctx.accountID
 
-        let stamp = MockClickStamp()
-        stamp.setActiveClickID(clickID, forAccount: accountID)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: accountID)
 
         let zeroedBox = ZeroedBox()
         let writer = EnrolmentBackendWriter(
             crypto: core, personApi: MockPersonApi(), optInApi: MockOptInApi(),
-            clickStamp: stamp, onTemplatesZeroed: { zeroedBox.record($0) })
+            homeClick: stamp, onTemplatesZeroed: { zeroedBox.record($0) })
 
         _ = try await writer.write(
             person: person(name: "Dana", embeddingCount: 3), accountID: accountID, modelVersion: "mfn-v1")
@@ -262,13 +262,13 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
         let optInApi = MockOptInApi()
         optInApi.optInError = OptInFailed()   // throws AFTER sealing, in the post-seal opt-in step
-        let stamp = MockClickStamp()
-        stamp.setActiveClickID(clickID, forAccount: accountID)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: accountID)
 
         let zeroedBox = ZeroedBox()
         let writer = EnrolmentBackendWriter(
             crypto: core, personApi: MockPersonApi(), optInApi: optInApi,
-            clickStamp: stamp, onTemplatesZeroed: { zeroedBox.record($0) })
+            homeClick: stamp, onTemplatesZeroed: { zeroedBox.record($0) })
 
         do {
             _ = try await writer.write(
@@ -302,13 +302,13 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
         let optInApi = MockOptInApi()
         optInApi.approveError = ApproveFailed()   // throws AFTER sealing, in the post-seal approve step
-        let stamp = MockClickStamp()
-        stamp.setActiveClickID(clickID, forAccount: accountID)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: accountID)
 
         let zeroedBox = ZeroedBox()
         let writer = EnrolmentBackendWriter(
             crypto: core, personApi: MockPersonApi(), optInApi: optInApi,
-            clickStamp: stamp, onTemplatesZeroed: { zeroedBox.record($0) })
+            homeClick: stamp, onTemplatesZeroed: { zeroedBox.record($0) })
 
         do {
             _ = try await writer.write(
@@ -349,10 +349,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
         let personApi = MockPersonApi()
         let optInApi = MockOptInApi()
-        let stamp = MockClickStamp()
-        stamp.setActiveClickID(clickID, forAccount: accountID)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: core, personApi: personApi, optInApi: optInApi, clickStamp: stamp)
+            crypto: core, personApi: personApi, optInApi: optInApi, homeClick: stamp)
 
         let p = person(name: "Eve", embeddingCount: 2)
         let first = try await writer.write(person: p, accountID: accountID, modelVersion: "mfn-v1")
@@ -381,10 +381,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
 
         let personApi = MockPersonApi()
-        let stamp = MockClickStamp()
-        stamp.setActiveClickID(clickID, forAccount: ctx.accountID)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), clickStamp: stamp)
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), homeClick: stamp)
 
         // First WRITE a person, so its content key exists in the Click roster for the rename to recover.
         let p = person(name: "Charlie", embeddingCount: 6)
@@ -414,7 +414,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
     func test_syncDisplayName_skipsEmptyName() async throws {
         let personApi = MockPersonApi()
         let writer = EnrolmentBackendWriter(
-            crypto: Backend.crypto, personApi: personApi, optInApi: MockOptInApi(), clickStamp: MockClickStamp())
+            crypto: Backend.crypto, personApi: personApi, optInApi: MockOptInApi(), homeClick: MockHomeClick())
 
         await writer.syncDisplayName(personID: UUID(), displayName: "   ", accountID: UUID())
 
@@ -427,7 +427,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
     func test_syncDisplayName_skipsWhenNoActiveClick() async throws {
         let personApi = MockPersonApi()
         let writer = EnrolmentBackendWriter(
-            crypto: Backend.crypto, personApi: personApi, optInApi: MockOptInApi(), clickStamp: MockClickStamp())
+            crypto: Backend.crypto, personApi: personApi, optInApi: MockOptInApi(), homeClick: MockHomeClick())
 
         await writer.syncDisplayName(personID: UUID(), displayName: "Dana", accountID: UUID())
 
@@ -443,10 +443,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
 
         let personApi = MockPersonApi()
-        let stamp = MockClickStamp()
-        stamp.setActiveClickID(clickID, forAccount: ctx.accountID)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), clickStamp: stamp)
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), homeClick: stamp)
 
         let p = person(name: "Dana", embeddingCount: 6)
         _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
@@ -489,10 +489,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
         let personApi = ResyncPersonApi(api: ctx.api)
         let optInApi = MockOptInApi()
-        let stamp = MockClickStamp()
-        stamp.setActiveClickID(clickID, forAccount: ctx.accountID)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: ctx.core, personApi: personApi, optInApi: optInApi, clickStamp: stamp)
+            crypto: ctx.core, personApi: personApi, optInApi: optInApi, homeClick: stamp)
 
         // First enrolment: a 4-template person, written + opted into the active Click.
         let original = person(name: "Nadia", embeddingCount: 4)
@@ -547,10 +547,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
 
         let personApi = MockPersonApi()
-        let stamp = MockClickStamp()
-        stamp.setActiveClickID(clickID, forAccount: ctx.accountID)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), clickStamp: stamp)
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), homeClick: stamp)
 
         let p = person(name: "Olive", embeddingCount: 3)
         let serverID = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1").serverPersonID
@@ -569,7 +569,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
     func test_resyncBiometrics_skips_whenNoActiveClick() async throws {
         let personApi = MockPersonApi()
         let writer = EnrolmentBackendWriter(
-            crypto: Backend.crypto, personApi: personApi, optInApi: MockOptInApi(), clickStamp: MockClickStamp())
+            crypto: Backend.crypto, personApi: personApi, optInApi: MockOptInApi(), homeClick: MockHomeClick())
 
         await writer.resyncBiometrics(
             person: person(name: "Pat", embeddingCount: 2), accountID: UUID(), modelVersion: "mfn-v1")
@@ -590,10 +590,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let core = ctx.core; let accountID = ctx.accountID
 
         let personApi = MockPersonApi()
-        let stamp = MockClickStamp()
-        stamp.setActiveClickID(clickID, forAccount: accountID)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: core, personApi: personApi, optInApi: MockOptInApi(), clickStamp: stamp)
+            crypto: core, personApi: personApi, optInApi: MockOptInApi(), homeClick: stamp)
 
         // The local roster the camera reads — write the person locally FIRST (the dual-write's
         // local half), exactly as the UI closure does, under the client-owned id.
@@ -626,10 +626,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let personApi = MockPersonApi()
         personApi.errorToThrow = CreatePersonFailed()
         let optInApi = MockOptInApi()
-        let stamp = MockClickStamp()
-        stamp.setActiveClickID(clickID, forAccount: accountID)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: core, personApi: personApi, optInApi: optInApi, clickStamp: stamp)
+            crypto: core, personApi: personApi, optInApi: optInApi, homeClick: stamp)
 
         do {
             _ = try await writer.write(
@@ -652,10 +652,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let personApi = MockPersonApi()
         let optInApi = MockOptInApi()
         optInApi.optInError = OptInFailed()
-        let stamp = MockClickStamp()
-        stamp.setActiveClickID(clickID, forAccount: accountID)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: core, personApi: personApi, optInApi: optInApi, clickStamp: stamp)
+            crypto: core, personApi: personApi, optInApi: optInApi, homeClick: stamp)
 
         let p = person(name: "Heidi", embeddingCount: 2)
         do {
@@ -682,13 +682,13 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
         // Deliberately DON'T stamp an active click for the account.
         let writer = EnrolmentBackendWriter(
-            crypto: core, personApi: MockPersonApi(), optInApi: MockOptInApi(), clickStamp: MockClickStamp())
+            crypto: core, personApi: MockPersonApi(), optInApi: MockOptInApi(), homeClick: MockHomeClick())
 
         do {
             _ = try await writer.write(
                 person: person(name: "Ivan", embeddingCount: 1), accountID: accountID, modelVersion: "mfn-v1")
             XCTFail("expected a no-active-Click error (fail loud)")
-        } catch is EnrolmentBackendWriter.NoActiveClickError {
+        } catch is EnrolmentBackendWriter.NoHomeClickError {
             // expected.
         }
     }

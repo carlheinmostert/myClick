@@ -28,7 +28,7 @@ struct OptInChildRig: View {
             ],
             crypto: RigCrossClickCrypto(),
             optInApi: RigGuardianOptInApi(),
-            clickStamp: RigClickStamp()))
+            homeClick: RigHomeClick()))
     }
 }
 
@@ -48,9 +48,9 @@ private final class RigGuardianOptInApi: GuardianOptInApi, @unchecked Sendable {
     func optInPerson(clickID: UUID, personID: UUID, consentRef: String?) async throws -> UUID { UUID() }
 }
 
-private struct RigClickStamp: ClickStampStore {
-    func activeClickID(forAccount accountID: UUID) -> UUID? { UUID() }
-    func setActiveClickID(_ clickID: UUID, forAccount accountID: UUID) {}
+private struct RigHomeClick: HomeClickStore {
+    func homeClickID(forAccount accountID: UUID) -> UUID? { UUID() }
+    func setHomeClickID(_ clickID: UUID, forAccount accountID: UUID) {}
 }
 
 /// THE ADMIN APPROVALS VISUAL RIG. Mounts the REAL `PendingApprovalsSection` (the admin opt-in approval

@@ -59,13 +59,13 @@ final class AccountProvisionerTests: XCTestCase {
         }
     }
 
-    /// An in-memory `ClickStampStore` — the test stand-in for the per-account active-Click store
+    /// An in-memory `HomeClickStore` — the test stand-in for the per-account home-Click store
     /// on `AppSettings`/`UserDefaults`. The persisted stamp is also the Slice-1 idempotency
     /// bridge, so the tests drive it directly to prove "already stamped → no second Click".
-    private final class MockClickStamp: ClickStampStore, @unchecked Sendable {
+    private final class MockHomeClick: HomeClickStore, @unchecked Sendable {
         private var map: [UUID: UUID] = [:]
-        func activeClickID(forAccount accountID: UUID) -> UUID? { map[accountID] }
-        func setActiveClickID(_ clickID: UUID, forAccount accountID: UUID) { map[accountID] = clickID }
+        func homeClickID(forAccount accountID: UUID) -> UUID? { map[accountID] }
+        func setHomeClickID(_ clickID: UUID, forAccount accountID: UUID) { map[accountID] = clickID }
     }
 
     private struct ProvisionFailed: Error, Equatable {}
@@ -103,7 +103,7 @@ final class AccountProvisionerTests: XCTestCase {
         defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
         let api = MockAccountApi()
         let provisioner = AccountProvisioner(
-            crypto: core, api: api, clickApi: MockClickApi(), clickStamp: MockClickStamp())
+            crypto: core, api: api, clickApi: MockClickApi(), homeClick: MockHomeClick())
 
         // The public key bootstrap will yield (idempotent: this mints it once; the
         // provisioner's own bootstrap call returns the same key).
@@ -131,7 +131,7 @@ final class AccountProvisionerTests: XCTestCase {
         defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
         let api = MockAccountApi()
         let provisioner = AccountProvisioner(
-            crypto: core, api: api, clickApi: MockClickApi(), clickStamp: MockClickStamp())
+            crypto: core, api: api, clickApi: MockClickApi(), homeClick: MockHomeClick())
         let accountID = UUID()
 
         let first = try await provisioner.ensureProvisioned(accountID: accountID, authRef: "p@example.com")
@@ -151,7 +151,7 @@ final class AccountProvisionerTests: XCTestCase {
         let api = MockAccountApi()
         api.errorToThrow = ProvisionFailed()
         let provisioner = AccountProvisioner(
-            crypto: core, api: api, clickApi: MockClickApi(), clickStamp: MockClickStamp())
+            crypto: core, api: api, clickApi: MockClickApi(), homeClick: MockHomeClick())
         let accountID = UUID()
 
         do {
@@ -178,9 +178,9 @@ final class AccountProvisionerTests: XCTestCase {
         _ = try core.bootstrap()   // the provisioner does this in ensureProvisioned; do it here directly
 
         let clickApi = MockClickApi()
-        let stamp = MockClickStamp()
+        let stamp = MockHomeClick()
         let provisioner = AccountProvisioner(
-            crypto: core, api: MockAccountApi(), clickApi: clickApi, clickStamp: stamp)
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp)
         let accountID = UUID()
 
         let outcome = try await provisioner.ensureFirstClick(accountID: accountID)
@@ -190,7 +190,7 @@ final class AccountProvisionerTests: XCTestCase {
         XCTAssertEqual(clickApi.calls.count, 1)
         XCTAssertEqual(clickApi.calls.first, .init(name: AccountProvisioner.firstClickName, category: .family))
         // (3) the returned Click id is the persisted active-Click stamp.
-        XCTAssertEqual(stamp.activeClickID(forAccount: accountID), clickApi.returnedClickID)
+        XCTAssertEqual(stamp.homeClickID(forAccount: accountID), clickApi.returnedClickID)
     }
 
     /// (b) the group key (v1) is distributed to exactly one member — self — wrapped under self's
@@ -203,7 +203,7 @@ final class AccountProvisionerTests: XCTestCase {
 
         let clickApi = MockClickApi()
         let provisioner = AccountProvisioner(
-            crypto: core, api: MockAccountApi(), clickApi: clickApi, clickStamp: MockClickStamp())
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: MockHomeClick())
         let accountID = UUID()
 
         _ = try await provisioner.ensureFirstClick(accountID: accountID)
@@ -230,9 +230,9 @@ final class AccountProvisionerTests: XCTestCase {
         _ = try core.bootstrap()
 
         let clickApi = MockClickApi()
-        let stamp = MockClickStamp()
+        let stamp = MockHomeClick()
         let provisioner = AccountProvisioner(
-            crypto: core, api: MockAccountApi(), clickApi: clickApi, clickStamp: stamp)
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp)
         let accountID = UUID()
 
         let first = try await provisioner.ensureFirstClick(accountID: accountID)
@@ -253,13 +253,13 @@ final class AccountProvisionerTests: XCTestCase {
         _ = try core.bootstrap()
 
         let clickApi = MockClickApi()
-        let stamp = MockClickStamp()
+        let stamp = MockHomeClick()
         let accountID = UUID()
         let preexisting = UUID()
-        stamp.setActiveClickID(preexisting, forAccount: accountID)   // as if a prior launch minted it
+        stamp.setHomeClickID(preexisting, forAccount: accountID)   // as if a prior launch minted it
 
         let provisioner = AccountProvisioner(
-            crypto: core, api: MockAccountApi(), clickApi: clickApi, clickStamp: stamp)
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp)
         let outcome = try await provisioner.ensureFirstClick(accountID: accountID)
 
         XCTAssertEqual(outcome, .alreadyPresent(clickID: preexisting))
@@ -277,9 +277,9 @@ final class AccountProvisionerTests: XCTestCase {
 
         let clickApi = MockClickApi()
         clickApi.errorToThrow = ClickFailed()
-        let stamp = MockClickStamp()
+        let stamp = MockHomeClick()
         let provisioner = AccountProvisioner(
-            crypto: core, api: MockAccountApi(), clickApi: clickApi, clickStamp: stamp)
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp)
         let accountID = UUID()
 
         do {
@@ -290,7 +290,7 @@ final class AccountProvisionerTests: XCTestCase {
         }
 
         // No stamp, and no group-key distribution for a Click that never landed.
-        XCTAssertNil(stamp.activeClickID(forAccount: accountID))
+        XCTAssertNil(stamp.homeClickID(forAccount: accountID))
         XCTAssertTrue(port.distributedGroupKeys.isEmpty)
 
         // A retry after the backend recovers mints the Click exactly once and stamps it.
@@ -298,7 +298,7 @@ final class AccountProvisionerTests: XCTestCase {
         let retry = try await provisioner.ensureFirstClick(accountID: accountID)
         XCTAssertEqual(retry, .created(clickID: clickApi.returnedClickID))
         XCTAssertEqual(clickApi.calls.count, 1, "retry after a failure should issue exactly one create_click")
-        XCTAssertEqual(stamp.activeClickID(forAccount: accountID), clickApi.returnedClickID)
+        XCTAssertEqual(stamp.homeClickID(forAccount: accountID), clickApi.returnedClickID)
     }
 
     // MARK: - Shared create+distribute helper (the CreateClickView path)
@@ -315,9 +315,9 @@ final class AccountProvisionerTests: XCTestCase {
         _ = try core.bootstrap()
 
         let clickApi = MockClickApi()
-        let stamp = MockClickStamp()
+        let stamp = MockHomeClick()
         let provisioner = AccountProvisioner(
-            crypto: core, api: MockAccountApi(), clickApi: clickApi, clickStamp: stamp)
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp)
         let accountID = UUID()
 
         let clickID = try await provisioner.createClickEstablishingGroupKey(
@@ -339,7 +339,7 @@ final class AccountProvisionerTests: XCTestCase {
 
         // It deliberately does NOT stamp the active Click — creating a non-family Click must not
         // move the camera's recognition roster (CreateClickView's "recognition context untouched").
-        XCTAssertNil(stamp.activeClickID(forAccount: accountID))
+        XCTAssertNil(stamp.homeClickID(forAccount: accountID))
     }
 
     /// (e) `create_click` SUCCEEDS but the group-key distribution THROWS — the error PROPAGATES
@@ -362,9 +362,9 @@ final class AccountProvisionerTests: XCTestCase {
 
         let clickApi = MockClickApi()                 // create_click SUCCEEDS
         port.distributeGroupKeyError = ClickFailed()  // but distribution THROWS
-        let stamp = MockClickStamp()
+        let stamp = MockHomeClick()
         let provisioner = AccountProvisioner(
-            crypto: core, api: MockAccountApi(), clickApi: clickApi, clickStamp: stamp)
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp)
         let accountID = UUID()
 
         do {
@@ -375,7 +375,7 @@ final class AccountProvisionerTests: XCTestCase {
         }
 
         // (3) NO active-Click stamp written — the failure was not silently committed.
-        XCTAssertNil(stamp.activeClickID(forAccount: accountID))
+        XCTAssertNil(stamp.homeClickID(forAccount: accountID))
         // (1) the Click WAS created before distribution ran — i.e. distribution was reached and
         //     attempted (the create_click call landed first). This is the orphaned Click.
         XCTAssertEqual(clickApi.calls.count, 1, "create_click runs before distribution; the Click was minted")
@@ -391,6 +391,6 @@ final class AccountProvisionerTests: XCTestCase {
         XCTAssertEqual(clickApi.calls.count, 2, "no stamp + no reconciliation → the retry creates a SECOND Click")
         XCTAssertEqual(port.distributedGroupKeys.count, 1, "the recovered retry distributes group-key v1 once")
         // Only now, after both halves succeed, is the active-Click id stamped.
-        XCTAssertEqual(stamp.activeClickID(forAccount: accountID), clickApi.returnedClickID)
+        XCTAssertEqual(stamp.homeClickID(forAccount: accountID), clickApi.returnedClickID)
     }
 }

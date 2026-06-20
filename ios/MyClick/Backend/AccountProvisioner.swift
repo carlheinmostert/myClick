@@ -27,29 +27,38 @@ protocol ClickProvisioningApi {
 
 extension ApiClient: ClickProvisioningApi {}
 
-/// The persistence seam for the active-Click id, isolated so the provisioner can be unit-tested
-/// without `UserDefaults` global state (data-model.md §7.4; CLAUDE.md "no exception-driven
-/// control flow" → an idempotent stamp). The production binding is `AppSettings`'
-/// per-account active-Click store; a test substitutes an in-memory double.
+/// The persistence seam for the account's **home (family) Click** id, isolated so the provisioner +
+/// enrolment can be unit-tested without `UserDefaults` global state (data-model.md §7.4; CLAUDE.md
+/// "no exception-driven control flow" → an idempotent stamp). The production binding is `AppSettings`'
+/// per-account store; a test substitutes an in-memory double.
 ///
-/// **This stamp is the Slice-1 idempotency bridge.** There is no "list my Clicks" read RPC
-/// yet, so a *stored* active-Click id is the only signal that this account's family Click was
-/// already minted. A stored id means "skip creation"; an absent id means "create one". To be
-/// replaced by a server-side list-my-clicks RPC (backlog); kept deliberately simple so it
-/// cannot silently mask a real divergence.
-protocol ClickStampStore: Sendable {
-    func activeClickID(forAccount accountID: UUID) -> UUID?
-    func setActiveClickID(_ clickID: UUID, forAccount accountID: UUID)
+/// **What this id IS (recognition-union spec §8).** It is the account's HOME (family) Click — the
+/// Click `AccountProvisioner.ensureFirstClick` mints, the default target self-enrolment opts a
+/// freshly-enrolled person INTO, and the source the cross-Click opt-in flow reads its already-enrolled
+/// children from. It serves two surviving roles:
+///   1. the **self-enrolment target** (`EnrolmentBackendWriter` writes a person into the family Click);
+///   2. the **first-Click idempotency stamp** (a stored id means "I already minted the family Click";
+///      an absent id means "mint one"). The Slice-1 v1 bridge, pending a server-side list-my-clicks read.
+///
+/// **What it is NOT (any more).** It is NO LONGER the camera's recognition context. Recognition is the
+/// premises-scoped UNION of all the photographer's `can_capture` Clicks, computed automatically
+/// (`BackendRosterProvider`) — it does not read this store at all. The rename from "active Click" (a
+/// recognition idea) to "home Click" (an enrolment + provisioning idea) keeps the two concerns from
+/// sharing a name. The persisted id is UNCHANGED — same value, clearer contract.
+protocol HomeClickStore: Sendable {
+    func homeClickID(forAccount accountID: UUID) -> UUID?
+    func setHomeClickID(_ clickID: UUID, forAccount accountID: UUID)
 }
 
-/// The production `ClickStampStore`: the per-account active-Click store on `AppSettings`,
-/// backed by `UserDefaults`.
-struct AppSettingsClickStampStore: ClickStampStore {
-    func activeClickID(forAccount accountID: UUID) -> UUID? {
-        AppSettings.storedActiveClickID(forAccount: accountID)
+/// The production `HomeClickStore`: the per-account home (family) Click store on `AppSettings`,
+/// backed by `UserDefaults` (the SAME persisted id the "active Click" stamp used — only the name and
+/// intent changed; recognition no longer reads it).
+struct AppSettingsHomeClickStore: HomeClickStore {
+    func homeClickID(forAccount accountID: UUID) -> UUID? {
+        AppSettings.storedHomeClickID(forAccount: accountID)
     }
-    func setActiveClickID(_ clickID: UUID, forAccount accountID: UUID) {
-        AppSettings.storeActiveClickID(clickID, forAccount: accountID)
+    func setHomeClickID(_ clickID: UUID, forAccount accountID: UUID) {
+        AppSettings.storeHomeClickID(clickID, forAccount: accountID)
     }
 }
 
@@ -80,7 +89,7 @@ actor AccountProvisioner {
     private let crypto: CryptoCore
     private let api: AccountProvisioningApi
     private let clickApi: ClickProvisioningApi
-    private let clickStamp: ClickStampStore
+    private let homeClick: HomeClickStore
 
     /// The active-Click name the first family Click is minted with. The first Click a parent
     /// account creates is surfaced in UI as "your family" (CLAUDE.md key domain model); under
@@ -92,18 +101,18 @@ actor AccountProvisioner {
     private var provisioned: Set<UUID> = []
 
     /// The account ids whose first Click has been ensured this launch (the in-process fast-path
-    /// twin of `provisioned`). The durable cross-launch idempotency is the persisted active-Click
-    /// stamp (`ClickStampStore`); this only skips repeat work within one launch.
+    /// twin of `provisioned`). The durable cross-launch idempotency is the persisted home-Click
+    /// stamp (`HomeClickStore`); this only skips repeat work within one launch.
     private var firstClickEnsured: Set<UUID> = []
 
     init(crypto: CryptoCore,
          api: AccountProvisioningApi,
          clickApi: ClickProvisioningApi,
-         clickStamp: ClickStampStore = AppSettingsClickStampStore()) {
+         homeClick: HomeClickStore = AppSettingsHomeClickStore()) {
         self.crypto = crypto
         self.api = api
         self.clickApi = clickApi
-        self.clickStamp = clickStamp
+        self.homeClick = homeClick
     }
 
     /// The on-screen outcome of the last provisioning attempt, for the signed-in UI.
@@ -173,10 +182,10 @@ actor AccountProvisioner {
     ///   3. persists the returned Click id as the active recognition context (and the stamp).
     ///
     /// **Idempotency (the v1 bridge).** There is no "list my Clicks" read RPC yet, so the
-    /// persisted active-Click id IS the stamp: if one is already stored for this account, this
+    /// persisted home-Click id IS the stamp: if one is already stored for this account, this
     /// returns `.alreadyPresent` WITHOUT creating a second Click. A process-local set additionally
     /// short-circuits repeat calls within one launch. This bridge is to be replaced by a
-    /// server-side list-my-clicks RPC (backlog) — see `ClickStampStore`.
+    /// server-side list-my-clicks RPC (backlog) — see `HomeClickStore`.
     ///
     /// **Fail loud.** Any error from `create_click`, the group-key distribution, or the identity
     /// public key (not bootstrapped) propagates to the caller; nothing is swallowed (CLAUDE.md
@@ -192,12 +201,12 @@ actor AccountProvisioner {
     func ensureFirstClick(accountID: UUID) async throws -> ClickOutcome {
         // Fast-path: already ensured this launch.
         if firstClickEnsured.contains(accountID),
-           let existing = clickStamp.activeClickID(forAccount: accountID) {
+           let existing = homeClick.homeClickID(forAccount: accountID) {
             return .alreadyPresent(clickID: existing)
         }
-        // Durable bridge stamp: a stored active-Click id means this account's family Click was
+        // Durable bridge stamp: a stored home-Click id means this account's family Click was
         // already minted — skip creation (no second family Click on a later sign-in).
-        if let existing = clickStamp.activeClickID(forAccount: accountID) {
+        if let existing = homeClick.homeClickID(forAccount: accountID) {
             firstClickEnsured.insert(accountID)
             return .alreadyPresent(clickID: existing)
         }
@@ -208,11 +217,13 @@ actor AccountProvisioner {
         let clickID = try await createClickEstablishingGroupKey(
             name: Self.firstClickName, category: .family, accountID: accountID)
 
-        // Persist the active-Click id only AFTER create+distribute succeeded — this is both the
-        // current recognition context later slices read AND the idempotency stamp (the v1 bridge).
-        // NB: stamping is the FIRST-Click contract only; the shared helper deliberately does not
-        // stamp, so creating a later non-family Click never moves the camera's active roster.
-        clickStamp.setActiveClickID(clickID, forAccount: accountID)
+        // Persist the home-Click id only AFTER create+distribute succeeded — this is the
+        // self-enrolment target AND the first-Click idempotency stamp (the v1 bridge). It is NOT the
+        // camera's recognition context any more: recognition is the premises-scoped union, which does
+        // not read this store (recognition-union spec §8). NB: stamping is the FIRST-Click contract
+        // only; the shared helper deliberately does not stamp, so creating a later non-family Click
+        // never changes which Click self-enrolment opts into.
+        homeClick.setHomeClickID(clickID, forAccount: accountID)
         firstClickEnsured.insert(accountID)
         return .created(clickID: clickID)
     }

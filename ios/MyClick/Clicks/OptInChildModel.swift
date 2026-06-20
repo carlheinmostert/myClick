@@ -102,7 +102,7 @@ final class OptInChildModel: ObservableObject {
     private let accountID: UUID
     private let crypto: CrossClickOptInCrypto
     private let optInApi: GuardianOptInApi
-    private let clickStamp: ClickStampStore
+    private let homeClick: HomeClickStore
 
     /// - Parameters:
     ///   - targetClickID/Name: the Click the child is brought into.
@@ -115,7 +115,7 @@ final class OptInChildModel: ObservableObject {
          children: [EnrolledPerson],
          crypto: CrossClickOptInCrypto = Backend.crypto,
          optInApi: GuardianOptInApi = Backend.api,
-         clickStamp: ClickStampStore = AppSettingsClickStampStore()) {
+         homeClick: HomeClickStore = AppSettingsHomeClickStore()) {
         self.targetClickID = targetClickID
         self.targetClickName = targetClickName
         self.accountID = accountID
@@ -123,7 +123,7 @@ final class OptInChildModel: ObservableObject {
         self.selectedChildID = children.first?.id
         self.crypto = crypto
         self.optInApi = optInApi
-        self.clickStamp = clickStamp
+        self.homeClick = homeClick
     }
 
     /// The selected child (the pick the consent copy + Accept act on).
@@ -135,7 +135,7 @@ final class OptInChildModel: ObservableObject {
     /// Raised when the guardian holds no group key for the target Click — they must be admitted first.
     /// Fail-loud (never write a wrap under a key we don't hold).
     struct NotInTargetClickError: Error { let clickID: UUID }
-    /// Raised when there is no active (family/source) Click stamped for the account — there is no
+    /// Raised when there is no home (family/source) Click stamped for the account — there is no
     /// roster to recover the child's content key from. Should not happen in the running app (Slice 1
     /// mints a family Click on first sign-in); surfaced loudly rather than silently.
     struct NoSourceClickError: Error { let accountID: UUID }
@@ -156,8 +156,9 @@ final class OptInChildModel: ObservableObject {
             }
 
             // The SOURCE Click whose roster holds the child's content-key group-wrap — the guardian's
-            // active family Click (Slice 1). No source Click ⇒ nothing to recover from.
-            guard let sourceClickID = clickStamp.activeClickID(forAccount: accountID) else {
+            // HOME (family) Click. No source Click ⇒ nothing to recover from. (This names its target
+            // Click explicitly — the cross-Click opt-in never used the camera's recognition context.)
+            guard let sourceClickID = homeClick.homeClickID(forAccount: accountID) else {
                 throw NoSourceClickError(accountID: accountID)
             }
 

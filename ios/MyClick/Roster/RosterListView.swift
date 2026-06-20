@@ -289,14 +289,14 @@ struct RosterListView: View {
     }
 
     /// Whether the one-time local-roster import affordance should appear. ALL must hold: signed in (an
-    /// account to opt people in under), an active Click stamped (somewhere to write — the writer throws
-    /// NoActiveClickError otherwise), at least one person enrolled locally (something to import), and the
-    /// per-account import-done flag NOT yet set (one-time). A partial-failure run leaves the flag unset, so
-    /// the affordance stays until a clean run completes. Computed from live state so it disappears the
+    /// account to opt people in under), a home (family) Click stamped (somewhere to write — the writer
+    /// throws NoHomeClickError otherwise), at least one person enrolled locally (something to import), and
+    /// the per-account import-done flag NOT yet set (one-time). A partial-failure run leaves the flag unset,
+    /// so the affordance stays until a clean run completes. Computed from live state so it disappears the
     /// instant a successful import stamps the flag.
     private var showImportAffordance: Bool {
         guard let accountID = session.accountID else { return false }
-        guard AppSettings.storedActiveClickID(forAccount: accountID) != nil else { return false }
+        guard AppSettings.storedHomeClickID(forAccount: accountID) != nil else { return false }
         guard localPeopleCount > 0 else { return false }
         return !AppSettings.hasImportedLocalRoster(forAccount: accountID)
     }

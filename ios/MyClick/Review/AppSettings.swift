@@ -326,42 +326,45 @@ final class AppSettings: ObservableObject {
         defaults.set(try? JSONEncoder().encode(map), forKey: pillRestsKey)
     }
 
-    // MARK: - Active Click (the current recognition context) — Slice 1
+    // MARK: - Home (family) Click — the self-enrolment target + first-Click idempotency stamp
 
-    /// The persisted "active Click" id PER ACCOUNT (Slice 1: the single current recognition
-    /// context later slices read). Stored as a `[accountID: clickID]` string→string map under
-    /// one key, so adding a second account never adds another UserDefaults key. Keyed by
-    /// account so the stamp can never bleed across a sign-out + sign-in as a different person.
+    /// The persisted **home (family) Click** id PER ACCOUNT. Stored as a `[accountID: clickID]`
+    /// string→string map under one key, so adding a second account never adds another UserDefaults
+    /// key. Keyed by account so the stamp can never bleed across a sign-out + sign-in as a different
+    /// person.
     ///
-    /// **This store doubles as the Slice-1 idempotency stamp.** There is no "list my Clicks"
-    /// read RPC yet, so a *stored* active-Click id is how `AccountProvisioner.ensureFirstClick`
-    /// knows it has already minted this account's family Click — and skips creating a second one
-    /// on the next sign-in. This is a v1 BRIDGE, to be replaced by a server-side list-my-clicks
-    /// RPC (backlog): a stored id means "already created"; an absent id means "create one". It
-    /// is deliberately simple and obvious so it cannot silently mask a real divergence — a wrong
-    /// id here surfaces immediately as a missing/incorrect recognition context, not a silent
-    /// fallback (CLAUDE.md "no silent fallbacks").
-    private static let activeClickIDsKey = "activeClickIDsByAccount"
+    /// **What it is (recognition-union spec §8).** The account's family Click — the self-enrolment
+    /// target (a freshly-enrolled person is opted into it) and the first-Click idempotency stamp
+    /// (`AccountProvisioner.ensureFirstClick` reads it to know it already minted the family Click and
+    /// skips a second). A v1 BRIDGE, to be replaced by a server-side list-my-clicks read (backlog).
+    ///
+    /// **What it is NOT (any more).** It is NO LONGER the camera's recognition context. Recognition
+    /// is the premises-scoped UNION of all the photographer's `can_capture` Clicks, computed
+    /// automatically (`BackendRosterProvider`), which does not read this store. The UserDefaults KEY
+    /// is unchanged (`activeClickIDsByAccount`) so a persisted id survives the rename — only the name
+    /// and intent changed. Deliberately simple so it cannot silently mask a divergence (no silent
+    /// fallbacks).
+    private static let homeClickIDsKey = "activeClickIDsByAccount"
 
-    /// The stored active-Click id for an account, or `nil` if none has been minted yet.
+    /// The stored home (family) Click id for an account, or `nil` if none has been minted yet.
     /// Absent / un-decodable map, or a missing account entry, reads back as `nil`.
-    static func storedActiveClickID(forAccount accountID: UUID, defaults: UserDefaults = .standard) -> UUID? {
-        guard let map = decodeActiveClickMap(defaults),
+    static func storedHomeClickID(forAccount accountID: UUID, defaults: UserDefaults = .standard) -> UUID? {
+        guard let map = decodeHomeClickMap(defaults),
               let raw = map[accountID.uuidString] else { return nil }
         return UUID(uuidString: raw)
     }
 
-    /// Persist the active-Click id for an account (the Slice-1 stamp). Patches only this
-    /// account's entry; other accounts' entries are untouched. Idempotent: re-writing the same
-    /// id is a no-op in effect.
-    static func storeActiveClickID(_ clickID: UUID, forAccount accountID: UUID, defaults: UserDefaults = .standard) {
-        var map = decodeActiveClickMap(defaults) ?? [:]
+    /// Persist the home (family) Click id for an account (the first-Click stamp + self-enrolment
+    /// target). Patches only this account's entry; other accounts' entries are untouched.
+    /// Idempotent: re-writing the same id is a no-op in effect.
+    static func storeHomeClickID(_ clickID: UUID, forAccount accountID: UUID, defaults: UserDefaults = .standard) {
+        var map = decodeHomeClickMap(defaults) ?? [:]
         map[accountID.uuidString] = clickID.uuidString
-        defaults.set(try? JSONEncoder().encode(map), forKey: activeClickIDsKey)
+        defaults.set(try? JSONEncoder().encode(map), forKey: homeClickIDsKey)
     }
 
-    private static func decodeActiveClickMap(_ defaults: UserDefaults) -> [String: String]? {
-        guard let data = defaults.data(forKey: activeClickIDsKey),
+    private static func decodeHomeClickMap(_ defaults: UserDefaults) -> [String: String]? {
+        guard let data = defaults.data(forKey: homeClickIDsKey),
               let decoded = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
         return decoded
     }
