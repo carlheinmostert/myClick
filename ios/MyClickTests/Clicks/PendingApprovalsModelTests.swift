@@ -18,74 +18,109 @@ private final class FakeApprovalApi: OptInApprovalApi, @unchecked Sendable {
 @MainActor
 final class PendingApprovalsModelTests: XCTestCase {
 
+    /// A pending row whose child name is E2EE at rest (migration 0020/0022): the read carries name
+    /// ciphertext + the `.group` wrap + a version, never plaintext. The test base64-encodes the name
+    /// into the ciphertext field and injects a `decryptName` closure that decodes it back — so the
+    /// model resolves the seeded name without crypto.
     private func row(_ name: String = "Mila") -> PendingApprovalRow {
-        PendingApprovalRow(optinID: UUID(), personID: UUID(), displayName: name,
+        PendingApprovalRow(optinID: UUID(), personID: UUID(),
+                           displayNameCiphertextBase64: Data(name.utf8).base64EncodedString(),
+                           nameNeedsBackfill: false,
+                           groupKeyVersionID: UUID(), wrappedContentKeyBase64: "d3JhcA==",
                            optedInAt: Date(timeIntervalSince1970: 1_718_000_000),
                            consentRef: nil, outlierFlag: false)
     }
 
-    func test_load_success_showsRowsWithNames() async {
+    /// The model under test with a decrypt closure that decodes the base64 the `row` helper encoded.
+    private func model(clickID: UUID = UUID(), api: OptInApprovalApi) -> PendingApprovalsModel {
+        PendingApprovalsModel(clickID: clickID, api: api, decryptName: { r in
+            r.displayNameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
+        })
+    }
+
+    func test_load_success_decryptsRowNames() async {
         let api = FakeApprovalApi()
         let r = row("Mila")
         api.pending = .success([r])
-        let model = PendingApprovalsModel(clickID: UUID(), api: api)
+        let m = model(api: api)
 
-        await model.load()
-        guard case .loaded(let rows) = model.state else { return XCTFail("expected loaded") }
-        XCTAssertEqual(rows.map(\.displayName), ["Mila"], "approvals show the child's real name")
+        await m.load()
+        guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
+        XCTAssertEqual(rows.count, 1)
+        // The name is decrypted on-device — the ciphertext column is NOT the readable name.
+        XCTAssertEqual(m.displayName(forOptin: r.optinID), "Mila", "the pending child's name decrypts on-device")
+    }
+
+    /// FAIL-CLOSED: a pending child's name that can't be decrypted (the admin holds no key / a malformed
+    /// partial opt-in with no wrap) shows NO name — never the server's non-PII placeholder/stub.
+    func test_load_undecryptableName_failsClosed_noName() async {
+        let api = FakeApprovalApi()
+        let r = row("Secret")
+        api.pending = .success([r])
+        // A decrypt seam that always fails.
+        let m = PendingApprovalsModel(clickID: UUID(), api: api, decryptName: { _ in nil })
+
+        await m.load()
+        XCTAssertNil(m.displayName(forOptin: r.optinID), "no name shown when the pending name can't be decrypted")
     }
 
     func test_load_failure_failsLoud() async {
         let api = FakeApprovalApi()
         api.pending = .failure(NSError(domain: "rpc", code: 1))
-        let model = PendingApprovalsModel(clickID: UUID(), api: api)
+        let m = model(api: api)
 
-        await model.load()
-        guard case .failed = model.state else { return XCTFail("expected failed") }
+        await m.load()
+        guard case .failed = m.state else { return XCTFail("expected failed") }
     }
 
-    func test_approve_success_dropsRowAndCallsApprove() async {
+    func test_approve_success_dropsRow_andConfirms() async {
         let api = FakeApprovalApi()
-        let r = row()
+        let r = row("Mila")
         api.pending = .success([r])
-        let model = PendingApprovalsModel(clickID: UUID(), api: api)
-        await model.load()
+        let m = model(api: api)
+        await m.load()
 
-        await model.approve(r.optinID)
+        await m.approve(r.optinID)
 
         XCTAssertEqual(api.approved, [r.optinID])
-        XCTAssertNil(model.actionFailure)
-        guard case .loaded(let rows) = model.state else { return XCTFail("expected loaded") }
+        XCTAssertNil(m.actionFailure)
+        guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
         XCTAssertTrue(rows.isEmpty, "an approved opt-in drops out of the list")
+        // #338: a visible confirmation is set so the admin sees it took (it previously felt like nothing
+        // happened). The confirmation names the decrypted child.
+        XCTAssertNotNil(m.actionConfirmation, "a successful approve shows a confirmation")
+        XCTAssertTrue(m.actionConfirmation?.contains("Mila") ?? false, "the confirmation names the child")
     }
 
-    func test_reject_success_dropsRowAndCallsReject() async {
+    func test_reject_success_dropsRow_andConfirms() async {
         let api = FakeApprovalApi()
-        let r = row()
+        let r = row("Mila")
         api.pending = .success([r])
-        let model = PendingApprovalsModel(clickID: UUID(), api: api)
-        await model.load()
+        let m = model(api: api)
+        await m.load()
 
-        await model.reject(r.optinID)
+        await m.reject(r.optinID)
 
         XCTAssertEqual(api.rejected, [r.optinID])
-        XCTAssertNil(model.actionFailure)
-        guard case .loaded(let rows) = model.state else { return XCTFail("expected loaded") }
+        XCTAssertNil(m.actionFailure)
+        guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
         XCTAssertTrue(rows.isEmpty, "a rejected opt-in drops out of the list")
+        XCTAssertNotNil(m.actionConfirmation, "a successful reject shows a confirmation")
     }
 
-    func test_approve_failure_failsLoud_rowStays() async {
+    func test_approve_failure_failsLoud_rowStays_noConfirmation() async {
         let api = FakeApprovalApi()
         let r = row()
         api.pending = .success([r])
         api.approveResult = .failure(NSError(domain: "rpc", code: 1))
-        let model = PendingApprovalsModel(clickID: UUID(), api: api)
-        await model.load()
+        let m = model(api: api)
+        await m.load()
 
-        await model.approve(r.optinID)
+        await m.approve(r.optinID)
 
-        XCTAssertNotNil(model.actionFailure, "a failed approve fails loud")
-        guard case .loaded(let rows) = model.state else { return XCTFail("expected loaded") }
+        XCTAssertNotNil(m.actionFailure, "a failed approve fails loud")
+        XCTAssertNil(m.actionConfirmation, "a failed approve shows NO success confirmation")
+        guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
         XCTAssertEqual(rows.map(\.optinID), [r.optinID], "the row stays so the admin can retry")
     }
 }
