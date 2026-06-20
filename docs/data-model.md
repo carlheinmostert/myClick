@@ -51,7 +51,7 @@ See the core entity model (D1) and its three concrete object diagrams in the com
 | Entity | Role | Key fields |
 |--------|------|------------|
 | `Account` | The login and principal. One human, one account, always. | `id`; `authProvider` (email magic link in v1; federated providers addable later with no schema change); `authRef` (the provider's reference for this account); `identityPublicKey` (the account's Secure Enclave public key, PROTOCOL.md §3.1); `licenceState` |
-| `Person` | An enrolled human (the holder, or a child). | `id`; `displayName`; `isSelf` (distinguishes the holder's own face from a dependent's); `ageBand` (drives re-enrolment cadence, PROTOCOL.md §4.5) |
+| `Person` | An enrolled human (the holder, or a child). | `id`; `displayName` **stored encrypted** (`display_name_ciphertext`, AES-256-GCM sealed under the person's content key — E2EE at rest, the server cannot read it; migration 0020. The legacy `display_name` text column is a non-PII `Person <id-stub>` placeholder during the migration window and is dropped in a later migration); `isSelf` (distinguishes the holder's own face from a dependent's); `ageBand` (drives re-enrolment cadence, PROTOCOL.md §4.5 — **still plaintext; encrypted in the follow-on PII sweep**) |
 | `Guardianship` | The `Account` to `Person` link conferring management rights. | `role` (`primary` or `co`) |
 | `Embedding` | A `Person`'s encrypted face template. | See [section 4](#4-crypto-artifact-storage-d2); six per person, composition of the `Person` |
 | `Click` | The universal grouping primitive. | `id`; `name`; `category` (`family`, `school`, or `peer`) |
@@ -103,6 +103,8 @@ The chain is uniform and has one piece of indirection at its centre:
 3. Each **Click group key** is itself wrapped under **every current member's identity public key**, so only that member's Secure Enclave can unwrap it.
 
 The content-key indirection is uniform: the embedding ciphertext is stored exactly once under its content key, and only the small content key is wrapped multiple times — never the full embedding. This tightens PROTOCOL.md §3, which currently reads as though a child's embedding exists as two full ciphertext copies (one under the vault key, one under each group key). In the storage model there is one embedding ciphertext; the multiplicity is in the cheap content-key wraps. Per-person granularity on the content key is what makes rotation cheap: rotating a Click re-wraps N content keys for N children (a handful of bytes each), not N full embeddings (kilobytes each), per PROTOCOL.md §6.3.
+
+**The content key also seals the person's app-domain PII (names first).** The same per-person content key now seals the person's **display name** (`display_name_ciphertext`, AES-256-GCM) in addition to their templates — "the name is just another thing the content key locks." No new key material is introduced: the name rides the *existing* wrap chain (the vault wrap + each Click group wrap), so exactly the audience that can already recognise the person — their guardians and every member of a Click they are opted into — can read their name, and the server, holding only ciphertext and the wraps, reads neither the face nor the name. The `ContentKeyWrap` mechanics are unchanged: the PII is extra ciphertext under the same key, not a new wrap. (The follow-on PII sweep extends the same pattern to `age_band` under the content key, and to `click.name` / `premises.label` / `premises.polygon` under the **group** key — no new key material anywhere.)
 
 **Re-enrolment keeps the same content key.** When a person's looks change *after* first enrolment — a look added, removed, or re-captured — the new templates are re-sealed under the **same** content key, never a fresh one. The content key is recovered on-device from the person's existing Click group wrap (the owner holds the group key as a member), the new templates are encrypted under it, and the server embeddings are replaced in place: `reenroll_person` clears the stale `Embedding` rows (so a now-shorter set leaves no orphaned higher slots) and `store_embedding` writes the fresh ciphertexts. Because the content key is unchanged, **every existing `ContentKeyWrap` — the vault wrap and each Click group wrap — keeps opening the new ciphertexts untouched**; no wrap is re-written and no rotation is triggered. This is the "one embedding, many locks" invariant applied to a *changed* embedding: only the locked thing is replaced, the locks are reused. The first-enrolment write is fire-once per session; the re-enrolment path is what carries a later look-change to the server roster the camera matches against, so the new look is recognised on the owner's own device and by every other member, not just stored locally.
 
@@ -196,10 +198,11 @@ Notation: `[P]` marks a protocol-port function (opaque ciphertext and IDs only, 
 
 | Function | Effect |
 |----------|--------|
-| `create_person(display_name, is_self, age_band)` | Mints a `Person` plus the caller's `primary` `Guardianship` |
+| `create_person(id, display_name_ciphertext, is_self, age_band)` | Mints a `Person` plus the caller's `primary` `Guardianship`. The display name is passed as **base64 ciphertext** (sealed under the person's content key, `text` param + `decode(...,'base64')` in-SQL — the established bytea/base64 pattern; migration 0020); the server stores only ciphertext, never a plaintext name |
 | `propose_guardian(person_id, account_id)` `[2]` | Proposes adding a co-parent |
 | `accept_guardian(person_id)` `[2]` | The proposed co-parent accepts |
-| `update_person(person_id, ...)` | Renames or updates age band |
+| `update_person(person_id, display_name_ciphertext?, age_band?)` | Renames (re-seals the name client-side; **base64 ciphertext** param) or updates age band. Doubles as the client-driven lazy-migration backfill write (migration 0020) |
+| `fetch_my_persons()` | Guardian-scoped read of the caller's own people, returning each name as **base64 ciphertext** (`encode(...,'base64')`; the owner decrypts with the content key recovered from their vault wrap) + a `name_needs_backfill` flag. The legacy plaintext is never returned over the wire (migration 0020) |
 | `reenroll_person(person_id)` | Clears the person's stale templates so a changed look-set re-stores into clean slots (new ciphertext via family 6, re-sealed under the **same** content key — §4.1) |
 | `handover_person(person_id, new_account_id)` `[2]` | Age-16 primary-guardianship re-point |
 | `set_biometric_pause(person_id, reason)` | Co-parent claim pause (v1: support-triggered) |
@@ -229,7 +232,7 @@ Notation: `[P]` marks a protocol-port function (opaque ciphertext and IDs only, 
 | `reject_optin(optin_id, reason)` | Admin rejects |
 | `opt_out_person(click_id, person_id)` | Triggers rotation plus wrap removal |
 | `event_exclude_person(premises_id, person_id)` | Per-child event opt-out |
-| `list_my_people_click_exposure()` | Maps the caller's guarded people to the real (non-family) Clicks they're opted into (state pending/approved), with the caller's admin role per Click. Guardianship-gated; family Clicks excluded. Drives the person-card and Click-row exposure pills |
+| `list_my_people_click_exposure()` | Maps the caller's guarded people to the real (non-family) Clicks they're opted into (state pending/approved), with the caller's admin role per Click. Guardianship-gated; family Clicks excluded. The person name is returned as **base64 ciphertext** (decrypted client-side) + a `name_needs_backfill` flag (migration 0020); `click.name` stays plaintext until the follow-on sweep. Drives the person-card and Click-row exposure pills |
 
 ### 7.6 Family 5 — Premises
 
@@ -311,6 +314,8 @@ The mapping from predicate to the operations it gates:
 
 **(2) Opt-in is gated by `is_guardian`.** The biometric self-protection rule — you can only opt in a face you guard — is enforced as code. `opt_in_person` checks `is_guardian(person)` before it acts, so no account can opt in a child it does not guard.
 
+**(3) Name reads return ciphertext; secrecy is crypto-gated, exactly like the biometric.** The name-returning reads (`fetch_my_persons`, the exposure read `list_my_people_click_exposure`, and any roster-carried name) return the display name as **base64 ciphertext**, never plaintext (migration 0020). Entitlement to *decrypt* a name is identical to entitlement to recognise the person — possession of the person's content key — so the boundary is the same as the embedding's: access-gated to membership/guardianship, secrecy-gated by the key. An unentitled caller does not receive the row in the first place; an entitled caller who cannot decrypt a particular name **fails closed** (the name is simply not shown — no plaintext fallback, no placeholder that leaks existence).
+
 ### 8.4 Auth in v1
 
 v1 authentication is Supabase email magic link only. There are no federated logins, so App Store Review Guideline 4.8 (which compels offering Sign in with Apple alongside other social logins) does not apply. Inside an RPC, `auth.uid()` resolves to `account_id`.
@@ -338,4 +343,14 @@ v1 is email magic link only. Several documents still describe a different postur
 ### 9.4 v2 deferrals carried from the protocol
 
 - **Metadata-hiding.** Sealed-sender-style protection that would blind the server to the social graph and timing (PROTOCOL.md §10).
-- **Premises-encryption.** Hiding premises locations from the server; deferred alongside the rest of metadata-hiding (PROTOCOL.md §5.5, §10).
+- **Premises-encryption.** Hiding premises locations from the server. **Graduating from a v2 deferral into the follow-on PII sweep** (the same key-reuse pattern the names slice established — `premises.label` / `premises.polygon` sealed under the owning Click's group key; point-in-polygon stays on-device, run against the decrypted polygon). It earns its own ADR-style note when the sweep is planned because it reverses this documented deferral (PROTOCOL.md §5.5, §10).
+
+### 9.5 E2EE at-rest PII — names first (migration 0020)
+
+The display name of an enrolled person (most sensitively, a child's name) was the last class of app-domain PII the server held in the clear. It is now sealed under the person's existing content key (see [section 4.1](#41-the-wrap-chain)); the server stores only `display_name_ciphertext`. Recorded edges of this slice:
+
+- **The migration window is client-driven and honest.** The server has no keys, so it cannot encrypt existing rows. Re-encryption is lazy — on the owning client's next write (rename / re-enrol / an opportunistic backfill when its roster decrypts). Consequence, stated plainly: **the plaintext name of an already-enrolled person remains server-visible until that person's owning client next runs the new build and backfills.** New enrolments are ciphertext-only from day one. A `name_needs_backfill` flag (`display_name_ciphertext IS NULL`) drives the client backfill; the legacy plaintext is **never returned over the wire** — the client backfills from its own local roster, the device source of truth for names it enrolled.
+- **The legacy `display_name` text column is retired, not dropped.** During the window it holds a non-PII `Person <id-stub>` placeholder (derivable from the already-visible `person.id`) so the `NOT NULL` contract and any text-name machinery still hold. A later, separate migration drops it once every live row is re-encrypted — the cutover stays reversible until then.
+- **Length leakage.** The ciphertext length leaks the approximate UTF-8 byte length of the name. Accepted for the names slice; optional fixed-bucket padding is a noted hardening, decided before the premises sweep (a polygon leaks more — vertex count).
+- **Admin approvals surface (`get_pending_approvals`) still selects the legacy `display_name` column.** A new enrolment shows the `Person <id-stub>` placeholder there until the sweep wires admin-side decrypt (the admin holds the Click group key, so the group-wrapped content key can decrypt the name — folded into the same sweep as `consent_ref`/the consent-CSV, which assemble server-side today). Already-enrolled rows keep their legacy plaintext name there until dropped — the same honest migration cost.
+- **Follow-on sweep.** `age_band` (under the content key, the names' family-2 touch) → `click.name` (under the group key, new read RPC) → `premises.label` + `polygon` (graduates the v2 deferral; own ADR) → `optin.consent_ref` (under the content key; redesigns the server-side consent-CSV to client-side assembly). Same key-reuse principle throughout; no new key material anywhere.
