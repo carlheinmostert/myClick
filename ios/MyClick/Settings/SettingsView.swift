@@ -94,7 +94,15 @@ struct SettingsView: View {
             Section {
                 // Build number (issue #71). Moved here off the viewfinder corner (Carl's request) where it
                 // overlapped the Light Table button. Stamped from the git commit count at build time.
-                LabeledContent("Build", value: "\(BuildInfo.number)")
+                //
+                // The backend environment is appended after the build number so a Debug build reads
+                // "NNN · staging" and is never mistaken for production. Debug → staging (carries the
+                // in-progress Clicks migrations); Release → production (see SupabaseConfig). Monochrome,
+                // .secondary, tiny — non-intrusive.
+                LabeledContent("Build") {
+                    Text("\(BuildInfo.number) · \(SupabaseConfig.environmentName)")
+                        .foregroundStyle(.secondary)
+                }
 
                 #if DEBUG
                 // Session peak memory (wave-suspend-detect — the measurement instrument). The highest
