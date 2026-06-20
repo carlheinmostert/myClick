@@ -325,7 +325,12 @@ struct ViewfinderView: View {
             // "Clicks" entry point (issue #71). Pushes the real Clicks browse list (Plan 2) — the
             // caller's Clicks, a create flow, and per-Click detail. Replaces the #71 placeholder.
             NavigationLink {
-                ClicksListView()
+                // Hand the Clicks list the SHARED RosterStore (the same instance the DEBUG account
+                // switcher repoints) so each Click's "Bring a child in" opt-in picker reads the ACTIVE
+                // account's per-account roster — not a throwaway production() instance pinned to the
+                // legacy roster.json. In a single-account production build this resolves to the same
+                // roster.json either way.
+                ClicksListView(enrolledChildren: { model.store.all() })
             } label: {
                 navChip("person.line.dotted.person")
             }
