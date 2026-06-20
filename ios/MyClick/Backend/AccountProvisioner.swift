@@ -202,8 +202,57 @@ actor AccountProvisioner {
             return .alreadyPresent(clickID: existing)
         }
 
-        // 1. Mint the family Click. The RPC also mints our admin membership + group_key_version 1.
-        let clickID = try await clickApi.createClick(name: Self.firstClickName, category: .family)
+        // Mint the Click AND establish its group-key v1 held by self — the shared create+distribute
+        // step (used identically by the user-initiated CreateClickView path, so the two can never
+        // drift and leave a Click crypto-inert).
+        let clickID = try await createClickEstablishingGroupKey(
+            name: Self.firstClickName, category: .family, accountID: accountID)
+
+        // Persist the active-Click id only AFTER create+distribute succeeded — this is both the
+        // current recognition context later slices read AND the idempotency stamp (the v1 bridge).
+        // NB: stamping is the FIRST-Click contract only; the shared helper deliberately does not
+        // stamp, so creating a later non-family Click never moves the camera's active roster.
+        clickStamp.setActiveClickID(clickID, forAccount: accountID)
+        firstClickEnsured.insert(accountID)
+        return .created(clickID: clickID)
+    }
+
+    /// Create a Click AND establish the creator's group key for it — the one shared path that
+    /// guarantees a freshly-created Click is never crypto-inert (data-model.md §7.4; PROTOCOL.md
+    /// §5.2/§6.2). Used both by `ensureFirstClick` (the onboarding family Click) and by the
+    /// user-initiated `CreateClickView` flow, so the two can never drift apart and leave a Click
+    /// with a `group_key_version` row but no `group_key_wrap` for anyone — the exact state that
+    /// later breaks admitting a member ("the admin's device has no group key to distribute").
+    ///
+    /// Two steps, in order:
+    ///   1. `create_click` mints the Click row, the creator's admin membership, and the first
+    ///      `group_key_version` server-side (the server never holds a usable key);
+    ///   2. a fresh AES-256 group key is distributed to the SOLE initial member — self —
+    ///      wrapped under the account's OWN identity public key via `GroupKeyService`
+    ///      (`createAndDistribute`, version 1). Only self's Secure Enclave can unwrap it.
+    ///
+    /// **Does NOT stamp the active Click.** Stamping the active-Click id is the first-Click
+    /// (onboarding) contract; callers that need it (i.e. `ensureFirstClick`) stamp after this
+    /// returns. A user creating a later non-family Click must NOT move the camera's recognition
+    /// roster (CreateClickView's type doc), so this helper leaves the stamp untouched.
+    ///
+    /// **Fail loud.** Any error from `create_click`, the group-key distribution, or the identity
+    /// public key (not bootstrapped) propagates to the caller; nothing is swallowed (CLAUDE.md
+    /// "no silent fallbacks"). On a create-success + distribute-fail the Click is orphaned
+    /// server-side and the error propagates — the caller stamps nothing, so the next attempt
+    /// retries cleanly (same v1-bridge semantics as `ensureFirstClick`).
+    ///
+    /// - Parameters:
+    ///   - name: the Click's display name (the family name, or a CreateClickView starter name).
+    ///   - category: the Click category (`.family` for onboarding; `.school`/`.peer` from the picker).
+    ///   - accountID: the signed-in account's id — the sole initial member and the group-key wrap target.
+    /// - Returns: the new Click's id.
+    /// - Throws: any error from `create_click`, group-key distribution, or `ownIdentityPublicKey()`.
+    @discardableResult
+    func createClickEstablishingGroupKey(
+        name: String, category: ClickCategory, accountID: UUID) async throws -> UUID {
+        // 1. Mint the Click. The RPC also mints our admin membership + group_key_version 1.
+        let clickID = try await clickApi.createClick(name: name, category: category)
 
         // 2. Distribute a fresh group key (v1) to the sole initial member — self — wrapped under
         //    our OWN identity public key (reused from the Slice-0 bootstrap, never re-minted).
@@ -213,10 +262,6 @@ actor AccountProvisioner {
             groupKey: GroupKey.generate(),
             members: [(accountID: accountID, identityPublicKey: myPublicKey)])
 
-        // 3. Persist the active-Click id only AFTER both succeeded — this is both the current
-        //    recognition context later slices read AND the idempotency stamp (the v1 bridge).
-        clickStamp.setActiveClickID(clickID, forAccount: accountID)
-        firstClickEnsured.insert(accountID)
-        return .created(clickID: clickID)
+        return clickID
     }
 }

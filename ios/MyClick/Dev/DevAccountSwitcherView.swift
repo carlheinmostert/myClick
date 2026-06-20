@@ -58,7 +58,7 @@ struct DevAccountSwitcherView: View {
         }
         .navigationTitle("Accounts (dev)")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await switcher.adoptCurrentIfNeeded(session: session) }
+        .task { await switcher.adoptCurrentIfNeeded(session: session, viewfinder: viewfinder) }
         // Present the sign-in screen as a sheet when Add account arms it, so the user can sign in as
         // a different account without leaving this screen. Dismissing returns here; the onOpenURL /
         // sign-in callback finishes adding the account.

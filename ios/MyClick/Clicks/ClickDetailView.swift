@@ -33,8 +33,11 @@ struct ClickDetailView: View {
 
     @EnvironmentObject private var session: AuthSessionModel
 
-    /// Convenience init from a browse-list row.
-    init(click: MyClickRow, onChange: @escaping () -> Void = {}) {
+    /// Convenience init from a browse-list row. `enrolledChildren` is threaded so the opt-in picker
+    /// reads the ACTIVE account's roster (the viewfinder hands in the shared `RosterStore`); it
+    /// defaults to the live local roster, matching the property default for the single-account case.
+    init(click: MyClickRow, onChange: @escaping () -> Void = {},
+         enrolledChildren: @escaping () -> [EnrolledPerson] = { RosterStore.production().all() }) {
         self.clickID = click.clickID
         self.category = click.category
         self.isAdmin = click.isAdmin
@@ -42,6 +45,7 @@ struct ClickDetailView: View {
         self.isFamily = click.category == .family
         self.isActiveMember = click.state == .active
         self.onChange = onChange
+        self.enrolledChildren = enrolledChildren
         _editedName = State(initialValue: click.name)
         _committedName = State(initialValue: click.name)
     }

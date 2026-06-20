@@ -86,6 +86,14 @@ struct CreateClickView: View {
     }
 
     /// Mint-with-default, then push detail. Does NOT stamp the active Click (see the type doc).
+    ///
+    /// Creation goes through `AccountProvisioner.createClickEstablishingGroupKey` — the SAME
+    /// shared path onboarding uses — so the new Click is never crypto-inert. It both calls
+    /// `create_click` AND distributes the creator's group key v1 (wrapped under our own identity
+    /// key); without that second step the Click would have a `group_key_version` row but no
+    /// `group_key_wrap`, and later admitting a member would fail closed ("no group key to
+    /// distribute"). The helper deliberately does not stamp the active Click, preserving this
+    /// flow's "recognition context untouched" rule.
     private func pick(_ category: ClickCategory) {
         guard !isCreating else { return }
         Haptics.tap()
@@ -94,7 +102,14 @@ struct CreateClickView: View {
         Task {
             defer { isCreating = false }
             do {
-                let clickID = try await Backend.api.createClick(name: defaultName, category: category)
+                // We need the signed-in account id (the sole initial member + group-key wrap
+                // target). Fail loud rather than silently mint a keyless Click if it's missing.
+                guard let accountID = await Backend.auth.currentAccountID() else {
+                    createFailure = "We couldn't confirm your account. Sign in again and try once more."
+                    return
+                }
+                let clickID = try await Backend.provisioner.createClickEstablishingGroupKey(
+                    name: defaultName, category: category, accountID: accountID)
                 onCreated()   // let the list pick it up underneath
                 created = CreatedClick(id: clickID, name: defaultName, category: category)
             } catch {

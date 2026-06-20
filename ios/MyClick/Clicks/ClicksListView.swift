@@ -1,4 +1,5 @@
 import SwiftUI
+import RecognitionKit
 
 /// The Clicks browse list (Plan 2) — the screen behind the viewfinder's Clicks chip. Lists the
 /// caller's Clicks (name, category + member count, an "Admin" marker), offers a "New Click"
@@ -8,16 +9,26 @@ import SwiftUI
 struct ClicksListView: View {
     @StateObject private var model: ClicksListModel
 
-    init() {
+    /// The guardian's enrolled children — forwarded to each `ClickDetailView` so its "Bring a child
+    /// in" opt-in picker reads the ACTIVE account's roster. The viewfinder hands in the SHARED
+    /// `RosterStore` (the one the DEBUG account switcher repoints), so an added account's picker shows
+    /// its own children, not the legacy account's. Defaults to the live local roster, which is what a
+    /// single-account production build resolves to anyway — the same `roster.json` the shared store reads.
+    private let enrolledChildren: () -> [EnrolledPerson]
+
+    init(enrolledChildren: @escaping () -> [EnrolledPerson] = { RosterStore.production().all() }) {
         _model = StateObject(wrappedValue: ClicksListModel())
+        self.enrolledChildren = enrolledChildren
     }
 
     #if DEBUG
     /// Seed the view with a preconstructed model — used by the camera-less Clicks browse rig to
     /// render the real list against a fake `ClicksReadApi` (production lacks `list_my_clicks`, so
     /// the live list can't fetch real data on the sim). DEBUG-only; the production init is untouched.
-    init(model: ClicksListModel) {
+    init(model: ClicksListModel,
+         enrolledChildren: @escaping () -> [EnrolledPerson] = { RosterStore.production().all() }) {
         _model = StateObject(wrappedValue: model)
+        self.enrolledChildren = enrolledChildren
     }
     #endif
 
@@ -31,7 +42,9 @@ struct ClicksListView: View {
                 } else {
                     ForEach(model.clicks) { row in
                         NavigationLink {
-                            ClickDetailView(click: row, onChange: { Task { await model.load() } })
+                            ClickDetailView(click: row,
+                                            onChange: { Task { await model.load() } },
+                                            enrolledChildren: enrolledChildren)
                         } label: {
                             clickRow(row)
                         }

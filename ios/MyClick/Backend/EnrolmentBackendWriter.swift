@@ -16,9 +16,21 @@ import RecognitionKit
 protocol PersonProvisioningApi {
     @discardableResult
     func createPerson(id: UUID, displayName: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID
+
+    /// Edit an already-registered person's display name (the `update_person` RPC, guardian-gated).
+    /// Distinct from `create_person`'s fire-once registration: a rename happens AFTER the person
+    /// exists on the backend, so it must be replayable on every save/edit. This is the seam the
+    /// enrolment writer's `syncDisplayName` calls; tests record it via a mock conformer.
+    func updateDisplayName(personID: UUID, displayName: String) async throws
 }
 
-extension ApiClient: PersonProvisioningApi {}
+extension ApiClient: PersonProvisioningApi {
+    /// Forward the protocol's name-only edit to the full `update_person` RPC, leaving the age band
+    /// unchanged (`nil`). The `update_person` RPC already exists server-side (data-model.md §7.3).
+    func updateDisplayName(personID: UUID, displayName: String) async throws {
+        try await updatePerson(personID: personID, displayName: displayName, ageBand: nil)
+    }
+}
 
 /// The narrow opt-in / approval surface the enrolment writer depends on (data-model.md §7.5).
 ///
@@ -231,5 +243,37 @@ actor EnrolmentBackendWriter {
         // gated on the approved opt-in, the last step).
         writtenPersonIDs.insert(personID)
         return Result(serverPersonID: serverID, newlyWritten: true)
+    }
+
+    /// Sync a person's display name to the backend via `update_person`, so the chosen name reaches
+    /// the server and every OTHER account (an admin viewing the opted-in child, the recognition
+    /// roster) — not just the guardian's local roster.
+    ///
+    /// Why this is separate from `write`: `write` is fire-once per session and stamps the name only
+    /// on the FIRST save (`create_person`). A name edited on the review screen, or renamed later in
+    /// the People list, never re-runs `create_person`, so without this call the server keeps the
+    /// default mint name. `update_person` is idempotent (an unchanged name is a harmless no-op) and
+    /// is safe to call on every auto-save / rename — so a name edited AFTER the fire-once `write`
+    /// still lands on the next save.
+    ///
+    /// The name is trimmed; an empty trimmed name is skipped (nothing to sync — never push a blank
+    /// over a good server name). Privacy: only the personID is logged, never the name bytes.
+    ///
+    /// Fail-soft, NOT fail-silent: a network/RPC hiccup here must not crash or block enrolment (the
+    /// local name is already preserved), so the error is caught — but it is LOGGED privately
+    /// (CLAUDE.md "no silent fallbacks"), and the next auto-save / rename retries it. This is
+    /// deliberately gentler than `write`'s fail-loud alert: a missed name sync is cosmetic and
+    /// self-healing, not a lost biometric.
+    func syncDisplayName(personID: UUID, displayName: String) async {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            try await personApi.updateDisplayName(personID: personID, displayName: trimmed)
+        } catch {
+            // Don't crash or block — the local name is preserved and the next save retries. But
+            // don't swallow it silently: log privately (no name bytes — only the id and the error).
+            AuthDiagnostics.log.error(
+                "display-name sync failed for person \(personID, privacy: .public): \(error.localizedDescription, privacy: .private)")
+        }
     }
 }
