@@ -641,6 +641,50 @@ struct OptOutPersonParams: Encodable, Sendable {
 
 // MARK: - Family 5: premises (0008)
 
+/// `public.premises_kind` (0003). A premises is `permanent` (always active for the Click) or
+/// `event` (active only within its `start_at…end_at` window). The on-device evaluator gates an
+/// event premises on `now ∈ [start_at, end_at]`; a permanent premises has no window.
+enum PremisesKind: String, Codable, Sendable, Equatable {
+    case permanent
+    case event
+}
+
+/// One row of `list_my_premises()` (0021) — a single premises of one of the caller's Clicks, the
+/// data the on-device premises-scoped recognition union evaluates point-in-polygon against
+/// (PROTOCOL.md §7.9). The read returns rows for ALL the caller's Clicks (active+pending
+/// memberships); the client filters by its `can_capture`+`active` Clicks (`list_my_clicks`) and
+/// runs the geo + event-window test locally — the device location NEVER reaches the server.
+///
+/// `polygon` is PLAINTEXT GeoJSON (v1; premises-encryption is v2, data-model.md §5.1). An `event`
+/// row carries `start_at`/`end_at` (NULL for a permanent row); the evaluator honours the window.
+/// `Identifiable` via the premises id so a row drops straight into a `ForEach`. `Equatable` so a
+/// cached `[PremisesRow]` can be diffed cheaply.
+struct PremisesRow: Decodable, Sendable, Identifiable, Equatable {
+    let premisesID: UUID
+    let clickID: UUID
+    let kind: PremisesKind
+    let label: String
+    /// The GeoJSON polygon, plaintext (v1). The exterior ring is the first ring; the on-device
+    /// evaluator ignores holes (we don't author them).
+    let polygon: GeoJSONPolygon
+    /// Event-window start; NULL for a permanent premises.
+    let startAt: Date?
+    /// Event-window end; NULL for a permanent premises.
+    let endAt: Date?
+
+    var id: UUID { premisesID }
+
+    enum CodingKeys: String, CodingKey {
+        case premisesID = "id"
+        case clickID = "click_id"
+        case kind
+        case label
+        case polygon
+        case startAt = "start_at"
+        case endAt = "end_at"
+    }
+}
+
 struct AddPremisesParams: Encodable, Sendable {
     var clickID: UUID
     var label: String

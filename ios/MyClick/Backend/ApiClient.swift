@@ -342,6 +342,15 @@ final class ApiClient {
 
     // MARK: - Family 5: premises (data-model.md §7.6)
 
+    /// List every premises of the caller's Clicks (active+pending memberships) — the read the
+    /// on-device premises-scoped recognition union evaluates against (migration 0021). Plaintext
+    /// polygons (v1). The server has NO geo engine and never learns the device location; the client
+    /// filters by its `can_capture` Clicks (`listMyClicks`) and runs point-in-polygon + the event
+    /// window locally (PROTOCOL.md §7.9). A no-parameter table-returning RPC.
+    func listMyPremises() async throws -> [PremisesRow] {
+        try await callTableNoParams("list_my_premises")
+    }
+
     /// Add a permanent premises geofence to a Click. Admin-gated. Returns the premises id.
     @discardableResult
     func addPremises(clickID: UUID, label: String, polygon: GeoJSONPolygon) async throws -> UUID {
@@ -583,6 +592,10 @@ protocol PeopleExposureReadApi: Sendable {
 }
 
 extension ApiClient: PeopleExposureReadApi {}
+
+// NB: the premises-read seam for the recognition union is `PremisesListing` (declared next to
+// `BackendRosterProvider`, with its `ApiClient` conformance), so there is no separate read-api
+// protocol here — the union's scope resolver depends on `PremisesListing`.
 
 // MARK: - InvitesApi seam (Plan 3)
 
