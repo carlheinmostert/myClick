@@ -297,6 +297,11 @@
           "desc": "Design for the first Clicks slice: create Clicks, invite people via a two-link app-link invite, join as members, opt an already-enrolled child in, admin approves, child enters the Click's end-to-end-encrypted roster. Adds the read foundation (list-my-clicks / list-members) and a durable revocable invite; camera recognition stays unchanged. Grounds the build in the locked v1-ux-spec and data-model."
         },
         {
+          "file": "docs/superpowers/specs/2026-06-20-encrypt-pii-at-rest-design.md",
+          "title": "Spec — E2EE at-rest PII (names first)",
+          "desc": "Design for end-to-end encrypting the app-domain PII the server still holds in the clear — names of people (including children) first, then age band, Click name, premises label/polygon, consent ref. The key principle: each private field is sealed under the key whose audience already matches who may read it, introducing no new key material — person fields under the person's content key, Click/premises fields under the Click group key. Covers the storage change (ciphertext column + retired placeholder), the RPC changes (base64-text params + decode-in-SQL), encrypt-on-write / decrypt-on-read, client-driven lazy migration, fail-closed behaviour, and the PROTOCOL.md + data-model.md deltas."
+        },
+        {
           "file": "docs/superpowers/plans/2026-05-28-recognition-spike.md",
           "title": "Plan — Recognition spike",
           "desc": "Implementation plan for Slice 1."
