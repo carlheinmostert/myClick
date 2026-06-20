@@ -81,10 +81,14 @@ struct AppSettingsHomeClickStore: HomeClickStore {
 /// surfaces it in the sign-in status line. Nothing is swallowed (CLAUDE.md "no silent
 /// fallbacks").
 ///
-/// **Idempotence** is twofold: the server RPC is idempotent, and a process-local guard
-/// skips the work once it has succeeded for a given account id this launch — so the common
-/// "view re-appears / refresh fires again" case costs nothing. The guard only short-circuits
-/// after a *successful* provision; a failure leaves it unset so the next sign-in retries.
+/// **Idempotence** is threefold: the server RPC is idempotent; a process-local guard skips the
+/// work once it has succeeded for a given account id this launch (so the common "view re-appears /
+/// refresh fires again" case costs nothing); and an in-flight-task cache coalesces *concurrent*
+/// calls for the same account so the work runs once even when two seams fire at the same instant
+/// (issue #337 — the add-account-via-switcher path had `SignInView` and the switcher both calling
+/// `refreshAndProvision` ~35 ms apart, and both passed the post-success guard before either set it,
+/// minting two family Clicks). The guards only short-circuit after a *successful* provision; a
+/// failure leaves them unset so the next sign-in retries.
 actor AccountProvisioner {
     private let crypto: CryptoCore
     private let api: AccountProvisioningApi
@@ -104,6 +108,23 @@ actor AccountProvisioner {
     /// twin of `provisioned`). The durable cross-launch idempotency is the persisted home-Click
     /// stamp (`HomeClickStore`); this only skips repeat work within one launch.
     private var firstClickEnsured: Set<UUID> = []
+
+    /// In-flight `ensureProvisioned` tasks, keyed by account id — the concurrency-coalescing seam.
+    /// The `provisioned`/stamp fast-paths only short-circuit AFTER the work succeeds; this closes the
+    /// window BEFORE that, when two callers both see the fast-path as empty and would each start the
+    /// work. The first caller installs the task here; concurrent callers `await` the SAME task instead
+    /// of starting a second `create_account`. Removed once the task completes (success or failure), so
+    /// a post-failure retry starts fresh (issue #337).
+    private var provisioningInFlight: [UUID: Task<Outcome, Error>] = [:]
+
+    /// In-flight `ensureFirstClick` tasks, keyed by account id — the concurrency-coalescing seam that
+    /// fixes the observed duplicate-family-Click race (issue #337). The home-Click stamp is the durable
+    /// idempotency signal, but it is only written AFTER `createClickEstablishingGroupKey` returns; two
+    /// concurrent calls both read the stamp as absent and both create a family Click. The first caller
+    /// installs its task here; concurrent callers `await` the SAME task and receive `.alreadyPresent`
+    /// for the single Click it created — so exactly one family Click is minted regardless of how many
+    /// `refreshAndProvision` calls fire at once. Removed on completion so a post-failure retry is clean.
+    private var firstClickInFlight: [UUID: Task<ClickOutcome, Error>] = [:]
 
     init(crypto: CryptoCore,
          api: AccountProvisioningApi,
@@ -149,8 +170,25 @@ actor AccountProvisioner {
     /// - Throws: any error from `CryptoCore.bootstrap()` or `createAccount` — never swallowed.
     @discardableResult
     func ensureProvisioned(accountID: UUID, authRef: String) async throws -> Outcome {
+        // Fast-path: already provisioned this launch.
         if provisioned.contains(accountID) { return .provisioned }
 
+        // Coalesce concurrent calls: if a provision is already in flight for this account, await
+        // the SAME task rather than starting a second `create_account` (issue #337). The actor's
+        // serial execution makes this check-then-install atomic — no second task can slip in.
+        if let inFlight = provisioningInFlight[accountID] {
+            return try await inFlight.value
+        }
+
+        let task = Task { try await self.performProvisioning(accountID: accountID, authRef: authRef) }
+        provisioningInFlight[accountID] = task
+        defer { provisioningInFlight[accountID] = nil }
+        return try await task.value
+    }
+
+    /// The actual provisioning work, run exactly once per concurrent burst via the in-flight cache.
+    /// Throws loud on any failure (the caller leaves nothing stamped, so a retry re-issues the RPC).
+    private func performProvisioning(accountID: UUID, authRef: String) async throws -> Outcome {
         // 1. Mint/load the identity + vault keys; obtain the identity public key bytes.
         //    On a real device this is the Secure Enclave; on the simulator it is the
         //    runtime-gated software fallback (IdentityKeyStore). Throws loud on failure.
@@ -211,6 +249,28 @@ actor AccountProvisioner {
             return .alreadyPresent(clickID: existing)
         }
 
+        // Coalesce concurrent calls: if a first-Click provision is already in flight for this
+        // account, await the SAME task rather than starting a second create (issue #337). Because
+        // the actor runs this body serially, the stamp-check-then-install above is atomic — a
+        // second concurrent caller reaches HERE (the stamp not yet written) and joins the first
+        // caller's task instead of minting a duplicate family Click.
+        if let inFlight = firstClickInFlight[accountID] {
+            let outcome = try await inFlight.value
+            // The task that did the work returns `.created`; a coalesced caller reports the same
+            // Click as `.alreadyPresent` (it did not create it).
+            return .alreadyPresent(clickID: outcome.clickID)
+        }
+
+        let task = Task { try await self.performFirstClick(accountID: accountID) }
+        firstClickInFlight[accountID] = task
+        defer { firstClickInFlight[accountID] = nil }
+        return try await task.value
+    }
+
+    /// The actual first-Click work, run exactly once per concurrent burst via the in-flight cache.
+    /// Mints the family Click + its group-key v1, then stamps the home-Click id. Throws loud on any
+    /// failure, leaving no stamp so the next sign-in retries cleanly (the v1-bridge semantics).
+    private func performFirstClick(accountID: UUID) async throws -> ClickOutcome {
         // Mint the Click AND establish its group-key v1 held by self — the shared create+distribute
         // step (used identically by the user-initiated CreateClickView path, so the two can never
         // drift and leave a Click crypto-inert).

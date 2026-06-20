@@ -53,10 +53,14 @@ final class AccountProvisionerTests: XCTestCase {
         let returnedClickID = UUID()
         /// When set, every `createClick` throws this — to exercise fail-loud propagation.
         var errorToThrow: Error?
+        /// When > 0, `createClick` sleeps this long before returning — a real suspension point so the
+        /// concurrency test deterministically interleaves two callers across the create round-trip.
+        var artificialDelayNanos: UInt64 = 0
 
         @discardableResult
         func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID {
             if let errorToThrow { throw errorToThrow }
+            if artificialDelayNanos > 0 { try? await Task.sleep(nanoseconds: artificialDelayNanos) }
             calls.append(CreateCall(nameCiphertextBase64: nameCiphertextBase64, category: category))
             return returnedClickID
         }
@@ -276,6 +280,44 @@ final class AccountProvisionerTests: XCTestCase {
         XCTAssertEqual(outcome, .alreadyPresent(clickID: preexisting))
         XCTAssertEqual(clickApi.calls.count, 0, "a pre-stamped account must not create a second Click")
         XCTAssertEqual(port.distributedGroupKeys.count, 0)
+    }
+
+    /// (c3) CONCURRENCY: two `ensureFirstClick` calls fired at the SAME instant for the same account
+    ///      (the issue #337 race — `SignInView` and the dev switcher both calling `refreshAndProvision`
+    ///      ~35 ms apart) coalesce into ONE family-Click creation. Before the fix both calls read the
+    ///      home-Click stamp as absent (it is written only after create+distribute returns) and each ran
+    ///      `create_click`, minting two "My family" Clicks. The in-flight-task cache makes the second
+    ///      caller await the first caller's task instead. We assert `create_click` ran EXACTLY ONCE and
+    ///      the group key was distributed exactly once, regardless of the concurrent double call.
+    func test_ensureFirstClick_concurrentDoubleCall_createsExactlyOneFamilyClick() async throws {
+        let (core, idStore, vaultStore, port) = try makeCoreWithPort()
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let clickApi = MockClickApi()
+        clickApi.artificialDelayNanos = 20_000_000   // 20 ms — a real suspension across the create round-trip
+        let stamp = MockHomeClick()
+        let provisioner = AccountProvisioner(
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp)
+        let accountID = UUID()
+
+        // Fire two ensureFirstClick calls concurrently for the SAME account and await both. The actor
+        // serializes the entry, but the WORK (create_click round-trip) is async — so without coalescing
+        // the second call's stamp-read precedes the first call's stamp-write, and both would create.
+        async let first = provisioner.ensureFirstClick(accountID: accountID)
+        async let second = provisioner.ensureFirstClick(accountID: accountID)
+        let outcomes = try await [first, second]
+
+        // The decisive assertion: the family-Click creation ran EXACTLY ONCE despite two concurrent calls.
+        XCTAssertEqual(clickApi.calls.count, 1, "two concurrent ensureFirstClick calls must mint ONE family Click (#337)")
+        // And the group key was distributed exactly once (no second crypto-inert/duplicate Click).
+        XCTAssertEqual(port.distributedGroupKeys.count, 1, "exactly one group-key v1 distribution for the single Click")
+        // Both calls resolve to the SAME Click id — one `.created`, the coalesced one `.alreadyPresent`.
+        XCTAssertEqual(Set(outcomes.map(\.clickID)), [clickApi.returnedClickID])
+        let createdCount = outcomes.filter { if case .created = $0 { return true } else { return false } }.count
+        XCTAssertEqual(createdCount, 1, "exactly one caller reports it created the Click; the other is alreadyPresent")
+        // The home-Click stamp is the single created Click.
+        XCTAssertEqual(stamp.homeClickID(forAccount: accountID), clickApi.returnedClickID)
     }
 
     /// (d) a backend error from `create_click` PROPAGATES (fail-loud) — it is not swallowed —
