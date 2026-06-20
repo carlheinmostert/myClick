@@ -23,11 +23,13 @@ final class EnrolmentBackendWriterTests: XCTestCase {
     /// passed id back, so the tests can assert the returned id equals the client id (no re-mint).
     /// Can be primed to throw (fail-loud path).
     private final class MockPersonApi: PersonProvisioningApi {
-        struct CreateCall: Equatable { let id: UUID; let displayName: String; let isSelf: Bool; let ageBand: AgeBand }
-        struct UpdateCall: Equatable { let personID: UUID; let displayName: String }
+        /// The display name now crosses as BASE64 CIPHERTEXT (E2EE at rest, migration 0020), never
+        /// plaintext — the test asserts the param is not the plaintext name and decrypts back to it.
+        struct CreateCall: Equatable { let id: UUID; let displayNameCiphertextBase64: String; let isSelf: Bool; let ageBand: AgeBand }
+        struct UpdateCall: Equatable { let personID: UUID; let displayNameCiphertextBase64: String }
         private(set) var calls: [CreateCall] = []
         /// Records every name sync (the `update_person` seam), so a test can assert a rename reaches
-        /// the backend with the trimmed name. Primable to throw (fail-soft path).
+        /// the backend as CIPHERTEXT. Primable to throw (fail-soft path).
         private(set) var updateCalls: [UpdateCall] = []
         /// Records every re-enrolment clear (the `reenroll_person` seam), so a test can assert a
         /// biometric change clears the stale slots before the fresh set is re-stored. Primable to throw.
@@ -37,15 +39,15 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         var reenrollErrorToThrow: Error?
 
         @discardableResult
-        func createPerson(id: UUID, displayName: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID {
+        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID {
             if let errorToThrow { throw errorToThrow }
-            calls.append(CreateCall(id: id, displayName: displayName, isSelf: isSelf, ageBand: ageBand))
+            calls.append(CreateCall(id: id, displayNameCiphertextBase64: displayNameCiphertextBase64, isSelf: isSelf, ageBand: ageBand))
             return id   // idempotent RPC: the returned id is always the client-supplied id.
         }
 
-        func updateDisplayName(personID: UUID, displayName: String) async throws {
+        func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws {
             if let updateErrorToThrow { throw updateErrorToThrow }
-            updateCalls.append(UpdateCall(personID: personID, displayName: displayName))
+            updateCalls.append(UpdateCall(personID: personID, displayNameCiphertextBase64: displayNameCiphertextBase64))
         }
 
         func reenroll(personID: UUID) async throws {
@@ -172,14 +174,26 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         //     that client id (the phone owns the id — no re-mint), newly written.
         XCTAssertEqual(personApi.calls.count, 1)
         XCTAssertEqual(personApi.calls.first?.id, p.id, "create_person is called with the client-supplied person id")
-        XCTAssertEqual(personApi.calls.first?.displayName, "Charlie")
         XCTAssertEqual(personApi.calls.first?.isSelf, false)
         XCTAssertEqual(serverID, p.id, "the canonical id is the client id — nothing to reconcile")
         XCTAssertTrue(result.newlyWritten, "the first write actually performed the backend write")
 
+        // E2EE-at-rest name (migration 0020): the create_person param is CIPHERTEXT, never the
+        // plaintext name. It is valid base64 and is NOT the plaintext bytes.
+        let nameCT = Data(base64Encoded: try XCTUnwrap(personApi.calls.first?.displayNameCiphertextBase64))
+        XCTAssertNotNil(nameCT, "the display name crosses as base64 ciphertext")
+        XCTAssertNil(nameCT!.range(of: Data("Charlie".utf8)), "the plaintext name never appears in the ciphertext")
+
         // The roster scope is membership-gated server-side — read it as a member to inspect.
         ctx.api.optins[clickID] = [serverID]   // the approve half admits the person to the roster
         ctx.api.currentAccountID = ctx.memberID   // read the roster AS the Click member
+
+        // And the name decrypts back to "Charlie" under the SAME content key that opens the
+        // embeddings (one content key, opted into the Click) — recover it as the member.
+        let contentKey = try await ctx.core.groupKeyService().recoverContentKey(
+            personID: serverID, fromClick: clickID, identity: ctx.memberIdentity)
+        let recoveredName = String(data: try BlobCrypto.open(nameCT!, with: contentKey), encoding: .utf8)
+        XCTAssertEqual(recoveredName, "Charlie", "the sealed name decrypts back under the person's content key")
 
         // (b) one store_embedding per embedding, under the right person id + model version, all
         //     opaque ciphertext (no plaintext blob appears in any ciphertext).
@@ -357,44 +371,90 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
     // MARK: - syncDisplayName — a rename reaches the backend (the bug fix)
 
-    /// A rename calls `update_person` with the TRIMMED display name and the person's id, so the
-    /// chosen name reaches the server (and every other account) — not just the local roster. This
-    /// is the seam both rename call sites (enrolment review + the People-list inline rename) drive.
-    func test_syncDisplayName_callsUpdatePerson_withTrimmedName() async throws {
+    /// A rename calls `update_person` with the new name as CIPHERTEXT (sealed under the person's
+    /// content key, recovered from the active Click — E2EE at rest, migration 0020), trimmed, so the
+    /// chosen name reaches the server without ever sending plaintext. This is the seam both rename
+    /// call sites (enrolment review + the People-list inline rename) drive.
+    func test_syncDisplayName_callsUpdatePerson_withSealedTrimmedName() async throws {
+        let clickID = UUID()
+        let ctx = try await makeClickContext(clickID: clickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
         let personApi = MockPersonApi()
+        let stamp = MockClickStamp()
+        stamp.setActiveClickID(clickID, forAccount: ctx.accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: Backend.crypto, personApi: personApi, optInApi: MockOptInApi(), clickStamp: MockClickStamp())
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), clickStamp: stamp)
 
-        let id = UUID()
-        await writer.syncDisplayName(personID: id, displayName: "  Charlie  ")
+        // First WRITE a person, so its content key exists in the Click roster for the rename to recover.
+        let p = person(name: "Charlie", embeddingCount: 6)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[clickID] = [p.id]   // admit to the roster so recoverContentKey finds the person
 
-        XCTAssertEqual(personApi.updateCalls, [.init(personID: id, displayName: "Charlie")],
-                       "the rename reaches update_person with the trimmed name and the person id")
+        // Now rename: syncDisplayName recovers the content key AS SELF (the active-Click owner) and
+        // seals the new name under it — the update_person call carries CIPHERTEXT, never plaintext.
+        await writer.syncDisplayName(personID: p.id, displayName: "  Charlene  ", accountID: ctx.accountID)
+
+        let update = try XCTUnwrap(personApi.updateCalls.first)
+        XCTAssertEqual(update.personID, p.id)
+        let ct = try XCTUnwrap(Data(base64Encoded: update.displayNameCiphertextBase64))
+        XCTAssertNil(ct.range(of: Data("Charlene".utf8)), "the plaintext name never appears in the ciphertext")
+        // It decrypts back to the trimmed name under the person's content key. Read the roster AS the
+        // Click MEMBER (self's private identity key isn't exposed to the test), which holds the same
+        // content key — one embedding, many locks.
+        ctx.api.currentAccountID = ctx.memberID
+        let contentKey = try await ctx.core.groupKeyService().recoverContentKey(
+            personID: p.id, fromClick: clickID, identity: ctx.memberIdentity)
+        let recovered = String(data: try BlobCrypto.open(ct, with: contentKey), encoding: .utf8)
+        XCTAssertEqual(recovered, "Charlene", "the rename reaches update_person as the sealed, trimmed name")
     }
 
     /// An empty (or whitespace-only) trimmed name is SKIPPED — never push a blank over a good server
-    /// name. Nothing is sent to the backend.
+    /// name. Nothing is sent to the backend (the early return is before any seal/Click lookup).
     func test_syncDisplayName_skipsEmptyName() async throws {
         let personApi = MockPersonApi()
         let writer = EnrolmentBackendWriter(
             crypto: Backend.crypto, personApi: personApi, optInApi: MockOptInApi(), clickStamp: MockClickStamp())
 
-        await writer.syncDisplayName(personID: UUID(), displayName: "   ")
+        await writer.syncDisplayName(personID: UUID(), displayName: "   ", accountID: UUID())
 
         XCTAssertTrue(personApi.updateCalls.isEmpty, "a blank name is never synced")
+    }
+
+    /// No active Click ⇒ no roster to recover the content key from ⇒ the sync is skipped (the honest
+    /// "not opted in yet" state). Nothing is sent — and crucially NO plaintext name is ever sent as a
+    /// fallback (fail-closed-on-write, spec §5.6).
+    func test_syncDisplayName_skipsWhenNoActiveClick() async throws {
+        let personApi = MockPersonApi()
+        let writer = EnrolmentBackendWriter(
+            crypto: Backend.crypto, personApi: personApi, optInApi: MockOptInApi(), clickStamp: MockClickStamp())
+
+        await writer.syncDisplayName(personID: UUID(), displayName: "Dana", accountID: UUID())
+
+        XCTAssertTrue(personApi.updateCalls.isEmpty, "no active Click → no content key to seal under → skip; never a plaintext send")
     }
 
     /// Fail-SOFT (not fail-loud): a name-sync RPC error must NOT crash or throw — the local name is
     /// already preserved and the next save/rename retries. `syncDisplayName` is non-throwing, so the
     /// error is caught (and logged privately inside); the call simply returns.
     func test_syncDisplayName_failsSoft_onRpcError() async throws {
+        let clickID = UUID()
+        let ctx = try await makeClickContext(clickID: clickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
         let personApi = MockPersonApi()
-        personApi.updateErrorToThrow = OptInFailed()   // any thrown backend error
+        let stamp = MockClickStamp()
+        stamp.setActiveClickID(clickID, forAccount: ctx.accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: Backend.crypto, personApi: personApi, optInApi: MockOptInApi(), clickStamp: MockClickStamp())
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), clickStamp: stamp)
+
+        let p = person(name: "Dana", embeddingCount: 6)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[clickID] = [p.id]
+        personApi.updateErrorToThrow = OptInFailed()   // the update_person RPC throws
 
         // No throw, no crash — the call just returns; the error was caught and logged, not surfaced.
-        await writer.syncDisplayName(personID: UUID(), displayName: "Dana")
+        await writer.syncDisplayName(personID: p.id, displayName: "Dana", accountID: ctx.accountID)
     }
 
     // MARK: - resyncBiometrics — a biometric change reaches the backend (the bug fix)
@@ -409,8 +469,8 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         private(set) var reenrollCalls: [UUID] = []
         init(api: StatefulKeyDistributionApi) { self.api = api }
         @discardableResult
-        func createPerson(id: UUID, displayName: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID { id }
-        func updateDisplayName(personID: UUID, displayName: String) async throws {}
+        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID { id }
+        func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws {}
         func reenroll(personID: UUID) async throws {
             reenrollCalls.append(personID)
             api.clearEmbeddings(personID: personID)   // the server clears the rows the re-store refills

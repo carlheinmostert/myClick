@@ -50,19 +50,46 @@ final class ClicksApiTypesTests: XCTestCase {
     }
 
     func test_personClickExposureRow_decodesBareColumns() throws {
+        // The person name is now BASE64 CIPHERTEXT (E2EE at rest, migration 0020) + a backfill flag.
         let json = """
-        {"person_id":"33333333-3333-3333-3333-333333333333","person_name":"Mia",
+        {"person_id":"33333333-3333-3333-3333-333333333333","person_name_ciphertext":"Y2lwaGVy","name_needs_backfill":false,
          "click_id":"44444444-4444-4444-4444-444444444444","click_name":"Greenfield 3B",
          "click_category":"school","optin_state":"pending","i_admin":true}
         """.data(using: .utf8)!
         let row = try JSONDecoder().decode(PersonClickExposureRow.self, from: json)
-        XCTAssertEqual(row.personName, "Mia")
+        XCTAssertEqual(row.personNameCiphertextBase64, "Y2lwaGVy")
+        XCTAssertFalse(row.nameNeedsBackfill)
         XCTAssertEqual(row.clickName, "Greenfield 3B")
         XCTAssertEqual(row.clickCategory, .school)
         XCTAssertEqual(row.optinState, .pending)
         XCTAssertTrue(row.iAdmin)
         // The composite id is stable per (person, Click) so the row is `Identifiable` in a `ForEach`.
         XCTAssertEqual(row.id, "33333333-3333-3333-3333-333333333333:44444444-4444-4444-4444-444444444444")
+    }
+
+    func test_personClickExposureRow_legacyRowNilCiphertextNeedsBackfill() throws {
+        // An unconverted legacy row: NULL ciphertext + name_needs_backfill true. The surface falls
+        // back to the device's local roster name; no server plaintext is ever returned.
+        let json = """
+        {"person_id":"33333333-3333-3333-3333-333333333333","person_name_ciphertext":null,"name_needs_backfill":true,
+         "click_id":"44444444-4444-4444-4444-444444444444","click_name":"Greenfield 3B",
+         "click_category":"school","optin_state":"approved","i_admin":false}
+        """.data(using: .utf8)!
+        let row = try JSONDecoder().decode(PersonClickExposureRow.self, from: json)
+        XCTAssertNil(row.personNameCiphertextBase64)
+        XCTAssertTrue(row.nameNeedsBackfill)
+    }
+
+    func test_myPersonRow_decodesNameCiphertextAndBackfillFlag() throws {
+        // fetch_my_persons (migration 0020): the owner's people list, name as base64 ciphertext.
+        let json = """
+        {"person_id":"55555555-5555-5555-5555-555555555555","display_name_ciphertext":"Y2lwaGVy",
+         "is_self":false,"age_band":"child","name_needs_backfill":false}
+        """.data(using: .utf8)!
+        let row = try JSONDecoder().decode(MyPersonRow.self, from: json)
+        XCTAssertEqual(row.displayNameCiphertextBase64, "Y2lwaGVy")
+        XCTAssertFalse(row.nameNeedsBackfill)
+        XCTAssertEqual(row.ageBand, .child)
     }
 
     func test_peekInviteParams_encodesPrefixedToken() throws {

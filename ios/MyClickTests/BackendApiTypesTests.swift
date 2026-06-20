@@ -67,10 +67,14 @@ final class BackendApiTypesTests: XCTestCase {
 
     func test_createPersonParams_mapsKeysAndEnum() throws {
         let id = UUID()
-        let obj = try jsonObject(CreatePersonParams(id: id, displayName: "Lauren", isSelf: true, ageBand: .adult))
+        // The display name now crosses as BASE64 CIPHERTEXT under p_display_name_ciphertext
+        // (E2EE at rest, migration 0020) — never a plaintext p_display_name.
+        let obj = try jsonObject(CreatePersonParams(id: id, displayNameCiphertextBase64: "Y2lwaGVydGV4dA==", isSelf: true, ageBand: .adult))
         // The phone owns the person id (migration 0013): it maps to p_id, the RPC's first param.
         XCTAssertEqual(obj["p_id"] as? String, id.uuidString)
-        XCTAssertEqual(obj["p_display_name"] as? String, "Lauren")
+        XCTAssertEqual(obj["p_display_name_ciphertext"] as? String, "Y2lwaGVydGV4dA==")
+        // The plaintext-name key must be GONE — a plaintext name never crosses the wire.
+        XCTAssertNil(obj["p_display_name"], "no plaintext name param — names are E2EE at rest")
         XCTAssertEqual(obj["p_is_self"] as? Bool, true)
         // age_band must serialise as the Postgres enum label, not the Swift case name.
         XCTAssertEqual(obj["p_age_band"] as? String, "adult")
@@ -78,7 +82,7 @@ final class BackendApiTypesTests: XCTestCase {
 
     func test_createPersonParams_defaultsMatchRpcDefaults() throws {
         // create_person defaults: is_self=false, age_band='unknown' (0013/0006).
-        let obj = try jsonObject(CreatePersonParams(id: UUID(), displayName: "Kid"))
+        let obj = try jsonObject(CreatePersonParams(id: UUID(), displayNameCiphertextBase64: "Y2lwaGVy"))
         XCTAssertEqual(obj["p_is_self"] as? Bool, false)
         XCTAssertEqual(obj["p_age_band"] as? String, "unknown")
     }

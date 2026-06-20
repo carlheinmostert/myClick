@@ -101,4 +101,50 @@ final class VaultCryptoServiceTests: XCTestCase {
                 ciphertext: sealed.embeddingCiphertext,
                 wrappedContentKey: sealed.wrappedContentKey))
     }
+
+    // MARK: - App-domain PII field seals (names first — E2EE at rest, migration 0020)
+
+    /// A display name sealed under a content key opens back to the same name under that key — the
+    /// crypto round-trip the encrypt-on-write / decrypt-on-read seams rely on (spec §5.7).
+    func test_sealField_thenOpenField_roundTripsTheName() throws {
+        let service = VaultCryptoService(vaultKey: vault)
+        let contentKey = try service.newPersonContentKey()
+        let name = "Síphesihle O'Brien-García"   // unicode + apostrophe + hyphen — a real name
+
+        let ciphertext = try service.sealField(Data(name.utf8), with: contentKey)
+        let opened = try service.openField(ciphertext, with: contentKey)
+
+        XCTAssertEqual(String(data: opened, encoding: .utf8), name)
+    }
+
+    /// The name ciphertext does NOT contain the plaintext name bytes — the server (holding only the
+    /// ciphertext) cannot read the name (the §1.1/§5.2 server-can't-decrypt invariant, for names).
+    func test_sealedName_doesNotRevealThePlaintext() throws {
+        let service = VaultCryptoService(vaultKey: vault)
+        let contentKey = try service.newPersonContentKey()
+        let name = "Charlie"
+        let ciphertext = try service.sealField(Data(name.utf8), with: contentKey)
+        XCTAssertNil(ciphertext.range(of: Data(name.utf8)), "the plaintext name never appears in the ciphertext")
+    }
+
+    /// A WRONG content key cannot open the name (fail-closed on read): exactly who can recover the
+    /// person's content key can read their name; nobody else — including the server.
+    func test_wrongContentKey_cannotOpenTheName_failClosed() throws {
+        let service = VaultCryptoService(vaultKey: vault)
+        let right = try service.newPersonContentKey()
+        let wrong = try service.newPersonContentKey()
+        let ciphertext = try service.sealField(Data("Mia".utf8), with: right)
+        XCTAssertThrowsError(try service.openField(ciphertext, with: wrong),
+                             "a different content key must not open the name (fail-closed)")
+    }
+
+    /// A TAMPERED name ciphertext fails to open rather than yielding attacker-chosen text — AES-GCM
+    /// is authenticated, which is what makes the read fail-closed instead of returning junk.
+    func test_tamperedName_failsToOpen() throws {
+        let service = VaultCryptoService(vaultKey: vault)
+        let contentKey = try service.newPersonContentKey()
+        var ciphertext = try service.sealField(Data("Leo".utf8), with: contentKey)
+        ciphertext[ciphertext.count - 1] ^= 0xFF
+        XCTAssertThrowsError(try service.openField(ciphertext, with: contentKey))
+    }
 }

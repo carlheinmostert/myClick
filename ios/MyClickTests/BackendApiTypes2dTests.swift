@@ -35,9 +35,11 @@ final class BackendApiTypes2dTests: XCTestCase {
 
     func test_updatePersonParams_omitsNilFields() throws {
         let person = UUID()
-        let obj = try jsonObject(UpdatePersonParams(personID: person, displayName: "Sam", ageBand: nil))
+        // The new name crosses as BASE64 CIPHERTEXT under p_display_name_ciphertext (migration 0020).
+        let obj = try jsonObject(UpdatePersonParams(personID: person, displayNameCiphertextBase64: "U2Ft", ageBand: nil))
         XCTAssertEqual(obj["p_person_id"] as? String, person.uuidString)
-        XCTAssertEqual(obj["p_display_name"] as? String, "Sam")
+        XCTAssertEqual(obj["p_display_name_ciphertext"] as? String, "U2Ft")
+        XCTAssertNil(obj["p_display_name"], "no plaintext name param — names are E2EE at rest")
         // A nil age band must be omitted so the RPC keeps the existing value (default null).
         XCTAssertNil(obj["p_age_band"], "nil ageBand must be omitted, not sent as null")
     }
@@ -45,7 +47,7 @@ final class BackendApiTypes2dTests: XCTestCase {
     func test_updatePersonParams_ageBandEnumLabel() throws {
         let obj = try jsonObject(UpdatePersonParams(personID: UUID(), ageBand: .teen))
         XCTAssertEqual(obj["p_age_band"] as? String, "teen")
-        XCTAssertNil(obj["p_display_name"])
+        XCTAssertNil(obj["p_display_name_ciphertext"])
     }
 
     func test_proposeGuardianParams_mapsKeys() throws {
