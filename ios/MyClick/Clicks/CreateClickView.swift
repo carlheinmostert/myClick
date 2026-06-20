@@ -35,7 +35,7 @@ struct CreateClickView: View {
 
     private let presets: [Preset] = [
         Preset(category: .school, title: "School",
-               blurb: "Admins and chosen staff take photos; everyone else just opts their child in. The safe shape for a big group."),
+               blurb: "Admins and chosen staff take photos; everyone else just opts their people in. The safe shape for a big group."),
         Preset(category: .peer, title: "Peer cohort",
                blurb: "Every adult member can take photos — a class parents' group or a team, where the grown-ups all share."),
     ]

@@ -19,14 +19,14 @@ struct ClickDetailView: View {
     /// stays admin-only as everywhere.
     let isFamily: Bool
     /// Whether the account is an ACTIVE member of this Click (membership state == active). Gates the
-    /// "Bring a child in" entry: a pending / left / removed membership holds no group key, so it can't
+    /// "Bring someone in" entry: a pending / left / removed membership holds no group key, so it can't
     /// run a cross-Click opt-in. A just-created Click (the creator) is active by construction.
     let isActiveMember: Bool
 
     /// Called after a successful rename / leave / archive so the parent list reloads its data.
     var onChange: () -> Void = {}
 
-    /// The guardian's enrolled children — the pick list for "Bring a child in". Defaults to the live
+    /// The guardian's enrolled children — the pick list for "Bring someone in". Defaults to the live
     /// local roster; injectable so a rig / test can seed it. A non-family Click the member belongs to
     /// is where this matters (their family Click already recognises their kids).
     var enrolledChildren: () -> [EnrolledPerson] = { RosterStore.production().all() }
@@ -83,7 +83,7 @@ struct ClickDetailView: View {
     }
 
     /// DEBUG seam: full control over the membership/admin flags + a seeded child list, so a rig can
-    /// render the "Bring a child in" entry (and its sheet) camera-less without a live roster.
+    /// render the "Bring someone in" entry (and its sheet) camera-less without a live roster.
     init(clickID: UUID, name: String, category: ClickCategory, isAdmin: Bool,
          memberCount: Int, isActiveMember: Bool,
          enrolledChildren: @escaping () -> [EnrolledPerson], onChange: @escaping () -> Void = {}) {
@@ -121,7 +121,7 @@ struct ClickDetailView: View {
     @State private var inviteFailure: String?
     @State private var confirmRevoke = false
 
-    /// Drives the "Bring a child in" sheet (the cross-Click opt-in). Presented over the detail screen.
+    /// Drives the "Bring someone in" sheet (the cross-Click opt-in). Presented over the detail screen.
     @State private var showOptInChild = false
 
     var body: some View {
@@ -165,27 +165,35 @@ struct ClickDetailView: View {
                 }
             }
 
-            inviteSection
+            // The family Click is implicit plumbing (Clicks UX pass item 2): it's just the account's
+            // crypto recognition home, not a shared circle to govern. So a family Click shows ONLY its
+            // name + the read-only About — NONE of the management actions below (invite, bring someone
+            // in, member admission, approvals, leave, archive). Those are meaningless or harmful for the
+            // family Click and the list already filters it out; this guard is the belt-and-braces for
+            // any path that still lands here (e.g. a deep link).
+            if !isFamily {
+                inviteSection
 
-            // MEMBER-only: bring one of your enrolled children into this Click (the cross-Click opt-in).
-            // Gated on being an ACTIVE member — a pending/left/removed membership can't opt a child in.
-            if isActiveMember {
-                bringChildInSection
+                // MEMBER-only: bring one of your people into this Click (the cross-Click opt-in).
+                // Gated on being an ACTIVE member — a pending/left/removed membership can't opt anyone in.
+                if isActiveMember {
+                    bringSomeoneInSection
+                }
+
+                // Admin-only: the queue of accounts who joined by invite and are waiting to be let in.
+                // Admitting one hands them the Click's group key (the crypto) and flips them active.
+                if isAdmin {
+                    PendingMembersSection(clickID: clickID, onAdmitted: onChange)
+                }
+
+                // Admin-only: the queue of people a guardian has asked to bring into this Click. Approving
+                // adds them to the Click's recognition roster; rejecting declines the request.
+                if isAdmin {
+                    PendingApprovalsSection(clickID: clickID, onChanged: onChange)
+                }
+
+                dangerZone
             }
-
-            // Admin-only: the queue of accounts who joined by invite and are waiting to be let in.
-            // Admitting one hands them the Click's group key (the crypto) and flips them active.
-            if isAdmin {
-                PendingMembersSection(clickID: clickID, onAdmitted: onChange)
-            }
-
-            // Admin-only: the queue of children a guardian has asked to bring into this Click. Approving
-            // adds the child to the Click's recognition roster; rejecting declines the request.
-            if isAdmin {
-                PendingApprovalsSection(clickID: clickID, onChanged: onChange)
-            }
-
-            dangerZone
         }
         .navigationTitle("Click")
         .navigationBarTitleDisplayMode(.inline)
@@ -242,24 +250,23 @@ struct ClickDetailView: View {
         }
     }
 
-    /// MEMBER-only: the entry point to bring an enrolled child into THIS Click (the cross-Click
-    /// opt-in). Honest about what it is — it asks; an admin approves before the child is recognised.
-    /// Hidden for the family Click (your family Click already recognises your kids — there's nothing
-    /// to opt them INTO). A single row that opens the consent sheet; no blank form.
-    @ViewBuilder private var bringChildInSection: some View {
-        if !isFamily {
-            Section {
-                Button {
-                    showOptInChild = true
-                } label: {
-                    Label("Bring a child in", systemImage: "person.crop.circle.badge.plus")
-                }
-            } header: {
-                Text("Your children")
-            } footer: {
-                Text("Opt one of your enrolled children into \(committedName). You'll read what it means first, and an admin approves before they're recognised.")
-                    .font(.caption)
+    /// MEMBER-only: the entry point to bring one of your enrolled people into THIS Click (the
+    /// cross-Click opt-in). Honest about what it is — it asks; an admin approves before they're
+    /// recognised. The caller already guards this against the family Click (your family Click already
+    /// recognises your people — there's nothing to opt them INTO). A single row that opens the consent
+    /// sheet; no blank form.
+    @ViewBuilder private var bringSomeoneInSection: some View {
+        Section {
+            Button {
+                showOptInChild = true
+            } label: {
+                Label("Bring someone in", systemImage: "person.crop.circle.badge.plus")
             }
+        } header: {
+            Text("Your people")
+        } footer: {
+            Text("Opt one of your people into \(committedName). You'll read what it means first, and an admin approves before they're recognised.")
+                .font(.caption)
         }
     }
 
@@ -282,7 +289,7 @@ struct ClickDetailView: View {
             } header: {
                 Text("Invite")
             } footer: {
-                Text("Anyone with the link can join this Click as a member. It doesn't bring their children in — opting a child in is a separate step they take themselves.")
+                Text("Anyone with the link can join this Click as a member. It doesn't bring their people in — opting someone in is a separate step they take themselves.")
                     .font(.caption)
             }
         }
@@ -556,7 +563,7 @@ struct PendingApprovalsSection: View {
                 }
             case .loaded(let rows):
                 if rows.isEmpty {
-                    Text("No children are waiting for approval right now.")
+                    Text("No one's waiting for approval right now.")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     ForEach(rows, id: \.optinID) { row in
@@ -567,7 +574,7 @@ struct PendingApprovalsSection: View {
         } header: {
             Text("Pending approvals")
         } footer: {
-            Text("Approving adds this child to the Click's recognition — only members can recognise them, and the server can't read any of it.")
+            Text("Approving adds this person to the Click's recognition — only members can recognise them, and the server can't read any of it.")
                 .font(.caption)
         }
         .task { await model.load() }

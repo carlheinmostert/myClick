@@ -40,7 +40,7 @@ struct OptInChildView: View {
                     form
                 }
             }
-            .navigationTitle("Bring a child in")
+            .navigationTitle("Bring someone in")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -67,13 +67,13 @@ struct OptInChildView: View {
 
     @ViewBuilder private var form: some View {
         List {
-            // WHO — pick the child. Defaults to the first, so there's never a blank selection.
+            // WHO — pick the person. Defaults to the first, so there's never a blank selection.
             Section {
-                Picker("Child", selection: Binding(
+                Picker("Who", selection: Binding(
                     get: { model.selectedChildID ?? model.children.first?.id },
                     set: { model.selectedChildID = $0 })) {
-                    ForEach(model.children) { child in
-                        Text(child.name).tag(Optional(child.id))
+                    ForEach(model.children) { person in
+                        Text(person.name).tag(Optional(person.id))
                     }
                 }
                 .pickerStyle(.inline)
@@ -81,7 +81,7 @@ struct OptInChildView: View {
             } header: {
                 Text("Who")
             } footer: {
-                Text("One of the children you've enrolled. You stay their steward — this doesn't hand them over.")
+                Text("One of your people you've enrolled. You stay their steward — this doesn't hand them over.")
                     .font(.caption)
             }
 
@@ -162,10 +162,10 @@ struct OptInChildView: View {
 
     @ViewBuilder private var noChildren: some View {
         VStack(spacing: 14) {
-            Text("You haven't enrolled any children yet.")
+            Text("You haven't enrolled anyone yet.")
                 .font(.title3.weight(.semibold))
                 .multilineTextAlignment(.center)
-            Text("Enrol a child first — then you can bring them into a Click.")
+            Text("Enrol someone first — then you can bring them into a Click.")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -174,6 +174,6 @@ struct OptInChildView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// The selected child's name (or a calm fallback), for the copy.
-    private var selectedName: String { model.selectedChild?.name ?? "your child" }
+    /// The selected person's name (or a calm fallback), for the copy.
+    private var selectedName: String { model.selectedChild?.name ?? "your person" }
 }
