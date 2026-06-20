@@ -36,10 +36,11 @@ struct JoinRig: View {
 private final class FakeJoinApi: InvitesApi, @unchecked Sendable {
     func peekInvite(token: String) async throws -> PeekInviteRow? {
         // The Click name is E2EE at rest (migration 0023) and the previewer is not a member, so the
-        // preview never shows the real name — only the non-PII placeholder + ciphertext. The join
-        // screen frames the invite by KIND, so the placeholder isn't shown directly anyway.
+        // preview NEVER shows the real name — only the DERIVED non-PII id-stub placeholder (migration
+        // 0024 closes the legacy-plaintext leak). The join screen frames the invite by KIND, so the
+        // placeholder isn't shown directly anyway.
         PeekInviteRow(clickID: UUID(), clickNamePlaceholder: "Click 0001",
-                      clickNameCiphertextBase64: "Y2lwaGVy", clickCategory: .school, memberCount: 12)
+                      clickCategory: .school, memberCount: 12)
     }
     func joinClick(inviteToken: String) async throws -> UUID { UUID() }
 }

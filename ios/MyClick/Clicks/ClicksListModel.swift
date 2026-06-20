@@ -14,6 +14,17 @@ import Foundation
 ///                                       leaked placeholder for a Click the account isn't a member of).
 /// The view reads the resolved name via `displayName(forClick:)`.
 ///
+/// **Legacy Click-name backfill (migration 0024).** A legacy Click (`nameNeedsBackfill == true`) has no
+/// ciphertext, so `openClickName` returns nil and — unlike a person name, which the client backfills
+/// from the LOCAL RosterStore — there is no local store to fall back to: the Click would be nameless
+/// forever for its members. So `list_my_clicks` (which is MEMBER-scoped) returns the legacy plaintext in
+/// `namePlaintextForBackfill` for exactly these rows; a member's client re-seals it under the held group
+/// key and calls `update_click`, converting the Click in place. The plaintext reaches a MEMBER (entitled
+/// to the name) to be re-sealed and NEVER a non-member (peek_invite / exposure return a derived id-stub).
+/// The backfill is fail-SOFT: if the seal/write fails (not a member, no group key, transport), the
+/// model simply uses the plaintext for this session and retries on the next load — it never crashes and
+/// never blanks the list.
+///
 /// **Fail loud, but never blank on a blip.** A failed refresh sets a plain founder-voice error
 /// message and keeps the last-good list, so a momentary network drop doesn't wipe the screen —
 /// the error is surfaced (not swallowed), the data survives, and a pull-to-refresh retries.
@@ -35,13 +46,39 @@ final class ClicksListModel: ObservableObject {
     /// (not a member / tampered ciphertext / crypto not bootstrapped). Default wires
     /// `CryptoCore.openClickName` against the shared backend crypto.
     private let decryptName: (MyClickRow) async -> String?
+    /// Backfill one legacy Click's name (migration 0024): seal the row's `namePlaintextForBackfill`
+    /// under the held group key and write it via `update_click`, returning the sealed name on success or
+    /// `nil` on any failure (not a member / no group key / transport — fail-SOFT, never throws). Default
+    /// wires `CryptoCore.sealClickName` + the shared `ApiClient.updateClick`.
+    private let backfillName: (MyClickRow) async -> String?
 
     init(api: ClicksReadApi = Backend.api,
-         decryptName: ((MyClickRow) async -> String?)? = nil) {
+         decryptName: ((MyClickRow) async -> String?)? = nil,
+         backfillName: ((MyClickRow) async -> String?)? = nil) {
         self.api = api
         self.decryptName = decryptName ?? { row in
             let bytes = row.nameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
             return try? await Backend.crypto.openClickName(bytes, forClick: row.clickID)
+        }
+        self.backfillName = backfillName ?? { row in
+            guard let plaintext = row.namePlaintextForBackfill?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !plaintext.isEmpty else { return nil }
+            // Re-seal under the held group key (fail-loud inside the seam: a non-member / no-key throws,
+            // which `try?` flattens to nil here so the model just shows the plaintext for this session).
+            guard let ciphertext = try? await Backend.crypto.sealClickName(plaintext, forClick: row.clickID) else {
+                return nil
+            }
+            // Persist the now-sealed name via update_click (a `ClickNameWriteApi` write). A write failure
+            // is non-fatal: a later load retries.
+            do {
+                try await Backend.api.updateClick(
+                    clickID: row.clickID,
+                    nameCiphertextBase64: ciphertext.base64EncodedString(),
+                    category: nil)
+            } catch {
+                return nil
+            }
+            return plaintext
         }
     }
 
@@ -69,9 +106,11 @@ final class ClicksListModel: ObservableObject {
     static let familyClickDisplayName = "My Family"
 
     /// Resolve every Click's display name on-device: the fixed family string for a family Click, else
-    /// decrypt the ciphertext, else keep the last resolved name (so a transient decrypt miss doesn't
-    /// blank a name already shown). Builds the `resolvedNames` map the view reads. Never sends or holds
-    /// a server plaintext name; a Click whose name can't resolve simply has no entry (fail-closed).
+    /// decrypt the ciphertext, else — for a legacy Click that needs backfill (migration 0024) — seal the
+    /// MEMBER-ONLY legacy plaintext under the held group key, persist it via `update_click`, and use that
+    /// name, else keep the last resolved name (so a transient miss doesn't blank a name already shown).
+    /// Builds the `resolvedNames` map the view reads. Never sends or holds a server plaintext name for a
+    /// non-member; a Click whose name can't resolve simply has no entry (fail-closed).
     private func resolveNames() async {
         var resolved = resolvedNames   // keep already-resolved names as the fallback for a transient miss
         for row in clicks {
@@ -80,6 +119,14 @@ final class ClicksListModel: ObservableObject {
                 continue
             }
             if let name = await decryptName(row) {
+                resolved[row.clickID] = name
+                continue
+            }
+            // No ciphertext name. If this is a legacy Click the MEMBER can re-seal (migration 0024),
+            // backfill it: seal the legacy plaintext under the held group key, persist, and use it. The
+            // backfill seam is fail-soft (returns nil when not a member / no key / transport), so a
+            // non-member or a transient failure simply falls through to the last-good name.
+            if row.nameNeedsBackfill, let name = await backfillName(row) {
                 resolved[row.clickID] = name
             }
             // else: keep any prior resolved name; if none, the Click has no name text (fail-closed).

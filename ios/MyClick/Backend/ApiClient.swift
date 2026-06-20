@@ -584,6 +584,20 @@ protocol ClicksReadApi: Sendable {
 
 extension ApiClient: ClicksReadApi {}
 
+// MARK: - ClickNameWriteApi seam (migration 0024 — legacy Click-name member backfill)
+
+/// The narrow write surface the legacy Click-name backfill depends on — exactly the one `update_click`
+/// write that re-seals a Click's name under the group key — so `ClicksListModel` is unit-testable with
+/// a fake instead of a live `SupabaseClient`. `ApiClient` already implements `updateClick`, so the
+/// conformance adds nothing. Mirrors the person-name backfill, which re-seals a local-roster name and
+/// writes it via `update_person`; here the legacy plaintext arrives from `list_my_clicks` (member-only)
+/// because Click names have no local store.
+protocol ClickNameWriteApi: Sendable {
+    func updateClick(clickID: UUID, nameCiphertextBase64: String?, category: ClickCategory?) async throws
+}
+
+extension ApiClient: ClickNameWriteApi {}
+
 // MARK: - PeopleExposureReadApi seam (Clicks UX pass, items 4/5)
 
 /// The narrow read surface the two exposure-pill view-models depend on — exactly the one family-4

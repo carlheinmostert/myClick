@@ -228,6 +228,14 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
     /// Derived server-side: this Click has no name ciphertext yet (a legacy plaintext Click not yet
     /// re-encrypted by a member's client). Drives the cached-name fallback + lazy backfill.
     let nameNeedsBackfill: Bool
+    /// MEMBER-ONLY (migration 0024): the legacy PLAINTEXT Click name, returned ONLY for a Click that
+    /// still needs backfill (no ciphertext), and ONLY because `list_my_clicks` is member-scoped. A
+    /// member's client reads this one-time value, re-seals it under the held group key, and calls
+    /// `update_click` — converting the legacy Click in place (the Click-name analogue of the
+    /// person-name local-roster backfill). `nil` once the name is sealed, and NEVER reaches a
+    /// non-member (peek_invite / exposure use a derived id-stub, never c.name). This is the path that
+    /// keeps a legacy Click from being nameless forever for its members.
+    let namePlaintextForBackfill: String?
     let category: ClickCategory
     let canCapture: Bool
     let isAdmin: Bool
@@ -236,10 +244,35 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
 
     var id: UUID { clickID }
 
+    /// Memberwise init with a default for the migration-0024 `namePlaintextForBackfill` field, so the
+    /// existing fakes/rigs/test helpers that predate it keep compiling (they construct a sealed Click,
+    /// which has no legacy plaintext to backfill). The synthesized `Decodable` conformance (driven by
+    /// `CodingKeys`) is unaffected — it still populates every field from the wire.
+    init(clickID: UUID,
+         nameCiphertextBase64: String?,
+         nameNeedsBackfill: Bool,
+         namePlaintextForBackfill: String? = nil,
+         category: ClickCategory,
+         canCapture: Bool,
+         isAdmin: Bool,
+         state: MembershipState,
+         memberCount: Int) {
+        self.clickID = clickID
+        self.nameCiphertextBase64 = nameCiphertextBase64
+        self.nameNeedsBackfill = nameNeedsBackfill
+        self.namePlaintextForBackfill = namePlaintextForBackfill
+        self.category = category
+        self.canCapture = canCapture
+        self.isAdmin = isAdmin
+        self.state = state
+        self.memberCount = memberCount
+    }
+
     enum CodingKeys: String, CodingKey {
         case clickID = "click_id"
         case nameCiphertextBase64 = "name_ciphertext"
         case nameNeedsBackfill = "name_needs_backfill"
+        case namePlaintextForBackfill = "name_plaintext_for_backfill"
         case category
         case canCapture = "can_capture"
         case isAdmin = "is_admin"
@@ -253,20 +286,19 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
 /// revoked invite (the wrapper returns `nil`).
 struct PeekInviteRow: Decodable, Sendable {
     let clickID: UUID
-    /// The non-PII `Click <id-stub>` placeholder (migration 0023). The previewer is NOT a member yet,
-    /// so they hold no group key and CANNOT decrypt the real Click name — the preview shows this
-    /// honest placeholder until they join and an admin admits them (they then hold the group key).
+    /// The DERIVED, non-PII `Click <id-stub>` placeholder (migration 0024). The previewer is NOT a
+    /// member yet — they hold no group key and are NOT entitled to the real Click name — so the preview
+    /// shows this honest, id-derived handle until they join and an admin admits them (they then hold the
+    /// group key and the real name resolves elsewhere). The real plaintext name is NEVER returned here
+    /// (the migration-0024 leak fix), and the ciphertext is not returned either — it is useless without
+    /// the group key and only widens the surface.
     let clickNamePlaceholder: String
-    /// The Click name ciphertext (sealed under the group key) — returned for shape-consistency, but
-    /// NOT decryptable here (the previewer is not entitled to the name yet, by design).
-    let clickNameCiphertextBase64: String?
     let clickCategory: ClickCategory
     let memberCount: Int
 
     enum CodingKeys: String, CodingKey {
         case clickID = "click_id"
         case clickNamePlaceholder = "click_name_placeholder"
-        case clickNameCiphertextBase64 = "click_name_ciphertext"
         case clickCategory = "click_category"
         case memberCount = "member_count"
     }
@@ -299,9 +331,10 @@ struct PersonClickExposureRow: Decodable, Sendable, Identifiable, Equatable {
     /// re-encrypted by its owning client). Drives the local-roster name fallback + lazy backfill.
     let nameNeedsBackfill: Bool
     let clickID: UUID
-    /// The non-PII `Click <id-stub>` placeholder (migration 0023) — the human-readable fallback when
-    /// the caller can't decrypt the Click name (they guard a person opted into it, but may not be a
-    /// MEMBER of it, so may hold no group key).
+    /// The DERIVED, non-PII `Click <id-stub>` placeholder (migration 0024) — the human-readable
+    /// fallback when the caller can't decrypt the Click name (they guard a person opted into it, but
+    /// may not be a MEMBER of it, so may hold no group key). NEVER the real plaintext c.name (the
+    /// migration-0024 leak fix); it is computed in-SQL from the already-visible click.id.
     let clickNamePlaceholder: String
     /// The Click name as BASE64 CIPHERTEXT (sealed under the Click's group key, migration 0023), or
     /// `nil` for an unconverted legacy Click. Decryptable only when the caller is a member holding the

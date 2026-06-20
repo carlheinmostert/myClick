@@ -35,16 +35,16 @@ final class ClicksApiTypesTests: XCTestCase {
         XCTAssertTrue(row.nameNeedsBackfill)
     }
 
-    func test_peekInviteRow_decodesPlaceholderAndCiphertext() throws {
-        // The previewer is not a member: the read returns the non-PII placeholder (the readable
-        // fallback) PLUS the ciphertext (not decryptable until they join + are admitted).
+    func test_peekInviteRow_decodesDerivedPlaceholderOnly_noCiphertext() throws {
+        // Migration 0024: the previewer is not a member and not entitled to the name, so the read
+        // returns ONLY the DERIVED non-PII id-stub placeholder — never the plaintext name and never the
+        // ciphertext (the column is gone). The wire carries no Click name material at all here.
         let json = """
         {"click_id":"22222222-2222-2222-2222-222222222222","click_name_placeholder":"Click 2222",
-         "click_name_ciphertext":"Y2lwaGVy","click_category":"school","member_count":12}
+         "click_category":"school","member_count":12}
         """.data(using: .utf8)!
         let row = try JSONDecoder().decode(PeekInviteRow.self, from: json)
         XCTAssertEqual(row.clickNamePlaceholder, "Click 2222")
-        XCTAssertEqual(row.clickNameCiphertextBase64, "Y2lwaGVy")
         XCTAssertEqual(row.clickCategory, .school)
         XCTAssertEqual(row.memberCount, 12)
     }

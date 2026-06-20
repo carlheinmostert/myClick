@@ -11,12 +11,12 @@ private final class FakeInvitesApi: InvitesApi, @unchecked Sendable {
 
 @MainActor
 final class JoinViewModelTests: XCTestCase {
-    /// The previewer is NOT a member, so the Click name is E2EE at rest (migration 0023) and cannot be
-    /// decrypted — the read returns the non-PII placeholder + ciphertext. The model carries the
-    /// PLACEHOLDER in `.preview` / `.joined` (never a leaked real name).
+    /// The previewer is NOT a member and not entitled to the name (migration 0024), so the read returns
+    /// ONLY the DERIVED non-PII id-stub placeholder — never a real name, never ciphertext. The model
+    /// carries the PLACEHOLDER in `.preview` / `.joined`.
     private func preview() -> PeekInviteRow {
         PeekInviteRow(clickID: UUID(), clickNamePlaceholder: "Click 0001",
-                      clickNameCiphertextBase64: "Y2lwaGVy", clickCategory: .school, memberCount: 12)
+                      clickCategory: .school, memberCount: 12)
     }
 
     func test_load_signedOut_asksForSignIn_doesNotPeek() async {

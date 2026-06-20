@@ -370,6 +370,13 @@ struct GroupKeyService {
         remainingMembers: [(accountID: UUID, identityPublicKey: P256.KeyAgreement.PublicKey)],
         rosterContentKeys: [(personID: UUID, contentKey: SymmetricKey)]
     ) async throws -> DistributedGroupKey {
+        // TODO (leave/remove feature, NOT yet shipped — rotate() has no production caller): this
+        // re-wraps member keys + roster content keys under the new group-key version, but it does NOT
+        // re-seal click.name_ciphertext (migration 0023) — nor any future field sealed under the group
+        // key. After a rotation the name would open under the OLD version and FAIL-CLOSED (no leak,
+        // just a nameless Click for members). When the leave/remove feature lands, rotation MUST also
+        // re-seal click.name_ciphertext (and every group-key-sealed field) under the new version, as a
+        // first-class step of the same flow. Documented in docs/data-model.md (group-key rotation).
         let newVersion = expectedVersion + 1
         let newKey = GroupKey.generate()
 

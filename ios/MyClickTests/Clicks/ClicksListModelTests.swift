@@ -20,6 +20,15 @@ final class ClicksListModelTests: XCTestCase {
                    isAdmin: admin, state: .active, memberCount: count)
     }
 
+    /// A LEGACY Click row (migration 0024): no ciphertext, `nameNeedsBackfill == true`, and the
+    /// MEMBER-ONLY legacy plaintext in `namePlaintextForBackfill` — the shape `list_my_clicks` returns
+    /// for a Click a member must re-seal.
+    private func legacyRow(_ plaintext: String) -> MyClickRow {
+        MyClickRow(clickID: UUID(), nameCiphertextBase64: nil, nameNeedsBackfill: true,
+                   namePlaintextForBackfill: plaintext, category: .peer, canCapture: false,
+                   isAdmin: true, state: .active, memberCount: 1)
+    }
+
     /// The model under test with a decrypt closure that decodes the base64 the `row` helper encoded.
     private func model(api: ClicksReadApi) -> ClicksListModel {
         ClicksListModel(api: api, decryptName: { r in
@@ -60,6 +69,53 @@ final class ClicksListModelTests: XCTestCase {
         let m = ClicksListModel(api: api, decryptName: { _ in nil })
         await m.load()
         XCTAssertNil(m.displayName(forClick: m.clicks[0].clickID), "no name shown when the name can't be decrypted")
+    }
+
+    /// FIX D (migration 0024): a legacy Click — no ciphertext, `nameNeedsBackfill == true` — must NOT be
+    /// nameless for a member. The model decrypts nil, then runs the MEMBER backfill seam (seal the legacy
+    /// plaintext + write it), uses that name, and the seam is actually invoked for exactly that row.
+    func test_legacyClick_memberBackfill_sealsAndResolvesPlaintext() async {
+        let api = FakeClicksApi(); api.result = .success([legacyRow("Test Class Click")])
+        var backfilled: [UUID] = []   // record which Clicks the backfill seam was asked to re-seal
+        let m = ClicksListModel(
+            api: api,
+            // No ciphertext to decrypt on a legacy row — the decrypt seam returns nil, forcing the backfill path.
+            decryptName: { _ in nil },
+            backfillName: { row in
+                backfilled.append(row.clickID)
+                // Stand in for "sealed under the held group key + written via update_click": return the
+                // plaintext the seam would have re-sealed.
+                return row.namePlaintextForBackfill
+            })
+        await m.load()
+        XCTAssertEqual(resolvedNames(m), ["Test Class Click"],
+                       "a legacy Click is backfilled to its real name for a member, not left nameless")
+        XCTAssertEqual(backfilled, [m.clicks[0].clickID],
+                       "the member backfill seam ran for exactly the legacy row")
+    }
+
+    /// FIX D fail-soft: if the backfill seam fails (a non-member / no group key / transport), the legacy
+    /// Click simply shows no name (fail-closed) — never a crash, never a leaked placeholder.
+    func test_legacyClick_backfillFails_failsClosed_noName() async {
+        let api = FakeClicksApi(); api.result = .success([legacyRow("Secret Class")])
+        let m = ClicksListModel(api: api, decryptName: { _ in nil }, backfillName: { _ in nil })
+        await m.load()
+        XCTAssertNil(m.displayName(forClick: m.clicks[0].clickID),
+                     "a failed backfill shows no name — never the leaked plaintext placeholder")
+    }
+
+    /// FIX D scope: a row that is NOT a legacy backfill (it has ciphertext) must NOT trigger the backfill
+    /// seam — backfill is only for `nameNeedsBackfill` rows.
+    func test_sealedClick_doesNotTriggerBackfill() async {
+        let api = FakeClicksApi(); api.result = .success([row("Greenfield 3B")])
+        var backfillCalls = 0
+        let m = ClicksListModel(
+            api: api,
+            decryptName: { r in r.nameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } } },
+            backfillName: { _ in backfillCalls += 1; return nil })
+        await m.load()
+        XCTAssertEqual(resolvedNames(m), ["Greenfield 3B"])
+        XCTAssertEqual(backfillCalls, 0, "a sealed Click never enters the backfill path")
     }
 
     func test_load_failure_setsFriendlyError_keepsOldData() async {
