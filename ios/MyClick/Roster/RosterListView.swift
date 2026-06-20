@@ -349,6 +349,15 @@ struct RosterListView: View {
                     modelVersion: Backend.embedderModelVersion)
                 // No id reconciliation: the phone owns the id, so the local roster record and the
                 // backend records already agree on person.id (== result.serverPersonID).
+                //
+                // Sync the CURRENT display name to the server too. `write` stamps the name only on
+                // its fire-once `create_person`, so a name edited on the review screen after the
+                // first save would otherwise never reach the backend (the server, and every other
+                // account, would keep the default mint name). This is idempotent and runs on each
+                // auto-save, so the edited name lands on the next save even though `write`
+                // short-circuited. Fail-soft + logged inside `syncDisplayName` — never blocks
+                // enrolment (the local name is already preserved).
+                await enrolmentWriter.syncDisplayName(personID: result.serverPersonID, displayName: person.name)
                 await MainActor.run {
                     reload()
                     // Confirm ONCE per session: only the call that actually wrote shows the banner,
@@ -397,6 +406,10 @@ struct PersonDetailView: View {
     let store: RosterStore
     let pipeline: RecognitionPipeline
     let onChange: () -> Void
+    /// The Slice-2 backend writer — used here ONLY for its `syncDisplayName` seam, so an inline
+    /// rename in this screen reaches the server (and every other account), not just the local
+    /// roster. Defaults to the shared writer; injectable for previews/tests.
+    let enrolmentWriter: EnrolmentBackendWriter
 
     @Environment(\.dismiss) private var dismiss
     // Injected over the same navigation stack as RosterListView (the app root provides it). Read ONLY to gate
@@ -474,11 +487,13 @@ struct PersonDetailView: View {
     }
 
     init(person: EnrolledPerson, store: RosterStore, pipeline: RecognitionPipeline,
-         onChange: @escaping () -> Void) {
+         onChange: @escaping () -> Void,
+         enrolmentWriter: EnrolmentBackendWriter = Backend.enrolmentWriter) {
         _person = State(initialValue: person)
         self.store = store
         self.pipeline = pipeline
         self.onChange = onChange
+        self.enrolmentWriter = enrolmentWriter
         _editedName = State(initialValue: person.name)
     }
 
@@ -1373,6 +1388,14 @@ struct PersonDetailView: View {
         try? store.rename(person.id, to: trimmed)
         person.name = trimmed
         onChange()
+        // Sync the rename to the server too, so the chosen name reaches every OTHER account (an
+        // admin viewing this opted-in child, the recognition roster) — not just the local roster.
+        // `RosterStore` stays a pure local store; the backend sync lives here in the view layer,
+        // matching where `writeEnrolledPersonToBackend` already does its backend work. Fail-soft +
+        // logged inside `syncDisplayName`; a name-sync hiccup never blocks the local rename, and a
+        // later rename retries it (the RPC is idempotent).
+        let personID = person.id
+        Task { await enrolmentWriter.syncDisplayName(personID: personID, displayName: trimmed) }
     }
 }
 

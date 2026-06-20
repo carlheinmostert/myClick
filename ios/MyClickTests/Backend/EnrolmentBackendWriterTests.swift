@@ -24,14 +24,24 @@ final class EnrolmentBackendWriterTests: XCTestCase {
     /// Can be primed to throw (fail-loud path).
     private final class MockPersonApi: PersonProvisioningApi {
         struct CreateCall: Equatable { let id: UUID; let displayName: String; let isSelf: Bool; let ageBand: AgeBand }
+        struct UpdateCall: Equatable { let personID: UUID; let displayName: String }
         private(set) var calls: [CreateCall] = []
+        /// Records every name sync (the `update_person` seam), so a test can assert a rename reaches
+        /// the backend with the trimmed name. Primable to throw (fail-soft path).
+        private(set) var updateCalls: [UpdateCall] = []
         var errorToThrow: Error?
+        var updateErrorToThrow: Error?
 
         @discardableResult
         func createPerson(id: UUID, displayName: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID {
             if let errorToThrow { throw errorToThrow }
             calls.append(CreateCall(id: id, displayName: displayName, isSelf: isSelf, ageBand: ageBand))
             return id   // idempotent RPC: the returned id is always the client-supplied id.
+        }
+
+        func updateDisplayName(personID: UUID, displayName: String) async throws {
+            if let updateErrorToThrow { throw updateErrorToThrow }
+            updateCalls.append(UpdateCall(personID: personID, displayName: displayName))
         }
     }
 
@@ -334,6 +344,48 @@ final class EnrolmentBackendWriterTests: XCTestCase {
                        "the single create_person uses the client id — a retry would never mint a different person")
         XCTAssertEqual(optInApi.optInCalls.count, 1, "opt-in runs exactly once per session")
         XCTAssertEqual(optInApi.approvedOptinIDs.count, 1, "approve runs exactly once per session")
+    }
+
+    // MARK: - syncDisplayName — a rename reaches the backend (the bug fix)
+
+    /// A rename calls `update_person` with the TRIMMED display name and the person's id, so the
+    /// chosen name reaches the server (and every other account) — not just the local roster. This
+    /// is the seam both rename call sites (enrolment review + the People-list inline rename) drive.
+    func test_syncDisplayName_callsUpdatePerson_withTrimmedName() async throws {
+        let personApi = MockPersonApi()
+        let writer = EnrolmentBackendWriter(
+            crypto: Backend.crypto, personApi: personApi, optInApi: MockOptInApi(), clickStamp: MockClickStamp())
+
+        let id = UUID()
+        await writer.syncDisplayName(personID: id, displayName: "  Charlie  ")
+
+        XCTAssertEqual(personApi.updateCalls, [.init(personID: id, displayName: "Charlie")],
+                       "the rename reaches update_person with the trimmed name and the person id")
+    }
+
+    /// An empty (or whitespace-only) trimmed name is SKIPPED — never push a blank over a good server
+    /// name. Nothing is sent to the backend.
+    func test_syncDisplayName_skipsEmptyName() async throws {
+        let personApi = MockPersonApi()
+        let writer = EnrolmentBackendWriter(
+            crypto: Backend.crypto, personApi: personApi, optInApi: MockOptInApi(), clickStamp: MockClickStamp())
+
+        await writer.syncDisplayName(personID: UUID(), displayName: "   ")
+
+        XCTAssertTrue(personApi.updateCalls.isEmpty, "a blank name is never synced")
+    }
+
+    /// Fail-SOFT (not fail-loud): a name-sync RPC error must NOT crash or throw — the local name is
+    /// already preserved and the next save/rename retries. `syncDisplayName` is non-throwing, so the
+    /// error is caught (and logged privately inside); the call simply returns.
+    func test_syncDisplayName_failsSoft_onRpcError() async throws {
+        let personApi = MockPersonApi()
+        personApi.updateErrorToThrow = OptInFailed()   // any thrown backend error
+        let writer = EnrolmentBackendWriter(
+            crypto: Backend.crypto, personApi: personApi, optInApi: MockOptInApi(), clickStamp: MockClickStamp())
+
+        // No throw, no crash — the call just returns; the error was caught and logged, not surfaced.
+        await writer.syncDisplayName(personID: UUID(), displayName: "Dana")
     }
 
     // MARK: - (d) the local roster write still happens (dual-write), already agreeing on one id
