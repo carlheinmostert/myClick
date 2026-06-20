@@ -134,6 +134,22 @@ final class AuthService {
         try? await client.auth.session
     }
 
+    /// Make the client's ONE active session the one identified by these tokens, returning the
+    /// (possibly refreshed) `Session`.
+    ///
+    /// The Supabase SDK only ever persists a SINGLE session (the `supabase.auth.token` Keychain
+    /// item), so "this device holds N accounts" is a structure the app keeps OUTSIDE the SDK
+    /// (the DEBUG `DevAccountSwitcher`); exactly one of those accounts is the live RPC principal
+    /// at a time, and this is how the switcher makes a held account the live one. If the access
+    /// token has expired, `setSession` refreshes it from the refresh token and returns the fresh
+    /// pair — the caller MUST re-capture and persist the returned tokens so the held account's
+    /// stored credentials don't go stale. Throws on an invalid / unusable token pair — fail loud,
+    /// never a silent no-op.
+    @discardableResult
+    func setSession(accessToken: String, refreshToken: String) async throws -> Session {
+        try await client.auth.setSession(accessToken: accessToken, refreshToken: refreshToken)
+    }
+
     /// True if a valid session exists.
     func isSignedIn() async -> Bool {
         await currentSession() != nil

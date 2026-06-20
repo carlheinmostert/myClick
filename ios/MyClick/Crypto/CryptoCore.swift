@@ -16,8 +16,11 @@ import CryptoKit
 /// it for multi-member sharing — is **Slice 4**; the seams are marked below and in
 /// `StoragePort` / `VaultCryptoService`.
 final class CryptoCore {
-    private let identityKeyStore: IdentityKeyStore
-    private let vaultKeyStore: VaultKeyStore
+    // `var` (not `let`) only so `repoint(...)` can swap which account's Keychain tags these
+    // stores key on (the DEBUG multi-account switcher). Production never calls `repoint`, so
+    // these are written exactly once at init and behave identically to the old `let`.
+    private var identityKeyStore: IdentityKeyStore
+    private var vaultKeyStore: VaultKeyStore
     private let storagePort: StoragePort
 
     private var identityKey: IdentityKey?
@@ -29,6 +32,41 @@ final class CryptoCore {
         self.identityKeyStore = identityKeyStore
         self.vaultKeyStore = vaultKeyStore
         self.storagePort = storagePort
+    }
+
+    /// Re-point this core at a DIFFERENT account's identity + vault keys, IN PLACE, returning the
+    /// new account's identity **public key** (the same value `bootstrap()` returns).
+    ///
+    /// This is the crypto half of the DEBUG multi-account switcher: one physical phone holds N
+    /// signed-in accounts, each with its OWN Secure-Enclave identity key under a distinct Keychain
+    /// tag, and switching the active account must swap which key the enrolment / roster paths use.
+    /// Doing it in place — mutating this instance rather than constructing a fresh `CryptoCore` —
+    /// is deliberate: `Backend.provisioner` and `Backend.enrolmentWriter` capture THIS instance by
+    /// reference, so a re-point is visible to them with no re-wiring. A fresh instance would leave
+    /// those holding the old account's keys.
+    ///
+    /// It swaps the two stores, clears the cached keys (so the next read can't serve the old
+    /// account's key), and re-runs the same load-or-create the `bootstrap()` does — so on a real
+    /// device each account's identity key is minted in / loaded from the Secure Enclave under its
+    /// own tag (on the simulator, the software-key fallback, under its own tag).
+    ///
+    /// **Production is unaffected.** The single legacy account never calls this; it keeps the bare
+    /// tags it was minted under. Only the DEBUG switcher calls `repoint`, only for ADDITIONAL
+    /// accounts on suffixed tags.
+    ///
+    /// **Fail loud.** Any error from the new stores' load-or-create propagates; nothing is
+    /// swallowed (CLAUDE.md "no silent fallbacks"). On a throw the caller must treat the switch as
+    /// failed — the cached keys are cleared first, so a failed re-point leaves the core unbootstrapped
+    /// rather than silently still serving the previous account's key.
+    @discardableResult
+    func repoint(identityKeyStore: IdentityKeyStore, vaultKeyStore: VaultKeyStore) throws -> Data {
+        self.identityKeyStore = identityKeyStore
+        self.vaultKeyStore = vaultKeyStore
+        // Drop the previous account's cached keys BEFORE the new load, so a throw can never leave
+        // the old account's key cached and quietly serving the wrong account.
+        self.identityKey = nil
+        self.vaultKey = nil
+        return try bootstrap()
     }
 
     /// Establish (or load) the account's identity key and vault key, returning the identity
