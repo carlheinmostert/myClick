@@ -79,6 +79,19 @@ protocol StoragePort {
         modelVersion: String
     ) async throws
 
+    /// Re-store a person's template ciphertexts WITHOUT touching any content-key wrap — the
+    /// re-enrolment write (a look added / removed / re-captured after the first enrolment). The
+    /// templates were re-sealed under the SAME content key (§6.3 "one embedding, many locks"),
+    /// so the vault wrap and every Click group wrap already on the server keep opening them; only
+    /// the embedding ciphertexts change. Maps to `store_embedding` per slot ONLY (no
+    /// `put_content_key_wraps`). The caller clears the stale slots first via `reenroll_person`,
+    /// so a now-shorter set leaves no orphaned higher-index rows behind. All opaque bytes.
+    func restoreOwnedTemplateCiphertexts(
+        personID: UUID,
+        templateCiphertexts: [Data],
+        modelVersion: String
+    ) async throws
+
     /// Fetch an account's identity public key — the wrap target (public by construction,
     /// §5.1). Opaque bytes; `nil` if the account has not published a key yet.
     func fetchAccountPublicKey(accountID: UUID) async throws -> Data?
@@ -203,6 +216,24 @@ struct ApiClientStoragePort: StoragePort {
         try await api.putContentKeyWraps(
             personID: personID,
             wraps: [.vault(wrappedContentKeyBase64: wrappedContentKey.base64EncodedString())])
+    }
+
+    func restoreOwnedTemplateCiphertexts(
+        personID: UUID,
+        templateCiphertexts: [Data],
+        modelVersion: String
+    ) async throws {
+        // One store_embedding per slot — and NOTHING else. The content key is unchanged
+        // (re-sealed under the same key), so the existing vault + group wraps still open these
+        // ciphertexts; re-putting them would be a wasteful no-op write. The caller has already
+        // cleared the stale slots via reenroll_person, so the upsert lands in clean slots.
+        for (index, ciphertext) in templateCiphertexts.enumerated() {
+            try await api.storeEmbedding(
+                personID: personID,
+                templateIndex: index,
+                ciphertextBase64: ciphertext.base64EncodedString(),
+                modelVersion: modelVersion)
+        }
     }
 
     func fetchAccountPublicKey(accountID: UUID) async throws -> Data? {

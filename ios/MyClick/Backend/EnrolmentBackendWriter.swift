@@ -22,6 +22,13 @@ protocol PersonProvisioningApi {
     /// exists on the backend, so it must be replayable on every save/edit. This is the seam the
     /// enrolment writer's `syncDisplayName` calls; tests record it via a mock conformer.
     func updateDisplayName(personID: UUID, displayName: String) async throws
+
+    /// Clear an already-registered person's stale embedding slots ahead of re-storing a fresh
+    /// template set (the `reenroll_person` RPC, guardian-gated). Distinct from `create_person`: a
+    /// re-enrolment happens AFTER the person exists, when their looks change (a look added /
+    /// removed / re-captured), so it must be replayable. This is the seam the enrolment writer's
+    /// `resyncBiometrics` calls before re-storing the re-sealed ciphertexts; tests record it.
+    func reenroll(personID: UUID) async throws
 }
 
 extension ApiClient: PersonProvisioningApi {
@@ -29,6 +36,12 @@ extension ApiClient: PersonProvisioningApi {
     /// unchanged (`nil`). The `update_person` RPC already exists server-side (data-model.md §7.3).
     func updateDisplayName(personID: UUID, displayName: String) async throws {
         try await updatePerson(personID: personID, displayName: displayName, ageBand: nil)
+    }
+
+    /// Forward the protocol's re-enrolment clear to the `reenroll_person` RPC (data-model.md §7.3),
+    /// which deletes the person's existing embedding rows so the re-stored set lands in clean slots.
+    func reenroll(personID: UUID) async throws {
+        try await reenrollPerson(personID: personID)
     }
 }
 
@@ -274,6 +287,76 @@ actor EnrolmentBackendWriter {
             // don't swallow it silently: log privately (no name bytes — only the id and the error).
             AuthDiagnostics.log.error(
                 "display-name sync failed for person \(personID, privacy: .public): \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    /// Re-sync a person's CURRENT biometric template set to the backend after their looks change (a
+    /// look added / removed / re-captured) — replacing the server embeddings in place so the camera
+    /// (which matches against the SERVER roster) and every other account use the new looks.
+    ///
+    /// Why this is separate from `write`: `write` is fire-once per session and seals the templates
+    /// only on the FIRST save. A look added or re-captured later never re-runs that seal, so without
+    /// this call the server keeps the original set and the new look is local-only — invisible to
+    /// recognition (the same class of gap as the rename one `syncDisplayName` closes, for biometrics).
+    ///
+    /// Respecting the fire-once intent: `write` stays fire-once (it never re-mints a content key on a
+    /// repeated auto-save). This re-sync is the complementary path for a GENUINE change — it does not
+    /// fire on every auto-save (the caller invokes it only at a real look mutation), and it re-seals
+    /// under the SAME content key, recovered from the Click roster, so the existing vault and group
+    /// wraps keep opening the new ciphertexts (never re-minted, never re-wrapped). It deliberately
+    /// does NOT gate on the in-process `writtenPersonIDs` set: a look changed on a person enrolled in
+    /// an EARLIER launch must still re-sync, and that set is empty after a relaunch. The authoritative
+    /// "is this person on the backend?" answer is the server itself — if the content key cannot be
+    /// recovered (the person was never written to the backend), the re-sync fails soft and is logged,
+    /// which is the honest "nothing on the server to replace yet" signal, not a swallowed failure
+    /// (the eventual first `write` will carry the current set).
+    ///
+    /// On a genuine change for an on-backend person: re-seal the current set under the recovered
+    /// content key and replace the server embeddings via `reenroll_person` (clear the stale slots) +
+    /// `store_embedding` (write the fresh set).
+    ///
+    /// The plaintext template blobs are ZEROED in place after sealing (§4.6 — raw biometrics must
+    /// not linger), unconditionally, on every exit path.
+    ///
+    /// Fail-SOFT, NOT fail-silent (mirrors `syncDisplayName`): a network/RPC/crypto hiccup must not
+    /// crash or block enrolment — the local set is already preserved and the next change retries — so
+    /// the error is caught, but it is LOGGED privately (CLAUDE.md "no silent fallbacks"). A missed
+    /// re-sync is self-healing (the next look-change retries it), not a lost biometric. Only the
+    /// personID is logged, never any template bytes.
+    func resyncBiometrics(person: EnrolledPerson, accountID: UUID, modelVersion: String) async {
+        let personID = person.id
+
+        // The Click the person was opted into at `write` (their active family Click) — the roster the
+        // content key is recovered from. No active Click means the person was never opted in, so there
+        // is nothing to re-sync against; skip (the normal write path fails loud on this case).
+        guard let clickID = clickStamp.activeClickID(forAccount: accountID) else { return }
+
+        // Convert the current per-pose embeddings to the crypto core's [Data] form, held in a `var`
+        // so the plaintext can be zeroed in place after sealing (§4.6 — raw biometrics must not linger).
+        var templates: [Data] = person.embeddings.map(\.blob)
+        defer {
+            for i in templates.indices { templates[i].resetBytes(in: 0..<templates[i].count) }
+            templates.removeAll(keepingCapacity: false)
+        }
+
+        do {
+            // Re-seal the current set under the SAME content key (recovered from the Click roster)
+            // and replace the server embeddings. The clear (reenroll_person) is handed to the core
+            // as a closure so it runs in the correct window — AFTER the content-key recovery (which
+            // reads the still-present embedding rows) but BEFORE the fresh ciphertexts are written.
+            // reenroll_person deletes only embedding rows, never the content-key wraps, so the
+            // recovered content key (and the wraps that open it) survive the clear.
+            try await crypto.resyncOwnedPerson(
+                personID: personID,
+                inClick: clickID,
+                templates: templates,
+                modelVersion: modelVersion,
+                clearStaleSlots: { try await personApi.reenroll(personID: personID) })
+        } catch {
+            // Don't crash or block — the local set is preserved and the next look-change retries. But
+            // don't swallow it silently: log privately (no template bytes — only the id and the error).
+            AuthDiagnostics.log.error(
+                "biometric re-sync failed for person \(personID, privacy: .public): \(error.localizedDescription, privacy: .private)")
         }
     }
 }

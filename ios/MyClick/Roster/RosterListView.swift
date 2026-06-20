@@ -416,6 +416,11 @@ struct PersonDetailView: View {
     // the developer per-look cohesion readout (#282) behind the "Capture quality readout" toggle; the UI that
     // reads it is itself compiled out of release via MYCLICK_DEVELOPER, so a public build never touches it.
     @EnvironmentObject private var settings: AppSettings
+    // The signed-in auth session, injected at the app root over the whole nav stack (same source as
+    // RosterListView). Read for the account id the biometric re-sync needs when a look is added /
+    // re-captured / removed in this screen — so the changed set reaches the server, not just the
+    // local roster.
+    @EnvironmentObject private var session: AuthSessionModel
     @State private var editedName: String
     @FocusState private var nameFocused: Bool
 
@@ -678,6 +683,9 @@ struct PersonDetailView: View {
                 person.captures = updated.captures   // reflect the new count immediately
                 reloadCrops()                        // refresh the gallery's decrypted crops
                 onChange()
+                // A re-captured look changed the biometric set — push the updated templates to the
+                // server so the camera (server-roster-matched) and other accounts use the new look.
+                resyncBiometricsToBackend()
             }
         }
         // The ADD-A-LOOK journey (item 53): the dashed "Add a look" chip starts a scoped recapture of a NEW
@@ -694,6 +702,8 @@ struct PersonDetailView: View {
                 person.captures = updated.captures
                 reloadCrops()
                 onChange()
+                // A new look ADDS templates to the set — push the larger set so recognition uses it.
+                resyncBiometricsToBackend()
             }
         }
         // The expanded look: solo cells show the single stored crop large with its provenance stated
@@ -1347,6 +1357,9 @@ struct PersonDetailView: View {
             reloadCrops()
             seedLookName()
             onChange()
+            // A removed look SHRINKS the set — re-sync so the server drops the removed templates
+            // (reenroll_person clears the slots, the re-store writes only the surviving looks).
+            resyncBiometricsToBackend()
         } catch {
             removeLookFailure = "Nothing was removed — the roster could not be updated. (\(String(describing: error)))"
         }
@@ -1364,6 +1377,8 @@ struct PersonDetailView: View {
             reloadCrops()
             onChange()
             expandedCell = nil
+            // A removed taught capture SHRINKS the set — re-sync so the server drops it too.
+            resyncBiometricsToBackend()
         } catch {
             removeFailure = "Nothing was removed — the roster could not be updated. (\(String(describing: error)))"
         }
@@ -1396,6 +1411,25 @@ struct PersonDetailView: View {
         // later rename retries it (the RPC is idempotent).
         let personID = person.id
         Task { await enrolmentWriter.syncDisplayName(personID: personID, displayName: trimmed) }
+    }
+
+    /// Re-sync this person's CURRENT biometric set to the backend after a look changed in this screen
+    /// (a look added, re-captured, or removed). `write` sealed the templates only on the first
+    /// enrolment save, so a look changed afterwards stays local-only and the camera — which matches
+    /// against the SERVER roster — never sees it. This pushes the updated set so the owner's camera and
+    /// every other account use the new looks (the biometric counterpart of `commitName`'s name sync).
+    ///
+    /// Reads the LATEST `person` (the mutation closures update it before calling this). No signed-in
+    /// account means there is no Click to re-sync against, so we skip — the same honest "not signed in
+    /// yet" state `writeEnrolledPersonToBackend` skips on. Fail-soft + logged inside `resyncBiometrics`;
+    /// a re-sync hiccup never blocks the local change, and the next look-change retries it.
+    private func resyncBiometricsToBackend() {
+        guard let accountID = session.accountID else { return }
+        let snapshot = person
+        Task {
+            await enrolmentWriter.resyncBiometrics(
+                person: snapshot, accountID: accountID, modelVersion: Backend.embedderModelVersion)
+        }
     }
 }
 

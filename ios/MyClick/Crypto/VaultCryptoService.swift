@@ -108,4 +108,15 @@ struct VaultCryptoService {
         let wrapped = try wrapContentKeyUnderVault(contentKey)
         return SealedTemplateSet(templateCiphertexts: ciphertexts, wrappedContentKey: wrapped)
     }
+
+    /// Re-seal a person's template set under an ALREADY-KNOWN content key — never minting a
+    /// fresh one (§6.3 "one embedding, many locks"). This is the re-enrolment shape: when a
+    /// person's looks change after the first enrolment, the new templates are sealed under the
+    /// SAME content key the server already holds wrapped (the vault wrap + every Click group
+    /// wrap), so those existing wraps keep opening the new ciphertexts unchanged — only the
+    /// embedding ciphertexts are replaced. Returns just the ciphertexts (no wrap to re-write,
+    /// because the content key is unchanged).
+    func resealTemplateSet(_ templates: [Data], under contentKey: SymmetricKey) throws -> [Data] {
+        try templates.map { try encryptTemplate($0, with: contentKey) }
+    }
 }
