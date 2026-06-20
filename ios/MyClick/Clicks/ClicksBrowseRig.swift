@@ -24,9 +24,16 @@ struct ClicksBrowseRig: View {
     private static let miaID = UUID()
     private static let leoID = UUID()
 
-    @StateObject private var model = ClicksListModel(api: FakeBrowseApi(schoolID: schoolID, peerID: peerID))
+    // Click names are E2EE at rest (migration 0023) — the rig has no crypto, so it injects decrypt
+    // closures that resolve a Click name from a fixed local map keyed by Click id.
+    private static let clickNames: [UUID: String] = [schoolID: "Greenfield 3B", peerID: "Saturday football"]
+
+    @StateObject private var model = ClicksListModel(
+        api: FakeBrowseApi(schoolID: schoolID, peerID: peerID),
+        decryptName: { row in clickNames[row.clickID] })
     @StateObject private var exposure = PeopleExposureModel(
         api: FakeExposureApi(schoolID: schoolID, peerID: peerID, miaID: miaID, leoID: leoID),
+        decryptClickName: { row in clickNames[row.clickID] },
         localName: { id in [miaID: "Mia", leoID: "Leo"][id] })
     /// `ClickDetailView` (pushed from the list) reads `@EnvironmentObject AuthSessionModel` for the
     /// opt-in sheet's account id, so the rig provides one (its account id stays nil — the rig only
@@ -51,12 +58,15 @@ private final class FakeBrowseApi: ClicksReadApi, @unchecked Sendable {
     init(schoolID: UUID, peerID: UUID) { self.schoolID = schoolID; self.peerID = peerID }
 
     func listMyClicks() async throws -> [MyClickRow] {
+        // Click names are E2EE at rest (migration 0023); the read carries no plaintext. The family
+        // Click resolves to its fixed local "My Family" string; the rig injects a decrypt closure for
+        // the others. nameNeedsBackfill is irrelevant once the rig's closure resolves a name.
         [
-            MyClickRow(clickID: UUID(), name: "My family", category: .family,
+            MyClickRow(clickID: UUID(), nameCiphertextBase64: nil, nameNeedsBackfill: true, category: .family,
                        canCapture: true, isAdmin: true, state: .active, memberCount: 4),
-            MyClickRow(clickID: schoolID, name: "Greenfield 3B", category: .school,
+            MyClickRow(clickID: schoolID, nameCiphertextBase64: "Y2lwaGVy", nameNeedsBackfill: false, category: .school,
                        canCapture: false, isAdmin: true, state: .active, memberCount: 27),
-            MyClickRow(clickID: peerID, name: "Saturday football", category: .peer,
+            MyClickRow(clickID: peerID, nameCiphertextBase64: "Y2lwaGVy", nameNeedsBackfill: false, category: .peer,
                        canCapture: true, isAdmin: false, state: .active, memberCount: 9),
         ]
     }
@@ -78,11 +88,13 @@ private final class FakeExposureApi: PeopleExposureReadApi, @unchecked Sendable 
         // rows nameNeedsBackfill so the model resolves names from the rig's injected local-name seam.
         [
             PersonClickExposureRow(personID: miaID, personNameCiphertextBase64: nil, nameNeedsBackfill: true,
-                                   clickID: schoolID, clickName: "Greenfield 3B", clickCategory: .school,
-                                   optinState: .approved, iAdmin: true),
+                                   clickID: schoolID, clickNamePlaceholder: "Click 0001",
+                                   clickNameCiphertextBase64: "Y2lwaGVy", clickNameNeedsBackfill: false,
+                                   clickCategory: .school, optinState: .approved, iAdmin: true),
             PersonClickExposureRow(personID: leoID, personNameCiphertextBase64: nil, nameNeedsBackfill: true,
-                                   clickID: peerID, clickName: "Saturday football", clickCategory: .peer,
-                                   optinState: .pending, iAdmin: false),
+                                   clickID: peerID, clickNamePlaceholder: "Click 0002",
+                                   clickNameCiphertextBase64: "Y2lwaGVy", clickNameNeedsBackfill: false,
+                                   clickCategory: .peer, optinState: .pending, iAdmin: false),
         ]
     }
 }

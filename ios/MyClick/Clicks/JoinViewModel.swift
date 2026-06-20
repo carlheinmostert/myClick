@@ -52,9 +52,9 @@ final class JoinViewModel: ObservableObject {
         state = .joining
         do {
             _ = try await api.joinClick(inviteToken: token)
-            state = .joined(row.clickName)
+            state = .joined(row.clickNamePlaceholder)
         } catch {
-            state = .error("Couldn't join \(row.clickName). Please try again.")
+            state = .error("Couldn't join \(row.clickNamePlaceholder). Please try again.")
         }
     }
 }

@@ -81,12 +81,22 @@ final class BackendApiTypes2dTests: XCTestCase {
 
     // MARK: - Family 3 remainder: click governance
 
-    func test_updateClickParams_omitsNilAndMapsEnum() throws {
+    func test_updateClickParams_omitsNilCiphertextName_andMapsEnum() throws {
         let click = UUID()
         let obj = try jsonObject(UpdateClickParams(clickID: click, category: .peer))
         XCTAssertEqual(obj["p_click_id"] as? String, click.uuidString)
-        XCTAssertNil(obj["p_name"], "nil name must be omitted")
+        // The Click name is E2EE at rest (migration 0023): a nil name omits `p_name_ciphertext` (the
+        // partial-update convention), and the legacy `p_name` key is gone entirely.
+        XCTAssertNil(obj["p_name_ciphertext"], "nil ciphertext name must be omitted (leave-unchanged)")
+        XCTAssertNil(obj["p_name"], "the legacy plaintext-name key must be gone")
         XCTAssertEqual(obj["p_category"] as? String, "peer")
+    }
+
+    func test_updateClickParams_carriesCiphertextNameWhenSet() throws {
+        let click = UUID()
+        let obj = try jsonObject(UpdateClickParams(clickID: click, nameCiphertextBase64: "Y2lwaGVy"))
+        XCTAssertEqual(obj["p_name_ciphertext"] as? String, "Y2lwaGVy")
+        XCTAssertNil(obj["p_name"])
     }
 
     func test_setAdminParams_mapsKeysAndBool() throws {
@@ -328,31 +338,45 @@ final class BackendApiTypes2dTests: XCTestCase {
     // MARK: - Family 8 row decoding
 
     func test_pendingApprovalRow_decodesFromRpcColumns() throws {
-        let optin = UUID(), person = UUID()
+        // The child name is E2EE at rest (migration 0020/0022): the row carries the name as base64
+        // CIPHERTEXT + the `.group` content-key wrap + its version (so the admin decrypts on-device),
+        // never a plaintext `display_name`.
+        let optin = UUID(), person = UUID(), version = UUID()
         let json = """
         {"optin_id":"\(optin.uuidString)","person_id":"\(person.uuidString)",
-         "display_name":"Kid A","opted_in_at":"2026-06-18T10:00:00Z",
-         "consent_ref":"form-9","outlier_flag":false}
+         "display_name_ciphertext":"Y2lwaGVy","name_needs_backfill":false,
+         "group_key_version_id":"\(version.uuidString)","wrapped_content_key":"d3JhcA==",
+         "opted_in_at":"2026-06-18T10:00:00Z","consent_ref":"form-9","outlier_flag":false}
         """.data(using: .utf8)!
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let row = try decoder.decode(PendingApprovalRow.self, from: json)
         XCTAssertEqual(row.optinID, optin)
         XCTAssertEqual(row.personID, person)
-        XCTAssertEqual(row.displayName, "Kid A")
+        XCTAssertEqual(row.displayNameCiphertextBase64, "Y2lwaGVy")
+        XCTAssertFalse(row.nameNeedsBackfill)
+        XCTAssertEqual(row.groupKeyVersionID, version)
+        XCTAssertEqual(row.wrappedContentKeyBase64, "d3JhcA==")
         XCTAssertEqual(row.consentRef, "form-9")
         XCTAssertFalse(row.outlierFlag)
     }
 
-    func test_pendingApprovalRow_tolerantOfNullConsentRef() throws {
+    func test_pendingApprovalRow_tolerantOfNullConsentRef_andLegacyName() throws {
+        // A legacy/partial row: null name ciphertext + needs backfill, and (defensive) a null wrap +
+        // version — the admin then fails closed (no name) rather than blocking the queue.
         let json = """
         {"optin_id":"\(UUID().uuidString)","person_id":"\(UUID().uuidString)",
-         "display_name":"Kid B","opted_in_at":"2026-06-18T10:00:00Z",
-         "consent_ref":null,"outlier_flag":true}
+         "display_name_ciphertext":null,"name_needs_backfill":true,
+         "group_key_version_id":null,"wrapped_content_key":null,
+         "opted_in_at":"2026-06-18T10:00:00Z","consent_ref":null,"outlier_flag":true}
         """.data(using: .utf8)!
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let row = try decoder.decode(PendingApprovalRow.self, from: json)
+        XCTAssertNil(row.displayNameCiphertextBase64)
+        XCTAssertTrue(row.nameNeedsBackfill)
+        XCTAssertNil(row.groupKeyVersionID)
+        XCTAssertNil(row.wrappedContentKeyBase64)
         XCTAssertNil(row.consentRef)
         XCTAssertTrue(row.outlierFlag)
     }

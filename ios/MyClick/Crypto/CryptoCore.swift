@@ -272,6 +272,108 @@ final class CryptoCore {
         return name
     }
 
+    // MARK: - Admin: decrypt a PENDING child's name for the approval queue (follow-on sweep)
+
+    /// Open the display name of a PENDING-opt-in child in the admin's approval queue — the decrypt-on-
+    /// read path for `get_pending_approvals` (migration 0022). The pending child is NOT yet in the
+    /// roster, so `decryptRoster`/`recoverContentKey` (which read only APPROVED opt-ins) cannot reach
+    /// them; instead the queue read returns the child's `.group` content-key wrap (`wrappedContentKey`)
+    /// + its `groupKeyVersionID` directly. The admin is a Click MEMBER, so holds that group key: this
+    /// recovers the held key for the named version, unwraps the content key with it, and opens the name
+    /// under that content key — exactly the audience entitled to recognise the child (every Click
+    /// member) can read the pending name; the server, neither.
+    ///
+    /// Returns `nil` (FAIL-CLOSED, spec §5.6) when the name cannot be decrypted: the admin holds no key
+    /// for that version, the wrap won't open, the ciphertext is tampered (AES-GCM is authenticated), or
+    /// the queue row had no wrap (a malformed partial opt-in). The approval row then shows no name
+    /// rather than a wrong/placeholder one. A `nil` name ciphertext (an unconverted legacy person) is
+    /// also `nil` here. Throws only `notBootstrapped` (the identity key isn't established — fail loud).
+    func openPendingApprovalName(
+        nameCiphertext: Data?,
+        wrappedContentKey: Data?,
+        groupKeyVersionID: UUID?,
+        inClick clickID: UUID
+    ) async throws -> String? {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        guard let nameCiphertext, !nameCiphertext.isEmpty,
+              let wrappedContentKey, !wrappedContentKey.isEmpty,
+              let groupKeyVersionID else {
+            return nil   // no ciphertext or no `.group` wrap → fail-closed (no name shown)
+        }
+        // Recover the held group keys for this Click; pick the version the wrap names. A non-member /
+        // missing version → fail-closed (nil).
+        guard let held = try? await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey),
+              let versionRef = held[groupKeyVersionID] else {
+            return nil
+        }
+        // Unwrap the content key with that group key, then open the name under it. AES-GCM is
+        // authenticated, so a wrong key / tampered ciphertext throws → fail-closed (nil).
+        guard let contentKey = try? BlobCrypto.unwrap(wrappedContentKey, under: versionRef.key.symmetricKey),
+              let plaintext = try? vaultCrypto().openField(nameCiphertext, with: contentKey),
+              let name = String(data: plaintext, encoding: .utf8) else {
+            return nil
+        }
+        return name
+    }
+
+    // MARK: - Click name under the group key (E2EE at rest — follow-on sweep)
+
+    /// Seal a Click's name under a group key already in hand — the create-flow encrypt-on-write path
+    /// (spec §3 / §6). When a Click is created, the group key is minted in the SAME flow (the creator
+    /// distributes group-key v1 to self), so the name is sealed under that key at the same instant,
+    /// before `create_click` is called. The audience is guaranteed identical: exactly who holds the
+    /// group key (every Click member) can read the name; the server, neither. No bootstrap needed —
+    /// the key is supplied; this is a pure seal. FAIL-LOUD on write: a crypto error throws and the
+    /// create aborts (the writer NEVER falls back to a plaintext Click name).
+    func sealClickName(_ name: String, underGroupKey groupKey: GroupKey) throws -> Data {
+        try groupKeyService().sealField(Data(name.utf8), underGroupKey: groupKey)
+    }
+
+    /// Re-seal a Click's name under its EXISTING group key, recovered from the held wraps — the
+    /// rename / lazy-migration-backfill encrypt-on-write path (spec §5.3, §5.5). A rename happens long
+    /// after creation, when no group key is in hand; this recovers the newest held version (the same
+    /// fetch the roster read uses) and re-seals the name under it. Only a member who holds the group
+    /// key can rename, which matches the `update_click` `is_admin` gate (an admin is a member).
+    ///
+    /// FAIL-LOUD (spec §5.6): throws `notBootstrapped` if the identity key isn't established, and
+    /// `NoCurrentGroupKeyError` when the account holds no group key for the Click (it can't seal under
+    /// a key it doesn't hold) — so a rename that cannot be sealed aborts rather than sending a
+    /// plaintext name. Returns the base64-ready name ciphertext.
+    func sealClickName(_ name: String, forClick clickID: UUID) async throws -> Data {
+        guard let groupKey = try await heldGroupKeyVersion(forClick: clickID)?.key else {
+            throw NoCurrentGroupKeyError(clickID: clickID)
+        }
+        return try groupKeyService().sealField(Data(name.utf8), underGroupKey: groupKey)
+    }
+
+    /// Open a Click's name ciphertext under the held group key — the decrypt-on-read path for every
+    /// surface that shows a Click name (browse list, detail, exposure pills, the recognition chip;
+    /// spec §3 / §6). Recovers the newest group-key version the account holds for the Click and opens
+    /// the name under it. Returns `nil` (FAIL-CLOSED, spec §5.6) when the name cannot be decrypted —
+    /// the account is not a member (holds no group key), or the ciphertext is tampered/truncated
+    /// (AES-GCM is authenticated, so it throws rather than yielding junk). The caller shows no name
+    /// for that Click; there is no plaintext fallback that could leak a name to a non-member. A `nil`
+    /// ciphertext (an unconverted legacy Click) is also `nil` here and the caller falls back to its
+    /// own cached/last-good name (never a server plaintext — none is ever returned to a non-member).
+    ///
+    /// Throws only `notBootstrapped` (the identity key isn't established — fail loud, never a fresh
+    /// key). An undecryptable name is a returned `nil`, not a throw, so one bad Click never blanks a list.
+    func openClickName(_ ciphertext: Data?, forClick clickID: UUID) async throws -> String? {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        _ = identityKey   // bootstrap gate; heldGroupKeyVersion performs the ECDH with the held key
+        guard let ciphertext, !ciphertext.isEmpty else { return nil }   // unconverted legacy Click → caller uses cached name
+        // Recover the newest held group-key version; a non-member holds none → fail-closed (nil).
+        // `try?` flattens the throw to nil; the function's own optional gives "held a version?".
+        guard let versionRef = (try? await heldGroupKeyVersion(forClick: clickID)) ?? nil else { return nil }
+        let groupKey = versionRef.key
+        // AES-GCM is authenticated: a wrong key / tampered ciphertext throws → fail-closed (nil).
+        guard let plaintext = try? groupKeyService().openField(ciphertext, underGroupKey: groupKey),
+              let name = String(data: plaintext, encoding: .utf8) else {
+            return nil
+        }
+        return name
+    }
+
     /// The Slice-4 group-key ratchet, bound to the same Storage Port (§6).
     func groupKeyService() -> GroupKeyService {
         GroupKeyService(storagePort: storagePort)

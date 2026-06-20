@@ -172,6 +172,7 @@ final class ViewfinderModelTests: XCTestCase {
         return BackendRosterProvider(
             accountIDs: FakeAccountIDs(id: accountID),
             crypto: FakeDecrypt(result: .success(decrypt)),
+            clickNames: FakeClickNames(),
             memberships: FakeMemberships([clickRow(clickID, name: "My family")]),
             premises: FakePremises([]),
             location: FakeLocation(coordinate: nil),
@@ -290,6 +291,7 @@ final class ViewfinderModelTests: XCTestCase {
         let model = ViewfinderModel(store: store, backendRoster: BackendRosterProvider(
             accountIDs: FakeAccountIDs(id: nil),
             crypto: FakeDecrypt(result: .success([:])),
+            clickNames: FakeClickNames(),
             memberships: FakeMemberships([]),
             premises: FakePremises([]),
             location: FakeLocation(coordinate: nil),

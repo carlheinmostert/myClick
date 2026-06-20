@@ -75,7 +75,11 @@ struct ClicksListView: View {
                 } else {
                     ForEach(visibleClicks) { row in
                         NavigationLink {
+                            // The Click name is E2EE at rest (migration 0023); the list model resolves
+                            // it on-device. Hand the DECRYPTED name to the detail screen so its rename
+                            // field shows the real name, never the server placeholder.
                             ClickDetailView(click: row,
+                                            decryptedName: model.displayName(forClick: row.clickID),
                                             onChange: { Task { await reload() } },
                                             enrolledChildren: enrolledChildren)
                         } label: {
@@ -112,7 +116,10 @@ struct ClicksListView: View {
         VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(row.name)
+                    // The Click name is E2EE at rest (migration 0023); the model resolves it on-device
+                    // (decrypt-or-family). A name that didn't resolve (fail-closed) shows no text rather
+                    // than a leaked placeholder.
+                    Text(model.displayName(forClick: row.clickID) ?? "")
                         .font(.body)
                     if row.isAdmin {
                         Text("Admin")

@@ -83,13 +83,18 @@ private final class RosterExposureRigModel: ObservableObject {
             // Names are E2EE at rest (migration 0020): the read carries ciphertext or a
             // nameNeedsBackfill flag. The rig seeds legacy rows (nameNeedsBackfill: true, nil
             // ciphertext) so the model resolves names from the LOCAL roster it seeded above.
+            // Click names are also E2EE at rest (migration 0023). The rig has no crypto, so it seeds the
+            // readable name into the non-PII placeholder field, which the model falls back to when its
+            // decrypt yields nil (the rig's clean-screenshot path) — so the pills show the real names.
             let rows = [
                 PersonClickExposureRow(personID: mia.id, personNameCiphertextBase64: nil, nameNeedsBackfill: true,
-                                       clickID: school, clickName: "Greenfield 3B", clickCategory: .school,
-                                       optinState: .approved, iAdmin: true),
+                                       clickID: school, clickNamePlaceholder: "Greenfield 3B",
+                                       clickNameCiphertextBase64: nil, clickNameNeedsBackfill: true,
+                                       clickCategory: .school, optinState: .approved, iAdmin: true),
                 PersonClickExposureRow(personID: leo.id, personNameCiphertextBase64: nil, nameNeedsBackfill: true,
-                                       clickID: peer, clickName: "Saturday football", clickCategory: .peer,
-                                       optinState: .pending, iAdmin: false),
+                                       clickID: peer, clickNamePlaceholder: "Saturday football",
+                                       clickNameCiphertextBase64: nil, clickNameNeedsBackfill: true,
+                                       clickCategory: .peer, optinState: .pending, iAdmin: false),
             ]
             exposureApi = SeededExposureApi(rows: rows)
             store = roster

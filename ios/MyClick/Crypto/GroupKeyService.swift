@@ -166,6 +166,26 @@ struct GroupKeyService {
             wrappedContentKey: wrapped)
     }
 
+    // MARK: - App-domain PII fields under the GROUP key (E2EE at rest — Click name)
+
+    /// Seal one app-domain PII field (a Click's name) under a Click GROUP KEY (AES-256-GCM). This is
+    /// the SAME AEAD the content-key field seals use (`VaultCryptoService.sealField`), only the outer
+    /// key is the group key instead of a content key — the name "is just one more thing the group key
+    /// locks" (spec §3): exactly the audience that already holds the group key (every Click member)
+    /// can read the name, and the server, holding only ciphertext, reads neither the roster nor the
+    /// name. No new key material is introduced; this is literally `BlobCrypto.seal` under the group key.
+    func sealField(_ plaintext: Data, underGroupKey groupKey: GroupKey) throws -> Data {
+        try BlobCrypto.seal(plaintext, with: groupKey.symmetricKey)
+    }
+
+    /// Open one app-domain PII field sealed under a Click group key (the mirror of `sealField`).
+    /// AES-GCM is authenticated, so a wrong group key or a tampered/truncated ciphertext THROWS
+    /// rather than yielding attacker-chosen text — which the decrypt-on-read path turns into
+    /// fail-closed (the Click shows no name), never a plaintext fallback.
+    func openField(_ ciphertext: Data, underGroupKey groupKey: GroupKey) throws -> Data {
+        try BlobCrypto.open(ciphertext, with: groupKey.symmetricKey)
+    }
+
     // MARK: - Member: recover held group keys (§7.3)
 
     /// Recover every group-key version this member currently holds for a Click. Each wrap is

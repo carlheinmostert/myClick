@@ -36,7 +36,12 @@ struct ClickDetailView: View {
     /// Convenience init from a browse-list row. `enrolledChildren` is threaded so the opt-in picker
     /// reads the ACTIVE account's roster (the viewfinder hands in the shared `RosterStore`); it
     /// defaults to the live local roster, matching the property default for the single-account case.
-    init(click: MyClickRow, onChange: @escaping () -> Void = {},
+    ///
+    /// `decryptedName` is the Click name the list model already decrypted on-device (the Click name is
+    /// E2EE at rest, migration 0023 — `MyClickRow.name` is gone; the wire carries ciphertext). The
+    /// rename field shows this real name, never a placeholder. `nil` (a name that failed to decrypt)
+    /// falls back to an empty field rather than a leaked stub.
+    init(click: MyClickRow, decryptedName: String?, onChange: @escaping () -> Void = {},
          enrolledChildren: @escaping () -> [EnrolledPerson] = { RosterStore.production().all() }) {
         self.clickID = click.clickID
         self.category = click.category
@@ -46,8 +51,9 @@ struct ClickDetailView: View {
         self.isActiveMember = click.state == .active
         self.onChange = onChange
         self.enrolledChildren = enrolledChildren
-        _editedName = State(initialValue: click.name)
-        _committedName = State(initialValue: click.name)
+        let name = decryptedName ?? ""
+        _editedName = State(initialValue: name)
+        _committedName = State(initialValue: name)
     }
 
     /// Convenience init for the just-created Click (we know the scalars, not a row yet). The
@@ -331,7 +337,13 @@ struct ClickDetailView: View {
         }
         Task {
             do {
-                try await Backend.api.updateClick(clickID: clickID, name: trimmed)
+                // The Click name is E2EE at rest (migration 0023): re-seal the new name under the
+                // Click's group key (recovered from the held wraps) and send CIPHERTEXT. Fail-loud —
+                // a seal failure (not a member / no held key) throws and the rename aborts; we never
+                // fall back to sending a plaintext Click name.
+                let ciphertext = try await Backend.crypto.sealClickName(trimmed, forClick: clickID)
+                try await Backend.api.updateClick(
+                    clickID: clickID, nameCiphertextBase64: ciphertext.base64EncodedString())
                 committedName = trimmed
                 editedName = trimmed
                 renameFailure = nil
@@ -515,8 +527,10 @@ struct PendingMembersSection: View {
 
 /// The admin-only "Pending approvals" Section: the queue of children a guardian has asked to bring
 /// into this Click and is waiting for the admin to approve (data-model.md §7.5 / §7.9). Each row is a
-/// pending opt-in carrying the child's REAL `displayName` (it is available on `PendingApprovalRow` —
-/// unlike the pending-members admit queue, which has no name yet), with Approve / Reject actions.
+/// pending opt-in; the child's name is E2EE at rest (migration 0020/0022) and the model decrypts it
+/// on-device (via the Click group key → content key), so the row shows the REAL name — fail-closed to
+/// no name rather than a leaked stub. Approve / Reject actions, with a visible confirmation on success
+/// so the admin sees it took (#338).
 ///
 /// Approving adds the child to the Click's recognition roster (the guardian already wrote the child's
 /// `.group` content-key wrap at opt-in, so approval is just the admin-domain flip that lets the roster
@@ -562,6 +576,17 @@ struct PendingApprovalsSection: View {
                     Button("Try again") { Task { await model.load() } }
                 }
             case .loaded(let rows):
+                // #338: a brief, visible confirmation that the last approve/reject took — the row also
+                // drops, but the banner makes the success unmistakable (it previously felt like nothing
+                // happened). Auto-clears after a moment.
+                if let confirmation = model.actionConfirmation {
+                    Text(confirmation)
+                        .font(.callout).foregroundStyle(.secondary)
+                        .task(id: confirmation) {
+                            try? await Task.sleep(nanoseconds: 3_000_000_000)
+                            model.actionConfirmation = nil
+                        }
+                }
                 if rows.isEmpty {
                     Text("No one's waiting for approval right now.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -594,7 +619,10 @@ struct PendingApprovalsSection: View {
         let isWorkingThis = model.working == row.optinID
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(row.displayName).font(.body)
+                // The child's name is E2EE at rest (migration 0020/0022); the model decrypts it on-device
+                // via the Click group key. A name that didn't resolve (fail-closed) shows a neutral
+                // "Someone's child" rather than a leaked placeholder — the admin still approves the row.
+                Text(model.displayName(forOptin: row.optinID) ?? "Someone's child").font(.body)
                 Text("Asked to join").font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)

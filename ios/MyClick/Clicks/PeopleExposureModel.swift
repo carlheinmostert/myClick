@@ -31,18 +31,29 @@ final class PeopleExposureModel: ObservableObject {
     /// Resolved (decrypted-or-local) display names per person id, filled by `resolveNames()` after a
     /// load. A person absent here has no resolvable name (fail-closed); the surface shows no pill text.
     @Published private(set) var resolvedNames: [UUID: String] = [:]
+    /// Resolved Click names per Click id, filled by `resolveNames()` after a load. The Click name is
+    /// E2EE at rest (migration 0023): decryptable only when the caller is a member of the Click (holds
+    /// the group key). When the caller guards a person opted into a Click they are NOT a member of, the
+    /// name can't be decrypted — the row falls back to the non-PII server placeholder (a 'Click <stub>'
+    /// label, never a leaked real name). The family Click never appears here (the read excludes it).
+    @Published private(set) var resolvedClickNames: [UUID: String] = [:]
     @Published private(set) var hasLoaded = false
 
     private let api: PeopleExposureReadApi
-    /// Decrypt one row's name ciphertext on-device, or `nil` (fail-closed) when it can't be opened.
-    /// Default wires `CryptoCore.openOwnedDisplayName` against the shared backend crypto.
+    /// Decrypt one row's person-name ciphertext on-device, or `nil` (fail-closed) when it can't be
+    /// opened. Default wires `CryptoCore.openOwnedDisplayName` against the shared backend crypto.
     private let decryptName: (PersonClickExposureRow) async -> String?
+    /// Decrypt one row's CLICK-name ciphertext on-device (under the held group key), or `nil`
+    /// (fail-closed) when it can't be opened — e.g. the caller is not a member of that Click. Default
+    /// wires `CryptoCore.openClickName` against the shared backend crypto.
+    private let decryptClickName: (PersonClickExposureRow) async -> String?
     /// The device's LOCAL roster name for a person id (the source of truth for names it enrolled), used
     /// for legacy/unconverted rows and as the fail-closed fallback. Default reads the shared roster.
     private let localName: (UUID) -> String?
 
     init(api: PeopleExposureReadApi = Backend.api,
          decryptName: ((PersonClickExposureRow) async -> String?)? = nil,
+         decryptClickName: ((PersonClickExposureRow) async -> String?)? = nil,
          localName: ((UUID) -> String?)? = nil) {
         self.api = api
         self.decryptName = decryptName ?? { row in
@@ -50,6 +61,12 @@ final class PeopleExposureModel: ObservableObject {
             // problem (not entitled, tampered ciphertext, crypto not bootstrapped) yields nil.
             let bytes = row.personNameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
             return try? await Backend.crypto.openOwnedDisplayName(bytes, forOwnedPerson: row.personID, inClick: row.clickID)
+        }
+        self.decryptClickName = decryptClickName ?? { row in
+            // Decrypt the Click name with the held group key (a member holds it). Fail-closed: a caller
+            // who guards a person in a Click they don't belong to holds no group key → nil → placeholder.
+            let bytes = row.clickNameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+            return try? await Backend.crypto.openClickName(bytes, forClick: row.clickID)
         }
         self.localName = localName ?? { id in
             // The local roster holds the plaintext name on the enrolling device (encrypted at rest
@@ -70,31 +87,53 @@ final class PeopleExposureModel: ObservableObject {
         hasLoaded = true
     }
 
-    /// Resolve every row's display name on-device: decrypt the ciphertext, or fall back to the local
-    /// roster name for a legacy/unconverted row or a fail-closed decrypt. Builds the `resolvedNames`
-    /// map the Click-list person pill reads. Never sends or holds a server plaintext name.
+    /// Resolve every row's PERSON and CLICK display names on-device. The person name decrypts under the
+    /// content key (or falls back to the local roster); the Click name decrypts under the held group
+    /// key (or falls back to the non-PII server placeholder — never a leaked real name). Builds the two
+    /// resolved maps the pill surfaces read. Never sends or holds a server plaintext person name.
     private func resolveNames() async {
         var resolved: [UUID: String] = [:]
+        var resolvedClicks: [UUID: String] = [:]
         for row in rows {
-            if resolved[row.personID] != nil { continue }   // one name per person; rows repeat per Click
-            if row.nameNeedsBackfill {
-                // Legacy row: the server has no ciphertext yet. Use the device's local roster name.
-                if let local = localName(row.personID) { resolved[row.personID] = local }
-            } else if let name = await decryptName(row) {
-                resolved[row.personID] = name
-            } else if let local = localName(row.personID) {
-                // Fail-closed on decrypt, but the device enrolled this person → its local name is correct.
-                resolved[row.personID] = local
+            // PERSON name (one per person; rows repeat per Click).
+            if resolved[row.personID] == nil {
+                if row.nameNeedsBackfill {
+                    // Legacy row: the server has no ciphertext yet. Use the device's local roster name.
+                    if let local = localName(row.personID) { resolved[row.personID] = local }
+                } else if let name = await decryptName(row) {
+                    resolved[row.personID] = name
+                } else if let local = localName(row.personID) {
+                    // Fail-closed on decrypt, but the device enrolled this person → its local name is correct.
+                    resolved[row.personID] = local
+                }
+                // else: no resolvable name → absent; the surface shows no pill text (no leak).
             }
-            // else: no resolvable name → absent from the map; the surface shows no pill text (no leak).
+            // CLICK name (one per Click). Decrypt under the held group key; on a fail-closed miss (the
+            // caller isn't a member of this Click), fall back to the non-PII placeholder the server
+            // returned — a 'Click <id-stub>' label, never a real name the caller isn't entitled to.
+            if resolvedClicks[row.clickID] == nil {
+                if let clickName = await decryptClickName(row) {
+                    resolvedClicks[row.clickID] = clickName
+                } else {
+                    resolvedClicks[row.clickID] = row.clickNamePlaceholder
+                }
+            }
         }
         resolvedNames = resolved
+        resolvedClickNames = resolvedClicks
     }
 
     /// The resolved (decrypted-or-local) display name for a person, or `nil` when none could be resolved
     /// (fail-closed). The Click-list person pill reads this; an absent name shows no pill text.
     func displayName(forPersonID personID: UUID) -> String? {
         resolvedNames[personID]
+    }
+
+    /// The resolved Click name for a Click id: the decrypted name when the caller is a member (holds
+    /// the group key), else the non-PII server placeholder. Never `nil` for a row that loaded (the
+    /// placeholder is always present), so the person-card pill always has a label.
+    func clickDisplayName(forClickID clickID: UUID) -> String {
+        resolvedClickNames[clickID] ?? ""
     }
 
     // MARK: - Item 4 slice — by person (Family-screen person cards)

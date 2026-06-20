@@ -75,10 +75,28 @@ struct FakeNames: RosterNameSource {
     func nameByID() -> [UUID: String] { map }
 }
 
+/// A `ClickNameDecrypting` double: the chip name is E2EE at rest (migration 0023), so the test
+/// `clickRow` helper base64-encodes the plaintext name into `nameCiphertextBase64`; this double
+/// decodes it straight back, so the chip-name assertions still read the seeded names. A nil/empty
+/// ciphertext (or undecodable) yields nil (fail-closed), exactly like the real seam for a non-member.
+struct FakeClickNames: ClickNameDecrypting {
+    func openClickName(_ ciphertext: Data?, forClick clickID: UUID) async throws -> String? {
+        guard let ciphertext, !ciphertext.isEmpty else { return nil }
+        return String(data: ciphertext, encoding: .utf8)
+    }
+}
+
 /// Build a `MyClickRow` with the union-relevant flags; the rest are filler.
+///
+/// The chip name is E2EE at rest, so the seeded `name` is base64-encoded into `nameCiphertextBase64`
+/// (the new field) and `FakeClickNames` decodes it back on the chip path. The category is `.peer`, NOT
+/// `.family`: a `.family` Click resolves its chip name to the fixed `familyClickDisplayName`, which would
+/// swallow the seeded name and break the chip-name assertions ("My family"/"Greenfield 3B"/"Good"/"Bad").
+/// `.peer` exercises the decrypt seam so the seeded name actually flows through.
 func clickRow(_ id: UUID, name: String = "Click",
               canCapture: Bool = true, state: MembershipState = .active) -> MyClickRow {
-    MyClickRow(clickID: id, name: name, category: .family,
+    MyClickRow(clickID: id, nameCiphertextBase64: Data(name.utf8).base64EncodedString(),
+               nameNeedsBackfill: false, category: .peer,
                canCapture: canCapture, isAdmin: true, state: state, memberCount: 1)
 }
 
@@ -129,6 +147,7 @@ final class BackendRosterProviderTests: XCTestCase {
         return BackendRosterProvider(
             accountIDs: FakeAccountIDs(id: signedIn ? accountID : nil),
             crypto: FakeDecrypt(result: decrypt),
+            clickNames: FakeClickNames(),
             memberships: FakeMemberships(rows),
             premises: FakePremises([]),               // no premises ⇒ unrestricted ⇒ always applicable
             location: FakeLocation(coordinate: nil),  // no fix needed for an unrestricted Click
@@ -202,6 +221,7 @@ final class BackendRosterProviderTests: XCTestCase {
                 clickA: .success([shared: [sharedBlob]]),
                 clickB: .success([shared: [sharedBlob], onlyB: [bBlob]]),
             ]),
+            clickNames: FakeClickNames(),
             memberships: FakeMemberships([clickRow(clickA, name: "My family"),
                                          clickRow(clickB, name: "Greenfield 3B")]),
             premises: FakePremises([]),                       // both unrestricted ⇒ both applicable
@@ -233,6 +253,7 @@ final class BackendRosterProviderTests: XCTestCase {
                 good: .success([person: [blob(seed: 1)]]),
                 bad: .failure(FakeDecrypt.DecryptFailed()),
             ]),
+            clickNames: FakeClickNames(),
             memberships: FakeMemberships([clickRow(good, name: "Good"), clickRow(bad, name: "Bad")]),
             premises: FakePremises([]),
             location: FakeLocation(coordinate: nil),
@@ -257,6 +278,7 @@ final class BackendRosterProviderTests: XCTestCase {
                 a: .failure(FakeDecrypt.DecryptFailed()),
                 b: .failure(FakeDecrypt.DecryptFailed()),
             ]),
+            clickNames: FakeClickNames(),
             memberships: FakeMemberships([clickRow(a), clickRow(b)]),
             premises: FakePremises([]),
             location: FakeLocation(coordinate: nil),
@@ -280,6 +302,7 @@ final class BackendRosterProviderTests: XCTestCase {
                 gated: .success([gatedPerson: [blob(seed: 1)]]),
                 unrestricted: .success([freePerson: [blob(seed: 2)]]),
             ]),
+            clickNames: FakeClickNames(),
             memberships: FakeMemberships([clickRow(gated, name: "School"),
                                          clickRow(unrestricted, name: "Braai crew")]),
             premises: FakePremises([permanentPremises(gated)]),   // only the gated Click has premises
@@ -300,6 +323,7 @@ final class BackendRosterProviderTests: XCTestCase {
         let provider = BackendRosterProvider(
             accountIDs: FakeAccountIDs(id: accountID),
             crypto: FakeDecrypt(perClick: [gated: .success([person: [blob(seed: 1)]])]),
+            clickNames: FakeClickNames(),
             memberships: FakeMemberships([clickRow(gated, name: "School")]),
             premises: FakePremises([permanentPremises(gated)]),
             location: FakeLocation(coordinate: GeoCoordinate(longitude: 50, latitude: 50)), // outside
@@ -322,6 +346,7 @@ final class BackendRosterProviderTests: XCTestCase {
                 gated: .success([gatedPerson: [blob(seed: 1)]]),
                 unrestricted: .success([freePerson: [blob(seed: 2)]]),
             ]),
+            clickNames: FakeClickNames(),
             memberships: FakeMemberships([clickRow(gated, name: "School"),
                                          clickRow(unrestricted, name: "Braai crew")]),
             premises: FakePremises([permanentPremises(gated)]),
@@ -353,6 +378,7 @@ final class BackendRosterProviderTests: XCTestCase {
         let provider = BackendRosterProvider(
             accountIDs: FakeAccountIDs(id: accountID),
             crypto: FakeDecrypt(result: .success([UUID(): [blob(seed: 1)]])),
+            clickNames: FakeClickNames(),
             memberships: FakeMemberships([clickRow(UUID(), canCapture: false, state: .active),
                                          clickRow(UUID(), canCapture: true, state: .pending)]),
             premises: FakePremises([]),
@@ -376,6 +402,7 @@ final class BackendRosterProviderTests: XCTestCase {
         let provider = BackendRosterProvider(
             accountIDs: FakeAccountIDs(id: accountID),
             crypto: FakeDecrypt(result: .success([UUID(): [blob(seed: 1)]])),
+            clickNames: FakeClickNames(),
             memberships: FakeMemberships(failure: FakeMemberships.ListFailed()),
             premises: FakePremises([]),
             location: FakeLocation(coordinate: nil),

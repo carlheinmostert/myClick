@@ -404,7 +404,10 @@ struct RosterListView: View {
         } else {
             ExposurePillWrap {
                 ForEach(clicks) { row in
-                    ExposurePill(label: row.clickName,
+                    // The Click name is E2EE at rest (migration 0023); the model resolves it on-device
+                    // (decrypt under the held group key, else the non-PII placeholder — never a leaked
+                    // real name for a Click the caller isn't a member of).
+                    ExposurePill(label: exposure.clickDisplayName(forClickID: row.clickID),
                                  status: row.optinState == .approved ? .in : .pending,
                                  showsAdmin: row.iAdmin)
                 }

@@ -462,4 +462,49 @@ final class GroupKeyServiceTests: XCTestCase {
         XCTAssertNil(serverHeld.range(of: plaintext), "plaintext embedding must never cross the port")
         XCTAssertNil(serverHeld.range(of: groupKey.symmetricKey.rawBytes), "raw group key must never cross the port")
     }
+
+    // MARK: - App-domain PII fields under the GROUP key (Click name — E2EE at rest, migration 0023)
+
+    /// A Click name sealed under a group key opens back to the same name under that key — the crypto
+    /// round-trip the Click-name encrypt-on-write / decrypt-on-read seams rely on.
+    func test_sealFieldUnderGroupKey_thenOpen_roundTripsTheClickName() throws {
+        let service = GroupKeyService(storagePort: ApiClientStoragePort(api: StatefulKeyDistributionApi()))
+        let groupKey = GroupKey.generate()
+        let name = "Greenfield 3B — 2026"   // unicode dash + digits — a real Click name
+
+        let ciphertext = try service.sealField(Data(name.utf8), underGroupKey: groupKey)
+        let opened = try service.openField(ciphertext, underGroupKey: groupKey)
+
+        XCTAssertEqual(String(data: opened, encoding: .utf8), name)
+    }
+
+    /// The Click-name ciphertext does NOT contain the plaintext name — the server (holding only the
+    /// ciphertext) cannot read "Greenfield 3B" (the server-can't-decrypt invariant, for Click names).
+    func test_sealedClickName_doesNotRevealThePlaintext() throws {
+        let service = GroupKeyService(storagePort: ApiClientStoragePort(api: StatefulKeyDistributionApi()))
+        let groupKey = GroupKey.generate()
+        let ciphertext = try service.sealField(Data("Greenfield 3B".utf8), underGroupKey: groupKey)
+        XCTAssertNil(ciphertext.range(of: Data("Greenfield 3B".utf8)), "the plaintext Click name never appears in the ciphertext")
+    }
+
+    /// A WRONG group key cannot open the Click name (fail-closed on read): exactly the Click's members
+    /// (who hold the group key) can read its name; a non-member — and the server — cannot.
+    func test_wrongGroupKey_cannotOpenTheClickName_failClosed() throws {
+        let service = GroupKeyService(storagePort: ApiClientStoragePort(api: StatefulKeyDistributionApi()))
+        let right = GroupKey.generate()
+        let wrong = GroupKey.generate()
+        let ciphertext = try service.sealField(Data("The Smiths".utf8), underGroupKey: right)
+        XCTAssertThrowsError(try service.openField(ciphertext, underGroupKey: wrong),
+                             "a different group key must not open the Click name (fail-closed)")
+    }
+
+    /// A TAMPERED Click-name ciphertext fails to open rather than yielding attacker-chosen text —
+    /// AES-GCM is authenticated, which is what makes the read fail-closed instead of returning junk.
+    func test_tamperedClickName_failsToOpen() throws {
+        let service = GroupKeyService(storagePort: ApiClientStoragePort(api: StatefulKeyDistributionApi()))
+        let groupKey = GroupKey.generate()
+        var ciphertext = try service.sealField(Data("Saturday football".utf8), underGroupKey: groupKey)
+        ciphertext[ciphertext.count - 1] ^= 0xFF
+        XCTAssertThrowsError(try service.openField(ciphertext, underGroupKey: groupKey))
+    }
 }

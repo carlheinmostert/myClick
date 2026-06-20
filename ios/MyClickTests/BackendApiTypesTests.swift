@@ -89,9 +89,12 @@ final class BackendApiTypesTests: XCTestCase {
 
     // MARK: - Family 3: click
 
-    func test_createClickParams_categoryEnumLabel() throws {
-        let obj = try jsonObject(CreateClickParams(name: "Greenfield 3B", category: .school))
-        XCTAssertEqual(obj["p_name"] as? String, "Greenfield 3B")
+    func test_createClickParams_mapsCiphertextNameKey_andCategoryEnum() throws {
+        // The Click name is E2EE at rest (migration 0023): the param carries base64 CIPHERTEXT under
+        // `p_name_ciphertext` — never a plaintext name, and never the old `p_name` key.
+        let obj = try jsonObject(CreateClickParams(nameCiphertextBase64: "Y2lwaGVy", category: .school))
+        XCTAssertEqual(obj["p_name_ciphertext"] as? String, "Y2lwaGVy")
+        XCTAssertNil(obj["p_name"], "the legacy plaintext-name key must be gone")
         XCTAssertEqual(obj["p_category"] as? String, "school")
     }
 

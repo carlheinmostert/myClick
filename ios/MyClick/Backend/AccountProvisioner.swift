@@ -22,7 +22,7 @@ extension ApiClient: AccountProvisioningApi {}
 /// implements `createClick`, so the conformance adds nothing to its behaviour.
 protocol ClickProvisioningApi {
     @discardableResult
-    func createClick(name: String, category: ClickCategory) async throws -> UUID
+    func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID
 }
 
 extension ApiClient: ClickProvisioningApi {}
@@ -262,15 +262,28 @@ actor AccountProvisioner {
     @discardableResult
     func createClickEstablishingGroupKey(
         name: String, category: ClickCategory, accountID: UUID) async throws -> UUID {
-        // 1. Mint the Click. The RPC also mints our admin membership + group_key_version 1.
-        let clickID = try await clickApi.createClick(name: name, category: category)
+        // 0. Mint the group key FIRST so the name can be sealed under it before create_click. The
+        //    Click name is E2EE at rest under the Click's group key (migration 0023) — the server
+        //    never sees a readable name. Minting here (rather than inside createAndDistribute) lets
+        //    the SAME key seal the name AND be distributed to self, so the audience is identical.
+        let groupKey = GroupKey.generate()
 
-        // 2. Distribute a fresh group key (v1) to the sole initial member — self — wrapped under
-        //    our OWN identity public key (reused from the Slice-0 bootstrap, never re-minted).
+        // 1. Seal the name under that group key (fail-loud: a crypto error throws before create_click,
+        //    so a Click is never created with a plaintext name).
+        let nameCiphertext = try crypto.sealClickName(name, underGroupKey: groupKey)
+
+        // 2. Mint the Click with the name CIPHERTEXT. The RPC also mints our admin membership +
+        //    group_key_version 1; it stores only ciphertext for the name.
+        let clickID = try await clickApi.createClick(
+            nameCiphertextBase64: nameCiphertext.base64EncodedString(), category: category)
+
+        // 3. Distribute that SAME group key (v1) to the sole initial member — self — wrapped under
+        //    our OWN identity public key (reused from the Slice-0 bootstrap, never re-minted). The key
+        //    that sealed the name is the key every member recovers, so a member can decrypt the name.
         let myPublicKey = try crypto.ownIdentityPublicKey()
         try await crypto.groupKeyService().createAndDistribute(
             clickID: clickID,
-            groupKey: GroupKey.generate(),
+            groupKey: groupKey,
             members: [(accountID: accountID, identityPublicKey: myPublicKey)])
 
         return clickID

@@ -76,10 +76,11 @@ final class ApiClient {
     // MARK: - Family 3: Click and membership (data-model.md §7.4)
 
     /// Mint a Click, the creator's admin membership, and the first group-key version.
-    /// Returns the Click id.
+    /// Returns the Click id. The name arrives as BASE64 CIPHERTEXT (sealed under the Click's group
+    /// key client-side, migration 0023); the server stores only ciphertext, never a readable name.
     @discardableResult
-    func createClick(name: String, category: ClickCategory) async throws -> UUID {
-        try await callReturning("create_click", params: CreateClickParams(name: name, category: category))
+    func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID {
+        try await callReturning("create_click", params: CreateClickParams(nameCiphertextBase64: nameCiphertextBase64, category: category))
     }
 
     /// Return an invite token for a Click (admin-gated). `expiry` nil → server default
@@ -285,11 +286,13 @@ final class ApiClient {
 
     // MARK: - Family 3 remainder: click governance (data-model.md §7.4)
 
-    /// Edit a Click's name and/or category. Admin-gated. `nil` args leave fields unchanged.
-    func updateClick(clickID: UUID, name: String? = nil, category: ClickCategory? = nil) async throws {
+    /// Edit a Click's name and/or category. Admin-gated. `nil` args leave fields unchanged. The name
+    /// arrives as BASE64 CIPHERTEXT (re-sealed under the Click's group key client-side, migration
+    /// 0023); the server stores only ciphertext. This is also the lazy-migration backfill write.
+    func updateClick(clickID: UUID, nameCiphertextBase64: String? = nil, category: ClickCategory? = nil) async throws {
         try await callVoid(
             "update_click",
-            params: UpdateClickParams(clickID: clickID, name: name, category: category)
+            params: UpdateClickParams(clickID: clickID, nameCiphertextBase64: nameCiphertextBase64, category: category)
         )
     }
 

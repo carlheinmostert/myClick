@@ -41,8 +41,11 @@ final class AccountProvisionerTests: XCTestCase {
     /// primed to throw so the Slice-1 fail-loud path is exercised. Returns a fixed Click id the
     /// tests assert is persisted as the active-Click stamp.
     private final class MockClickApi: ClickProvisioningApi {
+        /// The Click name is E2EE at rest (migration 0023): `create_click` now receives base64
+        /// CIPHERTEXT (sealed under the freshly-minted group key), never a plaintext name. The mock
+        /// records the ciphertext base64 the provisioner sent + the category.
         struct CreateCall: Equatable {
-            let name: String
+            let nameCiphertextBase64: String
             let category: ClickCategory
         }
         private(set) var calls: [CreateCall] = []
@@ -52,9 +55,9 @@ final class AccountProvisionerTests: XCTestCase {
         var errorToThrow: Error?
 
         @discardableResult
-        func createClick(name: String, category: ClickCategory) async throws -> UUID {
+        func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID {
             if let errorToThrow { throw errorToThrow }
-            calls.append(CreateCall(name: name, category: category))
+            calls.append(CreateCall(nameCiphertextBase64: nameCiphertextBase64, category: category))
             return returnedClickID
         }
     }
@@ -186,9 +189,17 @@ final class AccountProvisionerTests: XCTestCase {
         let outcome = try await provisioner.ensureFirstClick(accountID: accountID)
 
         XCTAssertEqual(outcome, .created(clickID: clickApi.returnedClickID))
-        // (a) exactly one create_click, with the family name + category.
+        // (a) exactly one create_click, with the `.family` category and the name as CIPHERTEXT (the
+        // Click name is E2EE at rest, migration 0023 — never a plaintext name on the wire).
         XCTAssertEqual(clickApi.calls.count, 1)
-        XCTAssertEqual(clickApi.calls.first, .init(name: AccountProvisioner.firstClickName, category: .family))
+        XCTAssertEqual(clickApi.calls.first?.category, .family)
+        let nameCipher = try XCTUnwrap(clickApi.calls.first?.nameCiphertextBase64)
+        XCTAssertFalse(nameCipher.isEmpty, "the Click name is sent as non-empty base64 ciphertext")
+        XCTAssertNotEqual(nameCipher, AccountProvisioner.firstClickName, "the plaintext name is never sent")
+        // It decodes to AES-256-GCM ciphertext (12-byte nonce + name + 16-byte tag), not the plaintext.
+        let nameBytes = try XCTUnwrap(Data(base64Encoded: nameCipher))
+        XCTAssertEqual(nameBytes.count, Data(AccountProvisioner.firstClickName.utf8).count + 28,
+                       "ciphertext == nonce(12) + plaintext + tag(16); proves a real seal, not double-encoded base64")
         // (3) the returned Click id is the persisted active-Click stamp.
         XCTAssertEqual(stamp.homeClickID(forAccount: accountID), clickApi.returnedClickID)
     }
@@ -323,10 +334,15 @@ final class AccountProvisionerTests: XCTestCase {
         let clickID = try await provisioner.createClickEstablishingGroupKey(
             name: "New school Click", category: .school, accountID: accountID)
 
-        // create_click was called once, with the given (non-family) name + category.
+        // create_click was called once, with the given (non-family) category and the name as CIPHERTEXT
+        // (E2EE at rest, migration 0023 — sealed under the freshly-minted group key, never plaintext).
         XCTAssertEqual(clickID, clickApi.returnedClickID)
         XCTAssertEqual(clickApi.calls.count, 1)
-        XCTAssertEqual(clickApi.calls.first, .init(name: "New school Click", category: .school))
+        XCTAssertEqual(clickApi.calls.first?.category, .school)
+        let schoolCipher = try XCTUnwrap(clickApi.calls.first?.nameCiphertextBase64)
+        XCTAssertNotEqual(schoolCipher, "New school Click", "the plaintext name is never sent")
+        XCTAssertEqual(try XCTUnwrap(Data(base64Encoded: schoolCipher)).count,
+                       Data("New school Click".utf8).count + 28, "a real AES-256-GCM seal, not double-encoded base64")
 
         // The creator's group-key v1 was distributed to exactly one member — self.
         XCTAssertEqual(port.distributedGroupKeys.count, 1)

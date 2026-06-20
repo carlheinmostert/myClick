@@ -11,8 +11,12 @@ private final class FakeInvitesApi: InvitesApi, @unchecked Sendable {
 
 @MainActor
 final class JoinViewModelTests: XCTestCase {
+    /// The previewer is NOT a member, so the Click name is E2EE at rest (migration 0023) and cannot be
+    /// decrypted — the read returns the non-PII placeholder + ciphertext. The model carries the
+    /// PLACEHOLDER in `.preview` / `.joined` (never a leaked real name).
     private func preview() -> PeekInviteRow {
-        PeekInviteRow(clickID: UUID(), clickName: "Greenfield 3B", clickCategory: .school, memberCount: 12)
+        PeekInviteRow(clickID: UUID(), clickNamePlaceholder: "Click 0001",
+                      clickNameCiphertextBase64: "Y2lwaGVy", clickCategory: .school, memberCount: 12)
     }
 
     func test_load_signedOut_asksForSignIn_doesNotPeek() async {
@@ -27,7 +31,7 @@ final class JoinViewModelTests: XCTestCase {
         let m = JoinViewModel(token: "t", api: api, isSignedIn: { true })
         await m.load()
         guard case .preview(let row) = m.state else { return XCTFail("expected preview") }
-        XCTAssertEqual(row.clickName, "Greenfield 3B")
+        XCTAssertEqual(row.clickNamePlaceholder, "Click 0001", "the previewer sees the non-PII placeholder, not the real name")
     }
 
     func test_load_invalidInvite_showsInvalid() async {
@@ -44,7 +48,7 @@ final class JoinViewModelTests: XCTestCase {
         await m.join()
         XCTAssertTrue(api.joinCalled)
         guard case .joined(let name) = m.state else { return XCTFail("expected joined") }
-        XCTAssertEqual(name, "Greenfield 3B")
+        XCTAssertEqual(name, "Click 0001", "joined carries the placeholder (the previewer can't decrypt the real name yet)")
     }
 
     func test_join_failure_failsLoud() async {

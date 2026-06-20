@@ -41,6 +41,20 @@ protocol RosterDecrypting {
 
 extension CryptoCore: RosterDecrypting {}
 
+/// The Click-name decrypt seam — open one Click's name ciphertext (sealed under the Click's group
+/// key, migration 0023) into plaintext, or `nil` (fail-closed) when the account holds no group key
+/// for it (PROTOCOL.md §6 / spec §6). Named as a one-method protocol so the provider can be unit-
+/// tested with a double instead of a live `CryptoCore` + Secure Enclave. `CryptoCore` implements it
+/// (its `openClickName(_:forClick:)` seam). The chip needs the human-readable Click name, which is
+/// no longer on the wire (the wire carries ciphertext), so the provider decrypts it the same way it
+/// decrypts the roster — with the held group key. Not `Sendable` for the same reason as
+/// `RosterDecrypting` (`CryptoCore` is a reference type holding mutable key handles).
+protocol ClickNameDecrypting {
+    func openClickName(_ ciphertext: Data?, forClick clickID: UUID) async throws -> String?
+}
+
+extension CryptoCore: ClickNameDecrypting {}
+
 /// The membership-list seam — "which Clicks am I in, and what is my role in each?" The union lists
 /// the caller's Clicks (`list_my_clicks`, migration 0016) and keeps only the ones it can capture
 /// under. `ApiClient` already implements `listMyClicks`, so the production conformance adds nothing;
@@ -115,6 +129,7 @@ struct RosterStoreNameSource: RosterNameSource {
 struct BackendRosterProvider {
     private let accountIDs: AccountIDProviding
     private let crypto: RosterDecrypting
+    private let clickNames: ClickNameDecrypting
     private let memberships: MembershipListing
     private let premises: PremisesListing
     private let location: LocationResolving
@@ -127,6 +142,7 @@ struct BackendRosterProvider {
 
     init(accountIDs: AccountIDProviding,
          crypto: RosterDecrypting,
+         clickNames: ClickNameDecrypting,
          memberships: MembershipListing,
          premises: PremisesListing,
          location: LocationResolving,
@@ -134,6 +150,7 @@ struct BackendRosterProvider {
          now: @escaping @Sendable () -> Date = { Date() }) {
         self.accountIDs = accountIDs
         self.crypto = crypto
+        self.clickNames = clickNames
         self.memberships = memberships
         self.premises = premises
         self.location = location
@@ -153,6 +170,7 @@ struct BackendRosterProvider {
         BackendRosterProvider(
             accountIDs: AuthServiceAccountIDProvider(),
             crypto: Backend.crypto,
+            clickNames: Backend.crypto,
             memberships: Backend.api,
             premises: Backend.api,
             location: location,
@@ -283,19 +301,29 @@ struct BackendRosterProvider {
         }
 
         // (4) Decrypt + union the applicable Clicks. Each decrypt is fail-closed PER CLICK; the
-        //     merge de-dups by personID at the slot level (§4.2).
+        //     merge de-dups by personID at the slot level (§4.2). The Click NAME is E2EE at rest
+        //     (migration 0023): it is no longer on the wire as plaintext, so it is decrypted on-device
+        //     here with the held group key (the same key that decrypts the roster). A name that won't
+        //     decrypt falls back to the neutral chip label — the photographer holds the group key for
+        //     a Click they can capture under, so this is normally a clean decrypt.
         var perClick: [RosterUnion.ClickContribution] = []
+        var clickNameByID: [UUID: String] = [:]
         var anyDecryptFailed = false
         var anyDecryptSucceeded = false
-        let nameForClick = Dictionary(entitled.map { ($0.clickID, $0.name) },
-                                      uniquingKeysWith: { first, _ in first })
+        let rowByClick = Dictionary(entitled.map { ($0.clickID, $0) },
+                                    uniquingKeysWith: { first, _ in first })
         for click in scope.applicable {
+            // Resolve the chip name: the family-Click fixed local string, else the decrypted name,
+            // else the neutral fallback. Done before the roster decrypt so the name is available even
+            // if a per-Click roster decrypt yields no people.
+            let resolvedName = await chipName(for: click, rowByClick: rowByClick)
+            clickNameByID[click.clickID] = resolvedName
             do {
                 let decrypted = try await crypto.decryptRoster(clickID: click.clickID)
                 anyDecryptSucceeded = true
                 perClick.append(RosterUnion.ClickContribution(
                     clickID: click.clickID,
-                    name: nameForClick[click.clickID] ?? click.name,
+                    name: resolvedName,
                     roster: decrypted))
             } catch {
                 anyDecryptFailed = true
@@ -330,10 +358,31 @@ struct BackendRosterProvider {
         guard !roster.isEmpty else { return .empty(.decryptFailed, locationNeeded: locationNeeded) }
 
         let contributing = merged.contributingClickIDs.map { clickID in
-            ClickRef(clickID: clickID, name: nameForClick[clickID] ?? "Your Click")
+            ClickRef(clickID: clickID, name: clickNameByID[clickID] ?? Self.neutralChipName)
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         return RosterSnapshot(roster: roster, outcome: .ready(contributing: contributing),
                               locationNeeded: locationNeeded)
+    }
+
+    /// The neutral chip label for a Click whose name could not be decrypted (fail-closed on the name,
+    /// never a leaked placeholder). The Click still contributes to recognition; only its NAME is
+    /// withheld from the chip when the group key isn't held — which for an entitled photographer is
+    /// the rare case (they hold the key for a Click they capture under).
+    static let neutralChipName = "Your Click"
+
+    /// Resolve the chip name for one applicable Click: the family-Click fixed local string, else the
+    /// decrypted name (E2EE at rest under the group key, migration 0023), else the neutral fallback.
+    /// Fail-closed on the name — a Click whose name won't decrypt shows the neutral label, never a
+    /// server placeholder.
+    private func chipName(for click: MyClickRow, rowByClick: [UUID: MyClickRow]) async -> String {
+        if click.category == .family { return ClicksListModel.familyClickDisplayName }
+        let row = rowByClick[click.clickID] ?? click
+        let bytes = row.nameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+        if let name = try? await clickNames.openClickName(bytes, forClick: click.clickID),
+           let trimmed = Optional(name.trimmingCharacters(in: .whitespacesAndNewlines)), !trimmed.isEmpty {
+            return trimmed
+        }
+        return Self.neutralChipName
     }
 
     // MARK: - Scope resolution (pure; spec §3 step 3 / §5)
