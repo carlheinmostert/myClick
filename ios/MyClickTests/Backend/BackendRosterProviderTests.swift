@@ -3,11 +3,11 @@ import CryptoKit
 import RecognitionKit
 @testable import MyClick
 
-// MARK: - Shared test doubles for the Slice-3 backend-roster path
+// MARK: - Shared test doubles for the recognition-union backend-roster path
 //
 // These are deliberately small and internal so BOTH `BackendRosterProviderTests` (the provider's own
 // contract) and `ViewfinderModelTests` (the model filling its snapshot from the provider) drive the
-// same deterministic seams instead of the live `CryptoCore` + Secure Enclave + auth session.
+// same deterministic seams instead of the live `CryptoCore` + Secure Enclave + auth session + GPS.
 
 /// An in-memory `AccountIDProviding` — "am I signed in, and as whom?". `nil` models signed-out.
 final class FakeAccountIDs: AccountIDProviding {
@@ -16,24 +16,55 @@ final class FakeAccountIDs: AccountIDProviding {
     func currentAccountID() async -> UUID? { id }
 }
 
-/// An in-memory `ClickStampStore` — the per-account active-Click store stand-in.
-final class FakeClickStamp: ClickStampStore, @unchecked Sendable {
-    private var map: [UUID: UUID] = [:]
-    func activeClickID(forAccount accountID: UUID) -> UUID? { map[accountID] }
-    func setActiveClickID(_ clickID: UUID, forAccount accountID: UUID) { map[accountID] = clickID }
+/// A `MembershipListing` double: returns primed `MyClickRow`s, or throws (the transport-fault path).
+struct FakeMemberships: MembershipListing {
+    struct ListFailed: Error, Equatable {}
+    let result: Result<[MyClickRow], Error>
+    init(_ rows: [MyClickRow]) { self.result = .success(rows) }
+    init(failure: Error) { self.result = .failure(failure) }
+    func listMyClicks() async throws -> [MyClickRow] {
+        switch result { case .success(let r): return r; case .failure(let e): throw e }
+    }
 }
 
-/// A `RosterDecrypting` double: returns a primed roster, or throws a primed error (the fail-closed path
-/// — including the SIMULATOR's "software identity key can't unwrap a device-Enclave-wrapped group key",
-/// which surfaces here as a thrown decrypt error).
+/// A `PremisesListing` double: returns primed `PremisesRow`s, or throws (the premises-read fault path).
+struct FakePremises: PremisesListing {
+    struct ListFailed: Error, Equatable {}
+    let result: Result<[PremisesRow], Error>
+    init(_ rows: [PremisesRow] = []) { self.result = .success(rows) }
+    init(failure: Error) { self.result = .failure(failure) }
+    func listMyPremises() async throws -> [PremisesRow] {
+        switch result { case .success(let r): return r; case .failure(let e): throw e }
+    }
+}
+
+/// A `LocationResolving` double: hands back a SEEDED coordinate (or `nil` for "no fix" / location off).
+/// The geo half is sim-testable truth, and this is how a seeded position is injected.
+struct FakeLocation: LocationResolving {
+    let coordinate: GeoCoordinate?
+    var isAuthorized: Bool { coordinate != nil }
+    func requestAuthorizationIfNeeded(hasPremisesGatedClick: Bool) {}
+    func startUpdating() {}
+    func stopUpdating() {}
+    func currentCoordinate() -> GeoCoordinate? { coordinate }
+}
+
+/// A `RosterDecrypting` double keyed PER CLICK: each Click id maps to a primed roster or a thrown error
+/// (the fail-closed path — including the SIMULATOR's "software identity key can't unwrap a
+/// device-Enclave-wrapped group key"). Unlisted Click ids default to a thrown error (fail-closed).
 struct FakeDecrypt: RosterDecrypting {
     struct DecryptFailed: Error, Equatable {}
-    let result: Result<[UUID: [Data]], Error>
+    /// Single-Click convenience: every Click decrypts to the same result (the legacy one-Click tests).
+    let uniform: Result<[UUID: [Data]], Error>?
+    /// Per-Click results for the union tests.
+    let perClick: [UUID: Result<[UUID: [Data]], Error>]
+
+    init(result: Result<[UUID: [Data]], Error>) { self.uniform = result; self.perClick = [:] }
+    init(perClick: [UUID: Result<[UUID: [Data]], Error>]) { self.uniform = nil; self.perClick = perClick }
+
     func decryptRoster(clickID: UUID) async throws -> [UUID: [Data]] {
-        switch result {
-        case .success(let roster): return roster
-        case .failure(let error): throw error
-        }
+        let r = uniform ?? perClick[clickID] ?? .failure(DecryptFailed())
+        switch r { case .success(let roster): return roster; case .failure(let e): throw e }
     }
 }
 
@@ -44,19 +75,42 @@ struct FakeNames: RosterNameSource {
     func nameByID() -> [UUID: String] { map }
 }
 
-/// Tests for `BackendRosterProvider` — the Slice-3 source of the camera's recognition roster.
+/// Build a `MyClickRow` with the union-relevant flags; the rest are filler.
+func clickRow(_ id: UUID, name: String = "Click",
+              canCapture: Bool = true, state: MembershipState = .active) -> MyClickRow {
+    MyClickRow(clickID: id, name: name, category: .family,
+               canCapture: canCapture, isAdmin: true, state: state, memberCount: 1)
+}
+
+/// A unit square polygon from (0,0) to (10,10) in lon/lat, exterior ring closed.
+func squarePolygon() -> GeoJSONPolygon {
+    GeoJSONPolygon(coordinates: [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]])
+}
+
+/// A permanent premises row for `clickID` with the given polygon.
+func permanentPremises(_ clickID: UUID, polygon: GeoJSONPolygon = squarePolygon()) -> PremisesRow {
+    PremisesRow(premisesID: UUID(), clickID: clickID, kind: .permanent, label: "place",
+                polygon: polygon, startAt: nil, endAt: nil)
+}
+
+/// Tests for `BackendRosterProvider` — the source of the camera's recognition roster, now the
+/// premises-scoped UNION of the photographer's can_capture Clicks (recognition-union spec §3).
 ///
-/// Two contracts, both load-bearing:
+/// Three load-bearing contracts:
 ///   1. **Reconstruction** — a decrypted `personID -> [blob]` map becomes `[EnrolledPerson]` with names
-///      from the local id->name cache (a neutral placeholder when unknown) and templates rebuilt from the
-///      2048-byte blobs, in the neutral bare/legacy shape the `Matcher` scores on the base bar unchanged.
-///   2. **Fail-closed** — EVERY failure path (decrypt throws, no active Click, signed out, empty roster)
-///      yields an EMPTY recognition roster (everyone obscured), NEVER a fallback to the local plaintext
-///      roster, with an outcome that drives the loud banner.
+///      from the local cache, templates rebuilt on the base bar (unchanged from before).
+///   2. **The union** — N applicable Clicks merge; a person in two Clicks appears once; a failing Click
+///      drops out without affecting survivors; the contributing-Click set is correct.
+///   3. **Scope + outcome** — memberships + premises + location decide the applicable set, and each input
+///      shape maps to the right `RosterOutcome` (incl. the new `.noCaptureClick` / `.outOfPremises`).
+///
+/// All fail-closed: EVERY failure path yields an EMPTY recognition roster (everyone obscured), never a
+/// fallback to the local plaintext roster.
 final class BackendRosterProviderTests: XCTestCase {
 
     private let accountID = UUID()
     private let clickID = UUID()
+    private let fixedNow = Date(timeIntervalSince1970: 1_000_000)
 
     /// A 2048-byte template blob whose Float32 reinterpretation L2-normalises to a known direction, so a
     /// reconstructed `Embedding` can be matched back exactly.
@@ -65,24 +119,25 @@ final class BackendRosterProviderTests: XCTestCase {
         return Embedding(values: values).blob
     }
 
+    /// A single-Click provider over one entitled Click (no premises ⇒ always applicable), the simplest
+    /// shape — used by the reconstruction + single-Click fail-closed tests.
     private func provider(decrypt: Result<[UUID: [Data]], Error>,
                           names: [UUID: String] = [:],
-                          accountID: UUID? = nil,
-                          stampActiveClick: Bool = true) -> BackendRosterProvider {
-        let account = accountID ?? self.accountID
-        let stamp = FakeClickStamp()
-        if stampActiveClick { stamp.setActiveClickID(clickID, forAccount: account) }
+                          signedIn: Bool = true,
+                          entitled: Bool = true) -> BackendRosterProvider {
+        let rows = entitled ? [clickRow(clickID, name: "My family")] : []
         return BackendRosterProvider(
-            accountIDs: FakeAccountIDs(id: accountID == nil ? self.accountID : accountID),
+            accountIDs: FakeAccountIDs(id: signedIn ? accountID : nil),
             crypto: FakeDecrypt(result: decrypt),
-            clickStamp: stamp,
-            names: FakeNames(map: names))
+            memberships: FakeMemberships(rows),
+            premises: FakePremises([]),               // no premises ⇒ unrestricted ⇒ always applicable
+            location: FakeLocation(coordinate: nil),  // no fix needed for an unrestricted Click
+            names: FakeNames(map: names),
+            now: { self.fixedNow })
     }
 
-    // MARK: - (1) reconstruction
+    // MARK: - (1) reconstruction (unchanged engine contract)
 
-    /// A decrypted roster reconstructs to `[EnrolledPerson]`: names from the cache, templates from the
-    /// blobs (one capture per blob, on the base bar), and the embeddings round-trip back to the blobs.
     func test_reconstructs_namesFromCache_templatesFromBlobs() async {
         let personA = UUID(), personB = UUID()
         let a0 = blob(seed: 1), a1 = blob(seed: 2), b0 = blob(seed: 3)
@@ -90,16 +145,11 @@ final class BackendRosterProviderTests: XCTestCase {
             decrypt: .success([personA: [a0, a1], personB: [b0]]),
             names: [personA: "Ada", personB: "Grace"]).currentRoster()
 
-        XCTAssertEqual(snapshot.outcome, .ready)
+        guard case .ready = snapshot.outcome else { return XCTFail("expected .ready, got \(snapshot.outcome)") }
         let byID = Dictionary(uniqueKeysWithValues: snapshot.roster.map { ($0.id, $0) })
         XCTAssertEqual(Set(byID.keys), [personA, personB])
-
-        // Names come from the local cache, keyed by the SAME id (local id == server id).
         XCTAssertEqual(byID[personA]?.name, "Ada")
         XCTAssertEqual(byID[personB]?.name, "Grace")
-
-        // One capture per blob, all on the BASE bar (bare, non-corrected, non-occluding) so the Matcher
-        // treatment is unchanged from a legacy-migrated template.
         XCTAssertEqual(byID[personA]?.captures.count, 2)
         XCTAssertEqual(byID[personB]?.captures.count, 1)
         for capture in (byID[personA]?.captures ?? []) {
@@ -107,107 +157,255 @@ final class BackendRosterProviderTests: XCTestCase {
             XCTAssertFalse(capture.isCorrection)
             XCTAssertNil(capture.variant)
         }
-        // The reconstructed embeddings ARE the decrypted templates (from the backend roster). Compared
-        // by cosine ~1.0, not byte-exact blobs: Embedding(blob:) L2-normalises, so the recovered vector
-        // points the SAME direction as its source blob (cosine 1.0) even if the bytes shift by a ULP —
-        // and cosine direction is exactly what the Matcher consumes.
         func matchesSomeSource(_ recovered: Embedding, _ sources: [Data]) -> Bool {
             sources.contains { recovered.cosineSimilarity(to: Embedding(blob: $0)) > 0.9999 }
         }
         for e in (byID[personA]?.embeddings ?? []) {
-            XCTAssertTrue(matchesSomeSource(e, [a0, a1]), "personA's recovered templates are their decrypted blobs")
+            XCTAssertTrue(matchesSomeSource(e, [a0, a1]))
         }
-        XCTAssertTrue(matchesSomeSource(byID[personB]!.embeddings[0], [b0]),
-                      "personB's recovered template is their decrypted blob")
+        XCTAssertTrue(matchesSomeSource(byID[personB]!.embeddings[0], [b0]))
     }
 
-    /// A person the decrypt names by id but the local cache does NOT name gets a neutral, non-blank
-    /// placeholder — never an empty string, and never a crash (the name bridge is a display lookup only).
     func test_reconstructs_unknownName_usesNeutralPlaceholder() async {
         let person = UUID()
         let snapshot = await provider(decrypt: .success([person: [blob(seed: 1)]]),
                                       names: [:]).currentRoster()
-        XCTAssertEqual(snapshot.outcome, .ready)
+        guard case .ready = snapshot.outcome else { return XCTFail() }
         let name = snapshot.roster.first?.name
         XCTAssertEqual(name, BackendRosterProvider.unknownNamePlaceholder)
         XCTAssertFalse(name?.isEmpty ?? true)
     }
 
-    /// The reconstructed roster is exactly what the UNCHANGED `Matcher` consumes: a probe equal to one of
-    /// a person's decrypted templates matches THAT person at the default threshold. This pins that Slice 3
-    /// only changed the SOURCE of the roster — the recognition engine consumes `[EnrolledPerson]` unchanged.
     func test_reconstructedRoster_isConsumedByTheMatcherUnchanged() async {
         let personA = UUID(), personB = UUID()
         let aBlob = blob(seed: 1.5), bBlob = blob(seed: 9.0)
         let snapshot = await provider(
             decrypt: .success([personA: [aBlob], personB: [bBlob]]),
             names: [personA: "Ada", personB: "Grace"]).currentRoster()
-
-        // Probe with personA's own (decrypted) embedding — the Matcher must pick personA, a real match.
         let matcher = Matcher(threshold: Matcher.defaultThreshold)
         let result = matcher.match(Embedding(blob: aBlob), against: snapshot.roster)
-        XCTAssertTrue(result.isMatch, "a probe equal to a decrypted template is a match (cosine 1.0)")
-        XCTAssertEqual(result.person?.id, personA, "and it resolves to the right backend person id")
+        XCTAssertTrue(result.isMatch)
+        XCTAssertEqual(result.person?.id, personA)
     }
 
-    // MARK: - (2) fail-closed — EVERY failure yields an EMPTY roster, never the local roster
+    // MARK: - (2) the union: N Clicks, de-dup, drop-failing, contributing set
 
-    /// decryptRoster THROWS (core not bootstrapped, Storage-Port error, or the simulator's software-key
-    /// unwrap failure) -> EMPTY snapshot, `.decryptFailed`. The local roster is NEVER consulted: the
-    /// provider has no path to it for templates, and the name cache being non-empty must NOT leak people.
+    /// A person opted into TWO applicable Clicks appears ONCE in the union (de-dup by personID), and the
+    /// contributing-Click set names BOTH Clicks.
+    func test_union_personInTwoClicks_appearsOnce_contributingSetNamesBoth() async {
+        let clickA = UUID(), clickB = UUID()
+        let shared = UUID(), onlyB = UUID()
+        let sharedBlob = blob(seed: 1), bBlob = blob(seed: 2)
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [
+                clickA: .success([shared: [sharedBlob]]),
+                clickB: .success([shared: [sharedBlob], onlyB: [bBlob]]),
+            ]),
+            memberships: FakeMemberships([clickRow(clickA, name: "My family"),
+                                         clickRow(clickB, name: "Greenfield 3B")]),
+            premises: FakePremises([]),                       // both unrestricted ⇒ both applicable
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [shared: "Mila", onlyB: "Theo"]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        guard case .ready(let contributing) = snapshot.outcome else {
+            return XCTFail("expected .ready, got \(snapshot.outcome)")
+        }
+        // The shared person appears exactly once; the union has 2 people total.
+        XCTAssertEqual(snapshot.roster.count, 2)
+        let mila = snapshot.roster.first { $0.id == shared }
+        XCTAssertEqual(mila?.captures.count, 1, "the identical shared slot collapses to one template")
+        // Both Clicks contributed at least one person ⇒ both in the chip set.
+        XCTAssertEqual(Set(contributing.map(\.clickID)), [clickA, clickB])
+        XCTAssertEqual(Set(contributing.map(\.name)), ["My family", "Greenfield 3B"])
+    }
+
+    /// One Click decrypting + one Click FAILING: the survivor forms the roster, the failure drops out,
+    /// and the outcome is `.ready` with ONLY the survivor in the contributing set (per-Click fail-closed).
+    func test_union_oneClickFails_survivorStands_failureDropsOut() async {
+        let good = UUID(), bad = UUID()
+        let person = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [
+                good: .success([person: [blob(seed: 1)]]),
+                bad: .failure(FakeDecrypt.DecryptFailed()),
+            ]),
+            memberships: FakeMemberships([clickRow(good, name: "Good"), clickRow(bad, name: "Bad")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [person: "Ada"]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        guard case .ready(let contributing) = snapshot.outcome else {
+            return XCTFail("a survivor means .ready, got \(snapshot.outcome)")
+        }
+        XCTAssertEqual(snapshot.roster.map(\.id), [person])
+        XCTAssertEqual(contributing.map(\.clickID), [good], "only the survivor is in the chip set")
+    }
+
+    /// EVERY applicable Click fails to decrypt (the genuine fault, also the permanent simulator state) ->
+    /// EMPTY snapshot, `.decryptFailed`.
+    func test_union_everyClickFails_decryptFailed() async {
+        let a = UUID(), b = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [
+                a: .failure(FakeDecrypt.DecryptFailed()),
+                b: .failure(FakeDecrypt.DecryptFailed()),
+            ]),
+            memberships: FakeMemberships([clickRow(a), clickRow(b)]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [:]),
+            now: { self.fixedNow })
+        let snapshot = await provider.currentRoster()
+        XCTAssertEqual(snapshot.roster, [])
+        XCTAssertEqual(snapshot.outcome, .decryptFailed)
+    }
+
+    // MARK: - (3) scope resolution (premises + location ⇒ applicable set)
+
+    /// A premises-gated Click is applicable when the seeded coordinate is INSIDE its polygon, and a
+    /// no-premises Click is ALWAYS applicable — both contribute.
+    func test_scope_insidePremises_andUnrestricted_bothApplicable() async {
+        let gated = UUID(), unrestricted = UUID()
+        let gatedPerson = UUID(), freePerson = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [
+                gated: .success([gatedPerson: [blob(seed: 1)]]),
+                unrestricted: .success([freePerson: [blob(seed: 2)]]),
+            ]),
+            memberships: FakeMemberships([clickRow(gated, name: "School"),
+                                         clickRow(unrestricted, name: "Braai crew")]),
+            premises: FakePremises([permanentPremises(gated)]),   // only the gated Click has premises
+            location: FakeLocation(coordinate: GeoCoordinate(longitude: 5, latitude: 5)), // inside the square
+            names: FakeNames(map: [gatedPerson: "Sam", freePerson: "Theo"]),
+            now: { self.fixedNow })
+        let snapshot = await provider.currentRoster()
+        guard case .ready(let contributing) = snapshot.outcome else {
+            return XCTFail("expected .ready, got \(snapshot.outcome)")
+        }
+        XCTAssertEqual(Set(snapshot.roster.map(\.id)), [gatedPerson, freePerson])
+        XCTAssertEqual(Set(contributing.map(\.clickID)), [gated, unrestricted])
+    }
+
+    /// OUTSIDE the only Click's polygon, with no unrestricted Click ⇒ nothing applies ⇒ `.outOfPremises`.
+    func test_scope_outsidePremises_outOfPremises() async {
+        let gated = UUID(), person = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [gated: .success([person: [blob(seed: 1)]])]),
+            memberships: FakeMemberships([clickRow(gated, name: "School")]),
+            premises: FakePremises([permanentPremises(gated)]),
+            location: FakeLocation(coordinate: GeoCoordinate(longitude: 50, latitude: 50)), // outside
+            names: FakeNames(map: [person: "Sam"]),
+            now: { self.fixedNow })
+        let snapshot = await provider.currentRoster()
+        XCTAssertEqual(snapshot.roster, [])
+        XCTAssertEqual(snapshot.outcome, .outOfPremises)
+        XCTAssertTrue(snapshot.locationNeeded, "a premises-gated Click means location is needed")
+    }
+
+    /// Location UNAVAILABLE (no fix) ⇒ a premises-gated Click is NOT applicable (fail-closed), while a
+    /// no-premises Click STILL is. The unrestricted person is recognised; the gated one is not.
+    func test_scope_locationUnavailable_premisesGatedOut_unrestrictedStaysIn() async {
+        let gated = UUID(), unrestricted = UUID()
+        let gatedPerson = UUID(), freePerson = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [
+                gated: .success([gatedPerson: [blob(seed: 1)]]),
+                unrestricted: .success([freePerson: [blob(seed: 2)]]),
+            ]),
+            memberships: FakeMemberships([clickRow(gated, name: "School"),
+                                         clickRow(unrestricted, name: "Braai crew")]),
+            premises: FakePremises([permanentPremises(gated)]),
+            location: FakeLocation(coordinate: nil),   // no fix — denied / not yet
+            names: FakeNames(map: [gatedPerson: "Sam", freePerson: "Theo"]),
+            now: { self.fixedNow })
+        let snapshot = await provider.currentRoster()
+        guard case .ready(let contributing) = snapshot.outcome else {
+            return XCTFail("the unrestricted Click still applies, got \(snapshot.outcome)")
+        }
+        XCTAssertEqual(snapshot.roster.map(\.id), [freePerson], "only the unrestricted person is recognised")
+        XCTAssertEqual(contributing.map(\.clickID), [unrestricted])
+    }
+
+    // MARK: - (4) outcome mapping (each input → the right RosterOutcome)
+
+    /// Signed out ⇒ `.signedOut` (the earliest fail-closed gate; memberships are never even listed).
+    func test_outcome_signedOut() async {
+        let snapshot = await provider(decrypt: .success([UUID(): [blob(seed: 1)]]),
+                                      signedIn: false).currentRoster()
+        XCTAssertEqual(snapshot.roster, [])
+        XCTAssertEqual(snapshot.outcome, .signedOut)
+    }
+
+    /// Signed in but NO can_capture Click ⇒ `.noCaptureClick` (a pending/non-capture membership is no
+    /// entitlement). Replaces the old single-stamp `.noActiveClick`.
+    func test_outcome_noCaptureClick_whenNotEntitled() async {
+        // A membership I cannot capture under, and one that is only pending — neither is entitled.
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(result: .success([UUID(): [blob(seed: 1)]])),
+            memberships: FakeMemberships([clickRow(UUID(), canCapture: false, state: .active),
+                                         clickRow(UUID(), canCapture: true, state: .pending)]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [:]),
+            now: { self.fixedNow })
+        let snapshot = await provider.currentRoster()
+        XCTAssertEqual(snapshot.roster, [])
+        XCTAssertEqual(snapshot.outcome, .noCaptureClick)
+    }
+
+    /// An applicable Click that decrypts to NOBODY ⇒ `.emptyRoster`.
+    func test_outcome_emptyRoster() async {
+        let snapshot = await provider(decrypt: .success([:])).currentRoster()
+        XCTAssertEqual(snapshot.roster, [])
+        XCTAssertEqual(snapshot.outcome, .emptyRoster)
+    }
+
+    /// The membership read FAILING (transport fault) ⇒ fail-closed `.decryptFailed`.
+    func test_outcome_membershipReadFails_decryptFailed() async {
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(result: .success([UUID(): [blob(seed: 1)]])),
+            memberships: FakeMemberships(failure: FakeMemberships.ListFailed()),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [:]),
+            now: { self.fixedNow })
+        let snapshot = await provider.currentRoster()
+        XCTAssertEqual(snapshot.roster, [])
+        XCTAssertEqual(snapshot.outcome, .decryptFailed)
+    }
+
+    /// A single-Click decrypt THROW ⇒ EMPTY, `.decryptFailed`. The local name cache being non-empty must
+    /// NOT leak people (the local roster is never read for templates).
     func test_failClosed_whenDecryptThrows_emptyRosterNeverLocal() async {
         let localPerson = UUID()
         let snapshot = await provider(
             decrypt: .failure(FakeDecrypt.DecryptFailed()),
-            names: [localPerson: "A LOCAL NAME"]).currentRoster()   // a populated local name cache...
-        XCTAssertEqual(snapshot.roster, [], "a decrypt failure obscures everyone — empty roster")
+            names: [localPerson: "A LOCAL NAME"]).currentRoster()
+        XCTAssertEqual(snapshot.roster, [])
         XCTAssertEqual(snapshot.outcome, .decryptFailed)
-        XCTAssertFalse(snapshot.roster.contains { $0.id == localPerson },
-                       "the local roster is NEVER read for recognition on the fail-closed path")
+        XCTAssertFalse(snapshot.roster.contains { $0.id == localPerson })
     }
 
-    /// No active Click stamped -> EMPTY snapshot, `.noActiveClick`. Even though the account is signed in and
-    /// the (unused) decrypt would have returned people, with no Click there is nothing to recognise against.
-    func test_failClosed_whenNoActiveClick_emptyRoster() async {
+    /// A wrong-length blob is skipped; if a person's ONLY blob is malformed the whole roster collapses to
+    /// zero people, reported fail-closed (`.decryptFailed`) rather than a lying `.ready`-with-empty.
+    func test_failClosed_whenEveryBlobMalformed_decryptFailed() async {
         let person = UUID()
-        let snapshot = await provider(
-            decrypt: .success([person: [blob(seed: 1)]]),
-            names: [person: "Ada"],
-            stampActiveClick: false).currentRoster()
-        XCTAssertEqual(snapshot.roster, [], "no active Click obscures everyone")
-        XCTAssertEqual(snapshot.outcome, .noActiveClick)
-    }
-
-    /// Signed out (no account id) -> EMPTY snapshot, `.signedOut`. The earliest fail-closed gate: with no
-    /// session there is no account to resolve a Click for and nothing to decrypt.
-    func test_failClosed_whenSignedOut_emptyRoster() async {
-        let signedOut = BackendRosterProvider(
-            accountIDs: FakeAccountIDs(id: nil),
-            crypto: FakeDecrypt(result: .success([UUID(): [blob(seed: 1)]])),
-            clickStamp: FakeClickStamp(),
-            names: FakeNames(map: [:]))
-        let snapshot = await signedOut.currentRoster()
-        XCTAssertEqual(snapshot.roster, [], "signed out obscures everyone")
-        XCTAssertEqual(snapshot.outcome, .signedOut)
-    }
-
-    /// An EMPTY decrypt (signed in, active Click, decrypt succeeded but no one is opted in) -> EMPTY
-    /// snapshot, `.emptyRoster`. The healthy-but-empty fail-closed state (its own banner copy).
-    func test_failClosed_whenDecryptEmpty_emptyRoster() async {
-        let snapshot = await provider(decrypt: .success([:])).currentRoster()
-        XCTAssertEqual(snapshot.roster, [], "an empty Click roster obscures everyone")
-        XCTAssertEqual(snapshot.outcome, .emptyRoster)
-    }
-
-    /// A wrong-length blob is skipped (defensive — `Embedding(blob:)` would trap on a bad length); if a
-    /// person's ONLY blob is malformed they reconstruct to zero captures, and a whole-roster collapse to
-    /// zero people is reported fail-closed rather than a lying `.ready`-with-empty-roster.
-    func test_failClosed_whenEveryBlobMalformed_emptyRoster() async {
-        let person = UUID()
-        let badBlob = Data(repeating: 0, count: Embedding.byteLength - 1)   // one byte short
+        let badBlob = Data(repeating: 0, count: Embedding.byteLength - 1)
         let snapshot = await provider(decrypt: .success([person: [badBlob]]),
                                       names: [person: "Ada"]).currentRoster()
-        XCTAssertEqual(snapshot.roster, [], "a roster that reconstructs to no usable people is fail-closed")
+        XCTAssertEqual(snapshot.roster, [])
         XCTAssertEqual(snapshot.outcome, .decryptFailed)
     }
 
@@ -215,8 +413,9 @@ final class BackendRosterProviderTests: XCTestCase {
 
     /// `.ready` shows NO banner; every fail-closed outcome shows a non-empty, distinct, founder-voice line.
     func test_bannerMapping_readyIsSilent_everyFailureIsLoud() {
-        XCTAssertNil(ViewfinderModel.banner(for: .ready))
-        let failures: [BackendRosterProvider.RosterOutcome] = [.signedOut, .noActiveClick, .decryptFailed, .emptyRoster]
+        XCTAssertNil(ViewfinderModel.banner(for: .ready(contributing: [])))
+        let failures: [BackendRosterProvider.RosterOutcome] =
+            [.signedOut, .noCaptureClick, .outOfPremises, .decryptFailed, .emptyRoster]
         let banners = failures.map { ViewfinderModel.banner(for: $0) }
         for banner in banners { XCTAssertFalse((banner ?? "").isEmpty, "a fail-closed state must say so loudly") }
         XCTAssertEqual(Set(banners.compactMap { $0 }).count, failures.count, "each failure has its own copy")
