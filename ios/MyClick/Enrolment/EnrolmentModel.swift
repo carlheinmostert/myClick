@@ -4,9 +4,10 @@ import CoreGraphics
 import QuartzCore
 import UIKit
 import RecognitionKit
-#if MYCLICK_DEVELOPER
+// `import os` is UNCONDITIONAL: the always-on `log` (engine-failure logger, below) uses `os.Logger`
+// in non-gated code, so a build without MYCLICK_DEVELOPER (a future App Store / release config) must
+// still see this import or it fails to compile (#330). The dev-only `windowLog` stays gated separately.
 import os
-#endif
 
 /// The enrolment looks, in canonical slot order. The angular cells form a diagonal-inclusive 3x3 grid
 /// (straight at the centre, the four cardinals, and the four diagonals), plus the frontal `smile`. The
