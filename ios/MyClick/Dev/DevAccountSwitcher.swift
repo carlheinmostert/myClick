@@ -16,7 +16,7 @@ import Supabase
 /// switcher accounts get suffixed tags.
 ///
 /// **The whole type is gated behind `MYCLICK_DEVELOPER`** (ADR-0004): it is compiled out of the
-/// public App Store build, exactly like the Settings → Developer section. A non-developer build has
+/// public App Store build, exactly like the Settings -> Developer section. A non-developer build has
 /// no multi-account surface and behaves as today.
 ///
 /// **What the Supabase SDK does vs. what this does.** The SDK only ever persists ONE session (the
@@ -193,9 +193,27 @@ final class DevAccountSwitcher: ObservableObject {
     /// (suffixed tags minted from its user id, crypto re-pointed to them before provisioning) rather
     /// than a normal first sign-in. The switcher view calls this, then kicks the existing sign-in /
     /// magic-link flow.
+    ///
+    /// **Dev-rig constraint (DEBUG-only tool, not a production path).** Additional accounts MUST be
+    /// added and selected through this switcher ("Add account" / "Switch"). Signing in to a
+    /// non-primary account through the ORDINARY (non-switcher) flow would bootstrap it under the BARE
+    /// tags (`identity-key.v1` / `vault-key.v1`) and publish a different identity key for it, since
+    /// the bare-tag path is reserved for the single legacy account. This is a limitation of the DEBUG
+    /// multi-account rig only; production has exactly one account and never touches this surface.
     func beginAddAccount() {
         pendingAddAccount = true
         lastError = nil
+    }
+
+    /// Disarm the add-account path. Called when the add-account sign-in sheet is dismissed WITHOUT a
+    /// successful add, so an abandoned add never leaves the one-shot flag armed (which would silently
+    /// mis-route the NEXT ordinary sign-in into the add-account path: minting suffixed tags,
+    /// re-pointing crypto, re-provisioning).
+    ///
+    /// Idempotent and safe to call when not armed: a SUCCESSFUL add has already consumed (cleared)
+    /// the flag via `consumePendingAddAccount()`, so this is then a no-op.
+    func cancelAddAccount() {
+        pendingAddAccount = false
     }
 
     /// True iff an add-account is armed; reading it CONSUMES the flag (one-shot). The DEBUG
@@ -255,7 +273,24 @@ final class DevAccountSwitcher: ObservableObject {
     /// Drop a held account: remove its row, clear its stored tokens, and — UNLESS it is the bare /
     /// legacy account — crypto-shred its per-account Enclave + vault keys. The bare tags are NEVER
     /// deleted (that is the production single account's key material).
-    func removeAccount(_ account: StoredAccount) {
+    ///
+    /// **Re-point off the deleted store when removing the ACTIVE account.** Shredding the active
+    /// account's keys must not leave `Backend.crypto` still pointed at the now-deleted store: the next
+    /// crypto op would `loadOrCreate` under the deleted tag and silently mint a FRESH key — a silent
+    /// fallback, against house rules. So when the active account is removed we either:
+    ///   * switch to another held account (reuse `switchTo`, so session + crypto stay consistent;
+    ///     prefer the bare/legacy account if one remains); or
+    ///   * if NO account remains, sign the live Supabase session out and re-point the crypto core
+    ///     back to the DEFAULT bare-tag stores, so it is never left pointed at the deleted suffixed
+    ///     store.
+    ///
+    /// **Fail loud.** Any thrown step sets `lastError`; nothing is swallowed (CLAUDE.md "no silent
+    /// fallbacks").
+    func removeAccount(_ account: StoredAccount,
+                       session: AuthSessionModel,
+                       viewfinder: ViewfinderModel) async {
+        let wasActive = activeID == account.id
+
         accounts.removeAll { $0.id == account.id }
         tokensByAccount[account.id] = nil
         if activeID == account.id { activeID = nil }
@@ -267,6 +302,31 @@ final class DevAccountSwitcher: ObservableObject {
             VaultKeyStore(account: account.vaultKeyTag).deleteForTesting()
         }
         persist()
+
+        // If the removed account was NOT the live principal, the crypto core is still pointed at
+        // whichever account remains active — nothing to re-point.
+        guard wasActive else { return }
+
+        // The active account's keys were just shredded. Make sure the crypto core is no longer
+        // pointed at the deleted store, so no later op can silently mint under the deleted tag.
+        if let next = accounts.first(where: { $0.identityKeyTag == Self.bareIdentityTag })
+            ?? accounts.first {
+            // Another account remains: switch to it (prefer the bare/legacy account). `switchTo`
+            // re-points crypto + restores that account's session, so everything stays consistent.
+            await switchTo(next, session: session, viewfinder: viewfinder)
+        } else {
+            // No account remains. Sign the live session out and re-point the crypto core back to the
+            // DEFAULT bare-tag stores so it is never left pointed at the deleted suffixed store.
+            lastError = nil
+            do {
+                try await Backend.auth.signOut()
+                _ = try Backend.crypto.repoint(identityKeyStore: IdentityKeyStore(),
+                                               vaultKeyStore: VaultKeyStore())
+            } catch {
+                lastError = AuthDiagnostics.userFacingMessage(for: error, context: .signIn)
+                AuthDiagnostics.log.error("dev remove-active-account cleanup failed: \(error.localizedDescription, privacy: .private)")
+            }
+        }
     }
 
     // MARK: - Persistence (one JSON blob in a dedicated Keychain item)

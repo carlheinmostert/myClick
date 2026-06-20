@@ -104,6 +104,16 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+      configs:
+        # Mirror the MyClick app target's conditions so test files that are themselves gated behind
+        # `#if MYCLICK_DEVELOPER` (e.g. the DEBUG account-switcher tests) are actually COMPILED INTO
+        # the test bundle — otherwise the whole guarded file is dropped and its tests silently never
+        # run. The app's DEBUG-only symbols are still exported regardless; this only affects test
+        # files' own `#if` guards.
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER"
     dependencies:
       - target: MyClick
       - package: RecognitionKit

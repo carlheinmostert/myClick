@@ -62,7 +62,12 @@ struct DevAccountSwitcherView: View {
         // Present the sign-in screen as a sheet when Add account arms it, so the user can sign in as
         // a different account without leaving this screen. Dismissing returns here; the onOpenURL /
         // sign-in callback finishes adding the account.
-        .sheet(isPresented: $showSignIn) {
+        //
+        // On dismissal, disarm the one-shot add-account flag. A SUCCESSFUL add has already consumed
+        // (cleared) it, so this is then a no-op; an ABANDONED add (sheet closed without signing in)
+        // gets cleared here, so the next ordinary sign-in is NOT silently mis-routed into the
+        // add-account path.
+        .sheet(isPresented: $showSignIn, onDismiss: { switcher.cancelAddAccount() }) {
             NavigationStack {
                 SignInView(session: session)
                     .toolbar {
@@ -117,7 +122,7 @@ struct DevAccountSwitcherView: View {
         }
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) {
-                switcher.removeAccount(account)
+                Task { await switcher.removeAccount(account, session: session, viewfinder: viewfinder) }
             } label: {
                 Label("Remove", systemImage: "trash")
             }
