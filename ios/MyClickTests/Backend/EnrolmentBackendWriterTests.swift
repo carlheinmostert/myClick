@@ -25,7 +25,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
     private final class MockPersonApi: PersonProvisioningApi {
         /// The display name now crosses as BASE64 CIPHERTEXT (E2EE at rest, migration 0020), never
         /// plaintext — the test asserts the param is not the plaintext name and decrypts back to it.
-        struct CreateCall: Equatable { let id: UUID; let displayNameCiphertextBase64: String; let isSelf: Bool; let ageBand: AgeBand }
+        struct CreateCall: Equatable { let id: UUID; let displayNameCiphertextBase64: String; let isSelf: Bool; let ageBandCiphertextBase64: String? }
         struct UpdateCall: Equatable { let personID: UUID; let displayNameCiphertextBase64: String }
         private(set) var calls: [CreateCall] = []
         /// Records every name sync (the `update_person` seam), so a test can assert a rename reaches
@@ -39,9 +39,9 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         var reenrollErrorToThrow: Error?
 
         @discardableResult
-        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID {
+        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?) async throws -> UUID {
             if let errorToThrow { throw errorToThrow }
-            calls.append(CreateCall(id: id, displayNameCiphertextBase64: displayNameCiphertextBase64, isSelf: isSelf, ageBand: ageBand))
+            calls.append(CreateCall(id: id, displayNameCiphertextBase64: displayNameCiphertextBase64, isSelf: isSelf, ageBandCiphertextBase64: ageBandCiphertextBase64))
             return id   // idempotent RPC: the returned id is always the client-supplied id.
         }
 
@@ -194,6 +194,15 @@ final class EnrolmentBackendWriterTests: XCTestCase {
             personID: serverID, fromClick: clickID, identity: ctx.memberIdentity)
         let recoveredName = String(data: try BlobCrypto.open(nameCT!, with: contentKey), encoding: .utf8)
         XCTAssertEqual(recoveredName, "Charlie", "the sealed name decrypts back under the person's content key")
+
+        // E2EE-at-rest age band (migration 0025): the create_person param is CIPHERTEXT too, never a
+        // plaintext enum. It is sent (not nil), is valid base64, does not contain the plaintext label,
+        // and decrypts back to "unknown" (the default enrolment age band) under the SAME content key.
+        let ageCTBase64 = try XCTUnwrap(personApi.calls.first?.ageBandCiphertextBase64, "the age band crosses as base64 ciphertext, not nil")
+        let ageCT = try XCTUnwrap(Data(base64Encoded: ageCTBase64), "the age band crosses as valid base64 ciphertext")
+        XCTAssertNil(ageCT.range(of: Data("unknown".utf8)), "the plaintext age-band label never appears in the ciphertext")
+        let recoveredAge = String(data: try BlobCrypto.open(ageCT, with: contentKey), encoding: .utf8)
+        XCTAssertEqual(recoveredAge, "unknown", "the sealed age band decrypts back under the person's content key")
 
         // (b) one store_embedding per embedding, under the right person id + model version, all
         //     opaque ciphertext (no plaintext blob appears in any ciphertext).
@@ -469,7 +478,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         private(set) var reenrollCalls: [UUID] = []
         init(api: StatefulKeyDistributionApi) { self.api = api }
         @discardableResult
-        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID { id }
+        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?) async throws -> UUID { id }
         func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws {}
         func reenroll(personID: UUID) async throws {
             reenrollCalls.append(personID)

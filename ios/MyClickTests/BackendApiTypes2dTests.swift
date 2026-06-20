@@ -36,17 +36,21 @@ final class BackendApiTypes2dTests: XCTestCase {
     func test_updatePersonParams_omitsNilFields() throws {
         let person = UUID()
         // The new name crosses as BASE64 CIPHERTEXT under p_display_name_ciphertext (migration 0020).
-        let obj = try jsonObject(UpdatePersonParams(personID: person, displayNameCiphertextBase64: "U2Ft", ageBand: nil))
+        let obj = try jsonObject(UpdatePersonParams(personID: person, displayNameCiphertextBase64: "U2Ft", ageBandCiphertextBase64: nil))
         XCTAssertEqual(obj["p_person_id"] as? String, person.uuidString)
         XCTAssertEqual(obj["p_display_name_ciphertext"] as? String, "U2Ft")
         XCTAssertNil(obj["p_display_name"], "no plaintext name param — names are E2EE at rest")
-        // A nil age band must be omitted so the RPC keeps the existing value (default null).
-        XCTAssertNil(obj["p_age_band"], "nil ageBand must be omitted, not sent as null")
+        // A nil age-band ciphertext must be omitted so the RPC keeps the existing value (default null).
+        XCTAssertNil(obj["p_age_band_ciphertext"], "nil age-band ciphertext must be omitted, not sent as null")
+        XCTAssertNil(obj["p_age_band"], "no plaintext age-band enum param — age band is E2EE at rest")
     }
 
-    func test_updatePersonParams_ageBandEnumLabel() throws {
-        let obj = try jsonObject(UpdatePersonParams(personID: UUID(), ageBand: .teen))
-        XCTAssertEqual(obj["p_age_band"] as? String, "teen")
+    func test_updatePersonParams_ageBandCiphertext() throws {
+        // An age-band edit crosses as BASE64 CIPHERTEXT under p_age_band_ciphertext (migration 0025),
+        // never a plaintext enum.
+        let obj = try jsonObject(UpdatePersonParams(personID: UUID(), ageBandCiphertextBase64: "YWdlLWNpcGhlcg=="))
+        XCTAssertEqual(obj["p_age_band_ciphertext"] as? String, "YWdlLWNpcGhlcg==")
+        XCTAssertNil(obj["p_age_band"], "no plaintext age-band enum param — age band is E2EE at rest")
         XCTAssertNil(obj["p_display_name_ciphertext"])
     }
 

@@ -14,11 +14,12 @@ import RecognitionKit
 /// the returned id always equals the passed `id`. That is what makes the enrolment write
 /// resumable and retry-safe — a retry finishes the SAME person, never a duplicate.
 protocol PersonProvisioningApi {
-    /// Register a person, passing the display name as BASE64 CIPHERTEXT (sealed under the person's
-    /// content key, E2EE at rest — migration 0020). A plaintext name is NEVER sent; the server
-    /// decodes the ciphertext in-SQL and stores only ciphertext.
+    /// Register a person, passing the display name AND the age band as BASE64 CIPHERTEXT (both sealed
+    /// under the person's content key, E2EE at rest — migrations 0020 + 0025). A plaintext name or
+    /// age band is NEVER sent; the server decodes the ciphertexts in-SQL and stores only ciphertext.
+    /// `ageBandCiphertextBase64` is `nil` when the age band is unset (the default enrolment case).
     @discardableResult
-    func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID
+    func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?) async throws -> UUID
 
     /// Edit an already-registered person's display name (the `update_person` RPC, guardian-gated),
     /// passing the new name as BASE64 CIPHERTEXT (sealed under the person's content key). Distinct
@@ -39,7 +40,7 @@ extension ApiClient: PersonProvisioningApi {
     /// Forward the protocol's name-only edit to the full `update_person` RPC, leaving the age band
     /// unchanged (`nil`). The name crosses as base64 ciphertext (migration 0020).
     func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws {
-        try await updatePerson(personID: personID, displayNameCiphertextBase64: displayNameCiphertextBase64, ageBand: nil)
+        try await updatePerson(personID: personID, displayNameCiphertextBase64: displayNameCiphertextBase64, ageBandCiphertextBase64: nil)
     }
 
     /// Forward the protocol's re-enrolment clear to the `reenroll_person` RPC (data-model.md §7.3),
@@ -197,28 +198,31 @@ actor EnrolmentBackendWriter {
         //    can be zeroed in place after sealing (§4.6 — raw biometrics must not linger).
         var templates: [Data] = person.embeddings.map(\.blob)
 
-        // 2. Seal the templates AND the display name under ONE fresh content key, BEFORE any write
-        //    (spec §5.3 encrypt-on-write). The name ciphertext is needed at `create_person` time
-        //    (the server stores only ciphertext), and `create_person` must run before
-        //    `store_embedding` (the embedding row FK-references the person), so the seal is split
-        //    from the store: seal here → create_person(nameCiphertext) → store. The name is sealed
-        //    under the SAME content key, at the SAME instant, as the templates — the audience is
-        //    guaranteed identical (whoever can recognise the face can read the name; the server,
-        //    neither). FAIL-LOUD: a seal error throws and aborts the write; never a plaintext name.
+        // 2. Seal the templates AND the display name AND the age band under ONE fresh content key,
+        //    BEFORE any write (spec §5.3 encrypt-on-write). The name + age-band ciphertexts are needed
+        //    at `create_person` time (the server stores only ciphertext), and `create_person` must run
+        //    before `store_embedding` (the embedding row FK-references the person), so the seal is
+        //    split from the store: seal here → create_person(name + age ciphertext) → store. Both
+        //    fields are sealed under the SAME content key, at the SAME instant, as the templates — the
+        //    audience is guaranteed identical (whoever can recognise the face can read the name + age;
+        //    the server, neither). The local model carries no age band today, so the default `.unknown`
+        //    is sealed — but the path is uniform: even `.unknown` goes up as ciphertext, never a
+        //    plaintext enum. FAIL-LOUD: a seal error throws and aborts the write; never a plaintext field.
         let displayName = person.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let sealed = try crypto.sealEnrolment(
             templates: templates,
-            displayName: displayName.isEmpty ? person.name : displayName)
+            displayName: displayName.isEmpty ? person.name : displayName,
+            ageBand: .unknown)
 
         // 3. Register the person on the backend at the SAME id the client already holds — the
         //    phone owns the id (migration 0013). create_person is idempotent on it, so a retry
-        //    finishes the same person; the returned id always equals personID. The display name
-        //    crosses as BASE64 CIPHERTEXT — the server never sees a readable name.
+        //    finishes the same person; the returned id always equals personID. The display name AND
+        //    the age band cross as BASE64 CIPHERTEXT — the server never sees a readable name or age.
         let serverID = try await personApi.createPerson(
             id: personID,
             displayNameCiphertextBase64: sealed.displayNameCiphertext.base64EncodedString(),
             isSelf: false,
-            ageBand: .unknown)
+            ageBandCiphertextBase64: sealed.ageBandCiphertext.base64EncodedString())
 
         // 4. Store the sealed templates + the vault wrap (the second half of the seal, after
         //    create_person). Returns the vault-wrapped content key so the opt-in below re-wraps

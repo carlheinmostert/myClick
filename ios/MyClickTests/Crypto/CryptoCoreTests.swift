@@ -95,6 +95,59 @@ final class CryptoCoreTests: XCTestCase {
         XCTAssertEqual(mock.contentKeyWraps.first?.wraps.map(\.wrappedUnder), [.vaultKey])
     }
 
+    /// E2EE-at-rest age band (migration 0025): `sealEnrolment` seals the age band under the SAME
+    /// content key as the name and templates, so it round-trips under that one key, the ciphertext
+    /// hides the plaintext label, and a foreign content key fails closed (AES-GCM is authenticated).
+    /// This is the age-band analogue of the name seal — one content key locks the face, the name,
+    /// and the age band; exactly the recognising audience reads all three, the server none.
+    func test_sealEnrolment_sealsAgeBand_underTheSameContentKey_roundTripsAndFailsClosed() async throws {
+        let (core, idStore, vaultStore) = makeCore(api: MockKeyDistributionApi())
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let templates = (0..<3).map { Data("vec \($0)".utf8) }
+        let sealed = try core.sealEnrolment(templates: templates, displayName: "Mia", ageBand: .child)
+
+        // The age-band ciphertext is non-empty and does NOT contain the plaintext label.
+        XCTAssertFalse(sealed.ageBandCiphertext.isEmpty)
+        XCTAssertNil(sealed.ageBandCiphertext.range(of: Data("child".utf8)),
+                     "the plaintext age-band label never appears in the ciphertext")
+
+        // It decrypts back to the label under the SAME content key that opens the name + templates —
+        // recover that content key from the single vault wrap (one content key, many locks).
+        let vault = try core.vaultCrypto()
+        let contentKey = try vault.unwrapContentKeyFromVault(sealed.wrappedContentKey)
+        let ageLabel = String(data: try vault.openField(sealed.ageBandCiphertext, with: contentKey), encoding: .utf8)
+        XCTAssertEqual(ageLabel, AgeBand.child.rawValue, "the sealed age band decrypts back under the person's content key")
+        // The name opens under the very same content key — proving they share it.
+        let name = String(data: try vault.openField(sealed.displayNameCiphertext, with: contentKey), encoding: .utf8)
+        XCTAssertEqual(name, "Mia")
+
+        // FAIL-CLOSED: a foreign content key cannot open the age band (server can't decrypt).
+        let foreign = try vault.newPersonContentKey()
+        XCTAssertThrowsError(try vault.openField(sealed.ageBandCiphertext, with: foreign),
+                             "a wrong content key must fail to open the age band (fail-closed)")
+    }
+
+    /// `openOwnedAgeBand` fail-closed paths (migration 0025): a nil/empty ciphertext (an unconverted
+    /// legacy row) returns nil so the caller falls back to the owner-gated legacy enum; an account
+    /// that cannot recover the person's content key (not in the roster) also returns nil — never a
+    /// throw that would blank the whole list, and never a plaintext leak.
+    func test_openOwnedAgeBand_nilCiphertext_andUnrecoverablePerson_failClosed() async throws {
+        let (core, idStore, vaultStore) = makeCore(api: MockKeyDistributionApi())
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        // nil ciphertext → nil (legacy row; caller uses the legacy enum).
+        let legacy = try await core.openOwnedAgeBand(nil, forOwnedPerson: UUID(), inClick: UUID())
+        XCTAssertNil(legacy)
+
+        // A real-looking ciphertext for a person NOT in any roster the account holds → fail-closed nil
+        // (the content key cannot be recovered), not a throw.
+        let unrecoverable = try await core.openOwnedAgeBand(Data("not-mine".utf8), forOwnedPerson: UUID(), inClick: UUID())
+        XCTAssertNil(unrecoverable)
+    }
+
     /// The guardian opt-in seam (the §6.3 NOTE in `enrolOwnedPerson`): after enrolling an
     /// owned person under the vault, `optInOwnedPerson` adds the `.group` wrap of the SAME
     /// content key (recovered from the vault wrap, never re-minted), and a Click MEMBER then

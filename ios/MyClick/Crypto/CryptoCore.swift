@@ -134,16 +134,22 @@ final class CryptoCore {
 
     /// One person's enrolment payload, sealed under a SINGLE freshly-minted content key (§4.3,
     /// §6.3): the template ciphertexts + the vault wrap (as `enrolOwnedPerson` produces), PLUS
-    /// the display name sealed under the SAME content key (E2EE at rest — "the name is just
-    /// another thing the content key locks", spec §3). The name ciphertext is produced at the
-    /// same instant and under the same key as the templates, so the audience is guaranteed
-    /// identical: exactly who can recognise the face can read the name; the server, neither.
+    /// the display name AND the age band sealed under the SAME content key (E2EE at rest — "the
+    /// name [and the age band are] just another thing the content key locks", spec §3 / §6). Both
+    /// field ciphertexts are produced at the same instant and under the same key as the templates,
+    /// so the audience is guaranteed identical: exactly who can recognise the face can read the
+    /// name and age band; the server, neither.
     struct SealedEnrolment {
         var templateCiphertexts: [Data]
         var wrappedContentKey: Data
         /// AES-256-GCM(displayName) under the person's content key — the value the writer sends
         /// to `create_person` as base64. Never a plaintext name leaves the device.
         var displayNameCiphertext: Data
+        /// AES-256-GCM(ageBand label, e.g. "unknown"/"child") under the SAME person's content key
+        /// (migration 0025). The value the writer sends to `create_person` as base64. Never a
+        /// plaintext age band leaves the device. Sealed at the same instant, under the same key, as
+        /// the name — same audience, same fail-loud discipline.
+        var ageBandCiphertext: Data
     }
 
     /// Seal a freshly-enrolled owned person — templates AND display name — under ONE new content
@@ -156,17 +162,25 @@ final class CryptoCore {
     /// group wrap) opens both ("one embedding, many locks", §3 / §6.3).
     ///
     /// FAIL-LOUD on write (CLAUDE.md "no silent fallbacks"; spec §5.6): a crypto error throws and
-    /// the enrolment write aborts — the writer NEVER falls back to sending a plaintext name.
-    func sealEnrolment(templates: [Data], displayName: String) throws -> SealedEnrolment {
+    /// the enrolment write aborts — the writer NEVER falls back to sending a plaintext name or age.
+    ///
+    /// `ageBand` is the person's age-band label (e.g. "unknown"/"child"); it is sealed under the
+    /// SAME content key, at the SAME instant, as the name and templates (migration 0025) — one
+    /// content key locks all three, so the audience is identical. The default enrolment age band is
+    /// "unknown" (the local model has no age field today), but the path is uniform: even "unknown"
+    /// goes up as ciphertext, never a plaintext enum.
+    func sealEnrolment(templates: [Data], displayName: String, ageBand: AgeBand) throws -> SealedEnrolment {
         let vault = try vaultCrypto()
         let contentKey = try vault.newPersonContentKey()
         let templateCiphertexts = try vault.resealTemplateSet(templates, under: contentKey)
         let nameCiphertext = try vault.sealField(Data(displayName.utf8), with: contentKey)
+        let ageBandCiphertext = try vault.sealField(Data(ageBand.rawValue.utf8), with: contentKey)
         let wrappedContentKey = try vault.wrapContentKeyUnderVault(contentKey)
         return SealedEnrolment(
             templateCiphertexts: templateCiphertexts,
             wrappedContentKey: wrappedContentKey,
-            displayNameCiphertext: nameCiphertext)
+            displayNameCiphertext: nameCiphertext,
+            ageBandCiphertext: ageBandCiphertext)
     }
 
     /// Store the template ciphertexts + vault wrap of an already-sealed enrolment (the second
@@ -203,6 +217,27 @@ final class CryptoCore {
         let contentKey = try await groupKeyService().recoverContentKey(
             personID: personID, fromClick: clickID, identity: identityKey)
         return try vaultCrypto().sealField(Data(name.utf8), with: contentKey)
+    }
+
+    /// Re-seal an owned person's AGE BAND under their EXISTING content key, recovered from the Click
+    /// roster — the age-band edit / lazy-migration-backfill encrypt-on-write path (migration 0025),
+    /// the exact mirror of `sealDisplayName`. An age-band change (or a legacy backfill) happens long
+    /// after enrolment, when no content key is in hand; this recovers it the same way (the person is
+    /// opted into `clickID`, so their content key is on the server wrapped under that Click's group
+    /// key) and re-seals the age-band label under it. The content key is NEVER re-minted — the same
+    /// vault + group wraps still open the embedding, the name, and now the age band ("one embedding,
+    /// many locks"). Seals the enum's raw value (e.g. "child"); `update_person` receives base64
+    /// ciphertext, never a plaintext enum.
+    ///
+    /// FAIL-LOUD (spec §5.6): throws `notBootstrapped` if the identity key isn't established, and
+    /// propagates `GroupKeyService.RecoveryError.contentKeyNotRecovered` when the person isn't in the
+    /// Click roster under any held version — so an age-band write that cannot be sealed aborts rather
+    /// than sending a plaintext enum. Returns the base64-ready age-band ciphertext.
+    func sealAgeBand(_ ageBand: AgeBand, forOwnedPerson personID: UUID, inClick clickID: UUID) async throws -> Data {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        let contentKey = try await groupKeyService().recoverContentKey(
+            personID: personID, fromClick: clickID, identity: identityKey)
+        return try vaultCrypto().sealField(Data(ageBand.rawValue.utf8), with: contentKey)
     }
 
     /// The newest Click group-key version this account currently holds for `clickID`, or `nil`
@@ -270,6 +305,38 @@ final class CryptoCore {
             return nil
         }
         return name
+    }
+
+    /// Open an owned person's age-band ciphertext — the decrypt-on-read path for the owner's people
+    /// list (migration 0025), the exact mirror of `openOwnedDisplayName`. Recovers the person's
+    /// content key from the Click roster (identical key to the vault wrap — "one embedding, many
+    /// locks") and opens the age band under it, mapping the decrypted label back to an `AgeBand`.
+    /// Returns `nil` (FAIL-CLOSED, spec §5.6) when the age band cannot be decrypted — the caller does
+    /// not hold the content key, the ciphertext is tampered/truncated (AES-GCM is authenticated, so
+    /// it throws rather than yielding junk), or the plaintext is not a known age-band label. A `nil`
+    /// ciphertext (an unconverted legacy row) is also `nil` here and the caller falls back to the
+    /// legacy plaintext enum the owner-scoped read returns for that row (never a server plaintext for
+    /// a non-entitled caller — the read is guardianship-gated, so the legacy enum is the owner's own
+    /// datum, to be re-sealed).
+    ///
+    /// Throws only `notBootstrapped` (the identity key isn't established — fail loud, never a fresh
+    /// key). An undecryptable age band is a returned `nil`, not a throw, so a single bad row never
+    /// blanks the whole list.
+    func openOwnedAgeBand(_ ciphertext: Data?, forOwnedPerson personID: UUID, inClick clickID: UUID) async throws -> AgeBand? {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        guard let ciphertext, !ciphertext.isEmpty else { return nil }   // unconverted legacy row → caller uses the legacy enum
+        // Recover the content key from the Click roster; if the person isn't recoverable, fail closed.
+        guard let contentKey = try? await groupKeyService().recoverContentKey(
+            personID: personID, fromClick: clickID, identity: identityKey) else {
+            return nil
+        }
+        // AES-GCM is authenticated: a wrong key / tampered ciphertext throws → fail-closed (nil).
+        guard let plaintext = try? vaultCrypto().openField(ciphertext, with: contentKey),
+              let label = String(data: plaintext, encoding: .utf8),
+              let ageBand = AgeBand(rawValue: label) else {
+            return nil
+        }
+        return ageBand
     }
 
     // MARK: - Admin: decrypt a PENDING child's name for the approval queue (follow-on sweep)

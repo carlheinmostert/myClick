@@ -60,10 +60,10 @@ final class ApiClient {
     /// a guardian retry is a no-op, and the returned id always equals the passed `id`, so the
     /// enrolment write is resumable and a retry never mints a duplicate person.
     @discardableResult
-    func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool = false, ageBand: AgeBand = .unknown) async throws -> UUID {
+    func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool = false, ageBandCiphertextBase64: String? = nil) async throws -> UUID {
         try await callReturning(
             "create_person",
-            params: CreatePersonParams(id: id, displayNameCiphertextBase64: displayNameCiphertextBase64, isSelf: isSelf, ageBand: ageBand)
+            params: CreatePersonParams(id: id, displayNameCiphertextBase64: displayNameCiphertextBase64, isSelf: isSelf, ageBandCiphertextBase64: ageBandCiphertextBase64)
         )
     }
 
@@ -243,12 +243,13 @@ final class ApiClient {
 
     // MARK: - Family 2 remainder: person + guardianship lifecycle (data-model.md §7.3)
 
-    /// Edit a person's display name and/or age band. Guardian-gated. `nil` args leave the
-    /// corresponding field unchanged.
-    func updatePerson(personID: UUID, displayNameCiphertextBase64: String? = nil, ageBand: AgeBand? = nil) async throws {
+    /// Edit a person's display name and/or age band, both as BASE64 CIPHERTEXT (sealed under the
+    /// person's content key, migrations 0020 + 0025). Guardian-gated. `nil` args leave the
+    /// corresponding field unchanged; a plaintext name or age band is NEVER sent.
+    func updatePerson(personID: UUID, displayNameCiphertextBase64: String? = nil, ageBandCiphertextBase64: String? = nil) async throws {
         try await callVoid(
             "update_person",
-            params: UpdatePersonParams(personID: personID, displayNameCiphertextBase64: displayNameCiphertextBase64, ageBand: ageBand)
+            params: UpdatePersonParams(personID: personID, displayNameCiphertextBase64: displayNameCiphertextBase64, ageBandCiphertextBase64: ageBandCiphertextBase64)
         )
     }
 

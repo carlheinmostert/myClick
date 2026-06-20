@@ -122,16 +122,36 @@ final class ClicksApiTypesTests: XCTestCase {
         XCTAssertFalse(row.outlierFlag)
     }
 
-    func test_myPersonRow_decodesNameCiphertextAndBackfillFlag() throws {
-        // fetch_my_persons (migration 0020): the owner's people list, name as base64 ciphertext.
+    func test_myPersonRow_decodesNameAndAgeBandCiphertextAndBackfillFlags() throws {
+        // fetch_my_persons (migrations 0020 + 0025): the owner's people list, BOTH the name AND the age
+        // band as base64 ciphertext, with per-field backfill flags. A converted row carries ciphertext
+        // for both, a nil age_band_legacy, and both backfill flags false.
         let json = """
         {"person_id":"55555555-5555-5555-5555-555555555555","display_name_ciphertext":"Y2lwaGVy",
-         "is_self":false,"age_band":"child","name_needs_backfill":false}
+         "is_self":false,"age_band_ciphertext":"YWdlLWNpcGhlcg==","age_band_legacy":null,
+         "name_needs_backfill":false,"age_band_needs_backfill":false}
         """.data(using: .utf8)!
         let row = try JSONDecoder().decode(MyPersonRow.self, from: json)
         XCTAssertEqual(row.displayNameCiphertextBase64, "Y2lwaGVy")
+        XCTAssertEqual(row.ageBandCiphertextBase64, "YWdlLWNpcGhlcg==")
+        XCTAssertNil(row.ageBandLegacy, "a converted row returns no legacy enum")
         XCTAssertFalse(row.nameNeedsBackfill)
-        XCTAssertEqual(row.ageBand, .child)
+        XCTAssertFalse(row.ageBandNeedsBackfill)
+    }
+
+    func test_myPersonRow_legacyRow_carriesLegacyAgeBandAndBackfillFlag() throws {
+        // An unconverted legacy row (migration 0025): no age_band_ciphertext, the OWNER-ONLY legacy
+        // enum present, age_band_needs_backfill true (the client re-seals the legacy enum + backfills).
+        let json = """
+        {"person_id":"55555555-5555-5555-5555-555555555555","display_name_ciphertext":null,
+         "is_self":false,"age_band_ciphertext":null,"age_band_legacy":"child",
+         "name_needs_backfill":true,"age_band_needs_backfill":true}
+        """.data(using: .utf8)!
+        let row = try JSONDecoder().decode(MyPersonRow.self, from: json)
+        XCTAssertNil(row.ageBandCiphertextBase64)
+        XCTAssertEqual(row.ageBandLegacy, .child, "the legacy plaintext enum is returned for backfill (owner-gated)")
+        XCTAssertTrue(row.ageBandNeedsBackfill)
+        XCTAssertTrue(row.nameNeedsBackfill)
     }
 
     func test_peekInviteParams_encodesPrefixedToken() throws {

@@ -131,20 +131,25 @@ struct CreatePersonParams: Encodable, Sendable {
     var displayNameCiphertextBase64: String
     /// Distinguishes the holder's own face from a dependent's. Defaults to `false`.
     var isSelf: Bool
-    var ageBand: AgeBand
+    /// The age band as BASE64 CIPHERTEXT — AES-256-GCM sealed under the person's content key (the
+    /// SAME key as the name; E2EE at rest, migration 0025). The RPC decodes it in-SQL into
+    /// `age_band_ciphertext`; the server stores only ciphertext and never sees a readable age band.
+    /// It is `text` base64 (NOT a raw bytea param), per the bytea/base64 gotcha. `nil` is allowed
+    /// (the age band is unset); a plaintext age-band enum is NEVER sent.
+    var ageBandCiphertextBase64: String?
 
     enum CodingKeys: String, CodingKey {
         case id = "p_id"
         case displayNameCiphertextBase64 = "p_display_name_ciphertext"
         case isSelf = "p_is_self"
-        case ageBand = "p_age_band"
+        case ageBandCiphertextBase64 = "p_age_band_ciphertext"
     }
 
-    init(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool = false, ageBand: AgeBand = .unknown) {
+    init(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool = false, ageBandCiphertextBase64: String? = nil) {
         self.id = id
         self.displayNameCiphertextBase64 = displayNameCiphertextBase64
         self.isSelf = isSelf
-        self.ageBand = ageBand
+        self.ageBandCiphertextBase64 = ageBandCiphertextBase64
     }
 }
 
@@ -373,9 +378,21 @@ struct MyPersonRow: Decodable, Sendable, Identifiable, Equatable {
     /// Base64 of the sealed display name, or `nil` for an unconverted legacy row.
     let displayNameCiphertextBase64: String?
     let isSelf: Bool
-    let ageBand: AgeBand
-    /// Derived: no ciphertext yet → the client decrypts nothing here and uses its local roster name.
+    /// The age band as BASE64 CIPHERTEXT (sealed under the person's content key, migration 0025), or
+    /// `nil` for an unconverted legacy row. The owner decrypts it on-device with the content key
+    /// recovered from their vault wrap; the server never returns a readable age band. When
+    /// `ageBandNeedsBackfill` is true the surface falls back to `ageBandLegacy` (the owner's own datum).
+    let ageBandCiphertextBase64: String?
+    /// OWNER-ONLY legacy plaintext enum (migration 0025): the pre-0025 age band, returned ONLY for an
+    /// unconverted legacy row (no ciphertext), and ONLY because this read is guardianship-gated (the
+    /// caller's OWN people), so it is the caller's own datum to re-seal — never a leak to a
+    /// non-entitled caller. `nil` once the row is converted. The client re-seals it under the content
+    /// key and calls `update_person` to backfill, mirroring the Click-name member backfill.
+    let ageBandLegacy: AgeBand?
+    /// Derived: no name ciphertext yet → the client decrypts nothing here and uses its local roster name.
     let nameNeedsBackfill: Bool
+    /// Derived: no age-band ciphertext yet → the client falls back to `ageBandLegacy` and backfills.
+    let ageBandNeedsBackfill: Bool
 
     var id: UUID { personID }
 
@@ -383,8 +400,10 @@ struct MyPersonRow: Decodable, Sendable, Identifiable, Equatable {
         case personID = "person_id"
         case displayNameCiphertextBase64 = "display_name_ciphertext"
         case isSelf = "is_self"
-        case ageBand = "age_band"
+        case ageBandCiphertextBase64 = "age_band_ciphertext"
+        case ageBandLegacy = "age_band_legacy"
         case nameNeedsBackfill = "name_needs_backfill"
+        case ageBandNeedsBackfill = "age_band_needs_backfill"
     }
 }
 
@@ -564,19 +583,22 @@ struct UpdatePersonParams: Encodable, Sendable {
     /// decoded in-SQL — never a raw bytea param (double-encode trap). A plaintext name is NEVER
     /// sent; this is also the lazy-migration backfill write for a legacy plaintext row.
     var displayNameCiphertextBase64: String?
-    /// New age band. `nil` leaves it unchanged.
-    var ageBand: AgeBand?
+    /// New age band as BASE64 CIPHERTEXT (sealed under the person's content key, migration 0025).
+    /// `nil` leaves the age band unchanged (the RPC defaults the arg to null). `text` base64,
+    /// decoded in-SQL — never a raw bytea param (double-encode trap). A plaintext age-band enum is
+    /// NEVER sent; this is also the lazy-migration backfill write for a legacy plaintext age band.
+    var ageBandCiphertextBase64: String?
 
     enum CodingKeys: String, CodingKey {
         case personID = "p_person_id"
         case displayNameCiphertextBase64 = "p_display_name_ciphertext"
-        case ageBand = "p_age_band"
+        case ageBandCiphertextBase64 = "p_age_band_ciphertext"
     }
 
-    init(personID: UUID, displayNameCiphertextBase64: String? = nil, ageBand: AgeBand? = nil) {
+    init(personID: UUID, displayNameCiphertextBase64: String? = nil, ageBandCiphertextBase64: String? = nil) {
         self.personID = personID
         self.displayNameCiphertextBase64 = displayNameCiphertextBase64
-        self.ageBand = ageBand
+        self.ageBandCiphertextBase64 = ageBandCiphertextBase64
     }
 }
 
