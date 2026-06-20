@@ -197,6 +197,12 @@ struct MyClickApp: App {
                 // be screenshotted on the camera-less sim (production lacks list_my_clicks). Gated by
                 // `-ClicksBrowseRig`.
                 ClicksBrowseRig()
+            } else if RosterExposureRig.isActive {
+                // The Family-screen person-card EXPOSURE-PILL rig (Clicks UX pass item 4): seeds people
+                // through the real RosterStore and mounts the REAL RosterListView with a fake exposure
+                // read, so the per-person Click pills (in / pending / admin) + the "Only in My Family"
+                // calm state render on the camera-less sim. Gated by `-RosterExposureRig`.
+                RosterExposureRig()
             } else if JoinRig.isActive {
                 // The Clicks-JOIN visual rig (Plan 3): mounts the REAL JoinView with a fake InvitesApi
                 // returning a sample invite preview + a successful join, so the invite-preview and
