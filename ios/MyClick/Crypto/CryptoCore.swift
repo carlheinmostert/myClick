@@ -197,6 +197,61 @@ final class CryptoCore {
             groupKeyVersion: groupKeyVersion)
     }
 
+    // MARK: - Guardian: re-sync an owned person's templates after their looks change (§6.3)
+
+    /// Re-seal and re-store an owned person's CURRENT template set after their looks changed (a
+    /// look added / removed / re-captured post-enrolment), keeping the SAME content key so the
+    /// vault wrap and every Click group wrap already on the server keep opening the new ciphertexts
+    /// (§6.3 "one embedding, many locks"). The embedding ciphertexts are replaced in place; no new
+    /// content key is minted and no wrap is re-written — only the templates change.
+    ///
+    /// How the content key is recovered: the person is already opted into `clickID` (their family
+    /// Click), so their content key is on the server wrapped under that Click's group key. We
+    /// recover it with the account's held group key — the exact unwrap the camera roster read uses
+    /// — and re-seal the new templates under it. Recovering from the Click roster (rather than the
+    /// vault wrap) reuses `recoverContentKey`, which already exists and is exercised by the
+    /// cross-Click opt-in; family-6 has no "fetch my own vault wrap" read, so this is the available
+    /// recovery seam, and it yields the identical content key ("one embedding, many locks").
+    ///
+    /// Ordering matters: the content key is recovered from the Click roster, which the server joins
+    /// on the person's CURRENT embedding rows (`fetch_roster_ciphertext`). So the recovery must run
+    /// BEFORE the stale slots are cleared — clearing first would empty the roster and the recovery
+    /// would find no content key. The caller supplies the clear as `clearStaleSlots`, which this
+    /// method invokes in the correct window: AFTER the content key is recovered and the new
+    /// templates are re-sealed, but BEFORE the fresh ciphertexts are written — so a now-shorter set
+    /// leaves no orphaned higher-index slots, and a failure to write does not leave the person
+    /// cleared-but-empty for longer than the single re-store call.
+    ///
+    /// **Fail loud, never silently key-less.** Throws `notBootstrapped` if the account's identity
+    /// key isn't established (never a fresh key), and propagates
+    /// `GroupKeyService.RecoveryError.contentKeyNotRecovered` when the person isn't found in the
+    /// Click roster under any version the account holds (so a re-sync aborts BEFORE clearing,
+    /// rather than wiping the roster and writing ciphertexts no wrap could open). The caller owns
+    /// the §4.6 zeroing of the plaintext templates.
+    func resyncOwnedPerson(
+        personID: UUID,
+        inClick clickID: UUID,
+        templates: [Data],
+        modelVersion: String,
+        clearStaleSlots: () async throws -> Void
+    ) async throws {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        // 1. Recover the person's EXISTING content key from the Click roster (the same value the
+        //    vault wrap holds — "one embedding, many locks"). Never re-minted. MUST run while the
+        //    embedding rows still exist, so it happens before the clear below.
+        let contentKey = try await groupKeyService().recoverContentKey(
+            personID: personID, fromClick: clickID, identity: identityKey)
+        // 2. Re-seal the new template set under that same content key. The vault + group wraps are
+        //    untouched and still open these ciphertexts.
+        let ciphertexts = try vaultCrypto().resealTemplateSet(templates, under: contentKey)
+        // 3. Now clear the stale embedding slots (reenroll_person) — after recovery, before the
+        //    re-store — so a now-shorter set drops orphaned higher-index rows.
+        try await clearStaleSlots()
+        // 4. Write the fresh ciphertexts into the clean slots (store_embedding only).
+        try await storagePort.restoreOwnedTemplateCiphertexts(
+            personID: personID, templateCiphertexts: ciphertexts, modelVersion: modelVersion)
+    }
+
     // MARK: - Guardian: recover an owned child's content key from a source Click (§6.3)
 
     /// Recover an owned child's CONTENT KEY by decrypting the source Click's group-wrap for that

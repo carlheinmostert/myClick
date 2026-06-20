@@ -29,8 +29,12 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         /// Records every name sync (the `update_person` seam), so a test can assert a rename reaches
         /// the backend with the trimmed name. Primable to throw (fail-soft path).
         private(set) var updateCalls: [UpdateCall] = []
+        /// Records every re-enrolment clear (the `reenroll_person` seam), so a test can assert a
+        /// biometric change clears the stale slots before the fresh set is re-stored. Primable to throw.
+        private(set) var reenrollCalls: [UUID] = []
         var errorToThrow: Error?
         var updateErrorToThrow: Error?
+        var reenrollErrorToThrow: Error?
 
         @discardableResult
         func createPerson(id: UUID, displayName: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID {
@@ -42,6 +46,11 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         func updateDisplayName(personID: UUID, displayName: String) async throws {
             if let updateErrorToThrow { throw updateErrorToThrow }
             updateCalls.append(UpdateCall(personID: personID, displayName: displayName))
+        }
+
+        func reenroll(personID: UUID) async throws {
+            if let reenrollErrorToThrow { throw reenrollErrorToThrow }
+            reenrollCalls.append(personID)
         }
     }
 
@@ -386,6 +395,126 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
         // No throw, no crash — the call just returns; the error was caught and logged, not surfaced.
         await writer.syncDisplayName(personID: UUID(), displayName: "Dana")
+    }
+
+    // MARK: - resyncBiometrics — a biometric change reaches the backend (the bug fix)
+
+    /// A `PersonProvisioningApi` whose `reenroll` ALSO clears the stateful family-6 double's
+    /// embedding rows — modelling the real server, where `reenroll_person` and `store_embedding` hit
+    /// the SAME Postgres. Without this, the mock would record the clear but the stateful storage port
+    /// would keep the stale slots, so a re-sync to a shorter set could not be observed. `create_person`
+    /// echoes the client id (idempotent); the name seam is unused here.
+    private final class ResyncPersonApi: PersonProvisioningApi {
+        private let api: StatefulKeyDistributionApi
+        private(set) var reenrollCalls: [UUID] = []
+        init(api: StatefulKeyDistributionApi) { self.api = api }
+        @discardableResult
+        func createPerson(id: UUID, displayName: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID { id }
+        func updateDisplayName(personID: UUID, displayName: String) async throws {}
+        func reenroll(personID: UUID) async throws {
+            reenrollCalls.append(personID)
+            api.clearEmbeddings(personID: personID)   // the server clears the rows the re-store refills
+        }
+    }
+
+    /// The fix: after the fire-once `write`, a person whose looks CHANGE (here, a different,
+    /// SHORTER template set) re-syncs to the backend — `reenroll_person` clears the stale slots and
+    /// the re-sealed set is stored under the SAME content key, so a Click MEMBER decrypts the NEW set
+    /// (not the original). This proves the gap is closed: the changed looks reach the server roster
+    /// the camera matches against, not just the local roster.
+    func test_resyncBiometrics_replacesServerTemplates_underSameContentKey() async throws {
+        let clickID = UUID()
+        let ctx = try await makeClickContext(clickID: clickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = ResyncPersonApi(api: ctx.api)
+        let optInApi = MockOptInApi()
+        let stamp = MockClickStamp()
+        stamp.setActiveClickID(clickID, forAccount: ctx.accountID)
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: optInApi, clickStamp: stamp)
+
+        // First enrolment: a 4-template person, written + opted into the active Click.
+        let original = person(name: "Nadia", embeddingCount: 4)
+        let serverID = try await writer.write(
+            person: original, accountID: ctx.accountID, modelVersion: "mfn-v1").serverPersonID
+        ctx.api.optins[clickID] = [serverID]   // the approve half admits the person to the roster
+
+        // Now the looks CHANGE: a different, shorter (2-template) set — e.g. a look removed and one
+        // re-captured. Re-sync it.
+        let changed = EnrolledPerson(
+            id: serverID,
+            name: "Nadia",
+            captures: (0..<2).map { slot in
+                let values = (0..<Embedding.dimension).map { Float(($0 + slot) % 5) + 11 }   // distinct from original
+                return QualityCapture(pose: "straight", embedding: Embedding(values: values),
+                                      score: 0.9, yaw: 0, pitch: 0)
+            })
+        await writer.resyncBiometrics(person: changed, accountID: ctx.accountID, modelVersion: "mfn-v2")
+
+        // The re-enrolment clear fired exactly once for this person (the slots were superseded).
+        XCTAssertEqual(personApi.reenrollCalls, [serverID], "reenroll_person clears the stale slots before the re-store")
+
+        // The server now holds the NEW set's slot count (the shorter set dropped the orphaned slots).
+        XCTAssertEqual(ctx.api.embeddingSlotCount(personID: serverID), 2,
+                       "the server embeddings are replaced with the shorter set (no orphaned higher slots)")
+
+        // The round-trip is real: a Click MEMBER decrypts the roster back to the NEW plaintext blobs
+        // (under the SAME content key — the existing group wrap still opens them), not the original.
+        ctx.api.currentAccountID = ctx.memberID
+        let roster = try await ctx.core.groupKeyService().decryptRoster(
+            clickID: clickID, identity: ctx.memberIdentity)
+        let newBlobs = changed.embeddings.map(\.blob)
+        let originalBlobs = original.embeddings.map(\.blob)
+        XCTAssertEqual(roster[serverID]?.sorted(by: { $0.lexicographicallyPrecedes($1) }),
+                       newBlobs.sorted(by: { $0.lexicographicallyPrecedes($1) }),
+                       "the member decrypts the NEW look set under the same content key")
+        XCTAssertEqual(roster[serverID]?.count, 2, "exactly the new set — the original templates are gone")
+        // Belt-and-braces: none of the original (now-superseded) blobs survive in the roster.
+        for original in originalBlobs {
+            XCTAssertFalse(roster[serverID]?.contains(original) ?? false,
+                           "a superseded original template must not remain in the server roster")
+        }
+    }
+
+    /// Fail-SOFT (not fail-loud): a re-sync RPC/crypto error must NOT crash or throw — the local set
+    /// is already preserved and the next look-change retries. `resyncBiometrics` is non-throwing, so
+    /// the error is caught (and logged privately inside); the call simply returns. Here the
+    /// `reenroll_person` clear throws.
+    func test_resyncBiometrics_failsSoft_onRpcError() async throws {
+        let clickID = UUID()
+        let ctx = try await makeClickContext(clickID: clickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = MockPersonApi()
+        let stamp = MockClickStamp()
+        stamp.setActiveClickID(clickID, forAccount: ctx.accountID)
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), clickStamp: stamp)
+
+        let p = person(name: "Olive", embeddingCount: 3)
+        let serverID = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1").serverPersonID
+        ctx.api.optins[clickID] = [serverID]
+
+        // Prime the re-enrolment clear to throw — a backend hiccup mid re-sync.
+        personApi.reenrollErrorToThrow = OptInFailed()
+
+        // No throw, no crash — the call just returns; the error was caught and logged, not surfaced.
+        let changed = EnrolledPerson(id: serverID, name: "Olive", captures: p.captures)
+        await writer.resyncBiometrics(person: changed, accountID: ctx.accountID, modelVersion: "mfn-v1")
+    }
+
+    /// A no-active-Click account SKIPS the re-sync (there is no Click roster to recover the content
+    /// key from) — fail-soft, never a crash. Nothing is cleared on the backend.
+    func test_resyncBiometrics_skips_whenNoActiveClick() async throws {
+        let personApi = MockPersonApi()
+        let writer = EnrolmentBackendWriter(
+            crypto: Backend.crypto, personApi: personApi, optInApi: MockOptInApi(), clickStamp: MockClickStamp())
+
+        await writer.resyncBiometrics(
+            person: person(name: "Pat", embeddingCount: 2), accountID: UUID(), modelVersion: "mfn-v1")
+
+        XCTAssertTrue(personApi.reenrollCalls.isEmpty, "no re-enrolment clear without an active Click")
     }
 
     // MARK: - (d) the local roster write still happens (dual-write), already agreeing on one id

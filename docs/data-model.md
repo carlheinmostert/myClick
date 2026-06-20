@@ -104,6 +104,8 @@ The chain is uniform and has one piece of indirection at its centre:
 
 The content-key indirection is uniform: the embedding ciphertext is stored exactly once under its content key, and only the small content key is wrapped multiple times — never the full embedding. This tightens PROTOCOL.md §3, which currently reads as though a child's embedding exists as two full ciphertext copies (one under the vault key, one under each group key). In the storage model there is one embedding ciphertext; the multiplicity is in the cheap content-key wraps. Per-person granularity on the content key is what makes rotation cheap: rotating a Click re-wraps N content keys for N children (a handful of bytes each), not N full embeddings (kilobytes each), per PROTOCOL.md §6.3.
 
+**Re-enrolment keeps the same content key.** When a person's looks change *after* first enrolment — a look added, removed, or re-captured — the new templates are re-sealed under the **same** content key, never a fresh one. The content key is recovered on-device from the person's existing Click group wrap (the owner holds the group key as a member), the new templates are encrypted under it, and the server embeddings are replaced in place: `reenroll_person` clears the stale `Embedding` rows (so a now-shorter set leaves no orphaned higher slots) and `store_embedding` writes the fresh ciphertexts. Because the content key is unchanged, **every existing `ContentKeyWrap` — the vault wrap and each Click group wrap — keeps opening the new ciphertexts untouched**; no wrap is re-written and no rotation is triggered. This is the "one embedding, many locks" invariant applied to a *changed* embedding: only the locked thing is replaced, the locks are reused. The first-enrolment write is fire-once per session; the re-enrolment path is what carries a later look-change to the server roster the camera matches against, so the new look is recognised on the owner's own device and by every other member, not just stored locally.
+
 ### 4.2 The entities
 
 | Entity | Holds | Key fields |
@@ -198,7 +200,7 @@ Notation: `[P]` marks a protocol-port function (opaque ciphertext and IDs only, 
 | `propose_guardian(person_id, account_id)` `[2]` | Proposes adding a co-parent |
 | `accept_guardian(person_id)` `[2]` | The proposed co-parent accepts |
 | `update_person(person_id, ...)` | Renames or updates age band |
-| `reenroll_person(person_id)` | Supersedes stale templates (new ciphertext stored via family 6) |
+| `reenroll_person(person_id)` | Clears the person's stale templates so a changed look-set re-stores into clean slots (new ciphertext via family 6, re-sealed under the **same** content key — §4.1) |
 | `handover_person(person_id, new_account_id)` `[2]` | Age-16 primary-guardianship re-point |
 | `set_biometric_pause(person_id, reason)` | Co-parent claim pause (v1: support-triggered) |
 

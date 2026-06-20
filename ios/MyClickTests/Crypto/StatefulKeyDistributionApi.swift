@@ -82,6 +82,20 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
         return UUID()
     }
 
+    /// Model `reenroll_person` (family 2, migration 0006): delete the person's embedding rows so a
+    /// fresh `store_embedding` set lands in clean slots. The content-key wraps (vault + group) are
+    /// NOT touched — `reenroll_person` deletes only `embedding` rows — so the recovered content key
+    /// keeps working. This double doesn't conform to the person API; the test wires its mock
+    /// `reenroll` to call this so the re-enrolment clear lands in the SAME modelled DB the embeddings
+    /// live in (the real server hits one Postgres for both RPCs). Test accessor.
+    func clearEmbeddings(personID: UUID) {
+        embeddings[personID] = nil
+    }
+
+    /// Test accessor: the number of embedding slots currently stored for a person (after upserts /
+    /// clears), so a test can assert a SHORTER re-synced set actually dropped the orphaned slots.
+    func embeddingSlotCount(personID: UUID) -> Int { embeddings[personID]?.count ?? 0 }
+
     @discardableResult
     func putContentKeyWraps(personID: UUID, wraps: [ContentKeyWrap]) async throws -> Int {
         for w in wraps {
