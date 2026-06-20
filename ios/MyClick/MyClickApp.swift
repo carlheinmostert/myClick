@@ -10,6 +10,25 @@ struct MyClickApp: App {
     // magic-link callback so that view flips to signed-in once the round-trip lands.
     @StateObject private var session = AuthSessionModel()
 
+    #if MYCLICK_DEVELOPER
+    // DEBUG / internal-build multi-account switcher: holds N signed-in accounts on one phone so the
+    // two-user Clicks flow can be tested on a single device. Compiled out of the public App Store
+    // build (ADR-0004). The onOpenURL add-account branch below is the only production-path change,
+    // and it too is gated, so the non-developer onOpenURL is byte-identical to before.
+    @StateObject private var accountSwitcher = DevAccountSwitcher()
+    #endif
+
+    /// A pending Click-invite token captured from a `myclick://join?code=…` deep-link (Plan 3).
+    /// Setting it presents the join sheet over whatever's on screen; cleared when the sheet
+    /// dismisses. Identifiable so it drives `.sheet(item:)`.
+    @State private var pendingJoin: JoinToken?
+
+    /// A one-shot wrapper so a fresh token (even the same value twice) re-presents the sheet.
+    private struct JoinToken: Identifiable {
+        let id = UUID()
+        let value: String
+    }
+
     var body: some Scene {
         WindowGroup {
             rootView
@@ -20,9 +39,30 @@ struct MyClickApp: App {
                 // authenticated and the existing flow proceeds. On failure we fail gracefully
                 // — log and carry on, never crash (no exception-driven control flow).
                 .onOpenURL { url in
+                    // Plan 3 — Click-invite deep-link. A `myclick://join?code=<token>` URL is NOT an
+                    // auth callback: route it to the join sheet and return BEFORE the magic-link path
+                    // below ever sees it. The existing auth Task is left byte-for-byte unchanged — only
+                    // this early guard is added, so the magic-link callback still exchanges as before.
+                    if let token = InviteLinks.token(from: url) {
+                        pendingJoin = JoinToken(value: token)
+                        return
+                    }
                     Task {
                         do {
                             _ = try await Backend.auth.handle(url: url)
+                            #if MYCLICK_DEVELOPER
+                            // DEBUG add-account branch (gated). If the switcher armed an add-account,
+                            // this just-landed session is a NEW held account: mint its own suffixed
+                            // Keychain tags, re-point the crypto core to them, provision under those
+                            // keys, and store it — rather than the normal single-account path below.
+                            // `consumePendingAddAccount()` is one-shot, so when NOT adding this is a
+                            // plain `false` and the code falls through to the exact production path.
+                            if accountSwitcher.consumePendingAddAccount() {
+                                await session.refresh()
+                                await accountSwitcher.finishAddingAccount(session: session, viewfinder: viewfinder)
+                                return
+                            }
+                            #endif
                             // Success: refresh the published session (flips an open Account
                             // view to signed-in) AND provision the backend account — the
                             // Slice-0 step (mint keys + create_account), idempotent and run
@@ -73,6 +113,16 @@ struct MyClickApp: App {
                     catch {
                         AuthDiagnostics.log.error("launch provisioning failed: \(error.localizedDescription, privacy: .private)")
                     }
+                }
+                // Plan 3 — present the Click-invite join sheet when a `myclick://join?code=…` link
+                // arrives (set by the `onOpenURL` guard above). Attached on the root so it overlays
+                // the camera without disturbing the viewfinder's own NavigationStack. The signed-in
+                // gate is derived live from the shared session, and the session is injected so the
+                // sheet's `.onChange(session.accountID)` reload (and its Sign in sheet) work.
+                .sheet(item: $pendingJoin) { join in
+                    JoinView(model: JoinViewModel(token: join.value,
+                                                  isSignedIn: { session.accountID != nil }))
+                        .environmentObject(session)
                 }
         }
     }
@@ -141,6 +191,42 @@ struct MyClickApp: App {
                 // fit, and a placed manual mask's outline + handles can be screenshotted + real-tapped. Gated by
                 // `-LightTableRepro`.
                 LightTableReproHarness()
+            } else if ClicksBrowseRig.isActive {
+                // The Clicks-browse visual rig (Plan 2): mounts the REAL ClicksListView with a fake
+                // ClicksReadApi returning a few sample Clicks, so the list / create / detail screens can
+                // be screenshotted on the camera-less sim (production lacks list_my_clicks). Gated by
+                // `-ClicksBrowseRig`.
+                ClicksBrowseRig()
+            } else if JoinRig.isActive {
+                // The Clicks-JOIN visual rig (Plan 3): mounts the REAL JoinView with a fake InvitesApi
+                // returning a sample invite preview + a successful join, so the invite-preview and
+                // joined-confirmation screens render camera-less (production lacks peek_invite/join_click,
+                // which live on the Supabase staging branch). Gated by `-JoinRig`.
+                JoinRig()
+            } else if InviteSectionRig.isActive {
+                // The invite-SECTION visual rig (Plan 3): mounts the REAL ClickDetailView for an admin
+                // Click with an invite token pre-seeded, so the Share + Revoke state renders camera-less
+                // (production lacks the durable-invite migration). Gated by `-InviteSectionRig`.
+                InviteSectionRig()
+            } else if PendingMembersRig.isActive {
+                // The PENDING-MEMBERS admit rig (admit flow): mounts the REAL PendingMembersSection for
+                // an admin Click with two pending accounts seeded, so the admit queue + per-row Admit
+                // renders camera-less and the real distribute-then-admit orchestration runs against
+                // succeeding fakes (production lacks migration 0017). Gated by `-PendingMembersRig`.
+                PendingMembersRig()
+            } else if OptInChildRig.isActive {
+                // The CROSS-CLICK OPT-IN consent rig: mounts the REAL OptInChildView with fake crypto +
+                // opt-in collaborators, so the child picker, consent copy, read-back gate, and Accept
+                // render camera-less and the real recover → opt-in → wrap orchestration runs against
+                // succeeding fakes (the live crypto round-trip needs staging-branch RPCs). Gated by
+                // `-OptInChildRig`.
+                OptInChildRig()
+            } else if OptInApprovalsRig.isActive {
+                // The ADMIN APPROVALS rig: mounts the REAL PendingApprovalsSection for an admin Click
+                // with two named pending opt-ins seeded, so the approvals list + per-row Approve/Reject
+                // renders camera-less and the real approve/reject runs against succeeding fakes. Gated
+                // by `-OptInApprovalsRig`.
+                OptInApprovalsRig()
             } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {
                 // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
                 // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.
@@ -177,5 +263,19 @@ struct MyClickApp: App {
             // Inject the auth session so Settings -> Account (SignInView) binds to the same model the
             // onOpenURL magic-link handler refreshes — the view flips signed-in after the callback.
             .environmentObject(session)
+            // DEBUG only: inject the multi-account switcher so Settings -> Developer -> Accounts (dev)
+            // binds to the same store the onOpenURL add-account branch drives. Compiled out of the
+            // public build along with the rest of the switcher, so the App Store binary is unaffected.
+            .injectDevAccountSwitcher(devAccountSwitcher)
+    }
+
+    /// The shared switcher in a developer build, `nil` otherwise. Read by the gated
+    /// `injectDevAccountSwitcher` modifier below; the whole surface vanishes from the public build.
+    private var devAccountSwitcher: DevAccountSwitcherRef? {
+        #if MYCLICK_DEVELOPER
+        DevAccountSwitcherRef(accountSwitcher)
+        #else
+        nil
+        #endif
     }
 }

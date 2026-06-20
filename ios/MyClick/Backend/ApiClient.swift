@@ -110,6 +110,45 @@ final class ApiClient {
         try await callVoid("accept_capture", params: AcceptCaptureParams(clickID: clickID))
     }
 
+    // MARK: - Family 3 reads + invite lifecycle (migration 0016)
+
+    /// List the caller's Clicks for the browse list (member-scoped, no params). Each row
+    /// carries the membership flags + a member **count** (a named roster is deferred — the
+    /// account-identity gap). A table-returning RPC.
+    func listMyClicks() async throws -> [MyClickRow] {
+        try await callTableNoParams("list_my_clicks")
+    }
+
+    /// Preview an invite before joining (Plan 3). Returns `nil` when the token is invalid,
+    /// expired, or revoked — the RPC yields no rows, which is a normal not-found, not an error.
+    func peekInvite(token: String) async throws -> PeekInviteRow? {
+        let rows: [PeekInviteRow] = try await callTable("peek_invite", params: PeekInviteParams(token: token))
+        return rows.first
+    }
+
+    /// Revoke a still-pending invite token so it can no longer be joined. Admin-gated.
+    func revokeInvite(token: String) async throws {
+        try await callVoid("revoke_invite", params: RevokeInviteParams(token: token))
+    }
+
+    // MARK: - Family 3 admit-gated membership (migration 0017, PROTOCOL.md §6.2)
+
+    /// List the accounts awaiting admission to a Click (state='pending') for the admin's admit
+    /// queue. Admin-gated *inside the query* — a non-admin caller gets an empty result (the
+    /// pending queue is invisible to non-admins), not an error. A table-returning RPC.
+    func listPendingMembers(clickID: UUID) async throws -> [PendingMemberRow] {
+        try await callTable("list_pending_members", params: FetchClickParams(clickID: clickID))
+    }
+
+    /// Admit a pending member: flips their membership pending → active (admin-gated; idempotent
+    /// no-op for a non-pending member). NOTE: the group-key DISTRIBUTION is the admin device's
+    /// job (`GroupKeyService` / `CryptoCore.distributeCurrentGroupKey` + `distribute_group_key`),
+    /// done BEFORE this call — this RPC only flips the state, so a member is never activated
+    /// without first holding the Click's group key.
+    func admitMember(clickID: UUID, accountID: UUID) async throws {
+        try await callVoid("admit_member", params: AdmitMemberParams(clickID: clickID, accountID: accountID))
+    }
+
     // MARK: - Family 4: Opt-in and roster (data-model.md §7.5)
 
     /// A guardian opts a child into a Click (pending). Guardian-gated. Returns the
@@ -494,4 +533,50 @@ final class ApiClient {
     ) async throws -> [R] {
         try await client.rpc(name, params: params).execute().value
     }
+
+    /// Call a no-parameter table-returning RPC (e.g. `list_my_clicks`), decoding the rows.
+    private func callTableNoParams<R: Decodable & Sendable>(_ name: String) async throws -> [R] {
+        try await client.rpc(name).execute().value
+    }
 }
+
+// MARK: - ClicksReadApi seam (Plan 2)
+
+/// The narrow read surface `ClicksListModel` depends on — exactly the one family-3 read it
+/// needs — so the model is unit-testable with a fake instead of a live `SupabaseClient`
+/// (mirrors `ClickProvisioningApi` / `AccountProvisioningApi`). `ApiClient` already implements
+/// `listMyClicks`, so the conformance adds nothing to its behaviour.
+protocol ClicksReadApi: Sendable {
+    func listMyClicks() async throws -> [MyClickRow]
+}
+
+extension ApiClient: ClicksReadApi {}
+
+// MARK: - InvitesApi seam (Plan 3)
+
+/// The narrow surface `JoinViewModel` depends on — the two family-3 invite RPCs it needs to
+/// peek an invite and join — so the model is unit-testable with a fake instead of a live
+/// `SupabaseClient` (mirrors `ClicksReadApi`). `ApiClient` already implements both methods, so
+/// the conformance adds nothing to its behaviour.
+protocol InvitesApi: Sendable {
+    func peekInvite(token: String) async throws -> PeekInviteRow?
+    func joinClick(inviteToken: String) async throws -> UUID
+}
+
+extension ApiClient: InvitesApi {}
+
+// MARK: - MembershipAdminApi seam (admit flow)
+
+/// The narrow admin-side membership surface the admit model depends on — exactly the two
+/// family-3 RPCs (migration 0017) it needs to list pending members and flip one to active — so
+/// `PendingMembersModel` is unit-testable with a fake instead of a live `SupabaseClient`
+/// (mirrors `ClicksReadApi` / `InvitesApi`). The group-key DISTRIBUTION that must precede an
+/// admit is NOT on this seam — it goes through `CryptoCore` (the admin's identity key lives
+/// there), and the model wires the two together so admit can never run without distribution.
+/// `ApiClient` already implements both methods, so the conformance adds nothing to its behaviour.
+protocol MembershipAdminApi: Sendable {
+    func listPendingMembers(clickID: UUID) async throws -> [PendingMemberRow]
+    func admitMember(clickID: UUID, accountID: UUID) async throws
+}
+
+extension ApiClient: MembershipAdminApi {}

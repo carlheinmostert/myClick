@@ -22,6 +22,11 @@ struct SettingsView: View {
     /// reference exists solely to back the JSON-export affordance below and is compiled out of release.
     let rosterStore: RosterStore
 
+    /// The shared viewfinder model, handed to the dev-only "Accounts (dev)" switcher so a switch can
+    /// refresh the camera roster for the now-active recognition context. Dev-only; compiled out of
+    /// release.
+    let viewfinder: ViewfinderModel
+
     /// Temp-file URL of the most recent export, set when "Export roster" is tapped. Drives the
     /// `ShareLink` so Carl can AirDrop / Save the file. `nil` until the first successful export.
     @State private var exportURL: URL?
@@ -94,7 +99,23 @@ struct SettingsView: View {
             Section {
                 // Build number (issue #71). Moved here off the viewfinder corner (Carl's request) where it
                 // overlapped the Light Table button. Stamped from the git commit count at build time.
-                LabeledContent("Build", value: "\(BuildInfo.number)")
+                //
+                // The backend environment is appended after the build number so a Debug build reads
+                // "NNN · staging" and is never mistaken for production. Debug → staging (carries the
+                // in-progress Clicks migrations); Release → production (see SupabaseConfig). Monochrome,
+                // .secondary, tiny — non-intrusive.
+                LabeledContent("Build") {
+                    Text("\(BuildInfo.number) · \(SupabaseConfig.environmentName)")
+                        .foregroundStyle(.secondary)
+                }
+
+                // Multi-account switcher (dev only). Lets this one phone hold several signed-in
+                // accounts and switch the live one, so the two-user Clicks flow (admit / opt-in /
+                // approve) can be tested on a single device. Each account keeps its own
+                // Secure-Enclave identity key, so a switch genuinely re-keys the principal.
+                NavigationLink("Accounts (dev)") {
+                    DevAccountSwitcherView(viewfinder: viewfinder)
+                }
 
                 #if DEBUG
                 // Session peak memory (wave-suspend-detect — the measurement instrument). The highest

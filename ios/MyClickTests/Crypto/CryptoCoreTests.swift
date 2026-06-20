@@ -31,6 +31,47 @@ final class CryptoCoreTests: XCTestCase {
         XCTAssertEqual(try core.bootstrap(), pubkey)
     }
 
+    /// The DEBUG multi-account switcher's crypto half: bootstrapping under one account's tags,
+    /// then `repoint`-ing to a SECOND account's tags, yields a DIFFERENT identity public key.
+    /// Each account has its own key under its own Keychain tag, so a switch genuinely swaps the
+    /// principal's key material (here on the software-key path — the simulator has no Secure
+    /// Enclave; on a real device each is a distinct Enclave key). The re-point is in place, so the
+    /// SAME `CryptoCore` instance that `Backend.provisioner`/`enrolmentWriter` capture by reference
+    /// now serves account B's key.
+    func test_repoint_swapsIdentityKey_inPlace() throws {
+        let suffix = UUID().uuidString
+        let idA = IdentityKeyStore(account: "cc.repoint.idA.\(suffix)")
+        let vaultA = VaultKeyStore(account: "cc.repoint.vaultA.\(suffix)")
+        let idB = IdentityKeyStore(account: "cc.repoint.idB.\(suffix)")
+        let vaultB = VaultKeyStore(account: "cc.repoint.vaultB.\(suffix)")
+        defer {
+            idA.deleteForTesting(); vaultA.deleteForTesting()
+            idB.deleteForTesting(); vaultB.deleteForTesting()
+        }
+
+        let core = CryptoCore(
+            identityKeyStore: idA,
+            vaultKeyStore: vaultA,
+            storagePort: ApiClientStoragePort(api: MockKeyDistributionApi()))
+
+        let pubkeyA = try core.bootstrap()
+        XCTAssertFalse(pubkeyA.isEmpty)
+
+        // Re-point to account B's tags — returns B's identity public key, in place.
+        let pubkeyB = try core.repoint(identityKeyStore: idB, vaultKeyStore: vaultB)
+        XCTAssertFalse(pubkeyB.isEmpty)
+        XCTAssertNotEqual(pubkeyA, pubkeyB, "Each account must have a distinct identity key")
+
+        // The core now serves B: `ownIdentityPublicKey()` matches B's bootstrapped key, not A's.
+        // `bootstrap()`/`repoint` return the X9.63 representation (`IdentityKey.publicKeyData`), so
+        // compare against the same encoding.
+        XCTAssertEqual(try core.ownIdentityPublicKey().x963Representation, pubkeyB)
+
+        // Re-pointing back to A recovers A's exact key (the Keychain tag is the per-account seam).
+        let pubkeyABack = try core.repoint(identityKeyStore: idA, vaultKeyStore: vaultA)
+        XCTAssertEqual(pubkeyABack, pubkeyA)
+    }
+
     func test_enrolOwnedPerson_sealsLocally_andOnlyCiphertextCrossesThePort() async throws {
         let mock = MockKeyDistributionApi()
         let (core, idStore, vaultStore) = makeCore(api: mock)

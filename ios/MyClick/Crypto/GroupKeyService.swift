@@ -83,6 +83,70 @@ struct GroupKeyService {
         return DistributedGroupKey(versionID: versionID, version: version)
     }
 
+    // MARK: - Admin: admit a new member → distribute the CURRENT key (§6.2)
+
+    /// Hand the Click's **current** group key to a freshly-admitted member (PROTOCOL.md §6.2).
+    /// "When a new member is admitted, the admin's device wraps the **current** group key under
+    /// the new member's identity public key and hands the wrapped key to the server to deliver."
+    ///
+    /// This is an ADD, not a rotation: it stores ONE extra `GroupKeyWrap` for the new member at
+    /// the version the Click is already on — no new version is minted, and no content key is
+    /// re-wrapped. Adding a member needs no forward secrecy (the new member is *gaining* access,
+    /// not being cut off), so the cheap distribute-current path is both sufficient and correct;
+    /// rotation (`rotate`) is reserved for leave/remove, where forward-only revocation is the
+    /// point (§6.4 / §9). One identity wrap, nothing else touched.
+    ///
+    /// > **A §6.4 wording nuance, deliberately resolved to §6.2.** §6.4 lists "someone joins"
+    /// > among the rotation triggers, while §6.2 says admission wraps the *current* key. We build
+    /// > to §6.2 — distributing the current version on an admit is cheaper (one wrap vs. a whole
+    /// > re-key + roster re-wrap) and gives the same end state for an ADD, since a join grants
+    /// > access rather than revoking it. (Flagged for a possible §6.4 clarification; the protocol
+    /// > is unchanged here.)
+    ///
+    /// The caller (`CryptoCore`) supplies the held current version it recovered as a member — the
+    /// service never loads a key itself. The new member's identity public key is fetched across
+    /// the port (`fetchAccountPublicKey`); a member with no published key fails loud
+    /// (`NoPublishedKeyError`) rather than silently admitting a keyless member.
+    func distributeCurrentKey(
+        toNewMember newMemberID: UUID,
+        currentVersion: GroupKeyVersionRef,
+        inClick clickID: UUID
+    ) async throws {
+        // 1. Fetch the new member's identity public key — the wrap target (§5.1). Fail loud if
+        //    the account never published one: we must never distribute to a key we can't name.
+        guard let pubkeyData = try await storagePort.fetchAccountPublicKey(accountID: newMemberID) else {
+            throw DistributeError.noPublishedKey(accountID: newMemberID)
+        }
+        let recipient: P256.KeyAgreement.PublicKey
+        do {
+            recipient = try P256.KeyAgreement.PublicKey(x963Representation: pubkeyData)
+        } catch {
+            throw DistributeError.malformedPublicKey(accountID: newMemberID)
+        }
+
+        // 2. Wrap the CURRENT group key under the new member's identity public key (ECIES over
+        //    P-256; only their Secure Enclave can unwrap it).
+        let wrapped = try KeyWrap.wrap(currentVersion.key.symmetricKey, under: recipient)
+
+        // 3. Add exactly ONE wrap for the new member at the CURRENT version — no rotation, no
+        //    content-key re-wrap. `distribute_group_key` upserts per (version, account), so this
+        //    leaves every existing member's wrap and the whole roster untouched (§6.2).
+        try await storagePort.distributeGroupKey(
+            clickID: clickID,
+            version: currentVersion.version,
+            memberWraps: [GroupKeyMemberWrap(accountID: newMemberID, wrappedGroupKey: wrapped)])
+    }
+
+    /// Why a `distributeCurrentKey` can refuse to proceed (§6.2). Both are fail-loud: the admit
+    /// orchestration must NOT flip the membership to active if distribution can't complete, or it
+    /// would activate a member who holds no group key and could decrypt nothing (a keyless member).
+    enum DistributeError: Error, Equatable {
+        /// The new member has never published an identity key, so there is no wrap target.
+        case noPublishedKey(accountID: UUID)
+        /// The published key bytes are not a valid P-256 public key.
+        case malformedPublicKey(accountID: UUID)
+    }
+
     // MARK: - Guardian: opt-in → `.group` content-key wrap (§6.3)
 
     /// Opt a person into a Click: add the `.group` wrap of that person's existing content
@@ -192,6 +256,64 @@ struct GroupKeyService {
             roster[personID] = slots.sorted { $0.index < $1.index }.map(\.plaintext)
         }
         return roster
+    }
+
+    // MARK: - Guardian: recover an opted-in person's content key from a Click's roster (§6.3)
+
+    /// Recover the CONTENT KEY of one person from a Click's roster, using the member's held group
+    /// key for the row's version (PROTOCOL.md §6.3 indirection, §7.3 read). This is the exact
+    /// unwrap `decryptRoster` performs internally — `BlobCrypto.unwrap(row.wrappedContentKey, under:
+    /// heldGroupKey)` — but it RETURNS the recovered content key for the requested `personID`
+    /// instead of opening the embedding and discarding the key. The cross-Click opt-in needs the
+    /// content key itself (to re-wrap it under a DIFFERENT Click's group key), not the plaintext
+    /// template, so this is its own seam rather than a flag on `decryptRoster`.
+    ///
+    /// **Use only with a Click the member legitimately holds the key for.** Typically the guardian's
+    /// own family Click, where the child is opted in and the guardian holds the group key. The same
+    /// fail-closed discipline as `decryptRoster` applies: a version this member does not hold, or a
+    /// wrap it cannot open, is skipped — but if NO row yields the person's content key the method
+    /// throws `RecoveryError.contentKeyNotRecovered` (fail loud), because a cross-Click opt-in that
+    /// silently proceeded with no key would write nothing useful into the target Click.
+    ///
+    /// When the same person is wrapped under several versions (after a rotation), the NEWEST version
+    /// the member holds wins — the live one a removed member cannot have — matching `decryptRoster`'s
+    /// slot-preference rule (§7.3 / §9.1).
+    ///
+    /// > The caller owns zeroing the returned `SymmetricKey`'s influence: `SymmetricKey` is a
+    /// > value type CryptoKit zeroes on deallocation, so dropping the returned key (and any copy)
+    /// > after the re-wrap is sufficient; the cross-Click opt-in does exactly that in a `defer`.
+    func recoverContentKey(
+        personID: UUID, fromClick clickID: UUID, identity: IdentityKey
+    ) async throws -> SymmetricKey {
+        let held = try await fetchHeldGroupKeys(clickID: clickID, identity: identity)
+        let rows = try await storagePort.fetchRosterCiphertext(clickID: clickID)
+
+        // Prefer the content key recovered under the NEWEST version we hold (the live one). We unwrap
+        // ONLY the content key — never the embedding — so this builds no plaintext template anywhere.
+        var best: (version: Int, contentKey: SymmetricKey)?
+        for row in rows where row.personID == personID {
+            guard let versionRef = held[row.groupKeyVersionID] else { continue } // version not held
+            if let existing = best, existing.version >= versionRef.version { continue }
+            guard let ck = try? BlobCrypto.unwrap(row.wrappedContentKey, under: versionRef.key.symmetricKey) else {
+                continue // a wrap we hold the version for but cannot open → skip, fail-closed
+            }
+            best = (versionRef.version, ck)
+        }
+
+        guard let recovered = best?.contentKey else {
+            // Fail loud: the person isn't in the roster under any version we hold, or no wrap opened.
+            // A cross-Click opt-in must NOT proceed with no content key (it would wrap nothing usable).
+            throw RecoveryError.contentKeyNotRecovered(personID: personID, clickID: clickID)
+        }
+        return recovered
+    }
+
+    /// Why a `recoverContentKey` can refuse to proceed. Fail-loud: a cross-Click opt-in that
+    /// recovered no content key must abort, never write a degenerate roster row.
+    enum RecoveryError: Error, Equatable {
+        /// The person was not found in the source Click's roster under any version this member holds,
+        /// or every candidate wrap failed to open — there is no content key to re-wrap.
+        case contentKeyNotRecovered(personID: UUID, clickID: UUID)
     }
 
     // MARK: - Admin: rotate / revoke (§6.4, §6.5, §9)

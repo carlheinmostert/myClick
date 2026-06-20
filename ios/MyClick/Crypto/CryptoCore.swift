@@ -16,8 +16,11 @@ import CryptoKit
 /// it for multi-member sharing — is **Slice 4**; the seams are marked below and in
 /// `StoragePort` / `VaultCryptoService`.
 final class CryptoCore {
-    private let identityKeyStore: IdentityKeyStore
-    private let vaultKeyStore: VaultKeyStore
+    // `var` (not `let`) only so `repoint(...)` can swap which account's Keychain tags these
+    // stores key on (the DEBUG multi-account switcher). Production never calls `repoint`, so
+    // these are written exactly once at init and behave identically to the old `let`.
+    private var identityKeyStore: IdentityKeyStore
+    private var vaultKeyStore: VaultKeyStore
     private let storagePort: StoragePort
 
     private var identityKey: IdentityKey?
@@ -29,6 +32,41 @@ final class CryptoCore {
         self.identityKeyStore = identityKeyStore
         self.vaultKeyStore = vaultKeyStore
         self.storagePort = storagePort
+    }
+
+    /// Re-point this core at a DIFFERENT account's identity + vault keys, IN PLACE, returning the
+    /// new account's identity **public key** (the same value `bootstrap()` returns).
+    ///
+    /// This is the crypto half of the DEBUG multi-account switcher: one physical phone holds N
+    /// signed-in accounts, each with its OWN Secure-Enclave identity key under a distinct Keychain
+    /// tag, and switching the active account must swap which key the enrolment / roster paths use.
+    /// Doing it in place — mutating this instance rather than constructing a fresh `CryptoCore` —
+    /// is deliberate: `Backend.provisioner` and `Backend.enrolmentWriter` capture THIS instance by
+    /// reference, so a re-point is visible to them with no re-wiring. A fresh instance would leave
+    /// those holding the old account's keys.
+    ///
+    /// It swaps the two stores, clears the cached keys (so the next read can't serve the old
+    /// account's key), and re-runs the same load-or-create the `bootstrap()` does — so on a real
+    /// device each account's identity key is minted in / loaded from the Secure Enclave under its
+    /// own tag (on the simulator, the software-key fallback, under its own tag).
+    ///
+    /// **Production is unaffected.** The single legacy account never calls this; it keeps the bare
+    /// tags it was minted under. Only the DEBUG switcher calls `repoint`, only for ADDITIONAL
+    /// accounts on suffixed tags.
+    ///
+    /// **Fail loud.** Any error from the new stores' load-or-create propagates; nothing is
+    /// swallowed (CLAUDE.md "no silent fallbacks"). On a throw the caller must treat the switch as
+    /// failed — the cached keys are cleared first, so a failed re-point leaves the core unbootstrapped
+    /// rather than silently still serving the previous account's key.
+    @discardableResult
+    func repoint(identityKeyStore: IdentityKeyStore, vaultKeyStore: VaultKeyStore) throws -> Data {
+        self.identityKeyStore = identityKeyStore
+        self.vaultKeyStore = vaultKeyStore
+        // Drop the previous account's cached keys BEFORE the new load, so a throw can never leave
+        // the old account's key cached and quietly serving the wrong account.
+        self.identityKey = nil
+        self.vaultKey = nil
+        return try bootstrap()
     }
 
     /// Establish (or load) the account's identity key and vault key, returning the identity
@@ -158,6 +196,87 @@ final class CryptoCore {
             contentKey: contentKey,
             groupKeyVersion: groupKeyVersion)
     }
+
+    // MARK: - Guardian: recover an owned child's content key from a source Click (§6.3)
+
+    /// Recover an owned child's CONTENT KEY by decrypting the source Click's group-wrap for that
+    /// person — the recovery half of a CROSS-Click opt-in (PROTOCOL.md §6.3). The guardian already
+    /// holds the source Click's group key as a member; this recovers the held version with the
+    /// account's own bootstrapped identity key (the private half performs the ECDH on the Secure
+    /// Enclave) and returns the child's content key, which the caller then re-wraps under a
+    /// DIFFERENT (target) Click's group key via `GroupKeyService.optInPerson`.
+    ///
+    /// `fromFamilyClick` is the SOURCE Click the child is already opted into — for the running app
+    /// this is the guardian's active family Click (its content key is wrapped under that Click's
+    /// group key, written at enrolment). The content key is NEVER re-minted — "one embedding, many
+    /// locks" (§3 / §6.3): the same content key already protecting the child's embedding is the one
+    /// re-wrapped under the target Click, so a member of the target Click decrypts the SAME templates.
+    ///
+    /// **Fail loud, never silently key-less.** Throws `notBootstrapped` if the account's identity
+    /// key isn't established (never a fresh key — a missed bootstrap reads as fail-closed, never as
+    /// an unexpected key that could decrypt the wrong thing), and propagates
+    /// `GroupKeyService.RecoveryError.contentKeyNotRecovered` when the child isn't found in the
+    /// source roster under any version the guardian holds (so a cross-Click opt-in aborts rather
+    /// than writing a degenerate wrap).
+    func recoverOwnedContentKey(personID: UUID, fromFamilyClick familyClickID: UUID) async throws -> SymmetricKey {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        return try await groupKeyService().recoverContentKey(
+            personID: personID, fromClick: familyClickID, identity: identityKey)
+    }
+
+    /// Add the `.group` wrap of an already-recovered content key under a TARGET Click's group-key
+    /// version (PROTOCOL.md §6.3) — the wrap half of a cross-Click opt-in. Distinct from
+    /// `optInOwnedPerson(personID:vaultWrappedContentKey:groupKeyVersion:)`: that one recovers the
+    /// content key from the OWNER's vault wrap, whereas a cross-Click opt-in recovers it from the
+    /// SOURCE Click's group wrap (`recoverOwnedContentKey`) — the content key is the same value
+    /// either way ("one embedding, many locks"), but the recovery source differs. The embedding and
+    /// content key are unchanged; only the outer wrap under the target Click's group key is added.
+    func wrapRecoveredContentKey(
+        personID: UUID,
+        contentKey: SymmetricKey,
+        intoGroupKeyVersion groupKeyVersion: GroupKeyVersionRef
+    ) async throws {
+        try await groupKeyService().optInPerson(
+            personID: personID, contentKey: contentKey, groupKeyVersion: groupKeyVersion)
+    }
+
+    // MARK: - Admin: admit a new member → distribute the CURRENT group key (§6.2)
+
+    /// Hand the Click's **current** group key to a freshly-admitted member (PROTOCOL.md §6.2) —
+    /// the cryptographic half of an admin admitting a pending member. The admin holds the current
+    /// group key as a member; this recovers the newest held version with the account's own
+    /// bootstrapped identity key (the private half performs the ECDH on the Secure Enclave),
+    /// then wraps that current key under the new member's identity public key and stores ONE
+    /// extra wrap at the SAME version (`GroupKeyService.distributeCurrentKey`).
+    ///
+    /// **No rotation.** Admission is an ADD: it mints no new version and re-wraps no content key.
+    /// Distributing the current key is sufficient and correct for a join (the new member gains
+    /// access; nobody is being cut off), and it is far cheaper than a re-key. Rotation is reserved
+    /// for leave/remove, where forward-only revocation is the point (§6.4 / §9).
+    ///
+    /// **Fail loud, never activate a keyless member.** Throws `notBootstrapped` if the admin's
+    /// identity key isn't established, `NoCurrentGroupKeyError` if the admin holds no group key for
+    /// the Click (it can't grant what it doesn't hold), and propagates the new member's
+    /// missing/malformed-pubkey errors from `GroupKeyService`. The caller MUST treat any throw as
+    /// "distribution failed" and NOT proceed to `admit_member`, so a member is never flipped to
+    /// active without a group key to decrypt the roster with.
+    func distributeCurrentGroupKey(toNewMember newMemberID: UUID, inClick clickID: UUID) async throws {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        // The admin recovers the version it currently holds (the live, newest one) and hands it to
+        // the new member. No held key → the admin cannot distribute; fail loud (it must never
+        // silently admit a member it can't actually key).
+        let held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
+        guard let current = held.values.max(by: { $0.version < $1.version }) else {
+            throw NoCurrentGroupKeyError(clickID: clickID)
+        }
+        try await groupKeyService().distributeCurrentKey(
+            toNewMember: newMemberID, currentVersion: current, inClick: clickID)
+    }
+
+    /// Raised when an admin tries to admit a member to a Click for which the admin holds no group
+    /// key — there is nothing to distribute. Surfaced loudly so the admit orchestration aborts
+    /// before flipping the membership active (no keyless member, §6.2).
+    struct NoCurrentGroupKeyError: Error, Equatable { let clickID: UUID }
 
     enum CryptoCoreError: Error, Equatable {
         case notBootstrapped

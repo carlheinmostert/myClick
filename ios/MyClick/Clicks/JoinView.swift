@@ -1,0 +1,150 @@
+import SwiftUI
+
+/// The invite-join sheet (Plan 3). Driven by an invite token, it peeks the invite, shows what
+/// you'd be joining, and sends a join REQUEST. Since migration 0017 a join is PENDING: it mints a
+/// pending membership and an admin admits you later (PROTOCOL.md §6.2). It is deliberately honest:
+/// asking to join does NOT make you a member yet, does NOT opt any child in, and does NOT change
+/// what the camera recognises (that's Plan 4) — and the copy never implies otherwise.
+///
+/// Auth-gated: both the peek and the join are authenticated calls, so a signed-out invitee lands
+/// on `.needsSignIn` with a Sign in control (presented as a sheet over this one). Completing
+/// sign-in flips `session.accountID`, and the `onChange` below re-loads — the gate clears with no
+/// re-tap of the link. Monochrome throughout (state via words/weight, never colour); fail-loud
+/// (a failed peek/join shows a message + Try again, never a silent fallback).
+struct JoinView: View {
+    @StateObject var model: JoinViewModel
+    @EnvironmentObject private var session: AuthSessionModel
+    @Environment(\.dismiss) private var dismiss
+
+    /// Presents the sign-in sheet for the `.needsSignIn` gate. On its dismissal the
+    /// `onChange(session.accountID)` below re-loads if sign-in landed.
+    @State private var showSignIn = false
+
+    var body: some View {
+        NavigationStack {
+            content
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .navigationTitle("Join a Click")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { dismiss() }
+                    }
+                }
+        }
+        .task { await model.load() }
+        // Completing sign-in (in the presented SignInView) flips the published account id; re-load
+        // so the gate clears and the peek runs. Holds the token across the round-trip.
+        .onChange(of: session.accountID) { _, id in
+            if id != nil { Task { await model.load() } }
+        }
+        .sheet(isPresented: $showSignIn) {
+            NavigationStack {
+                SignInView(session: session)
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch model.state {
+        case .loading:
+            ProgressView("Opening invite…")
+
+        case .needsSignIn:
+            messageStack(
+                title: "You've been invited to a myClick circle.",
+                body: "Sign in to see what it is and join."
+            ) {
+                primaryButton("Sign in") { showSignIn = true }
+            }
+
+        case .preview(let row):
+            messageStack(
+                title: "You've been invited to join \(row.clickName).",
+                body: "\(ClickDetailView.categoryLabel(row.clickCategory)) · \(Self.memberCountPhrase(row.memberCount)). Asking to join sends a request — an admin lets you in. It doesn't bring your children in or change what your camera recognises."
+            ) {
+                primaryButton("Ask to join") { Task { await model.join() } }
+            }
+
+        case .joining:
+            ProgressView("Sending your request…")
+
+        case .joined(let name):
+            messageStack(
+                title: "You've asked to join \(name).",
+                body: "An admin will let you in — you're not in yet. Once they admit you, you'll be a member. Opting a child in comes after that, as a separate step."
+            ) {
+                primaryButton("Done") { dismiss() }
+            }
+
+        case .invalid:
+            messageStack(
+                title: "This invite is no longer valid.",
+                body: "It may have expired or been revoked. Ask whoever invited you for a fresh link."
+            ) {
+                secondaryButton("Close") { dismiss() }
+            }
+
+        case .error(let msg):
+            messageStack(title: "Something went wrong.", body: msg) {
+                primaryButton("Try again") { Task { await model.load() } }
+                secondaryButton("Close") { dismiss() }
+            }
+        }
+    }
+
+    /// The one prominent action per state. Monochrome by construction: a filled capsule in the
+    /// label-primary colour (black on light, white on dark) so it reads clearly without depending
+    /// on the pending accent — and never relies on a tint that the sheet (or a rig) may set white.
+    @ViewBuilder
+    private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.primary)
+        .controlSize(.large)
+    }
+
+    /// A quieter action (Close). A bordered outline, again accent-independent.
+    @ViewBuilder
+    private func secondaryButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .tint(.primary)
+        .controlSize(.large)
+    }
+
+    /// Plain pluralisation for the member count. (A `^[…](inflect:)` markdown token only inflects
+    /// inside a `LocalizedStringKey` literal, not an interpolated String — so we render it directly.)
+    static func memberCountPhrase(_ count: Int) -> String {
+        count == 1 ? "1 member" : "\(count) members"
+    }
+
+    /// A centred title + body + actions stack — the one layout every state reuses, so spacing and
+    /// alignment stay consistent. Monochrome: emphasis is weight, not colour.
+    @ViewBuilder
+    private func messageStack(
+        title: String,
+        body: String,
+        @ViewBuilder actions: () -> some View
+    ) -> some View {
+        VStack(spacing: 16) {
+            Text(title)
+                .font(.title2.weight(.semibold))
+                .multilineTextAlignment(.center)
+            Text(body)
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            VStack(spacing: 8) { actions() }
+                .padding(.top, 8)
+                .frame(maxWidth: 360)
+        }
+    }
+}

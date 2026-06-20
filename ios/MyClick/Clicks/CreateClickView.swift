@@ -1,0 +1,125 @@
+import SwiftUI
+
+/// Create a Click (Plan 2): pick a category preset — School or Peer cohort — and on the tap we
+/// mint the Click immediately with a sensible default name and land on its detail to rename
+/// inline — never a blank form (the house rule). Monochrome; the selected/affordance state reads
+/// via shape and weight, never colour.
+///
+/// **No Family preset.** The account's family Click is established at onboarding
+/// (`AccountProvisioner.ensureFirstClick` mints "My family"); a second family-category Click is
+/// semantically broken — `create_click` has no family-uniqueness guard, and `ClickDetailView`
+/// hides Leave for any family Click, so a second one could be neither left nor meaningfully
+/// managed. So the picker offers only the circles a user legitimately creates more of.
+///
+/// **Recognition context is untouched.** Creating a new (non-family) Click must NOT change which
+/// roster the camera recognises, so this flow deliberately does not call
+/// `AppSettings.storeActiveClickID` — the active-Click stamp stays put.
+struct CreateClickView: View {
+    /// Called after a Click is minted so the list reloads to include it.
+    var onCreated: () -> Void = {}
+
+    @Environment(\.dismiss) private var dismiss
+
+    /// The minted Click we then push detail for (set on a successful create).
+    @State private var created: CreatedClick?
+    @State private var isCreating = false
+    @State private var createFailure: String?
+
+    /// A category preset with its plain founder-voice description of what the preset means.
+    private struct Preset: Identifiable {
+        let category: ClickCategory
+        let title: String
+        let blurb: String
+        var id: String { category.rawValue }
+    }
+
+    private let presets: [Preset] = [
+        Preset(category: .school, title: "School",
+               blurb: "Admins and chosen staff take photos; everyone else just opts their child in. The safe shape for a big group."),
+        Preset(category: .peer, title: "Peer cohort",
+               blurb: "Every adult member can take photos — a class parents' group or a team, where the grown-ups all share."),
+    ]
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(presets) { preset in
+                    Button {
+                        pick(preset.category)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(preset.title)
+                                .font(.headline)
+                            Text(preset.blurb)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isCreating)
+                }
+            } header: {
+                Text("What kind of Click?")
+            } footer: {
+                Text("You can rename it on the next screen — we'll give it a starter name so there's never a blank form.")
+                    .font(.caption)
+            }
+        }
+        .navigationTitle("New Click")
+        .navigationBarTitleDisplayMode(.inline)
+        // On a successful create, push straight to the new Click's detail so the user renames inline.
+        .navigationDestination(item: $created) { c in
+            ClickDetailView(clickID: c.id, name: c.name, category: c.category,
+                            isAdmin: true, memberCount: 1, onChange: onCreated)
+        }
+        // A failed create fails loud (no silent fallback): nothing was minted and we say so.
+        .alert("Couldn't create your Click",
+               isPresented: Binding(get: { createFailure != nil },
+                                    set: { if !$0 { createFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(createFailure ?? "")
+        }
+    }
+
+    /// Mint-with-default, then push detail. Does NOT stamp the active Click (see the type doc).
+    private func pick(_ category: ClickCategory) {
+        guard !isCreating else { return }
+        Haptics.tap()
+        let defaultName = Self.defaultName(for: category)
+        isCreating = true
+        Task {
+            defer { isCreating = false }
+            do {
+                let clickID = try await Backend.api.createClick(name: defaultName, category: category)
+                onCreated()   // let the list pick it up underneath
+                created = CreatedClick(id: clickID, name: defaultName, category: category)
+            } catch {
+                createFailure = "Something went wrong creating your Click. Check your connection and try again."
+            }
+        }
+    }
+
+    /// A sensible starter name per category — the user renames it inline on the detail screen.
+    /// The picker only ever offers School and Peer cohort (no Family preset — the family Click is
+    /// established at onboarding), so `.family` is unreachable here; it falls through to the
+    /// generic "New circle" rather than ever minting a "family"-named Click from this flow.
+    static func defaultName(for category: ClickCategory) -> String {
+        switch category {
+        case .school: return "New school Click"
+        case .peer:   return "New circle"
+        case .family: return "New circle"
+        }
+    }
+
+    /// The minted Click we navigate to. `Identifiable` + `Hashable` so it drives
+    /// `navigationDestination(item:)`.
+    private struct CreatedClick: Identifiable, Hashable {
+        let id: UUID
+        let name: String
+        let category: ClickCategory
+    }
+}

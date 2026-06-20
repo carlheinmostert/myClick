@@ -22,6 +22,13 @@ enum ClickCategory: String, Codable, Sendable {
     case peer
 }
 
+/// `public.membership_state` — the lifecycle of an account's membership in a Click.
+/// `pending` (invited / opted-in, not yet active), `active` (a live member),
+/// `left` (self-departed), `removed` (admin-removed).
+enum MembershipState: String, Codable, Sendable {
+    case pending, active, left, removed
+}
+
 /// `public.age_band` (0001). Drives re-enrolment cadence; `unknown` is the default.
 enum AgeBand: String, Codable, Sendable {
     case unknown
@@ -185,6 +192,92 @@ struct AcceptCaptureParams: Encodable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case clickID = "p_click_id"
+    }
+}
+
+// MARK: - Family 3 row types + invite peek/revoke (table-returning click RPCs, migration 0016)
+
+/// One row of `list_my_clicks()` (0016) — the caller's Clicks for the browse list. The
+/// CodingKeys map to the BARE column names the RPC emits (no `p_` prefix), like the other
+/// row types. `member_count` is a count only; a *named* roster is deferred (account-identity
+/// gap, recorded for Carl). `Identifiable` via `clickID` so it drops straight into a `ForEach`.
+struct MyClickRow: Decodable, Sendable, Identifiable {
+    let clickID: UUID
+    let name: String
+    let category: ClickCategory
+    let canCapture: Bool
+    let isAdmin: Bool
+    let state: MembershipState
+    let memberCount: Int
+
+    var id: UUID { clickID }
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "click_id"
+        case name, category
+        case canCapture = "can_capture"
+        case isAdmin = "is_admin"
+        case state
+        case memberCount = "member_count"
+    }
+}
+
+/// One row of `peek_invite(token)` (0016) — the unauthenticated preview of an invite before
+/// joining (Plan 3 consumes it). Bare column names. An empty result = an invalid / expired /
+/// revoked invite (the wrapper returns `nil`).
+struct PeekInviteRow: Decodable, Sendable {
+    let clickID: UUID
+    let clickName: String
+    let clickCategory: ClickCategory
+    let memberCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "click_id"
+        case clickName = "click_name"
+        case clickCategory = "click_category"
+        case memberCount = "member_count"
+    }
+}
+
+struct PeekInviteParams: Encodable, Sendable {
+    var token: String
+    enum CodingKeys: String, CodingKey { case token = "p_invite_token" }
+}
+
+struct RevokeInviteParams: Encodable, Sendable {
+    var token: String
+    enum CodingKeys: String, CodingKey { case token = "p_invite_token" }
+}
+
+// MARK: - Family 3 admit-gated membership (migration 0017, PROTOCOL.md §6.2)
+
+/// One row of `list_pending_members(click_id)` (0017) — an account awaiting an admin's
+/// admission to a Click (state='pending'). The CodingKeys map to the BARE column names the RPC
+/// emits (no `p_` prefix), like the other row types. A *named* member is deferred (the
+/// account-identity gap, recorded for Carl); the admit queue shows a short honest label built
+/// from the account id. `Identifiable` via `accountID` so it drops straight into a `ForEach`.
+struct PendingMemberRow: Decodable, Sendable, Identifiable, Equatable {
+    /// The account awaiting admission. The admit target + the wrap target whose pubkey the
+    /// admin's device fetches to distribute the group key.
+    let accountID: UUID
+    /// When they joined (membership created_at) — orders the admit queue oldest-first.
+    let joinedAt: Date
+
+    var id: UUID { accountID }
+
+    enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case joinedAt = "joined_at"
+    }
+}
+
+struct AdmitMemberParams: Encodable, Sendable {
+    var clickID: UUID
+    var accountID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case accountID = "p_account_id"
     }
 }
 
@@ -794,8 +887,9 @@ struct FetchAuditLogParams: Encodable, Sendable {
 // MARK: - Family 8 row types (table-returning RPCs)
 
 /// One row of `get_pending_approvals` (0011). `outlierFlag` is a server-side placeholder
-/// (`false`) — outlier scoring is on-device, consistent with no server biometric.
-struct PendingApprovalRow: Decodable, Sendable {
+/// (`false`) — outlier scoring is on-device, consistent with no server biometric. `Equatable` so
+/// `PendingApprovalsModel.State` (which carries `[PendingApprovalRow]`) is `Equatable` for the view.
+struct PendingApprovalRow: Decodable, Sendable, Equatable {
     let optinID: UUID
     let personID: UUID
     let displayName: String

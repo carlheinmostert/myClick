@@ -27,15 +27,26 @@ final class BackendApiTypesTests: XCTestCase {
 
     // MARK: - Config pointer
 
-    func test_supabaseConfig_pointsAtProduction() {
-        // The client now points at the PRODUCTION project (wmfunnzchykqkkeuqmev), which
-        // carries the full RPC surface after the staging->main promotion. If someone
-        // points it back at a non-production branch, isStagingBranch flips true and this
-        // fails loudly.
+    func test_supabaseConfig_selectsEnvironmentByBuildConfiguration() {
+        // The backend pointer is environment-aware (see SupabaseConfig): DEBUG builds talk
+        // to the STAGING branch (gjwsgizrruxhviuffhqj), which carries the in-progress Clicks
+        // migrations ahead of the staging->main gate; Release builds talk to PRODUCTION
+        // (wmfunnzchykqkkeuqmev). The test suite runs under the Debug configuration, so under
+        // #if DEBUG it must see staging, and the #else arm pins the Release contract so a
+        // bad flip fails loudly either way.
+        #if DEBUG
+        XCTAssertEqual(SupabaseConfig.url.host, "gjwsgizrruxhviuffhqj.supabase.co")
+        XCTAssertTrue(SupabaseConfig.isStagingBranch,
+                      "DEBUG builds point at the staging branch; isStagingBranch must be true")
+        XCTAssertEqual(SupabaseConfig.environmentName, "staging")
+        #else
         XCTAssertEqual(SupabaseConfig.url.host, "wmfunnzchykqkkeuqmev.supabase.co")
         XCTAssertFalse(SupabaseConfig.isStagingBranch,
-                       "the app points at production; isStagingBranch must be false")
-        // The publishable key is the modern public key form, never a service-role key.
+                       "Release builds point at production; isStagingBranch must be false")
+        XCTAssertEqual(SupabaseConfig.environmentName, "production")
+        #endif
+        // The publishable key is the modern public key form, never a service-role key —
+        // true in both environments.
         XCTAssertTrue(SupabaseConfig.publishableKey.hasPrefix("sb_publishable_"))
     }
 
