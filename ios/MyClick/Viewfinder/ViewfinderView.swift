@@ -337,7 +337,9 @@ struct ViewfinderView: View {
                 // recognition pipeline reads (model.store). The init parameter only exists under the flag, so
                 // the call site is gated to match: public release builds get the parameterless SettingsView.
                 #if MYCLICK_DEVELOPER
-                SettingsView(settings: settings, rosterStore: model.store)
+                // The viewfinder model is handed in too (dev-only) so the developer section's
+                // "Accounts (dev)" switcher can refresh the camera roster after a switch.
+                SettingsView(settings: settings, rosterStore: model.store, viewfinder: model)
                 #else
                 SettingsView(settings: settings)
                 #endif

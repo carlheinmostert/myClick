@@ -10,6 +10,14 @@ struct MyClickApp: App {
     // magic-link callback so that view flips to signed-in once the round-trip lands.
     @StateObject private var session = AuthSessionModel()
 
+    #if MYCLICK_DEVELOPER
+    // DEBUG / internal-build multi-account switcher: holds N signed-in accounts on one phone so the
+    // two-user Clicks flow can be tested on a single device. Compiled out of the public App Store
+    // build (ADR-0004). The onOpenURL add-account branch below is the only production-path change,
+    // and it too is gated, so the non-developer onOpenURL is byte-identical to before.
+    @StateObject private var accountSwitcher = DevAccountSwitcher()
+    #endif
+
     /// A pending Click-invite token captured from a `myclick://join?code=…` deep-link (Plan 3).
     /// Setting it presents the join sheet over whatever's on screen; cleared when the sheet
     /// dismisses. Identifiable so it drives `.sheet(item:)`.
@@ -42,6 +50,19 @@ struct MyClickApp: App {
                     Task {
                         do {
                             _ = try await Backend.auth.handle(url: url)
+                            #if MYCLICK_DEVELOPER
+                            // DEBUG add-account branch (gated). If the switcher armed an add-account,
+                            // this just-landed session is a NEW held account: mint its own suffixed
+                            // Keychain tags, re-point the crypto core to them, provision under those
+                            // keys, and store it — rather than the normal single-account path below.
+                            // `consumePendingAddAccount()` is one-shot, so when NOT adding this is a
+                            // plain `false` and the code falls through to the exact production path.
+                            if accountSwitcher.consumePendingAddAccount() {
+                                await session.refresh()
+                                await accountSwitcher.finishAddingAccount(session: session, viewfinder: viewfinder)
+                                return
+                            }
+                            #endif
                             // Success: refresh the published session (flips an open Account
                             // view to signed-in) AND provision the backend account — the
                             // Slice-0 step (mint keys + create_account), idempotent and run
@@ -242,5 +263,19 @@ struct MyClickApp: App {
             // Inject the auth session so Settings -> Account (SignInView) binds to the same model the
             // onOpenURL magic-link handler refreshes — the view flips signed-in after the callback.
             .environmentObject(session)
+            // DEBUG only: inject the multi-account switcher so Settings -> Developer -> Accounts (dev)
+            // binds to the same store the onOpenURL add-account branch drives. Compiled out of the
+            // public build along with the rest of the switcher, so the App Store binary is unaffected.
+            .injectDevAccountSwitcher(devAccountSwitcher)
+    }
+
+    /// The shared switcher in a developer build, `nil` otherwise. Read by the gated
+    /// `injectDevAccountSwitcher` modifier below; the whole surface vanishes from the public build.
+    private var devAccountSwitcher: DevAccountSwitcherRef? {
+        #if MYCLICK_DEVELOPER
+        DevAccountSwitcherRef(accountSwitcher)
+        #else
+        nil
+        #endif
     }
 }
