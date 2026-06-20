@@ -119,6 +119,16 @@ final class ApiClient {
         try await callTableNoParams("list_my_clicks")
     }
 
+    /// Map the caller's OWN guarded people to the REAL (non-family) Clicks they're opted into, with
+    /// the opt-in state and whether the caller administers each Click (migration 0018). One flat read
+    /// the two exposure-pill surfaces (Clicks UX pass items 4/5) slice differently — by person for the
+    /// Family-screen person cards, by Click for the Clicks-list rows. Guardianship-gated server-side
+    /// (only the caller's people) and family Clicks excluded, so a row always names a real shared Click.
+    /// A no-parameter table-returning RPC.
+    func listMyPeopleClickExposure() async throws -> [PersonClickExposureRow] {
+        try await callTableNoParams("list_my_people_click_exposure")
+    }
+
     /// Preview an invite before joining (Plan 3). Returns `nil` when the token is invalid,
     /// expired, or revoked — the RPC yields no rows, which is a normal not-found, not an error.
     func peekInvite(token: String) async throws -> PeekInviteRow? {
@@ -551,6 +561,18 @@ protocol ClicksReadApi: Sendable {
 }
 
 extension ApiClient: ClicksReadApi {}
+
+// MARK: - PeopleExposureReadApi seam (Clicks UX pass, items 4/5)
+
+/// The narrow read surface the two exposure-pill view-models depend on — exactly the one family-4
+/// read (migration 0018) that maps the caller's people to the real Clicks they're opted into — so the
+/// models are unit-testable with a fake instead of a live `SupabaseClient` (mirrors `ClicksReadApi`).
+/// `ApiClient` already implements `listMyPeopleClickExposure`, so the conformance adds nothing.
+protocol PeopleExposureReadApi: Sendable {
+    func listMyPeopleClickExposure() async throws -> [PersonClickExposureRow]
+}
+
+extension ApiClient: PeopleExposureReadApi {}
 
 // MARK: - InvitesApi seam (Plan 3)
 
