@@ -97,7 +97,12 @@ final class DevAccountSwitcher: ObservableObject {
     ///
     /// Idempotent: a no-op once the live account is already held. Call on the switcher surface
     /// appearing, so the account Carl is already signed into shows up as the (active) first row.
-    func adoptCurrentIfNeeded(session: AuthSessionModel) async {
+    ///
+    /// `viewfinder` is optional so the internal `finishAddingAccount` caller (which re-points the
+    /// roster itself) can omit it; the switcher-surface `.task` passes it so the legacy account's
+    /// local roster is pointed at the bare `roster.json` on first appearance — making the local
+    /// store agree with the live principal even before any explicit switch.
+    func adoptCurrentIfNeeded(session: AuthSessionModel, viewfinder: ViewfinderModel? = nil) async {
         guard let liveID = session.accountID else { return }
         let email = (await Backend.auth.currentSession())?.user.email ?? liveID.uuidString
         adopt(id: liveID,
@@ -105,6 +110,11 @@ final class DevAccountSwitcher: ObservableObject {
               identityKeyTag: Self.bareIdentityTag,
               vaultKeyTag: Self.bareVaultTag,
               captureTokensFrom: await Backend.auth.currentSession())
+        // Point the local roster at the legacy account's bare file (it is adopted on the bare tags),
+        // so the People list reflects the live principal as soon as the switcher surface appears.
+        if let viewfinder, let legacy = accounts.first(where: { $0.id == liveID }) {
+            repointRoster(to: legacy, viewfinder: viewfinder)
+        }
         // The live account is, by definition, the active principal.
         if activeID != liveID { activeID = liveID; persist() }
     }
@@ -136,6 +146,26 @@ final class DevAccountSwitcher: ObservableObject {
     /// The suffixed vault-key tag for an ADDITIONAL account — never the bare legacy tag.
     static func vaultTag(for accountID: UUID) -> String {
         "\(bareVaultTag).\(accountID.uuidString)"
+    }
+
+    /// The bare local-roster file the single / first account uses — `RosterStore`'s production default.
+    /// The legacy account keeps this unchanged so production is byte-identical (it is never re-pathed in
+    /// practice; a switch BACK to it just re-points the store at the same file).
+    static let bareRosterFileName = "roster.json"
+
+    /// The per-account local-roster file name for a held account, derived the SAME way as its key tags:
+    /// the legacy / bare-tag account uses the bare `roster.json`, every ADDITIONAL account gets an
+    /// id-suffixed file — so a roster file, an identity tag and a vault tag all agree per account.
+    static func rosterFileName(for account: StoredAccount) -> String {
+        account.identityKeyTag == bareIdentityTag ? bareRosterFileName : "roster-\(account.id.uuidString).json"
+    }
+
+    /// Re-point the shared local `RosterStore` (reached via the viewfinder) at `account`'s per-account
+    /// roster file, so the People / Family list shows only THIS account's locally-enrolled people. The
+    /// roster store is the one the camera AND the People list share by reference, so the swap is visible
+    /// to both. Mirrors the per-account crypto re-point — called at every activation point alongside it.
+    private func repointRoster(to account: StoredAccount, viewfinder: ViewfinderModel) {
+        viewfinder.store.usePerAccountFile(named: Self.rosterFileName(for: account))
     }
 
     // MARK: - Switching the live account
@@ -170,6 +200,10 @@ final class DevAccountSwitcher: ObservableObject {
             _ = try Backend.crypto.repoint(
                 identityKeyStore: IdentityKeyStore(account: account.identityKeyTag),
                 vaultKeyStore: VaultKeyStore(account: account.vaultKeyTag))
+            // 2a. Re-point the shared LOCAL roster at this account's per-account file, so the People /
+            //     Family list isolates per account (the local store, unlike the server roster, is not
+            //     account-partitioned on its own). Same place / same legacy-vs-added rule as the keys.
+            repointRoster(to: account, viewfinder: viewfinder)
             // 3 + 4. Ensure the account is provisioned under the now-current keys + refresh roster.
             try await session.refreshAndProvision()
             await viewfinder.refreshRoster()
@@ -242,6 +276,10 @@ final class DevAccountSwitcher: ObservableObject {
         // adopt it on the bare tags instead (it must never be re-keyed).
         if accounts.contains(where: { $0.id == newID && $0.identityKeyTag == Self.bareIdentityTag }) {
             await adoptCurrentIfNeeded(session: session)
+            // This is the legacy / bare-tag account: re-point the local roster at the bare `roster.json`.
+            if let legacy = accounts.first(where: { $0.id == newID }) {
+                repointRoster(to: legacy, viewfinder: viewfinder)
+            }
             activeID = newID
             persist()
             return
@@ -255,6 +293,13 @@ final class DevAccountSwitcher: ObservableObject {
             _ = try Backend.crypto.repoint(
                 identityKeyStore: IdentityKeyStore(account: identityTag),
                 vaultKeyStore: VaultKeyStore(account: vaultTag))
+            // Re-point the shared LOCAL roster at this NEW account's own per-account file before
+            // provisioning + refresh, so it starts from its own (empty) local roster rather than
+            // inheriting the previously-active account's locally-enrolled people. Added accounts are
+            // never the bare/legacy account, so this always resolves to the id-suffixed file.
+            let newAccount = StoredAccount(id: newID, label: email,
+                                           identityKeyTag: identityTag, vaultKeyTag: vaultTag)
+            repointRoster(to: newAccount, viewfinder: viewfinder)
             try await session.refreshAndProvision()
             await viewfinder.refreshRoster()
             adopt(id: newID, label: email,
