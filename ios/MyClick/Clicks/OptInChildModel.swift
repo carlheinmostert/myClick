@@ -60,13 +60,19 @@ extension ApiClient: GuardianOptInApi {}
 ///      written.
 ///   b. **recover the child's content key** from the family (source) Click's roster group-wrap — the
 ///      SAME content key, never re-minted ("one embedding, many locks").
-///   c. **opt_in_person(target, child)** — mint a PENDING opt-in (the guardian half).
-///   d. **wrap** the recovered content key under the TARGET Click's group-key version (the `.group`
+///   c. **wrap** the recovered content key under the TARGET Click's group-key version (the `.group`
 ///      content-key wrap, §6.3) — so a member of the target Click can decrypt the child ONCE the
-///      opt-in is approved.
+///      opt-in is approved. Written BEFORE the opt-in (see below).
+///   d. **opt_in_person(target, child)** — mint a PENDING opt-in (the guardian half).
 ///   e. **NO approve.** The guardian is not the target Click's admin; a different admin approves via
 ///      the approvals queue. The roster is gated on the APPROVED opt-in, so the pending + wrapped
 ///      child is invisible to recognition until then (correct — no recognition before human approval).
+///
+/// The wrap (c) is written BEFORE the opt-in (d) so that no approvable opt-in can ever exist without
+/// its decryptable group wrap already in place — a CLIENT-SIDE invariant, rather than one we rely on
+/// the server's `fetch_roster_ciphertext` inner-join to enforce after the fact. Both writes are
+/// idempotent (the wrap upserts on (person, group-key version); `opt_in_person` upserts the pending
+/// row), so the reorder is safe to retry.
 ///
 /// Any recovered key material is dropped after use (CryptoKit zeroes `SymmetricKey` on deallocation;
 /// the orchestration holds it only across steps c–d and lets it go in a `defer`).
@@ -159,19 +165,23 @@ final class OptInChildModel: ObservableObject {
             //    a local so it is dropped (and CryptoKit-zeroed) at the end of this scope.
             var recovered: SymmetricKey? = try await crypto.recoverOwnedContentKey(
                 personID: child.id, fromFamilyClick: sourceClickID)
-            defer { recovered = nil }   // drop the key material after the wrap (CryptoKit zeroes on dealloc)
+            defer { recovered = nil }   // drop the key material after the wrap — CryptoKit zeroes SymmetricKey's backing store on deallocation; we hold no extra long-lived copy
             guard let contentKey = recovered else {
                 // recoverOwnedContentKey throws on no-key, so this is belt-and-braces.
                 throw GroupKeyService.RecoveryError.contentKeyNotRecovered(personID: child.id, clickID: sourceClickID)
             }
 
-            // c. Mint the PENDING opt-in (guardian half). NO approve — a different admin approves later.
-            try await optInApi.optInPerson(clickID: targetClickID, personID: child.id, consentRef: nil)
-
-            // d. Add the `.group` wrap of the SAME content key under the TARGET Click's group key (§6.3),
-            //    so a member of the target Click decrypts the child ONCE the opt-in is approved.
+            // c. Add the `.group` wrap of the SAME content key under the TARGET Click's group key (§6.3),
+            //    so a member of the target Click decrypts the child ONCE the opt-in is approved. Written
+            //    BEFORE the opt-in so no approvable opt-in can exist without its decryptable group wrap —
+            //    a CLIENT-SIDE invariant, not one we lean on the server's roster inner-join to enforce.
+            //    Both writes are idempotent, so the order is safe to retry: the wrap upserts on
+            //    (person, group-key version), and opt_in_person upserts the pending row.
             try await crypto.wrapRecoveredContentKey(
                 personID: child.id, contentKey: contentKey, intoGroupKeyVersion: targetVersion)
+
+            // d. Mint the PENDING opt-in (guardian half). NO approve — a different admin approves later.
+            try await optInApi.optInPerson(clickID: targetClickID, personID: child.id, consentRef: nil)
 
             // e. Done — but NOT recognised yet. The roster is gated on the APPROVED opt-in; until a Click
             //    admin approves, the pending + wrapped child is invisible to recognition (correct).

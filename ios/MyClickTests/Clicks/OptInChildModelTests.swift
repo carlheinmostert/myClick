@@ -4,9 +4,10 @@ import RecognitionKit
 @testable import MyClick
 
 /// An ordered call log shared by the crypto + opt-in fakes, so the tests can assert the
-/// recover → opt_in → wrap order — and that APPROVE is never called (it is not even on the
-/// `GuardianOptInApi` seam, so a test can only prove the positive sequence; the structural absence
-/// of approve is the stronger guarantee).
+/// recover → wrap → opt_in order — the wrap lands BEFORE the opt-in so no approvable opt-in can exist
+/// without its decryptable group wrap (the client-side invariant) — and that APPROVE is never called
+/// (it is not even on the `GuardianOptInApi` seam, so a test can only prove the positive sequence; the
+/// structural absence of approve is the stronger guarantee).
 private final class CrossClickCallLog: @unchecked Sendable {
     enum Call: Equatable { case heldKey, recover, optIn, wrap }
     private(set) var calls: [Call] = []
@@ -19,15 +20,18 @@ private final class FakeCrossClickCrypto: CrossClickOptInCrypto, @unchecked Send
     let log: CrossClickCallLog
     var heldKey: GroupKeyVersionRef?
     var recoverResult: Result<SymmetricKey, Error>
+    var wrapResult: Result<Void, Error>
     var recoverFromClick: UUID?
     var wrappedUnderVersionID: UUID?
 
     init(log: CrossClickCallLog,
          heldKey: GroupKeyVersionRef?,
-         recoverResult: Result<SymmetricKey, Error> = .success(SymmetricKey(size: .bits256))) {
+         recoverResult: Result<SymmetricKey, Error> = .success(SymmetricKey(size: .bits256)),
+         wrapResult: Result<Void, Error> = .success(())) {
         self.log = log
         self.heldKey = heldKey
         self.recoverResult = recoverResult
+        self.wrapResult = wrapResult
     }
 
     func heldGroupKeyVersion(forClick clickID: UUID) async throws -> GroupKeyVersionRef? {
@@ -44,6 +48,7 @@ private final class FakeCrossClickCrypto: CrossClickOptInCrypto, @unchecked Send
     func wrapRecoveredContentKey(personID: UUID, contentKey: SymmetricKey, intoGroupKeyVersion groupKeyVersion: GroupKeyVersionRef) async throws {
         log.append(.wrap)
         wrappedUnderVersionID = groupKeyVersion.versionID
+        try wrapResult.get()
     }
 }
 
@@ -99,9 +104,9 @@ final class OptInChildModelTests: XCTestCase {
             clickStamp: FakeOptInClickStamp(source: source))
     }
 
-    // MARK: - Happy path: recover → opt_in → wrap, in order, NO approve
+    // MARK: - Happy path: recover → wrap → opt_in, in order, NO approve
 
-    func test_optIn_runsRecoverThenOptInThenWrap_noApprove() async {
+    func test_optIn_runsRecoverThenWrapThenOptIn_noApprove() async {
         let log = CrossClickCallLog()
         let crypto = FakeCrossClickCrypto(log: log, heldKey: heldVersion())
         let api = FakeGuardianOptInApi(log: log)
@@ -110,9 +115,10 @@ final class OptInChildModelTests: XCTestCase {
 
         await model.optInSelectedChild()
 
-        // Order: held-key check, recover from source, opt_in (pending), wrap under target. NO approve
-        // anywhere — approve is not even on the seam the model holds.
-        XCTAssertEqual(log.calls, [.heldKey, .recover, .optIn, .wrap])
+        // Order: held-key check, recover from source, WRAP under target, THEN opt_in (pending). The wrap
+        // lands before the opt-in so no approvable opt-in can exist without its decryptable group wrap.
+        // NO approve anywhere — approve is not even on the seam the model holds.
+        XCTAssertEqual(log.calls, [.heldKey, .recover, .wrap, .optIn])
         XCTAssertTrue(model.didOptIn)
         XCTAssertNil(model.failure)
         // The opt-in is on the TARGET Click for the selected child.
@@ -188,9 +194,29 @@ final class OptInChildModelTests: XCTestCase {
         XCTAssertNil(api.optedInPerson)
     }
 
-    // MARK: - Fail loud: the opt_in RPC fails → no wrap
+    // MARK: - Fail loud: the wrap fails → opt_in is NEVER called
 
-    func test_optIn_optInRpcFails_failsLoud_noWrap() async {
+    func test_optIn_wrapFails_failsLoud_neverOptsIn() async {
+        let log = CrossClickCallLog()
+        let crypto = FakeCrossClickCrypto(
+            log: log, heldKey: heldVersion(),
+            wrapResult: .failure(NSError(domain: "wrap", code: 1)))
+        let api = FakeGuardianOptInApi(log: log)
+        let model = makeModel(log: log, crypto: crypto, api: api, source: UUID(), children: [makeChild()])
+
+        await model.optInSelectedChild()
+
+        // held-key + recover + wrap ran; the wrap threw, so opt_in NEVER ran — no approvable opt-in can
+        // exist without its group wrap (the client-side invariant the reorder makes structural).
+        XCTAssertEqual(log.calls, [.heldKey, .recover, .wrap])
+        XCTAssertFalse(model.didOptIn)
+        XCTAssertNotNil(model.failure)
+        XCTAssertNil(api.optedInPerson, "a failed wrap must never opt the child in")
+    }
+
+    // MARK: - Fail loud: the opt_in RPC fails (after the wrap landed)
+
+    func test_optIn_optInRpcFails_failsLoud() async {
         let log = CrossClickCallLog()
         let crypto = FakeCrossClickCrypto(log: log, heldKey: heldVersion())
         let api = FakeGuardianOptInApi(log: log)
@@ -199,8 +225,9 @@ final class OptInChildModelTests: XCTestCase {
 
         await model.optInSelectedChild()
 
-        // held-key + recover + opt_in ran; opt_in threw, so wrap never ran.
-        XCTAssertEqual(log.calls, [.heldKey, .recover, .optIn])
+        // held-key + recover + wrap + opt_in ran; opt_in threw last. The wrap is already in place (an
+        // idempotent upsert), so a retry safely re-runs the same sequence.
+        XCTAssertEqual(log.calls, [.heldKey, .recover, .wrap, .optIn])
         XCTAssertFalse(model.didOptIn)
         XCTAssertNotNil(model.failure)
     }

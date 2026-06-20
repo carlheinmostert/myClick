@@ -89,7 +89,7 @@ struct OptInChildView: View {
             Section {
                 consentLine("Their face becomes recognisable to everyone in \(model.targetClickName).",
                             "Members' cameras will keep \(selectedName) visible instead of blurring them — that's the whole point of bringing them in.")
-                consentLine("Only this Click's members — and only on its premises.",
+                consentLine("Only this Click's members can recognise them.",
                             "No one outside \(model.targetClickName) can recognise them through this, and the server never sees their face.")
                 consentLine("You can opt them back out later, but it's forward-only.",
                             "New photos will blur them again within seconds. Photos already taken stay where they are — we can't reach into anyone's library.")
