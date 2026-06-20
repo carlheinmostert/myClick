@@ -301,6 +301,47 @@ final class AccountProvisionerTests: XCTestCase {
         XCTAssertEqual(stamp.activeClickID(forAccount: accountID), clickApi.returnedClickID)
     }
 
+    // MARK: - Shared create+distribute helper (the CreateClickView path)
+
+    /// The user-initiated `CreateClickView` flow and onboarding both go through
+    /// `createClickEstablishingGroupKey`. This proves a NON-family Click created that way is NOT
+    /// crypto-inert: it both calls `create_click` AND distributes the creator's group-key v1
+    /// wrapped to self (the sole initial member). Without this second step the Click would have a
+    /// `group_key_version` row but no `group_key_wrap`, and later admitting a member would fail
+    /// closed — the bug this method exists to prevent.
+    func test_createClickEstablishingGroupKey_nonFamily_createsClickAndDistributesKeyToSelf() async throws {
+        let (core, idStore, vaultStore, port) = try makeCoreWithPort()
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let clickApi = MockClickApi()
+        let stamp = MockClickStamp()
+        let provisioner = AccountProvisioner(
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, clickStamp: stamp)
+        let accountID = UUID()
+
+        let clickID = try await provisioner.createClickEstablishingGroupKey(
+            name: "New school Click", category: .school, accountID: accountID)
+
+        // create_click was called once, with the given (non-family) name + category.
+        XCTAssertEqual(clickID, clickApi.returnedClickID)
+        XCTAssertEqual(clickApi.calls.count, 1)
+        XCTAssertEqual(clickApi.calls.first, .init(name: "New school Click", category: .school))
+
+        // The creator's group-key v1 was distributed to exactly one member — self.
+        XCTAssertEqual(port.distributedGroupKeys.count, 1)
+        let dist = try XCTUnwrap(port.distributedGroupKeys.first)
+        XCTAssertEqual(dist.clickID, clickApi.returnedClickID)
+        XCTAssertEqual(dist.version, GroupKeyVersion.initialVersion) // v1
+        XCTAssertEqual(dist.memberWraps.count, 1)
+        XCTAssertEqual(dist.memberWraps.first?.accountID, accountID)
+        XCTAssertFalse(try XCTUnwrap(dist.memberWraps.first?.wrappedGroupKeyBase64).isEmpty)
+
+        // It deliberately does NOT stamp the active Click — creating a non-family Click must not
+        // move the camera's recognition roster (CreateClickView's "recognition context untouched").
+        XCTAssertNil(stamp.activeClickID(forAccount: accountID))
+    }
+
     /// (e) `create_click` SUCCEEDS but the group-key distribution THROWS — the error PROPAGATES
     ///     (fail-loud, not swallowed) and the account is left UN-stamped, so the failure is never
     ///     silently committed and the next sign-in retries.
