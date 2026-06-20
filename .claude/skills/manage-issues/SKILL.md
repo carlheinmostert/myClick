@@ -25,6 +25,7 @@ The first argument selects the mode (default is the sweep):
 - **sweep** (default) — `/manage-issues [owner/repo]` runs the unattended state machine. **Never merges.**
 - **dry-run** — `/manage-issues dry-run [owner/repo]` runs the full read + decide pass but makes **no state changes**: instead of acting, it posts/refreshes a "what I'd do" proposal comment on each issue (see [Dry run](#dry-run)). Safe to run as often as you like.
 - **merge** — `/manage-issues merge [owner/repo]` runs the sweep *with merge authorised* (see [Merge mode](#merge-mode)). Merges the **To-merge** queue — every `awaiting-merge` PR that's CI-green + cleanly mergeable (drag a card to **Hold** to exclude one). Add **`cascade`** (`/manage-issues merge cascade [repo]`) to run a **merge train** — keep merging the ready set, re-evaluating after each round, until the queue drains or only Carl-blocked PRs remain.
+- **cloud** — `/manage-issues cloud [owner/repo]` runs the sweep tuned for an **unattended, headless (Linux / no-Xcode) environment** — e.g. a cloud Routine while Carl is offline. A preset, not a magic switch: **building auto-detected off** (no macOS toolchain → never compiles/tests/validates, never claims it did), **never merges**, code lands only as **draft PRs** marked "unbuilt — needs Mac build", and any card that can only progress with a build is routed out of **Go** to **Backlog** / **Needs you** with a "needs Mac build/validation" note. Add **`cascade`** (`/manage-issues cloud cascade`) to run **run-until-dry**. See [Cloud mode](#cloud-mode).
 - **init** — `/manage-issues init [owner/repo]` reconciles a repo to the desired state. Runbook: [`init.md`](init.md). Run once per repo before sweeping.
 
 ## Non-negotiable safety rules
@@ -159,7 +160,7 @@ Only on an **understood repo**. Every mutation below is performed by a sub-agent
 1. **Read conventions** (`CLAUDE.md`/`AGENTS.md`): integration branch (TrainMe = `staging`, else default), branch prefixes (`fix/`/`feat/`), test/lint, review-before-merge zones. (Read-only.)
 2. **Delegate coding** to a worktree-isolated sub-agent (repo-relative paths only). First act: set `status:building`, remove other `status:` labels. Branch from the integration branch (`feedback_branch_sub_agent_from_staging`); code, test, commit, push; flip `status:building` → `status:awaiting-pr`; **do not open the PR yet**.
 3. **Parent verify (read-only):** real diff, conflict-marker scan (`gotcha_test_scripts_index_cascade` — must be 0), migration sanity. Worktree Dart builds emit false-positive URI/analyzer errors (no `flutter pub get`) — environment noise, not a regression. Empty/bogus → re-delegate or escalate.
-4. **Delegate closeout:** open a PR targeting the integration branch with **`Refs #N`** (not `Fixes #N` — merge must not auto-close; validation closes). Add `ios-impact` if it touched Dart/Swift/`pubspec`. Flag any review-before-merge zone in the PR body. Then assign **Carl**, set `status:awaiting-merge`, remove `status:awaiting-pr`, post the **single** consolidated comment with the PR link. Never merge.
+4. **Delegate closeout:** open a **ready (non-draft) PR — never `--draft`** (the design/fix was already approved at the `/go` gate, so the PR enters `awaiting-merge` ready to merge) targeting the **integration branch from config (`integrationBranch`), never the default branch**, with **`Refs #N`** (not `Fixes #N` — merge must not auto-close; validation closes). Add `ios-impact` if it touched Dart/Swift/`pubspec`. Flag any review-before-merge zone in the PR body. Then assign **Carl**, set `status:awaiting-merge`, remove `status:awaiting-pr`, post the **single** consolidated comment with the PR link. Never merge.
 5. **Parent verify (read-only):** PR open against the integration branch, labels right, issue `status:awaiting-merge` + assigned to Carl, comment carries the marker.
 
 Build can't complete → remove `status:building`, `help wanted`, assign Carl, comment what blocked it.
@@ -218,6 +219,21 @@ Subject: `manage-issues — {repo}: {N} merged, {M} waiting on you`. Body (plain
 - **Now waiting for you to test** — issues moved to validation, with where to test (web URL / "build to phone — build N").
 - **Blocked on you** — each remaining PR + the one reason it's stuck (`/go` / conflict / failing CI / decision).
 - The board link.
+
+## Cloud mode
+
+`cloud` runs the sweep for an **unattended, headless environment** (a Linux cloud Routine with no macOS/Xcode — e.g. Carl offline on a plane). It is a **preset over two real, orthogonal constraints**, not a magic flag:
+
+- **Build capability — auto-detected, off.** If no macOS/Xcode toolchain is present (`xcodebuild` absent), the iOS app / RecognitionKit / bench **cannot be compiled, tested, or validated**. Detect this and never attempt it; **never claim anything builds or passes**. This holds even without the `cloud` keyword — a headless run physically can't build, so it must fail safe.
+- **Merge policy — off.** Like the default sweep, cloud **never merges, never promotes, never force-pushes**. Code lands only as **draft PRs** targeting the integration branch, titled/labelled **"unbuilt — needs Mac build + validation"**, documenting every unverified assumption.
+
+So cloud does the **management half**: triage, classify, route, de-dup, enrich, grill, spec, draft issues — and, for small fully-specified cards, write code as a draft PR. Default to **organising over building**: an unvalidated PR is worth less than a clean board with a sharp Needs-you lane.
+
+**Build wall (the load-bearing rule).** Any card that can only progress with an iOS build/test must **not stay in Go** — route it to **Backlog** or **Needs you** with a "needs Mac build/validation" comment (`feedback_unbuildable_go_cards_route_to_true_lane`). In cloud, *every* iOS build-gated card hits this wall.
+
+**Cascade in cloud.** `/manage-issues cloud cascade` is the **run-until-dry** loop — but where `merge cascade` is a *merge train*, **cloud cascade recurses the pipeline up to but not through the merge gate**: keep triaging/routing/drafting until no actionable card remains, parking everything (drafts + Needs-you) for Carl. Same fixpoint shape and hard max-iteration backstop as the merge train; it just never merges. (Cascade is the depth axis; merge-policy is a separate axis — cloud sets the latter to off.)
+
+**Landing summary (mandatory).** A cloud run is only as useful as the report Carl lands to. At the end, create one tracking issue **"Manage-issues sweep — {date}"** (or refresh the open one) listing, scannably: what was triaged/routed; **every Needs-you card + the exact decision it needs from him**; and **every card parked for Mac build**. Be **loud about what was deliberately skipped** — a cloud sweep that quietly stops reads as a failure (`feedback_no_silent_fallbacks`). The email brief still sends if configured; this tracking issue is the phone-readable landing page.
 
 ## Dry run
 

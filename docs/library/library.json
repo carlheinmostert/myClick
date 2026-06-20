@@ -1,0 +1,419 @@
+{
+  "title": "myClick Library",
+  "subtitle": "Every document, in one place. The home for everything we write.",
+  "footer": "Generated from docs/library/library.json by scripts/build-library.py. Add a new document by adding one line to the manifest, then re-run the generator.",
+  "groups": [
+    {
+      "title": "Start here",
+      "blurb": "The big-picture documents. Read these first.",
+      "items": [
+        {
+          "file": "docs/myClick_founding_brief.md",
+          "title": "Founding brief",
+          "desc": "The comprehensive brief to Cat — product, the Click-as-primitive model, schools-as-v1 thesis, equity, timeline, risks. The single source of truth.",
+          "pdf": "docs/myClick_founding_brief_v2.4.pdf"
+        },
+        {
+          "file": "docs/myClick_competitive_landscape.md",
+          "title": "Competitive landscape",
+          "desc": "Premise validation and the competitor scan, prepared alongside the founding brief for Cat's review.",
+          "pdf": "docs/myClick_competitive_landscape.pdf"
+        },
+        {
+          "file": "README.md",
+          "title": "Repo README",
+          "desc": "The short orientation note at the root of the repository."
+        },
+        {
+          "file": "docs/SESSION-2026-05-27.md",
+          "title": "Origin session notes",
+          "desc": "The evening handover from the two design sessions where myClick was conceived (2026-05-27)."
+        },
+        {
+          "file": "backlog.md",
+          "title": "Backlog",
+          "desc": "The running list of ideas, features, and open threads not yet scheduled."
+        }
+      ]
+    },
+    {
+      "title": "Brand & voice",
+      "blurb": "How myClick speaks.",
+      "items": [
+        {
+          "file": "docs/copy-guide.md",
+          "title": "Copy guide",
+          "desc": "The locked voice and copy rules — plain English, slightly warm, honest about limits.",
+          "pdf": "docs/copy-guide_v1.0.pdf"
+        }
+      ]
+    },
+    {
+      "title": "Product & UX",
+      "blurb": "What the app is and how it feels.",
+      "items": [
+        {
+          "file": "docs/v1-ux-spec.md",
+          "title": "v1 UX specification",
+          "desc": "The consolidated v1.0 user-experience spec from the front-end design grilling."
+        },
+        {
+          "file": "docs/device-feedback-stack.md",
+          "title": "Device feedback stack",
+          "desc": "Running stack of Carl's on-device testing feedback for the enrolment wave (and beyond), captured to roll out in one batch. Each item: the feedback, why, a proposed UI + wording, and status.",
+          "badge": "live"
+        },
+        {
+          "file": "docs/mockups/v1-screens.html",
+          "title": "Screen mockups",
+          "desc": "Interactive HTML mockups of the v1 screens."
+        },
+        {
+          "file": "docs/mockups/v1-screens-notes.md",
+          "title": "Mockup decisions log",
+          "desc": "The autonomous decisions made while building the v1 screen mockups."
+        },
+        {
+          "file": "docs/myclick-streaming.md",
+          "title": "myClick Streaming",
+          "desc": "(formerly Guardian Photo Streaming) Post-v1.0 parent-side feature concept (prepared for Cat, 2026-06-07): obscured photos of your child stream back into a private, end-to-end-encrypted in-app gallery. The two consents (recognition vs distribution), the blur-and-deliver photo rule, crypto-shred retention, and the parent subscription model — Responsible Convenience.",
+          "pdf": "docs/myClick_streaming.pdf",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/mockups/light-table-mockup.html",
+          "title": "Light Table mockup",
+          "desc": "Throwaway interactive prototype of the Light Table review surface (issue #153): the activation animation (backlight on, film lays down, plate lifts), negative-trim filmstrip, grease-pencil keep stamp, cut-and-shred discard terminating at the table edge, paging, and switch-off. Browser approximation of choreography and feel, not pixel-true SwiftUI.",
+          "badge": "prototype"
+        }
+      ]
+    },
+    {
+      "title": "How it works",
+      "blurb": "Explainers and diagrams of the on-device pipeline.",
+      "items": [
+        {
+          "file": "docs/recognition-detection-pipeline.md",
+          "title": "How myClick sees faces",
+          "desc": "The on-device detection and recognition pipeline, end to end, with hand-drawn diagrams.",
+          "badge": "recovered"
+        },
+        {
+          "file": "docs/recognition-techniques-to-consider.md",
+          "title": "Techniques to consider",
+          "desc": "A working note (2026-06-17) on where the detection/recognition pipeline is strong and what is worth adding next, framed by the fail-closed asymmetry (a missed face leaks; over-blur is safe). Ranked: finish landmark alignment, fill the dual-engine seam (YuNet/SCRFD), quality-gate the embedder, and the children-specific accuracy question (child-vs-child false-accept validation, AdaFace as the upgrade target). Plus what NOT to add (liveness, body re-ID, cloud).",
+          "badge": "note"
+        },
+        {
+          "file": "docs/explainers/detection-tiling-explainer.html",
+          "title": "Detection tiling & ratio",
+          "desc": "Interactive simulator of tiled face detection and the minFaceRatioInTile floor (test case 8). Drag the grid and floor sliders and watch faces turn green when they're kept (obscured) or red when the floor throws them away (a face left unobscured — the risk). Dark house style; calibrated to the real bench result."
+        },
+        {
+          "file": "docs/disk-lifecycle-dataflow.html",
+          "title": "Disk lifecycle & data-flow",
+          "desc": "Where the unobscured frame actually lives, across both capture pipelines — colour-coded green for in-RAM (safe, never persists) and red for on-disk, with the one cleartext raw-original-on-disk box flagged as the crux. Interactive, hover any node."
+        },
+        {
+          "file": "docs/diagrams/explainer-diagrams.html",
+          "title": "Bench vs app — what's shared",
+          "desc": "Interactive flow diagram contrasting TODAY (the recognition pipeline duplicated per caller around a shared core — red, drift-prone) with the TARGET (one shared recognise() pipeline both the app and the bench call — green, no drift). The shared RecognitionKit core is the gold anchor in both."
+        },
+        {
+          "file": "docs/research/2026-06-11-wwdc26-face-ml-impact.md",
+          "title": "WWDC 2026 — face-ML impact",
+          "desc": "Research (2026-06-11, post-keynote): what WWDC 2026 means for the face pipeline. No Apple face-embedding API (we keep owning the model), current CoreML MobileFaceNet safe on iOS 27, Core AI as the likely runtime for a future embedder, one new segmentation tool, no new face-tracking primitives.",
+          "badge": "research"
+        },
+        {
+          "file": "docs/diagrams/post-shutter-pipeline.html",
+          "title": "Post-shutter pipeline",
+          "desc": "Interactive walkthrough of everything after the shutter press — the numbered activity flow colour-split into the synchronous/instant path (gold: cue + tray placeholder + compressed capture) and the asynchronous heavy path (blue: decode, recognise on the serial Neural-Engine actor, obscure ONCE and reuse the render for both pocket and thumbnail), with the permit gate as the backpressure boundary now capped at 3 concurrent captures. The green write path persists per-item sealed sidecars (ADR-0008: orig/render/thumb blobs + a meta.enc commit marker) off the main actor and concurrently — the old serial single-writer is gone — then frees the original. Three destinations: on-screen, encrypted disk, Apple Photos (the one thing that leaves the device). Hover any step or connector for a plain-English explanation with every acronym spelled out."
+        },
+        {
+          "file": "docs/diagrams/enrolment-idempotency.html",
+          "title": "Enrolment-write idempotency",
+          "desc": "How the non-atomic enrolment write (create person → store templates → wrap keys → opt-in → approve) is made resumable and retry-safe: the phone owns the person id, so every step is idempotent and a retry re-enters the same person instead of minting a duplicate. The roster only reads APPROVED people, so a partial write sits harmlessly outside the recognition boundary — the same pending-vs-approved gate as school consent (ADR-0010)."
+        },
+        {
+          "file": "docs/diagrams/myclick-streaming-pipeline.html",
+          "title": "myClick Streaming pipeline",
+          "desc": "The blind-relay E2EE data flow for myClick Streaming (draft, post-v1.0): capture -> recognise+blur (the two-version rule) -> encrypt under the Click group key -> a relay that holds no key and cannot read the blob (gates download by consent + subscription, crypto-shreds on a TTL) -> decrypt only on a guardian's device into a private gallery. Colour axis: green = readable plaintext (device-only), blue = encrypted ciphertext (in transit / server-blind), with the encryption boundary drawn structurally too.",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/diagrams/myclick-streaming-storage-delivery.html",
+          "title": "myClick Streaming — storage & delivery",
+          "desc": "The proposed server relay layer (draft, post-v1.0): one encrypted blob in object storage plus a metadata row; the app server gates entitlement (guardian + distribution consent + subscription) and issues a cacheable URL but is never on the byte path and holds no key; CDN edge fan-out, one blob to many guardians; crypto-shred on a TTL. Drawn as data plane (solid, ciphertext bytes) vs control plane (dashed, metadata + entitlement); green = plaintext on-device, blue = ciphertext / server-side.",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/diagrams/myclick-build-roadmap.html",
+          "title": "myClick build roadmap",
+          "desc": "The risk-first v1.0 build sequence in implementation-plan spec order (Carl's decision 2026-06-18: full social stack in spec order). Three phase-bands: the camera that sees faces (Slices 1, 1.5 — built); the Click / v1.0 social foundation (Slices 2-7 — backend, crypto, Clicks + group keys, premises, Mode B, billing — next); and beyond v1.0 (Later + myClick Streaming, gated on the social foundation). Colour encodes build status."
+        },
+        {
+          "file": "docs/diagrams/integration-plan.html",
+          "title": "Backend integration plan",
+          "desc": "How the merged backend + crypto core wire into the camera — today-vs-target, the four seams, and the five-slice build ladder."
+        }
+      ]
+    },
+    {
+      "title": "Architecture & data model",
+      "blurb": "The nouns, the storage, the encryption.",
+      "items": [
+        {
+          "file": "docs/data-model.md",
+          "title": "Data model & RPC surface",
+          "desc": "The v1 data model and the SECURITY DEFINER RPC surface."
+        },
+        {
+          "file": "docs/data-model-diagrams.html",
+          "title": "Data model diagrams",
+          "desc": "The locked data model in 12 interactive diagrams — core entities, co-parent and age-16-handover object models, the crypto key-wrapping chain, premises, commercial entities, the RPC surface and access control. Dark house style with entities colour-coded by class (gold = crypto key artifacts, green = private/sensitive, blue = reused from homefit, warm = new/proposed); pan/zoom each diagram, hover any entity."
+        },
+        {
+          "file": "docs/protocol/roster-encryption.md",
+          "title": "Roster encryption at rest",
+          "desc": "How the recognition roster is encrypted on disk."
+        }
+      ]
+    },
+    {
+      "title": "Decisions (ADRs)",
+      "blurb": "Architecture decision records — what we chose and why.",
+      "items": [
+        {
+          "file": "docs/adr/0001-review-zoom-uiscrollview-native-markers.md",
+          "title": "ADR 0001 — Review-screen zoom",
+          "desc": "UIScrollView with native marker subviews for review-screen zoom."
+        },
+        {
+          "file": "docs/adr/0002-orientation-aware-camera-capture.md",
+          "title": "ADR 0002 — Orientation-aware capture",
+          "desc": "Portrait + landscape orientation handling in the camera."
+        },
+        {
+          "file": "docs/adr/0003-open-source-posture-private-working-public-mirror.md",
+          "title": "ADR 0003 — Open-source posture",
+          "desc": "Private working repo, public code mirror."
+        },
+        {
+          "file": "docs/adr/0004-transient-in-memory-capture-quality-snapshot.md",
+          "title": "ADR 0004 — Transient quality snapshot",
+          "desc": "In-memory-only capture-quality calibration, no image retention."
+        },
+        {
+          "file": "docs/adr/0005-capture-on-disk-posture.md",
+          "title": "ADR 0005 — Capture on-disk posture",
+          "desc": "“No recoverable cleartext original” replaces “originals never touch disk.”"
+        },
+        {
+          "file": "docs/adr/0006-on-device-encrypted-store-lanes-and-persistence.md",
+          "title": "ADR 0006 — On-device encrypted store",
+          "desc": "One lane-based encrypted store (scratch / pocket / stream) for on-disk originals, extending ADR-0005. Device-bound keys, the persistent Light Table pocket, the switch-off commit, and bounded-with-a-nudge retention. Subsumes #105; unblocks the Light Table (#153)."
+        },
+        {
+          "file": "docs/adr/0007-encrypted-face-crop-sidecar.md",
+          "title": "ADR 0007 — Encrypted face-crop sidecar",
+          "desc": "Each owned enrolment capture stores its tight aligned matcher crop as an encrypted, device-only, default-on sidecar — crypto-shredded with its capture; owner display and re-embed-on-model-upgrade are the only uses. Revises the embeddings-only-persisted-biometric claim (PROTOCOL.md §4.8)."
+        },
+        {
+          "file": "docs/adr/0008-pocket-metadata-per-item-sidecars.md",
+          "title": "ADR-0008: Pocket metadata as per-item sealed sidecars",
+          "desc": "Retires the monolithic store journal in favour of one sealed metadata sidecar per item (`<id>.meta.enc`), so pocket writes never contend and the serial write bottleneck (#247) is gone. Same keys, same crypto-shred; amends ADR-0006 and PROTOCOL §8.8/§8.9."
+        },
+        {
+          "file": "docs/adr/0009-front-camera-preview-only-mirroring-and-enrolment-quality-instrumentation.md",
+          "title": "ADR 0009 — Front-camera preview-only mirroring + enrolment-quality instrumentation",
+          "desc": "Front camera now mirrors only the live PREVIEW; stored/embedded frames (Mode-A still, enrolment crop/embedding/sidecar/snapshot) are TRUE orientation, produced by flip-then-re-detect. Forward-only: existing front-camera enrolments are stale and need re-enrolment (a flip is not a MobileFaceNet isometry). Supersedes the front-camera mirror of ADR-0002. Adds dev-only enrolment-quality instrumentation (per-capture eyesAligned, SetQuality.cohesion) — gate deferred until calibrated on post-#287 bench data. PROTOCOL.md unchanged. #287/#282, PR #289."
+        },
+        {
+          "file": "docs/adr/0010-enrolment-write-idempotency-resumable-partial-failure-safe-writes.md",
+          "title": "ADR 0010 — Enrolment write idempotency (phone-owned person id)",
+          "desc": "The enrolment backend write is a non-atomic sequence of RPCs; a partial failure left an ORPHAN person and a retry minted a DUPLICATE (observed on device). Fix: the PHONE owns the person id and create_person becomes idempotent on it (create-or-resume, guardian-gated against hijack), which — since every other step is already idempotent on the person id — makes the whole write resumable and retry-safe. Two shaping facts: the roster is gated on the APPROVED opt-in (the last step), so a half-written person is invisible to recognition (benign blast radius), and create_person was the ONLY non-idempotent step. Cleanup sweep deferred to the read-RPC work (#320). Future hardening (not built): atomic make-live RPC; model-upgrade re-embed versioning. create_person signature change + Swift caller update; local reconcilePersonID becomes unnecessary. PROTOCOL §4.9 + data-model §7.3/§7.5 updated."
+        },
+        {
+          "file": "docs/adr/0011-click-membership-key-distribution-rides-on-admin-admission.md",
+          "title": "ADR 0011 — Click membership key distribution rides on admin admission",
+          "desc": "Building the Clicks invite/join slice, the first plan made join_click mint an ACTIVE member immediately (a frictionless auto-join — decision D4). Grounding the cross-Click child opt-in showed this CONTRADICTS the locked protocol: PROTOCOL.md §6.2 says a new member's group key can only be handed over by an admin's device, riding on the admin-approval step. An auto-joined member is active in the DB but holds NO key — crypto-inert: cannot decrypt the roster or wrap a child in. Realign to the protocol: join is PENDING, an admin ADMITS the member, and admission distributes the group key (join_click reverts to state='pending', reversing D4) — so 'active' always means 'keyed'. The cross-Click opt-in recovers the child's content key ON-DEVICE from the guardian's family-Click roster (unwrap the family group-wrap, re-wrap under the target Click's key — PROTOCOL §6.3, no new RPC), runs only AFTER the guardian is admitted, and a separate admin approves (guardian ≠ admin, no inline auto-approve unlike the family case of ADR-0010). The protocol is UNCHANGED — this realigns the build to it. Adds a pending-members read + admit action; corrects the slice spec's §8 crypto flow. Lesson: protocol spec first, code second."
+        }
+      ]
+    },
+    {
+      "title": "Specs & plans",
+      "blurb": "Engineering design specs and implementation plans.",
+      "items": [
+        {
+          "file": "docs/implementation-plan.md",
+          "title": "Implementation plan & tracker",
+          "desc": "The living, cross-session source of truth for build progress."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-05-28-recognition-spike-design.md",
+          "title": "Spec — Recognition spike",
+          "desc": "Slice 1: the local on-device recognition spike design."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-05-29-rigorous-capture-pipeline-design.md",
+          "title": "Spec — Rigorous capture pipeline",
+          "desc": "Slice 1.5: the upgraded shutter path."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-05-29-review-screen-design.md",
+          "title": "Spec — Review screen",
+          "desc": "The human-backstop review screen (Slice 1.5, step B)."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-05-29-review-manual-face-capture-design.md",
+          "title": "Spec — Manual face capture",
+          "desc": "Pinch-zoom + tap-to-reverse-detect on the review screen."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-05-29-head-cutout-obscuring-design.md",
+          "title": "Spec — Head-cutout obscuring",
+          "desc": "Moving obscuring from a rectangle to a head cutout."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-04-bench-feedback-collaboration-design.md",
+          "title": "Spec — Bench feedback & collaboration",
+          "desc": "Turning the test bench into a two-way feedback tool."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-08-enrolment-coverage-variants-and-progressive-recognition-design.md",
+          "title": "Spec — Enrolment (the consolidated spec)",
+          "desc": "THE single source of truth for enrolment. Coverage grid (angle x variant), head-roll / parent-orbit, the capture-quality score, best-of-window harvest, subject-only capture, sunglasses on a stricter trust tier, progressive learning from review-screen corrections, the data model, privacy posture, and device-test plan. Folds in the former Guided-enrolment and Capture-quality specs. With UI mockups.",
+          "badge": "consolidated"
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-09-light-table-static-surface-design.md",
+          "title": "Spec — Light Table (slice 1, static surface)",
+          "desc": "Design for the first slice of the visible Light Table (#153): the persistent pocket-backed review surface — light-switch persistence vs Develop-to-Photos, 2-axis keep/cut-shred/page gestures, negative-trim film frame, frosted live-viewfinder backdrop, shred undo window. Static (motion + polish are slices 2-3). Builds on ADR-0006."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-19-clicks-see-create-invite-design.md",
+          "title": "Spec — Clicks slice 1 (see, create & invite)",
+          "desc": "Design for the first Clicks slice: create Clicks, invite people via a two-link app-link invite, join as members, opt an already-enrolled child in, admin approves, child enters the Click's end-to-end-encrypted roster. Adds the read foundation (list-my-clicks / list-members) and a durable revocable invite; camera recognition stays unchanged. Grounds the build in the locked v1-ux-spec and data-model."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-05-28-recognition-spike.md",
+          "title": "Plan — Recognition spike",
+          "desc": "Implementation plan for Slice 1."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-05-29-review-screen.md",
+          "title": "Plan — Review screen",
+          "desc": "Implementation plan for the review screen (Slice 1.5, step B)."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-04-bench-feedback-collaboration.md",
+          "title": "Plan — Bench feedback & collaboration",
+          "desc": "Implementation plan for the bench feedback tool."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-08-encrypted-pocket-store-foundation.md",
+          "title": "Plan — Encrypted pocket store (foundation)",
+          "desc": "Test-first build plan for the headless encrypted pocket store (ADR-0006): device-bound Keychain key, AES-GCM blobs, the encrypted journal, crypto-shred, the idempotent switch-off commit, and launch reconciliation. Foundation for the Light Table (#153); no UI."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-09-light-table-static-surface.md",
+          "title": "Plan — Light Table (slice 1, static surface)",
+          "desc": "Build plan for the visible Light Table slice 1 (#153): a TDD core (LightTableSession + two store methods) and a device-QA'd SwiftUI surface (negative-trim plate, frosted backdrop, 2-axis gestures, light-switch persistence, Develop-to-Photos, shred undo window). Static; motion + polish are slices 2-3."
+        },
+        {
+          "file": "docs/research/2026-06-11-wwdc26-beta-test-plan.md",
+          "title": "WWDC26 beta test plan",
+          "desc": "Turns the WWDC26 research verdicts into six testable workstreams across the iOS 27 beta cycle (June-September 2026): camera launch APIs, Core AI next-embedder prototype, tap-to-segment, Flow B disk-posture audit, Liquid Glass, and the child-safety APIs. Phased, with exit criteria and decision points."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-19-clicks-backend-foundation.md",
+          "title": "Plan — Clicks backend foundation (slice 1, plan 1 of 4)",
+          "desc": "Implementation plan for the Clicks read foundation + durable invite: one additive migration (0016) adding list_my_clicks + peek_invite reads and a durable, revocable, redemption-tracked invite table (create_invite/join_click rewritten to use it; revoke_invite). join_click mints active membership. Bite-sized, verified via the Supabase MCP on the staging branch. First of four plans for the see/create/invite slice."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-19-clicks-ios-browse.md",
+          "title": "Plan — Clicks iOS browse (slice 1, plan 2 of 4)",
+          "desc": "Implementation plan for the iOS Clicks list / create-a-Click (family/school/peer, mint-with-default) / Click detail (inline rename, type, member count) screens, built on Plan 1's list_my_clicks read. New Clicks/ feature folder + ApiClient wrappers + a unit-testable model; replaces the #71 'coming soon' chip. Member list with names deferred (account-identity gap); recognition unchanged. Second of four plans."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-19-clicks-invite-join.md",
+          "title": "Plan — Clicks invite & join (slice 1, plan 3 of 4)",
+          "desc": "Implementation plan for invite generation + the two-link myclick://join?code= deep-link + the join screen: an InviteLinks helper (build/parse/share), a JoinView + JoinViewModel (peek -> preview -> join, signed-in-gated), the onOpenURL join branch, and the Click-detail Invite section (createInvite -> ShareLink -> revoke). Membership only; per-child opt-in + crypto wrap + approval are Plan 4. Unit + rig verified. Third of four plans."
+        }
+      ]
+    },
+    {
+      "title": "Process & archive",
+      "blurb": "Working process and deprecated documents.",
+      "items": [
+        {
+          "file": "docs/publish-to-mirror.md",
+          "title": "Publishing to the mirror",
+          "desc": "How code flows from the private working repo to the public mirror (ADR-0003)."
+        },
+        {
+          "file": "docs/CHECKPOINT_2026-06-08-light-table-pocket.md",
+          "title": "Checkpoint — Light Table pocket built",
+          "desc": "Autonomous overnight session record (2026-06-08): the Light Table's encrypted pocket taken from spec to built, tested foundation (ADR-0006, plan, PR #170, 27/27 tests). Decision log, honest limitations, and what's next."
+        },
+        {
+          "file": "docs/HANDOVER_2026-06-17_recognition-bench-mirror.md",
+          "title": "Handover — recognition-bench deep-dive + front-camera mirror bug; CI saga resolved (2026-06-17)",
+          "desc": "Fresh-session handover (2026-06-17, recognition-quality deep-dive): the bench was rebuilt on the directed-capture roster and a multi-layer CI breakage was resolved (PR #275 — dormant-camera-under-XCTest + serialized run + a deterministic drainMain sentinel; and PR #273 — pose-score + eyesAligned alignment-quality telemetry; staging green, CI serialized pending #280). Findings: lauren is the only weak enrollee, and per-capture quality does NOT predict recognition — set COHESION does (lauren bare 0.26 / New look 0.51 / cross 0.26; Carl 0.66, Cat 0.48); the cohesive New look lifted her; 'Member 0B8E' is a duplicate enrolment of Carl; 36% of bench faces fall back to the unaligned crop on group/distant shots (#274); and the front camera mirrors enrolment frames (#287) though the matcher tolerates the flip. Sets the next-session queue: #287 (mirror preview only, store/embed true) -> #274 (crop fallback) -> #282 (enrolment quality gate: cohesion + alignment) -> #280 (re-enable parallel CI)."
+        },
+        {
+          "file": "docs/HANDOVER_2026-06-17_floating-pill-wave.md",
+          "title": "Handover — floating-tool-pill wave merged to staging (2026-06-17)",
+          "desc": "Fresh-session handover (2026-06-17): the merged-toolbar + tool-card + Light Table loupe/strip overhaul (the AH1-AH34 feedback wave, builds ~461-498) is merged to staging via PR #278 (a build off staging stamps ~509), device-confirmed through build 498. What landed: the status HUD and tool pill fused into one free-floating bar (per-surface + per-orientation memory); fixed floating People/Clicks/Settings nav chips below the pill so it can't get trapped under chrome; a single-source ToggleSpec tool card; and a Light Table loupe/strip that now renders names + markers on both surfaces (FaceRecord gains a persisted id + name), tap-locates strip placement, clears identity on blur, and makes the strip interactive without zooming (tap-to-identify/place in place, double-tap to zoom). Open feel items: AH26 (#276 loupe in-place shred — must be drag-progress-driven, failed 3x) and AH28 (#277 handle-haptic on touch-down without the tap-starving zero-distance gesture). Blockers/debt: the sim is unrunnable (#272 sidecar keychain -34018 on eager viewfinder mount), the CI gate is flaky (restored enrolment/imaging tests fail intermittently with createImageAtIndex -62), and AH25/AH27's persisted FaceRecord id+name need a one-line PROTOCOL/data-model note at staging->main. Suite green (735 tests), all strip/loupe face actions run the same fail-closed re-obscure path.",
+          "badge": "live"
+        },
+        {
+          "file": "docs/HANDOVER_2026-06-15_burst-and-open-work.md",
+          "title": "Handover — burst overhaul merged; open issues + QA debt (2026-06-15)",
+          "desc": "Fresh-session handover (2026-06-15): the rapid-fire burst overhaul is merged to staging (PR #257) — the memory leak fixed (real cause: an id mismatch in ReviewQueue.resolve, NOT cpuBackedCopy), ADR-0008 per-item metadata sidecars, and 4 capture perf optimisations (~0.38s/save, ~711MB peak, device-verified; was 2.1GB -> Jetsam). Carries the whole Light Table wave. Lists the open issues this touched (#220/#255/#256 -> to-test, #247 resolved by sidecars, #166 NOT fixed) and the QA debt to pick up: the pill + viewfinder LANDSCAPE device tests, the burst on an iPhone-12 floor device, and the enrolment test-debt (EnrolmentModelTests CI-quarantined, the recognition bench, the device-only test plan). Plus the cpuBackedCopy-removal call and reusable tooling notes (xctrace, the homegrown memory probes)."
+        },
+        {
+          "file": "docs/HANDOFF_2026-06-09_light-table-strip-mechanics.md",
+          "title": "Handoff — Light Table strip mechanics (build 355)",
+          "desc": "Fresh-session handoff (2026-06-09): the Light Table is on build 355 (PR #195, pushed), mid-feedback-loop on the locked 'the film opens/closes for every entry and exit' model — keep closes the strip, cut shreds the WHOLE negative, take-back opens a gap to insert. Also: hand-driven gestures (the .highPriorityGesture pan fix), film-strip redesign, shutter async-serial fix, reopen fix, device-only layout fixes. Working agreement, deploy recipe, the simulator's hard limits, constraints, follow-ups, gotchas.",
+          "badge": "live"
+        },
+        {
+          "file": "docs/HANDOFF_2026-06-09_light-table-clothesline.md",
+          "title": "Handoff — Light Table clothesline",
+          "desc": "Fresh-session handoff (2026-06-09): the Light Table on build 329 — the next session's first task was the darkroom-clothesline redesign. Superseded by the build-355 strip-mechanics handoff.",
+          "badge": "deprecated"
+        },
+        {
+          "file": "docs/autonomous-build-log-2026-06-09.md",
+          "title": "Autonomous build log — enrolment slices",
+          "desc": "Autonomous overnight run (2026-06-09): building the consolidated enrolment spec slice by slice. Standing decisions, per-slice decision logs, the dials I picked, verification, and the status board. Everything as PRs for review — nothing auto-merged.",
+          "badge": "live"
+        },
+        {
+          "file": "docs/HANDOVER.md",
+          "title": "Original handover",
+          "desc": "The first session handover. Superseded by the founding brief.",
+          "badge": "deprecated"
+        },
+        {
+          "file": "docs/HANDOFF_2026-06-11_light-table-feel-waves.md",
+          "title": "Handoff 2026-06-11 — Light Table feel waves",
+          "desc": "Session handoff: builds 355 to 369 in one day — laser-curtain cut, splice-where-you-are, persistent strip order, the fly-in post-mortems, wave-4 harvest instructions, and Carl's numbered test list."
+        },
+        {
+          "file": "docs/HANDOFF_2026-06-11_enrolment-wave.md",
+          "title": "Handoff 2026-06-11 — Enrolment wave",
+          "desc": "Fresh-session handoff for Enrolment: the consolidated spec, the five built slices + feedback batch 1 (all on staging), every tunable dial awaiting device/bench validation, the feedback-stack working agreement with Carl, what is NOT built (b2 preview blur, Mode B lightroom), and the build/verify gotchas."
+        },
+        {
+          "file": "docs/HANDOFF_2026-06-14_burst-fix-and-tool-pill.md",
+          "title": "Handover brief — burst fix + tool pill (2026-06-14)",
+          "desc": "Fresh-session handoff (2026-06-14): two features built, suite-green (769 tests), both device-test-pending. The rapid-fire-with-a-face Jetsam crash fixed (build 444 — three stacked accumulators, the dominant one a GPU/IOSurface-backed obscured render now copied to heap), plus the floating tool pill (shred / manual obscure / develop / markers across viewfinder + Light Table strip + loupe) and two viewfinder fixes. Bundled on feat/floating-tool-pill @ 4ce3fd0; the A/B memory bench and landscape geometry are the unverified parts. Branch/worktree map and device-test checklist.",
+          "badge": "live"
+        }
+      ]
+    }
+  ]
+}

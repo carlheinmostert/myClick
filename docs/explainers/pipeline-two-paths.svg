@@ -1,67 +1,74 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 560" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="560" viewBox="0 0 820 560" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-label="Two paths: a fast single-pass live path and a thorough multi-pass still path, both feeding the same crop-embed-match kernel.">
   <defs>
-    <marker id="tp-arrow" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse">
-      <path d="M0,0 L7,3 L0,6 z" fill="#6b6f76"/>
+    <marker id="arr2" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L7,3 L0,6 Z" fill="#6b6f76"/>
     </marker>
   </defs>
 
-  <rect x="0.5" y="0.5" width="819" height="559" rx="14" fill="#ffffff" stroke="#d9dce1"/>
-  <text x="24" y="32" font-size="13" font-weight="600" fill="#6b6f76">The two paths</text>
+  <rect x="1" y="1" width="818" height="558" rx="14" fill="#ffffff" stroke="#d9dce1" stroke-width="1"/>
+  <text x="24" y="34" font-size="15" font-weight="700" fill="#1c1d21">Two paths, one kernel</text>
+  <text x="24" y="54" font-size="12" fill="#6b6f76">The live path keeps up with the camera; the still path can afford to be exhaustive. They share the same crop / embed / match.</text>
 
-  <!-- ===================== LEFT COLUMN: LIVE ===================== -->
-  <rect x="24" y="52" width="360" height="300" rx="12" fill="#fbfbfc" stroke="#d9dce1"/>
-  <text x="44" y="80" font-size="14" font-weight="600" fill="#1c1d21">Live viewfinder</text>
-  <text x="44" y="98" font-size="12" fill="#6b6f76">every frame, fast — single pass</text>
+  <!-- LEFT column: live -->
+  <rect x="24" y="76" width="356" height="298" rx="12" fill="#fbfbfc" stroke="#d9dce1"/>
+  <text x="40" y="100" font-size="13" font-weight="700" fill="#1c1d21">Live viewfinder</text>
+  <text x="40" y="118" font-size="11.5" fill="#6b6f76">every frame, fast</text>
 
-  <rect x="60" y="116" width="288" height="40" rx="8" fill="#e7edf4" stroke="#3d5a80"/>
-  <text x="204" y="141" font-size="12.5" fill="#1c1d21" text-anchor="middle">Single-pass detect (one Vision pass)</text>
-  <line x1="204" y1="156" x2="204" y2="184" stroke="#6b6f76" stroke-width="1.4" marker-end="url(#tp-arrow)"/>
+  <rect x="56" y="134" width="292" height="40" rx="8" fill="#ffffff" stroke="#d9dce1"/>
+  <text x="202" y="159" font-size="12" fill="#1c1d21" text-anchor="middle">single-pass detect (full frame only)</text>
+  <line x1="202" y1="174" x2="202" y2="194" stroke="#6b6f76" stroke-width="1.5" marker-end="url(#arr2)"/>
 
-  <rect x="60" y="186" width="288" height="40" rx="8" fill="#ffffff" stroke="#d9dce1"/>
-  <text x="204" y="211" font-size="12.5" fill="#1c1d21" text-anchor="middle">crop &#8594; align &#8594; embed &#8594; match</text>
-  <line x1="204" y1="226" x2="204" y2="254" stroke="#6b6f76" stroke-width="1.4" marker-end="url(#tp-arrow)"/>
+  <rect x="56" y="196" width="292" height="40" rx="8" fill="#e7edf4" stroke="#3d5a80"/>
+  <text x="202" y="221" font-size="12" font-weight="600" fill="#1c1d21" text-anchor="middle">crop / embed / match (shared kernel)</text>
+  <line x1="202" y1="236" x2="202" y2="256" stroke="#6b6f76" stroke-width="1.5" marker-end="url(#arr2)"/>
 
-  <rect x="60" y="256" width="288" height="40" rx="8" fill="#ffffff" stroke="#d9dce1"/>
-  <text x="204" y="281" font-size="12.5" fill="#1c1d21" text-anchor="middle">overlay names on the preview</text>
+  <rect x="56" y="258" width="292" height="40" rx="8" fill="#ffffff" stroke="#d9dce1"/>
+  <text x="202" y="283" font-size="12" fill="#1c1d21" text-anchor="middle">live overlay (names; nothing baked in)</text>
 
-  <text x="44" y="328" font-size="11.5" fill="#6b6f76">Fast enough to run on every preview frame.</text>
+  <text x="40" y="338" font-size="11" fill="#6b6f76">No tiles, no rotations, no second detector.</text>
+  <text x="40" y="356" font-size="11" fill="#6b6f76">Must finish inside one frame budget.</text>
 
-  <!-- ===================== RIGHT COLUMN: STILL ===================== -->
-  <rect x="436" y="52" width="360" height="300" rx="12" fill="#fbfbfc" stroke="#d9dce1"/>
-  <text x="456" y="80" font-size="14" font-weight="600" fill="#1c1d21">Post-shutter still</text>
-  <text x="456" y="98" font-size="12" fill="#6b6f76">once per photo, thorough — many passes</text>
+  <!-- RIGHT column: still -->
+  <rect x="440" y="76" width="356" height="380" rx="12" fill="#fbfbfc" stroke="#d9dce1"/>
+  <text x="456" y="100" font-size="13" font-weight="700" fill="#1c1d21">Post-shutter still</text>
+  <text x="456" y="118" font-size="11.5" fill="#6b6f76">once per photo, thorough</text>
 
-  <!-- recall passes -->
-  <rect x="472" y="112" width="288" height="116" rx="8" fill="#ffffff" stroke="#d9dce1"/>
-  <text x="486" y="130" font-size="11.5" font-weight="600" fill="#6b6f76">recall passes (unioned)</text>
-  <rect x="486" y="140" width="124" height="26" rx="6" fill="#e7edf4" stroke="#3d5a80"/>
-  <text x="548" y="157" font-size="11" fill="#1c1d21" text-anchor="middle">full-frame pass</text>
-  <rect x="622" y="140" width="124" height="26" rx="6" fill="#e7edf4" stroke="#3d5a80"/>
-  <text x="684" y="157" font-size="11" fill="#1c1d21" text-anchor="middle">3&#215;3 tiles</text>
-  <rect x="486" y="172" width="124" height="26" rx="6" fill="#e7edf4" stroke="#3d5a80"/>
-  <text x="548" y="189" font-size="11" fill="#1c1d21" text-anchor="middle">rotations &#177;30, &#177;90</text>
-  <rect x="622" y="172" width="124" height="26" rx="6" fill="#ffffff" stroke="#6b6f76"/>
-  <text x="684" y="189" font-size="11" fill="#1c1d21" text-anchor="middle">head fallback</text>
-  <!-- planned second detector, ghosted -->
-  <rect x="486" y="204" width="260" height="20" rx="6" fill="#ffffff" stroke="#6b6f76" stroke-dasharray="4 3" opacity="0.65"/>
-  <text x="616" y="218" font-size="10.5" fill="#6b6f76" text-anchor="middle" opacity="0.9">second detector (planned)</text>
+  <rect x="472" y="132" width="292" height="30" rx="7" fill="#ffffff" stroke="#d9dce1"/>
+  <text x="618" y="151" font-size="11.5" fill="#1c1d21" text-anchor="middle">full-frame pass</text>
 
-  <line x1="616" y1="228" x2="616" y2="250" stroke="#6b6f76" stroke-width="1.4" marker-end="url(#tp-arrow)"/>
-  <rect x="472" y="252" width="288" height="34" rx="8" fill="#fbfbfc" stroke="#d9dce1"/>
-  <text x="616" y="274" font-size="12.5" fill="#1c1d21" text-anchor="middle">merge overlaps into one box per face (NMS)</text>
-  <line x1="616" y1="286" x2="616" y2="308" stroke="#6b6f76" stroke-width="1.4" marker-end="url(#tp-arrow)"/>
-  <rect x="472" y="310" width="288" height="32" rx="8" fill="#ffffff" stroke="#d9dce1"/>
-  <text x="616" y="331" font-size="12.5" fill="#1c1d21" text-anchor="middle">send each face to the review screen</text>
+  <rect x="472" y="168" width="292" height="30" rx="7" fill="#ffffff" stroke="#d9dce1"/>
+  <text x="618" y="187" font-size="11.5" fill="#1c1d21" text-anchor="middle">3 x 3 overlapping tiles</text>
 
-  <!-- ===================== SHARED KERNEL ===================== -->
-  <line x1="204" y1="352" x2="280" y2="430" stroke="#6b6f76" stroke-width="1.4" marker-end="url(#tp-arrow)"/>
-  <line x1="616" y1="352" x2="540" y2="430" stroke="#6b6f76" stroke-width="1.4" marker-end="url(#tp-arrow)"/>
+  <rect x="472" y="204" width="292" height="30" rx="7" fill="#ffffff" stroke="#d9dce1"/>
+  <text x="618" y="223" font-size="11.5" fill="#1c1d21" text-anchor="middle">rotation passes (+/-30, +/-90)</text>
 
-  <rect x="230" y="436" width="360" height="64" rx="12" fill="#e7edf4" stroke="#3d5a80" stroke-width="1.8"/>
-  <text x="410" y="462" font-size="14" font-weight="600" fill="#1c1d21" text-anchor="middle">One shared kernel</text>
-  <text x="410" y="484" font-size="12.5" fill="#1c1d21" text-anchor="middle">crop &#8594; align &#8594; embed &#8594; match (identical on both paths)</text>
+  <rect x="472" y="240" width="292" height="30" rx="7" fill="#ffffff" stroke="#6b6f76" stroke-dasharray="4 3"/>
+  <text x="618" y="259" font-size="11.5" fill="#6b6f76" text-anchor="middle">second detector (planned, not shipped)</text>
+
+  <rect x="472" y="276" width="292" height="30" rx="7" fill="#ffffff" stroke="#d9dce1"/>
+  <text x="618" y="295" font-size="11.5" fill="#1c1d21" text-anchor="middle">head fallback (body with no face)</text>
+
+  <!-- merge -->
+  <line x1="618" y1="306" x2="618" y2="322" stroke="#6b6f76" stroke-width="1.5" marker-end="url(#arr2)"/>
+  <rect x="520" y="324" width="196" height="36" rx="8" fill="#ffffff" stroke="#d9dce1"/>
+  <text x="618" y="347" font-size="12" fill="#1c1d21" text-anchor="middle">box union (NMS)</text>
+  <line x1="618" y1="360" x2="618" y2="378" stroke="#6b6f76" stroke-width="1.5" marker-end="url(#arr2)"/>
+
+  <rect x="520" y="380" width="196" height="36" rx="8" fill="#e7edf4" stroke="#3d5a80"/>
+  <text x="618" y="403" font-size="12" font-weight="600" fill="#1c1d21" text-anchor="middle">crop / embed / match</text>
+  <line x1="618" y1="416" x2="618" y2="432" stroke="#6b6f76" stroke-width="1.5" marker-end="url(#arr2)"/>
+
+  <rect x="520" y="432" width="196" height="20" rx="6" fill="#ffffff" stroke="#d9dce1"/>
+  <text x="618" y="446" font-size="11.5" fill="#1c1d21" text-anchor="middle">review tray</text>
+
+  <!-- shared-kernel link between the two accent boxes -->
+  <path d="M348,216 C410,216 410,398 514,398" stroke="#3d5a80" stroke-width="1.5" fill="none" stroke-dasharray="5 4"/>
+  <text x="412" y="300" font-size="11" font-weight="600" fill="#3d5a80" text-anchor="middle">same</text>
+  <text x="412" y="316" font-size="11" font-weight="600" fill="#3d5a80" text-anchor="middle">kernel</text>
 
   <!-- fail-closed note -->
-  <rect x="24" y="514" width="772" height="34" rx="8" fill="#fbfbfc" stroke="#d9dce1"/>
-  <text x="44" y="536" font-size="12" fill="#6b6f76">Fail-closed: if the detector can't run, the path returns nothing and the face is hidden &#8212; never shown unguarded.</text>
+  <rect x="24" y="478" width="772" height="62" rx="10" fill="#fbfbfc" stroke="#d9dce1"/>
+  <text x="40" y="502" font-size="11.5" font-weight="600" fill="#1c1d21">Fail-closed</text>
+  <text x="40" y="520" font-size="11.5" fill="#6b6f76">If the detector errors on a still, the whole capture is rejected, nothing reaches review. If a single face cannot be embedded,</text>
+  <text x="40" y="536" font-size="11.5" fill="#6b6f76">that face is treated as a stranger and obscured. Rotations, the second detector, and the head fallback can only ADD blur, never remove it.</text>
 </svg>

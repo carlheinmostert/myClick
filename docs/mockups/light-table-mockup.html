@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>myClick — Light Table mockup</title>
+<style>
+  :root{
+    --plate-w: 320px;
+    --plate-h: 444px;
+    --film-edge: 26px;          /* black filmstrip rebate (sprocket strip) height */
+    --chinagraph: #E11D2A;      /* grease-pencil red wax (NOT coral) */
+    --glass: rgba(228,236,240,0.55);
+    --ease: cubic-bezier(.22,.61,.36,1);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:#0a0a0b;color:#e9e9ec;
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    display:flex;flex-direction:column;align-items:center;gap:18px;
+    padding:24px 12px 40px;-webkit-font-smoothing:antialiased;
+  }
+  h1{font-size:16px;font-weight:600;margin:0;letter-spacing:.2px}
+  .sub{color:#8b8b93;font-size:12px;margin:-10px 0 4px;text-align:center;max-width:380px}
+
+  /* ---------- phone ---------- */
+  .phone{
+    position:relative;width:360px;height:760px;border-radius:46px;
+    background:#000;box-shadow:0 0 0 10px #18181b,0 24px 60px rgba(0,0,0,.6);
+    overflow:hidden;
+  }
+  .stage{position:absolute;inset:0;overflow:hidden;background:#000}
+
+  /* ---------- simulated live viewfinder ---------- */
+  .viewfinder{position:absolute;inset:0;overflow:hidden}
+  .viewfinder::before{ /* drifting scene */
+    content:"";position:absolute;inset:-30%;
+    background:
+      radial-gradient(40% 30% at 30% 35%, #6fb7ff55, transparent 70%),
+      radial-gradient(35% 28% at 72% 30%, #ffd98a55, transparent 70%),
+      radial-gradient(50% 40% at 50% 80%, #7bd88f55, transparent 70%),
+      linear-gradient(180deg,#2a3550,#16324a 45%,#1f5135);
+    animation:drift 14s var(--ease) infinite alternate;
+    filter:saturate(1.05);
+  }
+  .viewfinder::after{ /* a couple of soft "people" silhouettes */
+    content:"";position:absolute;left:0;right:0;bottom:18%;height:34%;
+    background:
+      radial-gradient(18px 30px at 30% 60%, #0b0b0bbb, transparent 72%),
+      radial-gradient(14px 22px at 30% 30%, #0b0b0bbb, transparent 72%),
+      radial-gradient(20px 34px at 62% 64%, #0b0b0bbb, transparent 72%),
+      radial-gradient(15px 24px at 62% 32%, #0b0b0bbb, transparent 72%);
+    animation:drift2 9s var(--ease) infinite alternate;
+  }
+  @keyframes drift{to{transform:translate(3%, -2%) scale(1.06)}}
+  @keyframes drift2{to{transform:translate(-2%,0)}}
+
+  /* viewfinder UI chrome (only visible when table is OFF) */
+  .vf-chrome{position:absolute;inset:0;transition:opacity .3s ease}
+  .vf-chip{position:absolute;top:54px;left:50%;transform:translateX(-50%);
+    background:#0008;border:1px solid #ffffff33;color:#fff;font-size:11px;
+    padding:5px 12px;border-radius:20px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+  .review-btn{position:absolute;bottom:120px;left:50%;transform:translateX(-50%);
+    background:#fff;color:#000;border:none;font-weight:600;font-size:14px;
+    padding:12px 22px;border-radius:30px;box-shadow:0 6px 20px #0007;cursor:pointer}
+  .shutter{position:absolute;bottom:38px;left:50%;transform:translateX(-50%);
+    width:64px;height:64px;border-radius:50%;background:#fff;box-shadow:0 0 0 4px #fff4,0 0 0 6px #fff8}
+
+  /* ---------- frosted live-viewfinder backdrop (the backlit glass) ---------- */
+  /* The whole live feed stays visible behind the plate and is FROSTED everywhere the
+     negative does not cover. The plate floats on top, so above and below it you see the
+     frosted, still-drifting viewfinder — the light-table glass. */
+  .frost{position:absolute;inset:0;opacity:0;pointer-events:none;
+    backdrop-filter:blur(16px) brightness(1.12) saturate(.85);
+    -webkit-backdrop-filter:blur(16px) brightness(1.12) saturate(.85);
+    background:rgba(236,242,245,.26);
+    transition:opacity .34s ease}
+  /* soft backlit-glass glow at the very top and bottom edges */
+  .edgeglow{position:absolute;left:0;right:0;height:150px;opacity:0;pointer-events:none;
+    transition:opacity .5s ease}
+  .edgeglow.top{top:0;background:linear-gradient(180deg,#ffffff4d,transparent)}
+  .edgeglow.bottom{bottom:0;background:linear-gradient(0deg,#ffffff4d,transparent)}
+
+  /* ---------- the light table plate (framed negative) ---------- */
+  .plate-wrap{position:absolute;top:50%;left:50%;
+    width:var(--plate-w);height:var(--plate-h);
+    transform:translate(-50%,-50%) translateY(34px) scale(.84);
+    opacity:0;
+    /* beat 2+3: a short delay lets the backlight (beat 1) read first, then the film
+       lays in and lifts off the glass */
+    transition:transform .48s var(--ease) .12s, opacity .34s ease .10s, filter .50s var(--ease) .28s;
+    filter:drop-shadow(0 0 0 #0000);
+  }
+  .plate-wrap.paging{transition:none}
+
+  /* black negative trim with sprocket holes top & bottom */
+  .negative{position:absolute;inset:0;background:#0c0c0d;border-radius:6px;overflow:hidden;
+    box-shadow:inset 0 0 0 1px #2a2a2e}
+  .rebate{position:absolute;left:0;right:0;height:var(--film-edge);background:#0c0c0d;z-index:3;
+    display:flex;align-items:center;gap:9px;padding:0 12px}
+  .rebate.top{top:0}.rebate.bottom{bottom:0;justify-content:flex-end}
+  .sprocket{width:13px;height:10px;border-radius:2px;background:#e8e8ea;flex:0 0 auto;box-shadow:inset 0 0 0 1px #00000022}
+  .frameno{position:absolute;font:600 10px/1 ui-monospace,Menlo,monospace;color:#d7a23a;letter-spacing:1px}
+  .rebate.top .frameno{right:12px}
+  .rebate.bottom .frameno{left:12px;color:#cfcfd4}
+
+  /* the photo itself, inset between the two rebates */
+  .photo{position:absolute;left:0;right:0;top:var(--film-edge);bottom:var(--film-edge);overflow:hidden}
+  .scene{position:absolute;inset:0}
+  .scene .figs{position:absolute;left:0;right:0;bottom:14%;height:40%}
+  .scene .figs::before,.scene .figs::after{content:"";position:absolute;bottom:0;border-radius:40% 40% 30% 30%}
+
+  /* three sample "exposures" */
+  .s0{background:linear-gradient(180deg,#8ec5ff,#bfe6c9 58%,#5fae73)}
+  .s1{background:linear-gradient(180deg,#ffd28a,#ffb36b 55%,#c97a3d)}
+  .s2{background:linear-gradient(180deg,#b8a8ff,#d8c4ff 55%,#8f6fd6)}
+  .fig{position:absolute;bottom:0;background:#1c2230;border-radius:46% 46% 28% 28%}
+
+  /* grease-pencil keep stamp */
+  .stamp{position:absolute;inset:0;z-index:4;pointer-events:none;opacity:0}
+  .stamp.show{opacity:1}
+  .stamp svg{position:absolute;top:50%;left:50%;width:170px;height:140px;transform:translate(-50%,-50%) rotate(-7deg)}
+  .stamp path{fill:none;stroke:var(--chinagraph);stroke-width:7;stroke-linecap:round;stroke-linejoin:round;
+    filter:drop-shadow(0 1px 0 #0003);stroke-dasharray:520;stroke-dashoffset:520}
+  .stamp.show path{animation:draw .5s var(--ease) forwards}
+  @keyframes draw{to{stroke-dashoffset:0}}
+  .stamp .lbl{position:absolute;top:62%;left:50%;transform:translate(-50%,0) rotate(-7deg);
+    color:var(--chinagraph);font:800 17px/1 "Bradley Hand","Comic Sans MS",cursive;letter-spacing:1px;
+    opacity:0}
+  .stamp.show .lbl{animation:fadeIn .3s .35s forwards}
+  @keyframes fadeIn{to{opacity:1}}
+  .plate-wrap.kept .negative{box-shadow:inset 0 0 0 2px var(--chinagraph), inset 0 0 0 1px #2a2a2e}
+
+  /* cut + shred strips */
+  .cut{position:absolute;top:var(--film-edge);bottom:var(--film-edge);width:3px;background:#fff;z-index:5;opacity:0;
+    box-shadow:0 0 8px #fff}
+  .cut.l{left:-1px}.cut.r{right:-1px}
+  .cut.snip{animation:snip .18s ease}
+  @keyframes snip{0%{opacity:0;transform:scaleY(0)}40%{opacity:1;transform:scaleY(1)}100%{opacity:.0;transform:scaleY(1)}}
+  .shredder{position:absolute;inset:0;z-index:6;display:flex;pointer-events:none}
+  .strip{height:100%;flex:1 1 auto;background-size:var(--plate-w) var(--plate-h);background-repeat:no-repeat}
+  .shredding .strip{animation:shred .6s var(--ease) forwards}
+  @keyframes shred{
+    0%{transform:translateY(0) rotate(0);opacity:1}
+    100%{transform:translateY(-115%) rotate(var(--r,0deg));opacity:0}
+  }
+
+  /* switch-off power control */
+  .power{position:absolute;top:48px;left:18px;width:38px;height:38px;border-radius:50%;
+    border:1px solid #ffffff33;background:#0006;color:#fff;display:none;align-items:center;justify-content:center;
+    backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);cursor:pointer;z-index:7;font-size:17px}
+  .activated .power{display:flex}
+  .hint{position:absolute;bottom:30px;left:0;right:0;text-align:center;color:#ffffffaa;font-size:11px;z-index:7;
+    opacity:0;transition:opacity .3s ease}
+  .activated .hint{opacity:1}
+
+  /* state: activated */
+  .activated .vf-chrome{opacity:0;pointer-events:none}
+  .activated .frost{opacity:1}
+  .activated .edgeglow{opacity:1}
+  .activated .plate-wrap{transform:translate(-50%,-50%) translateY(0) scale(1);opacity:1;
+    filter:drop-shadow(0 22px 30px rgba(0,0,0,.6))}
+
+  /* ---------- controls ---------- */
+  .controls{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;max-width:380px}
+  .controls button{background:#1d1d22;color:#e9e9ec;border:1px solid #33333b;border-radius:10px;
+    padding:9px 13px;font-size:13px;cursor:pointer;transition:background .15s}
+  .controls button:hover{background:#26262e}
+  .controls button.primary{background:#fff;color:#000;border-color:#fff;font-weight:600}
+  .legend{max-width:380px;color:#8b8b93;font-size:12px;text-align:center}
+  .legend b{color:#c9c9d0}
+  kbd{background:#222;border:1px solid #3a3a42;border-radius:4px;padding:0 5px;font-size:11px}
+</style>
+</head>
+<body>
+  <h1>myClick — Light Table</h1>
+  <div class="sub">Throwaway browser mockup of the review surface. Approximates choreography &amp; feel, not pixel-true SwiftUI. Tap <b>Activate</b> to play the light-table setup animation.</div>
+
+  <div class="phone">
+    <div class="stage" id="stage">
+      <!-- live viewfinder -->
+      <div class="viewfinder"></div>
+
+      <!-- viewfinder chrome (visible when table OFF) -->
+      <div class="vf-chrome">
+        <div class="vf-chip">Active: Family · 3B · Sports Day</div>
+        <button class="review-btn" id="reviewBtn">18 to review</button>
+        <div class="shutter"></div>
+      </div>
+
+      <!-- frosted live-viewfinder backdrop + backlit-glass edge glows -->
+      <div class="frost"></div>
+      <div class="edgeglow top"></div>
+      <div class="edgeglow bottom"></div>
+
+      <!-- the floating light-table plate (framed negative) -->
+      <div class="plate-wrap" id="plate">
+        <div class="negative">
+          <div class="photo"><div class="scene s0" id="scene"></div></div>
+          <div class="rebate top">
+            <span class="sprocket"></span><span class="sprocket"></span><span class="sprocket"></span>
+            <span class="sprocket"></span><span class="sprocket"></span><span class="sprocket"></span>
+            <span class="frameno" id="fnoTop">3B · 07</span>
+          </div>
+          <div class="rebate bottom">
+            <span class="sprocket"></span><span class="sprocket"></span><span class="sprocket"></span>
+            <span class="sprocket"></span><span class="sprocket"></span><span class="sprocket"></span>
+            <span class="frameno" id="fnoBot">07 / 18</span>
+          </div>
+          <!-- grease-pencil keep stamp -->
+          <div class="stamp" id="stamp">
+            <svg viewBox="0 0 170 140" aria-hidden="true">
+              <path d="M30 70 C 30 28, 140 24, 140 70 C 140 116, 32 118, 30 74 M64 72 l14 16 l30 -40"/>
+            </svg>
+            <span class="lbl">keep</span>
+          </div>
+          <div class="cut l" id="cutL"></div>
+          <div class="cut r" id="cutR"></div>
+          <div class="shredder" id="shredder"></div>
+        </div>
+      </div>
+
+      <button class="power" id="powerBtn" title="Switch off the light table">⏻</button>
+      <div class="hint" id="hint">swipe up = cut &amp; shred · swipe down = grease-pencil keep · ‹ › page</div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button class="primary" id="cActivate">▶ Activate (replay setup)</button>
+    <button id="cPrev">‹ Prev</button>
+    <button id="cNext">Next ›</button>
+    <button id="cKeep">Keep (stamp)</button>
+    <button id="cDiscard">Discard (cut + shred)</button>
+    <button id="cOff">⏻ Switch off</button>
+  </div>
+  <div class="status" id="status" style="color:#d7a23a;font-size:12px;min-height:16px">ready — tap Activate</div>
+  <div class="legend">
+    The strips tear upward and vanish <b>exactly at the plate edge</b> (the table edge), not the screen edge.
+    The frosted bands are the backlit glass — in the real app they show the live viewfinder behind.
+    You can also drag the plate: <kbd>up</kbd> shred · <kbd>down</kbd> keep · <kbd>left/right</kbd> page.
+  </div>
+
+<script>
+(function(){
+  const stage = document.getElementById('stage');
+  const plate = document.getElementById('plate');
+  const scene = document.getElementById('scene');
+  const stamp = document.getElementById('stamp');
+  const shredder = document.getElementById('shredder');
+  const fnoTop = document.getElementById('fnoTop');
+  const fnoBot = document.getElementById('fnoBot');
+  const cutL = document.getElementById('cutL'), cutR = document.getElementById('cutR');
+
+  // sample "exposures": a gradient class + a few figure rects
+  const scenes = ['s0','s1','s2','s0','s1'];
+  const total = scenes.length;
+  let idx = 0;
+  let busy = false;
+
+  function paintScene(){
+    scene.className = 'scene ' + scenes[idx];
+    scene.innerHTML = '';
+    // a couple of simple "kids" so paging is visibly different per frame
+    const figs = [[28,52,'-12deg'],[46,70,'4deg'],[66,58,'10deg']];
+    const n = 2 + (idx % 2);
+    for(let i=0;i<n;i++){
+      const f=document.createElement('div');f.className='fig';
+      const [x,h,_]=figs[i];
+      f.style.left=(x+idx*3)%80+'%';f.style.width='16%';f.style.height=h+'%';
+      f.style.opacity=.92;scene.appendChild(f);
+    }
+    fnoTop.textContent = '3B · ' + String(idx+5).padStart(2,'0');
+    fnoBot.textContent = String(idx+1).padStart(2,'0') + ' / ' + scenes.length;
+    plate.classList.toggle('kept', kept.has(idx));
+    stamp.classList.toggle('show', kept.has(idx));
+  }
+
+  const kept = new Set();
+  const statusEl = document.getElementById('status');
+  function status(m){ if(statusEl) statusEl.textContent = m; }
+
+  // ---- activation (the light-table setup animation) ----
+  let activating = false;
+  function layAndLift(){
+    paintScene();
+    // film slides in from the right and lays onto the glass
+    plate.classList.add('paging');
+    plate.style.transform = 'translate(calc(-50% + 150px),-50%) translateY(8px) scale(.9)';
+    void plate.offsetWidth;
+    requestAnimationFrame(()=>{
+      stage.classList.add('activated');     // backlight on + bands glow
+      plate.classList.remove('paging');     // plate lifts (CSS .activated rule)
+      plate.style.transform = '';
+      status('light table on');
+      activating = false;
+    });
+  }
+  function activate(){
+    if(activating) return;
+    activating = true;
+    const wasOn = stage.classList.contains('activated');
+    reset(false);                           // fresh strip every replay
+    stamp.classList.remove('show');
+    stage.classList.remove('activated');    // backlight off / plate lowers
+    plate.style.transform = '';
+    status('setting up the light table…');
+    // if it was already on, let the OFF transition play before laying the film back in
+    setTimeout(layAndLift, wasOn ? 460 : 70);
+  }
+  function deactivate(){
+    stamp.classList.remove('show');
+    stage.classList.remove('activated');
+    status('light table off');
+  }
+
+  // ---- paging ----
+  function page(dir){
+    if(busy || !stage.classList.contains('activated')) return;
+    const ni = idx + dir;
+    if(ni<0 || ni>=scenes.length){ // rubber-band at the ends
+      const kf=[{transform:'translate(-50%,-50%)'},{transform:`translate(calc(-50% + ${ -dir*18 }px),-50%)`},{transform:'translate(-50%,-50%)'}];
+      if(plate.animate){ plate.animate(kf,{duration:260,easing:'ease-out'}); }
+      else { plate.style.transition='transform .13s ease'; plate.style.transform=`translate(calc(-50% + ${-dir*18}px),-50%)`;
+             setTimeout(()=>{plate.style.transform='';setTimeout(()=>plate.style.transition='',130);},130); }
+      status('end of strip');
+      return;
+    }
+    busy=true; status('frame ' + (ni+1));
+    plate.style.transition='transform .22s '+getComputedStyle(document.documentElement).getPropertyValue('--ease');
+    plate.style.transform=`translate(calc(-50% + ${ -dir*330 }px),-50%)`;
+    setTimeout(()=>{
+      idx=ni; paintScene();
+      plate.classList.add('paging');
+      plate.style.transform=`translate(calc(-50% + ${ dir*330 }px),-50%)`;
+      void plate.offsetWidth;
+      plate.classList.remove('paging');
+      plate.style.transition='transform .22s '+getComputedStyle(document.documentElement).getPropertyValue('--ease');
+      plate.style.transform='';
+      setTimeout(()=>{plate.style.transition='';busy=false;},230);
+    },220);
+  }
+
+  // ---- keep (grease-pencil stamp) ----
+  function keep(){
+    if(busy || !stage.classList.contains('activated')) return;
+    if(kept.has(idx)){ kept.delete(idx); plate.classList.remove('kept'); stamp.classList.remove('show'); status('un-kept frame '+(idx+1)); return; }
+    kept.add(idx);
+    plate.classList.add('kept');
+    stamp.classList.remove('show'); void stamp.offsetWidth; stamp.classList.add('show');
+    status('kept frame '+(idx+1)+' (grease-pencil)');
+  }
+
+  // ---- discard (cut both sides, then shred up, clipped to plate edge) ----
+  function discard(){
+    if(busy || !stage.classList.contains('activated')) return;
+    busy=true; status('cut & shred');
+    // 1) snip the film on both sides
+    cutL.classList.add('snip'); cutR.classList.add('snip');
+    setTimeout(()=>{cutL.classList.remove('snip');cutR.classList.remove('snip');},180);
+    // 2) build 16 strips from the current photo, then tear up
+    const N=16; shredder.innerHTML=''; shredder.classList.remove('shredding');
+    const grad = getComputedStyle(scene).backgroundImage;
+    for(let i=0;i<N;i++){
+      const s=document.createElement('div');s.className='strip';
+      s.style.background=grad;
+      s.style.backgroundPosition = `-${i*(320/N)}px 0`;
+      s.style.setProperty('--r',((Math.random()*8)-4).toFixed(1)+'deg');
+      s.style.animationDelay=(i*12)+'ms';
+      shredder.appendChild(s);
+    }
+    setTimeout(()=>{
+      shredder.classList.add('shredding');
+      setTimeout(()=>{
+        shredder.classList.remove('shredding');shredder.innerHTML='';
+        kept.delete(idx);
+        scenes.splice(idx,1);
+        if(scenes.length===0){ deactivate(); busy=false; return; }
+        if(idx>=scenes.length) idx=scenes.length-1;
+        paintScene(); busy=false;
+      },780);
+    },140);
+  }
+
+  function reset(keepIdx){
+    shredder.innerHTML='';shredder.classList.remove('shredding');
+    if(!keepIdx){ idx=0; scenes.length=0; ['s0','s1','s2','s0','s1'].forEach(s=>scenes.push(s)); kept.clear(); }
+  }
+
+  // ---- drag gestures on the plate ----
+  let sx=0,sy=0,drag=false;
+  function down(e){ if(!stage.classList.contains('activated'))return; const p=e.touches?e.touches[0]:e; sx=p.clientX;sy=p.clientY;drag=true; plate.style.transition='none';}
+  function move(e){ if(!drag)return; const p=e.touches?e.touches[0]:e; const dx=p.clientX-sx, dy=p.clientY-sy;
+    if(Math.abs(dx)>Math.abs(dy)) plate.style.transform=`translate(calc(-50% + ${dx}px),-50%)`;
+    else plate.style.transform=`translate(-50%, calc(-50% + ${dy}px))`;
+  }
+  function up(e){ if(!drag)return;drag=false; const p=e.changedTouches?e.changedTouches[0]:e; const dx=p.clientX-sx, dy=p.clientY-sy;
+    plate.style.transition=''; plate.style.transform='';
+    if(Math.abs(dx)>Math.abs(dy)){ if(Math.abs(dx)>60) page(dx<0?1:-1); }
+    else{ if(dy<-60) discard(); else if(dy>60) keep(); }
+  }
+  plate.addEventListener('mousedown',down);window.addEventListener('mousemove',move);window.addEventListener('mouseup',up);
+  plate.addEventListener('touchstart',down,{passive:true});plate.addEventListener('touchmove',move,{passive:true});plate.addEventListener('touchend',up);
+
+  // ---- wire controls ----
+  document.getElementById('reviewBtn').onclick=activate;
+  document.getElementById('cActivate').onclick=activate;
+  document.getElementById('powerBtn').onclick=deactivate;
+  document.getElementById('cOff').onclick=deactivate;
+  document.getElementById('cPrev').onclick=()=>page(-1);
+  document.getElementById('cNext').onclick=()=>page(1);
+  document.getElementById('cKeep').onclick=keep;
+  document.getElementById('cDiscard').onclick=discard;
+  window.addEventListener('keydown',e=>{
+    if(e.key==='ArrowLeft')page(-1);else if(e.key==='ArrowRight')page(1);
+    else if(e.key==='ArrowUp')discard();else if(e.key==='ArrowDown')keep();
+  });
+
+  // autoplay the setup animation on load
+  paintScene();
+  setTimeout(activate,450);
+})();
+</script>
+</body>
+</html>

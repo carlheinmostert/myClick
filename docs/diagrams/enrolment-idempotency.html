@@ -1,0 +1,855 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myClick — enrolment-write idempotency (resumable, retry-safe)</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --accent:#e6b34d; --leave:#d98a5b;
+    --node:#1b212b; --node-stroke:#3a4452;
+    --flow:#5b6675; --flowhead:#8a93a1;
+    /* ===== instructive colour layer: the ONE axis = WRITE STATE ===== */
+    --idem:#5fbf8f;      /* green  — idempotent step, safe to retry (keyed by person id) */
+    --golive:#e6b34d;    /* gold   — the make-live / approved-opt-in gate (goes live in the roster) */
+    --pending:#6f7886;   /* muted  — partial / pending: written but invisible to the roster */
+    --client:#5aa9e6;    /* blue   — the client / phone (owns the person id; the retry loop) */
+    --queue:#b08ad9;     /* violet — dashed access edges + right-column backend objects */
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px;-webkit-font-smoothing:antialiased}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  h1{font-size:22px;margin:0 0 2px;font-weight:650}
+  .sub{color:var(--dim);margin:0 0 16px;max-width:1000px}
+  .sub b{color:var(--ink)} .sub .gold{color:var(--accent);font-weight:600}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .stage{position:relative}
+  svg{display:block;width:100%;height:auto}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:22px;align-items:start;margin-top:18px}
+  @media(max-width:1080px){.row{grid-template-columns:1fr}}
+  h2.h{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  td{padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  td:first-child{color:var(--dim);white-space:nowrap;padding-right:10px}
+  .was{color:var(--dim);text-decoration:line-through;margin-right:6px}
+  .now{color:var(--accent);font-weight:600}
+  .legend li{margin:7px 0;color:var(--dim);font-size:13px}
+  .legend b{color:var(--ink)} .legend .key{color:var(--accent);font-weight:700}
+  .foot{color:var(--dim);font-size:12px;margin-top:16px;max-width:1000px}
+  .foot b{color:var(--ink)} .foot code{color:#cdd5e0;background:#12161c;padding:1px 4px;border-radius:4px;font-size:11px}
+
+  /* ===== pan/zoom control cluster ===== */
+  .zoomctl{
+    position:absolute;top:14px;right:14px;z-index:30;
+    display:flex;flex-direction:column;gap:6px;align-items:stretch;
+    background:rgba(12,14,18,.82);border:1px solid var(--node-stroke);
+    border-radius:11px;padding:6px;backdrop-filter:blur(6px);
+    box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .zoomctl button{
+    appearance:none;cursor:pointer;font:600 15px -apple-system,Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:#1b212b;border:1px solid var(--node-stroke);
+    border-radius:8px;width:34px;height:30px;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    transition:background .12s ease,border-color .12s ease}
+  .zoomctl button:hover{background:#232c39;border-color:var(--accent)}
+  .zoomctl button:active{background:#2a3543}
+  .zoomctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .zoomctl .reset{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+    width:34px;height:26px;color:var(--dim)}
+  .zoomctl .reset:hover{color:var(--ink)}
+  .zoomlevel{font:600 10px ui-monospace,Menlo,monospace;color:var(--dim);
+    text-align:center;padding:1px 0 2px;user-select:none}
+
+  /* drag affordance on the diagram surface */
+  #diagram{touch-action:none}
+  #diagram.grab{cursor:grab}
+  #diagram.grabbing{cursor:grabbing}
+
+  /* tooltip */
+  #tip{
+    position:fixed;z-index:50;max-width:360px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-title .num{display:inline-block;min-width:18px;height:18px;line-height:18px;
+    text-align:center;border-radius:50%;background:var(--accent);color:#0f1115;
+    font-weight:800;font-size:11px;margin-right:7px}
+  #tip .tt-title .num.edge{border-radius:4px}
+  #tip .tt-body{color:#cfd6df}
+  #tip.kind-golive{border-left-color:var(--golive)}
+  #tip.kind-golive .tt-title .num{background:var(--golive)}
+  #tip.kind-pending{border-left-color:var(--pending)}
+  #tip.kind-pending .tt-title .num{background:var(--pending);color:#e7ebf0}
+  #tip.kind-client{border-left-color:var(--client)}
+  #tip.kind-client .tt-title .num{background:var(--client);color:#0f1115}
+
+  /* svg interactive affordance */
+  .hit{cursor:default}
+  g.node-g{cursor:default}
+  g.node-g:hover .node-bg{stroke:var(--accent)}
+  g.node-g:hover .q-bg{stroke-width:2.2}
+</style>
+</head>
+<body>
+  <h2 class="sr-only">This diagram explains how myClick makes the enrolment backend write resumable and retry-safe. Enrolling a person is a non-atomic chain of seven separate remote calls: create the person, store the encrypted face templates one per angle, wrap the content key under the account vault key, fetch the caller's group key for the Click, wrap the content key under that group key, opt the person into the Click, and finally approve the opt-in. There is no transaction spanning the seven calls, so the network or the app can die between any two of them and leave a half-written person. The fix is that the phone owns the person id: the client generates the person UUID and passes it to create-person, which becomes idempotent on that id — if the id does not exist it creates the person and the caller's guardianship, if the id already exists and the caller is a guardian it is a no-op that returns the same id, and if the id exists but the caller is not a guardian it is rejected so no one can hijack another account's id. Because the client-owned id is stable, a retry re-enters the same person and resumes the chain rather than minting a duplicate; every other step was already idempotent, keyed by the person id, so the whole chain is idempotent on that id. The final approve-opt-in is the make-live gate: the recognition roster returns only people whose opt-in is approved, and approve is the last step, so any partial or pending write sits outside the roster boundary, invisible to the camera — it can never cause a wrong or unsafe match, only a junk row. This is the same gate as the school consent flow, where pending also means not in the roster, whether because the write did not finish or because an admin has not approved yet. Colour reinforces one axis, the write state: green marks the idempotent steps that are safe to retry, gold marks the make-live approved-opt-in gate that puts a person into the roster, a muted grey marks the partial or pending state that is invisible to the roster, and blue marks the phone that owns the id and the retry loop. The numbering and the solid-versus-dashed lines carry the diagram with no colour at all. The diagram can be zoomed, panned by dragging, and reset; every step carries a round number, every solid flow edge a square F badge, and every dashed access edge a square A badge.</h2>
+
+  <h1>myClick — making the enrolment write resumable</h1>
+  <p class="sub">Enrolling a person is a <b>non-atomic chain of 7 remote calls</b> — and the network can die between any two. Colour marks the one axis that matters: <b style="color:var(--idem)">green = idempotent step (safe to retry)</b>, keyed by the person id; <b style="color:var(--golive)">gold = the make-live gate</b> (the approved opt-in that puts the person <i>into the roster</i>); <b style="color:var(--pending)">muted = partial / pending</b> (written, but <i>invisible to the roster</i>). The key move: <b style="color:var(--client)">the phone owns the person id</b>, so a <b>retry re-enters the SAME person and resumes</b> (the blue loop) — never a duplicate. And the camera only reads <b>approved</b> people, so a half-written person sits harmlessly <i>outside</i> the roster boundary. Numbers and the solid-vs-dashed lines carry the diagram on their own — colour just reinforces. Hover any node or edge for the detail; zoom with the controls top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
+
+  <div class="card stage">
+    <!-- ===== floating zoom / pan controls ===== -->
+    <div class="zoomctl" role="group" aria-label="Diagram zoom and pan controls">
+      <button id="zoomIn"  type="button" aria-label="Zoom in"  title="Zoom in">+</button>
+      <div class="zoomlevel" id="zoomLevel" aria-hidden="true">100%</div>
+      <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
+    </div>
+
+    <svg id="diagram" viewBox="0 0 1200 1140" role="img"
+         aria-label="Numbered enrolment write: a 7-step idempotent chain keyed by a phone-owned person id, a retry loop that resumes the same person, and a roster boundary that only reads approved people. Zoomable and pannable.">
+      <defs>
+        <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
+        <marker id="acchead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#b08ad9"/></marker>
+        <!-- instructive colour-layer arrowheads -->
+        <marker id="idemhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5fbf8f"/></marker>
+        <marker id="goivehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#e6b34d"/></marker>
+        <marker id="clienthead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5aa9e6"/></marker>
+        <marker id="pendhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#6f7886"/></marker>
+        <marker id="queuehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#b08ad9"/></marker>
+      </defs>
+      <style>
+        .node-bg{fill:#1b212b;stroke:#3a4452;stroke-width:1.4}
+        .pill-bg{fill:#222a36;stroke:#46546a;stroke-width:1.4}
+        .dia-bg{fill:#12161c;stroke:#6b7686;stroke-width:1.4}
+        /* right-column backend objects — violet */
+        .q-bg{fill:#1a1322;stroke:#b08ad9;stroke-width:1.5}
+        .qi{fill:#352a45}
+        .qi-empty{fill:#221a2e;stroke:#5a4a72;stroke-width:.8}
+        .roster-bg{fill:#181e1b;stroke:#5d7a55;stroke-width:1.4}
+        .boundary{fill:none;stroke:#5d7a55;stroke-width:1.7;stroke-dasharray:7 5}
+
+        /* ===== INSTRUCTIVE COLOUR LAYER — node tints =====
+           Colour REINFORCES the numbers/shape/labels; the diagram still
+           parses with zero colour (numbering + solid-vs-dashed carry it). */
+        .idem-bg{stroke:var(--idem);stroke-width:1.8}        /* idempotent steps, safe to retry */
+        .golive-bg{stroke:var(--golive);stroke-width:2.4}    /* the make-live / approved-optin gate, emphasised */
+        .client-bg{stroke:var(--client);stroke-width:1.9}    /* the phone — owns the id */
+        .pending-bg{stroke:var(--pending);stroke-width:1.5;stroke-dasharray:5 4} /* partial/pending note */
+        /* keep node hover affordance meaningful regardless of base tint */
+        g.node-g:hover .idem-bg{stroke:var(--idem)}
+        g.node-g:hover .golive-bg{stroke:var(--golive)}
+        g.node-g:hover .client-bg{stroke:var(--client)}
+        g.node-g:hover .pending-bg{stroke:var(--pending)}
+        .t{fill:#e7ebf0;font:600 13.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .ts{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .tcode{fill:#cdd5e0;font:10.5px ui-monospace,Menlo,monospace}
+        .qn{fill:#e6d4f5;font:700 13px ui-monospace,Menlo,monospace}
+        .fl{stroke:#5b6675;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
+        .ac{stroke:#b08ad9;stroke-width:1.5;stroke-dasharray:5 4;fill:none;stroke-linejoin:round}
+        /* ===== INSTRUCTIVE COLOUR LAYER — edge tints (override the base .fl stroke) ===== */
+        .fl.idem{stroke:var(--idem);stroke-width:2}        /* the idempotent chain spine */
+        .fl.golive{stroke:var(--golive);stroke-width:2.2}  /* into / out of the make-live gate */
+        .fl.client{stroke:var(--client);stroke-width:2;stroke-dasharray:7 5}  /* the retry loop (resume same person) */
+        .nd{fill:#c5a6e6;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .edgelbl{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .clientlbl{fill:#8ec6ef;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .badge{fill:#e6b34d}
+        .badge-golive{fill:#e6b34d}
+        .badge-client{fill:#5aa9e6}
+        .bt{fill:#0f1115;font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
+        .sectlbl{fill:#6f7886;font:700 10px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.12em}
+        .idemtag{fill:#7fd3a6;font:700 9.5px ui-monospace,Menlo,monospace;letter-spacing:.04em}
+        /* connector reference badges (square, to read distinctly from round step badges) */
+        .ebadge-bg{fill:#0f1115;stroke-width:1.3}
+        .ebadge-flow{stroke:#8a93a1}
+        .ebadge-acc{stroke:#b08ad9}
+        .ebt{font:800 10px ui-monospace,Menlo,monospace}
+        .ebt-flow{fill:#c4ccd8}
+        .ebt-acc{fill:#d9c1ef}
+        g.edge-g{cursor:default}
+        g.edge-g:focus{outline:none}
+        g.edge-g:focus-visible .ebadge-bg{stroke:var(--accent);stroke-width:2}
+      </style>
+
+      <!-- ============================================================
+           VIEWPORT: every diagram element lives inside this single <g>.
+           Pan/zoom is applied as transform="translate(tx,ty) scale(s)"
+           on #viewport — the layout never changes, only the transform.
+           ============================================================ -->
+      <g id="viewport">
+
+      <!-- ================= section labels ================= -->
+      <text class="sectlbl" x="300" y="20" text-anchor="middle">THE ENROLMENT WRITE (7 RPCs, NON-ATOMIC)</text>
+      <text class="sectlbl" x="930" y="20" text-anchor="middle">BACKEND STATE</text>
+
+      <!-- ================= the ROSTER BOUNDARY (drawn first, behind the rest) ================= -->
+      <!-- a dashed green frame around ONLY the make-live region: what the camera can see -->
+      <rect class="boundary" x="118" y="788" width="368" height="118" rx="12"/>
+      <text class="sectlbl" x="302" y="780" text-anchor="middle" fill="#7fae74">ROSTER BOUNDARY — camera reads APPROVED only</text>
+
+      <!-- ================= SOLID ACTIVITY FLOW (orthogonal) ================= -->
+      <!-- phone -> create_person -->
+      <path class="fl client flowedge" data-edge="F1"  data-tip="F1" d="M300,92 L300,120" marker-end="url(#clienthead)"/>
+      <!-- create_person -> store_embedding xN -->
+      <path class="fl idem flowedge" data-edge="F2"  data-tip="F2" d="M300,206 L300,236" marker-end="url(#idemhead)"/>
+      <!-- store_embedding -> wrap[vault] -->
+      <path class="fl idem flowedge" data-edge="F3"  data-tip="F3" d="M300,322 L300,352" marker-end="url(#idemhead)"/>
+      <!-- wrap[vault] -> fetch group key -->
+      <path class="fl idem flowedge" data-edge="F4"  data-tip="F4" d="M300,438 L300,468" marker-end="url(#idemhead)"/>
+      <!-- fetch group key -> wrap[group] -->
+      <path class="fl idem flowedge" data-edge="F5"  data-tip="F5" d="M300,554 L300,584" marker-end="url(#idemhead)"/>
+      <!-- wrap[group] -> opt_in -->
+      <path class="fl idem flowedge" data-edge="F6"  data-tip="F6" d="M300,670 L300,700" marker-end="url(#idemhead)"/>
+      <!-- opt_in -> approve (into the make-live gate) -->
+      <path class="fl golive flowedge" data-edge="F7"  data-tip="F7" d="M300,786 L300,816" marker-end="url(#goivehead)"/>
+      <!-- approve -> roster (goes live) -->
+      <path class="fl golive flowedge" data-edge="F8"  data-tip="F8" d="M486,852 L560,852 L560,560 L780,560" marker-end="url(#goivehead)"/>
+
+      <!-- ================= THE RETRY LOOP (phone owns the id) ================= -->
+      <!-- any step fails -> the phone retries with the SAME id, re-entering create_person.
+           routed up the LEFT corridor (x=70) back to the top of create_person. -->
+      <path class="fl client flowedge" data-edge="F9" data-tip="F9" d="M150,310 L70,310 L70,150 L150,150" marker-end="url(#clienthead)"/>
+
+      <!-- ================= NODES ================= -->
+
+      <!-- 1 the phone (client) owns the id — pill, blue -->
+      <g class="node-g" data-tip="t1" data-kind="client">
+        <rect class="pill-bg node-bg client-bg" x="120" y="54" width="360" height="38" rx="19"/>
+        <text class="t" x="312" y="78" text-anchor="middle">phone generates the person id (a UUID)</text>
+        <circle class="badge-client" cx="138" cy="73" r="11"/><text class="bt" x="138" y="77" text-anchor="middle">1</text>
+      </g>
+
+      <!-- 2 create_person — idempotent on the client id (THE fix) — green, the resume target -->
+      <g class="node-g" data-tip="t2" data-kind="node">
+        <rect class="node-bg idem-bg" x="150" y="120" width="300" height="86" rx="9"/>
+        <text class="t" x="300" y="144" text-anchor="middle">create_person(<tspan class="tcode" fill="#8ec6ef">id</tspan>)</text>
+        <text class="ts" x="300" y="163" text-anchor="middle">new id → create person + guardianship</text>
+        <text class="ts" x="300" y="179" text-anchor="middle">my id exists → NO-OP, return it (resume)</text>
+        <text class="ts" x="300" y="195" text-anchor="middle" fill="#d98a5b">not my id → REJECT (no hijack)</text>
+        <circle class="badge" cx="168" cy="141" r="11"/><text class="bt" x="168" y="145" text-anchor="middle">2</text>
+        <text class="idemtag" x="438" y="135" text-anchor="end">IDEMPOTENT</text>
+      </g>
+      <text class="clientlbl" x="300" y="110" text-anchor="middle">passes the id it already holds</text>
+
+      <!-- 3 store_embedding xN — idempotent upsert -->
+      <g class="node-g" data-tip="t3" data-kind="node">
+        <rect class="node-bg idem-bg" x="150" y="236" width="300" height="86" rx="9"/>
+        <text class="t" x="300" y="262" text-anchor="middle">store_embedding × N</text>
+        <text class="ts" x="300" y="281" text-anchor="middle">one encrypted template per angle slot</text>
+        <text class="tcode" x="300" y="299" text-anchor="middle">upsert on (person_id, template_index)</text>
+        <circle class="badge" cx="168" cy="257" r="11"/><text class="bt" x="168" y="261" text-anchor="middle">3</text>
+        <text class="idemtag" x="438" y="251" text-anchor="end">IDEMPOTENT</text>
+      </g>
+
+      <!-- 4 put_content_key_wraps [vault] — idempotent upsert -->
+      <g class="node-g" data-tip="t4" data-kind="node">
+        <rect class="node-bg idem-bg" x="150" y="352" width="300" height="86" rx="9"/>
+        <text class="t" x="300" y="378" text-anchor="middle">put_content_key_wraps · vault</text>
+        <text class="ts" x="300" y="397" text-anchor="middle">wrap the content key under the account vault key</text>
+        <text class="tcode" x="300" y="415" text-anchor="middle">upsert the wrap slot</text>
+        <circle class="badge" cx="168" cy="373" r="11"/><text class="bt" x="168" y="377" text-anchor="middle">4</text>
+        <text class="idemtag" x="438" y="367" text-anchor="end">IDEMPOTENT</text>
+      </g>
+
+      <!-- 5 fetch_my_group_key_wraps — read, idempotent -->
+      <g class="node-g" data-tip="t5" data-kind="node">
+        <rect class="node-bg idem-bg" x="150" y="468" width="300" height="86" rx="9"/>
+        <text class="t" x="300" y="494" text-anchor="middle">fetch_my_group_key_wraps</text>
+        <text class="ts" x="300" y="513" text-anchor="middle">read the caller's group-key material for the Click</text>
+        <text class="tcode" x="300" y="531" text-anchor="middle">pure read — no state to clobber</text>
+        <circle class="badge" cx="168" cy="489" r="11"/><text class="bt" x="168" y="493" text-anchor="middle">5</text>
+        <text class="idemtag" x="438" y="483" text-anchor="end">IDEMPOTENT</text>
+      </g>
+
+      <!-- 6 put_content_key_wraps [group] — idempotent upsert -->
+      <g class="node-g" data-tip="t6" data-kind="node">
+        <rect class="node-bg idem-bg" x="150" y="584" width="300" height="86" rx="9"/>
+        <text class="t" x="300" y="610" text-anchor="middle">put_content_key_wraps · group</text>
+        <text class="ts" x="300" y="629" text-anchor="middle">wrap the content key under the Click group key</text>
+        <text class="tcode" x="300" y="647" text-anchor="middle">upsert the wrap slot</text>
+        <circle class="badge" cx="168" cy="605" r="11"/><text class="bt" x="168" y="609" text-anchor="middle">6</text>
+        <text class="idemtag" x="438" y="599" text-anchor="end">IDEMPOTENT</text>
+      </g>
+
+      <!-- 7 opt_in_person — idempotent, records the PENDING opt-in (still outside roster) -->
+      <g class="node-g" data-tip="t7" data-kind="node">
+        <rect class="node-bg idem-bg" x="150" y="700" width="300" height="86" rx="9"/>
+        <text class="t" x="300" y="726" text-anchor="middle">opt_in_person</text>
+        <text class="ts" x="300" y="745" text-anchor="middle">record the opt-in — state = <tspan fill="#cdd5e0">pending</tspan></text>
+        <text class="ts" x="300" y="763" text-anchor="middle" fill="#9aa4b2">pending = NOT yet in the roster</text>
+        <circle class="badge" cx="168" cy="721" r="11"/><text class="bt" x="168" y="725" text-anchor="middle">7</text>
+        <text class="idemtag" x="438" y="715" text-anchor="end">IDEMPOTENT</text>
+      </g>
+
+      <!-- 8 approve_optin — THE MAKE-LIVE GATE (gold) — last step, goes live in the roster -->
+      <g class="node-g" data-tip="t8" data-kind="golive">
+        <rect class="node-bg golive-bg" x="150" y="816" width="300" height="76" rx="9"/>
+        <text class="t" x="300" y="842" text-anchor="middle">approve_optin → state = approved</text>
+        <text class="ts" x="300" y="861" text-anchor="middle" fill="#e0c178">LAST step · the make-live gate</text>
+        <text class="ts" x="300" y="878" text-anchor="middle" fill="#e0c178">now — and only now — the person GOES LIVE</text>
+        <circle class="badge-golive" cx="168" cy="837" r="11"/><text class="bt" x="168" y="841" text-anchor="middle">8</text>
+      </g>
+
+      <!-- 9 the recognition roster (destination) — what the camera reads -->
+      <g class="node-g" data-tip="t9" data-kind="node">
+        <rect class="roster-bg" x="780" y="528" width="296" height="64" rx="9"/>
+        <text class="t" x="928" y="554" text-anchor="middle">recognition roster</text>
+        <text class="ts" x="928" y="573" text-anchor="middle">fetch_roster_ciphertext → APPROVED only</text>
+        <text class="ts" x="928" y="587" text-anchor="middle" fill="#8fbf83">is_biometrically_enrolled is DERIVED, not stored</text>
+        <circle class="badge" cx="798" cy="549" r="11"/><text class="bt" x="798" y="553" text-anchor="middle">9</text>
+      </g>
+
+      <!-- ================= the PARTIAL-WRITE note (muted, dashed) ================= -->
+      <g class="node-g" data-tip="tpartial" data-kind="pending">
+        <rect class="node-bg pending-bg" x="540" y="236" width="320" height="120" rx="9"/>
+        <text class="t" x="700" y="262" text-anchor="middle" fill="#c3cad4">a write that dies mid-chain</text>
+        <text class="ts" x="700" y="285" text-anchor="middle">leaves a half-written person:</text>
+        <text class="ts" x="700" y="303" text-anchor="middle">some rows exist, but never reached approve (8)</text>
+        <text class="ts" x="700" y="325" text-anchor="middle" fill="#8fbf83">→ no approved opt-in → NOT in the roster</text>
+        <text class="ts" x="700" y="343" text-anchor="middle" fill="#9aa4b2">invisible to the camera · just a junk row</text>
+      </g>
+      <!-- dashed muted edge: a failed chain "spills" into the benign partial state -->
+      <path class="ac accedge" data-edge="A1" data-tip="A1" d="M450,279 L495,279 L495,290 L540,290" marker-end="url(#queuehead)"/>
+
+      <!-- ================= the RETRY loop label ================= -->
+      <text class="clientlbl" x="70" y="250" text-anchor="middle" transform="rotate(-90 70 250)">retry with the SAME id → resumes the same person</text>
+      <text class="clientlbl" x="118" y="316" text-anchor="start">any step fails →</text>
+
+      <!-- ================= the school-consent tie-in (right column, lower) ================= -->
+      <g class="node-g" data-tip="tschool" data-kind="node">
+        <rect class="q-bg" x="780" y="700" width="296" height="86" rx="8"/>
+        <text class="qn" x="928" y="726" text-anchor="middle">same gate as school consent</text>
+        <text class="ts" x="928" y="747" text-anchor="middle">a parent opts a child in → pending</text>
+        <text class="ts" x="928" y="765" text-anchor="middle">admin approves → in the roster</text>
+        <text class="ts" x="928" y="781" text-anchor="middle" fill="#c5a6e6">pending = not in roster — ONE rule, both cases</text>
+      </g>
+      <!-- dashed access: the approved-gate concept shared with school consent -->
+      <path class="ac accedge" data-edge="A2" data-tip="A2" d="M450,854 L620,854 L620,743 L780,743" marker-end="url(#queuehead)"/>
+
+      <!-- ================= what create_person used to do (contrast, top-right) ================= -->
+      <g class="node-g" data-tip="told" data-kind="node">
+        <rect class="q-bg" x="780" y="120" width="296" height="86" rx="8"/>
+        <text class="qn" x="928" y="146" text-anchor="middle">the old bug</text>
+        <text class="ts" x="928" y="167" text-anchor="middle">create_person minted a FRESH id each call</text>
+        <text class="ts" x="928" y="185" text-anchor="middle" fill="#d98a5b">retry → 2nd id → DUPLICATE + orphan</text>
+        <text class="ts" x="928" y="201" text-anchor="middle">("Member 0B8E" was exactly this)</text>
+      </g>
+      <!-- dashed access: the old non-idempotent create_person, now replaced -->
+      <path class="ac accedge" data-edge="A3" data-tip="A3" d="M450,150 L615,150 L615,150 L780,150" marker-end="url(#queuehead)"/>
+
+      <!-- connector reference badges are injected here by script, inside #viewport -->
+      <g id="edgeBadges"></g>
+
+      </g><!-- /#viewport -->
+    </svg>
+  </div>
+
+  <!-- ===================== READ + PANELS ===================== -->
+  <div class="row">
+    <div class="card legend">
+      <h2 class="h">What the colours mean</h2>
+      <ul style="padding-left:18px;margin:0 0 14px">
+        <li><b style="color:var(--idem)">Green = idempotent step (safe to retry).</b> Steps 2–7 (edges F2–F6): each effect is keyed by the person id — <code style="color:#cdd5e0">create_person</code> is now a create-or-resume, <code style="color:#cdd5e0">store_embedding</code> upserts on <code style="color:#cdd5e0">(person_id, template_index)</code>, the wraps upsert their slots, the group-key fetch is a pure read, and <code style="color:#cdd5e0">opt_in_person</code> is idempotent. Re-run any of them with the same id and the state converges.</li>
+        <li><b style="color:var(--golive)">Gold = the make-live gate.</b> Step 8 (edges F7, F8): <code style="color:#cdd5e0">approve_optin</code> is the <b>last</b> step and the moment the person <b>goes live in the roster</b>. Nothing is recognisable before it.</li>
+        <li><b style="color:var(--pending)">Muted = partial / pending.</b> A write that dies mid-chain leaves rows behind but never reaches approve, so it has <b>no approved opt-in</b> and sits <i>outside</i> the green roster boundary — invisible to the camera, just a junk row. Never an unsafe match.</li>
+        <li><b style="color:var(--client)">Blue = the phone owns the id.</b> Step 1 + the retry loop (edges F1, F9): the client generates the UUID and passes it in, so a <b>retry re-enters the SAME person at step 2 and resumes</b> — never a duplicate.</li>
+        <li><b>Greyscale-safe:</b> colour only reinforces — the numbers and the solid-vs-dashed lines carry the whole diagram with no colour at all.</li>
+      </ul>
+      <h2 class="h">How to read it</h2>
+      <ul style="padding-left:18px;margin:0">
+        <li><b>Numbered boxes</b> = the write, steps 1–9. Reference them by number.</li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge (F1, F2, …); <span style="color:var(--queue);font-weight:700">A#</span> = a dashed access / context edge (A1, A2, …). Round number = a step; square <span class="key">F</span>/<span style="color:var(--queue);font-weight:700">A</span> = an edge. Say "flow F9" or "access A1".</li>
+        <li><b>The roster boundary</b> (dashed green frame) wraps only the approved region: <code style="color:#cdd5e0">fetch_roster_ciphertext</code> returns a person only once they are <b>approved</b>. Anything outside it cannot be recognised.</li>
+        <li><b>The retry loop (F9)</b> climbs the left corridor back to <code style="color:#cdd5e0">create_person</code>: because the id is the phone's, the retry finds its own half-written person and carries on.</li>
+        <li><b>Line-jumps:</b> where a connector hops over another with a little arc, the two lines cross but do <i>not</i> connect.</li>
+        <li><b>Pan &amp; zoom:</b> use the +/− buttons or scroll / pinch to zoom; drag the background to pan; <b>Reset</b> restores the default view.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2 class="h">What changed (ADR-0010)</h2>
+      <table>
+        <tr><td>Person id</td><td><span class="was">server <code>gen_random_uuid()</code></span><span class="now">phone-owned UUID</span></td></tr>
+        <tr><td><code>create_person</code></td><td><span class="was">mints a new id each call</span><span class="now">idempotent (create-or-resume)</span></td></tr>
+        <tr><td>Retry</td><td><span class="was">duplicate + orphan</span><span class="now">resumes the same person</span></td></tr>
+        <tr><td>Local reconcile</td><td><span class="was">reconcilePersonID step</span><span class="now">removed (id is the id)</span></td></tr>
+      </table>
+      <h2 class="h" style="margin-top:14px">Blast radius of a partial write</h2>
+      <table>
+        <tr><td>In the roster?</td><td><span class="now">no — gated on approved opt-in</span></td></tr>
+        <tr><td>Unsafe match?</td><td>never — invisible to the camera</td></tr>
+        <tr><td>Leak?</td><td>none</td></tr>
+        <tr><td>Worst case</td><td>a junk row (cleanup sweep, #320)</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <p class="foot"><b>The whole write is a non-atomic chain of 7 RPCs</b> — there is no transaction spanning them, so the network or the app can die between any two. Before this change only <code>create_person</code> was non-idempotent: it minted a fresh server id every call, so a retry spawned a <b>second</b> live person and orphaned the first (we saw exactly this — "Member 0B8E"). <b>The fix is one move: the phone owns the person id.</b> The client generates the UUID and passes it to <code>create_person</code>, which becomes create-or-resume — create the person if the id is new, no-op if the caller already owns it, reject if it belongs to someone else. Every other step was <i>already</i> idempotent on the person id, so the whole chain is now idempotent and a retry <b>finishes the same person</b>. Safety is unchanged and load-bearing: <code>fetch_roster_ciphertext</code> returns only <b>approved</b> people and <code>approve_optin</code> is the last step, so any half-written person sits <b>outside the roster boundary</b> — invisible to the camera, never an unsafe match, at worst a junk row a scheduled sweep (<a href="https://github.com/carlheinmostert/myClick/issues/320" style="color:#8ec6ef">#320</a>) tidies later. It is the <b>same gate</b> as school consent: pending means not in the roster, whether the write did not finish or an admin has not approved yet. See <a href="../adr/0010-enrolment-write-idempotency-resumable-partial-failure-safe-writes.md" style="color:#8ec6ef">ADR-0010</a>.</p>
+
+  <div id="tip" role="tooltip" aria-hidden="true"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ============================================================
+     1) TOOLTIP CONTENT — every tooltip is self-contained:
+        each acronym is expanded inline the first time it appears
+        within that tooltip.
+     ============================================================ */
+  var TIPS = {
+    t1: { n:"1", title:"The phone owns the person id", kind:"client", body:
+      "The client (the phone) generates the person's UUID (Universally Unique Identifier — a 128-bit id with effectively no collision risk) locally. It already holds this as the local EnrolledPerson.id. This single change — the PHONE owning the id rather than the server minting one — is what makes the whole enrolment write resumable: because the id is stable across retries, a retry re-enters the SAME person instead of spawning a new one." },
+
+    t2: { n:"2", title:"create_person(id) — idempotent, create-or-resume", body:
+      "The client passes its own id to create_person, which is now IDEMPOTENT (re-running it with the same id converges to the same state — it has no extra effect): if the id does NOT exist, it creates the person row plus the caller's primary guardianship and returns the id; if the id EXISTS and the caller is a guardian, it is a NO-OP that returns the same id (the resume path — a retry finds its own half-written person and carries on); if the id exists but the caller is NOT a guardian, it is REJECTED, so no one can hijack or collide with another account's id. This is the ONLY step that changed — it was the entire duplicate-on-retry cause." },
+
+    t3: { n:"3", title:"store_embedding × N — idempotent upsert", body:
+      "Stores the N encrypted face templates (one per angle slot of the directed capture). It UPSERTS (insert-or-update) on (person_id, template_index), so re-running it with the same id and slot overwrites in place rather than duplicating. Already idempotent before this change — keyed by the person id." },
+
+    t4: { n:"4", title:"put_content_key_wraps (vault) — idempotent upsert", body:
+      "Wraps (encrypts) the person's content key under the ACCOUNT VAULT KEY and stores the wrap. It upserts the wrap slot, so a retry overwrites the same slot. Already idempotent — keyed by the person id." },
+
+    t5: { n:"5", title:"fetch_my_group_key_wraps — idempotent read", body:
+      "Reads the caller's GROUP-KEY material for the target Click (the per-Click ratcheted key that lets members recognise each other's children). It is a pure READ — it writes nothing, so there is no state to clobber on a retry. Trivially idempotent." },
+
+    t6: { n:"6", title:"put_content_key_wraps (group) — idempotent upsert", body:
+      "Wraps the person's content key a second time, now under the CLICK GROUP KEY, and stores that wrap. Like step 4 it upserts the wrap slot, so a retry overwrites in place. Already idempotent — keyed by the person id." },
+
+    t7: { n:"7", title:"opt_in_person — idempotent, records PENDING", body:
+      "Records the person's opt-in into the Click with state = PENDING. Idempotent on the person/opt-in. Crucially, PENDING is NOT yet in the recognition roster — the camera only reads APPROVED people (step 9). So even after this step succeeds, the person is still invisible to recognition until approve (8)." },
+
+    t8: { n:"8", title:"approve_optin — the make-live GATE", kind:"golive", body:
+      "Sets the opt-in state to APPROVED. This is the LAST step in the chain and the make-live GATE: the recognition roster (fetch_roster_ciphertext) returns ONLY approved people, and is_biometrically_enrolled is DERIVED from an approved opt-in, not a stored flag. So this is the exact moment — and the ONLY moment — the person becomes recognisable. Because it is last, any write that failed earlier never reaches it, which is why a partial write is always invisible to the camera (in the self-Click case the guardian is the admin, so approve is immediate)." },
+
+    t9: { n:"9", title:"recognition roster — APPROVED only", body:
+      "What the camera reads. fetch_roster_ciphertext returns the ciphertext of ONLY those people whose opt-in state = approved. is_biometrically_enrolled is not a stored boolean — it is DERIVED from an approved opt-in. This is the single boundary that makes a partial write safe: if a person has no approved opt-in, they are not here, full stop." },
+
+    tpartial: { title:"a partial / pending write is benign", kind:"pending", body:
+      "If the chain dies between any two RPCs, it leaves a HALF-WRITTEN person: the person row and some artifacts exist, but the chain never reached approve (8). With no approved opt-in, the person is NOT in the roster — invisible to the camera. It cannot cause a wrong or unsafe match and it cannot leak. The blast radius is junk rows and (before this fix) duplicates — never unsafe recognition. A scheduled cleanup sweep (issue #320, NOT built this pass) deletes persons with no approved opt-in older than a few minutes." },
+
+    tschool: { title:"the same gate as school consent", body:
+      "The approved-opt-in gate is the SAME rule the school consent flow uses: a parent opts a child into a class Click (pending), an admin approves (in the roster). PENDING means not in the roster — whether the pending state is because the enrolment write did not finish, or because an admin has not yet approved. One rule covers both: the camera recognises a person if and only if they have an approved opt-in." },
+
+    told: { title:"the old bug — non-idempotent create_person", body:
+      "Before ADR-0010, create_person minted a FRESH server id (gen_random_uuid()) on every call, unrelated to the client's local id. So a client that retried after a mid-chain failure got a SECOND server id and wrote the rest of the chain against a new person — a DUPLICATE — leaving the first half-written person as an ORPHAN. We observed exactly this on device: 'Member 0B8E' was a duplicate enrolment of Carl. The phone-owned id removes the cause." },
+
+    /* ---- connector reference edges: solid flow F#, dashed access A# ---- */
+    F1: { n:"F1", edge:true, title:"flow F1 · phone → create_person", body:
+      "Solid flow edge (blue — client-driven). The phone passes the id it already holds into create_person; the id is the phone's, not the server's." },
+    F2: { n:"F2", edge:true, title:"flow F2 · create_person → store_embedding", body:
+      "Solid flow edge. With the person established (or resumed) under the client id, the N encrypted templates are stored." },
+    F3: { n:"F3", edge:true, title:"flow F3 · store_embedding → wrap (vault)", body:
+      "Solid flow edge. The content key is wrapped under the account vault key and the wrap stored." },
+    F4: { n:"F4", edge:true, title:"flow F4 · wrap (vault) → fetch group key", body:
+      "Solid flow edge. The caller's group-key material for the Click is read (a pure read)." },
+    F5: { n:"F5", edge:true, title:"flow F5 · fetch group key → wrap (group)", body:
+      "Solid flow edge. The content key is wrapped a second time under the Click group key and stored." },
+    F6: { n:"F6", edge:true, title:"flow F6 · wrap (group) → opt_in", body:
+      "Solid flow edge. The person's opt-in into the Click is recorded as PENDING — still outside the roster." },
+    F7: { n:"F7", edge:true, title:"flow F7 · opt_in → approve (make-live)", body:
+      "Solid flow edge into the make-live gate (gold). approve_optin is the last step; only here does the person go live." },
+    F8: { n:"F8", edge:true, title:"flow F8 · approve → recognition roster", body:
+      "Solid flow edge (gold). With the opt-in approved, the person is now returned by fetch_roster_ciphertext — visible to the camera." },
+    F9: { n:"F9", edge:true, title:"flow F9 · any failure → retry the SAME id", body:
+      "Solid flow edge (blue, dashed — the retry loop). If any step fails, the phone retries with the SAME id, re-entering create_person, which resumes the same person rather than minting a duplicate. The whole chain is idempotent on the id." },
+
+    A1: { n:"A1", edge:true, title:"access A1 · failed chain → partial state", body:
+      "Dashed access edge. A chain that dies mid-write leaves a half-written person — rows exist but approve was never reached. This is the benign partial state: invisible to the roster." },
+    A2: { n:"A2", edge:true, title:"access A2 · same approved-gate as school consent", body:
+      "Dashed access / context edge. The make-live gate is the SAME pending→approved gate the school consent flow uses; pending = not in the roster in both cases." },
+    A3: { n:"A3", edge:true, title:"access A3 · the old non-idempotent create_person", body:
+      "Dashed access / context edge. Before ADR-0010, create_person minted a fresh id each call, so a retry duplicated the person — the bug this diagram's fix removes." }
+  };
+
+  /* ============================================================
+     2) HOVER TOOLTIP SYSTEM — positioned HTML div (not SVG <title>)
+        The tooltip reads screen-space cursor coordinates
+        (evt.clientX/Y) and getBoundingClientRect(), which already
+        reflect the viewport transform — so hover detection and
+        placement stay correct at any zoom or pan.
+     ============================================================ */
+  var tip = document.getElementById('tip');
+  var current = null;
+
+  function showTip(key, evt){
+    var data = TIPS[key];
+    if(!data){ return; }
+    var numClass = 'num' + (data.edge ? ' edge' : '');
+    var numHtml = data.n ? '<span class="'+numClass+'">'+escapeHtml(data.n)+'</span>' : '';
+    var kindCls = data.kind === 'golive' ? ' kind-golive'
+                : data.kind === 'pending' ? ' kind-pending'
+                : data.kind === 'client' ? ' kind-client' : '';
+    tip.className = 'show' + kindCls;
+    tip.innerHTML =
+      '<div class="tt-title">'+numHtml+escapeHtml(data.title)+'</div>'+
+      '<div class="tt-body">'+escapeHtml(data.body)+'</div>';
+    tip.setAttribute('aria-hidden','false');
+    positionTip(evt);
+  }
+  function hideTip(){
+    tip.className = '';
+    tip.setAttribute('aria-hidden','true');
+    current = null;
+  }
+  function positionTip(evt){
+    var pad = 16;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = evt.clientX + 18;
+    var y = evt.clientY + 18;
+    if(x + tw + pad > window.innerWidth){ x = evt.clientX - tw - 18; }
+    if(x < pad){ x = pad; }
+    if(y + th + pad > window.innerHeight){ y = evt.clientY - th - 18; }
+    if(y < pad){ y = pad; }
+    tip.style.left = x + 'px';
+    tip.style.top  = y + 'px';
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+
+  // Shared wiring for any element that carries a data-tip key (nodes + edges + badges).
+  function wireTip(el, key, role){
+    el.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
+    el.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
+    el.addEventListener('mouseleave', hideTip);
+    el.setAttribute('tabindex','0');
+    el.setAttribute('role', role || 'img');
+    var d = TIPS[key];
+    if(d){ el.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
+    el.addEventListener('focus', function(){
+      var r = el.getBoundingClientRect();
+      showTip(key, { clientX:r.left + r.width/2, clientY:r.top + r.height/2 });
+    });
+    el.addEventListener('blur', hideTip);
+  }
+
+  var groups = document.querySelectorAll('#diagram g.node-g');
+  Array.prototype.forEach.call(groups, function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
+  });
+
+  /* ============================================================
+     3) CONNECTOR REFERENCE BADGES
+        Every routed connector (solid flow F#, dashed access A#)
+        gets a small SQUARE badge at a clear point on the path so it
+        reads distinctly from the ROUND step badges 1–9.
+        Computed from the ORIGINAL path geometry, BEFORE the
+        line-jump pass rebuilds the "d" — and injected inside
+        #viewport so badges pan/zoom with everything else.
+     ============================================================ */
+  var svg = document.getElementById('diagram');
+  var badgeLayer = document.getElementById('edgeBadges');
+
+  // Parse a path "d" made only of M/L commands into a list of points.
+  function parsePts(d){
+    var pts = [];
+    var re = /([ML])\s*(-?\d+(?:\.\d+)?)[ ,]+(-?\d+(?:\.\d+)?)/g, m;
+    while((m = re.exec(d))){ pts.push({x:parseFloat(m[2]), y:parseFloat(m[3])}); }
+    return pts;
+  }
+  // Build axis-aligned segments from a point list.
+  function segsOf(pts){
+    var segs = [];
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      if(Math.abs(a.x-b.x) < 0.01 || Math.abs(a.y-b.y) < 0.01){
+        segs.push({a:a, b:b,
+          horiz: Math.abs(a.y-b.y) < 0.01,
+          vert:  Math.abs(a.x-b.x) < 0.01});
+      }
+    }
+    return segs;
+  }
+
+  // Choose a badge anchor: the midpoint of the LONGEST segment of the path.
+  function badgeAnchor(pts){
+    var segs = segsOf(pts);
+    if(!segs.length){
+      var a0 = pts[0], b0 = pts[pts.length-1];
+      return { x:(a0.x+b0.x)/2, y:(a0.y+b0.y)/2 };
+    }
+    var best = segs[0], bestLen = -1;
+    segs.forEach(function(s){
+      var len = s.horiz ? Math.abs(s.b.x-s.a.x) : Math.abs(s.b.y-s.a.y);
+      if(len > bestLen){ bestLen = len; best = s; }
+    });
+    return { x:(best.a.x+best.b.x)/2, y:(best.a.y+best.b.y)/2 };
+  }
+
+  var EDGE_W = 19, EDGE_H = 15; // square-ish badge (clearly not a round step badge)
+
+  function makeEdgeBadge(p, label, isFlow, tipKey){
+    var g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','edge-g');
+    g.setAttribute('data-tip', tipKey);
+    var rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x', (p.x - EDGE_W/2).toFixed(1));
+    rect.setAttribute('y', (p.y - EDGE_H/2).toFixed(1));
+    rect.setAttribute('width', EDGE_W);
+    rect.setAttribute('height', EDGE_H);
+    rect.setAttribute('rx', 3);
+    rect.setAttribute('class', 'ebadge-bg ' + (isFlow ? 'ebadge-flow' : 'ebadge-acc'));
+    var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + 3.5).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('class', 'ebt ' + (isFlow ? 'ebt-flow' : 'ebt-acc'));
+    txt.textContent = label;
+    g.appendChild(rect);
+    g.appendChild(txt);
+    return g;
+  }
+
+  // Build badges from original geometry BEFORE the line-jump rebuild.
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p){
+      var label = p.getAttribute('data-edge');
+      var tipKey = p.getAttribute('data-tip');
+      if(!label){ return; }
+      var isFlow = p.classList.contains('flowedge');
+      var pts = parsePts(p.getAttribute('d'));
+      var anchor = badgeAnchor(pts);
+      var badge = makeEdgeBadge(anchor, label, isFlow, tipKey);
+      badgeLayer.appendChild(badge);
+      wireTip(badge, tipKey, 'img');
+    });
+
+  /* ============================================================
+     4) LINE-JUMPS — post-process every orthogonal connector.
+        (must run AFTER badges are computed, since it mutates
+        each path's "d".)
+     ============================================================ */
+  function crossHV(h, v){
+    var hx1 = Math.min(h.a.x, h.b.x), hx2 = Math.max(h.a.x, h.b.x);
+    var hy  = h.a.y;
+    var vy1 = Math.min(v.a.y, v.b.y), vy2 = Math.max(v.a.y, v.b.y);
+    var vx  = v.a.x;
+    var eps = 2;
+    var insideH = vx > hx1 + eps && vx < hx2 - eps;
+    var insideV = hy > vy1 + eps && hy < vy2 - eps;
+    if(insideH && insideV){ return {x:vx, y:hy}; }
+    return null;
+  }
+
+  var edges = [];
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p, idx){
+      var d = p.getAttribute('d');
+      var pts = parsePts(d);
+      edges.push({ el:p, idx:idx, pts:pts, segs:segsOf(pts) });
+    });
+
+  var R = 7;
+
+  edges.forEach(function(later){
+    var hops = [];
+    later.segs.forEach(function(ls, si){
+      edges.forEach(function(earlier){
+        if(earlier.idx >= later.idx){ return; }
+        earlier.segs.forEach(function(es){
+          var cp = null;
+          if(ls.horiz && es.vert){ cp = crossHV(ls, es); }
+          else if(ls.vert && es.horiz){ cp = crossHV(es, ls); }
+          if(cp){
+            var onH = ls.horiz && Math.abs(cp.y - ls.a.y) < 0.5 &&
+                      cp.x > Math.min(ls.a.x,ls.b.x)+0.5 && cp.x < Math.max(ls.a.x,ls.b.x)-0.5;
+            var onV = ls.vert && Math.abs(cp.x - ls.a.x) < 0.5 &&
+                      cp.y > Math.min(ls.a.y,ls.b.y)+0.5 && cp.y < Math.max(ls.a.y,ls.b.y)-0.5;
+            if(onH || onV){ hops.push({segIndex:si, point:cp, horiz:ls.horiz}); }
+          }
+        });
+      });
+    });
+    if(hops.length){ rebuildWithHops(later, hops); }
+  });
+
+  function rebuildWithHops(edge, hops){
+    var pts = edge.pts;
+    var bySeg = {};
+    hops.forEach(function(h){
+      (bySeg[h.segIndex] = bySeg[h.segIndex] || []).push(h);
+    });
+
+    var d = 'M' + fmt(pts[0]);
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      var segHops = bySeg[i];
+      if(!segHops || !segHops.length){
+        d += ' L' + fmt(b);
+        continue;
+      }
+      var horiz = Math.abs(a.y-b.y) < 0.01;
+      var dir = horiz ? Math.sign(b.x-a.x) : Math.sign(b.y-a.y);
+      var seen = {};
+      segHops = segHops.filter(function(h){
+        var k = Math.round(h.point.x)+','+Math.round(h.point.y);
+        if(seen[k]) return false; seen[k]=1; return true;
+      }).sort(function(p,q){
+        return horiz ? (p.point.x-q.point.x)*dir : (p.point.y-q.point.y)*dir;
+      });
+      segHops.forEach(function(h){
+        if(horiz){
+          var preX = h.point.x - dir*R;
+          var postX = h.point.x + dir*R;
+          d += ' L' + fmt({x:preX, y:a.y});
+          var sweep = dir > 0 ? 1 : 0;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + fmt({x:postX, y:a.y});
+        } else {
+          var preY = h.point.y - dir*R;
+          var postY = h.point.y + dir*R;
+          d += ' L' + fmt({x:a.x, y:preY});
+          var sweepV = dir > 0 ? 0 : 1;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweepV + ' ' + fmt({x:a.x, y:postY});
+        }
+      });
+      d += ' L' + fmt(b);
+    }
+    edge.el.setAttribute('d', d);
+  }
+  function fmt(p){ return (Math.round(p.x*100)/100) + ',' + (Math.round(p.y*100)/100); }
+
+  /* ============================================================
+     5) PAN + ZOOM — a transform on #viewport.
+     ============================================================ */
+  var viewport = document.getElementById('viewport');
+  var zoomLevelEl = document.getElementById('zoomLevel');
+
+  var VB_W = 1200, VB_H = 1140;     // viewBox user units
+  var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
+  var state = { s:1, tx:0, ty:0 };
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function applyTransform(){
+    viewport.setAttribute('transform',
+      'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
+    zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
+    svg.setAttribute('aria-label',
+      'Numbered enrolment-write idempotency diagram. Zoom ' + Math.round(state.s*100) + ' percent.');
+  }
+  function r2(n){ return Math.round(n*100)/100; }
+  function r4(n){ return Math.round(n*10000)/10000; }
+
+  function clientToUser(clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    var ux = (clientX - rect.left) / rect.width  * VB_W;
+    var uy = (clientY - rect.top)  / rect.height * VB_H;
+    return { x:(ux - state.tx) / state.s, y:(uy - state.ty) / state.s };
+  }
+
+  function zoomBy(factor, clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    if(clientX == null){ clientX = rect.left + rect.width/2; }
+    if(clientY == null){ clientY = rect.top  + rect.height/2; }
+    var fx = (clientX - rect.left) / rect.width  * VB_W;
+    var fy = (clientY - rect.top)  / rect.height * VB_H;
+    var newS = clamp(state.s * factor, MIN_S, MAX_S);
+    if(newS === state.s){ return; }
+    var cx = (fx - state.tx) / state.s;
+    var cy = (fy - state.ty) / state.s;
+    state.tx = fx - cx * newS;
+    state.ty = fy - cy * newS;
+    state.s  = newS;
+    applyTransform();
+  }
+
+  function resetView(){
+    state.s = 1; state.tx = 0; state.ty = 0;
+    applyTransform();
+  }
+
+  document.getElementById('zoomIn').addEventListener('click', function(){ zoomBy(STEP); });
+  document.getElementById('zoomOut').addEventListener('click', function(){ zoomBy(1/STEP); });
+  document.getElementById('zoomReset').addEventListener('click', resetView);
+
+  // ---- wheel / trackpad-pinch zoom, centred on the cursor ----
+  svg.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? STEP : 1/STEP;
+    factor = Math.pow(factor, Math.min(1, Math.abs(e.deltaY)/100 + 0.25));
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive:false });
+
+  /* ============================================================
+     6) DRAG-TO-PAN
+     ============================================================ */
+  var panning = false, panStart = null, moved = false;
+
+  svg.classList.add('grab');
+
+  function isInteractive(target){
+    return !!(target.closest && (target.closest('g.node-g') || target.closest('g.edge-g')));
+  }
+
+  svg.addEventListener('pointerdown', function(e){
+    if(e.button !== 0) return;
+    if(isInteractive(e.target)) return;
+    panning = true; moved = false;
+    panStart = { x:e.clientX, y:e.clientY, tx:state.tx, ty:state.ty };
+    svg.classList.add('grabbing');
+    svg.classList.remove('grab');
+    hideTip();
+    try { svg.setPointerCapture(e.pointerId); } catch(_){}
+  });
+
+  svg.addEventListener('pointermove', function(e){
+    if(!panning) return;
+    var rect = svg.getBoundingClientRect();
+    var dx = (e.clientX - panStart.x) / rect.width  * VB_W;
+    var dy = (e.clientY - panStart.y) / rect.height * VB_H;
+    if(Math.abs(e.clientX-panStart.x) + Math.abs(e.clientY-panStart.y) > 3){ moved = true; }
+    state.tx = panStart.tx + dx;
+    state.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  function endPan(e){
+    if(!panning) return;
+    panning = false;
+    svg.classList.remove('grabbing');
+    svg.classList.add('grab');
+    try { svg.releasePointerCapture(e.pointerId); } catch(_){}
+  }
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+  svg.addEventListener('pointerleave', function(e){ if(panning) endPan(e); });
+
+  // ---- keyboard: zoom controls reachable; arrow-pan when SVG focused ----
+  svg.setAttribute('tabindex','0');
+  svg.addEventListener('keydown', function(e){
+    var pan = 40;
+    if(e.key === '+' || e.key === '='){ zoomBy(STEP); e.preventDefault(); }
+    else if(e.key === '-' || e.key === '_'){ zoomBy(1/STEP); e.preventDefault(); }
+    else if(e.key === '0'){ resetView(); e.preventDefault(); }
+    else if(e.key === 'ArrowLeft'){ state.tx += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowRight'){ state.tx -= pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowUp'){ state.ty += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowDown'){ state.ty -= pan; applyTransform(); e.preventDefault(); }
+  });
+
+  applyTransform();
+})();
+</script>
+</body>
+</html>

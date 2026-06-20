@@ -16,7 +16,8 @@ Visual companions live alongside this document. The mermaid source is in [docs/d
 6. [Commercial entities (D3)](#6-commercial-entities-d3)
 7. [RPC surface (D4)](#7-rpc-surface-d4)
 8. [Access control (D5)](#8-access-control-d5)
-9. [Open and parked decisions](#9-open-and-parked-decisions)
+9. [On-device persistence: the pocket journal](#9-on-device-persistence-the-pocket-journal)
+10. [Open and parked decisions](#10-open-and-parked-decisions)
 
 ---
 
@@ -57,6 +58,8 @@ See the core entity model (D1) and its three concrete object diagrams in the com
 | `Click` | The universal grouping primitive. | `id`; `name`; `category` (`family`, `school`, or `peer`) |
 | `Membership` | The `Account` to `Click` link. | `canCapture`; `isAdmin`; `state` |
 | `OptIn` | The `Person` to `Click` link — the recognition roster. | `state`; `optedInAt` |
+
+The product-facing name for the opt-in flow is **myClick Pass**; `OptIn` remains the technical term.
 
 `authProvider` is a discriminator rather than a hard binding. v1 ships email magic link only; adding a federated provider later changes the set of allowed `authProvider` values, not the schema, so the door to "Sign in with Apple" or similar stays open without migration.
 
@@ -194,13 +197,15 @@ Notation: `[P]` marks a protocol-port function (opaque ciphertext and IDs only, 
 
 | Function | Effect |
 |----------|--------|
-| `create_person(display_name, is_self, age_band)` | Mints a `Person` plus the caller's `primary` `Guardianship` |
+| `create_person(id, display_name, is_self, age_band)` | Mints a `Person` (under the **client-supplied `id`**) plus the caller's `primary` `Guardianship`. **Idempotent on `id`**: create-or-resume |
 | `propose_guardian(person_id, account_id)` `[2]` | Proposes adding a co-parent |
 | `accept_guardian(person_id)` `[2]` | The proposed co-parent accepts |
 | `update_person(person_id, ...)` | Renames or updates age band |
 | `reenroll_person(person_id)` | Supersedes stale templates (new ciphertext stored via family 6) |
 | `handover_person(person_id, new_account_id)` `[2]` | Age-16 primary-guardianship re-point |
 | `set_biometric_pause(person_id, reason)` | Co-parent claim pause (v1: support-triggered) |
+
+**The client owns the person id; the enrolment write is idempotent and resumable.** The enrolment backend write is a non-atomic sequence of RPCs (`create_person` → `store_embedding` × N → `put_content_key_wraps` → `fetch_my_group_key_wraps` → `put_content_key_wraps` → `opt_in_person` → `approve_optin`). To make that sequence safe to retry, the **client generates the person UUID** (it already holds the local `EnrolledPerson.id`) and passes it to `create_person`, which is **idempotent on that id**: if the id does not exist it creates the person and the caller's primary guardianship; if it exists and the caller is a guardian it is a no-op returning the same id (the resume path); if it exists and the caller is *not* a guardian it is rejected (no id hijack). Because every downstream step is already idempotent on the person id (`store_embedding` upserts on `(person_id, template_index)`; `put_content_key_wraps` upserts; `opt_in_person`/`approve_optin` are idempotent), making `create_person` idempotent makes the **whole write resumable**: a retry finishes the *same* person, never a duplicate, and there is no client↔server id reconciliation because the local id *is* the server id. This is recorded in [ADR-0010](adr/0010-enrolment-write-idempotency-resumable-partial-failure-safe-writes.md). A scheduled cleanup sweep of persons with no approved opt-in older than a few minutes (abandoned/failed enrolments) lands with the read-RPC work ([#320](https://github.com/carlheinmostert/myClick/issues/320)); it is hygiene, not safety, because a half-written person is already invisible to recognition (see §7.5).
 
 ### 7.4 Family 3 — Click and membership
 
@@ -222,11 +227,15 @@ Notation: `[P]` marks a protocol-port function (opaque ciphertext and IDs only, 
 
 | Function | Effect |
 |----------|--------|
-| `opt_in_person(click_id, person_id, consent_ref)` `[2]` | A guardian opts a child in (pending) |
-| `approve_optin(optin_id)` `[2]` | Admin approves; triggers a content-key wrap under the Click group key |
+| `opt_in_person(click_id, person_id, consent_ref)` `[2]` | A guardian opts a child in (pending); the guardian's device writes the per-person content-key wrap under the Click group key |
+| `approve_optin(optin_id)` `[2]` | Admin approves — a pure state-flip (pending → approved) that makes the already-wrapped child visible in the roster; performs no crypto |
 | `reject_optin(optin_id, reason)` | Admin rejects |
 | `opt_out_person(click_id, person_id)` | Triggers rotation plus wrap removal |
 | `event_exclude_person(premises_id, person_id)` | Per-child event opt-out |
+
+**The content-key wrap is written by the guardian at opt-in, not by the admin at approval.** The per-person `.group` content-key wrap is written by the **guardian's device** at opt-in time: the guardian holds the person's content key and, as an admitted member, holds the Click's group key, so theirs is the only device that can produce the wrap. In the **family-Click case** (guardian *is* the Click's admin) the same account opts the child in, writes the wrap, and auto-approves inline — the `EnrolmentBackendWriter` path of [ADR-0010](adr/0010-enrolment-write-idempotency-resumable-partial-failure-safe-writes.md). In the **cross-Click case** (guardian ≠ admin, per [ADR-0011](adr/0011-click-membership-key-distribution-rides-on-admin-admission.md)) the guardian opts in (`pending`) **and** writes the wrap, and a *separate* admin then calls `approve_optin` — a pure state-flip (pending → approved) that makes the already-wrapped child visible in the roster and itself performs no crypto. Either way the wrap exists before approval; `approve_optin` never produces it.
+
+**The roster is gated on the *approved* opt-in — which is the partial-write safety property.** `fetch_roster_ciphertext` (§7.7) returns only persons whose opt-in `state = 'approved'` and inner-joins the group content-key wrap, so a pending *or* wrapless child is never exposed. The make-live opt-in (`opt_in_person` then `approve_optin`) is the **last** step of the enrolment write (§7.3). So a person whose write failed before those steps has no approved opt-in and is **invisible to recognition** — the camera never sees a half-written person, and it cannot cause a wrong match or a leak. This is the same gate as the school consent flow: *pending means not in the roster*, whether the pending state is because an admin has not yet approved or because the write did not finish. The blast radius of a partial enrolment write is therefore junk rows and (absent idempotency) duplicates — never unsafe recognition. See [ADR-0010](adr/0010-enrolment-write-idempotency-resumable-partial-failure-safe-writes.md).
 
 ### 7.6 Family 5 — Premises
 
@@ -314,25 +323,35 @@ v1 authentication is Supabase email magic link only. There are no federated logi
 
 The login path is separate from the platform cryptography. Login is email; the crypto is the Secure Enclave plus iCloud Keychain (PROTOCOL.md §3, §9). The two share no secret. An email compromise therefore exposes metadata and membership — the social and institutional graph the server already concedes it can see (PROTOCOL.md §5.3) — but never a biometric, because the keys that decrypt embeddings are not reachable through the login.
 
-## 9. Open and parked decisions
+## 9. On-device persistence: the pocket journal
+
+Everything above lives on the server. One persistent store lives only on the device: the encrypted pocket journal, the record of captures sitting in the pocket awaiting Light Table review. Its encryption posture and lifecycle are governed elsewhere (ADR-0005 and the protocol's capture-posture section); this section documents only app-domain fields that ride inside it.
+
+### 9.1 `displayOrder` (2026-06-10, issue #153)
+
+Each pocket item carries a `displayOrder`: a sortable `Double` in createdAt-timestamp space. It is assigned at capture as append-at-end (the new item lands after every existing key), and rewritten when a take-back splices a frame back into the strip — the splice writes the midpoint between the two neighbours' keys. The effect is that the strip order a user curates on the Light Table is the order the strip reopens in after an app relaunch.
+
+`displayOrder` is privacy-inert review-UX metadata. It is stored inside the encrypted pocket journal alongside the item it orders; it carries no biometric material, changes no key, lane, or capture state, and nothing about it is server-visible. That is why this field is documented here and PROTOCOL.md is unchanged: the protocol's section-2 canonical-model boundary scopes it to cryptographic constructs and server-visible data flows, and `displayOrder` crosses neither line.
+
+## 10. Open and parked decisions
 
 These are the edges of what is designed, recorded so an auditor sees them.
 
-### 9.1 Protocol touch-ups to fold into PROTOCOL.md
+### 10.1 Protocol touch-ups to fold into PROTOCOL.md
 
 - **§3 — content-key indirection is uniform.** The text reads as though a child's embedding exists as two full ciphertext copies. The storage model stores one embedding ciphertext plus small content-key wraps (see [section 4.1](#41-the-wrap-chain)). §3 should be tightened to match.
 - **§1.2 — name the lock-screen-camera surface.** The conceded surfaces should explicitly name the lock-screen camera flow (described in PROTOCOL.md §7.5).
 - **§5.5 — clarify the per-person figure.** The roughly 12 KB per person is the *plaintext* size of the six-template set; ciphertext is modestly larger. The text should say so.
 
-### 9.2 Billing channels (business and Apple-policy decision, pending)
+### 10.2 Billing channels (business and Apple-policy decision, pending)
 
 The likely shape is hybrid: individuals via Apple IAP, schools via web or invoice. This is a business and Apple-policy decision, not an engineering one, and it is not yet locked. The data model is already provider-agnostic (`Subscription.provider`), so the model is not blocked on this decision.
 
-### 9.3 Auth doc updates pending
+### 10.3 Auth doc updates pending
 
 v1 is email magic link only. Several documents still describe a different posture and should be updated to email-primary: the founding brief, the UX spec (§3.1 currently reads "Sign in with Apple (or email fallback)"), and `CLAUDE.md`.
 
-### 9.4 v2 deferrals carried from the protocol
+### 10.4 v2 deferrals carried from the protocol
 
 - **Metadata-hiding.** Sealed-sender-style protection that would blind the server to the social graph and timing (PROTOCOL.md §10).
 - **Premises-encryption.** Hiding premises locations from the server; deferred alongside the rest of metadata-hiding (PROTOCOL.md §5.5, §10).

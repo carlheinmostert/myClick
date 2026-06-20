@@ -1,0 +1,967 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myClick — wiring recognition to the backend</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --accent:#e6b34d; --leave:#d98a5b;
+    --node:#1b212b; --node-stroke:#3a4452;
+    --flow:#5b6675; --flowhead:#8a93a1;
+    /* ===== instructive colour layer: the DATA PATH axis ===== */
+    --disk:#d9654f;    /* warm red — LOCAL plaintext on disk (today's roster.json) — the risk surface */
+    --ram:#5fbf8f;     /* green — ON-DEVICE: decrypt + match in memory; server-blind / safe */
+    --async:#5aa9e6;   /* blue — OVER THE WIRE: only opaque ciphertext ever crosses */
+    --core:#e6b34d;    /* gold — the UNCHANGED recognition core (Matcher / threshold) */
+    --seam:#b08ad9;    /* violet — the four SEAMS being soldered (the whole job) */
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px;-webkit-font-smoothing:antialiased}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  h1{font-size:22px;margin:0 0 2px;font-weight:650}
+  .sub{color:var(--dim);margin:0 0 16px;max-width:1060px}
+  .sub b{color:var(--ink)} .sub .gold{color:var(--accent);font-weight:600}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .stage{position:relative}
+  svg{display:block;width:100%;height:auto}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:22px;align-items:start;margin-top:18px}
+  @media(max-width:1080px){.row{grid-template-columns:1fr}}
+  h2.h{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  td{padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  td:first-child{color:var(--dim);white-space:nowrap;padding-right:10px}
+  .was{color:var(--dim);text-decoration:line-through;margin-right:6px}
+  .now{color:var(--accent);font-weight:600}
+  .legend li{margin:7px 0;color:var(--dim);font-size:13px}
+  .legend b{color:var(--ink)} .legend .key{color:var(--accent);font-weight:700}
+  .foot{color:var(--dim);font-size:12px;margin-top:16px;max-width:1060px}
+  .foot b{color:var(--ink)} .foot code{color:#cdd5e0;background:#12161c;padding:1px 4px;border-radius:4px;font-size:11px}
+  .pill-dev{display:inline-block;font:700 10px ui-monospace,Menlo,monospace;padding:1px 6px;border-radius:5px;
+    background:#241a14;color:#e0a987;border:1px solid #6d4a37}
+  .pill-sim{display:inline-block;font:700 10px ui-monospace,Menlo,monospace;padding:1px 6px;border-radius:5px;
+    background:#13211b;color:#8fd5b0;border:1px solid #3a6450}
+
+  /* ===== pan/zoom control cluster ===== */
+  .zoomctl{
+    position:absolute;top:14px;right:14px;z-index:30;
+    display:flex;flex-direction:column;gap:6px;align-items:stretch;
+    background:rgba(12,14,18,.82);border:1px solid var(--node-stroke);
+    border-radius:11px;padding:6px;backdrop-filter:blur(6px);
+    box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .zoomctl button{
+    appearance:none;cursor:pointer;font:600 15px -apple-system,Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:#1b212b;border:1px solid var(--node-stroke);
+    border-radius:8px;width:34px;height:30px;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    transition:background .12s ease,border-color .12s ease}
+  .zoomctl button:hover{background:#232c39;border-color:var(--accent)}
+  .zoomctl button:active{background:#2a3543}
+  .zoomctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .zoomctl .reset{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+    width:34px;height:26px;color:var(--dim)}
+  .zoomctl .reset:hover{color:var(--ink)}
+  .zoomlevel{font:600 10px ui-monospace,Menlo,monospace;color:var(--dim);
+    text-align:center;padding:1px 0 2px;user-select:none}
+
+  /* drag affordance on the diagram surface */
+  #diagram{touch-action:none}
+  #diagram.grab{cursor:grab}
+  #diagram.grabbing{cursor:grabbing}
+
+  /* tooltip */
+  #tip{
+    position:fixed;z-index:50;max-width:380px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-title .num{display:inline-block;min-width:18px;height:18px;line-height:18px;
+    text-align:center;border-radius:50%;background:var(--accent);color:#0f1115;
+    font-weight:800;font-size:11px;margin-right:7px}
+  #tip .tt-title .num.edge{border-radius:4px}
+  #tip .tt-body{color:#cfd6df}
+  #tip.kind-disk{border-left-color:var(--disk)}
+  #tip.kind-disk .tt-title .num{background:var(--disk)}
+  #tip.kind-ram{border-left-color:var(--ram)}
+  #tip.kind-ram .tt-title .num{background:var(--ram);color:#0f1115}
+  #tip.kind-async{border-left-color:var(--async)}
+  #tip.kind-async .tt-title .num{background:var(--async);color:#0f1115}
+  #tip.kind-seam{border-left-color:var(--seam)}
+  #tip.kind-seam .tt-title .num{background:var(--seam)}
+  #tip.kind-slice{border-left-color:var(--accent)}
+
+  /* svg interactive affordance */
+  .hit{cursor:default}
+  g.node-g{cursor:default}
+  g.node-g:hover .node-bg{stroke:var(--accent)}
+</style>
+</head>
+<body>
+  <h2 class="sr-only">This diagram explains how myClick wires its on-device face recognition to an end-to-end-encrypted backend without changing the recognition core. Today, enrolment writes plaintext face vectors to a local roster.json file on disk, and the camera's recognition pipeline reads that local plaintext roster to decide who to obscure. The target replaces only the source of the roster: after sign-in the app provisions a server account and publishes its device identity public key; enrolment seals each face vector under a fresh per-person content key, wraps that under the iCloud-Keychain-escrowed vault key and the per-Click group key, and pushes opaque ciphertext to the Supabase backend, which can decrypt nothing; the camera fetches the encrypted Click roster, decrypts it on the device with the Secure-Enclave identity key and the held group keys, and feeds the very same byte-for-byte face vectors to the unchanged Matcher at the unchanged threshold, so strangers are still obscured and the pipeline still fails closed. Four seams are being soldered to get there: provision an account and publish the identity key on first sign-in, instantiate the crypto core in the live app instead of only in tests, make enrolment write encrypted embeddings, and make the camera's roster come from the decrypted backend instead of from the local file. The work ships as a five-rung ladder, slices zero to four, each lighting up something visible and each marked as needing a real device with a Secure Enclave or being testable in the simulator. Colour marks one axis: warm red is the local plaintext path that exists on disk today, green is on-device decrypt-and-match in memory, blue is the encrypted ciphertext crossing the wire, gold is the recognition core that never changes, and violet marks the four seams; colour only reinforces the numbering and the solid-versus-dashed lines, which carry the diagram on their own. The diagram can be zoomed, panned by dragging, and reset.</h2>
+
+  <h1>myClick — wiring recognition to the backend</h1>
+  <p class="sub">The recognition core never moves. Colour marks the one axis that matters: <b style="color:var(--disk)">red = local plaintext on disk</b> (today's <code style="background:#12161c;color:#e7b6a8;padding:1px 4px;border-radius:4px">roster.json</code>, the risk surface), <b style="color:var(--ram)">green = on-device decrypt + match in memory</b> (server stays blind), <b style="color:var(--async)">blue = encrypted ciphertext crossing the wire</b> (the server only ever holds opaque bytes), <b style="color:var(--core)">gold = the recognition core (Matcher + threshold) — UNCHANGED</b>, <b style="color:var(--seam)">violet = the four seams</b> being soldered. The whole job swaps only the <b>source of the roster</b>; the 2048-byte face vector round-trips byte-for-byte. Numbers and solid-vs-dashed lines carry the diagram on their own — colour just reinforces it. Hover any node, seam, slice or edge for the detail; zoom top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
+
+  <div class="card stage">
+    <!-- ===== floating zoom / pan controls ===== -->
+    <div class="zoomctl" role="group" aria-label="Diagram zoom and pan controls">
+      <button id="zoomIn"  type="button" aria-label="Zoom in"  title="Zoom in">+</button>
+      <div class="zoomlevel" id="zoomLevel" aria-hidden="true">100%</div>
+      <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
+    </div>
+
+    <svg id="diagram" viewBox="0 0 1400 1260" role="img"
+         aria-label="Current local-plaintext recognition path versus the target end-to-end-encrypted backend path, the four seams that bridge them, and the five-slice build ladder. Zoomable and pannable.">
+      <defs>
+        <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
+        <marker id="diskhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#d9654f"/></marker>
+        <marker id="ramhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5fbf8f"/></marker>
+        <marker id="asynchead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5aa9e6"/></marker>
+        <marker id="corehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#e6b34d"/></marker>
+        <marker id="seamhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#b08ad9"/></marker>
+      </defs>
+      <style>
+        .node-bg{fill:#1b212b;stroke:#3a4452;stroke-width:1.4}
+        .lane-bg{fill:#12161c;stroke:#2a313c;stroke-width:1.2}
+        .store-bg{fill:#241a14;stroke:#d9654f;stroke-width:1.7}      /* local plaintext disk store (risk) */
+        .server-bg{fill:#101820;stroke:#5aa9e6;stroke-width:1.6}     /* the blind server (ciphertext only) */
+        .core-bg{fill:#1c1a12;stroke:#e6b34d;stroke-width:2.2}       /* the UNCHANGED recognition core */
+        .seam-bg{fill:#1a1322;stroke:#b08ad9;stroke-width:1.8}       /* a seam being soldered */
+        .slice-bg{fill:#161a21;stroke:#3a4452;stroke-width:1.3}
+        .obscure-bg{fill:#241a14;stroke:#d98a5b;stroke-width:1.6}    /* the obscure / fail-closed outcome */
+
+        /* ===== INSTRUCTIVE COLOUR LAYER — node tints (reinforce numbering + shape) ===== */
+        .disk-bg{stroke:var(--disk);stroke-width:1.8}    /* local plaintext on disk */
+        .ram-bg{stroke:var(--ram);stroke-width:1.8}      /* on-device in-memory decrypt+match */
+        .async-bg{stroke:var(--async);stroke-width:1.7}  /* the over-the-wire / server side */
+        g.node-g:hover .disk-bg{stroke:var(--disk)}
+        g.node-g:hover .ram-bg{stroke:var(--ram)}
+        g.node-g:hover .async-bg{stroke:var(--async)}
+        g.node-g:hover .core-bg{stroke:var(--core)}
+        g.node-g:hover .seam-bg{stroke:var(--seam)}
+
+        .t{fill:#e7ebf0;font:600 13.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .ts{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .tcode{fill:#cdd5e0;font:10.5px ui-monospace,Menlo,monospace}
+        .tmark{font:700 9.5px ui-monospace,Menlo,monospace}
+        .lanelbl{fill:#cfd6df;font:700 12px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.04em}
+
+        .fl{stroke:#5b6675;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
+        .ac{stroke:#b08ad9;stroke-width:1.5;stroke-dasharray:5 4;fill:none;stroke-linejoin:round}
+        /* instructive edge tints (override base .fl stroke) */
+        .fl.disk{stroke:var(--disk);stroke-width:2}
+        .fl.ram{stroke:var(--ram);stroke-width:2}
+        .fl.async{stroke:var(--async);stroke-width:2}
+        .fl.core{stroke:var(--core);stroke-width:2}
+
+        .nd{fill:#c5a6e6;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .edgelbl{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .badge{fill:#e6b34d}
+        .badge-disk{fill:#d9654f}
+        .badge-ram{fill:#5fbf8f}
+        .badge-async{fill:#5aa9e6}
+        .badge-seam{fill:#b08ad9}
+        .bt{fill:#0f1115;font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
+        .sectlbl{fill:#6f7886;font:700 10px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.12em}
+
+        /* connector reference badges (square, distinct from round step badges) */
+        .ebadge-bg{fill:#0f1115;stroke-width:1.3}
+        .ebadge-flow{stroke:#8a93a1}
+        .ebadge-acc{stroke:#b08ad9}
+        .ebt{font:800 10px ui-monospace,Menlo,monospace}
+        .ebt-flow{fill:#c4ccd8}
+        .ebt-acc{fill:#d9c1ef}
+        g.edge-g{cursor:default}
+        g.edge-g:focus{outline:none}
+        g.edge-g:focus-visible .ebadge-bg{stroke:var(--accent);stroke-width:2}
+      </style>
+
+      <!-- ============================================================
+           VIEWPORT: every diagram element lives inside this single <g>.
+           Pan/zoom is applied as transform="translate(tx,ty) scale(s)".
+           ============================================================ -->
+      <g id="viewport">
+
+      <!-- ================= section labels ================= -->
+      <text class="sectlbl" x="250" y="60" text-anchor="middle">TODAY — LOCAL PLAINTEXT</text>
+      <text class="sectlbl" x="900" y="60" text-anchor="middle">TARGET — E2EE BACKEND</text>
+      <text class="sectlbl" x="700" y="980" text-anchor="middle">BUILD LADDER · SLICES 0–4</text>
+
+      <!-- ================= lane backdrops ================= -->
+      <rect class="lane-bg" x="40" y="74" width="420" height="820" rx="14"/>
+      <rect class="lane-bg" x="500" y="74" width="860" height="820" rx="14"/>
+
+      <!-- ============================================================
+           SOLID FLOW EDGES  (authored before nodes so they sit behind)
+           ============================================================ -->
+
+      <!-- ===== TODAY lane (red disk path) ===== -->
+      <!-- F1 sign-in (inert) -> enrolment -->
+      <path class="fl disk flowedge" data-edge="F1" data-tip="F1" d="M250,150 L250,196" marker-end="url(#diskhead)"/>
+      <!-- F2 enrolment -> writes plaintext roster.json -->
+      <path class="fl disk flowedge" data-edge="F2" data-tip="F2" d="M250,272 L250,322" marker-end="url(#diskhead)"/>
+      <!-- F3 roster.json -> camera reads it -->
+      <path class="fl disk flowedge" data-edge="F3" data-tip="F3" d="M250,420 L250,470" marker-end="url(#diskhead)"/>
+      <!-- F4 camera/pipeline -> Matcher (today, reading local) : crosses lane boundary to the shared core -->
+      <path class="fl disk flowedge" data-edge="F4" data-tip="F4" d="M360,560 L470,560 L470,770 L560,770" marker-end="url(#diskhead)"/>
+
+      <!-- ===== TARGET lane ===== -->
+      <!-- F5 sign-in -> provision account + publish identity key -->
+      <path class="fl async flowedge" data-edge="F5" data-tip="F5" d="M640,150 L640,196" marker-end="url(#asynchead)"/>
+      <!-- F6 provision -> enrolment seals embeddings -->
+      <path class="fl ram flowedge" data-edge="F6" data-tip="F6" d="M640,288 L640,322" marker-end="url(#ramhead)"/>
+      <!-- F7 enrolment seal -> push ciphertext over the wire -->
+      <path class="fl async flowedge" data-edge="F7" data-tip="F7" d="M770,360 L900,360" marker-end="url(#asynchead)"/>
+      <!-- F8 blind server -> camera fetches ciphertext roster (down the right column) -->
+      <path class="fl async flowedge" data-edge="F8" data-tip="F8" d="M1080,432 L1080,510 L900,510" marker-end="url(#asynchead)"/>
+      <!-- F9 fetched ciphertext -> on-device decrypt -->
+      <path class="fl async flowedge" data-edge="F9" data-tip="F9" d="M640,440 L640,500" marker-end="url(#asynchead)"/>
+      <!-- F10 on-device decrypt -> SAME Matcher core (down into the shared core) -->
+      <path class="fl ram flowedge" data-edge="F10" data-tip="F10" d="M640,592 L640,712 L840,712 L840,742" marker-end="url(#ramhead)"/>
+
+      <!-- ===== shared recognition core -> outcome ===== -->
+      <!-- F11 Matcher -> obscure / fail-closed -->
+      <path class="fl core flowedge" data-edge="F11" data-tip="F11" d="M700,830 L700,872" marker-end="url(#corehead)"/>
+
+      <!-- ============================================================
+           DASHED SEAM EDGES (the four seams point at what they change)
+           ============================================================ -->
+      <!-- A1 seam 1 -> the provision-account node (6); lift above the ladder (y=1060) then up the inter-lane gutter at x=480 -->
+      <path class="ac accedge" data-edge="A1" data-tip="A1" d="M640,1086 L640,1060 L480,1060 L480,242 L510,242" marker-end="url(#seamhead)"/>
+      <!-- A2 seam 2 -> the on-device decrypt node (9), up the x=900 corridor (clear of nodes 10/11) -->
+      <path class="ac accedge" data-edge="A2" data-tip="A2" d="M852,1086 L900,1086 L900,546 L770,546" marker-end="url(#seamhead)"/>
+      <!-- A3 seam 3 -> the enrolment-seal node (7), up the right gutter x=1240 then the y=466 band -->
+      <path class="ac accedge" data-edge="A3" data-tip="A3" d="M1064,1086 L1240,1086 L1240,466 L770,466 L770,355" marker-end="url(#seamhead)"/>
+      <!-- A4 seam 4 -> the decrypt-roster node (9), up the far-right gutter x=1320 then the y=640 band -->
+      <path class="ac accedge" data-edge="A4" data-tip="A4" d="M1276,1086 L1320,1086 L1320,640 L770,640 L770,562" marker-end="url(#seamhead)"/>
+
+      <!-- ================= NODES ================= -->
+
+      <!-- ============ TODAY lane ============ -->
+      <!-- 1 sign-in (inert) -->
+      <g class="node-g" data-tip="t1" data-kind="node">
+        <rect class="node-bg disk-bg" x="120" y="100" width="260" height="50" rx="9"/>
+        <text class="t" x="262" y="122" text-anchor="middle">sign-in exists — but INERT</text>
+        <text class="ts" x="262" y="139" text-anchor="middle">no account row, nothing wired to it</text>
+        <circle class="badge-disk" cx="138" cy="121" r="11"/><text class="bt" x="138" y="125" text-anchor="middle">1</text>
+      </g>
+
+      <!-- 2 enrolment (plaintext) -->
+      <g class="node-g" data-tip="t2" data-kind="disk">
+        <rect class="node-bg disk-bg" x="120" y="196" width="260" height="76" rx="9"/>
+        <text class="t" x="262" y="220" text-anchor="middle">enrolment</text>
+        <text class="ts" x="262" y="238" text-anchor="middle">capture face → MobileFaceNet</text>
+        <text class="ts" x="262" y="254" text-anchor="middle">→ 2048-byte vector, in the clear</text>
+        <circle class="badge-disk" cx="138" cy="217" r="11"/><text class="bt" x="138" y="221" text-anchor="middle">2</text>
+      </g>
+
+      <!-- 3 roster.json (plaintext on disk) -->
+      <g class="node-g" data-tip="t3" data-kind="disk">
+        <rect class="store-bg" x="120" y="322" width="260" height="98" rx="9"/>
+        <text class="t" x="262" y="348" text-anchor="middle">roster.json</text>
+        <text class="ts" x="262" y="366" text-anchor="middle">PLAINTEXT vectors on disk</text>
+        <text class="tcode" x="262" y="385" text-anchor="middle">[ {name, blob[2048]}, … ]</text>
+        <text class="ts" x="262" y="404" text-anchor="middle" fill="#e0a987">the risk surface — retired by Slice 3</text>
+        <circle class="badge-disk" cx="138" cy="343" r="11"/><text class="bt" x="138" y="347" text-anchor="middle">3</text>
+      </g>
+
+      <!-- 4 camera / recognition pipeline (today reads local) -->
+      <g class="node-g" data-tip="t4" data-kind="node">
+        <rect class="node-bg disk-bg" x="120" y="470" width="260" height="90" rx="9"/>
+        <text class="t" x="262" y="496" text-anchor="middle">camera · RecognitionPipeline</text>
+        <text class="ts" x="262" y="514" text-anchor="middle">detect → embed each live face</text>
+        <text class="ts" x="262" y="532" text-anchor="middle">TODAY: loads the local roster</text>
+        <text class="ts" x="262" y="550" text-anchor="middle" fill="#e0a987">source swaps; the pipeline does not</text>
+        <circle class="badge-disk" cx="138" cy="491" r="11"/><text class="bt" x="138" y="495" text-anchor="middle">4</text>
+      </g>
+
+      <!-- ============ TARGET lane ============ -->
+      <!-- 5 sign-in (live) -->
+      <g class="node-g" data-tip="t5" data-kind="async">
+        <rect class="node-bg async-bg" x="510" y="100" width="260" height="50" rx="9"/>
+        <text class="t" x="640" y="122" text-anchor="middle">sign-in (Supabase auth)</text>
+        <text class="ts" x="640" y="139" text-anchor="middle">now the trigger for everything below</text>
+        <circle class="badge-async" cx="528" cy="121" r="11"/><text class="bt" x="528" y="125" text-anchor="middle">5</text>
+      </g>
+
+      <!-- 6 provision account + publish identity key -->
+      <g class="node-g" data-tip="t6" data-kind="async">
+        <rect class="node-bg async-bg" x="510" y="196" width="260" height="92" rx="9"/>
+        <text class="t" x="640" y="220" text-anchor="middle">provision account</text>
+        <text class="ts" x="640" y="238" text-anchor="middle">createAccount RPC · public.account row</text>
+        <text class="ts" x="640" y="256" text-anchor="middle">publish device identity PUBLIC key</text>
+        <text class="tcode" x="640" y="275" text-anchor="middle">CryptoCore.bootstrap()</text>
+        <circle class="badge-async" cx="528" cy="217" r="11"/><text class="bt" x="528" y="221" text-anchor="middle">6</text>
+      </g>
+
+      <!-- 7 enrolment seals embeddings -->
+      <g class="node-g" data-tip="t7" data-kind="ram">
+        <rect class="node-bg ram-bg" x="510" y="322" width="260" height="118" rx="9"/>
+        <text class="t" x="640" y="346" text-anchor="middle">enrolment · SEAL embeddings</text>
+        <text class="ts" x="640" y="364" text-anchor="middle">same vector → fresh content key</text>
+        <text class="ts" x="640" y="382" text-anchor="middle">wrap under vault key + group key</text>
+        <text class="tcode" x="640" y="401" text-anchor="middle">enrolOwnedPerson(templates:)</text>
+        <text class="ts" x="640" y="420" text-anchor="middle" fill="#8fd5b0">frames zeroed after sealing</text>
+        <circle class="badge-ram" cx="528" cy="343" r="11"/><text class="bt" x="528" y="347" text-anchor="middle">7</text>
+      </g>
+
+      <!-- 8 blind server (Supabase) -->
+      <g class="node-g" data-tip="t8" data-kind="async">
+        <rect class="server-bg" x="960" y="322" width="240" height="110" rx="9"/>
+        <text class="t" x="1080" y="348" text-anchor="middle">Supabase — BLIND</text>
+        <text class="ts" x="1080" y="366" text-anchor="middle">stores opaque ciphertext only</text>
+        <text class="ts" x="1080" y="384" text-anchor="middle">holds NO decryption key</text>
+        <text class="ts" x="1080" y="404" text-anchor="middle" fill="#9fc8ee">can decrypt NOTHING, ever</text>
+        <text class="tcode" x="1080" y="423" text-anchor="middle">roster = ciphertext blobs</text>
+        <circle class="badge-async" cx="978" cy="343" r="11"/><text class="bt" x="978" y="347" text-anchor="middle">8</text>
+      </g>
+
+      <!-- 9 on-device decrypt roster -->
+      <g class="node-g" data-tip="t9" data-kind="ram">
+        <rect class="node-bg ram-bg" x="510" y="500" width="260" height="92" rx="9"/>
+        <text class="t" x="640" y="524" text-anchor="middle">on-device DECRYPT roster</text>
+        <text class="ts" x="640" y="542" text-anchor="middle">Secure-Enclave identity key + group keys</text>
+        <text class="tcode" x="640" y="561" text-anchor="middle">decryptRoster(clickID:identity:)</text>
+        <text class="ts" x="640" y="580" text-anchor="middle" fill="#8fd5b0">→ the SAME 2048-byte vectors, in RAM</text>
+        <circle class="badge-ram" cx="528" cy="521" r="11"/><text class="bt" x="528" y="525" text-anchor="middle">9</text>
+      </g>
+
+      <!-- ============ shared recognition CORE ============ -->
+      <!-- 10 Matcher (unchanged core) -->
+      <g class="node-g" data-tip="t10" data-kind="node">
+        <rect class="core-bg" x="560" y="742" width="280" height="88" rx="10"/>
+        <text class="t" x="700" y="768" text-anchor="middle" fill="#f2d79a">Matcher — UNCHANGED CORE</text>
+        <text class="ts" x="700" y="786" text-anchor="middle">cosine similarity ≥ threshold</text>
+        <text class="ts" x="700" y="804" text-anchor="middle">identical code, identical threshold</text>
+        <text class="ts" x="700" y="822" text-anchor="middle" fill="#e7c977">only the roster SOURCE changed</text>
+        <circle class="badge" cx="578" cy="763" r="11"/><text class="bt" x="578" y="767" text-anchor="middle">10</text>
+      </g>
+
+      <!-- 11 obscure / fail-closed outcome -->
+      <g class="node-g" data-tip="t11" data-kind="node">
+        <rect class="obscure-bg" x="540" y="872" width="320" height="68" rx="9"/>
+        <text class="t" x="700" y="898" text-anchor="middle">recognised → keep · stranger → OBSCURE</text>
+        <text class="ts" x="700" y="916" text-anchor="middle" fill="#e0a987">undecided → obscure (fail-closed) — unchanged</text>
+        <circle class="badge" cx="558" cy="893" r="11"/><text class="bt" x="558" y="897" text-anchor="middle">11</text>
+      </g>
+
+      <!-- ================= THE FOUR SEAMS (the build target) ================= -->
+      <text class="sectlbl" x="970" y="1012" text-anchor="middle" fill="#b08ad9">THE FOUR SEAMS BEING SOLDERED</text>
+
+      <!-- S1 -->
+      <g class="node-g" data-tip="s1" data-kind="seam">
+        <rect class="seam-bg" x="540" y="1086" width="200" height="70" rx="9"/>
+        <text class="t" x="640" y="1110" text-anchor="middle" fill="#dcc4f2">Seam 1 · provision</text>
+        <text class="ts" x="640" y="1128" text-anchor="middle">account row + publish</text>
+        <text class="ts" x="640" y="1144" text-anchor="middle">identity public key</text>
+        <circle class="badge-seam" cx="558" cy="1103" r="11"/><text class="bt" x="558" y="1107" text-anchor="middle">S1</text>
+      </g>
+
+      <!-- S2 -->
+      <g class="node-g" data-tip="s2" data-kind="seam">
+        <rect class="seam-bg" x="752" y="1086" width="200" height="70" rx="9"/>
+        <text class="t" x="852" y="1110" text-anchor="middle" fill="#dcc4f2">Seam 2 · CryptoCore live</text>
+        <text class="ts" x="852" y="1128" text-anchor="middle">instantiate in the app's</text>
+        <text class="ts" x="852" y="1144" text-anchor="middle">Backend composition root</text>
+        <circle class="badge-seam" cx="770" cy="1103" r="11"/><text class="bt" x="770" y="1107" text-anchor="middle">S2</text>
+      </g>
+
+      <!-- S3 -->
+      <g class="node-g" data-tip="s3" data-kind="seam">
+        <rect class="seam-bg" x="964" y="1086" width="200" height="70" rx="9"/>
+        <text class="t" x="1064" y="1110" text-anchor="middle" fill="#dcc4f2">Seam 3 · enrol E2EE</text>
+        <text class="ts" x="1064" y="1128" text-anchor="middle">write sealed embeddings,</text>
+        <text class="ts" x="1064" y="1144" text-anchor="middle">not plaintext roster.json</text>
+        <circle class="badge-seam" cx="982" cy="1103" r="11"/><text class="bt" x="982" y="1107" text-anchor="middle">S3</text>
+      </g>
+
+      <!-- S4 -->
+      <g class="node-g" data-tip="s4" data-kind="seam">
+        <rect class="seam-bg" x="1176" y="1086" width="200" height="70" rx="9"/>
+        <text class="t" x="1276" y="1110" text-anchor="middle" fill="#dcc4f2">Seam 4 · roster source</text>
+        <text class="ts" x="1276" y="1128" text-anchor="middle">camera reads decrypted</text>
+        <text class="ts" x="1276" y="1144" text-anchor="middle">backend, not the file</text>
+        <circle class="badge-seam" cx="1194" cy="1103" r="11"/><text class="bt" x="1194" y="1107" text-anchor="middle">S4</text>
+      </g>
+
+      <!-- ================= THE 5-SLICE LADDER ================= -->
+      <!-- ladder track -->
+      <g class="node-g" data-tip="L0" data-kind="slice">
+        <rect class="slice-bg" x="60" y="1016" width="244" height="48" rx="9"/>
+        <text class="t" x="186" y="1037" text-anchor="middle">0 · provision + publish key</text>
+        <text class="ts" x="186" y="1053" text-anchor="middle">tracer bullet · solders S1</text>
+        <circle class="badge" cx="78" cy="1037" r="11"/><text class="bt" x="78" y="1041" text-anchor="middle">0</text>
+        <text class="tmark" x="288" y="1024" text-anchor="end" fill="#e0a987">DEVICE</text>
+      </g>
+      <g class="node-g" data-tip="L1" data-kind="slice">
+        <rect class="slice-bg" x="60" y="1078" width="244" height="48" rx="9"/>
+        <text class="t" x="186" y="1099" text-anchor="middle">1 · first "family" Click + key v1</text>
+        <text class="ts" x="186" y="1115" text-anchor="middle">gives a recognition context</text>
+        <circle class="badge" cx="78" cy="1099" r="11"/><text class="bt" x="78" y="1103" text-anchor="middle">1</text>
+        <text class="tmark" x="288" y="1086" text-anchor="end" fill="#8fd5b0">SIM</text>
+      </g>
+      <g class="node-g" data-tip="L2" data-kind="slice">
+        <rect class="slice-bg" x="60" y="1140" width="244" height="48" rx="9"/>
+        <text class="t" x="186" y="1161" text-anchor="middle">2 · enrol writes E2EE</text>
+        <text class="ts" x="186" y="1177" text-anchor="middle">additive · solders S2 + S3</text>
+        <circle class="badge" cx="78" cy="1161" r="11"/><text class="bt" x="78" y="1165" text-anchor="middle">2</text>
+        <text class="tmark" x="288" y="1148" text-anchor="end" fill="#e0a987">DEVICE</text>
+      </g>
+      <g class="node-g" data-tip="L3" data-kind="slice">
+        <rect class="slice-bg" x="318" y="1140" width="244" height="48" rx="9"/>
+        <text class="t" x="444" y="1161" text-anchor="middle">3 · camera reads backend</text>
+        <text class="ts" x="444" y="1177" text-anchor="middle">the payoff · solders S4 · retire file</text>
+        <circle class="badge" cx="336" cy="1161" r="11"/><text class="bt" x="336" y="1165" text-anchor="middle">3</text>
+        <text class="tmark" x="546" y="1148" text-anchor="end" fill="#e0a987">DEVICE</text>
+      </g>
+      <g class="node-g" data-tip="L4" data-kind="slice">
+        <rect class="slice-bg" x="318" y="1078" width="244" height="48" rx="9"/>
+        <text class="t" x="444" y="1099" text-anchor="middle">4 · gate + zero-Click state</text>
+        <text class="ts" x="444" y="1115" text-anchor="middle">fail-closed made visible</text>
+        <circle class="badge" cx="336" cy="1099" r="11"/><text class="bt" x="336" y="1103" text-anchor="middle">4</text>
+        <text class="tmark" x="546" y="1086" text-anchor="end" fill="#cfd6df">SIM+DEV</text>
+      </g>
+      <!-- ladder connectors (solid neutral, simple sequence) -->
+      <path class="fl flowedge" data-edge="F12" data-tip="F12" d="M186,1064 L186,1078" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F13" data-tip="F13" d="M186,1126 L186,1140" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F14" data-tip="F14" d="M304,1164 L318,1164" marker-end="url(#flowhead)"/>
+      <path class="fl flowedge" data-edge="F15" data-tip="F15" d="M444,1140 L444,1126" marker-end="url(#flowhead)"/>
+
+      <!-- connector reference badges injected here by script, inside #viewport -->
+      <g id="edgeBadges"></g>
+
+      </g><!-- /#viewport -->
+    </svg>
+  </div>
+
+  <!-- ===================== READ + LEGEND PANELS ===================== -->
+  <div class="row">
+    <div class="card legend">
+      <h2 class="h">What the colours mean</h2>
+      <ul style="padding-left:18px;margin:0 0 14px">
+        <li><b style="color:var(--disk)">Red = local plaintext on disk.</b> Today's path: enrolment (2) writes 2048-byte face vectors in the clear to <b>roster.json</b> (3), and the camera (4) reads that local file. This is the risk surface the integration removes — Slice 3 retires the file.</li>
+        <li><b style="color:var(--ram)">Green = on-device, in memory.</b> Enrolment <i>seals</i> (7) and the camera <i>decrypts</i> (9) the roster on the phone, in RAM, with Secure-Enclave keys. The cleartext vector exists only here, never on the server.</li>
+        <li><b style="color:var(--async)">Blue = over the wire.</b> The only thing that crosses to Supabase (8) is opaque ciphertext. The server holds no key and can decrypt nothing — it is structurally blind.</li>
+        <li><b style="color:var(--core)">Gold = the recognition core (10).</b> The Matcher and its threshold are <b>unchanged</b>. The whole job swaps only the <i>source</i> of the roster; the byte-for-byte vector round-trips, so the core can't tell the difference.</li>
+        <li><b style="color:var(--seam)">Violet = the four seams (S1–S4).</b> The connective tissue — the entire job. Each dashed edge points at the node a seam changes.</li>
+        <li><b>Greyscale-safe:</b> colour only reinforces — the numbers and the solid-vs-dashed lines carry the whole diagram with no colour at all.</li>
+      </ul>
+      <h2 class="h">How to read it</h2>
+      <ul style="padding-left:18px;margin:0">
+        <li><b>Two lanes</b> — TODAY (left, red, plaintext) vs TARGET (right, green + blue, E2EE). Both feed the <b>same gold core (10)</b> and the same outcome (11).</li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = solid flow edge; <span style="color:var(--seam);font-weight:700">A#</span> = dashed seam edge. Round number = a node/slice. Say "node 9 / flow F10 / seam A2".</li>
+        <li><b>Device vs Sim marker</b> on each slice: <span class="pill-dev">DEVICE</span> needs a real iPhone (the iOS Simulator has no Secure Enclave and no camera); <span class="pill-sim">SIM</span> is simulator-testable.</li>
+        <li><b>Line-jumps:</b> where a connector hops over another with a small arc, the lines cross but do <i>not</i> connect.</li>
+        <li><b>Pan &amp; zoom:</b> +/− or scroll / pinch; drag the background to pan; <b>Reset</b> restores the view.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2 class="h">The swap, in one line</h2>
+      <table>
+        <tr><td>Roster source</td><td><span class="was">roster.json (disk)</span><span class="now">decrypted backend</span></td></tr>
+        <tr><td>Embeddings</td><td><span class="was">plaintext</span><span class="now">sealed ciphertext</span></td></tr>
+        <tr><td>Server can read</td><td><span class="was">n/a</span><span class="now">nothing (blind)</span></td></tr>
+        <tr><td>Matcher / threshold</td><td><span class="now">unchanged</span></td></tr>
+        <tr><td>CryptoCore</td><td><span class="was">tests only</span><span class="now">live in the app</span></td></tr>
+      </table>
+      <h2 class="h" style="margin-top:14px">The build ladder</h2>
+      <table>
+        <tr><td>Slice 0</td><td>provision + publish key <span class="pill-dev">DEVICE</span></td></tr>
+        <tr><td>Slice 1</td><td>first Click + group-key v1 <span class="pill-sim">SIM</span></td></tr>
+        <tr><td>Slice 2</td><td>enrol writes E2EE <span class="pill-dev">DEVICE</span></td></tr>
+        <tr><td>Slice 3</td><td>camera from backend <span class="pill-dev">DEVICE</span></td></tr>
+        <tr><td>Slice 4</td><td>gate + empty state <span class="pill-sim">SIM</span>+<span class="pill-dev">DEV</span></td></tr>
+      </table>
+    </div>
+  </div>
+
+  <p class="foot"><b>The key insight:</b> the recognition core — <code>Matcher</code>, its cosine threshold, and <code>RecognitionPipeline</code> — does not change. <code>Embedding.blob</code> (the 2048-byte face vector) is exactly what <code>enrolOwnedPerson(templates:)</code> takes and exactly what <code>decryptRoster(clickID:identity:)</code> returns, so the vector round-trips byte-for-byte through encryption and back. The four seams only re-route where the roster comes from; everything downstream of node 9 is identical to today. <b>Why some rungs are device-only:</b> the iOS Simulator has no Secure Enclave (Apple's hardware key chip) and no camera, so any rung that exercises real key generation or live capture must be verified on a physical iPhone — that is the real verification axis the markers encode.</p>
+
+  <div id="tip" role="status" aria-live="polite" aria-hidden="true"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ============================================================
+     1) TOOLTIP CONTENT — every tooltip is self-contained:
+        each acronym is expanded inline the first time it appears
+        within that tooltip.
+     ============================================================ */
+  var TIPS = {
+    t1: { n:"1", title:"sign-in exists — but inert", kind:"disk", body:
+      "Today the app already has a Supabase sign-in screen, but nothing hangs off it. No public.account row is created on the server, no device key is published, and the recognition path never consults it. It is a dead end — Slice 0 is what finally makes sign-in load-bearing." },
+
+    t2: { n:"2", title:"enrolment (today — plaintext)", kind:"disk", body:
+      "You capture a face; MobileFaceNet (a small on-device face-recognition model) turns it into an embedding (a 2048-byte face vector — the only biometric myClick keeps). Today that vector is written straight to disk IN THE CLEAR. No encryption, no server. This is the step Seam 3 / Slice 2 changes." },
+
+    t3: { n:"3", title:"roster.json — plaintext on disk", kind:"disk", body:
+      "The local roster file: a plain list of { name, blob[2048] } records sitting unencrypted on the device. It is the current SOURCE of truth the camera matches against — and the risk surface this whole project removes. Slice 3 retires it once the camera reads the decrypted backend roster instead." },
+
+    t4: { n:"4", title:"camera · RecognitionPipeline (today reads local)", kind:"disk", body:
+      "The live recognition pipeline: for every face in the viewfinder it runs detect → embed, then asks the Matcher whether that face is in the roster. TODAY it loads the roster from the local plaintext file (3). The ENTIRE integration changes only this one thing — where the roster comes from. The pipeline, the detect/embed, and the Matcher call are untouched." },
+
+    t5: { n:"5", title:"sign-in (Supabase auth)", kind:"async", body:
+      "In the target, sign-in (Supabase = the hosted Postgres + auth backend myClick uses) becomes the trigger for the whole chain: provisioning the account, publishing the device key, creating the first Click, and distributing the first group key. The same screen that exists today, finally wired up." },
+
+    t6: { n:"6", title:"provision account + publish identity key", kind:"async", body:
+      "On first sign-in the app calls the createAccount RPC (remote procedure call — a named server function the app invokes; all writes go through these, never raw table access) to mint a public.account row, then calls CryptoCore.bootstrap() to generate the device's identity keypair in the Secure Enclave (Apple's hardware key chip — private keys never leave it) and PUBLISH only the PUBLIC half to the server. The server learns the public key; the private key stays on the phone. This is Seam 1 / Slice 0, the tracer bullet." },
+
+    t7: { n:"7", title:"enrolment · SEAL embeddings", kind:"ram", body:
+      "Same capture, same MobileFaceNet, same 2048-byte vector as today — but now it is SEALED before it leaves memory. enrolOwnedPerson(templates:) generates a fresh content key (a per-person AES key — Advanced Encryption Standard), encrypts the vector under it, then WRAPS that content key under both the vault key (the account's AES key, escrowed to iCloud Keychain so it survives a new device) and the per-Click group key (a rotating AES key shared by a Click's members). The raw frames are zeroed right after sealing. Only ciphertext leaves. This is Seam 3." },
+
+    t8: { n:"8", title:"Supabase — blind", kind:"async", body:
+      "The backend stores the sealed embeddings as opaque ciphertext blobs and holds NO decryption key — not the content key, not the vault key, not the group key. End-to-end encrypted (E2EE) means the parties at each end hold the keys and the server in the middle cannot read the data. So Supabase can decrypt NOTHING, ever. The roster, server-side, is just bytes it cannot interpret." },
+
+    t9: { n:"9", title:"on-device DECRYPT roster", kind:"ram", body:
+      "The camera fetches the Click's ciphertext roster and decrypts it ON THE DEVICE. GroupKeyService.decryptRoster(clickID:identity:) uses the Secure-Enclave identity key (Apple's hardware key chip) to unwrap the held group key (the per-Click rotating AES key — Advanced Encryption Standard), unwraps each per-person content key, and decrypts each embedding back to the SAME 2048-byte face vector — in memory only. What comes out is byte-for-byte what enrolment put in. This is Seam 4 / Slice 3." },
+
+    t10:{ n:"10", title:"Matcher — the UNCHANGED core", kind:"core", body:
+      "The recognition core: it compares each live face vector to the roster vectors by cosine similarity and recognises anyone at or above the threshold (Matcher.defaultThreshold). This code does NOT change at all in the integration — same algorithm, same threshold. Because the decrypted backend roster yields the exact same 2048-byte vectors the local file did, the Matcher cannot tell which lane fed it. Swapping the source is the whole trick." },
+
+    t11:{ n:"11", title:"recognised → keep · stranger → obscure (fail-closed)", body:
+      "The outcome, unchanged from today: a recognised face is kept; an unrecognised one is obscured; and if the pipeline cannot decide, it OBSCURES (fail-closed — when in doubt, hide). Unrecognised faces' embeddings are computed in memory and zeroed immediately; no biometric is kept for people you have no consent to remember." },
+
+    /* ---- the four seams ---- */
+    s1: { n:"S1", title:"Seam 1 · provision the account + publish identity key", kind:"seam", body:
+      "After first sign-in, create a public.account row (via the createAccount RPC — remote procedure call) and publish the device identity PUBLIC key generated in the Secure Enclave (Apple's hardware key chip). This is the foundation every other seam stands on — without an account and a published key there is nobody to seal to and nobody to decrypt as. Lit up by Slice 0." },
+
+    s2: { n:"S2", title:"Seam 2 · instantiate CryptoCore in the live app", kind:"seam", body:
+      "CryptoCore — the module that does all sealing, wrapping and unwrapping — currently only exists in the test target. Seam 2 instantiates it in the app's real Backend composition root (the single place the app wires up its services), so the live app actually has a crypto engine instead of a test-only one. Lit up by Slice 2." },
+
+    s3: { n:"S3", title:"Seam 3 · enrolment writes E2EE embeddings", kind:"seam", body:
+      "Replace the plaintext roster.json write with CryptoCore.enrolOwnedPerson(templates:), which seals each 2048-byte embedding (face vector) under a fresh content key wrapped to the vault key (iCloud-Keychain-escrowed account key) and the group key (per-Click rotating AES key — Advanced Encryption Standard), and pushes the ciphertext to the backend. End-to-end encrypted (E2EE) so the server stays blind. Additive at first — the camera still reads the local file until Seam 4 lands. Lit up by Slice 2." },
+
+    s4: { n:"S4", title:"Seam 4 · camera's roster comes from the decrypted backend", kind:"seam", body:
+      "Point the camera at GroupKeyService.decryptRoster(clickID:identity:) instead of roster.json. The roster is fetched as ciphertext and decrypted on the device, returning the SAME 2048-byte vectors the Matcher already expects — so nothing downstream changes. This is the payoff seam; soldering it lets Slice 3 retire roster.json. Lit up by Slice 3." },
+
+    /* ---- the 5-slice ladder ---- */
+    L0: { n:"0", title:"Slice 0 · provision account + publish identity key", kind:"slice", body:
+      "The tracer bullet — the thinnest end-to-end path that proves the wiring. On first sign-in, mint the public.account row and publish the device identity public key from the Secure Enclave (Apple's hardware key chip). Solders Seam 1. VERIFY ON DEVICE: the simulator has no Secure Enclave, so real key generation can only be confirmed on a physical iPhone." },
+
+    L1: { n:"1", title:"Slice 1 · auto-create the first \"family\" Click + group-key v1", kind:"slice", body:
+      "Give the account a recognition context: auto-create the user's first Click (myClick's universal grouping primitive — a private circle that consents to recognise each other) and distribute group-key version 1 (the per-Click rotating AES key — Advanced Encryption Standard). Without a Click there is nothing to enrol into. SIM-TESTABLE: this is account + key-distribution logic, no Secure Enclave hardware or camera needed." },
+
+    L2: { n:"2", title:"Slice 2 · enrolment writes encrypted embeddings to the backend", kind:"slice", body:
+      "Enrolment now seals each 2048-byte embedding (face vector) and pushes ciphertext to Supabase — but the camera STILL reads the local roster, so this is purely additive and nothing breaks. Solders Seam 2 (CryptoCore live in the app) and Seam 3 (E2EE enrolment). VERIFY ON DEVICE: real sealing exercises Secure-Enclave-backed keys." },
+
+    L3: { n:"3", title:"Slice 3 · camera recognises from the decrypted backend roster", kind:"slice", body:
+      "The payoff. The camera fetches the Click's ciphertext roster, decrypts it on the device, and feeds the SAME vectors to the unchanged Matcher. Solders Seam 4 and RETIRES roster.json — the local plaintext risk surface is gone. VERIFY ON DEVICE: needs both the camera and Secure-Enclave decryption, neither of which exists on the simulator." },
+
+    L4: { n:"4", title:"Slice 4 · gate behind sign-in + honest zero-Click empty state", kind:"slice", body:
+      "Make fail-closed visible: gate recognition behind a signed-in account, and when the user belongs to NO Click, show an honest empty state rather than silently recognising nobody. SIM + DEVICE: the empty-state UI and the gate are simulator-testable; the full signed-in recognition path is confirmed on a device." },
+
+    /* ---- connector reference edges: solid flow F#, dashed seam A# ---- */
+    F1: { n:"F1", edge:true, title:"flow F1 · sign-in (inert) → enrolment", body:
+      "Solid flow edge (red — today's local path). In the current app, sign-in leads nowhere load-bearing; enrolment proceeds independently and writes plaintext." },
+    F2: { n:"F2", edge:true, title:"flow F2 · enrolment → roster.json", body:
+      "Solid flow edge (red). Today the freshly computed 2048-byte vector is written, in the clear, to the local roster.json file on disk." },
+    F3: { n:"F3", edge:true, title:"flow F3 · roster.json → camera reads it", body:
+      "Solid flow edge (red). The recognition pipeline loads the plaintext roster from the local file at match time." },
+    F4: { n:"F4", edge:true, title:"flow F4 · camera (today) → Matcher", body:
+      "Solid flow edge (red). The live face vectors, plus the plaintext roster, are handed to the SAME shared Matcher core (10) that the target lane also feeds." },
+    F5: { n:"F5", edge:true, title:"flow F5 · sign-in → provision account", body:
+      "Solid flow edge (blue — over the wire). On first sign-in the app provisions the server account and publishes its device identity public key." },
+    F6: { n:"F6", edge:true, title:"flow F6 · provision → enrolment seals", body:
+      "Solid flow edge (green — on-device). With an account and keys in place, enrolment can seal each embedding to the right content / vault / group keys." },
+    F7: { n:"F7", edge:true, title:"flow F7 · enrolment seal → push ciphertext", body:
+      "Solid flow edge (blue — over the wire). Only opaque ciphertext crosses to Supabase; the cleartext vector never leaves the device." },
+    F8: { n:"F8", edge:true, title:"flow F8 · blind server → camera fetches ciphertext", body:
+      "Solid flow edge (blue — over the wire). At match time the camera pulls the Click's roster down from the server — still as ciphertext the server itself cannot read." },
+    F9: { n:"F9", edge:true, title:"flow F9 · fetched ciphertext → on-device decrypt", body:
+      "Solid flow edge (blue → green). The fetched ciphertext roster is handed to the on-device decrypt step, where it becomes plaintext vectors in memory only." },
+    F10:{ n:"F10", edge:true, title:"flow F10 · on-device decrypt → SAME Matcher", body:
+      "Solid flow edge (green — on-device). The decrypted 2048-byte vectors flow into the very same Matcher core (10) the local lane uses — byte-for-byte identical input." },
+    F11:{ n:"F11", edge:true, title:"flow F11 · Matcher → obscure / fail-closed", body:
+      "Solid flow edge (gold — the core's output). The recognise-or-obscure decision, unchanged: recognised faces kept, strangers and undecided faces obscured." },
+    F12:{ n:"F12", edge:true, title:"flow F12 · Slice 0 → Slice 1", body:
+      "Solid flow edge. Build order: provisioning (0) comes before creating the first Click (1) — you need an account before it can own a Click." },
+    F13:{ n:"F13", edge:true, title:"flow F13 · Slice 1 → Slice 2", body:
+      "Solid flow edge. Build order: a Click and its group key (1) must exist before enrolment can seal embeddings into it (2)." },
+    F14:{ n:"F14", edge:true, title:"flow F14 · Slice 2 → Slice 3", body:
+      "Solid flow edge. Build order: encrypted embeddings must be on the backend (2) before the camera can read them back from it (3)." },
+    F15:{ n:"F15", edge:true, title:"flow F15 · Slice 3 → Slice 4", body:
+      "Solid flow edge. Build order: once the camera recognises from the backend (3), the final slice gates it behind sign-in and adds the honest empty state (4)." },
+
+    A1: { n:"A1", edge:true, title:"seam A1 · Seam 1 → provision node (6)", body:
+      "Dashed seam edge. Seam 1 (provision the account + publish the identity public key) is realised at node 6. It points there to show which part of the target path this seam solders." },
+    A2: { n:"A2", edge:true, title:"seam A2 · Seam 2 → on-device decrypt (9)", body:
+      "Dashed seam edge. Seam 2 (instantiate CryptoCore in the live app's composition root) is what lets the on-device decrypt at node 9 run at all — today CryptoCore only exists in tests." },
+    A3: { n:"A3", edge:true, title:"seam A3 · Seam 3 → enrolment seal (7)", body:
+      "Dashed seam edge. Seam 3 (enrolment writes E2EE embeddings) is realised at node 7, replacing the plaintext write of the old lane." },
+    A4: { n:"A4", edge:true, title:"seam A4 · Seam 4 → decrypt-roster (9)", body:
+      "Dashed seam edge. Seam 4 (the camera's roster comes from the decrypted backend) is realised at node 9, the swap that retires roster.json." }
+  };
+
+  /* ============================================================
+     2) HOVER TOOLTIP SYSTEM — positioned HTML div (not SVG <title>)
+     ============================================================ */
+  var tip = document.getElementById('tip');
+  var current = null;
+
+  function showTip(key, evt){
+    var data = TIPS[key];
+    if(!data){ return; }
+    var numClass = 'num' + (data.edge ? ' edge' : '');
+    var numHtml = data.n ? '<span class="'+numClass+'">'+escapeHtml(data.n)+'</span>' : '';
+    var kindCls = data.kind ? ' kind-' + data.kind : '';
+    tip.className = 'show' + kindCls;
+    tip.innerHTML =
+      '<div class="tt-title">'+numHtml+escapeHtml(data.title)+'</div>'+
+      '<div class="tt-body">'+escapeHtml(data.body)+'</div>';
+    tip.setAttribute('aria-hidden','false');
+    positionTip(evt);
+  }
+  function hideTip(){
+    tip.className = '';
+    tip.setAttribute('aria-hidden','true');
+    current = null;
+  }
+  function positionTip(evt){
+    var pad = 16;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = evt.clientX + 18;
+    var y = evt.clientY + 18;
+    if(x + tw + pad > window.innerWidth){ x = evt.clientX - tw - 18; }
+    if(x < pad){ x = pad; }
+    if(y + th + pad > window.innerHeight){ y = evt.clientY - th - 18; }
+    if(y < pad){ y = pad; }
+    tip.style.left = x + 'px';
+    tip.style.top  = y + 'px';
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+
+  function wireTip(el, key, role){
+    el.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
+    el.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
+    el.addEventListener('mouseleave', hideTip);
+    el.setAttribute('tabindex','0');
+    el.setAttribute('role', role || 'img');
+    var d = TIPS[key];
+    if(d){ el.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
+    el.addEventListener('focus', function(){
+      var r = el.getBoundingClientRect();
+      showTip(key, { clientX:r.left + r.width/2, clientY:r.top + r.height/2 });
+    });
+    el.addEventListener('blur', hideTip);
+  }
+
+  var groups = document.querySelectorAll('#diagram g.node-g');
+  Array.prototype.forEach.call(groups, function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
+  });
+
+  /* ============================================================
+     3) CONNECTOR REFERENCE BADGES
+     ============================================================ */
+  var svg = document.getElementById('diagram');
+  var badgeLayer = document.getElementById('edgeBadges');
+
+  function parsePts(d){
+    var pts = [];
+    var re = /([ML])\s*(-?\d+(?:\.\d+)?)[ ,]+(-?\d+(?:\.\d+)?)/g, m;
+    while((m = re.exec(d))){ pts.push({x:parseFloat(m[2]), y:parseFloat(m[3])}); }
+    return pts;
+  }
+  function segsOf(pts){
+    var segs = [];
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      if(Math.abs(a.x-b.x) < 0.01 || Math.abs(a.y-b.y) < 0.01){
+        segs.push({a:a, b:b,
+          horiz: Math.abs(a.y-b.y) < 0.01,
+          vert:  Math.abs(a.x-b.x) < 0.01});
+      }
+    }
+    return segs;
+  }
+  function badgeAnchor(pts){
+    var segs = segsOf(pts);
+    if(!segs.length){
+      var a0 = pts[0], b0 = pts[pts.length-1];
+      return { x:(a0.x+b0.x)/2, y:(a0.y+b0.y)/2 };
+    }
+    var best = segs[0], bestLen = -1;
+    segs.forEach(function(s){
+      var len = s.horiz ? Math.abs(s.b.x-s.a.x) : Math.abs(s.b.y-s.a.y);
+      if(len > bestLen){ bestLen = len; best = s; }
+    });
+    return { x:(best.a.x+best.b.x)/2, y:(best.a.y+best.b.y)/2 };
+  }
+
+  var EDGE_W = 21, EDGE_H = 15;
+
+  function makeEdgeBadge(p, label, isFlow, tipKey){
+    var g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','edge-g');
+    g.setAttribute('data-tip', tipKey);
+    var rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x', (p.x - EDGE_W/2).toFixed(1));
+    rect.setAttribute('y', (p.y - EDGE_H/2).toFixed(1));
+    rect.setAttribute('width', EDGE_W);
+    rect.setAttribute('height', EDGE_H);
+    rect.setAttribute('rx', 3);
+    rect.setAttribute('class', 'ebadge-bg ' + (isFlow ? 'ebadge-flow' : 'ebadge-acc'));
+    var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + 3.5).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('class', 'ebt ' + (isFlow ? 'ebt-flow' : 'ebt-acc'));
+    txt.textContent = label;
+    g.appendChild(rect);
+    g.appendChild(txt);
+    return g;
+  }
+
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p){
+      var label = p.getAttribute('data-edge');
+      var tipKey = p.getAttribute('data-tip');
+      if(!label){ return; }
+      var isFlow = p.classList.contains('flowedge');
+      var pts = parsePts(p.getAttribute('d'));
+      var anchor = badgeAnchor(pts);
+      var badge = makeEdgeBadge(anchor, label, isFlow, tipKey);
+      badgeLayer.appendChild(badge);
+      wireTip(badge, tipKey, 'img');
+    });
+
+  /* ============================================================
+     4) LINE-JUMPS — post-process every orthogonal connector.
+     ============================================================ */
+  function crossHV(h, v){
+    var hx1 = Math.min(h.a.x, h.b.x), hx2 = Math.max(h.a.x, h.b.x);
+    var hy  = h.a.y;
+    var vy1 = Math.min(v.a.y, v.b.y), vy2 = Math.max(v.a.y, v.b.y);
+    var vx  = v.a.x;
+    var eps = 2;
+    var insideH = vx > hx1 + eps && vx < hx2 - eps;
+    var insideV = hy > vy1 + eps && hy < vy2 - eps;
+    if(insideH && insideV){ return {x:vx, y:hy}; }
+    return null;
+  }
+
+  var edges = [];
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p, idx){
+      var d = p.getAttribute('d');
+      var pts = parsePts(d);
+      edges.push({ el:p, idx:idx, pts:pts, segs:segsOf(pts) });
+    });
+
+  var R = 7;
+
+  edges.forEach(function(later){
+    var hops = [];
+    later.segs.forEach(function(ls, si){
+      edges.forEach(function(earlier){
+        if(earlier.idx >= later.idx){ return; }
+        earlier.segs.forEach(function(es){
+          var cp = null;
+          if(ls.horiz && es.vert){ cp = crossHV(ls, es); }
+          else if(ls.vert && es.horiz){ cp = crossHV(es, ls); }
+          if(cp){
+            var onH = ls.horiz && Math.abs(cp.y - ls.a.y) < 0.5 &&
+                      cp.x > Math.min(ls.a.x,ls.b.x)+0.5 && cp.x < Math.max(ls.a.x,ls.b.x)-0.5;
+            var onV = ls.vert && Math.abs(cp.x - ls.a.x) < 0.5 &&
+                      cp.y > Math.min(ls.a.y,ls.b.y)+0.5 && cp.y < Math.max(ls.a.y,ls.b.y)-0.5;
+            if(onH || onV){ hops.push({segIndex:si, point:cp, horiz:ls.horiz}); }
+          }
+        });
+      });
+    });
+    if(hops.length){ rebuildWithHops(later, hops); }
+  });
+
+  function rebuildWithHops(edge, hops){
+    var pts = edge.pts;
+    var bySeg = {};
+    hops.forEach(function(h){
+      (bySeg[h.segIndex] = bySeg[h.segIndex] || []).push(h);
+    });
+
+    var d = 'M' + fmt(pts[0]);
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      var segHops = bySeg[i];
+      if(!segHops || !segHops.length){
+        d += ' L' + fmt(b);
+        continue;
+      }
+      var horiz = Math.abs(a.y-b.y) < 0.01;
+      var dir = horiz ? Math.sign(b.x-a.x) : Math.sign(b.y-a.y);
+      var seen = {};
+      segHops = segHops.filter(function(h){
+        var k = Math.round(h.point.x)+','+Math.round(h.point.y);
+        if(seen[k]) return false; seen[k]=1; return true;
+      }).sort(function(p,q){
+        return horiz ? (p.point.x-q.point.x)*dir : (p.point.y-q.point.y)*dir;
+      });
+      segHops.forEach(function(h){
+        if(horiz){
+          var preX = h.point.x - dir*R;
+          var postX = h.point.x + dir*R;
+          d += ' L' + fmt({x:preX, y:a.y});
+          var sweep = dir > 0 ? 1 : 0;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + fmt({x:postX, y:a.y});
+        } else {
+          var preY = h.point.y - dir*R;
+          var postY = h.point.y + dir*R;
+          d += ' L' + fmt({x:a.x, y:preY});
+          var sweepV = dir > 0 ? 0 : 1;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweepV + ' ' + fmt({x:a.x, y:postY});
+        }
+      });
+      d += ' L' + fmt(b);
+    }
+    edge.el.setAttribute('d', d);
+  }
+  function fmt(p){ return (Math.round(p.x*100)/100) + ',' + (Math.round(p.y*100)/100); }
+
+  /* ============================================================
+     5) PAN + ZOOM
+     ============================================================ */
+  var viewport = document.getElementById('viewport');
+  var zoomLevelEl = document.getElementById('zoomLevel');
+
+  var VB_W = 1400, VB_H = 1260;
+  var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
+  var state = { s:1, tx:0, ty:0 };
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function applyTransform(){
+    viewport.setAttribute('transform',
+      'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
+    zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
+    svg.setAttribute('aria-label',
+      'Local-plaintext vs E2EE-backend recognition path, four seams, five-slice ladder. Zoom ' +
+      Math.round(state.s*100) + ' percent.');
+  }
+  function r2(n){ return Math.round(n*100)/100; }
+  function r4(n){ return Math.round(n*10000)/10000; }
+
+  function clientToUser(clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    var ux = (clientX - rect.left) / rect.width  * VB_W;
+    var uy = (clientY - rect.top)  / rect.height * VB_H;
+    return { x:(ux - state.tx) / state.s, y:(uy - state.ty) / state.s };
+  }
+
+  function zoomBy(factor, clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    if(clientX == null){ clientX = rect.left + rect.width/2; }
+    if(clientY == null){ clientY = rect.top  + rect.height/2; }
+    var fx = (clientX - rect.left) / rect.width  * VB_W;
+    var fy = (clientY - rect.top)  / rect.height * VB_H;
+    var newS = clamp(state.s * factor, MIN_S, MAX_S);
+    if(newS === state.s){ return; }
+    var cx = (fx - state.tx) / state.s;
+    var cy = (fy - state.ty) / state.s;
+    state.tx = fx - cx * newS;
+    state.ty = fy - cy * newS;
+    state.s  = newS;
+    applyTransform();
+  }
+
+  function resetView(){
+    state.s = 1; state.tx = 0; state.ty = 0;
+    applyTransform();
+  }
+
+  document.getElementById('zoomIn').addEventListener('click', function(){ zoomBy(STEP); });
+  document.getElementById('zoomOut').addEventListener('click', function(){ zoomBy(1/STEP); });
+  document.getElementById('zoomReset').addEventListener('click', resetView);
+
+  svg.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? STEP : 1/STEP;
+    factor = Math.pow(factor, Math.min(1, Math.abs(e.deltaY)/100 + 0.25));
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive:false });
+
+  /* ============================================================
+     6) DRAG-TO-PAN
+     ============================================================ */
+  var panning = false, panStart = null, moved = false;
+
+  svg.classList.add('grab');
+
+  function isInteractive(target){
+    return !!(target.closest && (target.closest('g.node-g') || target.closest('g.edge-g')));
+  }
+
+  svg.addEventListener('pointerdown', function(e){
+    if(e.button !== 0) return;
+    if(isInteractive(e.target)) return;
+    panning = true; moved = false;
+    panStart = { x:e.clientX, y:e.clientY, tx:state.tx, ty:state.ty };
+    svg.classList.add('grabbing');
+    svg.classList.remove('grab');
+    hideTip();
+    try { svg.setPointerCapture(e.pointerId); } catch(_){}
+  });
+
+  svg.addEventListener('pointermove', function(e){
+    if(!panning) return;
+    var rect = svg.getBoundingClientRect();
+    var dx = (e.clientX - panStart.x) / rect.width  * VB_W;
+    var dy = (e.clientY - panStart.y) / rect.height * VB_H;
+    if(Math.abs(e.clientX-panStart.x) + Math.abs(e.clientY-panStart.y) > 3){ moved = true; }
+    state.tx = panStart.tx + dx;
+    state.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  function endPan(e){
+    if(!panning) return;
+    panning = false;
+    svg.classList.remove('grabbing');
+    svg.classList.add('grab');
+    try { svg.releasePointerCapture(e.pointerId); } catch(_){}
+  }
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+  svg.addEventListener('pointerleave', function(e){ if(panning) endPan(e); });
+
+  svg.setAttribute('tabindex','0');
+  svg.addEventListener('keydown', function(e){
+    var pan = 40;
+    if(e.key === '+' || e.key === '='){ zoomBy(STEP); e.preventDefault(); }
+    else if(e.key === '-' || e.key === '_'){ zoomBy(1/STEP); e.preventDefault(); }
+    else if(e.key === '0'){ resetView(); e.preventDefault(); }
+    else if(e.key === 'ArrowLeft'){ state.tx += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowRight'){ state.tx -= pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowUp'){ state.ty += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowDown'){ state.ty -= pan; applyTransform(); e.preventDefault(); }
+  });
+
+  applyTransform();
+
+})();
+</script>
+</body>
+</html>

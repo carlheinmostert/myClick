@@ -1,0 +1,1006 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myClick — the post-shutter pipeline</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --accent:#e6b34d; --leave:#d98a5b;
+    --node:#1b212b; --node-stroke:#3a4452;
+    --flow:#5b6675; --flowhead:#8a93a1;
+    /* ===== instructive colour layer: the synchronous vs asynchronous axis ===== */
+    --sync:#e6b34d;      /* gold  — synchronous / instant at the press (nodes 1-3, edges F1-F2) */
+    --async:#5aa9e6;     /* blue  — asynchronous / queued heavy work (gated, nodes 5-10) */
+    --async-up:#8ec6ef;  /* lighter blue — UNGATED upstream of the permit gate (node 4) */
+    --write:#5fbf8f;     /* green — the per-item encrypted WRITE path (concurrent, off-actor) */
+    --queue:#b08ad9;     /* violet — dashed concurrency-object access edges + the right-column objects */
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px;-webkit-font-smoothing:antialiased}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  h1{font-size:22px;margin:0 0 2px;font-weight:650}
+  .sub{color:var(--dim);margin:0 0 16px;max-width:1000px}
+  .sub b{color:var(--ink)} .sub .gold{color:var(--accent);font-weight:600}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .stage{position:relative}
+  svg{display:block;width:100%;height:auto}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:22px;align-items:start;margin-top:18px}
+  @media(max-width:1080px){.row{grid-template-columns:1fr}}
+  h2.h{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  td{padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  td:first-child{color:var(--dim);white-space:nowrap;padding-right:10px}
+  .was{color:var(--dim);text-decoration:line-through;margin-right:6px}
+  .now{color:var(--accent);font-weight:600}
+  .legend li{margin:7px 0;color:var(--dim);font-size:13px}
+  .legend b{color:var(--ink)} .legend .key{color:var(--accent);font-weight:700}
+  .foot{color:var(--dim);font-size:12px;margin-top:16px;max-width:1000px}
+  .foot b{color:var(--ink)} .foot code{color:#cdd5e0;background:#12161c;padding:1px 4px;border-radius:4px;font-size:11px}
+
+  /* ===== pan/zoom control cluster ===== */
+  .zoomctl{
+    position:absolute;top:14px;right:14px;z-index:30;
+    display:flex;flex-direction:column;gap:6px;align-items:stretch;
+    background:rgba(12,14,18,.82);border:1px solid var(--node-stroke);
+    border-radius:11px;padding:6px;backdrop-filter:blur(6px);
+    box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .zoomctl button{
+    appearance:none;cursor:pointer;font:600 15px -apple-system,Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:#1b212b;border:1px solid var(--node-stroke);
+    border-radius:8px;width:34px;height:30px;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    transition:background .12s ease,border-color .12s ease}
+  .zoomctl button:hover{background:#232c39;border-color:var(--accent)}
+  .zoomctl button:active{background:#2a3543}
+  .zoomctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .zoomctl .reset{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+    width:34px;height:26px;color:var(--dim)}
+  .zoomctl .reset:hover{color:var(--ink)}
+  .zoomlevel{font:600 10px ui-monospace,Menlo,monospace;color:var(--dim);
+    text-align:center;padding:1px 0 2px;user-select:none}
+
+  /* drag affordance on the diagram surface */
+  #diagram{touch-action:none}
+  #diagram.grab{cursor:grab}
+  #diagram.grabbing{cursor:grabbing}
+
+  /* tooltip */
+  #tip{
+    position:fixed;z-index:50;max-width:360px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-title .num{display:inline-block;min-width:18px;height:18px;line-height:18px;
+    text-align:center;border-radius:50%;background:var(--accent);color:#0f1115;
+    font-weight:800;font-size:11px;margin-right:7px}
+  #tip .tt-title .num.edge{border-radius:4px}
+  #tip .tt-body{color:#cfd6df}
+  #tip.kind-leave{border-left-color:var(--leave)}
+  #tip.kind-leave .tt-title .num{background:var(--leave)}
+  #tip.kind-write{border-left-color:var(--write)}
+  #tip.kind-write .tt-title .num{background:var(--write)}
+
+  /* svg interactive affordance */
+  .hit{cursor:default}
+  g.node-g{cursor:default}
+  g.node-g:hover .node-bg{stroke:var(--accent)}
+  g.node-g:hover .q-bg{stroke-width:2.2}
+</style>
+</head>
+<body>
+  <h2 class="sr-only">This diagram traces what myClick does after the shutter is pressed: a synchronous press path that fires the haptic-plus-sound cue, drops a placeholder into the review tray so the next press is free, and grabs only the camera's compressed bytes; then a backpressure permit gate that lets up to three captures process at once; then, per capture, an asynchronous heavy path that decodes the full twelve-megapixel original on demand, detects faces and embeds and matches them one at a time on the serial pipeline actor on the Neural Engine, obscures the strangers exactly once and reuses that single render for both the pocket image and the thumbnail, and then persists the item as four independent encrypted files written off the main actor and concurrently across the in-flight captures — three blobs for the original, the obscured render, and the thumbnail, plus a metadata sidecar written last as the atomic commit marker — before releasing the decoded original from memory and handing the permit back. It feeds three destinations: the on-screen review tray, the encrypted on-disk pocket, and Apple Photos, which is reached only when the user develops a card and is the only thing that ever leaves the device. Colour reinforces one axis: gold marks the synchronous press steps, blue marks the asynchronous heavy work, green marks the concurrent encrypted write path, and a warm tint marks the one export that leaves the device; the colour only reinforces, since the numbering and the solid-versus-dashed lines carry the diagram with no colour at all. The diagram can be zoomed, panned by dragging, and reset; every step carries a round number, every solid flow edge a square F badge, and every dashed access edge a square A badge.</h2>
+
+  <h1>myClick — what happens after the shutter</h1>
+  <p class="sub">Colour marks the one axis that matters here: <b style="color:var(--sync)">gold = synchronous / instant</b> (cue + placeholder fire at the press, so the next press is free), <b style="color:var(--async)">blue = asynchronous / queued heavy work</b> (decode, recognise, obscure), <b style="color:var(--write)">green = the encrypted write path</b> (per-item sealed files, written concurrently), <b style="color:var(--leave)">warm = leaves the device</b>. The <b style="color:var(--async)">permit gate (5)</b> is the boundary where async work backs up — now <b>up&nbsp;to&nbsp;3 captures at once</b>. Numbers and the solid-vs-dashed lines carry the diagram on their own — colour just reinforces it. Hover any node or edge for the detail; zoom with the controls top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
+
+  <div class="card stage">
+    <!-- ===== floating zoom / pan controls ===== -->
+    <div class="zoomctl" role="group" aria-label="Diagram zoom and pan controls">
+      <button id="zoomIn"  type="button" aria-label="Zoom in"  title="Zoom in">+</button>
+      <div class="zoomlevel" id="zoomLevel" aria-hidden="true">100%</div>
+      <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
+    </div>
+
+    <svg id="diagram" viewBox="0 0 1200 1080" role="img"
+         aria-label="Numbered post-shutter pipeline with cap-3 backpressure, obscure-once, per-item sealed sidecars, and three destinations. Zoomable and pannable.">
+      <defs>
+        <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
+        <marker id="acchead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#e6b34d"/></marker>
+        <marker id="lvhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#6b7686"/></marker>
+        <!-- instructive colour-layer arrowheads -->
+        <marker id="synchead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#e6b34d"/></marker>
+        <marker id="asynchead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5aa9e6"/></marker>
+        <marker id="writehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5fbf8f"/></marker>
+        <marker id="queuehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#b08ad9"/></marker>
+      </defs>
+      <style>
+        .node-bg{fill:#1b212b;stroke:#3a4452;stroke-width:1.4}
+        .pill-bg{fill:#222a36;stroke:#46546a;stroke-width:1.4}
+        .dia-bg{fill:#12161c;stroke:#6b7686;stroke-width:1.4}
+        .branch-bg{fill:#161a21;stroke:#3a4452;stroke-width:1.2}
+        /* right-column concurrency objects — violet */
+        .q-bg{fill:#1a1322;stroke:#b08ad9;stroke-width:1.5}
+        .qi{fill:#352a45}
+        .qi-empty{fill:#221a2e;stroke:#5a4a72;stroke-width:.8}
+        .dest-bg{fill:#181e1b;stroke:#5d7a55;stroke-width:1.4}
+        .leave-bg{fill:#241a14;stroke:#d98a5b;stroke-width:1.7}
+        .live-bg{fill:#12161c;stroke:#3a4452;stroke-width:1.3}
+
+        /* ===== INSTRUCTIVE COLOUR LAYER — node tints =====
+           Colour REINFORCES the numbers/shape/labels; the diagram still
+           parses with zero colour (numbering + solid-vs-dashed carry it). */
+        .sync-bg{stroke:var(--sync);stroke-width:1.9}        /* nodes 1-3: synchronous at the press */
+        .async-up-bg{stroke:var(--async-up);stroke-width:1.7}/* node 4: UNGATED, upstream of the gate */
+        .async-bg{stroke:var(--async);stroke-width:1.7}      /* nodes 6-10: GATED async heavy work */
+        .gate-bg{stroke:var(--async);stroke-width:2.4}       /* node 5: the backpressure boundary, emphasised */
+        .write-bg{stroke:var(--write);stroke-width:1.8}      /* node 11 + dest 13: the encrypted write */
+        .async-dest-bg{stroke:var(--async);stroke-width:1.5} /* dest 12: async on-screen output */
+        /* keep node hover affordance meaningful regardless of base tint */
+        g.node-g:hover .sync-bg{stroke:var(--sync)}
+        g.node-g:hover .async-up-bg{stroke:var(--async-up)}
+        g.node-g:hover .write-bg{stroke:var(--write)}
+        g.node-g:hover .async-bg,
+        g.node-g:hover .gate-bg,
+        g.node-g:hover .async-dest-bg{stroke:var(--async)}
+        .t{fill:#e7ebf0;font:600 13.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .ts{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .tcode{fill:#cdd5e0;font:10.5px ui-monospace,Menlo,monospace}
+        .qn{fill:#e6d4f5;font:700 13px ui-monospace,Menlo,monospace}
+        .fl{stroke:#5b6675;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
+        .ac{stroke:#b08ad9;stroke-width:1.5;stroke-dasharray:5 4;fill:none;stroke-linejoin:round}
+        .lv{stroke:#6b7686;stroke-width:1.6;stroke-dasharray:2 4;fill:none}
+        /* ===== INSTRUCTIVE COLOUR LAYER — edge tints (override the base .fl stroke) ===== */
+        .fl.sync{stroke:var(--sync);stroke-width:2}        /* F1-F2: synchronous hand-offs at the press */
+        .fl.async{stroke:var(--async);stroke-width:2}      /* F3-F12: the asynchronous / deferred spine */
+        .fl.write{stroke:var(--write);stroke-width:2}      /* F13-F15: the encrypted-write fan-out */
+        /* dashed access edges stay dashed; violet */
+        .nd{fill:#c5a6e6;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .edgelbl{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .badge{fill:#e6b34d}
+        .badge-leave{fill:#d98a5b}
+        .bt{fill:#0f1115;font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
+        .sectlbl{fill:#6f7886;font:700 10px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.12em}
+        /* connector reference badges (square, to read distinctly from round step badges) */
+        .ebadge-bg{fill:#0f1115;stroke-width:1.3}
+        .ebadge-flow{stroke:#8a93a1}
+        .ebadge-acc{stroke:#b08ad9}
+        .ebt{font:800 10px ui-monospace,Menlo,monospace}
+        .ebt-flow{fill:#c4ccd8}
+        .ebt-acc{fill:#d9c1ef}
+        g.edge-g{cursor:default}
+        g.edge-g:focus{outline:none}
+        g.edge-g:focus-visible .ebadge-bg{stroke:var(--accent);stroke-width:2}
+      </style>
+
+      <!-- ============================================================
+           VIEWPORT: every diagram element lives inside this single <g>.
+           Pan/zoom is applied as transform="translate(tx,ty) scale(s)"
+           on #viewport — the layout never changes, only the transform.
+           ============================================================ -->
+      <g id="viewport">
+
+      <!-- ================= section labels ================= -->
+      <text class="sectlbl" x="300" y="20" text-anchor="middle">ACTIVITY FLOW</text>
+      <text class="sectlbl" x="930" y="20" text-anchor="middle">CONCURRENCY OBJECTS</text>
+
+      <!-- ================= SOLID ACTIVITY FLOW (orthogonal) ================= -->
+      <!-- vertical spine connectors between stacked nodes -->
+      <path class="fl sync flowedge" data-edge="F1"  data-tip="F1" d="M300,58 L300,86" marker-end="url(#synchead)"/>
+      <path class="fl sync flowedge" data-edge="F2"  data-tip="F2" d="M300,150 L300,178" marker-end="url(#synchead)"/>
+      <!-- capture (compressed) -> one Task per shot -->
+      <path class="fl async flowedge" data-edge="F3"  data-tip="F3" d="M300,238 L300,270" marker-end="url(#asynchead)"/>
+      <!-- task -> permit diamond -->
+      <path class="fl async flowedge" data-edge="F4"  data-tip="F4" d="M300,322 L300,346" marker-end="url(#asynchead)"/>
+      <!-- permit yes -> decode/detect -->
+      <path class="fl async flowedge" data-edge="F5"  data-tip="F5" d="M300,466 L300,500" marker-end="url(#asynchead)"/>
+      <!-- detect -> anyone diamond -->
+      <path class="fl async flowedge" data-edge="F6"  data-tip="F6" d="M300,560 L300,590" marker-end="url(#asynchead)"/>
+      <!-- merge into obscure-once -->
+      <path class="fl async flowedge" data-edge="F7"  data-tip="F7" d="M300,710 L300,742" marker-end="url(#asynchead)"/>
+      <!-- obscure-once -> resolve/release -->
+      <path class="fl async flowedge" data-edge="F8"  data-tip="F8" d="M300,806 L300,838" marker-end="url(#asynchead)"/>
+
+      <!-- permit gate: NO branch (hold/loop back up) -->
+      <path class="fl async flowedge" data-edge="F9"  data-tip="F9" d="M232,406 L150,406 L150,300 L300,300 L300,270" marker-end="url(#asynchead)"/>
+      <!-- anyone? NO branch (passthrough, merge down) -->
+      <path class="fl async flowedge" data-edge="F10" data-tip="F10" d="M232,628 L120,628 L120,686 L300,686" marker-end="url(#asynchead)"/>
+      <!-- anyone? YES -> segment+blur box -->
+      <path class="fl async flowedge" data-edge="F11" data-tip="F11" d="M368,628 L470,628" marker-end="url(#asynchead)"/>
+      <!-- segment box -> merge down to obscure-once -->
+      <path class="fl async flowedge" data-edge="F12" data-tip="F12" d="M560,656 L560,712 L300,712 L300,686" marker-end="url(#asynchead)"/>
+
+      <!-- ================= NODES ================= -->
+
+      <!-- 1 shutter (pill) — SYNCHRONOUS at the press (gold) -->
+      <g class="node-g" data-tip="t1" data-kind="node">
+        <rect class="pill-bg node-bg sync-bg" x="190" y="20" width="220" height="38" rx="19"/>
+        <text class="t" x="312" y="44" text-anchor="middle">Shutter pressed</text>
+        <circle class="badge" cx="208" cy="39" r="11"/><text class="bt" x="208" y="43" text-anchor="middle">1</text>
+      </g>
+
+      <!-- 2 fire cue + placeholder — SYNCHRONOUS at the press (gold) -->
+      <g class="node-g" data-tip="t2" data-kind="node">
+        <rect class="node-bg sync-bg" x="150" y="86" width="300" height="64" rx="9"/>
+        <text class="t" x="312" y="112" text-anchor="middle">cue + tray placeholder</text>
+        <text class="ts" x="312" y="131" text-anchor="middle">haptic + sound · count bumps · next press is free</text>
+        <circle class="badge" cx="168" cy="107" r="11"/><text class="bt" x="168" y="111" text-anchor="middle">2</text>
+      </g>
+
+      <!-- 3 capturePhoto (compressed) — SYNCHRONOUS hold of compressed bytes (gold) -->
+      <g class="node-g" data-tip="t3" data-kind="node">
+        <rect class="node-bg sync-bg" x="150" y="178" width="300" height="60" rx="9"/>
+        <text class="t" x="312" y="202" text-anchor="middle">capturePhoto · hold COMPRESSED</text>
+        <text class="ts" x="312" y="221" text-anchor="middle">12 MP frame kept as ~4 MB bytes — NO decode yet</text>
+        <circle class="badge" cx="168" cy="199" r="11"/><text class="bt" x="168" y="203" text-anchor="middle">3</text>
+      </g>
+
+      <!-- 4 one Task per shot — async, UNGATED (upstream of the permit gate): lighter blue -->
+      <g class="node-g" data-tip="t4" data-kind="node">
+        <rect class="node-bg async-up-bg" x="210" y="270" width="180" height="52" rx="9"/>
+        <text class="t" x="312" y="294" text-anchor="middle">one Task per shot</text>
+        <text class="ts" x="312" y="311" text-anchor="middle">carries the ~4 MB photo</text>
+        <circle class="badge" cx="228" cy="291" r="11"/><text class="bt" x="228" y="295" text-anchor="middle">4</text>
+      </g>
+
+      <!-- 5 permit gate (diamond) — THE BOUNDARY where async work backs up (blue, emphasised) -->
+      <g class="node-g" data-tip="t5" data-kind="node">
+        <polygon class="dia-bg gate-bg" points="300,346 376,406 300,466 224,406"/>
+        <text class="t" x="300" y="398" text-anchor="middle">permit free?</text>
+        <text class="t" x="300" y="416" text-anchor="middle">(max 3)</text>
+        <circle class="badge" cx="300" cy="354" r="11"/><text class="bt" x="300" y="358" text-anchor="middle">5</text>
+      </g>
+      <text class="edgelbl" x="306" y="486" text-anchor="middle">yes</text>
+      <text class="edgelbl" x="186" y="398" text-anchor="middle">no</text>
+      <text class="edgelbl" x="150" y="293" text-anchor="middle">hold · no shot dropped</text>
+
+      <!-- 6 decode + detect + embed + match — GATED async heavy work (blue) -->
+      <g class="node-g" data-tip="t6" data-kind="node">
+        <rect class="node-bg async-bg" x="150" y="500" width="300" height="60" rx="9"/>
+        <text class="t" x="312" y="524" text-anchor="middle">decode 12 MP · detect · embed · match</text>
+        <text class="ts" x="312" y="543" text-anchor="middle">serial pipeline actor · ANE · strangers zeroed</text>
+        <circle class="badge" cx="168" cy="521" r="11"/><text class="bt" x="168" y="525" text-anchor="middle">6</text>
+      </g>
+
+      <!-- 7 anyone to blur? (diamond) — GATED async heavy work (blue) -->
+      <g class="node-g" data-tip="t7" data-kind="node">
+        <polygon class="dia-bg async-bg" points="300,590 368,650 300,710 232,650"/>
+        <text class="t" x="300" y="645" text-anchor="middle">anyone</text>
+        <text class="t" x="300" y="661" text-anchor="middle">to blur?</text>
+        <circle class="badge" cx="300" cy="598" r="11"/><text class="bt" x="300" y="602" text-anchor="middle">7</text>
+      </g>
+      <text class="edgelbl" x="448" y="620" text-anchor="middle">yes</text>
+      <text class="edgelbl" x="176" y="620" text-anchor="middle">no</text>
+      <text class="edgelbl" x="120" y="712" text-anchor="middle">passthrough · all known / Normal Mode</text>
+
+      <!-- 8 segment + blur — GATED async heavy work (blue) -->
+      <g class="node-g" data-tip="t8" data-kind="node">
+        <rect class="node-bg async-bg" x="470" y="628" width="180" height="56" rx="9"/>
+        <text class="t" x="560" y="652" text-anchor="middle">segment 2 MP + blur</text>
+        <text class="ts" x="560" y="670" text-anchor="middle">dilated mask · full-res out · GPU</text>
+        <circle class="badge" cx="488" cy="649" r="11"/><text class="bt" x="488" y="653" text-anchor="middle">8</text>
+      </g>
+
+      <!-- 9 obscure ONCE -> render reused for pocket + thumbnail — GATED async heavy work (blue) -->
+      <g class="node-g" data-tip="t9" data-kind="node">
+        <rect class="node-bg async-bg" x="150" y="742" width="300" height="64" rx="9"/>
+        <text class="t" x="312" y="766" text-anchor="middle">obscure ONCE → one render</text>
+        <text class="ts" x="312" y="785" text-anchor="middle">REUSED for the pocket image AND the thumbnail</text>
+        <circle class="badge" cx="168" cy="763" r="11"/><text class="bt" x="168" y="767" text-anchor="middle">9</text>
+      </g>
+
+      <!-- 10 resolve tray / build thumbnail — GATED async heavy work (blue) -->
+      <g class="node-g" data-tip="t10" data-kind="node">
+        <rect class="node-bg async-bg" x="140" y="838" width="320" height="62" rx="9"/>
+        <text class="t" x="312" y="863" text-anchor="middle">resolve tray card · build thumbnail</text>
+        <text class="ts" x="312" y="882" text-anchor="middle">pending → safe on screen · fan out ↓</text>
+        <circle class="badge" cx="158" cy="859" r="11"/><text class="bt" x="158" y="863" text-anchor="middle">10</text>
+      </g>
+
+      <!-- spine: resolve -> persist (green, the write path begins) -->
+      <path class="fl write flowedge" data-edge="F13" data-tip="F13" d="M300,900 L300,930" marker-end="url(#writehead)"/>
+
+      <!-- 11 persist: per-item sealed sidecars — THE ENCRYPTED WRITE step (green) -->
+      <g class="node-g" data-tip="t11" data-kind="node">
+        <rect class="node-bg write-bg" x="120" y="930" width="360" height="84" rx="9"/>
+        <text class="t" x="300" y="955" text-anchor="middle">persist · per-item sealed sidecars</text>
+        <text class="tcode" x="300" y="973" text-anchor="middle">orig.enc · render.enc · thumb.enc + meta.enc (last)</text>
+        <text class="ts" x="300" y="991" text-anchor="middle">OFF the main actor · CONCURRENT across in-flight shots</text>
+        <text class="ts" x="300" y="1007" text-anchor="middle">then release original · release permit</text>
+        <circle class="badge" cx="138" cy="951" r="11"/><text class="bt" x="138" y="955" text-anchor="middle">11</text>
+      </g>
+
+      <!-- ================= FAN-OUT to destinations (orthogonal) ================= -->
+      <!-- resolve(10) -> review tray(12): on-screen arm taps off the left at the resolve row (blue) -->
+      <path class="fl async flowedge" data-edge="F14" data-tip="F14" d="M140,869 L96,869 L96,1022" marker-end="url(#asynchead)"/>
+      <!-- persist(11) -> encrypted pocket(13): straight down (green write) -->
+      <path class="fl write flowedge" data-edge="F15" data-tip="F15" d="M340,1014 L340,1022" marker-end="url(#writehead)"/>
+      <!-- pocket(13) ... develop -> Apple Photos(14): later (neutral solid) -->
+      <path class="fl flowedge" data-edge="F16" data-tip="F16" d="M520,1062 L592,1062" marker-end="url(#flowhead)"/>
+
+      <!-- 12 review tray (screen) — async on-screen output (blue-tinted destination) -->
+      <g class="node-g" data-tip="t12" data-kind="node">
+        <rect class="dest-bg async-dest-bg" x="20" y="1022" width="180" height="40" rx="9"/>
+        <text class="t" x="110" y="1039" text-anchor="middle">review tray (screen)</text>
+        <text class="ts" x="110" y="1055" text-anchor="middle">render + thumb · immediately</text>
+        <circle class="badge" cx="38" cy="1032" r="11"/><text class="bt" x="38" y="1036" text-anchor="middle">12</text>
+      </g>
+
+      <!-- 13 encrypted pocket (disk) — green write destination -->
+      <g class="node-g" data-tip="t13" data-kind="node">
+        <rect class="dest-bg write-bg" x="232" y="1022" width="288" height="40" rx="9"/>
+        <text class="t" x="376" y="1039" text-anchor="middle">encrypted pocket (disk)</text>
+        <text class="ts" x="376" y="1055" text-anchor="middle">sidecars + blobs · on-device only · survives relaunch</text>
+        <circle class="badge" cx="250" cy="1032" r="11"/><text class="bt" x="250" y="1036" text-anchor="middle">13</text>
+      </g>
+
+      <!-- 14 Apple Photos (leaves device) -->
+      <g class="node-g" data-tip="t14" data-kind="leave">
+        <rect class="leave-bg" x="592" y="1022" width="252" height="40" rx="9"/>
+        <text class="t" x="718" y="1039" text-anchor="middle">Apple Photos</text>
+        <text class="ts" x="718" y="1055" text-anchor="middle" fill="#e0a987">LATER · only on Develop · the only export</text>
+        <circle class="badge-leave" cx="610" cy="1032" r="11"/><text class="bt" x="610" y="1036" text-anchor="middle">14</text>
+      </g>
+      <text class="ts" x="556" y="1012" text-anchor="middle" fill="#d98a5b">— a separate user action, not the shutter —</text>
+
+      <!-- ================= SEPARATE LIVE-PREVIEW LOOP ================= -->
+      <g class="node-g" data-tip="tlive" data-kind="node">
+        <rect class="live-bg" x="880" y="1022" width="296" height="40" rx="9"/>
+        <text class="t" x="1028" y="1039" text-anchor="middle">live preview + recognition overlay</text>
+        <text class="ts" x="1028" y="1055" text-anchor="middle">SEPARATE ~4 fps loop — NOT this pipeline</text>
+      </g>
+      <path class="lv" d="M1160,1022 L1160,1008 L896,1008 L896,1022" marker-end="url(#lvhead)"/>
+      <text class="edgelbl" x="1028" y="1002" text-anchor="middle" fill="#7d8794">continuous loop</text>
+
+      <!-- ================= CONCURRENCY OBJECTS (right column) ================= -->
+      <!-- captureQueue -->
+      <g class="node-g" data-tip="qcap" data-kind="node">
+        <rect class="q-bg" x="780" y="172" width="296" height="56" rx="8"/>
+        <rect class="qi" x="792" y="184" width="14" height="32"/>
+        <rect class="qi" x="810" y="184" width="14" height="32"/>
+        <rect class="qi-empty" x="828" y="184" width="14" height="32"/>
+        <text class="qn" x="960" y="196" text-anchor="middle">captureQueue</text>
+        <text class="ts" x="960" y="214" text-anchor="middle">serial FIFO · photo grab, kept off preview</text>
+      </g>
+
+      <!-- permit pool · max 3 -->
+      <g class="node-g" data-tip="qpermit" data-kind="node">
+        <rect class="q-bg" x="780" y="376" width="296" height="56" rx="8"/>
+        <rect class="qi" x="792" y="388" width="14" height="32"/>
+        <rect class="qi" x="810" y="388" width="14" height="32"/>
+        <rect class="qi" x="828" y="388" width="14" height="32"/>
+        <text class="qn" x="963" y="400" text-anchor="middle">permit pool · max 3</text>
+        <text class="ts" x="963" y="418" text-anchor="middle">3 heavy passes overlap · gates obscure, not capture</text>
+      </g>
+
+      <!-- serial pipeline actor (ANE) -->
+      <g class="node-g" data-tip="qactor" data-kind="node">
+        <rect class="q-bg" x="780" y="504" width="296" height="56" rx="8"/>
+        <rect class="qi" x="792" y="516" width="14" height="32"/>
+        <rect class="qi-empty" x="810" y="516" width="14" height="32"/>
+        <rect class="qi-empty" x="828" y="516" width="14" height="32"/>
+        <text class="qn" x="960" y="528" text-anchor="middle">CapturePipeline actor</text>
+        <text class="ts" x="960" y="546" text-anchor="middle">serial · detect/embed/match 1 at a time (shared ANE)</text>
+      </g>
+
+      <!-- encrypted store — CONCURRENT per-item writers (replaces the old serial single-writer) -->
+      <g class="node-g" data-tip="qstore" data-kind="node">
+        <rect class="q-bg" x="780" y="940" width="296" height="62" rx="8"/>
+        <rect class="qi" x="792" y="952" width="14" height="38"/>
+        <rect class="qi" x="810" y="952" width="14" height="38"/>
+        <rect class="qi" x="828" y="952" width="14" height="38"/>
+        <text class="qn" x="975" y="964" text-anchor="middle">encrypted store · concurrent</text>
+        <text class="ts" x="975" y="982" text-anchor="middle">per-item files never contend — NO serial writer</text>
+        <text class="ts" x="975" y="996" text-anchor="middle">AES-256-GCM · bounded only by the cap-3 permit</text>
+      </g>
+
+      <!-- ================= DASHED ACCESS EDGES (orthogonal, N/D) ================= -->
+      <!-- captureQueue: N enqueue from step 3 region -->
+      <path class="ac accedge" data-edge="A1" data-tip="A1" d="M450,190 L620,190 L620,188 L780,188" marker-end="url(#queuehead)"/>
+      <text class="nd" x="660" y="180" text-anchor="middle">N (step 3)</text>
+      <!-- captureQueue: D dequeue back to step 3 -->
+      <path class="ac accedge" data-edge="A2" data-tip="A2" d="M780,214 L640,214 L640,210 L450,210" marker-end="url(#queuehead)"/>
+      <text class="nd" x="665" y="234" text-anchor="middle">D (step 3)</text>
+
+      <!-- permit pool: N (step 4 places task waiting) -->
+      <path class="ac accedge" data-edge="A3" data-tip="A3" d="M390,296 L660,296 L660,392 L780,392" marker-end="url(#queuehead)"/>
+      <text class="nd" x="710" y="288" text-anchor="middle">N (step 4)</text>
+      <!-- permit pool: D acquire at gate (step 5) -->
+      <path class="ac accedge" data-edge="A4" data-tip="A4" d="M780,416 L680,416 L680,406 L376,406" marker-end="url(#queuehead)"/>
+      <text class="nd" x="715" y="436" text-anchor="middle">D acquire ×3 (step 5)</text>
+      <!-- permit pool: release at step 11 (long L back up the right, routed BELOW the store node then up the clear corridor at x=1130) -->
+      <path class="ac accedge" data-edge="A5" data-tip="A5" d="M480,1008 L1130,1008 L1130,360 L1076,360" marker-end="url(#queuehead)"/>
+      <text class="nd" x="1146" y="666" text-anchor="middle" transform="rotate(90 1146 666)">release permit (step 11)</text>
+
+      <!-- pipeline actor: N enqueue (step 6 work) -->
+      <path class="ac accedge" data-edge="A6" data-tip="A6" d="M450,534 L615,534 L615,518 L780,518" marker-end="url(#queuehead)"/>
+      <text class="nd" x="650" y="526" text-anchor="middle">N (step 6)</text>
+      <!-- pipeline actor: D one-at-a-time back to step 6 -->
+      <path class="ac accedge" data-edge="A7" data-tip="A7" d="M780,546 L730,546 L730,548 L450,548" marker-end="url(#queuehead)"/>
+      <text class="nd" x="650" y="566" text-anchor="middle">D (1 at a time)</text>
+
+      <!-- encrypted store: N concurrent writes from step 11 -->
+      <path class="ac accedge" data-edge="A8" data-tip="A8" d="M480,958 L630,958 L630,956 L780,956" marker-end="url(#queuehead)"/>
+      <text class="nd" x="650" y="950" text-anchor="middle">N concurrent (step 11)</text>
+      <!-- encrypted store: D persisted-ack back to step 11 -->
+      <path class="ac accedge" data-edge="A9" data-tip="A9" d="M780,984 L660,984 L660,996 L480,996" marker-end="url(#queuehead)"/>
+      <text class="nd" x="650" y="1012" text-anchor="middle">D persisted → release</text>
+
+      <!-- connector reference badges are injected here by script, inside #viewport -->
+      <g id="edgeBadges"></g>
+
+      </g><!-- /#viewport -->
+    </svg>
+  </div>
+
+  <!-- ===================== READ + PERF PANELS ===================== -->
+  <div class="row">
+    <div class="card legend">
+      <h2 class="h">What the colours mean</h2>
+      <ul style="padding-left:18px;margin:0 0 14px">
+        <li><b style="color:var(--sync)">Gold = synchronous / instant.</b> Steps 1–3 (edges F1–F2): the haptic + sound cue fires AND a tray placeholder lands at the press, before any heavy work, and the camera holds only the small compressed bytes — so the viewfinder is freed for the next press immediately.</li>
+        <li><b style="color:var(--async)">Blue = asynchronous / queued.</b> Steps 5–10 (edges F3–F12): the heavy work the shot travels through off the main thread. A <b>lighter blue</b> on 4 marks the part that is <i>ungated</i> — the per-shot Task runs on every press, ahead of the gate.</li>
+        <li><b style="color:var(--async)">The permit gate (5) is the boundary</b> where async work backs up — but the cap is now <b>3</b>: up to three captures process concurrently. With all 3 permits out, the next shot waits here; no shot is ever dropped.</li>
+        <li><b style="color:var(--write)">Green = the encrypted write path.</b> Step 11 (edges F13, F15): the obscured render + the encrypted original + a thumbnail + a metadata sidecar are written as four <b>per-item sealed files</b>, off the main actor and <b>concurrently</b> across in-flight shots — there is no longer a single serial writer.</li>
+        <li><b style="color:var(--leave)">Warm = leaves the device.</b> Only 14 Apple Photos, and only on Develop. The two on-device destinations (12 tray, 13 pocket) never leave.</li>
+        <li><b>Greyscale-safe:</b> colour only reinforces — the numbers and the solid-vs-dashed lines carry the whole diagram with no colour at all.</li>
+      </ul>
+      <h2 class="h">How to read it</h2>
+      <ul style="padding-left:18px;margin:0">
+        <li><b>Numbered boxes</b> = the activity flow, steps 1–14. Reference them by number.</li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge (F1, F2, …); <span style="color:var(--queue);font-weight:700">A#</span> = a dashed access edge (A1, A2, …). Round number = a step; square <span class="key">F</span>/<span style="color:var(--queue);font-weight:700">A</span> = an edge. Say "flow F4" or "access A2".</li>
+        <li><b>Obscure once (9):</b> the single render is reused for BOTH the pocket image and the thumbnail — the old flow obscured twice. Fail-closed: if the obscure fails, the capture fails and nothing is shown or written.</li>
+        <li><b>Line-jumps:</b> where a connector hops over another with a little arc, the two lines cross but do <i>not</i> connect.</li>
+        <li><b>Pan &amp; zoom:</b> use the +/− buttons or scroll / pinch over the diagram to zoom; drag the background to pan; <b>Reset</b> restores the default view.</li>
+        <li>The <b>live preview</b> (bottom right) is a <i>separate</i> continuous loop (dim, no sync/async colour); this pipeline only adds captured cards onto that screen.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2 class="h">What changed this session</h2>
+      <table>
+        <tr><td>Permit cap</td><td><span class="was">1</span><span class="now">3 in flight</span></td></tr>
+        <tr><td>Obscure passes</td><td><span class="was">2 (thumb + persist)</span><span class="now">1, reused</span></td></tr>
+        <tr><td>Pocket metadata</td><td><span class="was">journal.enc</span><span class="now">per-item .meta.enc</span></td></tr>
+        <tr><td>Write path</td><td><span class="was">serial writer</span><span class="now">concurrent, off-actor</span></td></tr>
+        <tr><td>Per-shot original</td><td><span class="now">freed</span> right after persist (no Jetsam stacking)</td></tr>
+      </table>
+      <h2 class="h" style="margin-top:14px">Measured cost (iPhone 17 Pro)</h2>
+      <table>
+        <tr><td>Cue + placeholder (2)</td><td><span class="now">synchronous · ~0 ms</span></td></tr>
+        <tr><td>Capture (3)</td><td>~116–185 ms · held compressed</td></tr>
+        <tr><td>Obscure / shot (6–9)</td><td>~1.5 s with a face · once</td></tr>
+        <tr><td>Live detect (separate)</td><td>4 fps / 250 ms</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <p class="foot"><b>Permit pool = a semaphore</b> (3 permits): a shot takes a permit to run the decode + recognise + obscure work and hangs it back only after its write has finished; with all 3 out, the next shot waits — no shot is ever dropped. <b>Per-item sealed sidecars (ADR-0008)</b> replace the old monolithic <code>journal.enc</code>: each capture writes three encrypted blobs (<code>orig.enc</code>, <code>render.enc</code>, <code>thumb.enc</code>) plus a metadata sidecar (<code>meta.enc</code>) written last as the atomic commit marker. Because every capture mints a fresh id, two overlapping writes never touch the same file, so the writes run <b>concurrently</b> across the in-flight captures with no serial writer to fight. The decoded ~48&nbsp;MB original is <b>freed the moment its write succeeds</b>, so at most three originals are ever alive — which is what made the cap-of-3 safe.</p>
+
+  <div id="tip" role="tooltip" aria-hidden="true"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ============================================================
+     1) TOOLTIP CONTENT — every tooltip is self-contained:
+        each acronym is expanded inline the first time it appears
+        within that tooltip.
+     ============================================================ */
+  var TIPS = {
+    t1: { n:"1", title:"Shutter pressed", body:
+      "The user taps the shutter. The press handler runs on the main thread; everything below is kicked off from here. Colour split: this, the cue+placeholder (2) and the compressed capture (3) are GOLD — synchronous, right at the press, so the viewfinder is free again instantly — while everything from the Task down is BLUE — asynchronous work that runs off the main thread." },
+
+    t2: { n:"2", title:"Fire cue + tray placeholder", body:
+      "SYNCHRONOUSLY at the press, before any work: a tactile buzz plus the shutter sound fire, and a placeholder card is dropped into the review tray so the on-screen count bumps immediately. The shutter is decoupled from processing — the viewfinder is freed for the next press, so rapid presses queue freely and no shot is dropped. (Synchronous = happens right now on the press, not after the work finishes.)" },
+
+    t3: { n:"3", title:"capturePhoto · held COMPRESSED (~4 MB)", body:
+      "AVCapturePhotoOutput (AVFoundation's still-photo output) grabs a full-resolution 12 MP (megapixel) frame using ZSL (Zero-Shutter-Lag — pulls the frame from a rolling buffer at the exact press moment, so no lag) at Speed priority. The app immediately holds only the camera's COMPRESSED bytes (~4 MB — the small JPEG/HEIC image iOS produces) and does NOT decode the heavy ~48 MB pixel image here. That decode is deferred to step 6, only after a permit — so a burst can't stack full-res originals in RAM. ~116–185 ms. Runs on its own captureQueue, off the live-preview lane." },
+
+    t4: { n:"4", title:"one Task per shot", body:
+      "Each shot gets its own Swift concurrency Task so rapid presses never block each other. The compressed ~4 MB photo rides along here, cheap to hold. This Task is UNGATED (lighter blue) — it is created on every press, ahead of the permit gate." },
+
+    t5: { n:"5", title:"permit gate — free? (max 3)", body:
+      "Backpressure — and the visible BOUNDARY of the async path. A semaphore (a counting lock with a fixed number of permits — now 3, raised from 1 this session) guards the heavy work. The shot must take a permit to proceed; UP TO THREE captures run concurrently. If all 3 are out, the shot waits here. No shot is ever dropped — it just queues. Capture (step 3) happens BEFORE this gate and is ungated, but it only holds the small compressed bytes, so waiting shots are cheap." },
+
+    t6: { n:"6", title:"decode · detect · embed · match", body:
+      "Only NOW, after a permit, is the 12 MP (megapixel) photo decoded to its full pixel image. Vision (Apple's image-analysis framework) finds every face — tiled at full resolution to catch small/distant ones. Each face is turned into a numeric signature by MobileFaceNet (a small face-recognition model) on the ANE (Apple Neural Engine — a dedicated AI chip) and matched to your roster. This detect/embed/match runs on the serial CapturePipeline actor — ONE shot at a time, because the ANE is a single shared unit. Strangers are flagged to blur and their signatures are zeroed immediately — no biometric is kept." },
+
+    t7: { n:"7", title:"anyone to blur?", body:
+      "If everyone is recognised, or Normal Mode is on, the shot skips the expensive blur step entirely (passthrough). If anyone needs hiding, it goes to segmentation." },
+
+    t8: { n:"8", title:"segment 2 MP + blur", body:
+      "Person-segmentation (tracing each body's outline) runs at a downscaled 2 MP (megapixel) for speed and memory, with the mask DILATED (grown outward) so it can only ever over-cover, never expose a sliver. The blur is then composited onto the full-resolution photo. This is the heavy GPU (Graphics Processing Unit — the chip that does image maths) step, ~1.5 s with a face." },
+
+    t9: { n:"9", title:"obscure ONCE → one render", body:
+      "The capture is obscured EXACTLY ONCE (ADR-0008 follow-on) — the person-segmentation head-cutout at full resolution — producing a single safe render. That ONE render is REUSED for both the encrypted pocket image AND the on-screen thumbnail. The old flow obscured twice (a separate thumbnail blur, then a re-obscure inside the pocket write); collapsing them roughly halves the heavy per-shot work. FAIL-CLOSED: if the obscure fails, the capture fails — nothing is shown and nothing is written." },
+
+    t10:{ n:"10", title:"resolve tray card · build thumbnail", body:
+      "On the main actor: the tray card resolves from its pending placeholder to the finished safe image, and a small thumbnail is built by downscaling the SAME render from step 9 (no second obscure). The result then fans out to the destinations below and into the encrypted write." },
+
+    t11:{ n:"11", title:"persist · per-item sealed sidecars", kind:"write", body:
+      "The item is written as PER-ITEM SEALED SIDECARS (ADR-0008), replacing the old monolithic journal.enc. Each capture mints a fresh id and writes four AES-256-GCM (Advanced Encryption Standard, 256-bit, Galois/Counter Mode — authenticated encryption) files: three blobs — <id>.orig.enc (the original as JPEG), <id>.render.enc (the obscured render), <id>.thumb.enc (the thumbnail) — plus <id>.meta.enc written LAST as the atomic COMMIT MARKER (it holds the wrapped per-item content key and the blob references). The writes run OFF the main actor (in a detached Task) and CONCURRENTLY across the in-flight captures, bounded only by the cap-3 permit — because per-item files never contend, there is NO serial single-writer any more. Only after the write succeeds is the decoded original freed and the permit released (so a failed write keeps the original rather than losing the shot)." },
+
+    t12:{ n:"12", title:"review tray (the viewfinder)", body:
+      "ON SCREEN, immediately. The safe render and its thumbnail appear in the review tray / Light Table strip on the viewfinder — what you see straight after the shot. (Viewfinder = the live camera screen you aim with.)" },
+
+    t13:{ n:"13", title:"encrypted pocket (disk)", kind:"write", body:
+      "ON DISK, immediately, on-device only. The per-item sealed sidecars + blobs (original encrypted, obscured render, thumbnail, metadata) are written to the Light Table's encrypted pocket so the shot survives the app closing. The original is encrypted under NSFileProtectionComplete with a per-file key and excluded from backup — no recoverable cleartext original ever persists on disk. The metadata sidecar is the commit marker; a torn write is cleaned up by the launch reconcile." },
+
+    t14:{ n:"14", title:"Apple Photos", kind:"leave", body:
+      "LATER, and ONLY when you Develop a card. The obscured image is written to Apple Photos — the ONLY thing that ever leaves the device. This is a separate user action, not part of the shutter press." },
+
+    qcap:{ title:"captureQueue", body:
+      "A serial dispatch queue (a FIFO — First-In-First-Out line — that runs one job at a time) dedicated to grabbing the photo, kept off the live-preview lane so a capture can never freeze the preview." },
+
+    qpermit:{ title:"permit pool · max 3", body:
+      "A semaphore holding 3 permits (raised from 1 this session). Take one to do the heavy decode + recognise + obscure + write work (acquire), hang it back when the write is done (release). It caps how many captures run heavy work at once — three overlap for throughput while keeping at most three decoded originals alive. (Semaphore = a counting lock; permits = the tokens it hands out.) It gates the heavy work, NOT capture — but capture only holds the small compressed bytes, so the waiting line is cheap." },
+
+    qactor:{ title:"CapturePipeline actor · serial", body:
+      "A Swift actor (a concurrency type that serialises all access to itself) — so the detect / embed / match pass runs strictly ONE shot at a time, never colliding on the ANE (Apple Neural Engine — a dedicated AI chip), which is a single shared unit. The cap-3 permit lets the surrounding decode + obscure + write overlap, but this recognition core is the serialised step." },
+
+    qstore:{ title:"encrypted store · concurrent", body:
+      "The on-device encrypted store. Since ADR-0008 retired the monolithic journal.enc for per-item sealed sidecars, two captures writing at once only ever touch DISTINCT files (each id is unique), so there is NO serial single-writer and writes run CONCURRENTLY — bounded only by the cap-3 permit. Everything is AES-256-GCM (Advanced Encryption Standard, 256-bit, Galois/Counter Mode) under the device store key; crypto-shred is just deleting an item's files (and its wrapped key with them)." },
+
+    tlive:{ title:"live-preview loop (separate)", body:
+      "A SEPARATE, continuous loop — NOT this pipeline. It draws the viewfinder image you aim with plus the live recognition overlay, throttled to ~4 fps (frames per second) to keep CPU (Central Processing Unit) and heat down. This pipeline only ADDS captured cards onto that screen." },
+
+    /* ---- connector reference edges: solid flow F#, dashed access A# ---- */
+    F1: { n:"F1", edge:true, title:"flow F1 · shutter → cue + placeholder", body:
+      "Solid flow edge. The press handler hands straight to the synchronous cue + tray placeholder — no work happens in between." },
+    F2: { n:"F2", edge:true, title:"flow F2 · cue + placeholder → capturePhoto", body:
+      "Solid flow edge. After the instant cue and placeholder, the camera grabs the frame and holds it COMPRESSED." },
+    F3: { n:"F3", edge:true, title:"flow F3 · capturePhoto → one Task per shot", body:
+      "Solid flow edge. The compressed ~4 MB photo is wrapped in its own Swift Task so presses never block each other." },
+    F4: { n:"F4", edge:true, title:"flow F4 · Task → permit gate", body:
+      "Solid flow edge. The shot arrives at the backpressure gate and must take one of the 3 permits before any heavy work." },
+    F5: { n:"F5", edge:true, title:"flow F5 · permit YES → decode + detect", body:
+      "Solid flow edge. With a permit in hand, the photo is decoded to full resolution and face detection / recognition begins." },
+    F6: { n:"F6", edge:true, title:"flow F6 · detect → anyone-to-blur?", body:
+      "Solid flow edge. Recognition results feed the branch that decides whether any blur pass is needed." },
+    F7: { n:"F7", edge:true, title:"flow F7 · merge → obscure once", body:
+      "Solid flow edge. Both branches (blur done, or passthrough) merge here into the single obscure render." },
+    F8: { n:"F8", edge:true, title:"flow F8 · obscure once → resolve / thumbnail", body:
+      "Solid flow edge. The one render moves to the resolve step that puts it on screen and builds the thumbnail from it." },
+    F9: { n:"F9", edge:true, title:"flow F9 · permit NO → hold (loop back)", body:
+      "Solid flow edge — the gate's NO branch. With all 3 permits out, the shot loops back and waits; no shot is ever dropped." },
+    F10:{ n:"F10", edge:true, title:"flow F10 · anyone? NO → passthrough", body:
+      "Solid flow edge. Everyone recognised, or Normal Mode on: the shot skips segmentation and merges straight down." },
+    F11:{ n:"F11", edge:true, title:"flow F11 · anyone? YES → segment + blur", body:
+      "Solid flow edge. At least one stranger: route to the person-segmentation + blur box." },
+    F12:{ n:"F12", edge:true, title:"flow F12 · segment+blur → merge down", body:
+      "Solid flow edge. The blurred full-res result merges back into the main spine at obscure-once." },
+    F13:{ n:"F13", edge:true, title:"flow F13 · resolve → persist", body:
+      "Solid write edge (green). The resolved item, carrying its single render, moves into the encrypted per-item write." },
+    F14:{ n:"F14", edge:true, title:"flow F14 · resolve → review tray (12)", body:
+      "Solid flow edge. The on-screen arm: the safe render + thumbnail land in the review tray immediately, the moment the card resolves." },
+    F15:{ n:"F15", edge:true, title:"flow F15 · persist → encrypted pocket (13)", body:
+      "Solid write edge (green). The sealed sidecars + blobs are committed to the on-disk encrypted pocket." },
+    F16:{ n:"F16", edge:true, title:"flow F16 · pocket → Apple Photos (14)", body:
+      "Solid flow edge toward Apple Photos — but only ever traversed later, on Develop, never at the shutter." },
+
+    A1: { n:"A1", edge:true, title:"access A1 · N → captureQueue", body:
+      "Dashed access edge. Enqueue (N = put on): the capture job is placed on the serial captureQueue." },
+    A2: { n:"A2", edge:true, title:"access A2 · D ← captureQueue", body:
+      "Dashed access edge. Dequeue (D = pull off): the grabbed photo (still compressed) is taken back off captureQueue." },
+    A3: { n:"A3", edge:true, title:"access A3 · N → permit pool", body:
+      "Dashed access edge. Enqueue (N): the waiting Task registers against the permit pool semaphore." },
+    A4: { n:"A4", edge:true, title:"access A4 · D acquire ×3 ← permit pool", body:
+      "Dashed access edge. Dequeue / acquire (D): the gate takes one of the 3 permits — up to three captures hold a permit at once." },
+    A5: { n:"A5", edge:true, title:"access A5 · release → permit pool", body:
+      "Dashed access edge. At step 11, AFTER the write succeeds, the permit is hung back on the pool for the next shot (the long L up the right edge)." },
+    A6: { n:"A6", edge:true, title:"access A6 · N → pipeline actor", body:
+      "Dashed access edge. Enqueue (N): the detect/embed/match work is handed to the serial CapturePipeline actor." },
+    A7: { n:"A7", edge:true, title:"access A7 · D ← pipeline actor (1 at a time)", body:
+      "Dashed access edge. Dequeue (D): the actor runs exactly one recognition pass at a time on the ANE (Apple Neural Engine)." },
+    A8: { n:"A8", edge:true, title:"access A8 · N concurrent → encrypted store", body:
+      "Dashed access edge. Enqueue (N): each shot's four sealed files are written to the encrypted store — CONCURRENTLY across in-flight shots, since per-item files never contend (ADR-0008)." },
+    A9: { n:"A9", edge:true, title:"access A9 · D persisted → release ← store", body:
+      "Dashed access edge. Dequeue (D): once the sidecar (the commit marker) is written, the store acks; only then are the original freed and the permit released." }
+  };
+
+  /* ============================================================
+     2) HOVER TOOLTIP SYSTEM — positioned HTML div (not SVG <title>)
+        The tooltip reads screen-space cursor coordinates
+        (evt.clientX/Y) and getBoundingClientRect(), which already
+        reflect the viewport transform — so hover detection and
+        placement stay correct at any zoom or pan.
+     ============================================================ */
+  var tip = document.getElementById('tip');
+  var current = null;
+
+  function showTip(key, evt){
+    var data = TIPS[key];
+    if(!data){ return; }
+    var numClass = 'num' + (data.edge ? ' edge' : '');
+    var numHtml = data.n ? '<span class="'+numClass+'">'+escapeHtml(data.n)+'</span>' : '';
+    var kindCls = data.kind === 'leave' ? ' kind-leave' : (data.kind === 'write' ? ' kind-write' : '');
+    tip.className = 'show' + kindCls;
+    tip.innerHTML =
+      '<div class="tt-title">'+numHtml+escapeHtml(data.title)+'</div>'+
+      '<div class="tt-body">'+escapeHtml(data.body)+'</div>';
+    tip.setAttribute('aria-hidden','false');
+    positionTip(evt);
+  }
+  function hideTip(){
+    tip.className = '';
+    tip.setAttribute('aria-hidden','true');
+    current = null;
+  }
+  function positionTip(evt){
+    var pad = 16;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = evt.clientX + 18;
+    var y = evt.clientY + 18;
+    if(x + tw + pad > window.innerWidth){ x = evt.clientX - tw - 18; }
+    if(x < pad){ x = pad; }
+    if(y + th + pad > window.innerHeight){ y = evt.clientY - th - 18; }
+    if(y < pad){ y = pad; }
+    tip.style.left = x + 'px';
+    tip.style.top  = y + 'px';
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+
+  // Shared wiring for any element that carries a data-tip key (nodes + edges + badges).
+  function wireTip(el, key, role){
+    el.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
+    el.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
+    el.addEventListener('mouseleave', hideTip);
+    el.setAttribute('tabindex','0');
+    el.setAttribute('role', role || 'img');
+    var d = TIPS[key];
+    if(d){ el.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
+    el.addEventListener('focus', function(){
+      var r = el.getBoundingClientRect();
+      showTip(key, { clientX:r.left + r.width/2, clientY:r.top + r.height/2 });
+    });
+    el.addEventListener('blur', hideTip);
+  }
+
+  var groups = document.querySelectorAll('#diagram g.node-g');
+  Array.prototype.forEach.call(groups, function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
+  });
+
+  /* ============================================================
+     3) CONNECTOR REFERENCE BADGES
+        Every routed connector (solid flow F#, dashed access A#)
+        gets a small SQUARE badge at a clear point on the path so it
+        reads distinctly from the ROUND step badges 1–14.
+        Computed from the ORIGINAL path geometry, BEFORE the
+        line-jump pass rebuilds the "d" — and injected inside
+        #viewport so badges pan/zoom with everything else.
+     ============================================================ */
+  var svg = document.getElementById('diagram');
+  var badgeLayer = document.getElementById('edgeBadges');
+
+  // Parse a path "d" made only of M/L commands into a list of points.
+  function parsePts(d){
+    var pts = [];
+    var re = /([ML])\s*(-?\d+(?:\.\d+)?)[ ,]+(-?\d+(?:\.\d+)?)/g, m;
+    while((m = re.exec(d))){ pts.push({x:parseFloat(m[2]), y:parseFloat(m[3])}); }
+    return pts;
+  }
+  // Build axis-aligned segments from a point list.
+  function segsOf(pts){
+    var segs = [];
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      if(Math.abs(a.x-b.x) < 0.01 || Math.abs(a.y-b.y) < 0.01){
+        segs.push({a:a, b:b,
+          horiz: Math.abs(a.y-b.y) < 0.01,
+          vert:  Math.abs(a.x-b.x) < 0.01});
+      }
+    }
+    return segs;
+  }
+
+  // Choose a badge anchor: the midpoint of the LONGEST segment of the path,
+  // nudged off the exact centre when that midpoint risks a line-jump arc.
+  function badgeAnchor(pts){
+    var segs = segsOf(pts);
+    if(!segs.length){
+      // fall back to the geometric midpoint of the first→last point
+      var a0 = pts[0], b0 = pts[pts.length-1];
+      return { x:(a0.x+b0.x)/2, y:(a0.y+b0.y)/2 };
+    }
+    // longest segment
+    var best = segs[0], bestLen = -1;
+    segs.forEach(function(s){
+      var len = s.horiz ? Math.abs(s.b.x-s.a.x) : Math.abs(s.b.y-s.a.y);
+      if(len > bestLen){ bestLen = len; best = s; }
+    });
+    return { x:(best.a.x+best.b.x)/2, y:(best.a.y+best.b.y)/2 };
+  }
+
+  var EDGE_W = 19, EDGE_H = 15; // square-ish badge (clearly not a round step badge)
+
+  function makeEdgeBadge(p, label, isFlow, tipKey){
+    var g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','edge-g');
+    g.setAttribute('data-tip', tipKey);
+    var rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x', (p.x - EDGE_W/2).toFixed(1));
+    rect.setAttribute('y', (p.y - EDGE_H/2).toFixed(1));
+    rect.setAttribute('width', EDGE_W);
+    rect.setAttribute('height', EDGE_H);
+    rect.setAttribute('rx', 3);
+    rect.setAttribute('class', 'ebadge-bg ' + (isFlow ? 'ebadge-flow' : 'ebadge-acc'));
+    var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + 3.5).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('class', 'ebt ' + (isFlow ? 'ebt-flow' : 'ebt-acc'));
+    txt.textContent = label;
+    g.appendChild(rect);
+    g.appendChild(txt);
+    return g;
+  }
+
+  // Build badges from original geometry BEFORE the line-jump rebuild.
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p){
+      var label = p.getAttribute('data-edge');
+      var tipKey = p.getAttribute('data-tip');
+      if(!label){ return; }
+      var isFlow = p.classList.contains('flowedge');
+      var pts = parsePts(p.getAttribute('d'));
+      var anchor = badgeAnchor(pts);
+      var badge = makeEdgeBadge(anchor, label, isFlow, tipKey);
+      badgeLayer.appendChild(badge);
+      wireTip(badge, tipKey, 'img');
+    });
+
+  /* ============================================================
+     4) LINE-JUMPS — post-process every orthogonal connector.
+        (must run AFTER badges are computed, since it mutates
+        each path's "d".)
+     ============================================================ */
+  // Find the crossing point of a horizontal seg and a vertical seg ONLY when it is
+  // a true X-crossing: the point must lie STRICTLY INTERIOR to BOTH segments.
+  function crossHV(h, v){
+    var hx1 = Math.min(h.a.x, h.b.x), hx2 = Math.max(h.a.x, h.b.x);
+    var hy  = h.a.y;
+    var vy1 = Math.min(v.a.y, v.b.y), vy2 = Math.max(v.a.y, v.b.y);
+    var vx  = v.a.x;
+    var eps = 2;
+    var insideH = vx > hx1 + eps && vx < hx2 - eps;
+    var insideV = hy > vy1 + eps && hy < vy2 - eps;
+    if(insideH && insideV){ return {x:vx, y:hy}; }
+    return null;
+  }
+
+  var edges = [];
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p, idx){
+      var d = p.getAttribute('d');
+      var pts = parsePts(d);
+      edges.push({ el:p, idx:idx, pts:pts, segs:segsOf(pts) });
+    });
+
+  var R = 7;
+
+  edges.forEach(function(later){
+    var hops = [];
+    later.segs.forEach(function(ls, si){
+      edges.forEach(function(earlier){
+        if(earlier.idx >= later.idx){ return; }
+        earlier.segs.forEach(function(es){
+          var cp = null;
+          if(ls.horiz && es.vert){ cp = crossHV(ls, es); }
+          else if(ls.vert && es.horiz){ cp = crossHV(es, ls); }
+          if(cp){
+            var onH = ls.horiz && Math.abs(cp.y - ls.a.y) < 0.5 &&
+                      cp.x > Math.min(ls.a.x,ls.b.x)+0.5 && cp.x < Math.max(ls.a.x,ls.b.x)-0.5;
+            var onV = ls.vert && Math.abs(cp.x - ls.a.x) < 0.5 &&
+                      cp.y > Math.min(ls.a.y,ls.b.y)+0.5 && cp.y < Math.max(ls.a.y,ls.b.y)-0.5;
+            if(onH || onV){ hops.push({segIndex:si, point:cp, horiz:ls.horiz}); }
+          }
+        });
+      });
+    });
+    if(hops.length){ rebuildWithHops(later, hops); }
+  });
+
+  function rebuildWithHops(edge, hops){
+    var pts = edge.pts;
+    var bySeg = {};
+    hops.forEach(function(h){
+      (bySeg[h.segIndex] = bySeg[h.segIndex] || []).push(h);
+    });
+
+    var d = 'M' + fmt(pts[0]);
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      var segHops = bySeg[i];
+      if(!segHops || !segHops.length){
+        d += ' L' + fmt(b);
+        continue;
+      }
+      var horiz = Math.abs(a.y-b.y) < 0.01;
+      var dir = horiz ? Math.sign(b.x-a.x) : Math.sign(b.y-a.y);
+      var seen = {};
+      segHops = segHops.filter(function(h){
+        var k = Math.round(h.point.x)+','+Math.round(h.point.y);
+        if(seen[k]) return false; seen[k]=1; return true;
+      }).sort(function(p,q){
+        return horiz ? (p.point.x-q.point.x)*dir : (p.point.y-q.point.y)*dir;
+      });
+      segHops.forEach(function(h){
+        if(horiz){
+          var preX = h.point.x - dir*R;
+          var postX = h.point.x + dir*R;
+          d += ' L' + fmt({x:preX, y:a.y});
+          var sweep = dir > 0 ? 1 : 0;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + fmt({x:postX, y:a.y});
+        } else {
+          var preY = h.point.y - dir*R;
+          var postY = h.point.y + dir*R;
+          d += ' L' + fmt({x:a.x, y:preY});
+          var sweepV = dir > 0 ? 0 : 1;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweepV + ' ' + fmt({x:a.x, y:postY});
+        }
+      });
+      d += ' L' + fmt(b);
+    }
+    edge.el.setAttribute('d', d);
+  }
+  function fmt(p){ return (Math.round(p.x*100)/100) + ',' + (Math.round(p.y*100)/100); }
+
+  /* ============================================================
+     5) PAN + ZOOM
+        Implemented purely as a transform on #viewport:
+            translate(tx,ty) scale(s)
+        Nothing is re-laid-out. The SVG user-space size is fixed by
+        the viewBox (1200 x 1080); we keep our own tx/ty/s state and
+        re-apply the transform on every change.
+     ============================================================ */
+  var viewport = document.getElementById('viewport');
+  var zoomLevelEl = document.getElementById('zoomLevel');
+
+  var VB_W = 1200, VB_H = 1080;     // viewBox user units
+  var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
+  var state = { s:1, tx:0, ty:0 };
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function applyTransform(){
+    viewport.setAttribute('transform',
+      'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
+    zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
+    svg.setAttribute('aria-label',
+      'Numbered post-shutter pipeline. Zoom ' + Math.round(state.s*100) + ' percent.');
+  }
+  function r2(n){ return Math.round(n*100)/100; }
+  function r4(n){ return Math.round(n*10000)/10000; }
+
+  // Convert a clientX/clientY (screen px) into SVG user-space coordinates,
+  // accounting for the viewBox→viewport scaling and our current transform.
+  function clientToUser(clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    var ux = (clientX - rect.left) / rect.width  * VB_W;
+    var uy = (clientY - rect.top)  / rect.height * VB_H;
+    return { x:(ux - state.tx) / state.s, y:(uy - state.ty) / state.s };
+  }
+
+  // Zoom by `factor`, keeping the content point under (clientX,clientY) fixed.
+  function zoomBy(factor, clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    if(clientX == null){ clientX = rect.left + rect.width/2; }
+    if(clientY == null){ clientY = rect.top  + rect.height/2; }
+    var fx = (clientX - rect.left) / rect.width  * VB_W;
+    var fy = (clientY - rect.top)  / rect.height * VB_H;
+    var newS = clamp(state.s * factor, MIN_S, MAX_S);
+    if(newS === state.s){ return; }
+    var cx = (fx - state.tx) / state.s;
+    var cy = (fy - state.ty) / state.s;
+    state.tx = fx - cx * newS;
+    state.ty = fy - cy * newS;
+    state.s  = newS;
+    applyTransform();
+  }
+
+  function resetView(){
+    state.s = 1; state.tx = 0; state.ty = 0;
+    applyTransform();
+  }
+
+  document.getElementById('zoomIn').addEventListener('click', function(){ zoomBy(STEP); });
+  document.getElementById('zoomOut').addEventListener('click', function(){ zoomBy(1/STEP); });
+  document.getElementById('zoomReset').addEventListener('click', resetView);
+
+  // ---- wheel / trackpad-pinch zoom, centred on the cursor ----
+  svg.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? STEP : 1/STEP;
+    factor = Math.pow(factor, Math.min(1, Math.abs(e.deltaY)/100 + 0.25));
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive:false });
+
+  /* ============================================================
+     6) DRAG-TO-PAN
+     ============================================================ */
+  var panning = false, panStart = null, moved = false;
+
+  svg.classList.add('grab');
+
+  function isInteractive(target){
+    return !!(target.closest && (target.closest('g.node-g') || target.closest('g.edge-g')));
+  }
+
+  svg.addEventListener('pointerdown', function(e){
+    if(e.button !== 0) return;
+    if(isInteractive(e.target)) return;
+    panning = true; moved = false;
+    panStart = { x:e.clientX, y:e.clientY, tx:state.tx, ty:state.ty };
+    svg.classList.add('grabbing');
+    svg.classList.remove('grab');
+    hideTip();
+    try { svg.setPointerCapture(e.pointerId); } catch(_){}
+  });
+
+  svg.addEventListener('pointermove', function(e){
+    if(!panning) return;
+    var rect = svg.getBoundingClientRect();
+    var dx = (e.clientX - panStart.x) / rect.width  * VB_W;
+    var dy = (e.clientY - panStart.y) / rect.height * VB_H;
+    if(Math.abs(e.clientX-panStart.x) + Math.abs(e.clientY-panStart.y) > 3){ moved = true; }
+    state.tx = panStart.tx + dx;
+    state.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  function endPan(e){
+    if(!panning) return;
+    panning = false;
+    svg.classList.remove('grabbing');
+    svg.classList.add('grab');
+    try { svg.releasePointerCapture(e.pointerId); } catch(_){}
+  }
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+  svg.addEventListener('pointerleave', function(e){ if(panning) endPan(e); });
+
+  // ---- keyboard: zoom controls reachable; arrow-pan when SVG focused ----
+  svg.setAttribute('tabindex','0');
+  svg.addEventListener('keydown', function(e){
+    var pan = 40;
+    if(e.key === '+' || e.key === '='){ zoomBy(STEP); e.preventDefault(); }
+    else if(e.key === '-' || e.key === '_'){ zoomBy(1/STEP); e.preventDefault(); }
+    else if(e.key === '0'){ resetView(); e.preventDefault(); }
+    else if(e.key === 'ArrowLeft'){ state.tx += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowRight'){ state.tx -= pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowUp'){ state.ty += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowDown'){ state.ty -= pan; applyTransform(); e.preventDefault(); }
+  });
+
+  applyTransform();
+
+})();
+</script>
+</body>
+</html>
