@@ -167,11 +167,14 @@ final class ViewfinderModelTests: XCTestCase {
                                      accountID: UUID = UUID(),
                                      clickID: UUID = UUID(),
                                      decrypt: [UUID: [Data]]) -> BackendRosterProvider {
-        let stamp = FakeClickStamp(); stamp.setActiveClickID(clickID, forAccount: accountID)
+        // One entitled, unrestricted (no-premises) Click ⇒ always applicable, so the decrypt result is
+        // exactly the union. No location is needed for an unrestricted Click.
         return BackendRosterProvider(
             accountIDs: FakeAccountIDs(id: accountID),
             crypto: FakeDecrypt(result: .success(decrypt)),
-            clickStamp: stamp,
+            memberships: FakeMemberships([clickRow(clickID, name: "My family")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
             names: RosterStoreNameSource(store: store))
     }
 
@@ -221,7 +224,7 @@ final class ViewfinderModelTests: XCTestCase {
     // MARK: - Soft-gate nudge mapper (Slice 4: durable -> honest card, transient -> thin banner)
 
     func test_nudge_ready_isNone() {
-        let nudge = ViewfinderModel.nudge(for: .ready)
+        let nudge = ViewfinderModel.nudge(for: .ready(contributing: []))
         XCTAssertEqual(nudge.style, .none)
         XCTAssertTrue(nudge.message.isEmpty)
         XCTAssertNil(nudge.cta)
@@ -244,12 +247,22 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertEqual(nudge.cta?.label, "Enrol someone")
     }
 
-    func test_nudge_noActiveClick_isCardWithRetryCTA() {
-        let nudge = ViewfinderModel.nudge(for: .noActiveClick)
+    func test_nudge_noCaptureClick_isCardWithRetryCTA() {
+        let nudge = ViewfinderModel.nudge(for: .noCaptureClick)
         XCTAssertEqual(nudge.style, .card)
         XCTAssertFalse(nudge.message.isEmpty)
         XCTAssertEqual(nudge.cta?.action, .retry)
         XCTAssertEqual(nudge.cta?.label, "Try again")
+    }
+
+    func test_nudge_outOfPremises_isTransientBannerWithNoCTA() {
+        // A durable-but-place state with no in-app fix: the thin banner, no button (you just have to be
+        // at the Click's place). Honest about WHY — the place, not a failure.
+        let nudge = ViewfinderModel.nudge(for: .outOfPremises)
+        XCTAssertEqual(nudge.style, .banner)
+        XCTAssertFalse(nudge.message.isEmpty)
+        XCTAssertTrue(nudge.message.contains("blurred"))
+        XCTAssertNil(nudge.cta)
     }
 
     func test_nudge_decryptFailed_isTransientBannerWithNoCTA() {
@@ -265,7 +278,7 @@ final class ViewfinderModelTests: XCTestCase {
     // outcomes are promoted to the card; the banner string must stay nil on .ready and non-nil for the
     // transient decrypt-failed outcome.
     func test_banner_stillNilOnReady_andSetOnDecryptFailed() {
-        XCTAssertNil(ViewfinderModel.banner(for: .ready))
+        XCTAssertNil(ViewfinderModel.banner(for: .ready(contributing: [])))
         XCTAssertNotNil(ViewfinderModel.banner(for: .decryptFailed))
     }
 
@@ -277,7 +290,9 @@ final class ViewfinderModelTests: XCTestCase {
         let model = ViewfinderModel(store: store, backendRoster: BackendRosterProvider(
             accountIDs: FakeAccountIDs(id: nil),
             crypto: FakeDecrypt(result: .success([:])),
-            clickStamp: FakeClickStamp(),
+            memberships: FakeMemberships([]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
             names: RosterStoreNameSource(store: store)))
         await model.refreshRoster()
         XCTAssertEqual(model.rosterOutcome, .signedOut)

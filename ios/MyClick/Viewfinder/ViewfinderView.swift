@@ -238,6 +238,35 @@ struct ViewfinderView: View {
         .accessibilityLabel("Recognition unavailable. \(nudge.message)")
     }
 
+    // MARK: - contributing-Clicks chip (recognition-union spec §7.1)
+
+    /// The small, monochrome, REPORT-ONLY chip naming which Clicks are contributing to recognition now.
+    /// It is informational: a person glyph + the contributing Click names ("My family", or "My family +
+    /// Greenfield 3B"). No hue (the design law) — the glyph + text carry it. It never switches anything;
+    /// in the automatic-union model there is nothing to switch. Non-hit-testing so it never traps a
+    /// shutter / pill touch.
+    @ViewBuilder private func contributingClicksChip(_ clicks: [BackendRosterProvider.ClickRef]) -> some View {
+        let names = clicks.map(\.name).joined(separator: " + ")
+        HStack(spacing: 6) {
+            Image(systemName: "person.2.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.9))
+            Text(names)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(.black.opacity(0.55), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.30), lineWidth: 1))
+        .padding(.top, 8)
+        .transition(.move(edge: .top).combined(with: .opacity))
+        .allowsHitTesting(false)
+        .accessibilityLabel(clicks.count == 1
+            ? "Recognising people from \(names)"
+            : "Recognising people from your Clicks: \(names)")
+    }
+
     /// Run the soft-gate card's CTA. `.signIn` / `.enrol` push the corresponding screen on the existing
     /// nav stack (a successful sign-in / enrol re-fires `refreshRoster()` through the app's existing
     /// triggers, clearing the card); `.retry` re-runs provisioning in place then re-fetches the roster.
@@ -660,6 +689,19 @@ struct ViewfinderView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .allowsHitTesting(false)
                     .accessibilityLabel("Recognition unavailable. \(nudge.message)")
+            }
+        }
+        // THE CONTRIBUTING-CLICKS CHIP (recognition-union spec §7.1). A small, monochrome, REPORT-ONLY
+        // chip that names which Clicks are contributing to recognition RIGHT NOW — "whose people will
+        // this camera recognise here?" It is how the automatic, no-manual-toggle union stays legible:
+        // instead of the user CHOOSING a Click, the chip REPORTS the live union (it never switches
+        // anything — there is nothing to switch). Shown only when recognition is live AND at least one
+        // Click contributes, hidden during the Light Table review. Monochrome (no hue — the app's design
+        // law); status is carried by the text + a person glyph, never colour. Non-hit-testing so it
+        // never eats a shutter / pill touch.
+        .overlay(alignment: .top) {
+            if !model.showReview, !model.contributingClicks.isEmpty {
+                contributingClicksChip(model.contributingClicks)
             }
         }
         // THE SOFT-GATE CARD (Slice 4). Mounted BEFORE the floating tool pill overlay below, so it renders

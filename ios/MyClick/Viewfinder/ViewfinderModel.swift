@@ -151,6 +151,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// templates. The local `store` is still WRITTEN by enrolment's dual-write and is read here ONLY as
     /// the id -> display-name bridge (the names are not in the roster ciphertext).
     private let backendRoster: BackendRosterProvider
+    /// The on-device location resolver, held so the model can drive its FOREGROUND, camera-active-only
+    /// lifecycle (recognition-union spec §5.2): authorization is requested only when a premises-gated
+    /// Click exists, updates start while the camera is the active recognition surface and stop when it
+    /// is not, and the coordinate NEVER leaves the device. Shared with the `backendRoster`, which reads
+    /// the same resolver for the point-in-polygon scope test.
+    private let location: LocationResolving
     /// The fail-closed banner copy for the viewfinder, or `nil` when the recognition roster loaded
     /// normally. Set on the main thread by `refreshRoster()` from the provider's outcome: a non-nil
     /// value means recognition is degraded (everyone is obscured) and the viewfinder must say so
@@ -165,6 +171,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// the thin auto-fading banner. Set on the main thread by `refreshRoster()`; defaults to `.signedOut`
     /// (the cold pre-sign-in state) so the card is honest from launch until the first decrypt lands.
     @Published private(set) var rosterOutcome: BackendRosterProvider.RosterOutcome = .signedOut
+    /// The Clicks contributing to recognition RIGHT NOW — the data behind the viewfinder
+    /// contributing-Clicks chip (recognition-union spec §7.1). Derived from the `.ready(contributing:)`
+    /// outcome on every `refreshRoster()`; empty when recognition is degraded (any non-ready outcome).
+    /// The chip REPORTS this set ("whose people will this camera recognise here?") — it never switches
+    /// anything, because in the automatic-union model there is nothing to switch.
+    @Published private(set) var contributingClicks: [BackendRosterProvider.ClickRef] = []
     /// THE single saved/review-path obscurer (the real person-segmentation cutout), used to render each
     /// capture's obscured image EXACTLY ONCE per shot (ADR-0008 follow-on a). That one render is reused for
     /// BOTH the Light Table pocket blob AND the round light box thumbnail — the pocket write no longer
@@ -261,13 +273,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
     init(threshold: Double = RecognitionConfig.default.matchThreshold,
          store: RosterStore = RosterStore.production(),
          backendRoster: BackendRosterProvider? = nil,
+         location: LocationResolving = Backend.location,
          shutterFeedback: ShutterFeedbackFiring = SystemShutterFeedback()) {
         self.store = store
-        // Slice 3: the recognition roster comes from the decrypted backend roster, with the local
-        // `store` used only as the id -> name bridge. Default to the production provider over the same
-        // store; tests inject a double. (Resolved in the body, not the parameter default, because the
-        // default needs `store`, which a default expression can't reference.)
-        self.backendRoster = backendRoster ?? BackendRosterProvider.production(store: store)
+        self.location = location
+        // Slice 3+union: the recognition roster comes from the premises-scoped union of the decrypted
+        // backend Clicks, with the local `store` used only as the id -> name bridge. Default to the
+        // production provider over the same store + the shared location resolver; tests inject a double.
+        // (Resolved in the body, not the parameter default, because the default needs `store`, which a
+        // default expression can't reference.)
+        self.backendRoster = backendRoster ?? BackendRosterProvider.production(store: store, location: location)
         self.shutterFeedback = shutterFeedback
         (self.processor, self.capturePipeline) = Self.buildPipelines(threshold: threshold,
                                                                      minFaceRatio: Self.currentMinFaceRatio())
@@ -556,12 +571,25 @@ final class ViewfinderModel: NSObject, ObservableObject {
         let snapshot = await backendRoster.currentRoster()
         rosterLock.lock(); rosterSnapshot = snapshot.roster; rosterLock.unlock()
         let banner = Self.banner(for: snapshot.outcome)
+        // Drive the location lifecycle (recognition-union spec §5.2): request *When In Use* ONLY when
+        // an entitled Click is premises-gated (the all-unrestricted user is never prompted), and start
+        // sampling so the NEXT refresh has a fix to scope against. A premises-gated Click that had no
+        // fix this pass lands fail-closed `.outOfPremises`; once the fix arrives a re-refresh recomposes
+        // it in. The coordinate never leaves the device.
+        location.requestAuthorizationIfNeeded(hasPremisesGatedClick: snapshot.locationNeeded)
+        if snapshot.locationNeeded {
+            location.startUpdating()
+        }
+        // The contributing-Clicks chip (spec §7.1): report exactly the Clicks live in the roster now.
+        let contributing: [BackendRosterProvider.ClickRef]
+        if case .ready(let clicks) = snapshot.outcome { contributing = clicks } else { contributing = [] }
         await MainActor.run {
             self.rosterUnavailableBanner = banner
             // Publish the raw outcome too (Slice 4): the soft-gate CARD reads this richer value via
             // `nudge(for:)`, so a durable outcome shows an honest card + CTA while the transient one
             // stays the thin banner. The two never disagree — both derive from the SAME outcome.
             self.rosterOutcome = snapshot.outcome
+            self.contributingClicks = contributing
         }
     }
 
@@ -571,10 +599,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
     static func banner(for outcome: BackendRosterProvider.RosterOutcome) -> String? {
         switch outcome {
         case .ready:          return nil
-        case .signedOut:      return "Sign in to recognise your Click — everyone's blurred until then."
-        case .noActiveClick:  return "No active Click yet — everyone's blurred."
-        case .decryptFailed:  return "Can't reach your Click right now — everyone's blurred to be safe."
-        case .emptyRoster:    return "No one's in your Click yet — everyone's blurred."
+        case .signedOut:      return "Sign in to recognise your Clicks — everyone's blurred until then."
+        case .noCaptureClick: return "You're not in a Click you can shoot under yet — everyone's blurred."
+        case .outOfPremises:  return "Your Clicks only recognise at their places — everyone's blurred here."
+        case .decryptFailed:  return "Can't reach your Clicks right now — everyone's blurred to be safe."
+        case .emptyRoster:    return "No one's in your Clicks yet — everyone's blurred."
         }
     }
 
@@ -631,19 +660,27 @@ final class ViewfinderModel: NSObject, ObservableObject {
         case .emptyRoster:
             return NudgeState(
                 style: .card,
-                message: "No one's in your Click yet — enrol someone so myClick can recognise them.",
+                message: "No one's in your Clicks yet — enrol someone so myClick can recognise them.",
                 cta: .init(label: "Enrol someone", action: .enrol))
-        case .noActiveClick:
+        case .noCaptureClick:
             return NudgeState(
                 style: .card,
-                message: "Still setting up your Click — everyone's blurred until it's ready.",
+                message: "You're not in a Click you can shoot under yet — everyone's blurred until you are.",
                 cta: .init(label: "Try again", action: .retry))
+        case .outOfPremises:
+            // A DURABLE-but-place state with no in-app fix: you just have to be at the Click's place.
+            // The thin auto-fading banner (no button) — honest about WHY (the place, not a failure),
+            // never a card pushing an action the user can't take from here.
+            return NudgeState(
+                style: .banner,
+                message: "Your Clicks only recognise at their places — everyone's blurred here.",
+                cta: nil)
         case .decryptFailed:
             // The TRANSIENT outcome (also the permanent simulator state): the thin auto-fading banner,
             // no button — there's nothing the user can DO about a momentary can't-reach-the-Click.
             return NudgeState(
                 style: .banner,
-                message: "Can't reach your Click right now — everyone's blurred to be safe.",
+                message: "Can't reach your Clicks right now — everyone's blurred to be safe.",
                 cta: nil)
         }
     }
