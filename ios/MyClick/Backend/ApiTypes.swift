@@ -123,21 +123,26 @@ struct CreatePersonParams: Encodable, Sendable {
     /// retry, so the returned id always equals this one. This is what makes the enrolment
     /// write resumable and retry-safe (no duplicate person on retry).
     var id: UUID
-    var displayName: String
+    /// The display name as BASE64 CIPHERTEXT — AES-256-GCM sealed under the person's content key
+    /// (E2EE at rest, migration 0020). The RPC decodes it in-SQL into `display_name_ciphertext`;
+    /// the server stores only ciphertext and never sees a readable name. It is `text` base64 (NOT
+    /// a raw bytea param), per the bytea/base64 gotcha: a bytea param would store the base64
+    /// string's bytes literally (double-encode). A plaintext name is NEVER sent.
+    var displayNameCiphertextBase64: String
     /// Distinguishes the holder's own face from a dependent's. Defaults to `false`.
     var isSelf: Bool
     var ageBand: AgeBand
 
     enum CodingKeys: String, CodingKey {
         case id = "p_id"
-        case displayName = "p_display_name"
+        case displayNameCiphertextBase64 = "p_display_name_ciphertext"
         case isSelf = "p_is_self"
         case ageBand = "p_age_band"
     }
 
-    init(id: UUID, displayName: String, isSelf: Bool = false, ageBand: AgeBand = .unknown) {
+    init(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool = false, ageBand: AgeBand = .unknown) {
         self.id = id
-        self.displayName = displayName
+        self.displayNameCiphertextBase64 = displayNameCiphertextBase64
         self.isSelf = isSelf
         self.ageBand = ageBand
     }
@@ -264,8 +269,17 @@ struct PeekInviteParams: Encodable, Sendable {
 /// `ForEach` even when one person is in several Clicks (or one Click holds several of the caller's people).
 struct PersonClickExposureRow: Decodable, Sendable, Identifiable, Equatable {
     let personID: UUID
-    let personName: String
+    /// The person's display name as BASE64 CIPHERTEXT (sealed under their content key, migration
+    /// 0020), or `nil` for an unconverted legacy row. The read is guardianship-gated (the caller's
+    /// OWN people), so the caller holds the content key and decrypts client-side; the server never
+    /// returns a readable name. When `nameNeedsBackfill` is true the surface falls back to the
+    /// device's LOCAL roster name (no server plaintext is ever sent).
+    let personNameCiphertextBase64: String?
+    /// Derived server-side: this row has no name ciphertext yet (a legacy plaintext row not yet
+    /// re-encrypted by its owning client). Drives the local-roster name fallback + lazy backfill.
+    let nameNeedsBackfill: Bool
     let clickID: UUID
+    /// Click name — still PLAINTEXT until the follow-on PII sweep (spec §6); not in this slice.
     let clickName: String
     let clickCategory: ClickCategory
     let optinState: OptInState
@@ -276,12 +290,38 @@ struct PersonClickExposureRow: Decodable, Sendable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case personID = "person_id"
-        case personName = "person_name"
+        case personNameCiphertextBase64 = "person_name_ciphertext"
+        case nameNeedsBackfill = "name_needs_backfill"
         case clickID = "click_id"
         case clickName = "click_name"
         case clickCategory = "click_category"
         case optinState = "optin_state"
         case iAdmin = "i_admin"
+    }
+}
+
+/// One row of `fetch_my_persons()` (migration 0020) — a guardian-scoped read of the caller's OWN
+/// people, returning each person's display name as BASE64 CIPHERTEXT (the owner decrypts with the
+/// content key recovered from their vault wrap) plus a `nameNeedsBackfill` flag. The legacy plaintext
+/// name is NEVER returned over the wire — the owner-side people list decrypts the ciphertext, and for
+/// an unconverted legacy row (ciphertext nil) falls back to the device's local roster name.
+struct MyPersonRow: Decodable, Sendable, Identifiable, Equatable {
+    let personID: UUID
+    /// Base64 of the sealed display name, or `nil` for an unconverted legacy row.
+    let displayNameCiphertextBase64: String?
+    let isSelf: Bool
+    let ageBand: AgeBand
+    /// Derived: no ciphertext yet → the client decrypts nothing here and uses its local roster name.
+    let nameNeedsBackfill: Bool
+
+    var id: UUID { personID }
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "person_id"
+        case displayNameCiphertextBase64 = "display_name_ciphertext"
+        case isSelf = "is_self"
+        case ageBand = "age_band"
+        case nameNeedsBackfill = "name_needs_backfill"
     }
 }
 
@@ -456,20 +496,23 @@ typealias ExportedAccountData = JSONValue
 
 struct UpdatePersonParams: Encodable, Sendable {
     var personID: UUID
-    /// New display name. `nil` leaves it unchanged (the RPC defaults the arg to null).
-    var displayName: String?
+    /// New display name as BASE64 CIPHERTEXT (sealed under the person's content key, migration
+    /// 0020). `nil` leaves the name unchanged (the RPC defaults the arg to null). `text` base64,
+    /// decoded in-SQL — never a raw bytea param (double-encode trap). A plaintext name is NEVER
+    /// sent; this is also the lazy-migration backfill write for a legacy plaintext row.
+    var displayNameCiphertextBase64: String?
     /// New age band. `nil` leaves it unchanged.
     var ageBand: AgeBand?
 
     enum CodingKeys: String, CodingKey {
         case personID = "p_person_id"
-        case displayName = "p_display_name"
+        case displayNameCiphertextBase64 = "p_display_name_ciphertext"
         case ageBand = "p_age_band"
     }
 
-    init(personID: UUID, displayName: String? = nil, ageBand: AgeBand? = nil) {
+    init(personID: UUID, displayNameCiphertextBase64: String? = nil, ageBand: AgeBand? = nil) {
         self.personID = personID
-        self.displayName = displayName
+        self.displayNameCiphertextBase64 = displayNameCiphertextBase64
         self.ageBand = ageBand
     }
 }

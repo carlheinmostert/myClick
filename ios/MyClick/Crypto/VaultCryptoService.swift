@@ -119,4 +119,27 @@ struct VaultCryptoService {
     func resealTemplateSet(_ templates: [Data], under contentKey: SymmetricKey) throws -> [Data] {
         try templates.map { try encryptTemplate($0, with: contentKey) }
     }
+
+    // MARK: - App-domain PII fields under the content key (E2EE at rest — names first)
+
+    /// Seal one app-domain PII field (a person's display name) under the person's content key
+    /// (AES-256-GCM). This is the SAME content key and the SAME AEAD the templates use — the
+    /// name "is just another thing the content key locks" (spec §3): exactly the audience that
+    /// can already recognise the person can read their name, and the server, holding only
+    /// ciphertext and the existing wraps, reads neither the face nor the name. No new key
+    /// material is introduced; `sealField` is literally `BlobCrypto.seal` under the content key.
+    ///
+    /// > Closes the PROTOCOL.md §4.8/§8.8 gap the type doc flags above: the content-key field
+    /// > seals are AES-256-GCM, the one AEAD the rest of the app already uses.
+    func sealField(_ plaintext: Data, with contentKey: SymmetricKey) throws -> Data {
+        try BlobCrypto.seal(plaintext, with: contentKey)
+    }
+
+    /// Open one app-domain PII field sealed under the person's content key (the mirror of
+    /// `sealField`). AES-GCM is authenticated, so a wrong content key or a tampered/truncated
+    /// ciphertext THROWS rather than yielding attacker-chosen text — which the decrypt-on-read
+    /// path turns into fail-closed (the name is simply not shown), never a plaintext fallback.
+    func openField(_ ciphertext: Data, with contentKey: SymmetricKey) throws -> Data {
+        try BlobCrypto.open(ciphertext, with: contentKey)
+    }
 }

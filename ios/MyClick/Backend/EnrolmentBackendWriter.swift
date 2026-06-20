@@ -14,14 +14,18 @@ import RecognitionKit
 /// the returned id always equals the passed `id`. That is what makes the enrolment write
 /// resumable and retry-safe — a retry finishes the SAME person, never a duplicate.
 protocol PersonProvisioningApi {
+    /// Register a person, passing the display name as BASE64 CIPHERTEXT (sealed under the person's
+    /// content key, E2EE at rest — migration 0020). A plaintext name is NEVER sent; the server
+    /// decodes the ciphertext in-SQL and stores only ciphertext.
     @discardableResult
-    func createPerson(id: UUID, displayName: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID
+    func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBand: AgeBand) async throws -> UUID
 
-    /// Edit an already-registered person's display name (the `update_person` RPC, guardian-gated).
-    /// Distinct from `create_person`'s fire-once registration: a rename happens AFTER the person
-    /// exists on the backend, so it must be replayable on every save/edit. This is the seam the
-    /// enrolment writer's `syncDisplayName` calls; tests record it via a mock conformer.
-    func updateDisplayName(personID: UUID, displayName: String) async throws
+    /// Edit an already-registered person's display name (the `update_person` RPC, guardian-gated),
+    /// passing the new name as BASE64 CIPHERTEXT (sealed under the person's content key). Distinct
+    /// from `create_person`'s fire-once registration: a rename happens AFTER the person exists on
+    /// the backend, so it must be replayable on every save/edit. This is the seam the enrolment
+    /// writer's `syncDisplayName` calls; tests record it via a mock conformer.
+    func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws
 
     /// Clear an already-registered person's stale embedding slots ahead of re-storing a fresh
     /// template set (the `reenroll_person` RPC, guardian-gated). Distinct from `create_person`: a
@@ -33,9 +37,9 @@ protocol PersonProvisioningApi {
 
 extension ApiClient: PersonProvisioningApi {
     /// Forward the protocol's name-only edit to the full `update_person` RPC, leaving the age band
-    /// unchanged (`nil`). The `update_person` RPC already exists server-side (data-model.md §7.3).
-    func updateDisplayName(personID: UUID, displayName: String) async throws {
-        try await updatePerson(personID: personID, displayName: displayName, ageBand: nil)
+    /// unchanged (`nil`). The name crosses as base64 ciphertext (migration 0020).
+    func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws {
+        try await updatePerson(personID: personID, displayNameCiphertextBase64: displayNameCiphertextBase64, ageBand: nil)
     }
 
     /// Forward the protocol's re-enrolment clear to the `reenroll_person` RPC (data-model.md §7.3),
@@ -184,27 +188,39 @@ actor EnrolmentBackendWriter {
             throw NoActiveClickError(accountID: accountID)
         }
 
-        // 1. Register the person on the backend at the SAME id the client already holds — the
-        //    phone owns the id (migration 0013). create_person is idempotent on it, so a retry
-        //    finishes the same person; the returned id always equals personID.
-        let displayName = person.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let serverID = try await personApi.createPerson(
-            id: personID,
-            displayName: displayName.isEmpty ? person.name : displayName,
-            isSelf: false,
-            ageBand: .unknown)
-
-        // 2. Convert the per-pose embeddings to the crypto core's [Data] form. `Embedding.blob`
+        // 1. Convert the per-pose embeddings to the crypto core's [Data] form. `Embedding.blob`
         //    is exactly the 2048-byte vector the core seals. Held in a `var` so the plaintext
         //    can be zeroed in place after sealing (§4.6 — raw biometrics must not linger).
         var templates: [Data] = person.embeddings.map(\.blob)
 
-        // 3. Enrol the owned person under the vault: seal each template under one fresh content
-        //    key, wrap that key under the account vault key, push ONLY opaque ciphertext across
-        //    the Storage Port. Returns the vault-wrapped content key so the opt-in below re-wraps
+        // 2. Seal the templates AND the display name under ONE fresh content key, BEFORE any write
+        //    (spec §5.3 encrypt-on-write). The name ciphertext is needed at `create_person` time
+        //    (the server stores only ciphertext), and `create_person` must run before
+        //    `store_embedding` (the embedding row FK-references the person), so the seal is split
+        //    from the store: seal here → create_person(nameCiphertext) → store. The name is sealed
+        //    under the SAME content key, at the SAME instant, as the templates — the audience is
+        //    guaranteed identical (whoever can recognise the face can read the name; the server,
+        //    neither). FAIL-LOUD: a seal error throws and aborts the write; never a plaintext name.
+        let displayName = person.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sealed = try crypto.sealEnrolment(
+            templates: templates,
+            displayName: displayName.isEmpty ? person.name : displayName)
+
+        // 3. Register the person on the backend at the SAME id the client already holds — the
+        //    phone owns the id (migration 0013). create_person is idempotent on it, so a retry
+        //    finishes the same person; the returned id always equals personID. The display name
+        //    crosses as BASE64 CIPHERTEXT — the server never sees a readable name.
+        let serverID = try await personApi.createPerson(
+            id: personID,
+            displayNameCiphertextBase64: sealed.displayNameCiphertext.base64EncodedString(),
+            isSelf: false,
+            ageBand: .unknown)
+
+        // 4. Store the sealed templates + the vault wrap (the second half of the seal, after
+        //    create_person). Returns the vault-wrapped content key so the opt-in below re-wraps
         //    the SAME content key (one embedding, many locks; never re-minted).
-        let vaultWrappedContentKey = try await crypto.enrolOwnedPerson(
-            personID: serverID, templates: templates, modelVersion: modelVersion)
+        let vaultWrappedContentKey = try await crypto.storeSealedEnrolment(
+            personID: serverID, sealed: sealed, modelVersion: modelVersion)
 
         // §4.6 / ADR-0007: zero the in-memory plaintext templates the INSTANT they are sealed —
         // UNCONDITIONALLY, on every exit path. The remaining steps (held-group-key fetch, opt-in,
@@ -222,18 +238,18 @@ actor EnrolmentBackendWriter {
             templates.removeAll(keepingCapacity: false)
         }
 
-        // 4. Opt the person into the active Click so they enter the recognition roster.
+        // 5. Opt the person into the active Click so they enter the recognition roster.
         //    Fetch the held group-key version FIRST — opt-in must wrap the content key under a
         //    key the account actually holds, or the roster row would be undecryptable by anyone.
         guard let groupKeyVersion = try await crypto.heldGroupKeyVersion(forClick: clickID) else {
             throw NoHeldGroupKeyError(clickID: clickID)
         }
 
-        // 4a. The guardian opt-in (app-domain): mints a PENDING opt-in for this person in the Click.
+        // 5a. The guardian opt-in (app-domain): mints a PENDING opt-in for this person in the Click.
         let optinID = try await optInApi.optInPerson(
             clickID: clickID, personID: serverID, consentRef: nil)
 
-        // 4b. AUTO-APPROVE inline. This is correct ONLY because the actor is the Click admin
+        // 5b. AUTO-APPROVE inline. This is correct ONLY because the actor is the Click admin
         //     opting in their OWN dependent: for the account's first (family) Click the account
         //     is the sole admin (Slice 1 minted it that way), so the guardian half and the admin
         //     half are the same person and there is no third party to wait on. The two-sided
@@ -242,7 +258,7 @@ actor EnrolmentBackendWriter {
         //     approval queue instead; this inline approve is gated to the self-admin family case.
         try await optInApi.approveOptin(optinID: optinID)
 
-        // 4c. Add the `.group` wrap of the SAME content key under the held group-key version, so
+        // 5c. Add the `.group` wrap of the SAME content key under the held group-key version, so
         //     a member (here, self) decrypts the person through the Click group key (§6.3 / §7.3).
         try await crypto.optInOwnedPerson(
             personID: serverID,
@@ -272,19 +288,36 @@ actor EnrolmentBackendWriter {
     /// The name is trimmed; an empty trimmed name is skipped (nothing to sync — never push a blank
     /// over a good server name). Privacy: only the personID is logged, never the name bytes.
     ///
-    /// Fail-soft, NOT fail-silent: a network/RPC hiccup here must not crash or block enrolment (the
-    /// local name is already preserved), so the error is caught — but it is LOGGED privately
-    /// (CLAUDE.md "no silent fallbacks"), and the next auto-save / rename retries it. This is
-    /// deliberately gentler than `write`'s fail-loud alert: a missed name sync is cosmetic and
-    /// self-healing, not a lost biometric.
-    func syncDisplayName(personID: UUID, displayName: String) async {
+    /// E2EE at rest (migration 0020): the name is SEALED under the person's content key before it
+    /// leaves the device, and `update_person` receives base64 ciphertext, never a plaintext name.
+    /// The content key is recovered from the account's active family Click roster (the same recover
+    /// path `resyncBiometrics` uses) — a rename happens long after enrolment, when no content key
+    /// is in hand, so it is recovered, the name re-sealed under it, and the ciphertext sent. This
+    /// doubles as the lazy-migration backfill write (spec §5.5): a legacy plaintext row is converted
+    /// to ciphertext the first time its owner renames or this runs on a load.
+    ///
+    /// Fail-soft, NOT fail-silent: a network/RPC/crypto hiccup here must not crash or block
+    /// enrolment (the local name is already preserved), so the error is caught — but it is LOGGED
+    /// privately (CLAUDE.md "no silent fallbacks"), and the next auto-save / rename retries it. This
+    /// is deliberately gentler than `write`'s fail-loud alert: a missed name sync is cosmetic and
+    /// self-healing, not a lost biometric. Crucially, a SEAL failure is also caught-and-logged and
+    /// the write is skipped — it is NEVER a fall-back to sending a plaintext name (spec §5.6: never
+    /// a plaintext fallback). No active Click means there is no roster to recover the content key
+    /// from, so the sync is skipped (the same honest "not opted in yet" state the write path skips).
+    func syncDisplayName(personID: UUID, displayName: String, accountID: UUID) async {
         let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        guard let clickID = clickStamp.activeClickID(forAccount: accountID) else { return }
         do {
-            try await personApi.updateDisplayName(personID: personID, displayName: trimmed)
+            // Seal under the person's existing content key (recovered from the Click roster), then
+            // send ciphertext. A seal failure throws here and is caught below — never a plaintext send.
+            let ciphertext = try await crypto.sealDisplayName(trimmed, forOwnedPerson: personID, inClick: clickID)
+            try await personApi.updateDisplayName(
+                personID: personID, displayNameCiphertextBase64: ciphertext.base64EncodedString())
         } catch {
             // Don't crash or block — the local name is preserved and the next save retries. But
             // don't swallow it silently: log privately (no name bytes — only the id and the error).
+            // A plaintext name is NEVER sent on a seal failure (fail-closed-on-write, not a fallback).
             AuthDiagnostics.log.error(
                 "display-name sync failed for person \(personID, privacy: .public): \(error.localizedDescription, privacy: .private)")
         }

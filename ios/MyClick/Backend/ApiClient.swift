@@ -60,10 +60,10 @@ final class ApiClient {
     /// a guardian retry is a no-op, and the returned id always equals the passed `id`, so the
     /// enrolment write is resumable and a retry never mints a duplicate person.
     @discardableResult
-    func createPerson(id: UUID, displayName: String, isSelf: Bool = false, ageBand: AgeBand = .unknown) async throws -> UUID {
+    func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool = false, ageBand: AgeBand = .unknown) async throws -> UUID {
         try await callReturning(
             "create_person",
-            params: CreatePersonParams(id: id, displayName: displayName, isSelf: isSelf, ageBand: ageBand)
+            params: CreatePersonParams(id: id, displayNameCiphertextBase64: displayNameCiphertextBase64, isSelf: isSelf, ageBand: ageBand)
         )
     }
 
@@ -127,6 +127,16 @@ final class ApiClient {
     /// A no-parameter table-returning RPC.
     func listMyPeopleClickExposure() async throws -> [PersonClickExposureRow] {
         try await callTableNoParams("list_my_people_click_exposure")
+    }
+
+    /// Read the caller's OWN people with each person's display name as BASE64 CIPHERTEXT and a
+    /// `nameNeedsBackfill` flag (migration 0020). Guardianship-gated server-side; the owner
+    /// decrypts each name on-device with the content key recovered from their vault wrap. The
+    /// legacy plaintext name is NEVER returned over the wire — an unconverted legacy row carries a
+    /// nil ciphertext and the caller falls back to its local roster name. A no-parameter
+    /// table-returning RPC.
+    func fetchMyPersons() async throws -> [MyPersonRow] {
+        try await callTableNoParams("fetch_my_persons")
     }
 
     /// Preview an invite before joining (Plan 3). Returns `nil` when the token is invalid,
@@ -234,10 +244,10 @@ final class ApiClient {
 
     /// Edit a person's display name and/or age band. Guardian-gated. `nil` args leave the
     /// corresponding field unchanged.
-    func updatePerson(personID: UUID, displayName: String? = nil, ageBand: AgeBand? = nil) async throws {
+    func updatePerson(personID: UUID, displayNameCiphertextBase64: String? = nil, ageBand: AgeBand? = nil) async throws {
         try await callVoid(
             "update_person",
-            params: UpdatePersonParams(personID: personID, displayName: displayName, ageBand: ageBand)
+            params: UpdatePersonParams(personID: personID, displayNameCiphertextBase64: displayNameCiphertextBase64, ageBand: ageBand)
         )
     }
 
