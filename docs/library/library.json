@@ -302,6 +302,11 @@
           "desc": "Design for end-to-end encrypting the app-domain PII the server still holds in the clear — names of people (including children) first, then age band, Click name, premises label/polygon, consent ref. The key principle: each private field is sealed under the key whose audience already matches who may read it, introducing no new key material — person fields under the person's content key, Click/premises fields under the Click group key. Covers the storage change (ciphertext column + retired placeholder), the RPC changes (base64-text params + decode-in-SQL), encrypt-on-write / decrypt-on-read, client-driven lazy migration, fail-closed behaviour, and the PROTOCOL.md + data-model.md deltas."
         },
         {
+          "file": "docs/superpowers/specs/2026-06-20-recognition-union-premises-design.md",
+          "title": "Spec — Recognition union (premises-scoped)",
+          "desc": "Design for replacing the single manual 'active Click' with the automatic, premises-scoped recognition union the protocol already describes: the camera recognises the union of the photographer's can_capture Clicks, each scoped by an on-device point-in-polygon location check (no premises means everywhere, behind the stark always-on warning), de-duplicated by person. No new cryptography (it composes the existing per-Click decryptRoster), fail-closed per Click, location stays on-device. Retires clickStamp.activeClickID from recognition, keeping a renamed home/family Click as the enrolment target. Adds a viewfinder contributing-Clicks chip + post-shutter per-Click exclusion. Proposes a list_my_premises read RPC and PROTOCOL.md §7.9 + data-model deltas."
+        },
+        {
           "file": "docs/superpowers/plans/2026-05-28-recognition-spike.md",
           "title": "Plan — Recognition spike",
           "desc": "Implementation plan for Slice 1."
