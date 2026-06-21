@@ -25,6 +25,16 @@ extension CryptoCore: PendingNameSealing {}
 /// fallback, and the API is reached only through the narrow `InvitesApi` seam so the model
 /// is unit-testable with a fake.
 ///
+/// **Link-carried names (server-blind preview).** `peek_invite` returns only the id-stub placeholder
+/// for the Click name (the real name is sealed under the group key a non-member doesn't hold), and the
+/// link carries no group key — so the server CANNOT tell the previewer what Click this is or who
+/// invited them. Instead the invite LINK carries both (`InviteLinks`'s `&c=` / `&i=` params), set by
+/// the inviter's app from its own cleartext (it's a member, and it knows its own name). Those reach
+/// `JoinView` via `linkClickName` / `linkInviterName` and drive the plain-English preview title. They
+/// never touch our server (a `myclick://` link's query stays on-device), so this stays server-blind.
+/// We deliberately do NOT read `peek_invite`'s `inviterNameCiphertext` for the preview — without the
+/// group key it's inert (always fails closed).
+///
 /// **Server-blind pending name (migration 0027 / design §3.3).** After a successful join, the model
 /// seals the joiner's OWN display name under the inviter's identity public key (returned by
 /// `peek_invite`) and stores it via `set_pending_name`, so the admitting admin can see who they're
@@ -55,12 +65,25 @@ final class JoinViewModel: ObservableObject {
     /// doesn't read settings at init). Defaults to the account's stored "Your name" (or "You").
     private let displayName: () -> String
 
+    /// The Click name carried IN THE LINK (server-blind — never from the server, which only knows the
+    /// id-stub placeholder). `nil` for an old token-only link; the preview then falls back to its
+    /// honest, name-free, kind-framed copy. This is the only path that names the Click before joining.
+    let linkClickName: String?
+    /// The inviter's display name carried IN THE LINK (server-blind). `nil` for an old link or when
+    /// the inviter chose not to name themselves. Do NOT use `peek_invite`'s inviter ciphertext for the
+    /// preview — the link carries no group key, so that path is inert (always fails closed).
+    let linkInviterName: String?
+
     init(token: String,
+         clickName: String? = nil,
+         inviterName: String? = nil,
          api: InvitesApi = Backend.api,
          isSignedIn: @escaping () -> Bool,
          nameSealer: PendingNameSealing = Backend.crypto,
          displayName: @escaping () -> String = JoinViewModel.storedDisplayName) {
         self.token = token
+        self.linkClickName = clickName
+        self.linkInviterName = inviterName
         self.api = api
         self.isSignedIn = isSignedIn
         self.nameSealer = nameSealer
@@ -99,9 +122,11 @@ final class JoinViewModel: ObservableObject {
             // store it, so the admin sees who's waiting. BEST-EFFORT — the join already succeeded, so
             // a failure here must not fail the join (it just leaves the pending name unset).
             await writePendingName(inviterPubkeyBase64: row.inviterIdentityPubkeyBase64)
-            state = .joined(row.clickNamePlaceholder)
+            // Prefer the link-carried Click name (server-blind, the inviter told us) over the server's
+            // id-stub placeholder, so the confirmation can name what you asked to join in English.
+            state = .joined(linkClickName ?? row.clickNamePlaceholder)
         } catch {
-            state = .error("Couldn't join \(row.clickNamePlaceholder). Please try again.")
+            state = .error("Couldn't join \(linkClickName ?? row.clickNamePlaceholder). Please try again.")
         }
     }
 

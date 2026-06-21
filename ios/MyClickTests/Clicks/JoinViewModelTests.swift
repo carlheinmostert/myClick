@@ -63,4 +63,72 @@ final class JoinViewModelTests: XCTestCase {
         await m.load(); await m.join()
         guard case .error = m.state else { return XCTFail("expected error") }
     }
+
+    // MARK: - Link-carried names (server-blind preview)
+
+    /// The link-carried Click + inviter names are exposed for the preview copy and are NOT taken from
+    /// the server (peek still only returns the id-stub placeholder).
+    func test_linkNames_areCarriedFromInit() async {
+        let api = FakeInvitesApi(); api.peek = .success(preview())
+        let m = JoinViewModel(token: "t", clickName: "Greenfield 3B", inviterName: "Cat",
+                              api: api, isSignedIn: { true })
+        XCTAssertEqual(m.linkClickName, "Greenfield 3B")
+        XCTAssertEqual(m.linkInviterName, "Cat")
+        await m.load()
+        guard case .preview(let row) = m.state else { return XCTFail("expected preview") }
+        XCTAssertEqual(row.clickNamePlaceholder, "Click 0001", "the server still returns only the placeholder")
+    }
+
+    /// With a link Click name, the joined confirmation names the real Click (not the id-stub).
+    func test_joined_prefersLinkClickName() async {
+        let api = FakeInvitesApi(); api.peek = .success(preview())
+        let m = JoinViewModel(token: "t", clickName: "Greenfield 3B", api: api, isSignedIn: { true })
+        await m.load(); await m.join()
+        guard case .joined(let name) = m.state else { return XCTFail("expected joined") }
+        XCTAssertEqual(name, "Greenfield 3B", "joined prefers the link-carried name over the placeholder")
+    }
+
+    /// An old token-only link leaves the names nil and the joined confirmation falls back to the
+    /// server's id-stub placeholder.
+    func test_joined_withoutLinkName_fallsBackToPlaceholder() async {
+        let api = FakeInvitesApi(); api.peek = .success(preview())
+        let m = JoinViewModel(token: "t", api: api, isSignedIn: { true })
+        XCTAssertNil(m.linkClickName)
+        await m.load(); await m.join()
+        guard case .joined(let name) = m.state else { return XCTFail("expected joined") }
+        XCTAssertEqual(name, "Click 0001")
+    }
+}
+
+@MainActor
+final class JoinViewPreviewTitleTests: XCTestCase {
+    /// Both names present -> "join <Click>, invited by <inviter>".
+    func test_previewTitle_bothNames() {
+        let t = JoinView.previewTitle(clickName: "Greenfield 3B", inviterName: "Cat", category: .school)
+        XCTAssertEqual(t, "You've been invited to join Greenfield 3B, invited by Cat.")
+    }
+
+    /// Click name only -> names the Click, no inviter clause.
+    func test_previewTitle_clickNameOnly() {
+        let t = JoinView.previewTitle(clickName: "Greenfield 3B", inviterName: nil, category: .school)
+        XCTAssertEqual(t, "You've been invited to join Greenfield 3B.")
+    }
+
+    /// No link name -> falls back to the honest, name-free, kind-framed copy.
+    func test_previewTitle_noName_fallsBackToKind() {
+        let t = JoinView.previewTitle(clickName: nil, inviterName: nil, category: .peer)
+        XCTAssertEqual(t, "You've been invited to a peer cohort. You'll see its name once you're in.")
+    }
+
+    /// A blank/whitespace link value fails closed to the name-free form — never "join ." or "by .".
+    func test_previewTitle_blankNamesFailClosed() {
+        let t = JoinView.previewTitle(clickName: "   ", inviterName: "  ", category: .school)
+        XCTAssertEqual(t, "You've been invited to a school Click. You'll see its name once you're in.")
+    }
+
+    /// A real Click name with a blank inviter drops only the inviter clause.
+    func test_previewTitle_blankInviterDropsClause() {
+        let t = JoinView.previewTitle(clickName: "Greenfield 3B", inviterName: "   ", category: .school)
+        XCTAssertEqual(t, "You've been invited to join Greenfield 3B.")
+    }
 }

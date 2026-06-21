@@ -295,7 +295,8 @@ struct ClickDetailView: View {
         if isAdmin {
             Section {
                 if let token = inviteToken {
-                    ShareLink(item: InviteLinks.shareMessage(token: token, clickName: committedName)) {
+                    ShareLink(item: InviteLinks.shareMessage(token: token, clickName: committedName,
+                                                             inviterName: myDisplayName)) {
                         Label("Share invite", systemImage: "square.and.arrow.up")
                     }
                     Button("Revoke this invite", role: .destructive) { confirmRevoke = true }
@@ -409,6 +410,15 @@ struct ClickDetailView: View {
                 inviteFailure = "Couldn't create an invite. Check your connection and try again."
             }
         }
+    }
+
+    /// The admin's own display name, in cleartext, for the share link's `&i=` param (server-blind —
+    /// it travels in the link, never to our server). Resolves the same way as the sealed-name path:
+    /// the account's stored "Your name", or the "You" default — never a blank. `nil` only when there's
+    /// no signed-in account, in which case the link simply omits the inviter name (fail-soft).
+    private var myDisplayName: String? {
+        guard let accountID = session.accountID else { return nil }
+        return AppSettings.storedDisplayName(forAccount: accountID) ?? AccountProvisioner.defaultDisplayName
     }
 
     /// Seal the inviter's own display name under this Click's group key, returned as base64 for the

@@ -60,12 +60,16 @@ struct JoinView: View {
             }
 
         case .preview(let row):
-            // The Click name is E2EE at rest (migration 0023) and you're not a member yet, so we can't
-            // show it before you join. Frame the invite by KIND ("a school Click", "a peer cohort") —
-            // honest, no leaked name, and the real name appears once an admin admits you.
+            // The Click name is E2EE at rest (migration 0023) and you're not a member yet, so the
+            // SERVER can't tell you what it is. But the invite LINK can carry the Click name + who
+            // invited you (server-blind — the inviter chose to tell you out-of-band; see InviteLinks).
+            // When the link carried them, name both in plain English; otherwise fall back to the
+            // honest, name-free, kind-framed copy ("a school Click", "a peer cohort").
             messageStack(
-                title: "You've been invited to \(Self.kindPhrase(row.clickCategory)).",
-                body: "\(ClickDetailView.categoryLabel(row.clickCategory)) · \(Self.memberCountPhrase(row.memberCount)). You'll see its name once you're in. Asking to join sends a request — an admin lets you in. It doesn't bring your people in or change what your camera recognises."
+                title: Self.previewTitle(clickName: model.linkClickName,
+                                         inviterName: model.linkInviterName,
+                                         category: row.clickCategory),
+                body: "\(ClickDetailView.categoryLabel(row.clickCategory)) · \(Self.memberCountPhrase(row.memberCount)). Asking to join sends a request — an admin lets you in. It doesn't bring your people in or change what your camera recognises."
             ) {
                 primaryButton("Ask to join") { Task { await model.join() } }
             }
@@ -129,14 +133,34 @@ struct JoinView: View {
         count == 1 ? "1 member" : "\(count) members"
     }
 
-    /// An honest, name-free description of the Click by KIND — the previewer isn't a member yet and the
-    /// Click name is E2EE at rest (migration 0023), so we frame the invite by category until they're in.
+    /// An honest, name-free description of the Click by KIND — used only when the invite LINK carried
+    /// no Click name (an old token-only link). The Click name is E2EE at rest (migration 0023) and the
+    /// previewer isn't a member, so the SERVER can't supply it; without a link-carried name we frame
+    /// the invite by category until an admin admits them.
     static func kindPhrase(_ category: ClickCategory) -> String {
         switch category {
         case .family: return "a family circle"
         case .school: return "a school Click"
         case .peer:   return "a peer cohort"
         }
+    }
+
+    /// The preview title. When the invite link carried the Click name (server-blind — the inviter told
+    /// the invitee out-of-band) we name it in plain English, and name who invited them when that came
+    /// too. With no link-carried name we fall back to the honest, name-free, kind-framed copy. Trimmed +
+    /// emptiness-guarded so a blank link value can never render "join ." or "invited by ." — it fails
+    /// closed to the name-free form (never a crash, never a stray placeholder).
+    static func previewTitle(clickName: String?, inviterName: String?, category: ClickCategory) -> String {
+        let click = clickName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let inviter = inviterName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let click, !click.isEmpty else {
+            // No name in the link — frame by kind, and say the name appears once they're in.
+            return "You've been invited to \(kindPhrase(category)). You'll see its name once you're in."
+        }
+        if let inviter, !inviter.isEmpty {
+            return "You've been invited to join \(click), invited by \(inviter)."
+        }
+        return "You've been invited to join \(click)."
     }
 
     /// A centred title + body + actions stack — the one layout every state reuses, so spacing and
