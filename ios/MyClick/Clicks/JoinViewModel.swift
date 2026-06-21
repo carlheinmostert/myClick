@@ -67,13 +67,11 @@ final class JoinViewModel: ObservableObject {
         self.displayName = displayName
     }
 
-    /// The production display-name resolver: the signed-in account's stored "Your name" (the local
-    /// plaintext source), or the project default "You" if unset. Reads the account id synchronously
-    /// from the cached session is not available here, so it reads the last-signed-in account's stored
-    /// name via the AppSettings map keyed by whatever account is current; if no account name is stored
-    /// for any account, it falls back to the default. (Foundation-grade: the field's own write keeps
-    /// this in sync; a missing name just means the admit queue shows the id-stub.)
-    static func storedDisplayName() -> String {
+    /// The default display-name resolver used when no caller supplies one — the project's "never a
+    /// blank form" default ("You"). The real per-account name is supplied by the construction site,
+    /// which has the signed-in account id in hand (see `MyClickApp` — it reads `AppSettings`). Marked
+    /// `nonisolated` so it can be a default for the non-isolated `displayName` closure parameter.
+    nonisolated static func storedDisplayName() -> String {
         AccountProvisioner.defaultDisplayName
     }
 
