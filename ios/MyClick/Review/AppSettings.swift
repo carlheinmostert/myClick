@@ -369,6 +369,39 @@ final class AppSettings: ObservableObject {
         return decoded
     }
 
+    // MARK: - Account display name (server-blind names, migration 0027) — the LOCAL plaintext source
+
+    /// The account's OWN display name, PER ACCOUNT, stored as a `[accountID: name]` string→string map
+    /// under one key (the same idiom as the home-Click stamp). This is the device-local plaintext
+    /// SOURCE the account edits in the "Your name" field — the owner's own datum, exactly like the
+    /// local roster holds plaintext names it enrolled. It is sealed (under the vault key for self, and
+    /// under each Click group key for co-members) BEFORE any RPC; a plaintext name NEVER leaves the
+    /// device. Holding it locally lets the field show the last-saved value across launches and lets
+    /// the create-Click / invite flows seal it without a server round-trip. Keyed by account so it
+    /// can never bleed across a sign-out + sign-in as a different person.
+    private static let displayNamesKey = "displayNamesByAccount"
+
+    /// The stored display name for an account, or `nil` if the account has not set one yet.
+    static func storedDisplayName(forAccount accountID: UUID, defaults: UserDefaults = .standard) -> String? {
+        guard let map = decodeDisplayNameMap(defaults),
+              let name = map[accountID.uuidString], !name.isEmpty else { return nil }
+        return name
+    }
+
+    /// Persist the display name for an account (the "Your name" field's local source). Patches only
+    /// this account's entry; other accounts' entries are untouched. Idempotent in effect.
+    static func storeDisplayName(_ name: String, forAccount accountID: UUID, defaults: UserDefaults = .standard) {
+        var map = decodeDisplayNameMap(defaults) ?? [:]
+        map[accountID.uuidString] = name
+        defaults.set(try? JSONEncoder().encode(map), forKey: displayNamesKey)
+    }
+
+    private static func decodeDisplayNameMap(_ defaults: UserDefaults) -> [String: String]? {
+        guard let data = defaults.data(forKey: displayNamesKey),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
+        return decoded
+    }
+
     // MARK: - Local-roster import stamp (Slice 4 — the ONE-TIME legacy import)
 
     /// The set of accounts that have already run the one-time "bring my saved people into my Click"

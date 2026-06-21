@@ -43,6 +43,7 @@ private final class FakeJoinApi: InvitesApi, @unchecked Sendable {
                       clickCategory: .school, memberCount: 12)
     }
     func joinClick(inviteToken: String) async throws -> UUID { UUID() }
+    func setPendingName(inviteToken: String, nameCiphertextBase64: String) async throws {}
 }
 
 /// THE INVITE-SECTION VISUAL RIG. Mounts the REAL `ClickDetailView` for an admin Click with an

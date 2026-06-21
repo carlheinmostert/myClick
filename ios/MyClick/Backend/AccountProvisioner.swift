@@ -23,6 +23,11 @@ extension ApiClient: AccountProvisioningApi {}
 protocol ClickProvisioningApi {
     @discardableResult
     func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID
+    /// Set the creator's OWN member name in a Click as base64 ciphertext (sealed under the Click
+    /// group key, migration 0027). Called right after group-key v1 is distributed to self, so the
+    /// creator is a visible co-member in the member list. `ApiClient` implements it; a test double
+    /// can record the write.
+    func setMemberName(clickID: UUID, nameCiphertextBase64: String) async throws
 }
 
 extension ApiClient: ClickProvisioningApi {}
@@ -346,6 +351,24 @@ actor AccountProvisioner {
             groupKey: groupKey,
             members: [(accountID: accountID, identityPublicKey: myPublicKey)])
 
+        // 4. Seal the creator's OWN display name under the SAME group key (now held by self) and store
+        //    it as this member's name (migration 0027 / design §3.2), so the creator shows up named in
+        //    the member list rather than as an id-stub. The name is the account's local datum (the
+        //    "Your name" field; default "You" if unset). Best-effort + fail-closed: the Click and its
+        //    group key already exist and are stamped; a member-name write that fails (e.g. transient
+        //    network) must NOT fail Click creation — the name simply stays unset until the next "Your
+        //    name" save re-seals it. A plaintext name is never sent (sealMemberName fails loud on a
+        //    crypto error, which would propagate; only the RPC write is best-effort).
+        let myName = AppSettings.storedDisplayName(forAccount: accountID) ?? Self.defaultDisplayName
+        if let nameCiphertext = try? crypto.sealMemberName(myName, underGroupKey: groupKey) {
+            try? await clickApi.setMemberName(
+                clickID: clickID, nameCiphertextBase64: nameCiphertext.base64EncodedString())
+        }
+
         return clickID
     }
+
+    /// The default display name minted for an account that has not set a "Your name" yet — the
+    /// project's "never a blank form" default (a sensible value shown immediately, edited inline).
+    static let defaultDisplayName = "You"
 }

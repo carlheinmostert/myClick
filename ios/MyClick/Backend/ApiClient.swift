@@ -84,10 +84,52 @@ final class ApiClient {
     }
 
     /// Return an invite token for a Click (admin-gated). `expiry` nil → server default
-    /// (now + 7 days).
+    /// (now + 7 days). `inviterNameCiphertextBase64` is the inviter's display name sealed under the
+    /// Click group key (migration 0027); the server stores only ciphertext on the invite, so the
+    /// invitee can decrypt who invited them from the group key in the link (ADR-0011). `nil` omits it.
     @discardableResult
-    func createInvite(clickID: UUID, expiry: Date? = nil) async throws -> String {
-        try await callReturning("create_invite", params: CreateInviteParams(clickID: clickID, expiry: expiry))
+    func createInvite(clickID: UUID, expiry: Date? = nil, inviterNameCiphertextBase64: String? = nil) async throws -> String {
+        try await callReturning(
+            "create_invite",
+            params: CreateInviteParams(
+                clickID: clickID, expiry: expiry,
+                inviterNameCiphertextBase64: inviterNameCiphertextBase64))
+    }
+
+    // MARK: - Server-blind account display names (migration 0027)
+
+    /// Set the caller's OWN display name as BASE64 CIPHERTEXT (sealed under the account vault key).
+    /// Self-scoped server-side; the server stores only ciphertext. A plaintext name is NEVER sent.
+    func setMyDisplayName(nameCiphertextBase64: String) async throws {
+        try await callVoid(
+            "set_my_display_name",
+            params: SetMyDisplayNameParams(nameCiphertextBase64: nameCiphertextBase64))
+    }
+
+    /// Set the caller's OWN member name in a Click as BASE64 CIPHERTEXT (sealed under the Click group
+    /// key). Member-gated server-side; the client calls it only once it holds the group key. The
+    /// server stores only ciphertext (+ bumps `member_name_version`). A plaintext name is NEVER sent.
+    func setMemberName(clickID: UUID, nameCiphertextBase64: String) async throws {
+        try await callVoid(
+            "set_member_name",
+            params: SetMemberNameParams(clickID: clickID, nameCiphertextBase64: nameCiphertextBase64))
+    }
+
+    /// Store the caller's pending name (ECIES-sealed under the inviter's identity pubkey, base64) on
+    /// their own pending membership in the invite's Click (migration 0027 / ADR-0011), so the
+    /// admitting admin sees who they're admitting. A plaintext name is NEVER sent.
+    func setPendingName(inviteToken: String, nameCiphertextBase64: String) async throws {
+        try await callVoid(
+            "set_pending_name",
+            params: SetPendingNameParams(inviteToken: inviteToken, nameCiphertextBase64: nameCiphertextBase64))
+    }
+
+    /// List a Click's ACTIVE members for the member-list surface (member-gated server-side — a
+    /// non-member gets an empty list). Each row carries the membership flags + the member name as
+    /// BASE64 CIPHERTEXT (sealed under the group key); a co-member decrypts it on-device. A
+    /// table-returning RPC.
+    func listClickMembers(clickID: UUID) async throws -> [ClickMemberRow] {
+        try await callTable("list_click_members", params: FetchClickParams(clickID: clickID))
     }
 
     /// Join a Click by invite token. Returns the (possibly pre-existing) membership id.
@@ -624,6 +666,10 @@ extension ApiClient: PeopleExposureReadApi {}
 protocol InvitesApi: Sendable {
     func peekInvite(token: String) async throws -> PeekInviteRow?
     func joinClick(inviteToken: String) async throws -> UUID
+    /// Store the joiner's pending name (ECIES-sealed under the inviter's identity pubkey, base64) on
+    /// their own pending membership (migration 0027), so the admitting admin sees who's waiting.
+    /// `ApiClient` implements it; a test double can record the write.
+    func setPendingName(inviteToken: String, nameCiphertextBase64: String) async throws
 }
 
 extension ApiClient: InvitesApi {}

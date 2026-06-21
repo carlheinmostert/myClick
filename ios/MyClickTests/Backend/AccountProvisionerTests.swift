@@ -57,12 +57,21 @@ final class AccountProvisionerTests: XCTestCase {
         /// concurrency test deterministically interleaves two callers across the create round-trip.
         var artificialDelayNanos: UInt64 = 0
 
+        /// Records the creator's member-name writes (migration 0027): after group-key v1 is
+        /// distributed to self, the provisioner seals the creator's own name under the group key and
+        /// calls `set_member_name`. Recorded so a test can assert it was attempted.
+        private(set) var memberNameCalls: [(clickID: UUID, nameCiphertextBase64: String)] = []
+
         @discardableResult
         func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID {
             if let errorToThrow { throw errorToThrow }
             if artificialDelayNanos > 0 { try? await Task.sleep(nanoseconds: artificialDelayNanos) }
             calls.append(CreateCall(nameCiphertextBase64: nameCiphertextBase64, category: category))
             return returnedClickID
+        }
+
+        func setMemberName(clickID: UUID, nameCiphertextBase64: String) async throws {
+            memberNameCalls.append((clickID, nameCiphertextBase64))
         }
     }
 

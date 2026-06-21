@@ -5,8 +5,13 @@ private final class FakeInvitesApi: InvitesApi, @unchecked Sendable {
     var peek: Result<PeekInviteRow?, Error> = .success(nil)
     var join: Result<UUID, Error> = .success(UUID())
     private(set) var joinCalled = false
+    /// Records a server-blind pending-name write (migration 0027) so tests can assert it was attempted.
+    private(set) var pendingNameWrites: [(token: String, ciphertextBase64: String)] = []
     func peekInvite(token: String) async throws -> PeekInviteRow? { try peek.get() }
     func joinClick(inviteToken: String) async throws -> UUID { joinCalled = true; return try join.get() }
+    func setPendingName(inviteToken: String, nameCiphertextBase64: String) async throws {
+        pendingNameWrites.append((inviteToken, nameCiphertextBase64))
+    }
 }
 
 @MainActor

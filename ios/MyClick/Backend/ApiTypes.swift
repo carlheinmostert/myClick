@@ -181,10 +181,30 @@ struct CreateInviteParams: Encodable, Sendable {
     var clickID: UUID
     /// When the invite token expires. `nil` lets the RPC default it (now + 7 days).
     var expiry: Date?
+    /// The INVITER's display name as BASE64 CIPHERTEXT (sealed under the Click group key, migration
+    /// 0027), stored on the invite so the invitee can see who invited them (they hold the group key
+    /// from the link, ADR-0011). `nil` omits it (the RPC defaults the arg to null — existing 2-arg
+    /// callers compile unchanged). `text` base64, decoded in-SQL; a plaintext name is NEVER sent.
+    var inviterNameCiphertextBase64: String?
 
     enum CodingKeys: String, CodingKey {
         case clickID = "p_click_id"
         case expiry = "p_expiry"
+        case inviterNameCiphertextBase64 = "p_inviter_name_ciphertext"
+    }
+
+    init(clickID: UUID, expiry: Date? = nil, inviterNameCiphertextBase64: String? = nil) {
+        self.clickID = clickID
+        self.expiry = expiry
+        self.inviterNameCiphertextBase64 = inviterNameCiphertextBase64
+    }
+
+    /// Omit nil fields so the RPC falls back to its own defaults (the 7-day expiry, no inviter name).
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(clickID, forKey: .clickID)
+        try c.encodeIfPresent(expiry, forKey: .expiry)
+        try c.encodeIfPresent(inviterNameCiphertextBase64, forKey: .inviterNameCiphertextBase64)
     }
 }
 
@@ -214,6 +234,75 @@ struct AcceptCaptureParams: Encodable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case clickID = "p_click_id"
+    }
+}
+
+// MARK: - Server-blind account display names (migration 0027)
+
+/// `set_my_display_name(p_name_ciphertext_b64)` — the SELF name (sealed under the account vault key,
+/// migration 0027). Base64 ciphertext, decoded in-SQL; a plaintext name is NEVER sent.
+struct SetMyDisplayNameParams: Encodable, Sendable {
+    /// The account's display name as BASE64 CIPHERTEXT, sealed under the account vault key.
+    var nameCiphertextBase64: String
+
+    enum CodingKeys: String, CodingKey {
+        case nameCiphertextBase64 = "p_name_ciphertext_b64"
+    }
+}
+
+/// `set_member_name(p_click_id, p_name_ciphertext_b64)` — the CO-MEMBER name (sealed under the Click
+/// group key, migration 0027). The caller's OWN member name; member-gated server-side. Base64
+/// ciphertext, decoded in-SQL.
+struct SetMemberNameParams: Encodable, Sendable {
+    var clickID: UUID
+    /// The member's display name as BASE64 CIPHERTEXT, sealed under the Click group key.
+    var nameCiphertextBase64: String
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case nameCiphertextBase64 = "p_name_ciphertext_b64"
+    }
+}
+
+/// `set_pending_name(p_invite_token, p_name_ciphertext_b64)` — the PENDING name (ECIES-sealed under
+/// the inviter's identity pubkey, migration 0027 / ADR-0011). Set at join on the caller's own pending
+/// membership; base64 ciphertext, decoded in-SQL.
+struct SetPendingNameParams: Encodable, Sendable {
+    var inviteToken: String
+    /// The joiner's display name as BASE64 CIPHERTEXT, ECIES-sealed under the inviter's identity pubkey.
+    var nameCiphertextBase64: String
+
+    enum CodingKeys: String, CodingKey {
+        case inviteToken = "p_invite_token"
+        case nameCiphertextBase64 = "p_name_ciphertext_b64"
+    }
+}
+
+/// One row of `list_click_members(click_id)` (migration 0027) — an ACTIVE member of a Click for the
+/// member-list surface (a later UI stage). Member-gated server-side: a non-member caller gets an empty
+/// result. The member name is BASE64 CIPHERTEXT (sealed under the Click group key); a co-member
+/// decrypts it on-device with the held group key — the server returns no readable name. A `nil`
+/// ciphertext (name not set yet) drives the id-stub placeholder fallback. `Identifiable` via
+/// `accountID` so a row drops straight into a `ForEach`. (`is_biometrically_enrolled` is out of scope.)
+struct ClickMemberRow: Decodable, Sendable, Identifiable, Equatable {
+    let accountID: UUID
+    let isAdmin: Bool
+    let canCapture: Bool
+    /// The member's display name as BASE64 CIPHERTEXT (sealed under the Click group key, migration
+    /// 0027), or `nil` if not set yet. A co-member decrypts it client-side with the held group key.
+    let memberNameCiphertextBase64: String?
+    /// Monotonic stamp bumped on each `set_member_name` write — lets a reader prefer the newest
+    /// re-seal. `nil` until the member first sets a name.
+    let memberNameVersion: Int?
+
+    var id: UUID { accountID }
+
+    enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case isAdmin = "is_admin"
+        case canCapture = "can_capture"
+        case memberNameCiphertextBase64 = "member_name_ciphertext"
+        case memberNameVersion = "member_name_version"
     }
 }
 
@@ -300,12 +389,41 @@ struct PeekInviteRow: Decodable, Sendable {
     let clickNamePlaceholder: String
     let clickCategory: ClickCategory
     let memberCount: Int
+    /// The INVITER's display name as BASE64 CIPHERTEXT (sealed under the Click group key, migration
+    /// 0027), or `nil` if the inviter attached no name. The previewer holds the group key from the
+    /// invite link (ADR-0011), so they CAN decrypt this (unlike the Click name, which stays the
+    /// placeholder for a non-member) — the invitee sees who invited them before joining.
+    let inviterNameCiphertextBase64: String?
+    /// The INVITER's identity PUBLIC key as base64 (public by construction, migration 0027), or `nil`
+    /// if the inviter has not published one. This is the joiner's WRAP TARGET: at join the joiner
+    /// ECIES-seals their pending name under it (`set_pending_name`) so the admitting admin (the
+    /// inviter, in beta) can read who they're admitting before the group key is shared (design §3.3).
+    let inviterIdentityPubkeyBase64: String?
+
+    /// Memberwise init with defaults for the migration-0027 fields, so existing fakes/rigs/test
+    /// helpers that predate them keep compiling. The synthesized `Decodable` conformance (driven by
+    /// `CodingKeys`) is unaffected — it still populates every field from the wire.
+    init(clickID: UUID,
+         clickNamePlaceholder: String,
+         clickCategory: ClickCategory,
+         memberCount: Int,
+         inviterNameCiphertextBase64: String? = nil,
+         inviterIdentityPubkeyBase64: String? = nil) {
+        self.clickID = clickID
+        self.clickNamePlaceholder = clickNamePlaceholder
+        self.clickCategory = clickCategory
+        self.memberCount = memberCount
+        self.inviterNameCiphertextBase64 = inviterNameCiphertextBase64
+        self.inviterIdentityPubkeyBase64 = inviterIdentityPubkeyBase64
+    }
 
     enum CodingKeys: String, CodingKey {
         case clickID = "click_id"
         case clickNamePlaceholder = "click_name_placeholder"
         case clickCategory = "click_category"
         case memberCount = "member_count"
+        case inviterNameCiphertextBase64 = "inviter_name_ciphertext"
+        case inviterIdentityPubkeyBase64 = "inviter_identity_pubkey"
     }
 }
 
@@ -425,12 +543,28 @@ struct PendingMemberRow: Decodable, Sendable, Identifiable, Equatable {
     let accountID: UUID
     /// When they joined (membership created_at) — orders the admit queue oldest-first.
     let joinedAt: Date
+    /// The pending member's display name as BASE64 CIPHERTEXT (ECIES-sealed under the inviter's
+    /// identity pubkey, migration 0027 / ADR-0011), or `nil` if not set. The admitting admin — the
+    /// inviter in beta, holding the matching identity private key — decrypts it on-device, so they
+    /// see who they're admitting before the group key is shared. A `nil` ciphertext (or a different
+    /// admin's key — the multi-admin gap) shows the id-stub placeholder (fail-closed, no leak).
+    let pendingNameCiphertextBase64: String?
 
     var id: UUID { accountID }
+
+    /// Memberwise init with a default for the migration-0027 `pendingNameCiphertextBase64` field, so
+    /// existing fakes/rigs/test helpers that predate it keep compiling. The synthesized `Decodable`
+    /// conformance (driven by `CodingKeys`) is unaffected — it still populates every field from the wire.
+    init(accountID: UUID, joinedAt: Date, pendingNameCiphertextBase64: String? = nil) {
+        self.accountID = accountID
+        self.joinedAt = joinedAt
+        self.pendingNameCiphertextBase64 = pendingNameCiphertextBase64
+    }
 
     enum CodingKeys: String, CodingKey {
         case accountID = "account_id"
         case joinedAt = "joined_at"
+        case pendingNameCiphertextBase64 = "pending_name_ciphertext"
     }
 }
 

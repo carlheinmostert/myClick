@@ -109,6 +109,15 @@ struct MyClickApp: App {
                         // run before this completed (landing fail-closed); this catches it up. Fail-closed —
                         // never reads the local plaintext roster.
                         await viewfinder.refreshRoster()
+                        // Server-blind member name (migration 0027 / design §7 item 3): now that the
+                        // account is provisioned and the crypto is bootstrapped, reconcile the account's
+                        // stored display name into every Click it is now an ACTIVE member of. This is the
+                        // seam that names a freshly-ADMITTED member to their co-members on their next
+                        // launch (the admin distributes the key at admission but can't seal the member's
+                        // name for them). Idempotent, fail-soft, and a no-op if no name was set.
+                        if let accountID = session.accountID {
+                            await ProfileNameModel.reconcileMemberName(accountID: accountID)
+                        }
                     }
                     catch {
                         AuthDiagnostics.log.error("launch provisioning failed: \(error.localizedDescription, privacy: .private)")
@@ -120,8 +129,15 @@ struct MyClickApp: App {
                 // gate is derived live from the shared session, and the session is injected so the
                 // sheet's `.onChange(session.accountID)` reload (and its Sign in sheet) work.
                 .sheet(item: $pendingJoin) { join in
-                    JoinView(model: JoinViewModel(token: join.value,
-                                                  isSignedIn: { session.accountID != nil }))
+                    JoinView(model: JoinViewModel(
+                        token: join.value,
+                        isSignedIn: { session.accountID != nil },
+                        // The joiner's own name to seal as the server-blind pending name (§3.3):
+                        // the signed-in account's stored "Your name" (or the default "You").
+                        displayName: {
+                            guard let accountID = session.accountID else { return AccountProvisioner.defaultDisplayName }
+                            return AppSettings.storedDisplayName(forAccount: accountID) ?? AccountProvisioner.defaultDisplayName
+                        }))
                         .environmentObject(session)
                 }
         }

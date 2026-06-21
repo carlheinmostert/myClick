@@ -381,15 +381,34 @@ struct ClickDetailView: View {
 
     /// Mint an invite token (admin-gated RPC) and reveal the Share + Revoke controls. Fails loud —
     /// a failed create leaves the section on "Create an invite link" and shows a message.
+    ///
+    /// Server-blind inviter name (migration 0027 / design §3.4): seal the inviter's OWN display name
+    /// under this Click's group key and attach it to the invite, so the invitee can see who invited
+    /// them in the preview (they hold the group key from the link, ADR-0011). BEST-EFFORT — a
+    /// seal/encode failure just omits the inviter name (the preview shows no inviter); a plaintext
+    /// name is never sent (the seal fails loud on a crypto error, which is caught here and skipped).
     private func runCreateInvite() {
         Task {
             do {
-                inviteToken = try await Backend.api.createInvite(clickID: clickID)
+                let inviterNameCiphertextBase64 = await sealInviterNameBase64()
+                inviteToken = try await Backend.api.createInvite(
+                    clickID: clickID,
+                    inviterNameCiphertextBase64: inviterNameCiphertextBase64)
                 Haptics.tap()
             } catch {
                 inviteFailure = "Couldn't create an invite. Check your connection and try again."
             }
         }
+    }
+
+    /// Seal the inviter's own display name under this Click's group key, returned as base64 for the
+    /// invite. Returns `nil` (fail-soft) if the name can't be sealed (e.g. the group key isn't held);
+    /// the invite is still created, just without an inviter name.
+    private func sealInviterNameBase64() async -> String? {
+        guard let accountID = session.accountID else { return nil }
+        let myName = AppSettings.storedDisplayName(forAccount: accountID) ?? AccountProvisioner.defaultDisplayName
+        guard let sealed = try? await Backend.crypto.sealInviterName(myName, forClick: clickID) else { return nil }
+        return sealed.base64EncodedString()
     }
 
     /// Revoke the outstanding invite token (admin-gated). On success the section returns to
