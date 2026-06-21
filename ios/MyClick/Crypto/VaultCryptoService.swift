@@ -142,4 +142,26 @@ struct VaultCryptoService {
     func openField(_ ciphertext: Data, with contentKey: SymmetricKey) throws -> Data {
         try BlobCrypto.open(ciphertext, with: contentKey)
     }
+
+    // MARK: - App-domain PII fields under the VAULT key directly (the account's OWN datum)
+
+    /// Seal one app-domain PII field directly under the VAULT key (AES-256-GCM) — for a datum whose
+    /// only audience is the account itself, across its own devices (the account's own display name,
+    /// migration 0027 / design §3.1). The vault key is per-account and escrowed in iCloud Keychain
+    /// (PROTOCOL.md §3.1/§10), so the value decrypts on every device the account signs into, and no
+    /// other account — nor the server — can read it. There is NO content-key indirection here: a
+    /// self-only datum has exactly one audience (self), and the vault key IS self's private key, so
+    /// the field is sealed under it directly. No new key material; this is `BlobCrypto.seal` under
+    /// the vault key.
+    func sealUnderVault(_ plaintext: Data) throws -> Data {
+        try BlobCrypto.seal(plaintext, with: vaultKey.symmetricKey)
+    }
+
+    /// Open one app-domain PII field sealed directly under the vault key (the mirror of
+    /// `sealUnderVault`). AES-GCM is authenticated, so a wrong vault key or a tampered/truncated
+    /// ciphertext THROWS rather than yielding attacker-chosen text — which the decrypt-on-read path
+    /// turns into fail-closed (the self-name is simply not shown), never a plaintext fallback.
+    func openUnderVault(_ ciphertext: Data) throws -> Data {
+        try BlobCrypto.open(ciphertext, with: vaultKey.symmetricKey)
+    }
 }

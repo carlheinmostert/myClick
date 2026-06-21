@@ -372,11 +372,20 @@ struct GroupKeyService {
     ) async throws -> DistributedGroupKey {
         // TODO (leave/remove feature, NOT yet shipped — rotate() has no production caller): this
         // re-wraps member keys + roster content keys under the new group-key version, but it does NOT
-        // re-seal click.name_ciphertext (migration 0023) — nor any future field sealed under the group
-        // key. After a rotation the name would open under the OLD version and FAIL-CLOSED (no leak,
-        // just a nameless Click for members). When the leave/remove feature lands, rotation MUST also
-        // re-seal click.name_ciphertext (and every group-key-sealed field) under the new version, as a
-        // first-class step of the same flow. Documented in docs/data-model.md (group-key rotation).
+        // re-seal the GROUP-KEY-SEALED PII fields under the new version. After a rotation those fields
+        // would open under the OLD version and FAIL-CLOSED (no leak, just a missing value for members)
+        // until re-sealed. When the leave/remove feature lands, rotation MUST also re-seal, under the
+        // new version, as first-class steps of the same flow:
+        //   * click.name_ciphertext                (migration 0023);
+        //   * membership.member_name_ciphertext     (migration 0027 — each remaining member's own name;
+        //     bump member_name_version too) — each member re-seals their OWN name (the admin can't seal
+        //     a member's name for them), so the rotation flow must prompt/queue each member's re-seal;
+        //   * invite.inviter_name_ciphertext        (migration 0027 — any still-live invite's inviter
+        //     name) — and, more simply, a rotation may just revoke outstanding invites so stale
+        //     inviter-name ciphertexts never need carrying over.
+        // (The pending-name field is sealed under the inviter IDENTITY PUBKEY, NOT the group key, so it
+        // is unaffected by rotation; the self display name is under the VAULT key, also unaffected.)
+        // Documented in docs/data-model.md §9.6 (group-key rotation re-seal obligation).
         let newVersion = expectedVersion + 1
         let newKey = GroupKey.generate()
 

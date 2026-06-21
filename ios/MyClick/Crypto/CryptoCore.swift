@@ -441,6 +441,136 @@ final class CryptoCore {
         return name
     }
 
+    // MARK: - Server-blind ACCOUNT DISPLAY NAME — four audiences, four keys (migration 0027)
+
+    /// Seal the account's OWN display name under the VAULT key — the SELF-view path (design §3.1).
+    /// The vault key is per-account and escrowed in iCloud Keychain (§3.1/§10), so the name decrypts
+    /// on every device the account signs into, and no other account — nor the server — can read it.
+    /// No content-key indirection: a self-only datum has one audience (self), and the vault key is
+    /// self's private key, so the name seals under it directly. FAIL-LOUD on write: a crypto error
+    /// throws and the write aborts (never a plaintext name to `set_my_display_name`). Returns the
+    /// base64-ready ciphertext.
+    func sealOwnDisplayName(_ name: String) throws -> Data {
+        try vaultCrypto().sealUnderVault(Data(name.utf8))
+    }
+
+    /// Open the account's own display-name ciphertext under the vault key — the decrypt-on-read path
+    /// for the self-view (design §3.1). Returns `nil` (FAIL-CLOSED) when the name is unset (a `nil`/
+    /// empty ciphertext) or cannot be decrypted (a tampered ciphertext — AES-GCM is authenticated, so
+    /// it throws rather than yielding junk). The caller shows a neutral placeholder; there is no
+    /// plaintext fallback. Throws only `notBootstrapped` (the vault key isn't established — fail loud).
+    func openOwnDisplayName(_ ciphertext: Data?) throws -> String? {
+        let vault = try vaultCrypto()   // throws notBootstrapped if the vault key isn't established
+        guard let ciphertext, !ciphertext.isEmpty else { return nil }   // unset → no name
+        guard let plaintext = try? vault.openUnderVault(ciphertext),
+              let name = String(data: plaintext, encoding: .utf8) else {
+            return nil   // tampered / wrong key → fail-closed
+        }
+        return name
+    }
+
+    /// Seal a member's OWN display name under a Click's GROUP KEY already in hand — the CO-MEMBER-view
+    /// path when the group key is held in the same flow (design §3.2). Used by the create-Click path:
+    /// the creator mints + distributes group-key v1 to self, then seals their member name under that
+    /// SAME key at the same instant, so every co-member can read it. No bootstrap needed — the key is
+    /// supplied; this is a pure seal that delegates to the Click-name group-key field seal (same
+    /// AEAD, same key audience). FAIL-LOUD on write.
+    func sealMemberName(_ name: String, underGroupKey groupKey: GroupKey) throws -> Data {
+        try sealClickName(name, underGroupKey: groupKey)
+    }
+
+    /// Seal a member's OWN display name under the Click's EXISTING group key, recovered from the held
+    /// wraps — the CO-MEMBER-view path long after the key was distributed (design §3.2): the "Your
+    /// name" edit re-seals the member's name for each Click they belong to. Delegates to the Click-
+    /// name group-key field seal (recovers the newest held version and seals under it). FAIL-LOUD
+    /// (spec §5.6): throws `notBootstrapped` if the identity key isn't established and
+    /// `NoCurrentGroupKeyError` when the account holds no group key for the Click — so a member-name
+    /// write that cannot be sealed aborts rather than sending a plaintext name. Returns the base64-
+    /// ready ciphertext.
+    func sealMemberName(_ name: String, forClick clickID: UUID) async throws -> Data {
+        try await sealClickName(name, forClick: clickID)
+    }
+
+    /// Open a member's display-name ciphertext under the held group key — the decrypt-on-read path for
+    /// the member-list surface (design §3.2). Delegates to `openClickName` (recovers the newest held
+    /// group-key version and opens under it): exactly the same key and audience. Returns `nil`
+    /// (FAIL-CLOSED) when the name is unset or cannot be decrypted (non-member / tampered ciphertext);
+    /// the caller shows a neutral placeholder, never a plaintext fallback. Throws only
+    /// `notBootstrapped`.
+    func openMemberName(_ ciphertext: Data?, forClick clickID: UUID) async throws -> String? {
+        try await openClickName(ciphertext, forClick: clickID)
+    }
+
+    /// Seal the INVITER's own display name under a Click's GROUP KEY already in hand — the
+    /// INVITER-name-view path at `create_invite` (design §3.4). The inviter holds the group key as a
+    /// member; the invite link carries the group key (ADR-0011), so the invitee decrypts who invited
+    /// them. Delegates to the Click-name group-key field seal — same key, same audience as a member
+    /// name. FAIL-LOUD on write. Returns the base64-ready ciphertext.
+    func sealInviterName(_ name: String, underGroupKey groupKey: GroupKey) throws -> Data {
+        try sealClickName(name, underGroupKey: groupKey)
+    }
+
+    /// Seal the INVITER's own display name under the Click's EXISTING group key, recovered from the
+    /// held wraps — the INVITER-name-view path when no key is in hand at invite time (design §3.4).
+    /// Delegates to `sealClickName(_:forClick:)`. FAIL-LOUD: throws `notBootstrapped` /
+    /// `NoCurrentGroupKeyError`. Returns the base64-ready ciphertext.
+    func sealInviterName(_ name: String, forClick clickID: UUID) async throws -> Data {
+        try await sealClickName(name, forClick: clickID)
+    }
+
+    /// Open the INVITER's name ciphertext under the held group key — the decrypt-on-read path for the
+    /// invite preview (design §3.4). The previewer holds the group key from the invite link
+    /// (ADR-0011), so this delegates to `openClickName`. Returns `nil` (FAIL-CLOSED) when the name is
+    /// unset or cannot be decrypted; the preview shows a neutral placeholder. Throws only
+    /// `notBootstrapped`.
+    func openInviterName(_ ciphertext: Data?, forClick clickID: UUID) async throws -> String? {
+        try await openClickName(ciphertext, forClick: clickID)
+    }
+
+    /// Seal a joiner's OWN display name under the INVITER'S IDENTITY PUBLIC KEY (ECIES over P-256) —
+    /// the PENDING-member-view path at join (design §3.3). At join the group key is NOT yet shared
+    /// (admission distributes it, §6.2), so the joiner cannot seal under it; instead they seal to the
+    /// inviter's identity public key (carried in the invite, ADR-0011), so ONLY the inviter/admin's
+    /// Secure Enclave can read the pending name before admitting them. No bootstrap needed — the
+    /// recipient's PUBLIC key is supplied; this is a pure seal via `KeyWrap.sealToPublicKey` (the same
+    /// ECIES primitive that delivers group keys, §3.3). FAIL-LOUD on write: a malformed pubkey or a
+    /// crypto error throws and the write aborts (never a plaintext name to `set_pending_name`).
+    /// Returns the base64-ready ciphertext.
+    func sealNameForInviter(_ name: String, inviterIdentityPubkey: Data) throws -> Data {
+        let recipient: P256.KeyAgreement.PublicKey
+        do {
+            recipient = try P256.KeyAgreement.PublicKey(x963Representation: inviterIdentityPubkey)
+        } catch {
+            throw SealError.malformedInviterPublicKey
+        }
+        return try KeyWrap.sealToPublicKey(Data(name.utf8), under: recipient)
+    }
+
+    /// Open a PENDING member's name ciphertext with the account's OWN Enclave identity private key —
+    /// the decrypt-on-read path for the admit queue (design §3.3). The admitting admin is the inviter
+    /// (beta assumption — see the migration / data-model §9.6), so they hold the matching identity
+    /// private key; the Enclave performs the ECDH. Returns `nil` (FAIL-CLOSED) when the name is unset
+    /// or cannot be decrypted — a DIFFERENT admin (a different identity key, the multi-admin gap), a
+    /// tampered ciphertext (AES-GCM is authenticated), or a `nil` ciphertext. The admit row then shows
+    /// a neutral placeholder for that member, never a wrong/leaked name. Throws only `notBootstrapped`
+    /// (the identity key isn't established — fail loud, never a fresh key).
+    func openPendingMemberName(_ ciphertext: Data?) throws -> String? {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        guard let ciphertext, !ciphertext.isEmpty else { return nil }   // unset → no name
+        guard let plaintext = try? KeyWrap.openFromIdentity(ciphertext, with: identityKey),
+              let name = String(data: plaintext, encoding: .utf8) else {
+            return nil   // wrong identity key (different admin) / tampered → fail-closed
+        }
+        return name
+    }
+
+    /// Raised when a pending-member name is sealed against a malformed inviter identity public key —
+    /// the wrap target cannot be parsed (design §3.3). Surfaced loudly so the join flow's name write
+    /// aborts rather than sending a plaintext name or a degenerate ciphertext.
+    enum SealError: Error, Equatable {
+        case malformedInviterPublicKey
+    }
+
     /// The Slice-4 group-key ratchet, bound to the same Storage Port (§6).
     func groupKeyService() -> GroupKeyService {
         GroupKeyService(storagePort: storagePort)
