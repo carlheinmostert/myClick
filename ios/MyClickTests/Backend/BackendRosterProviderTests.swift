@@ -289,6 +289,36 @@ final class BackendRosterProviderTests: XCTestCase {
         XCTAssertEqual(snapshot.outcome, .decryptFailed)
     }
 
+    /// CAPTURE ELIGIBILITY BY ACL (migration 0026 / ADR-0012): a `.peer` Click with `canCapture: true`
+    /// and `state: .active` is capture-ELIGIBLE by its symmetric ACL — decoupled from the deferred
+    /// billing licence — so it CONTRIBUTES to the recognition union. This locks in the fix for the
+    /// "recognition went 100% dark because can_capture was false everywhere" bug: a peer membership
+    /// whose can_capture is true (as create_click / admit_member now set for symmetric Clicks) makes
+    /// its people recognised, landing in `.ready(contributing:)`.
+    func test_eligibility_peerClickWithCanCaptureTrue_contributesToUnion() async {
+        let peerClick = UUID(), person = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [peerClick: .success([person: [blob(seed: 1)]])]),
+            clickNames: FakeClickNames(),
+            // A peer Click (symmetric ACL) the account can capture under: canCapture true + active.
+            memberships: FakeMemberships([clickRow(peerClick, name: "Braai crew",
+                                                   canCapture: true, state: .active)]),
+            premises: FakePremises([]),                // unrestricted ⇒ always applicable
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [person: "Theo"]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        guard case .ready(let contributing) = snapshot.outcome else {
+            return XCTFail("an eligible peer Click must light up recognition, got \(snapshot.outcome)")
+        }
+        XCTAssertEqual(snapshot.roster.map(\.id), [person], "the eligible peer Click's person is recognised")
+        XCTAssertEqual(contributing.map(\.clickID), [peerClick],
+                       "the can_capture peer Click is in the contributing chip set")
+        XCTAssertEqual(contributing.map(\.name), ["Braai crew"])
+    }
+
     // MARK: - (3) scope resolution (premises + location ⇒ applicable set)
 
     /// A premises-gated Click is applicable when the seeded coordinate is INSIDE its polygon, and a
