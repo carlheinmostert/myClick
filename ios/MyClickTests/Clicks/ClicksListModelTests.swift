@@ -29,6 +29,15 @@ final class ClicksListModelTests: XCTestCase {
                    isAdmin: true, state: .active, memberCount: 1)
     }
 
+    /// A PENDING Click row — the caller asked to join but isn't admitted (state `pending`), so they
+    /// hold no group key. The server still returns the row (so the caller can SEE they applied), but
+    /// with no ciphertext they can decrypt (`nameNeedsBackfill == true`, no member plaintext).
+    private func pendingRow(category: ClickCategory = .school, count: Int = 1) -> MyClickRow {
+        MyClickRow(clickID: UUID(), nameCiphertextBase64: nil, nameNeedsBackfill: true,
+                   category: category, canCapture: false, isAdmin: false,
+                   state: .pending, memberCount: count)
+    }
+
     /// The model under test with a decrypt closure that decodes the base64 the `row` helper encoded.
     private func model(api: ClicksReadApi) -> ClicksListModel {
         ClicksListModel(api: api, decryptName: { r in
@@ -141,5 +150,89 @@ final class ClicksListModelTests: XCTestCase {
         XCTAssertFalse(m.isEmpty)        // before first load — not "empty", just unloaded
         await m.load()
         XCTAssertTrue(m.isEmpty)         // loaded + zero
+    }
+
+    // MARK: - Awaiting approval (pending memberships) — Carl's feedback #2
+
+    /// A PENDING membership shows up in the list, separated from the active rows. The model exposes the
+    /// split so the view, the count, and the empty state all agree.
+    func test_pendingMembership_isListedSeparately_fromActive() async {
+        let api = FakeClicksApi()
+        api.result = .success([row("Greenfield 3B"), pendingRow()])
+        let m = model(api: api)
+        await m.load()
+        XCTAssertEqual(m.activeClicks.count, 1, "the decryptable active Click is openable")
+        XCTAssertEqual(m.pendingClicks.count, 1, "the pending request appears as an awaiting-approval row")
+        XCTAssertEqual(m.activeClicks.first.map { resolvedName(m, $0) }, "Greenfield 3B")
+    }
+
+    /// A pending Click holds no group key, so its name can't decrypt — the model serves the neutral,
+    /// non-PII id-stub `Click <first-4-of-id>` rather than a blank or a leaked name (fail-closed).
+    func test_pendingClick_nameResolvesToNeutralIdStub_notALeakedName() async {
+        let api = FakeClicksApi()
+        let pending = pendingRow()
+        api.result = .success([pending])
+        // The decrypt seam ALWAYS fails for a pending Click (no group key held).
+        let m = ClicksListModel(api: api, decryptName: { _ in nil })
+        await m.load()
+        let shown = m.displayName(forClick: pending.clickID)
+        let expected = "Click " + pending.clickID.uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(4)
+        XCTAssertEqual(shown, ClicksListModel.idStubPlaceholder(forClick: pending.clickID))
+        XCTAssertEqual(shown, String(expected), "the pending name is the derived id-stub, never a real name")
+    }
+
+    /// The pending row is NON-OPENABLE by construction: the model classifies it as pending (never
+    /// active), so the view renders it as a status row, not a `NavigationLink` into the detail. This
+    /// asserts the structural guarantee the view relies on — a pending Click never appears in
+    /// `activeClicks` (the only collection the view makes openable).
+    func test_pendingClick_isNeverInTheOpenableActiveSet() async {
+        let api = FakeClicksApi()
+        let pending = pendingRow()
+        api.result = .success([pending])
+        let m = model(api: api)
+        await m.load()
+        XCTAssertTrue(m.activeClicks.isEmpty, "a pending Click is never openable")
+        XCTAssertEqual(m.pendingClicks.map(\.clickID), [pending.clickID])
+    }
+
+    /// A pending Click must NOT trigger the member-only legacy backfill (it would seal under a key the
+    /// caller doesn't hold and call the member-gated `update_click`). The backfill seam stays untouched.
+    func test_pendingClick_doesNotTriggerMemberOnlyBackfill() async {
+        let api = FakeClicksApi()
+        api.result = .success([pendingRow()])
+        var backfillCalls = 0
+        let m = ClicksListModel(api: api, decryptName: { _ in nil },
+                                backfillName: { _ in backfillCalls += 1; return nil })
+        await m.load()
+        XCTAssertEqual(backfillCalls, 0, "no member-only write is attempted for a Click you only asked to join")
+    }
+
+    /// A family Click is never surfaced as a pending row (it's auto-joined plumbing, filtered out of
+    /// both slices), so the family Click stays hidden in either state.
+    func test_familyClick_isHiddenFromBothActiveAndPending() async {
+        let api = FakeClicksApi()
+        api.result = .success([
+            row("server-name", category: .family),
+            row("Greenfield 3B")
+        ])
+        let m = model(api: api)
+        await m.load()
+        XCTAssertEqual(m.activeClicks.map { resolvedName(m, $0) }, ["Greenfield 3B"])
+        XCTAssertTrue(m.pendingClicks.isEmpty)
+    }
+
+    /// The empty state holds only when BOTH slices are empty — a sole pending request is not "no Clicks".
+    func test_pendingOnly_isNotTreatedAsEmpty() async {
+        let api = FakeClicksApi()
+        api.result = .success([pendingRow()])
+        let m = model(api: api)
+        await m.load()
+        XCTAssertTrue(m.activeClicks.isEmpty)    // no active rows
+        XCTAssertEqual(m.pendingClicks.count, 1) // but one pending — the screen isn't empty
+    }
+
+    /// The decrypted name of one Click row, via the model surface the view reads.
+    private func resolvedName(_ m: ClicksListModel, _ row: MyClickRow) -> String? {
+        m.displayName(forClick: row.clickID)
     }
 }

@@ -122,6 +122,11 @@ final class ClicksListModel: ObservableObject {
                 resolved[row.clickID] = name
                 continue
             }
+            // A PENDING Click (the caller only asked to join — no admission, no group key) must never
+            // run the member-only backfill: it would seal under a key the caller doesn't hold and call
+            // the member-gated `update_click`. Leave it unresolved — `displayName(forClick:)` serves the
+            // neutral id-stub for a pending row instead.
+            if row.state == .pending { continue }
             // No ciphertext name. If this is a legacy Click the MEMBER can re-seal (migration 0024),
             // backfill it: seal the legacy plaintext under the held group key, persist, and use it. The
             // backfill seam is fail-soft (returns nil when not a member / no key / transport), so a
@@ -138,7 +143,45 @@ final class ClicksListModel: ObservableObject {
 
     /// The resolved (decrypted-or-family) display name for a Click, or `nil` when none could be
     /// resolved (fail-closed). The view reads this; an absent name shows no name text.
+    ///
+    /// **Pending Clicks are the deliberate exception (Clicks UX item, "Awaiting approval").** A Click
+    /// the caller has only ASKED to join (state `pending`) hasn't admitted them — they hold no group
+    /// key, so the name ciphertext can never decrypt. Rather than render a nameless row (or, worse,
+    /// nothing), a pending Click resolves to the neutral, non-PII id-stub `Click <first-4-of-id>` —
+    /// the same derived handle the server hands non-members elsewhere (migration 0024). This leaks
+    /// nothing (the id is already on the row) and never shows a real or another person's name.
     func displayName(forClick clickID: UUID) -> String? {
-        resolvedNames[clickID]
+        if let resolved = resolvedNames[clickID] { return resolved }
+        // A pending membership holds no group key — fall back to the neutral id-stub so the row reads
+        // as a real "you asked to join this" entry, not a blank.
+        if let row = clicks.first(where: { $0.clickID == clickID }), row.state == .pending {
+            return Self.idStubPlaceholder(forClick: clickID)
+        }
+        return nil
+    }
+
+    /// The neutral, non-PII placeholder for a Click whose real name the caller can't see yet:
+    /// `Click <first-4-of-id>`, matching the server's derived id-stub (migration 0024 / the
+    /// `'Click ' || substr(replace(id::text,'-',''),1,4)` house style). Used for a pending Click the
+    /// caller has asked to join but isn't admitted to (no group key) — it leaks nothing and is never a
+    /// real name. Static + pure so the view and tests agree on one format.
+    static func idStubPlaceholder(forClick clickID: UUID) -> String {
+        let hex = clickID.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        return "Click \(hex.prefix(4))"
+    }
+
+    /// The caller's REAL (non-family) Clicks they are an ACTIVE member of — the openable rows. The
+    /// family Click is implicit plumbing and is filtered out here (Clicks UX item 2), so the count,
+    /// the rows, and the empty state all agree.
+    var activeClicks: [MyClickRow] {
+        clicks.filter { $0.category != .family && $0.state == .active }
+    }
+
+    /// The caller's REAL (non-family) Clicks they have only ASKED to join (state `pending`) — shown as
+    /// "Awaiting approval" rows that are NOT openable (no group key held; opening would error). Family
+    /// Clicks are auto-joined and never pending here, but we keep the filter for symmetry with
+    /// `activeClicks` so the two slices never overlap.
+    var pendingClicks: [MyClickRow] {
+        clicks.filter { $0.category != .family && $0.state == .pending }
     }
 }
