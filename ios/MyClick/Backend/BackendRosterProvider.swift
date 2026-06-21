@@ -253,9 +253,12 @@ struct BackendRosterProvider {
         }
         _ = accountID  // resolved for the signed-in gate; the union reads memberships server-side via auth.uid().
 
-        // (2) List my Clicks; keep only the ones I can CAPTURE under right now (the two-sided
-        //     can_capture grant + an active membership). A pending membership, or one where I have
-        //     not accepted the photographer role, contributes nothing.
+        // (2) List my Clicks; keep only the ones I can CAPTURE under right now (can_capture +
+        //     an active membership). can_capture reflects capture ELIGIBILITY by the Click's ACL
+        //     shape (family/peer symmetric -> every active member; school asymmetric -> admin +
+        //     selected staff), decoupled from the deferred billing licence (migration 0026 /
+        //     ADR-0012). A pending membership, or a school member not yet granted capture,
+        //     contributes nothing.
         let myClicks: [MyClickRow]
         do {
             myClicks = try await memberships.listMyClicks()
