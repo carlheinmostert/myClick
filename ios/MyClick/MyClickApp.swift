@@ -23,10 +23,15 @@ struct MyClickApp: App {
     /// dismisses. Identifiable so it drives `.sheet(item:)`.
     @State private var pendingJoin: JoinToken?
 
-    /// A one-shot wrapper so a fresh token (even the same value twice) re-presents the sheet.
+    /// A one-shot wrapper so a fresh token (even the same value twice) re-presents the sheet. Carries
+    /// the LINK-borne Click name + inviter name (server-blind — the inviter chose to tell the invitee
+    /// out-of-band; they never touch our server), so the join preview can name both in English. Both
+    /// optional: an old token-only link leaves them nil and the preview falls back to its name-free copy.
     private struct JoinToken: Identifiable {
         let id = UUID()
         let value: String
+        let clickName: String?
+        let inviterName: String?
     }
 
     var body: some Scene {
@@ -43,8 +48,10 @@ struct MyClickApp: App {
                     // auth callback: route it to the join sheet and return BEFORE the magic-link path
                     // below ever sees it. The existing auth Task is left byte-for-byte unchanged — only
                     // this early guard is added, so the magic-link callback still exchanges as before.
-                    if let token = InviteLinks.token(from: url) {
-                        pendingJoin = JoinToken(value: token)
+                    if let ctx = InviteLinks.context(from: url) {
+                        pendingJoin = JoinToken(value: ctx.token,
+                                                clickName: ctx.clickName,
+                                                inviterName: ctx.inviterName)
                         return
                     }
                     Task {
@@ -131,6 +138,10 @@ struct MyClickApp: App {
                 .sheet(item: $pendingJoin) { join in
                     JoinView(model: JoinViewModel(
                         token: join.value,
+                        // Link-carried, server-blind names so the preview can say "join <Click>,
+                        // invited by <inviter>" without asking the server (which only has the id-stub).
+                        clickName: join.clickName,
+                        inviterName: join.inviterName,
                         isSignedIn: { session.accountID != nil },
                         // The joiner's own name to seal as the server-blind pending name (§3.3):
                         // the signed-in account's stored "Your name" (or the default "You").

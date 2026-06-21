@@ -23,7 +23,11 @@ struct JoinRig: View {
     @StateObject private var session = AuthSessionModel()
 
     var body: some View {
+        // Seed the link-carried names so the rig shows the new plain-English preview ("join <Click>,
+        // invited by <inviter>") — these arrive from the invite LINK (server-blind), not the fake API.
         JoinView(model: JoinViewModel(token: "rig-token",
+                                      clickName: "Greenfield 3B",
+                                      inviterName: "Cat",
                                       api: FakeJoinApi(),
                                       isSignedIn: { true }))
             .environmentObject(session)
