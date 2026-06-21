@@ -287,6 +287,7 @@ Opaque ciphertext and IDs only. This is the only family the protocol adapter cal
 | Function | Effect |
 |----------|--------|
 | `get_pending_approvals(click_id)` | Lists pending opt-ins (is_admin-gated). The child's display name is returned as **base64 ciphertext** + the `.group` content-key wrap + its `group_key_version_id`, so the admin (a Click member, holding the group key) recovers the content key and decrypts the name on-device (migration 0022); outlier flags are on-device. |
+| `list_click_recognised_people(click_id)` | Lists a Click's **approved recognised people** — the opted-in **persons** (distinct from members/accounts), for the member-facing "Recognised people" list (Clicks UX wave-2 #6, migration 0028). **is_member-gated** (any member may see who is recognised — the roster is shared by construction, mirroring `fetch_roster_ciphertext`'s gate). One row per person; the display name is returned as **base64 ciphertext** + the `.group` content-key wrap + its `group_key_version_id`, so a member recovers the content key and decrypts the name on-device — the server returns no readable name. The same wrap-carrying shape as `get_pending_approvals`, for the approved roster rather than the pending queue. |
 | `bulk_approve(optin_ids[])` | Approves many opt-ins |
 | `bulk_reject(optin_ids[], reason)` | Rejects many opt-ins |
 | `fetch_audit_log(click_id, filters)` | Returns the activity feed |

@@ -178,6 +178,16 @@ struct ClickDetailView: View {
             // family Click and the list already filters it out; this guard is the belt-and-braces for
             // any path that still lands here (e.g. a deep link).
             if !isFamily {
+                // WHO'S IN — two visibly distinct sections so members (accounts) and recognised
+                // people (opted-in persons) are never conflated (#4 + #6):
+                //   * "Members" — the ACCOUNTS in this Click and what each is allowed to do.
+                //   * "Recognised people" — the PERSONS opted into the Click's recognition roster.
+                // Both shown to any active member; the member section adds admin governance for an admin.
+                if isActiveMember {
+                    ClickMembersSection(clickID: clickID, viewerAccountID: session.accountID, viewerIsAdmin: isAdmin)
+                    ClickRecognisedPeopleSection(clickID: clickID)
+                }
+
                 inviteSection
 
                 // MEMBER-only: bring one of your people into this Click (the cross-Click opt-in).
@@ -509,14 +519,20 @@ struct PendingMembersSection: View {
         }
     }
 
-    /// One pending account: the honest label (no name yet) + an Admit button (a spinner while its
-    /// own admit is in flight). The button disables for every row while ANY admit runs (one at a
+    /// One pending account: the member's REAL name (decrypted on-device, #3 — so the admin knows who
+    /// they're admitting) + an Admit button (a spinner while its own admit is in flight). The name is
+    /// E2EE at rest (migration 0027): a name that can't be decrypted — a different admin than the
+    /// inviter (the beta multi-admin gap), or no name set — fails closed to the neutral "ID …" stub,
+    /// never a leaked or wrong name. The button disables for every row while ANY admit runs (one at a
     /// time), so a double-tap can't race the crypto.
     @ViewBuilder private func pendingRow(_ member: PendingMemberRow) -> some View {
         let isAdmittingThis = model.admitting == member.accountID
+        let name = model.displayName(forAccount: member.accountID)
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("New member").font(.body)
+                Text(name ?? "New member").font(.body)
+                // Show the id-stub as a secondary line: it's the only handle when the name didn't
+                // decrypt, and a quiet disambiguator (two same-named members) when it did.
                 Text("ID \(Self.shortID(member.accountID))")
                     .font(.caption.monospaced()).foregroundStyle(.secondary)
             }
@@ -632,34 +648,241 @@ struct PendingApprovalsSection: View {
         }
     }
 
-    /// One pending opt-in: the child's real name + Approve / Reject. While ANY action is in flight every
+    /// One pending opt-in: the person's real name + Approve / Reject. While ANY action is in flight every
     /// row's buttons disable (one at a time), so a double-tap can't race the backend.
     @ViewBuilder private func approvalRow(_ row: PendingApprovalRow) -> some View {
         let isWorkingThis = model.working == row.optinID
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                // The child's name is E2EE at rest (migration 0020/0022); the model decrypts it on-device
-                // via the Click group key. A name that didn't resolve (fail-closed) shows a neutral
-                // "Someone's child" rather than a leaked placeholder — the admin still approves the row.
-                Text(model.displayName(forOptin: row.optinID) ?? "Someone's child").font(.body)
+                // The person's name is E2EE at rest (migration 0020/0022); the model decrypts it
+                // on-device via the Click group key. A name that didn't resolve (fail-closed) shows a
+                // neutral "Someone of theirs" rather than a leaked placeholder — and never "child"
+                // (term lock: a recognised person isn't always a child). The admin still approves the row.
+                Text(model.displayName(forOptin: row.optinID) ?? "Someone of theirs").font(.body)
                 Text("Asked to join").font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
             if isWorkingThis {
                 ProgressView()
             } else {
+                // #5: pin each label to one line and let it size to its content, so dynamic type can't
+                // wrap "Approve" mid-word and round/grow the button. `.fixedSize` keeps the button
+                // rectangular at its natural width; `.lineLimit(1)` is the belt to the braces.
                 Button("Reject", role: .destructive) {
                     Task { await model.reject(row.optinID); if model.actionFailure == nil { onChanged() } }
                 }
+                .lineLimit(1)
+                .fixedSize()
                 .buttonStyle(.bordered)
                 .disabled(model.working != nil)
                 Button("Approve") {
                     Task { await model.approve(row.optinID); if model.actionFailure == nil { onChanged() } }
                 }
+                .lineLimit(1)
+                .fixedSize()
                 .buttonStyle(.borderedProminent)
                 .tint(.primary)
                 .disabled(model.working != nil)
             }
         }
+    }
+}
+
+/// The "Members" Section — WHO is actually in this Click and what each is allowed to do (Clicks UX
+/// wave-2 #4). A member is an ACCOUNT with a relationship to the Click; this is deliberately distinct
+/// from "Recognised people" (the opted-in PERSONS, #6) so the two nouns are never conflated.
+///
+/// Each row shows the member's decrypted name (E2EE at rest, migration 0027 — fail-closed to a neutral
+/// "Member <id-stub>" when it can't be decrypted, never a leaked or wrong name) and compact, monochrome
+/// rights tags (Admin / Capturer) — text + a stroked capsule, never colour (house rule). For an admin
+/// viewer each other member's row carries an inline "Make admin" / "Remove admin" toggle (the one real
+/// governance affordance here); the viewer's own row is marked "(you)" and never offers a self-revoke.
+///
+/// Owns its own `@StateObject` model so the rest of `ClickDetailView` stays untouched; loads on appear
+/// and fails loud. Works in both orientations (a plain List). Not `private` so the DEBUG rig can mount
+/// it with a seeded model.
+struct ClickMembersSection: View {
+    let clickID: UUID
+    @StateObject private var model: ClickMembersModel
+
+    init(clickID: UUID, viewerAccountID: UUID?, viewerIsAdmin: Bool) {
+        self.clickID = clickID
+        _model = StateObject(wrappedValue: ClickMembersModel(
+            clickID: clickID, selfAccountID: viewerAccountID, viewerIsAdmin: viewerIsAdmin))
+    }
+
+    #if DEBUG
+    /// DEBUG seam: inject a model already seeded by a fake so the camera-less rig can render the member
+    /// list (production lacks migration 0027 — it's on the Supabase staging branch).
+    init(clickID: UUID, model: ClickMembersModel) {
+        self.clickID = clickID
+        _model = StateObject(wrappedValue: model)
+    }
+    #endif
+
+    var body: some View {
+        Section {
+            switch model.state {
+            case .loading:
+                HStack { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(message).font(.callout).foregroundStyle(.secondary)
+                    Button("Try again") { Task { await model.load() } }
+                }
+            case .loaded(let members):
+                if members.isEmpty {
+                    Text("No one's in this Click yet.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    ForEach(members) { member in
+                        memberRow(member)
+                    }
+                }
+            }
+        } header: {
+            Text("Members")
+        } footer: {
+            Text("The people with an account in this Click, and what each can do. A member isn't the same as someone recognised here — that's the list below.")
+                .font(.caption)
+        }
+        .task { await model.load() }
+        // A failed admin change fails loud; the member's flag is unchanged so the admin can retry.
+        .alert("Couldn't update that",
+               isPresented: Binding(get: { model.changeFailure != nil },
+                                    set: { if !$0 { model.changeFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.changeFailure ?? "")
+        }
+    }
+
+    /// One member: name + "(you)" marker, the rights tags, and (for an admin viewer, on another
+    /// member's row) the admin toggle with a spinner while its own change is in flight.
+    @ViewBuilder private func memberRow(_ member: ClickMembersModel.Member) -> some View {
+        let isChangingThis = model.changing == member.accountID
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(member.displayName).font(.body)
+                if member.isSelf {
+                    Text("(you)").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if isChangingThis { ProgressView() }
+            }
+            HStack(spacing: 6) {
+                ForEach(rightsTags(member), id: \.self) { tag in
+                    RightsTag(text: tag)
+                }
+                if rightsTags(member).isEmpty {
+                    Text("Member").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            // The one governance control: an admin can grant/revoke another member's admin (never their
+            // own — a self-revoke could lock the only admin out). A non-admin viewer sees no control.
+            if model.viewerIsAdmin && !member.isSelf {
+                Button(member.isAdmin ? "Remove admin" : "Make admin") {
+                    Task { await model.setAdmin(member.accountID, to: !member.isAdmin) }
+                }
+                .font(.callout)
+                .buttonStyle(.bordered)
+                .disabled(model.changing != nil)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// The member's rights as short text tags, in a stable order. "Enrolled" is out of scope for now.
+    private func rightsTags(_ member: ClickMembersModel.Member) -> [String] {
+        var tags: [String] = []
+        if member.isAdmin { tags.append("Admin") }
+        if member.canCapture { tags.append("Capturer") }
+        return tags
+    }
+}
+
+/// A small monochrome rights tag — a stroked capsule around short text, no colour (house rule: state
+/// via shape + weight, never hue). Mirrors the `ExposurePill` "admin" marker's treatment so the two
+/// surfaces read as one family.
+private struct RightsTag: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .overlay(Capsule().stroke(.secondary, lineWidth: 0.75))
+    }
+}
+
+/// The "Recognised people" Section — the PERSONS opted into this Click's recognition roster (Clicks
+/// UX wave-2 #6). Deliberately SEPARATE from "Members": a member is an account; a recognised person is
+/// someone whose biometrics a guardian opted in (often a child). The header + footer make the
+/// distinction explicit so the two are never conflated.
+///
+/// Each row shows the person's decrypted name (E2EE at rest, migration 0020/0028 — fail-closed to a
+/// neutral "Someone recognised here" when it can't be decrypted, never a leaked or wrong name). Read-
+/// only for now: this surface answers "who does my camera recognise in this Click?"; opting people in
+/// (the guardian's "Bring someone in") and approving them (the admin's "Pending approvals") are their
+/// own surfaces. Monochrome; works in both orientations (a plain List).
+///
+/// Owns its own `@StateObject` model so the rest of `ClickDetailView` stays untouched; loads on appear
+/// and fails loud. Not `private` so the DEBUG rig can mount it with a seeded model.
+struct ClickRecognisedPeopleSection: View {
+    let clickID: UUID
+    @StateObject private var model: ClickRecognisedPeopleModel
+
+    init(clickID: UUID) {
+        self.clickID = clickID
+        _model = StateObject(wrappedValue: ClickRecognisedPeopleModel(clickID: clickID))
+    }
+
+    #if DEBUG
+    /// DEBUG seam: inject a model already seeded by a fake so the camera-less rig can render the
+    /// recognised-people list (production lacks migration 0028 — it's on the Supabase staging branch).
+    init(clickID: UUID, model: ClickRecognisedPeopleModel) {
+        self.clickID = clickID
+        _model = StateObject(wrappedValue: model)
+    }
+    #endif
+
+    var body: some View {
+        Section {
+            switch model.state {
+            case .loading:
+                HStack { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(message).font(.callout).foregroundStyle(.secondary)
+                    Button("Try again") { Task { await model.load() } }
+                }
+            case .loaded(let rows):
+                if rows.isEmpty {
+                    Text("No one's recognised here yet.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    ForEach(rows) { row in
+                        recognisedRow(row)
+                    }
+                }
+            }
+        } header: {
+            Text("Recognised people")
+        } footer: {
+            Text("The people your camera recognises in this Click — not the same as its members. Only members can see this, and the server can't read any of it.")
+                .font(.caption)
+        }
+        .task { await model.load() }
+    }
+
+    /// One recognised person: their real name (decrypted on-device) or a neutral fail-closed placeholder.
+    @ViewBuilder private func recognisedRow(_ row: RecognisedPersonRow) -> some View {
+        HStack(spacing: 12) {
+            // FAIL-CLOSED: a name that didn't resolve shows a neutral placeholder — never a leaked
+            // stub, plaintext, or another person's name (CLAUDE.md decrypt discipline).
+            Text(model.displayName(forPerson: row.personID) ?? "Someone recognised here").font(.body)
+            Spacer(minLength: 12)
+        }
+        .padding(.vertical, 2)
     }
 }

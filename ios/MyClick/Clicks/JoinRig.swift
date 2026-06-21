@@ -119,4 +119,86 @@ private final class FakePendingAdminApi: MembershipAdminApi, @unchecked Sendable
 private final class FakeOkDistributor: GroupKeyDistributing, @unchecked Sendable {
     func distributeCurrentGroupKey(toNewMember newMemberID: UUID, inClick clickID: UUID) async throws {}
 }
+
+/// THE "WHO'S IN" VISUAL RIG. Mounts the REAL `ClickMembersSection` + `ClickRecognisedPeopleSection`
+/// (the two distinct member-list surfaces, Clicks UX wave-2 #4/#6) for an admin viewer, seeded by
+/// fakes so the "Members" list (with rights tags + the admin toggle) and the separate "Recognised
+/// people" list render camera-less — without the live `list_click_members` / `list_click_recognised_
+/// people` (migrations 0027/0028 live on the Supabase staging branch; production lacks them). The two
+/// sections being side by side is the point: it proves members (accounts) and recognised people
+/// (opted-in persons) read as DISTINCT lists. Gated by `-WhoIsInRig`; DEBUG-only.
+struct WhoIsInRig: View {
+    static var isActive: Bool {
+        ProcessInfo.processInfo.arguments.contains("-WhoIsInRig")
+    }
+
+    private static let clickID = UUID()
+    private static let selfID = UUID(uuidString: "AAAAAAAA-0000-0000-0000-0000000000AA")!
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("About") {
+                    LabeledContent("Type") { Text("School").font(.subheadline.weight(.medium)) }
+                    LabeledContent("Members") { Text("3 members").foregroundStyle(.secondary) }
+                }
+                ClickMembersSection(
+                    clickID: Self.clickID,
+                    model: ClickMembersModel(
+                        clickID: Self.clickID,
+                        selfAccountID: Self.selfID,
+                        viewerIsAdmin: true,
+                        api: FakeWhoIsInApi(selfID: Self.selfID),
+                        decryptName: { row in
+                            // Decode the base64 the fake seeded as the "ciphertext" — stand-in for the
+                            // on-device group-key decrypt. The third member has no ciphertext → fail-closed.
+                            row.memberNameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
+                        }))
+                ClickRecognisedPeopleSection(
+                    clickID: Self.clickID,
+                    model: ClickRecognisedPeopleModel(
+                        clickID: Self.clickID,
+                        api: FakeWhoIsInApi(selfID: Self.selfID),
+                        decryptName: { row in
+                            row.displayNameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
+                        }))
+            }
+            .navigationTitle("Click")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+/// A deterministic fake for the "who's in" rig: three members (one admin = self, one capturer, one
+/// plain with no decryptable name) and two recognised people, mirroring the shapes
+/// `list_click_members` / `list_click_recognised_people` emit (names as base64 "ciphertext").
+private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unchecked Sendable {
+    let selfID: UUID
+    init(selfID: UUID) { self.selfID = selfID }
+
+    func listClickMembers(clickID: UUID) async throws -> [ClickMemberRow] {
+        [ClickMemberRow(accountID: selfID, isAdmin: true, canCapture: true,
+                        memberNameCiphertextBase64: Data("Carl".utf8).base64EncodedString(), memberNameVersion: 1),
+         ClickMemberRow(accountID: UUID(uuidString: "BBBBBBBB-0000-0000-0000-0000000000BB")!,
+                        isAdmin: false, canCapture: true,
+                        memberNameCiphertextBase64: Data("Lauren".utf8).base64EncodedString(), memberNameVersion: 1),
+         // No ciphertext → the row fails closed to the neutral "Member <id-stub>" placeholder.
+         ClickMemberRow(accountID: UUID(uuidString: "CCCCCCCC-0000-0000-0000-0000000000CC")!,
+                        isAdmin: false, canCapture: false,
+                        memberNameCiphertextBase64: nil, memberNameVersion: nil)]
+    }
+    func setAdmin(clickID: UUID, accountID: UUID, isAdmin: Bool) async throws {}
+    func removeMember(clickID: UUID, accountID: UUID) async throws {}
+
+    func listClickRecognisedPeople(clickID: UUID) async throws -> [RecognisedPersonRow] {
+        [RecognisedPersonRow(personID: UUID(uuidString: "DDDDDDDD-0000-0000-0000-0000000000D1")!,
+                             displayNameCiphertextBase64: Data("Mila".utf8).base64EncodedString(),
+                             nameNeedsBackfill: false, groupKeyVersionID: UUID(),
+                             wrappedContentKeyBase64: "d3JhcA==", optedInAt: Date(timeIntervalSince1970: 1_718_000_000)),
+         RecognisedPersonRow(personID: UUID(uuidString: "DDDDDDDD-0000-0000-0000-0000000000D2")!,
+                             displayNameCiphertextBase64: Data("Theo".utf8).base64EncodedString(),
+                             nameNeedsBackfill: false, groupKeyVersionID: UUID(),
+                             wrappedContentKeyBase64: "d3JhcA==", optedInAt: Date(timeIntervalSince1970: 1_718_100_000))]
+    }
+}
 #endif

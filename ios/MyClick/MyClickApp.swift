@@ -249,6 +249,13 @@ struct MyClickApp: App {
                 // renders camera-less and the real approve/reject runs against succeeding fakes. Gated
                 // by `-OptInApprovalsRig`.
                 OptInApprovalsRig()
+            } else if WhoIsInRig.isActive {
+                // The "WHO'S IN" rig (Clicks UX wave-2 #4/#6): mounts the REAL ClickMembersSection +
+                // ClickRecognisedPeopleSection side by side for an admin viewer, seeded by fakes, so the
+                // distinct "Members" (accounts, with rights tags + the admin toggle) and "Recognised
+                // people" (opted-in persons) lists render camera-less (migrations 0027/0028 live on the
+                // Supabase staging branch). Gated by `-WhoIsInRig`.
+                WhoIsInRig()
             } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {
                 // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
                 // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.
