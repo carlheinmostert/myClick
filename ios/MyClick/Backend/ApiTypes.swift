@@ -390,9 +390,12 @@ struct PeekInviteRow: Decodable, Sendable {
     let clickCategory: ClickCategory
     let memberCount: Int
     /// The INVITER's display name as BASE64 CIPHERTEXT (sealed under the Click group key, migration
-    /// 0027), or `nil` if the inviter attached no name. The previewer holds the group key from the
-    /// invite link (ADR-0011), so they CAN decrypt this (unlike the Click name, which stays the
-    /// placeholder for a non-member) — the invitee sees who invited them before joining.
+    /// 0027), or `nil` if the inviter attached no name. NOTE: the invite link does NOT carry the group
+    /// key (it carries only the token), so a non-member previewer holds NO group key and CANNOT decrypt
+    /// this — the preview deliberately ignores it. The invitee instead reads the inviter name (and Click
+    /// name) from the link's own cleartext params (`InviteLinks`, server-blind). This ciphertext is
+    /// retained for a post-admission / future link-payload mechanism; it is inert at preview time (see
+    /// PROTOCOL.md §5 and `JoinViewModel`). Do NOT wire a preview decrypt against it — it always fails closed.
     let inviterNameCiphertextBase64: String?
     /// The INVITER's identity PUBLIC key as base64 (public by construction, migration 0027), or `nil`
     /// if the inviter has not published one. This is the joiner's WRAP TARGET: at join the joiner
