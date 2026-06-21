@@ -275,6 +275,16 @@ final class ApiClient {
         try await callTable("fetch_roster_ciphertext", params: FetchClickParams(clickID: clickID))
     }
 
+    /// List a Click's APPROVED recognised PEOPLE — the opted-in persons (distinct from members/
+    /// accounts), for the member-facing "Recognised people" list (Clicks UX wave-2 #6, migration
+    /// 0028). Member-gated server-side (a non-member gets an empty list). Each row carries the
+    /// person's display name as BASE64 CIPHERTEXT (sealed under the person's content key) plus the
+    /// `.group` content-key wrap + its version a member decrypts the name with on-device — the server
+    /// returns no readable name. A table-returning RPC.
+    func listClickRecognisedPeople(clickID: UUID) async throws -> [RecognisedPersonRow] {
+        try await callTable("list_click_recognised_people", params: FetchClickParams(clickID: clickID))
+    }
+
     // MARK: - Family 1 remainder: account data export (data-model.md §7.2)
 
     /// Export the caller's full data subject record (POPIA/GDPR). Self-scoped; no params.

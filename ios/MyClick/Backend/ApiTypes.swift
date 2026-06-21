@@ -1277,6 +1277,43 @@ struct PendingApprovalRow: Decodable, Sendable, Equatable {
     }
 }
 
+/// One row of `list_click_recognised_people` (migration 0028) — an APPROVED recognised PERSON in a
+/// Click (the opted-in persons, DISTINCT from members/accounts). Member-gated. The display name is
+/// returned as BASE64 CIPHERTEXT (sealed under the person's content key, 0020) — never plaintext — plus
+/// the `.group` content-key wrap + its version a member uses to recover the content key (a member holds
+/// the Click group key) and open the name on-device. Same wrap-carrying shape as `PendingApprovalRow`,
+/// for the approved roster rather than the pending queue. `Equatable` so the model's state is `Equatable`
+/// for the view; `Identifiable` via `personID` so a row drops straight into a `ForEach`.
+struct RecognisedPersonRow: Decodable, Sendable, Identifiable, Equatable {
+    let personID: UUID
+    /// The person's display name as BASE64 CIPHERTEXT (sealed under the person's content key, 0020), or
+    /// `nil` for an unconverted legacy row. A member decrypts it via the Click group key (recover the
+    /// content key from `wrappedContentKeyBase64`, then open the name); the server returns no readable
+    /// name. A `nil`/undecryptable name fails closed to a neutral placeholder (never a leaked name).
+    let displayNameCiphertextBase64: String?
+    /// Derived: the person name has no ciphertext yet (a legacy plaintext row).
+    let nameNeedsBackfill: Bool
+    /// The Click group-key version the content key is wrapped under — the member holds it. `nil` only
+    /// for a malformed partial opt-in (no `.group` wrap); the member then fails closed.
+    let groupKeyVersionID: UUID?
+    /// The person's content key wrapped under that group-key version (the `.group` wrap the guardian
+    /// wrote at opt-in), base64. A member unwraps it with the held group key to recover the content key,
+    /// then opens the name. `nil` for a malformed partial opt-in.
+    let wrappedContentKeyBase64: String?
+    let optedInAt: Date
+
+    var id: UUID { personID }
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "person_id"
+        case displayNameCiphertextBase64 = "display_name_ciphertext"
+        case nameNeedsBackfill = "name_needs_backfill"
+        case groupKeyVersionID = "group_key_version_id"
+        case wrappedContentKeyBase64 = "wrapped_content_key"
+        case optedInAt = "opted_in_at"
+    }
+}
+
 /// One row of `fetch_audit_log` (0011). The audit feed is plaintext metadata only — no
 /// biometric content — gated to Click admins. `detail` is opaque jsonb.
 struct AuditLogRow: Decodable, Sendable {

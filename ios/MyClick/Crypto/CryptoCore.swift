@@ -383,6 +383,34 @@ final class CryptoCore {
         return name
     }
 
+    /// Open the display name of an APPROVED recognised person in a Click's roster — the decrypt-on-read
+    /// path for the "Recognised people" member-facing list (Clicks UX wave-2 #6, migration 0028). A
+    /// recognised person is anyone opted INTO the Click (often, but not always, a child); the list read
+    /// returns, per person, their `display_name_ciphertext` PLUS the `.group` content-key wrap
+    /// (`wrappedContentKey`) + its `groupKeyVersionID`. The viewer is a Click MEMBER, so holds that
+    /// group key: this is the EXACT same recovery as the pending-approval queue — recover the held key
+    /// for the named version, unwrap the content key, open the name under it — so it delegates to
+    /// `openPendingApprovalName`. Exactly the audience entitled to recognise the person (every member)
+    /// can read the name; the server, neither.
+    ///
+    /// Returns `nil` (FAIL-CLOSED, spec §5.6 / CLAUDE.md decrypt discipline) whenever the name can't be
+    /// decrypted: the viewer holds no key for that version, the wrap won't open, the ciphertext is
+    /// tampered (AES-GCM is authenticated), or there's no ciphertext/wrap (an unconverted legacy person).
+    /// The row then shows a neutral placeholder rather than a wrong/leaked name. Throws only
+    /// `notBootstrapped` (the identity key isn't established — fail loud).
+    func openRecognisedPersonName(
+        nameCiphertext: Data?,
+        wrappedContentKey: Data?,
+        groupKeyVersionID: UUID?,
+        inClick clickID: UUID
+    ) async throws -> String? {
+        try await openPendingApprovalName(
+            nameCiphertext: nameCiphertext,
+            wrappedContentKey: wrappedContentKey,
+            groupKeyVersionID: groupKeyVersionID,
+            inClick: clickID)
+    }
+
     // MARK: - Click name under the group key (E2EE at rest — follow-on sweep)
 
     /// Seal a Click's name under a group key already in hand — the create-flow encrypt-on-write path
