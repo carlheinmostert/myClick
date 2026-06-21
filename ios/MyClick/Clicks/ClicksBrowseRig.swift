@@ -18,6 +18,9 @@ struct ClicksBrowseRig: View {
     // Stable ids so the seeded exposure rows reference the SAME Clicks the list renders.
     private static let schoolID = UUID()
     private static let peerID = UUID()
+    // A Click the rig account has only ASKED to join (state `pending`) — renders in the new
+    // "Awaiting approval" section as a non-openable row. No group key, so its name stays the id-stub.
+    private static let pendingID = UUID()
     // Stable person ids so the rig can map them to names via a local-name closure (names are E2EE
     // at rest — migration 0020 — so the seeded rows carry no plaintext; the model resolves names
     // from the local-name seam, which the rig fills directly with no backend).
@@ -29,7 +32,7 @@ struct ClicksBrowseRig: View {
     private static let clickNames: [UUID: String] = [schoolID: "Greenfield 3B", peerID: "Saturday football"]
 
     @StateObject private var model = ClicksListModel(
-        api: FakeBrowseApi(schoolID: schoolID, peerID: peerID),
+        api: FakeBrowseApi(schoolID: schoolID, peerID: peerID, pendingID: pendingID),
         decryptName: { row in clickNames[row.clickID] })
     @StateObject private var exposure = PeopleExposureModel(
         api: FakeExposureApi(schoolID: schoolID, peerID: peerID, miaID: miaID, leoID: leoID),
@@ -55,7 +58,10 @@ struct ClicksBrowseRig: View {
 private final class FakeBrowseApi: ClicksReadApi, @unchecked Sendable {
     let schoolID: UUID
     let peerID: UUID
-    init(schoolID: UUID, peerID: UUID) { self.schoolID = schoolID; self.peerID = peerID }
+    let pendingID: UUID
+    init(schoolID: UUID, peerID: UUID, pendingID: UUID) {
+        self.schoolID = schoolID; self.peerID = peerID; self.pendingID = pendingID
+    }
 
     func listMyClicks() async throws -> [MyClickRow] {
         // Click names are E2EE at rest (migration 0023); the read carries no plaintext. The family
@@ -68,6 +74,11 @@ private final class FakeBrowseApi: ClicksReadApi, @unchecked Sendable {
                        canCapture: false, isAdmin: true, state: .active, memberCount: 27),
             MyClickRow(clickID: peerID, nameCiphertextBase64: "Y2lwaGVy", nameNeedsBackfill: false, category: .peer,
                        canCapture: true, isAdmin: false, state: .active, memberCount: 9),
+            // A PENDING request: the rig account asked to join but isn't admitted, so it holds no group
+            // key. There is no decrypt closure entry for it — the model serves the neutral id-stub and
+            // the view renders it under "Awaiting approval" as a non-openable row.
+            MyClickRow(clickID: pendingID, nameCiphertextBase64: nil, nameNeedsBackfill: true, category: .school,
+                       canCapture: false, isAdmin: false, state: .pending, memberCount: 12),
         ]
     }
 }

@@ -43,13 +43,16 @@ struct ClicksListView: View {
     }
     #endif
 
-    /// The Clicks shown as manageable rows: the caller's REAL Clicks only. The family Click is
+    /// The openable rows: the caller's REAL Clicks they are an ACTIVE member of. The family Click is
     /// implicit plumbing (it is just the crypto recognition home — enrolment already auto-adds people
-    /// to it), so it is never a manageable row here (item 2). Filtered in one place so the count,
-    /// the rows, and the empty state all agree.
-    private var visibleClicks: [MyClickRow] {
-        model.clicks.filter { $0.category != .family }
-    }
+    /// to it), so it is never a manageable row here (item 2). The model owns the active/pending split
+    /// so the count, the rows, and the empty state all agree.
+    private var activeClicks: [MyClickRow] { model.activeClicks }
+
+    /// The "Awaiting approval" rows: REAL Clicks the caller has only ASKED to join (state `pending`).
+    /// These are NON-OPENABLE — the caller holds no group key, so opening the detail would error or
+    /// show a locked screen. They appear so you can see you applied (Carl's feedback #2).
+    private var pendingClicks: [MyClickRow] { model.pendingClicks }
 
     var body: some View {
         List {
@@ -67,13 +70,13 @@ struct ClicksListView: View {
             }
 
             Section {
-                if visibleClicks.isEmpty {
+                if activeClicks.isEmpty && pendingClicks.isEmpty {
                     // Honest empty state — does NOT promise camera behaviour this slice doesn't deliver.
                     // (The family Click isn't counted here — it's implicit plumbing, not a circle to manage.)
                     Text("No Clicks yet. Add a class or school Click to start a shared circle.")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(visibleClicks) { row in
+                    ForEach(activeClicks) { row in
                         NavigationLink {
                             // The Click name is E2EE at rest (migration 0023); the list model resolves
                             // it on-device. Hand the DECRYPTED name to the detail screen so its rename
@@ -91,6 +94,24 @@ struct ClicksListView: View {
                 // Surface a load error here as a non-blocking secondary line (fail loud, don't blank).
                 if let errorMessage = model.errorMessage {
                     Text(errorMessage)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            // AWAITING APPROVAL — Clicks you asked to join but an admin hasn't let you in yet
+            // (Carl's feedback #2). Its own section so the "Waiting" copy reads as a group, not a stray
+            // row. Each row is NON-OPENABLE: a plain (non-NavigationLink) row, so a tap goes nowhere and
+            // no member-only RPC is ever called for a Click you hold no key to. Omitted entirely when
+            // you have no pending requests, so it never adds noise.
+            if !pendingClicks.isEmpty {
+                Section {
+                    ForEach(pendingClicks) { row in
+                        pendingClickRow(row)
+                    }
+                } header: {
+                    Text("Awaiting approval")
+                } footer: {
+                    Text("You've asked to join these. We'll open them once an admin lets you in.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -135,6 +156,37 @@ struct ClicksListView: View {
             }
             myPeoplePills(forClick: row.clickID)
         }
+    }
+
+    /// A pending ("Awaiting approval") row: a Click you've asked to join but aren't admitted to yet.
+    /// Deliberately NOT a `NavigationLink` — you hold no group key, so the detail screen would be empty
+    /// or error. Instead the row shows the neutral id-stub name (you can't see the real name as a
+    /// non-member — fail-closed), an "Awaiting approval" marker (text/weight, not colour, matching the
+    /// "Admin" marker house style), the category, and a calm one-liner so it reads as "you applied,
+    /// you're waiting", not "this is broken". It calls no member-only RPC and pushes nothing.
+    @ViewBuilder private func pendingClickRow(_ row: MyClickRow) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                // The model serves the neutral `Click <id-stub>` for a pending Click (no group key to
+                // decrypt the real name) — never a real name, never another person's name.
+                Text(model.displayName(forClick: row.clickID) ?? "")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                Text("Awaiting approval")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .overlay(Capsule().stroke(.secondary, lineWidth: 1))
+            }
+            Text("\(ClickDetailView.categoryLabel(row.category)) · waiting for an admin to let you in")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        // No tap target, no chevron — this row goes nowhere on purpose. An accessible trait tells
+        // VoiceOver it's a static status row, not a button.
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("pending-click-\(row.clickID.uuidString)")
+        .accessibilityHint("Awaiting approval. You'll be able to open this Click once an admin lets you in.")
     }
 
     /// Item 5: the caller's own people opted into THIS Click, as pills (name + in/pending). A calm
