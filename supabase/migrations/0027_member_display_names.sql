@@ -342,24 +342,31 @@ comment on function public.create_invite(uuid, timestamptz, text) is
     'data-model.md §7.4 / §9.6 — mints a durable, revocable invite (is_admin-gated); returns the invite id as the shareable token. Now also stores inviter_name_ciphertext (base64 of the inviter''s name sealed under the Click group key, decoded in-SQL), so the invitee can see who invited them in the preview. The name param defaults to NULL so existing 2-arg callers compile.';
 
 -- ===========================================================================
--- 8. peek_invite — EXTEND to return the inviter name ciphertext.
+-- 8. peek_invite — EXTEND to return the inviter name ciphertext + the inviter pubkey.
 -- ===========================================================================
 --
--- The return type changes (adds inviter_name_ciphertext), so the old function is dropped first. The
--- previewer is NOT a member, so cannot decrypt the CLICK name (it stays the non-PII placeholder +
--- ciphertext, per 0023/0024) — but they DO hold the group key from the invite link (ADR-0011), so
--- they CAN decrypt the inviter name. No is_member guard (a live token is the auth, unchanged).
+-- The return type changes, so the old function is dropped first. BUILDS ON migration 0024's shape (the
+-- latest peek_invite): the CLICK name stays the DERIVED non-PII 'Click <id-stub>' placeholder and the
+-- Click NAME CIPHERTEXT is deliberately NOT returned (0024 closed that — it is useless without the
+-- group key and only widens the surface). This migration ADDS exactly two columns:
+--   * inviter_name_ciphertext — base64 of the inviter name sealed under the Click group key. Per the
+--     §3.4 design the invitee holds the group key from the invite link (ADR-0011) and decrypts it;
+--     where the link does not yet carry the key, the previewer fails closed (no inviter name) — no leak.
+--   * inviter_identity_pubkey — the inviter's identity PUBLIC key (public by construction, §5.1). This
+--     is the joiner's WRAP TARGET: at join the joiner ECIES-seals their pending name under it
+--     (set_pending_name) so the admitting admin (the inviter, in beta) reads who they're admitting. It
+--     makes the pubkey available WITHOUT a link-format change (the §3.4 design has it ride the link).
+-- No is_member guard (a live token is the auth, unchanged from 0016/0024).
 drop function if exists public.peek_invite(text);
 
 create or replace function public.peek_invite(p_invite_token text)
 returns table (
     click_id                 uuid,
-    click_name_placeholder   text,  -- the non-PII 'Click <id-stub>' placeholder (previewer is not a member)
-    click_name_ciphertext    text,  -- base64 of the sealed Click name (decryptable only AFTER joining + admission)
+    click_name_placeholder   text,  -- DERIVED non-PII 'Click <id-stub>' (never c.name; the previewer is not a member) — per 0024
     click_category           public.click_category,
     member_count             integer,
-    inviter_name_ciphertext  text,  -- base64 of the inviter name sealed under the group key (decryptable from the link)
-    inviter_identity_pubkey  text   -- base64 of the inviter's identity PUBLIC key (public by construction; the joiner's wrap target for the pending name)
+    inviter_name_ciphertext  text,  -- base64 of the inviter name sealed under the group key (decryptable from the link, ADR-0011)
+    inviter_identity_pubkey  text   -- base64 of the inviter's identity PUBLIC key (public by construction; the joiner's wrap target)
 )
 language sql
 stable
@@ -367,22 +374,17 @@ security definer
 set search_path = ''
 as $$
     -- No is_member guard: the invitee is not a member yet. A valid, live, unrevoked, not-used-up
-    -- invite token IS the authorisation (unchanged from 0016/0023). Returns no rows when the token is
-    -- invalid. The CLICK name stays placeholder + ciphertext (the previewer is not a member); the
-    -- INVITER name ciphertext is returned because the invitee holds the group key from the link. The
-    -- INVITER's identity PUBLIC key is also returned (public by construction, §5.1) — it is the
-    -- joiner's wrap target: at join the joiner ECIES-seals their pending name under it (set_pending_name)
-    -- so the admitting admin (the inviter, in beta) can read who they're admitting. (This makes the
-    -- pubkey available without a link-format change; the §3.4 design has it ride the link, ADR-0011.)
-    select c.id                                          as click_id,
-           c.name                                        as click_name_placeholder,
-           encode(c.name_ciphertext, 'base64')           as click_name_ciphertext,
-           c.category                                    as click_category,
+    -- invite token IS the authorisation. Returns no rows when the token is invalid. The CLICK name is
+    -- the DERIVED non-PII id-stub (0024 — never c.name, never the ciphertext). The INVITER name
+    -- ciphertext + the inviter's identity PUBLIC key are added (see header).
+    select c.id                                                          as click_id,
+           'Click ' || substr(replace(c.id::text, '-', ''), 1, 4)        as click_name_placeholder,
+           c.category                                                    as click_category,
            (select count(*)::integer
               from public.membership m
-             where m.click_id = c.id and m.state = 'active') as member_count,
-           encode(i.inviter_name_ciphertext, 'base64')   as inviter_name_ciphertext,
-           encode(a.identity_public_key, 'base64')       as inviter_identity_pubkey
+             where m.click_id = c.id and m.state = 'active')             as member_count,
+           encode(i.inviter_name_ciphertext, 'base64')                   as inviter_name_ciphertext,
+           encode(a.identity_public_key, 'base64')                       as inviter_identity_pubkey
     from public.invite i
     join public.click c on c.id = i.click_id
     join public.account a on a.id = i.created_by
@@ -394,7 +396,7 @@ as $$
 $$;
 
 comment on function public.peek_invite(text) is
-    'data-model.md §7.4 / §9.6 — previews an invite before joining. The CLICK name stays the non-PII placeholder + ciphertext (the previewer is not a member). The INVITER name is returned as base64 ciphertext (sealed under the group key, decryptable with the group key carried in the invite link, ADR-0011), so the invitee sees who invited them. The inviter''s identity PUBLIC key (public by construction) is returned as the joiner''s wrap target for the ECIES-sealed pending name (set_pending_name). An invalid/expired/revoked token yields no rows.';
+    'data-model.md §7.4 / §9.6 — previews an invite before joining. The CLICK name stays the DERIVED non-PII ''Click <id-stub>'' placeholder (0024 — never c.name, never the Click-name ciphertext, which is useless to a non-member). Adds the INVITER name as base64 ciphertext (sealed under the group key, decryptable with the group key carried in the invite link, ADR-0011) so the invitee sees who invited them, and the inviter''s identity PUBLIC key (public by construction) as the joiner''s wrap target for the ECIES-sealed pending name (set_pending_name). An invalid/expired/revoked token yields no rows.';
 
 -- ===========================================================================
 -- 9. EXECUTE grants — authenticated only; revoke public + anon (match 0016/0017/0023 style).
