@@ -32,6 +32,11 @@ protocol KeyDistributionApi {
     func fetchMyGroupKeyWraps(clickID: UUID) async throws -> [GroupKeyWrapRow]
     func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextRow]
     func fetchAccountPubkey(accountID: UUID) async throws -> String?
+
+    /// Fetch an OWNED person's `vault_key` content-key wrap, base64, or `nil` when none exists
+    /// (migration 0029). The home-Click-independent recovery seam: the vault key always opens this
+    /// wrap, so a stale/duplicate home Click can't block a name/age-band re-seal. Guardian-gated.
+    func fetchMyPersonVaultWrap(personID: UUID) async throws -> String?
 }
 
 /// `ApiClient` already implements every one of these — this just names the conformance so

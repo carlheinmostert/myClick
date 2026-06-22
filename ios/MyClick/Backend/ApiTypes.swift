@@ -1101,6 +1101,16 @@ struct FetchAccountPubkeyParams: Encodable, Sendable {
     }
 }
 
+/// Params for `fetch_my_person_vault_wrap` (0029) — the owned person whose vault-key content-key
+/// wrap to read back for home-Click-independent content-key recovery (the name/age-band backfill).
+struct FetchMyPersonVaultWrapParams: Encodable, Sendable {
+    var personID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+    }
+}
+
 // MARK: - Family 7: licences and billing (0010)
 
 struct SyncSubscriptionParams: Encodable, Sendable {

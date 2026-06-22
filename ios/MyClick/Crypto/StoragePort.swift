@@ -146,6 +146,15 @@ protocol StoragePort {
     /// (is_member-gated; secrecy beyond membership is crypto-gated, not access-gated). Opaque
     /// bytes — the member decrypts on-device with the held group key of the matching version.
     func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextEntry]
+
+    /// Fetch an OWNED person's `vault_key` content-key wrap — the HOME-CLICK-INDEPENDENT recovery
+    /// seam (migration 0029, PROTOCOL.md §4.2 / §6.3). The owner always holds this wrap (written at
+    /// enrolment) and the account's vault key always opens it, so the content key can be recovered
+    /// WITHOUT a Click's group key — which is what lets a name/age-band re-seal succeed even when the
+    /// account's home (family) Click is stale/duplicate/empty (issue #337). Maps to
+    /// `fetch_my_person_vault_wrap` (is_guardian-gated). Opaque bytes; `nil` when the person has no
+    /// vault wrap (an unconverted/foreign row) → the caller falls back to the group-key path.
+    func fetchMyPersonVaultWrap(personID: UUID) async throws -> Data?
 }
 
 /// The concrete Storage Port: implements the abstract port by calling the family-6 RPCs
@@ -320,5 +329,13 @@ struct ApiClientStoragePort: StoragePort {
                 groupKeyVersionID: row.groupKeyVersionID,
                 wrappedContentKey: Self.decodeServerBase64(row.wrappedContentKeyBase64) ?? Data())
         }
+    }
+
+    func fetchMyPersonVaultWrap(personID: UUID) async throws -> Data? {
+        // `nil` (no vault wrap → caller falls back to the group-key path) is distinct from an empty
+        // Data; decode only a present base64 string. The same `.ignoreUnknownCharacters` discipline
+        // as every other server-base64 read (Postgres `encode(bytea,'base64')` inserts newlines).
+        guard let base64 = try await api.fetchMyPersonVaultWrap(personID: personID) else { return nil }
+        return Self.decodeServerBase64(base64)
     }
 }

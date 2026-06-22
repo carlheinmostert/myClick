@@ -510,6 +510,17 @@ final class ApiClient {
         ).execute().value
     }
 
+    /// Fetch an OWNED person's `vault_key` content-key wrap (migration 0029) — the home-Click-
+    /// independent content-key recovery seam the name/age-band backfill uses. Returns base64 of the
+    /// opaque wrap bytes, or `nil` when the person has no vault wrap (an unconverted/foreign row).
+    /// Guardian-gated server-side: only the owner / a guardian may read back their own person's wrap.
+    func fetchMyPersonVaultWrap(personID: UUID) async throws -> String? {
+        try await client.rpc(
+            "fetch_my_person_vault_wrap",
+            params: FetchMyPersonVaultWrapParams(personID: personID)
+        ).execute().value
+    }
+
     // MARK: - Family 7: licences and billing (data-model.md §7.8)
 
     /// Reconcile a subscription from the billing provider (e.g. an Apple IAP receipt).

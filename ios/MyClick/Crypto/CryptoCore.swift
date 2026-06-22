@@ -213,9 +213,7 @@ final class CryptoCore {
     /// the Click roster under any held version — so a rename that cannot be sealed aborts rather
     /// than sending a plaintext name. Returns the base64-ready name ciphertext.
     func sealDisplayName(_ name: String, forOwnedPerson personID: UUID, inClick clickID: UUID) async throws -> Data {
-        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
-        let contentKey = try await groupKeyService().recoverContentKey(
-            personID: personID, fromClick: clickID, identity: identityKey)
+        let contentKey = try await recoverOwnedContentKeyVaultFirst(personID: personID, homeClick: clickID)
         return try vaultCrypto().sealField(Data(name.utf8), with: contentKey)
     }
 
@@ -234,10 +232,52 @@ final class CryptoCore {
     /// Click roster under any held version — so an age-band write that cannot be sealed aborts rather
     /// than sending a plaintext enum. Returns the base64-ready age-band ciphertext.
     func sealAgeBand(_ ageBand: AgeBand, forOwnedPerson personID: UUID, inClick clickID: UUID) async throws -> Data {
-        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
-        let contentKey = try await groupKeyService().recoverContentKey(
-            personID: personID, fromClick: clickID, identity: identityKey)
+        let contentKey = try await recoverOwnedContentKeyVaultFirst(personID: personID, homeClick: clickID)
         return try vaultCrypto().sealField(Data(ageBand.rawValue.utf8), with: contentKey)
+    }
+
+    /// Recover an OWNED person's content key — VAULT-FIRST, with the home-Click group-key path as a
+    /// fallback (the robust recovery the lazy-migration name/age-band backfill + rename use; spec §6.3
+    /// "one embedding, many locks").
+    ///
+    /// **Why vault-first.** An owned person always has a `content_key_wrap` with
+    /// `wrapped_under = 'vault_key'` (the owner's self-access wrap, written at enrolment, §4.1 step 7).
+    /// The vault key is per-account, escrowed in iCloud Keychain (§3.1/§10), and is home-Click-
+    /// INDEPENDENT — always available to the owner. Recovering the content key from THIS wrap (the same
+    /// key + the same unwrap that opens the owner's own embeddings and age band) sidesteps a whole class
+    /// of failure: when the account's home (family) Click is stale / duplicate / empty (issue #337 left a
+    /// leftover duplicate family Click that holds NO `.group` wrap for the person), the old group-key-only
+    /// recovery threw `contentKeyNotRecovered`, the re-seal threw, and the name was never sealed. The
+    /// vault wrap ignores the duplicate Click entirely. It recovers the IDENTICAL content key — never
+    /// re-minted — so the vault + every group wrap keep opening the name once it's sealed.
+    ///
+    /// **Fallback, not a replacement.** If the vault wrap is somehow absent (an old row that predates the
+    /// vault wrap, or a foreign person `fetch_my_person_vault_wrap` returns nil for), fall back to the
+    /// pre-existing home-Click group-key recovery — so this is strictly MORE robust than before and the
+    /// normal single-account user (who also has the vault wrap) is unaffected.
+    ///
+    /// **Fail loud, never silently key-less.** Throws `notBootstrapped` if the identity/vault key isn't
+    /// established (never a fresh key), and — when BOTH paths fail — propagates
+    /// `GroupKeyService.RecoveryError.contentKeyNotRecovered`, so a re-seal that cannot find the content
+    /// key aborts rather than sending a plaintext name/age band (spec §5.6). A vault-wrap read failure
+    /// (transport) does NOT mask the group-key fallback: the read error is caught and the group path runs.
+    private func recoverOwnedContentKeyVaultFirst(personID: UUID, homeClick clickID: UUID) async throws -> SymmetricKey {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        // 1. Vault wrap first — home-Click-independent. A present wrap that opens wins outright. A `nil`
+        //    wrap (no vault wrap on the server) or a transport error falls through to the group path; a
+        //    wrap that fails to OPEN (wrong/tampered) also falls through (fail-closed on the vault path).
+        //    `try?` on the `Data?`-returning read flattens to `Data?`, so one binding unwraps both the
+        //    thrown error and the "no wrap" case.
+        if let vaultWrap = try? await storagePort.fetchMyPersonVaultWrap(personID: personID),
+           let contentKey = try? vaultCrypto().unwrapContentKeyFromVault(vaultWrap) {
+            return contentKey
+        }
+        // 2. Fallback: the pre-existing home-Click group-key recovery. Throws
+        //    `contentKeyNotRecovered` if the person isn't in the home Click roster under any held
+        //    version — which, combined with the vault path above failing, is the genuine "no key
+        //    anywhere" case, surfaced loudly (never a plaintext fallback).
+        return try await groupKeyService().recoverContentKey(
+            personID: personID, fromClick: clickID, identity: identityKey)
     }
 
     /// The newest Click group-key version this account currently holds for `clickID`, or `nil`

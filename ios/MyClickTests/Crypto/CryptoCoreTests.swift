@@ -197,6 +197,142 @@ final class CryptoCoreTests: XCTestCase {
         return try XCTUnwrap(Data(base64Encoded: wrap))
     }
 
+    // MARK: - FIX A: vault-first content-key recovery for the name/age-band re-seal (issue #337)
+
+    /// THE BUG (issue #337). The name/age-band backfill re-seals a person's name under their content
+    /// key, recovered for years ONLY via the home (family) Click's `.group` wrap. When the account's
+    /// home Click is the STALE / DUPLICATE one that holds NO `.group` wrap for the person (the person's
+    /// group wrap lives under the OTHER family Click), the old group-key-only recovery threw
+    /// `contentKeyNotRecovered`, the re-seal threw, and the name was never sealed — "name not set yet"
+    /// forever.
+    ///
+    /// THE FIX. `sealDisplayName` now recovers the content key VAULT-FIRST: an owned person always has a
+    /// `vault_key` content-key wrap (written at enrolment), and the account's vault key always opens it —
+    /// home-Click-INDEPENDENT. So even when the passed home Click holds no group wrap, the name re-seals,
+    /// under the IDENTICAL content key (it round-trips back under the vault wrap's content key).
+    func test_sealDisplayName_recoversViaVaultWrap_whenHomeClickHasNoGroupWrap() async throws {
+        let api = StatefulKeyDistributionApi()
+        let (core, idStore, vaultStore) = makeCore(api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        // Enrol an owned person under the vault ONLY — this writes the `vault_key` wrap and the
+        // embeddings, but NO `.group` wrap (the person is not opted into any Click). This is exactly the
+        // dup-family situation: the home Click the backfill passes holds no group wrap for this person.
+        let personID = UUID()
+        let templates = [Data("FACE-0".utf8), Data("FACE-1".utf8)]
+        try await core.enrolOwnedPerson(personID: personID, templates: templates, modelVersion: "mfn-v1")
+
+        // The stale/duplicate home family Click — it exists, but holds NO `.group` wrap for this person.
+        let staleHomeClickID = UUID()
+
+        // The OLD path (group-key recovery against this home Click) would throw; the vault-first path
+        // succeeds and seals the name.
+        let nameCiphertext = try await core.sealDisplayName("Lauren", forOwnedPerson: personID, inClick: staleHomeClickID)
+        XCTAssertFalse(nameCiphertext.isEmpty)
+        XCTAssertNil(nameCiphertext.range(of: Data("Lauren".utf8)),
+                     "the plaintext name never appears in the ciphertext")
+
+        // The sealed name decrypts back under the content key recovered from the VAULT wrap — proving
+        // it was sealed under the person's existing content key, never a re-minted one.
+        let vaultWrap = try await firstVaultWrap(api: api, personID: personID)
+        let contentKey = try core.vaultCrypto().unwrapContentKeyFromVault(vaultWrap)
+        let opened = String(data: try core.vaultCrypto().openField(nameCiphertext, with: contentKey), encoding: .utf8)
+        XCTAssertEqual(opened, "Lauren", "the name re-seals under the person's existing (vault-recovered) content key")
+    }
+
+    /// The age-band sibling shares the same vault-first recovery helper: `sealAgeBand` also seals via the
+    /// vault wrap when the home Click holds no group wrap (the exact mirror of the name test above).
+    func test_sealAgeBand_recoversViaVaultWrap_whenHomeClickHasNoGroupWrap() async throws {
+        let api = StatefulKeyDistributionApi()
+        let (core, idStore, vaultStore) = makeCore(api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let personID = UUID()
+        try await core.enrolOwnedPerson(personID: personID, templates: [Data("FACE".utf8)], modelVersion: "mfn-v1")
+        let staleHomeClickID = UUID()
+
+        let ageCiphertext = try await core.sealAgeBand(.child, forOwnedPerson: personID, inClick: staleHomeClickID)
+        let vaultWrap = try await firstVaultWrap(api: api, personID: personID)
+        let contentKey = try core.vaultCrypto().unwrapContentKeyFromVault(vaultWrap)
+        let label = String(data: try core.vaultCrypto().openField(ageCiphertext, with: contentKey), encoding: .utf8)
+        XCTAssertEqual(label, AgeBand.child.rawValue, "the age band re-seals under the vault-recovered content key")
+    }
+
+    /// FALLBACK, not a replacement: when the vault wrap is somehow ABSENT (an old row that predates the
+    /// vault wrap, or a foreign person the read returns nil for), `sealDisplayName` falls back to the
+    /// pre-existing home-Click GROUP-KEY recovery — so the seam is strictly MORE robust than before, and
+    /// the normal opted-in person still re-seals via the group key. Here the person IS opted into the
+    /// home Click (a real `.group` wrap), but the vault wrap is cleared — proving the group path is still
+    /// reached and recovers the identical content key.
+    func test_sealDisplayName_fallsBackToGroupKey_whenVaultWrapAbsent() async throws {
+        let api = StatefulKeyDistributionApi()
+        let (core, idStore, vaultStore) = makeCore(api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        // Enrol the person, then opt them into a home Click THIS account is a member of (so a `.group`
+        // wrap + a held group key exist for the recovery). The account wraps the group key for ITSELF —
+        // its OWN identity public key — so the core's own held key can later unwrap the roster (the
+        // recovery path the seal uses internally).
+        let personID = UUID()
+        let templates = [Data("FACE-0".utf8)]
+        try await core.enrolOwnedPerson(personID: personID, templates: templates, modelVersion: "mfn-v1")
+        let vaultWrapData = try await firstVaultWrap(api: api, personID: personID)
+
+        // Capture the content key the vault wrap holds NOW (before clearing it) — it is the single
+        // content key for this person, identical no matter which path recovers it ("one embedding, many
+        // locks"). The post-hoc assertion opens the name under it.
+        let contentKey = try core.vaultCrypto().unwrapContentKeyFromVault(vaultWrapData)
+
+        let selfIdentityPub = try core.ownIdentityPublicKey()
+        let selfAccountID = UUID()
+        api.currentAccountID = selfAccountID   // the stateful double reads the roster as this member
+        let homeClickID = UUID()
+        let groupKey = GroupKey.generate()
+        let v1 = try await core.groupKeyService().createAndDistribute(
+            clickID: homeClickID, groupKey: groupKey, members: [(selfAccountID, selfIdentityPub)])
+        api.optins[homeClickID] = [personID]
+        try await core.optInOwnedPerson(
+            personID: personID,
+            vaultWrappedContentKey: vaultWrapData,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey, version: v1.version))
+
+        // Now SIMULATE the vault wrap being absent — the recovery must fall through to the GROUP path
+        // (the core's own held key unwraps the home-Click roster, recovering the same content key).
+        api.clearVaultWrap(personID: personID)
+
+        let nameCiphertext = try await core.sealDisplayName("Mia", forOwnedPerson: personID, inClick: homeClickID)
+        XCTAssertFalse(nameCiphertext.isEmpty)
+        // It decrypts under the person's single content key — proving the group-key fallback recovered
+        // the same key the vault wrap held and sealed the name under it.
+        let opened = String(data: try core.vaultCrypto().openField(nameCiphertext, with: contentKey), encoding: .utf8)
+        XCTAssertEqual(opened, "Mia", "the name re-seals via the group-key fallback when the vault wrap is gone")
+    }
+
+    /// Both paths fail (no vault wrap AND not in any held Click roster) → the re-seal aborts loudly with
+    /// `contentKeyNotRecovered`, NEVER a plaintext fallback (spec §5.6). This is the genuine "no key
+    /// anywhere" case, and it must still throw.
+    func test_sealDisplayName_throwsWhenNeitherPathRecovers() async throws {
+        let api = StatefulKeyDistributionApi()
+        let (core, idStore, vaultStore) = makeCore(api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        // A person that was never enrolled here (no vault wrap) and is in no roster (no group wrap).
+        let unknownPerson = UUID()
+        do {
+            _ = try await core.sealDisplayName("Nobody", forOwnedPerson: unknownPerson, inClick: UUID())
+            XCTFail("expected contentKeyNotRecovered when neither the vault nor the group path recovers")
+        } catch let error as GroupKeyService.RecoveryError {
+            guard case .contentKeyNotRecovered = error else {
+                return XCTFail("unexpected RecoveryError case: \(error)")
+            }
+            // Correct: fail loud, no plaintext fallback.
+        }
+    }
+
     /// The owner can read their whole template set back through the single vault wrap.
     func test_ownerCanDecryptWholeSet_throughTheVault() async throws {
         let mock = MockKeyDistributionApi()

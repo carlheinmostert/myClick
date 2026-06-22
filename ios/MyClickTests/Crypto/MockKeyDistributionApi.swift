@@ -78,4 +78,17 @@ final class MockKeyDistributionApi: KeyDistributionApi {
     func fetchMyGroupKeyWraps(clickID: UUID) async throws -> [GroupKeyWrapRow] { groupKeyRows }
     func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextRow] { rosterRows }
     func fetchAccountPubkey(accountID: UUID) async throws -> String? { pubkeys[accountID] }
+
+    /// Return the person's recorded `vault_key` wrap (base64) from the put-wraps log, or `nil` — so the
+    /// owner-path tests that enrol via this mock can recover the content key the vault-first way. When
+    /// a test wants to force the "no vault wrap → fall back" branch, leave `vaultWrapsEnabled = false`.
+    var vaultWrapsEnabled = true
+    func fetchMyPersonVaultWrap(personID: UUID) async throws -> String? {
+        guard vaultWrapsEnabled else { return nil }
+        return contentKeyWraps
+            .filter { $0.personID == personID }
+            .flatMap { $0.wraps }
+            .last(where: { $0.wrappedUnder == .vaultKey })?
+            .wrappedContentKeyBase64
+    }
 }

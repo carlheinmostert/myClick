@@ -193,6 +193,16 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
     func fetchAccountPubkey(accountID: UUID) async throws -> String? { pubkeys[accountID] }
     var pubkeys: [UUID: String] = [:]
 
+    /// Model `fetch_my_person_vault_wrap` (0029): the owner-private vault wrap recorded at
+    /// `putContentKeyWraps`, returned as base64 (or nil when none). The real RPC is is_guardian-gated;
+    /// this double trusts the caller is the owner (the same simplification the other fetches make for
+    /// `currentAccountID`), since the vault-recovery tests drive it as the owner.
+    func fetchMyPersonVaultWrap(personID: UUID) async throws -> String? { vaultWraps[personID] }
+
+    /// Test mutator: drop a person's vault wrap, to simulate the "vault wrap somehow absent" fallback
+    /// branch (the recovery must then fall back to the home-Click group-key path).
+    func clearVaultWrap(personID: UUID) { vaultWraps[personID] = nil }
+
     /// Test accessor: the owner-private vault wrap stored for a person (base64). The owner
     /// can fetch their own person's vault wrap back; family-6 has no group-less roster fetch,
     /// so the test reads it through the recorded state.
