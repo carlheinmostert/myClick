@@ -28,8 +28,10 @@ enum RosterUnion {
     }
 
     /// The merged union: one `personID -> [templateBlob]` map (de-duped by person, slots collapsed)
-    /// plus the ids of the Clicks that contributed at least one person — the chip set + the
-    /// `.ready(contributing:)` payload.
+    /// plus the ids of every Click whose OWN decrypt yielded at least one opted-in person — the chip
+    /// set + the `.ready(contributing:)` payload. A person opted into several Clicks is de-duped to a
+    /// single entry in `roster` (the matcher never double-counts a face) but credits EACH of those
+    /// Clicks in `contributingClickIDs` (every Click that genuinely contains her shows in the chip).
     struct Merged: Equatable {
         let roster: [UUID: [Data]]
         let contributingClickIDs: [UUID]
@@ -37,32 +39,46 @@ enum RosterUnion {
 
     /// Merge the per-Click contributions into one roster, de-duplicating by person at the slot
     /// level. Two Clicks reaching the same person contribute their templates once; IDENTICAL slots
-    /// (the same template bytes for a person) collapse to a single copy. A Click that contributed at
-    /// least one person is recorded in `contributingClickIDs` (in the order the Clicks were
-    /// supplied), so the chip reports exactly the Clicks whose people are live in the roster.
+    /// (the same template bytes for a person) collapse to a single copy.
+    ///
+    /// ## Contributing-Click attribution is computed BEFORE the cross-Click de-dup
+    ///
+    /// A Click is recorded in `contributingClickIDs` (in the order the Clicks were supplied) iff its
+    /// OWN decrypt yielded at least one opted-in person with at least one real template — judged on
+    /// the Click's own roster, NOT on whether those templates were already added to the merged set by
+    /// an earlier Click. This is the "Recognising here" fix: a person opted into TWO of the
+    /// photographer's Clicks (e.g. a child in both "My family" and a peer Click) genuinely belongs to
+    /// BOTH, so both Clicks must show in the chip — even though the cross-Click de-dup keeps that
+    /// person's templates only once in the roster the matcher consumes. Attribution (the chip) and
+    /// de-dup (the matcher roster) are decoupled: the FIRST is per-Click yield, the SECOND collapses
+    /// duplicates. A Click whose decrypt yielded nobody (or only empty blob lists — nothing to
+    /// recognise) is NOT a contributor, unchanged.
     static func merge(_ contributions: [ClickContribution]) -> Merged {
         // personID -> ordered, de-duplicated template blobs (slot-level collapse).
         var byPerson: [UUID: [Data]] = [:]
         // personID -> the set of blobs already seen, so an identical slot reached through a second
-        // Click is not appended twice.
+        // Click is not appended twice. This de-dups the MATCHER roster only — it does NOT gate the
+        // contributing-Click attribution below (which is per-Click yield).
         var seenSlots: [UUID: Set<Data>] = [:]
         var contributing: [UUID] = []
 
         for contribution in contributions {
-            var thisClickContributed = false
+            // (a) Does THIS Click contribute to the chip? Judged on its OWN decrypt yield — at least
+            //     one person carrying at least one real template — BEFORE the cross-Click de-dup. A
+            //     person also present in an earlier Click does NOT disqualify this Click: she is a
+            //     recognised person of THIS Click too, so this Click belongs in "Recognising here."
+            let thisClickContributed = contribution.roster.values.contains { !$0.isEmpty }
+            if thisClickContributed { contributing.append(contribution.clickID) }
+
+            // (b) Merge this Click's templates into the de-duped matcher roster (slot-level collapse):
+            //     the same template bytes for a person, reached through two Clicks, is one template.
             for (personID, blobs) in contribution.roster {
                 for blob in blobs {
-                    // Collapse identical slots: the same template bytes for a person, reached through
-                    // two Clicks, is one template.
                     if seenSlots[personID, default: []].contains(blob) { continue }
                     seenSlots[personID, default: []].insert(blob)
                     byPerson[personID, default: []].append(blob)
-                    thisClickContributed = true
                 }
-                // A person with an EMPTY blob list still does not count as a contribution (nothing to
-                // recognise), so `thisClickContributed` only flips when a real template was added.
             }
-            if thisClickContributed { contributing.append(contribution.clickID) }
         }
 
         return Merged(roster: byPerson, contributingClickIDs: contributing)
