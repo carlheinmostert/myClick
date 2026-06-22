@@ -1,0 +1,56 @@
+-- 0032_privacy_review_acl_and_consent_csv.sql
+--
+-- PRE-PRODUCTION PRIVACY REVIEW — two SHOULD-FIX items closed before the
+-- staging -> main promotion. Both are SQL-only.
+--
+-- ---------------------------------------------------------------------------
+-- FIX 3a — restate the create_account ACL lost in migration 0018.
+-- ---------------------------------------------------------------------------
+-- 0006 created create_account(text, bytea) and locked it down: revoke execute
+-- from public + anon, grant to authenticated (the house ACL for every RPC).
+-- 0018 then changed the signature (the identity pubkey param moved from bytea to
+-- a base64 text param) by `drop function create_account(text, bytea)` followed by
+-- `create or replace create_account(text, text)` -- but it NEVER restated the
+-- revoke/grant. A drop+create resets a function's ACL to the PostgreSQL default,
+-- under which PUBLIC may execute. So create_account(text, text) has been
+-- executable by `public` and `anon` since 0018 (verified live on the staging
+-- branch: grants showed PUBLIC:EXECUTE, anon:EXECUTE). create_account is the
+-- account-provisioning entry point; it must be authenticated-only, exactly as
+-- 0006 intended. This restates the lock against the CURRENT (text, text)
+-- signature. Idempotent; safe to re-run.
+--
+-- (Audit note for the reviewer: every other drop+recreate in 0006-0029 -- 0013,
+-- 0015, 0020, 0022, 0023, 0024, 0025, 0027 -- DID restate its revoke/grant for
+-- the recreated signature. 0018 is the only grant-loss in the set.)
+revoke execute on function public.create_account(text, text) from public, anon;
+grant  execute on function public.create_account(text, text) to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- FIX 3b — drop export_click_consent_csv: the last server-side plaintext-PII read.
+-- ---------------------------------------------------------------------------
+-- export_click_consent_csv(p_click_id) (0011) is SECURITY DEFINER and assembles a
+-- consent CSV ENTIRELY server-side by reading the PLAINTEXT person.display_name
+-- (`replace(p.display_name, ...)`) and optin.consent_ref. After the E2EE-at-rest
+-- PII sweep it is the ONLY surviving server-readable PII path, and it cannot ship:
+--
+--   * person.display_name is now a NON-PII placeholder ('Person <id-stub>',
+--     migration 0020) -- the real name lives only in display_name_ciphertext, which
+--     the server cannot decrypt. So the CSV would emit id-stub placeholders, not
+--     names: it is already broken as a consent record.
+--   * optin.consent_ref is door-closed: opt_in_person REJECTS any non-null
+--     consent_ref (migration 0025), so it is always NULL -- the column is empty.
+--   * The server holds no keys, so it CANNOT assemble a readable consent CSV
+--     without breaking server-blindness. A correct CSV must be assembled
+--     client-side (the client decrypts the name ciphertext + consent metadata it
+--     already reads via the roster / approvals path). That is the deferred
+--     encrypted-consent-record slice (data-model.md §9.5; the consent_ref bullet).
+--
+-- There is NO live consumer: the only reference in the app is a never-called
+-- `exportClickConsentCSV(clickID:)` wrapper in ApiClient.swift (no view or flow
+-- invokes it); it is removed in this same change so the client references no
+-- dropped RPC. Rather than leave a server-side plaintext-PII read latent until the
+-- encrypted-consent-record redesign lands, we DROP the function now. When the
+-- client-assembled encrypted consent record is built, a new export RPC returns
+-- the NAME CIPHERTEXT + consent metadata for client decryption and assembly --
+-- never plaintext. Idempotent; safe to re-run.
+drop function if exists public.export_click_consent_csv(uuid);
