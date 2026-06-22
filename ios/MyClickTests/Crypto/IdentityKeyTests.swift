@@ -36,6 +36,24 @@ final class IdentityKeyTests: XCTestCase {
         XCTAssertEqual(first.publicKeyData, second.publicKeyData)
     }
 
+    /// BUG-1 consistent-key invariant: a SEPARATE `IdentityKeyStore` instance pointed at the SAME
+    /// Keychain tag loads the SAME key — it never mints a divergent fresh one. This is exactly what the
+    /// DEBUG account switcher relies on: every `repoint`/launch-restore constructs a fresh
+    /// `IdentityKeyStore(account: tag)`, so if a second instance on the same tag minted a NEW key, the
+    /// loaded private key would no longer match the pubkey the account's group_key_wrap rows were sealed
+    /// to — the orphaned-wrap failure. "Mint once per tag; load it thereafter."
+    func test_loadOrCreate_isStable_acrossSeparateStoreInstancesOnTheSameTag() throws {
+        let tag = "identity-key.test.\(UUID().uuidString)"
+        let first = IdentityKeyStore(account: tag)
+        defer { first.deleteForTesting() }
+
+        let minted = try first.loadOrCreate()
+        // A brand-new store instance on the SAME tag must load the SAME key, not mint a new one.
+        let reloaded = try IdentityKeyStore(account: tag).loadOrCreate()
+        XCTAssertEqual(minted.publicKeyData, reloaded.publicKeyData,
+                       "A second store on the same tag must LOAD the existing key, never mint a divergent one (orphaned-wrap guard).")
+    }
+
     func test_distinctAccounts_produceDistinctKeys() throws {
         let a = makeStore()
         let b = makeStore()

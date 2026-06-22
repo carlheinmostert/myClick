@@ -6,6 +6,13 @@ struct RosterListView: View {
     let store: RosterStore
     let pipeline: RecognitionPipeline
     let onChange: () -> Void
+    /// A change-stamp from the owner (`ViewfinderModel.localRosterGeneration`) that bumps whenever the
+    /// shared local roster FILE is re-pointed under this view — the DEBUG multi-account switcher
+    /// swapping the active account (BUG 2). The list re-reads `store.all()` on every change so a switch
+    /// shows the NEW account's people at once, never the previous account's for several seconds. In a
+    /// production / single-account build this never changes (default 0), so the list behaves exactly as
+    /// before — it reloads only on `.onAppear`.
+    let rosterGeneration: Int
     @State private var people: [EnrolledPerson] = []
 
     /// The per-(person, Click) exposure rows that drive each person card's Click pills (Clicks UX
@@ -18,11 +25,13 @@ struct RosterListView: View {
          pipeline: RecognitionPipeline,
          enrolmentWriter: EnrolmentBackendWriter = Backend.enrolmentWriter,
          exposure: PeopleExposureModel? = nil,
+         rosterGeneration: Int = 0,
          onChange: @escaping () -> Void) {
         self.store = store
         self.pipeline = pipeline
         self.enrolmentWriter = enrolmentWriter
         _exposure = StateObject(wrappedValue: exposure ?? PeopleExposureModel())
+        self.rosterGeneration = rosterGeneration
         self.onChange = onChange
     }
 
@@ -203,6 +212,14 @@ struct RosterListView: View {
         }
         .navigationTitle("My Family")
         .onAppear(perform: reload)
+        // BUG 2: when the DEBUG switcher re-points the shared local roster to a different account, the
+        // owner bumps `localRosterGeneration`. Re-read promptly so this list reflects the now-active
+        // account at once — no multi-second window showing the previous account's people. A no-op in a
+        // single-account build (the value never changes), and also reloads the exposure pills.
+        .onChange(of: rosterGeneration) { _, _ in
+            reload()
+            Task { await exposure.load() }
+        }
         // Item 4: load the per-person Click-exposure map for the pills. Fail-soft inside the model —
         // a blip leaves pills absent (reads as "Only in My Family"), never blanks the roster.
         .task { await exposure.load() }

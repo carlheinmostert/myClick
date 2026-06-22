@@ -4,6 +4,28 @@ import Foundation
 import Security
 import Supabase
 
+/// The narrow server-pubkey read the switcher needs for its identity-key MISMATCH GUARD (BUG 1).
+///
+/// The switcher loads a held account's on-device identity PRIVATE key under its own Keychain tag and
+/// must check that the matching PUBLIC key is the one the server still has for that account — because
+/// the account's `group_key_wrap` rows are ECIES-sealed to whatever pubkey the server held when the
+/// wraps were made. If the device's loaded key and the server's published key DIVERGE, every
+/// group-key unwrap on this device fails closed (empty recognition roster, id-stub Click names) with
+/// no signal. This seam lets the switcher SEE that divergence and surface it loudly rather than
+/// silently proceeding (CLAUDE.md "no silent fallbacks").
+///
+/// Mirrors the other narrow API protocols (`AccountProvisioningApi`): names exactly the one read the
+/// switcher calls, so the guard is unit-testable with a double instead of a live `SupabaseClient`.
+/// `ApiClient` already implements `fetchAccountPubkey`, so the conformance adds nothing.
+protocol IdentityKeyPublishApi {
+    /// The base64 of the account's published `identity_public_key`, or `nil` if none is published yet.
+    func fetchAccountPubkey(accountID: UUID) async throws -> String?
+    /// Republish the caller's CURRENT device pubkey (the recovery write — `publish_identity_key`).
+    func publishIdentityKey(pubkeyBase64: String) async throws
+}
+
+extension ApiClient: IdentityKeyPublishApi {}
+
 /// A DEBUG / internal-build store that lets ONE physical iPhone hold several signed-in accounts
 /// and switch the live one — so the two-user Clicks flow (admit / opt-in / approve) can be
 /// exercised end-to-end on a single phone.
@@ -85,8 +107,14 @@ final class DevAccountSwitcher: ObservableObject {
 
     private let keychain: SwitcherKeychain
 
-    init(keychain: SwitcherKeychain = SwitcherKeychain()) {
+    /// The server-pubkey read/write seam for the identity-key mismatch guard + recovery (BUG 1).
+    /// Defaults to the shared `Backend.api`; injectable for tests.
+    private let identityApi: IdentityKeyPublishApi
+
+    init(keychain: SwitcherKeychain = SwitcherKeychain(),
+         identityApi: IdentityKeyPublishApi = Backend.api) {
         self.keychain = keychain
+        self.identityApi = identityApi
         load()
     }
 
@@ -165,7 +193,174 @@ final class DevAccountSwitcher: ObservableObject {
     /// roster store is the one the camera AND the People list share by reference, so the swap is visible
     /// to both. Mirrors the per-account crypto re-point — called at every activation point alongside it.
     private func repointRoster(to account: StoredAccount, viewfinder: ViewfinderModel) {
-        viewfinder.store.usePerAccountFile(named: Self.rosterFileName(for: account))
+        // Route through the viewfinder model (not `store` directly) so the swap publishes a change the
+        // People / Family list reacts to immediately — no stale, previous-account roster window (BUG 2).
+        viewfinder.repointLocalRoster(toFileNamed: Self.rosterFileName(for: account))
+    }
+
+    // MARK: - Launch restore (BUG 1: keep the active account's keys consistent across cold launch)
+
+    /// Re-point the crypto core + local roster at the persisted ACTIVE account on cold launch, BEFORE
+    /// the app's launch-time `refreshAndProvision()` runs.
+    ///
+    /// **Why this exists (BUG 1, the serious one).** `Backend.crypto` is constructed with the BARE
+    /// (legacy) Keychain tags. After a switch to an ADDITIONAL (suffixed-tag) account, the Supabase
+    /// SDK persists THAT account as the live session — so on the next cold launch the live RPC
+    /// principal is the suffixed account, but the crypto core is still pointed at the LEGACY key. The
+    /// launch-time `refreshAndProvision()` would then bootstrap the LEGACY identity key and publish
+    /// ITS pubkey AS the suffixed account (`create_account` overwrites `identity_public_key`),
+    /// orphaning every `group_key_wrap` row that account holds (they were sealed to its OWN pubkey).
+    /// Result: id-stub Click names + an empty recognition roster, failing closed and silent.
+    ///
+    /// Re-pointing here makes the loaded private key match the pubkey the account's wraps were made to,
+    /// so the launch provision republishes the SAME pubkey (an idempotent no-op server-side) instead
+    /// of clobbering it. Call this from `MyClickApp.task` BEFORE `refreshAndProvision()`.
+    ///
+    /// **Production is unaffected.** The legacy account uses the bare tags, so a restore to it re-points
+    /// the core at the exact stores it already holds — byte-identical to never calling this. Only an
+    /// ADDITIONAL active account changes anything. A no-op when no account is active or the active one
+    /// is the legacy/bare account (the core is already on its tags).
+    ///
+    /// **Fail loud.** A throw from the re-point sets `lastError`; nothing is swallowed.
+    func restoreActiveOnLaunch(session: AuthSessionModel, viewfinder: ViewfinderModel) async {
+        lastError = nil
+        // Only the SDK's live principal matters; trust it over a stale persisted activeID. If the live
+        // session's account is a held suffixed account, re-point to it; otherwise leave the bare core.
+        guard let liveID = await Backend.auth.currentAccountID(),
+              let active = accounts.first(where: { $0.id == liveID }) else { return }
+        // The legacy/bare account already owns the core's default tags — nothing to re-point.
+        guard active.identityKeyTag != Self.bareIdentityTag else {
+            // Still re-point the local roster so the People list isolates correctly even for the legacy
+            // account (it shares the device-wide store with any held accounts).
+            repointRoster(to: active, viewfinder: viewfinder)
+            if activeID != liveID { activeID = liveID; persist() }
+            return
+        }
+        do {
+            let devicePubkey = try Backend.crypto.repoint(
+                identityKeyStore: IdentityKeyStore(account: active.identityKeyTag),
+                vaultKeyStore: VaultKeyStore(account: active.vaultKeyTag))
+            repointRoster(to: active, viewfinder: viewfinder)
+            // Surface (do not swallow) a server/device pubkey divergence for this account — the BUG-1
+            // diagnostic. This does NOT block the launch; it makes "empty roster / id-stub names"
+            // legible to a developer instead of failing closed-and-silent.
+            await warnIfServerPubkeyDiverges(accountID: active.id, devicePubkey: devicePubkey)
+            if activeID != liveID { activeID = liveID; persist() }
+        } catch {
+            lastError = AuthDiagnostics.userFacingMessage(for: error, context: .signIn)
+            AuthDiagnostics.log.error("dev launch-restore re-point failed: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    /// The BUG-1 fail-LOUD mismatch diagnostic. Compares the account's CURRENT on-device identity
+    /// pubkey (just loaded by the re-point) against the pubkey the SERVER has published for it. A
+    /// divergence means this device's private key can no longer open the account's `group_key_wrap`
+    /// rows (they were ECIES-sealed to the server's pubkey) — recognition will be empty and Click
+    /// names will render as id-stubs, with no other signal. Rather than let that fail closed-and-
+    /// silent, set a loud `lastError` a developer can see in the switcher.
+    ///
+    /// Read-only and best-effort: a network blip (the read throws) is NOT treated as a mismatch — we
+    /// only warn on a CONFIRMED divergence (server has a key, and it differs). Never overwrites the
+    /// server pubkey here; the recovery path (`repairActiveAccountKeys`) does the republish on demand.
+    private func warnIfServerPubkeyDiverges(accountID: UUID, devicePubkey: Data) async {
+        if let diagnostic = await pubkeyMismatchDiagnostic(accountID: accountID, devicePubkey: devicePubkey) {
+            lastError = diagnostic
+            AuthDiagnostics.log.error("dev identity-key mismatch for active account (server pubkey != device pubkey)")
+        }
+    }
+
+    /// The pure comparison behind `warnIfServerPubkeyDiverges`, factored out so the BUG-1 mismatch
+    /// guard can be unit-tested with an injected `IdentityKeyPublishApi` double (no Backend / no
+    /// Enclave). Returns the loud diagnostic string ONLY on a CONFIRMED divergence (the server has a
+    /// published key AND it differs from this device's pubkey); returns `nil` when the keys match, when
+    /// the account has no published key yet, or when the read is unreachable — none of which is a
+    /// confirmed mismatch, so the guard stays quiet rather than crying wolf.
+    func pubkeyMismatchDiagnostic(accountID: UUID, devicePubkey: Data) async -> String? {
+        let deviceBase64 = devicePubkey.base64EncodedString()
+        guard let serverBase64 = try? await identityApi.fetchAccountPubkey(accountID: accountID) else {
+            return nil   // unpublished or unreachable → not a confirmed mismatch; stay quiet
+        }
+        guard serverBase64 != deviceBase64 else { return nil }
+        return "This account's on-device identity key does not match the key the server has "
+            + "for it, so its Click keys can't be unwrapped (recognition will be empty and Click "
+            + "names show as codes). Use \"Repair keys\" to republish this device's key and "
+            + "re-distribute the Clicks you admin; for Clicks you don't admin, the admin must "
+            + "re-admit you."
+    }
+
+    // MARK: - Recovery (BUG 1): republish this device's key + re-distribute the Clicks I admin
+
+    /// Repair the ACTIVE account whose `group_key_wrap` rows were orphaned by an earlier wrong-key
+    /// publish (BUG 1). Two parts, both running as the live principal under its now-correct on-device
+    /// key (the launch restore / a switch must have re-pointed the crypto core first):
+    ///
+    ///   1. **Republish this device's CURRENT identity pubkey** (`publish_identity_key`), so the
+    ///      server pubkey once again matches the private key this device holds. From here on, any wrap
+    ///      made to the account (e.g. a fresh admit) targets a key this device CAN unwrap.
+    ///   2. **Self-re-distribute the group key for every Click the account ADMINS** that it can still
+    ///      open — re-wrapping the CURRENT group key under its OWN (correct) pubkey. This reuses the
+    ///      admit path (`distributeCurrentGroupKey(toNewMember: self)`); `distribute_group_key` upserts
+    ///      per (version, account), so it just replaces the account's own stale self-wrap.
+    ///
+    /// **Honest limit (reported, not hidden).** Part 2 can only fix a Click whose current group key
+    /// this device can STILL unwrap. If the account's own self-wrap was already orphaned (the common
+    /// case after the bug) it holds NO openable key, so there is nothing to re-distribute and the Click
+    /// is unrecoverable from this side — it must be re-created, or (for a Click the account does NOT
+    /// admin) the ADMIN must re-admit the account so a fresh wrap lands under the now-correct pubkey.
+    /// This method republishes the key (which makes a future re-admit work) and re-distributes whatever
+    /// it can, then reports exactly what remains for a human / the admin to do via `lastError`.
+    ///
+    /// Fail-LOUD per CLAUDE.md: a republish failure aborts with `lastError`; a per-Click re-distribute
+    /// failure is collected and reported, never silently swallowed.
+    func repairActiveAccountKeys() async {
+        lastError = nil
+        guard let liveID = await Backend.auth.currentAccountID() else {
+            lastError = "No live session to repair. Switch to the account first."
+            return
+        }
+        // 1. Republish this device's current pubkey.
+        let devicePubkey: Data
+        do {
+            devicePubkey = try Backend.crypto.bootstrap()   // idempotent; returns the current pubkey
+            try await identityApi.publishIdentityKey(pubkeyBase64: devicePubkey.base64EncodedString())
+        } catch {
+            lastError = "Repair: could not republish this device's identity key — \(AuthDiagnostics.userFacingMessage(for: error, context: .signIn))"
+            AuthDiagnostics.log.error("dev repair republish failed: \(error.localizedDescription, privacy: .private)")
+            return
+        }
+        // 2. Re-distribute the current group key to self for every Click this account ADMINS and can
+        //    still open. Collect the ones it can't (orphaned self-wrap) to report.
+        var adminClicks: [MyClickRow] = []
+        do {
+            adminClicks = try await Backend.api.listMyClicks().filter { $0.isAdmin }
+        } catch {
+            lastError = "Repair: republished the key, but couldn't list your Clicks to re-distribute — \(AuthDiagnostics.userFacingMessage(for: error, context: .signIn)). Re-create the test data or have the admin re-admit you."
+            return
+        }
+        var redistributed = 0
+        var unrecoverable: [UUID] = []
+        for click in adminClicks {
+            do {
+                // Re-wrap the CURRENT group key under self's (now-correct) pubkey. Works only if this
+                // device can still unwrap the held key; otherwise this throws (no openable key) and the
+                // Click is unrecoverable from this side.
+                try await Backend.crypto.distributeCurrentGroupKey(toNewMember: liveID, inClick: click.clickID)
+                redistributed += 1
+            } catch {
+                unrecoverable.append(click.clickID)
+                AuthDiagnostics.log.error("dev repair re-distribute failed for a Click: \(error.localizedDescription, privacy: .private)")
+            }
+        }
+        // Report the outcome honestly (founder voice; fail-loud on what remains).
+        var line = "Republished this device's key. Re-distributed \(redistributed) Click(s) you admin."
+        if !unrecoverable.isEmpty {
+            line += " \(unrecoverable.count) Click(s) you admin could not be repaired from here (this "
+                + "device no longer holds an openable key for them) — re-create them. For any Click you "
+                + "do NOT admin, the admin must re-admit you now that your key is republished."
+        } else {
+            line += " For any Click you do NOT admin, the admin must re-admit you now that your key is republished."
+        }
+        lastError = line
     }
 
     // MARK: - Switching the live account
@@ -196,7 +391,10 @@ final class DevAccountSwitcher: ObservableObject {
             // 1. Make the SDK's one session this account (refreshes if the access token expired).
             _ = try await Backend.auth.setSession(accessToken: tokens.accessToken,
                                                   refreshToken: tokens.refreshToken)
-            // 2. Re-point the crypto core at THIS account's keys, in place (the real key swap).
+            // 2. Re-point the crypto core at THIS account's keys, in place (the real key swap). The
+            //    returned pubkey is this device's CURRENT key for the account — the one step 3's
+            //    provision republishes, so on a switch the server pubkey always ends up matching the
+            //    loaded private key (the BUG-1 consistency invariant: mint once per tag, publish THAT).
             _ = try Backend.crypto.repoint(
                 identityKeyStore: IdentityKeyStore(account: account.identityKeyTag),
                 vaultKeyStore: VaultKeyStore(account: account.vaultKeyTag))
@@ -205,6 +403,9 @@ final class DevAccountSwitcher: ObservableObject {
             //     account-partitioned on its own). Same place / same legacy-vs-added rule as the keys.
             repointRoster(to: account, viewfinder: viewfinder)
             // 3 + 4. Ensure the account is provisioned under the now-current keys + refresh roster.
+            //        `refreshAndProvision` republishes THIS device's (correct) pubkey for the account,
+            //        which is a no-op when it already matches and self-heals the server row when it
+            //        doesn't — so a switch can never leave the server pointed at a divergent key.
             try await session.refreshAndProvision()
             await viewfinder.refreshRoster()
             // 5. Re-capture the live (possibly rotated) tokens so the stored pair stays valid.

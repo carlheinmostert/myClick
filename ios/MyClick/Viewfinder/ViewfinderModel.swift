@@ -177,6 +177,27 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// The chip REPORTS this set ("whose people will this camera recognise here?") — it never switches
     /// anything, because in the automatic-union model there is nothing to switch.
     @Published private(set) var contributingClicks: [BackendRosterProvider.ClickRef] = []
+    #if MYCLICK_DEVELOPER
+    /// A monotonically-increasing stamp bumped every time the LOCAL roster file is re-pointed by the
+    /// DEBUG multi-account switcher (`repointLocalRoster`). The People / Family list (`RosterListView`)
+    /// observes this and re-reads `store.all()` the instant it changes, so a switch shows the NEW
+    /// account's people promptly instead of leaving the PREVIOUS account's people on screen for several
+    /// seconds (BUG 2). `RosterStore` is a plain (non-observable) class shared by reference, so this is
+    /// the published signal a SwiftUI view can react to without polling. DEBUG-only — the production
+    /// single-account path never re-points the roster, so the public build has no such signal.
+    @Published private(set) var localRosterGeneration: Int = 0
+
+    /// Re-point the shared local `RosterStore` at a per-account file AND publish the change, so the
+    /// People / Family list re-reads promptly (BUG 2). The switcher calls THIS rather than
+    /// `store.usePerAccountFile` directly: the store reload is synchronous, but `RosterListView` keeps
+    /// its own `@State` snapshot and only reloaded on `.onAppear` — bumping `localRosterGeneration`
+    /// drives its `.onChange` reload so no stale, previous-account roster lingers. Main-actor (the
+    /// `@Published` write lives here); the store's own reload is internally serialised.
+    @MainActor func repointLocalRoster(toFileNamed fileName: String) {
+        store.usePerAccountFile(named: fileName)
+        localRosterGeneration &+= 1
+    }
+    #endif
     /// THE single saved/review-path obscurer (the real person-segmentation cutout), used to render each
     /// capture's obscured image EXACTLY ONCE per shot (ADR-0008 follow-on a). That one render is reused for
     /// BOTH the Light Table pocket blob AND the round light box thumbnail — the pocket write no longer

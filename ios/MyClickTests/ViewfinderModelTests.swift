@@ -179,6 +179,35 @@ final class ViewfinderModelTests: XCTestCase {
             names: RosterStoreNameSource(store: store))
     }
 
+    #if MYCLICK_DEVELOPER
+    /// BUG 2: re-pointing the local roster through the model bumps `localRosterGeneration` (the signal
+    /// the People / Family list observes) AND the shared store reflects the new account's people at
+    /// once. Without the bump the list would keep its stale `@State` snapshot until the next
+    /// `.onAppear`, leaving the PREVIOUS account's people on screen for several seconds after a switch.
+    @MainActor
+    func test_repointLocalRoster_bumpsGeneration_andReloadsStore() throws {
+        // Two sibling roster files in one dir, under the shared (default) device roster key so both
+        // instances decrypt each other's files — exactly the dev rig's per-account FILE partition.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fileA = dir.appendingPathComponent("roster.json")
+        let fileB = dir.appendingPathComponent("roster-B.json")
+        try RosterStore(fileURL: fileA).add(EnrolledPerson(name: "A person",
+            captures: [QualityCapture(pose: "straight", embedding: Embedding(values: (0..<512).map { _ in Float(0.1) }), score: -1, yaw: 0, pitch: 0)]))
+        try RosterStore(fileURL: fileB).add(EnrolledPerson(name: "B person",
+            captures: [QualityCapture(pose: "straight", embedding: Embedding(values: (0..<512).map { _ in Float(0.2) }), score: -1, yaw: 0, pitch: 0)]))
+
+        let store = RosterStore(fileURL: fileA)
+        let model = ViewfinderModel(store: store, backendRoster: fakeBackendProvider(store: store, decrypt: [:]))
+        let before = model.localRosterGeneration
+        XCTAssertEqual(store.all().map(\.name), ["A person"])
+
+        model.repointLocalRoster(toFileNamed: "roster-B.json")
+        XCTAssertEqual(model.localRosterGeneration, before + 1, "re-pointing must bump the generation the People list observes")
+        XCTAssertEqual(store.all().map(\.name), ["B person"], "the store must reflect the NEW account's people immediately")
+    }
+    #endif
+
     @MainActor
     func test_refreshRoster_isSafeWithAnEmptyBackendRoster() async {
         // A decrypt that yields no one is fail-closed: the snapshot is empty and the banner is set.

@@ -426,6 +426,18 @@ struct ViewfinderView: View {
         #endif
     }
 
+    /// The local-roster change-stamp handed to `RosterListView` so it re-reads promptly when the DEBUG
+    /// multi-account switcher swaps the active account's roster file (BUG 2). In a production build the
+    /// roster is never re-pointed, so this is a constant 0 and the list reloads only on `.onAppear` —
+    /// the path stays byte-identical.
+    private var localRosterGenerationValue: Int {
+        #if MYCLICK_DEVELOPER
+        model.localRosterGeneration
+        #else
+        0
+        #endif
+    }
+
     /// One circular floating nav chip — the visual language of the pill's tool button (a ~36pt translucent
     /// circle, faint white stroke) wrapping a white SF Symbol that counter-rotates by `model.glyphRotation` so
     /// it stays upright as the device turns (the build-56 glyph rule). Takes the glyph name and the label as
@@ -461,6 +473,8 @@ struct ViewfinderView: View {
                     // matching tracks the same value the camera uses. The override branch is compiled out
                     // of release.
                     pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
+                    // BUG 2: re-read promptly when the DEBUG switcher swaps the active account's roster.
+                    rosterGeneration: localRosterGenerationValue,
                     // After an enrolment opt-in (Slice 3 refresh trigger): the dual-write has just opted the
                     // person into the active Click, so re-decrypt the backend roster to pick them up. The
                     // refresh is async now (it decrypts on-device); fire it off the main-actor closure.
@@ -855,6 +869,7 @@ struct ViewfinderView: View {
                 RosterListView(
                     store: model.store,
                     pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
+                    rosterGeneration: localRosterGenerationValue,
                     onChange: { Task { await model.refreshRoster() } })
             case .clicks:
                 // The full Clicks management screen — the SAME destination the old round Clicks nav chip

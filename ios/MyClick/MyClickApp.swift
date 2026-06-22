@@ -109,6 +109,21 @@ struct MyClickApp: App {
                 // never crashes the app.
                 .task {
                     do {
+                        #if MYCLICK_DEVELOPER
+                        // BUG 1 (the serious one): before the launch-time provision runs, re-point the
+                        // crypto core + local roster at the persisted ACTIVE switcher account. After a
+                        // switch the Supabase SDK persists the (suffixed-tag) account as live, but
+                        // `Backend.crypto` is built on the BARE/legacy tags — so without this the launch
+                        // `refreshAndProvision()` would bootstrap the LEGACY identity key and publish ITS
+                        // pubkey AS the live account (`create_account` overwrites identity_public_key),
+                        // orphaning every group_key_wrap the account holds (id-stub Click names + empty
+                        // recognition roster, failing closed and silent). Re-pointing first makes the
+                        // loaded private key match the pubkey the wraps were made to, so the provision
+                        // republishes the SAME pubkey (a server-side no-op). A no-op for the single
+                        // legacy account, so production is unaffected. It also surfaces a loud diagnostic
+                        // (switcher.lastError) on a confirmed device/server pubkey divergence.
+                        await accountSwitcher.restoreActiveOnLaunch(session: session, viewfinder: viewfinder)
+                        #endif
                         try await session.refreshAndProvision()
                         // Slice 3 refresh trigger (cold-launch sign-in): once the restored session is
                         // provisioned and the crypto is bootstrapped, re-decrypt the backend roster so the
