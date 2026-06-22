@@ -306,18 +306,30 @@ final class ApiClient {
     }
 
     /// Propose a co-guardian for a person (the propose half of a two-sided grant).
-    /// Guardian-gated.
-    func proposeGuardian(personID: UUID, accountID: UUID) async throws {
+    /// Guardian-gated: only an existing guardian of the person may propose. Writes
+    /// a durable pending proposal naming `proposedAccountID` (migration 0030).
+    func proposeGuardian(personID: UUID, proposedAccountID: UUID) async throws {
         try await callVoid(
             "propose_guardian",
-            params: ProposeGuardianParams(personID: personID, accountID: accountID)
+            params: ProposeGuardianParams(personID: personID, proposedAccountID: proposedAccountID)
         )
     }
 
     /// Accept a co-guardian invitation for oneself (the accept half). Mints the
-    /// guardianship row.
+    /// guardianship row ONLY if the caller is the named `proposedAccountID` of a
+    /// live proposal for this person; otherwise the server fails loud and mints
+    /// nothing (migration 0030 — server-enforced two-sided consent).
     func acceptGuardian(personID: UUID) async throws {
         try await callVoid("accept_guardian", params: AcceptGuardianParams(personID: personID))
+    }
+
+    /// Withdraw a pending co-guardian proposal. Guardian-gated, idempotent
+    /// (migration 0030).
+    func revokeGuardianProposal(personID: UUID, proposedAccountID: UUID) async throws {
+        try await callVoid(
+            "revoke_guardian_proposal",
+            params: RevokeGuardianProposalParams(personID: personID, proposedAccountID: proposedAccountID)
+        )
     }
 
     /// Hand a person's primary guardianship to another account. Guardian-gated.
@@ -477,17 +489,21 @@ final class ApiClient {
         )
     }
 
-    /// Rotate a Click's group key with optimistic concurrency on `expectedVersion`
-    /// (PROTOCOL.md §6.5). Admin-gated. Installs `newVersion`, stores each member's new
-    /// wrap, and carries over any re-wrapped roster content keys. Returns the new
-    /// group-key-version id.
+    /// Rotate a Click's group key on a membership change with optimistic concurrency on
+    /// `expectedVersion` (PROTOCOL.md §6.4/§6.5/§9; migration 0031). Admin-gated, atomic. Installs
+    /// `newVersion`, stores each REMAINING member's new wrap, carries over the re-wrapped roster
+    /// content keys, re-seals the group-key-sealed PII (Click name + member names) under the new
+    /// version, revokes live invites, and deletes `removedAccountID`'s old wraps. Returns the new
+    /// group-key-version id. All crypto is done on the admin device; this carries only ciphertext.
     @discardableResult
     func rotateGroupKey(
         clickID: UUID,
         expectedVersion: Int,
         newVersion: Int,
         memberWraps: [MemberWrap],
-        rewrappedContentKeys: [RewrappedContentKey] = []
+        rewrappedContentKeys: [RewrappedContentKey] = [],
+        nameReseals: GroupNameReseals = GroupNameReseals(),
+        removedAccountID: UUID? = nil
     ) async throws -> UUID {
         try await callReturning(
             "rotate_group_key",
@@ -496,9 +512,20 @@ final class ApiClient {
                 expectedVersion: expectedVersion,
                 newVersion: newVersion,
                 memberWraps: memberWraps,
-                rewrappedContentKeys: rewrappedContentKeys
+                rewrappedContentKeys: rewrappedContentKeys,
+                nameReseals: nameReseals,
+                removedAccountID: removedAccountID
             )
         )
+    }
+
+    /// Fetch the admin device's pre-rotation re-seal inputs (migration 0031): the Click name
+    /// ciphertext + each active member's account_id, identity public key, and member-name
+    /// ciphertext/version — all opaque base64 — so the admin re-seals every group-key-sealed name
+    /// under the new version. Admin-gated server-side (a non-admin gets an empty list). A
+    /// table-returning RPC.
+    func fetchRotationReSealInputs(clickID: UUID) async throws -> [RotationReSealInputRow] {
+        try await callTable("fetch_rotation_reseal_inputs", params: FetchClickParams(clickID: clickID))
     }
 
     /// Fetch an account's identity public key (the wrap target; public by construction).
@@ -596,11 +623,13 @@ final class ApiClient {
         try await callTable("fetch_audit_log", params: FetchAuditLogParams(clickID: clickID, filters: filters))
     }
 
-    /// Export a Click's consent record as CSV (the school compliance artefact).
-    /// Admin-gated. Returns the CSV text.
-    func exportClickConsentCSV(clickID: UUID) async throws -> String {
-        try await callReturning("export_click_consent_csv", params: FetchClickParams(clickID: clickID))
-    }
+    // NOTE: exportClickConsentCSV was removed (migration 0032). The
+    // export_click_consent_csv RPC assembled a consent CSV server-side from the
+    // now-placeholder person.display_name and the door-closed consent_ref — the
+    // last server-side plaintext-PII read — and was never called from any view.
+    // A correct consent export is client-assembled from decrypted name ciphertext
+    // + consent metadata, part of the deferred encrypted-consent-record slice
+    // (data-model.md §9.5).
 
     // MARK: - RPC plumbing
 

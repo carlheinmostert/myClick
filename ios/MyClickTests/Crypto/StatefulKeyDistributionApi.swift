@@ -58,6 +58,16 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
     /// rotated key). The current member is the max-version member set.
     private var membersByVersion: [UUID: Set<UUID>] = [:]   // versionID -> accountIDs wrapped for
 
+    /// The group-key-sealed PII migration 0031 re-seals on rotation, modelled as the opaque base64
+    /// the server stores. clickID -> Click name ciphertext.
+    private var clickNameCiphertext: [UUID: String] = [:]
+    /// (versionID, accountID) -> member-name ciphertext (per-version, as the membership row carries it).
+    private var memberNameCiphertext: [VersionAccount: String] = [:]
+    /// (clickID, accountID) -> the latest (version, ciphertext) for a member's name — what
+    /// `fetchRotationReSealInputs` returns and a re-seal test asserts the rotation bumped.
+    private var memberNameLatest: [MemberKey: (version: Int, ciphertext: String)] = [:]
+    struct MemberKey: Hashable { let clickID: UUID; let accountID: UUID }
+
     /// The current members of a click = whoever the LATEST version was wrapped for (§2
     /// "membership is defined by key possession ... the current group-key version has been
     /// wrapped for your identity key").
@@ -128,13 +138,14 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
     @discardableResult
     func rotateGroupKey(
         clickID: UUID, expectedVersion: Int, newVersion: Int,
-        memberWraps: [MemberWrap], rewrappedContentKeys: [RewrappedContentKey]
+        memberWraps: [MemberWrap], rewrappedContentKeys: [RewrappedContentKey],
+        nameReseals: GroupNameReseals, removedAccountID: UUID?
     ) async throws -> UUID {
-        // migration 0009: new_version must exceed expected_version.
+        // migration 0009/0031: new_version must exceed expected_version.
         guard newVersion > expectedVersion else {
             throw RpcError.invalid("new_version (\(newVersion)) must be > expected_version (\(expectedVersion))")
         }
-        // migration 0009: optimistic concurrency — the live max version must equal expected.
+        // migration 0009/0031: optimistic concurrency — the live max version must equal expected.
         let currentMax = versions.filter { $0.clickID == clickID }.map(\.version).max() ?? 0
         guard currentMax == expectedVersion else {
             throw RpcError.staleRotation(expected: expectedVersion, current: currentMax)
@@ -147,7 +158,61 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
         for rw in rewrappedContentKeys {
             groupContentWraps[PersonVersion(personID: rw.personID, versionID: versionID)] = rw.wrappedContentKeyBase64
         }
+        // migration 0031: re-seal the group-key-sealed PII under the new version (server stores
+        // only the ciphertext the admin device computed). Click name + each member's name.
+        if let click = nameReseals.clickNameCiphertextBase64 { clickNameCiphertext[clickID] = click }
+        for m in nameReseals.members {
+            memberNameCiphertext[VersionAccount(versionID: versionID, accountID: m.accountID)] = m.nameCiphertextBase64
+            memberNameLatest[MemberKey(clickID: clickID, accountID: m.accountID)] =
+                (version: m.nameVersion, ciphertext: m.nameCiphertextBase64)
+        }
+        // migration 0031: defence-in-depth — delete the removed member's group-key wraps across ALL
+        // versions of this click, so even an old-version fetch can't return a wrap to them (the real
+        // guarantee is the new version they never receive; this also removes the stale wraps).
+        if let removed = removedAccountID {
+            let clickVersionIDs = Set(versions.filter { $0.clickID == clickID }.map(\.id))
+            for vid in clickVersionIDs {
+                groupKeyWraps[VersionAccount(versionID: vid, accountID: removed)] = nil
+                membersByVersion[vid]?.remove(removed)
+            }
+        }
         return versionID
+    }
+
+    func fetchRotationReSealInputs(clickID: UUID) async throws -> [RotationReSealInputRow] {
+        // migration 0031: admin-gated read of the names/pubkeys the admin device re-seals under the
+        // new version. One row per ACTIVE member; the Click name scalar repeats on every row. This
+        // double scopes "active members" to the current-version member set (the §2 key-possession
+        // definition the rest of this double already uses), minus anyone already dropped.
+        let clickName = clickNameCiphertext[clickID]
+        return currentMembers(of: clickID)
+            .sorted(by: { $0.uuidString < $1.uuidString })
+            .map { account in
+                let latest = memberNameLatest[MemberKey(clickID: clickID, accountID: account)]
+                return RotationReSealInputRow(
+                    clickNameCiphertextBase64: clickName,
+                    accountID: account,
+                    identityPublicKeyBase64: pubkeys[account],
+                    memberNameCiphertextBase64: latest?.ciphertext,
+                    memberNameVersion: latest?.version)
+            }
+    }
+
+    /// Test accessor: the Click name ciphertext currently stored (base64), so a re-seal test can
+    /// assert the rotation replaced it under the new key.
+    func clickNameCiphertextBase64(clickID: UUID) -> String? { clickNameCiphertext[clickID] }
+    /// Test accessor: the latest (version, ciphertext) stored for a member's name.
+    func memberNameLatest(clickID: UUID, accountID: UUID) -> (version: Int, ciphertext: String)? {
+        memberNameLatest[MemberKey(clickID: clickID, accountID: accountID)]
+    }
+    /// Test mutator: seed a member's name ciphertext + version (the state the admin device reads
+    /// pre-rotation via `fetchRotationReSealInputs`).
+    func seedMemberName(clickID: UUID, accountID: UUID, ciphertextBase64: String, version: Int) {
+        memberNameLatest[MemberKey(clickID: clickID, accountID: accountID)] = (version, ciphertextBase64)
+    }
+    /// Test mutator: seed the Click name ciphertext (under the current group key).
+    func seedClickName(clickID: UUID, ciphertextBase64: String) {
+        clickNameCiphertext[clickID] = ciphertextBase64
     }
 
     // MARK: - Member fetch path (gated by currentAccountID)

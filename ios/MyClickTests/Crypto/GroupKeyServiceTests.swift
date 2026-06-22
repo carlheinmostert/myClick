@@ -371,8 +371,12 @@ final class GroupKeyServiceTests: XCTestCase {
         let v2 = try await service.rotate(
             clickID: clickID,
             expectedVersion: 1,
+            oldGroupKey: key1,
             remainingMembers: [(adminID, admin.publicKey), (stayingID, staying.publicKey)],
-            rosterContentKeys: [(childID, person.contentKey)])
+            rosterContentKeys: [(childID, person.contentKey)],
+            clickNameCiphertext: nil,
+            memberNames: [],
+            removedAccountID: removedID)
         XCTAssertEqual(v2.version, 2)
 
         // The STAYING member is re-keyed: still decrypts the child (now under v2).
@@ -385,6 +389,63 @@ final class GroupKeyServiceTests: XCTestCase {
         api.currentAccountID = removedID
         let removedRoster = try await service.decryptRoster(clickID: clickID, identity: removed)
         XCTAssertTrue(removedRoster.isEmpty, "a removed member must not decrypt the post-rotation roster")
+    }
+
+    // MARK: - Rotation re-seals the group-key-sealed PII under v+1 (§9.6, migration 0031)
+
+    /// On a rotation the Click name and each member's name are decrypted under the OLD key and
+    /// re-sealed under the NEW key, so a remaining member still reads them after the key moves —
+    /// and the removed member (holding only the old key) cannot open the v+1 ciphertext.
+    func test_rotation_reSealsClickAndMemberNames_underNewKey() async throws {
+        let admin = makeIdentity()
+        let staying = makeIdentity()
+        let adminID = UUID(), stayingID = UUID(), removedID = UUID()
+        let clickID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let service = GroupKeyService(storagePort: ApiClientStoragePort(api: api))
+
+        // v1 with three members; seal the Click name + the staying member's name under v1.
+        let key1 = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: key1,
+            members: [(adminID, admin.publicKey), (stayingID, staying.publicKey), (removedID, makeIdentity().publicKey)])
+        let clickNamePlain = Data("Greenfield 3B".utf8)
+        let memberNamePlain = Data("Lauren".utf8)
+        let clickNameV1 = try service.sealField(clickNamePlain, underGroupKey: key1)
+        let memberNameV1 = try service.sealField(memberNamePlain, underGroupKey: key1)
+
+        // Rotate to v2 for the remaining members only, carrying the names across.
+        api.currentAccountID = adminID
+        let v2 = try await service.rotate(
+            clickID: clickID, expectedVersion: 1, oldGroupKey: key1,
+            remainingMembers: [(adminID, admin.publicKey), (stayingID, staying.publicKey)],
+            rosterContentKeys: [],
+            clickNameCiphertext: clickNameV1,
+            memberNames: [GroupKeyService.MemberNameInput(
+                accountID: stayingID, oldNameCiphertext: memberNameV1, currentVersion: 1)],
+            removedAccountID: removedID)
+        XCTAssertEqual(v2.version, 2)
+
+        // The staying member recovers the NEW key and reads both names back (re-sealed under v2).
+        api.currentAccountID = stayingID
+        let heldV2 = try await service.fetchHeldGroupKeys(clickID: clickID, identity: staying)
+        guard let newKey = heldV2[v2.versionID]?.key else { return XCTFail("staying member must hold v2") }
+
+        let storedClickName = try XCTUnwrap(api.clickNameCiphertextBase64(clickID: clickID)
+            .flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) })
+        XCTAssertEqual(try service.openField(storedClickName, underGroupKey: newKey), clickNamePlain,
+                       "the Click name re-seals under v2 and opens for a remaining member")
+
+        let latest = try XCTUnwrap(api.memberNameLatest(clickID: clickID, accountID: stayingID))
+        XCTAssertEqual(latest.version, 2, "the member-name version is bumped on re-seal")
+        let storedMemberName = try XCTUnwrap(Data(base64Encoded: latest.ciphertext, options: .ignoreUnknownCharacters))
+        XCTAssertEqual(try service.openField(storedMemberName, underGroupKey: newKey), memberNamePlain,
+                       "the member name re-seals under v2 and opens for a remaining member")
+
+        // The re-sealed names do NOT open under the OLD key (they moved to v2).
+        XCTAssertThrowsError(try service.openField(storedClickName, underGroupKey: key1),
+                             "the v2-sealed Click name must not open under the dead v1 key")
     }
 
     // MARK: - Optimistic concurrency (§6.5): a stale expected_version rotation is rejected
@@ -405,15 +466,17 @@ final class GroupKeyServiceTests: XCTestCase {
 
         // First rotation 1 → 2 lands.
         _ = try await service.rotate(
-            clickID: clickID, expectedVersion: 1,
-            remainingMembers: [(adminID, admin.publicKey)], rosterContentKeys: [])
+            clickID: clickID, expectedVersion: 1, oldGroupKey: GroupKey.generate(),
+            remainingMembers: [(adminID, admin.publicKey)], rosterContentKeys: [],
+            clickNameCiphertext: nil, memberNames: [], removedAccountID: nil)
 
         // A second admin still believing the version is 1 tries to rotate 1 → 2 again.
         // The server's optimistic-concurrency guard rejects it (the live version is 2).
         do {
             _ = try await service.rotate(
-                clickID: clickID, expectedVersion: 1,
-                remainingMembers: [(adminID, admin.publicKey)], rosterContentKeys: [])
+                clickID: clickID, expectedVersion: 1, oldGroupKey: GroupKey.generate(),
+                remainingMembers: [(adminID, admin.publicKey)], rosterContentKeys: [],
+                clickNameCiphertext: nil, memberNames: [], removedAccountID: nil)
             XCTFail("stale rotation should have been rejected")
         } catch StatefulKeyDistributionApi.RpcError.staleRotation(let expected, let current) {
             XCTAssertEqual(expected, 1)

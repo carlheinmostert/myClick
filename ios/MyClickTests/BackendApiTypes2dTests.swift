@@ -56,9 +56,19 @@ final class BackendApiTypes2dTests: XCTestCase {
 
     func test_proposeGuardianParams_mapsKeys() throws {
         let person = UUID(), account = UUID()
-        let obj = try jsonObject(ProposeGuardianParams(personID: person, accountID: account))
+        let obj = try jsonObject(ProposeGuardianParams(personID: person, proposedAccountID: account))
         XCTAssertEqual(obj["p_person_id"] as? String, person.uuidString)
-        XCTAssertEqual(obj["p_account_id"] as? String, account.uuidString)
+        // Renamed p_account_id -> p_proposed_account_id (migration 0030 — the named
+        // key is the FUTURE co-guardian that accept_guardian gates on).
+        XCTAssertEqual(obj["p_proposed_account_id"] as? String, account.uuidString)
+        XCTAssertNil(obj["p_account_id"], "old key retired")
+    }
+
+    func test_revokeGuardianProposalParams_mapsKeys() throws {
+        let person = UUID(), account = UUID()
+        let obj = try jsonObject(RevokeGuardianProposalParams(personID: person, proposedAccountID: account))
+        XCTAssertEqual(obj["p_person_id"] as? String, person.uuidString)
+        XCTAssertEqual(obj["p_proposed_account_id"] as? String, account.uuidString)
     }
 
     func test_acceptGuardianParams_mapsKey() throws {
