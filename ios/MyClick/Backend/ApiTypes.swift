@@ -29,6 +29,14 @@ enum MembershipState: String, Codable, Sendable {
     case pending, active, left, removed
 }
 
+/// `public.optin_state` (0001) — the lifecycle of a person's opt-in into a Click.
+/// `pending` (a guardian asked, awaiting admin approval), `approved` (in the recognition roster),
+/// `rejected` (the admin declined), `opted_out` (the guardian withdrew). Only `pending` / `approved`
+/// are live *exposures* (the others are not in any Click's roster); the exposure read returns only those two.
+enum OptInState: String, Codable, Sendable {
+    case pending, approved, rejected, optedOut = "opted_out"
+}
+
 /// `public.age_band` (0001). Drives re-enrolment cadence; `unknown` is the default.
 enum AgeBand: String, Codable, Sendable {
     case unknown
@@ -115,23 +123,33 @@ struct CreatePersonParams: Encodable, Sendable {
     /// retry, so the returned id always equals this one. This is what makes the enrolment
     /// write resumable and retry-safe (no duplicate person on retry).
     var id: UUID
-    var displayName: String
+    /// The display name as BASE64 CIPHERTEXT — AES-256-GCM sealed under the person's content key
+    /// (E2EE at rest, migration 0020). The RPC decodes it in-SQL into `display_name_ciphertext`;
+    /// the server stores only ciphertext and never sees a readable name. It is `text` base64 (NOT
+    /// a raw bytea param), per the bytea/base64 gotcha: a bytea param would store the base64
+    /// string's bytes literally (double-encode). A plaintext name is NEVER sent.
+    var displayNameCiphertextBase64: String
     /// Distinguishes the holder's own face from a dependent's. Defaults to `false`.
     var isSelf: Bool
-    var ageBand: AgeBand
+    /// The age band as BASE64 CIPHERTEXT — AES-256-GCM sealed under the person's content key (the
+    /// SAME key as the name; E2EE at rest, migration 0025). The RPC decodes it in-SQL into
+    /// `age_band_ciphertext`; the server stores only ciphertext and never sees a readable age band.
+    /// It is `text` base64 (NOT a raw bytea param), per the bytea/base64 gotcha. `nil` is allowed
+    /// (the age band is unset); a plaintext age-band enum is NEVER sent.
+    var ageBandCiphertextBase64: String?
 
     enum CodingKeys: String, CodingKey {
         case id = "p_id"
-        case displayName = "p_display_name"
+        case displayNameCiphertextBase64 = "p_display_name_ciphertext"
         case isSelf = "p_is_self"
-        case ageBand = "p_age_band"
+        case ageBandCiphertextBase64 = "p_age_band_ciphertext"
     }
 
-    init(id: UUID, displayName: String, isSelf: Bool = false, ageBand: AgeBand = .unknown) {
+    init(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool = false, ageBandCiphertextBase64: String? = nil) {
         self.id = id
-        self.displayName = displayName
+        self.displayNameCiphertextBase64 = displayNameCiphertextBase64
         self.isSelf = isSelf
-        self.ageBand = ageBand
+        self.ageBandCiphertextBase64 = ageBandCiphertextBase64
     }
 }
 
@@ -146,11 +164,15 @@ struct ReenrollPersonParams: Encodable, Sendable {
 // MARK: - Family 3: Click and membership
 
 struct CreateClickParams: Encodable, Sendable {
-    var name: String
+    /// The Click name as BASE64 CIPHERTEXT — AES-256-GCM sealed under the Click's group key (E2EE at
+    /// rest, migration 0023). The RPC decodes it in-SQL into `name_ciphertext`; the server stores only
+    /// ciphertext and never sees a readable Click name. It is `text` base64 (NOT a raw bytea param),
+    /// per the bytea/base64 gotcha. A plaintext Click name is NEVER sent.
+    var nameCiphertextBase64: String
     var category: ClickCategory
 
     enum CodingKeys: String, CodingKey {
-        case name = "p_name"
+        case nameCiphertextBase64 = "p_name_ciphertext"
         case category = "p_category"
     }
 }
@@ -159,10 +181,30 @@ struct CreateInviteParams: Encodable, Sendable {
     var clickID: UUID
     /// When the invite token expires. `nil` lets the RPC default it (now + 7 days).
     var expiry: Date?
+    /// The INVITER's display name as BASE64 CIPHERTEXT (sealed under the Click group key, migration
+    /// 0027), stored on the invite so the invitee can see who invited them (they hold the group key
+    /// from the link, ADR-0011). `nil` omits it (the RPC defaults the arg to null — existing 2-arg
+    /// callers compile unchanged). `text` base64, decoded in-SQL; a plaintext name is NEVER sent.
+    var inviterNameCiphertextBase64: String?
 
     enum CodingKeys: String, CodingKey {
         case clickID = "p_click_id"
         case expiry = "p_expiry"
+        case inviterNameCiphertextBase64 = "p_inviter_name_ciphertext"
+    }
+
+    init(clickID: UUID, expiry: Date? = nil, inviterNameCiphertextBase64: String? = nil) {
+        self.clickID = clickID
+        self.expiry = expiry
+        self.inviterNameCiphertextBase64 = inviterNameCiphertextBase64
+    }
+
+    /// Omit nil fields so the RPC falls back to its own defaults (the 7-day expiry, no inviter name).
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(clickID, forKey: .clickID)
+        try c.encodeIfPresent(expiry, forKey: .expiry)
+        try c.encodeIfPresent(inviterNameCiphertextBase64, forKey: .inviterNameCiphertextBase64)
     }
 }
 
@@ -195,6 +237,75 @@ struct AcceptCaptureParams: Encodable, Sendable {
     }
 }
 
+// MARK: - Server-blind account display names (migration 0027)
+
+/// `set_my_display_name(p_name_ciphertext_b64)` — the SELF name (sealed under the account vault key,
+/// migration 0027). Base64 ciphertext, decoded in-SQL; a plaintext name is NEVER sent.
+struct SetMyDisplayNameParams: Encodable, Sendable {
+    /// The account's display name as BASE64 CIPHERTEXT, sealed under the account vault key.
+    var nameCiphertextBase64: String
+
+    enum CodingKeys: String, CodingKey {
+        case nameCiphertextBase64 = "p_name_ciphertext_b64"
+    }
+}
+
+/// `set_member_name(p_click_id, p_name_ciphertext_b64)` — the CO-MEMBER name (sealed under the Click
+/// group key, migration 0027). The caller's OWN member name; member-gated server-side. Base64
+/// ciphertext, decoded in-SQL.
+struct SetMemberNameParams: Encodable, Sendable {
+    var clickID: UUID
+    /// The member's display name as BASE64 CIPHERTEXT, sealed under the Click group key.
+    var nameCiphertextBase64: String
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case nameCiphertextBase64 = "p_name_ciphertext_b64"
+    }
+}
+
+/// `set_pending_name(p_invite_token, p_name_ciphertext_b64)` — the PENDING name (ECIES-sealed under
+/// the inviter's identity pubkey, migration 0027 / ADR-0011). Set at join on the caller's own pending
+/// membership; base64 ciphertext, decoded in-SQL.
+struct SetPendingNameParams: Encodable, Sendable {
+    var inviteToken: String
+    /// The joiner's display name as BASE64 CIPHERTEXT, ECIES-sealed under the inviter's identity pubkey.
+    var nameCiphertextBase64: String
+
+    enum CodingKeys: String, CodingKey {
+        case inviteToken = "p_invite_token"
+        case nameCiphertextBase64 = "p_name_ciphertext_b64"
+    }
+}
+
+/// One row of `list_click_members(click_id)` (migration 0027) — an ACTIVE member of a Click for the
+/// member-list surface (a later UI stage). Member-gated server-side: a non-member caller gets an empty
+/// result. The member name is BASE64 CIPHERTEXT (sealed under the Click group key); a co-member
+/// decrypts it on-device with the held group key — the server returns no readable name. A `nil`
+/// ciphertext (name not set yet) drives the id-stub placeholder fallback. `Identifiable` via
+/// `accountID` so a row drops straight into a `ForEach`. (`is_biometrically_enrolled` is out of scope.)
+struct ClickMemberRow: Decodable, Sendable, Identifiable, Equatable {
+    let accountID: UUID
+    let isAdmin: Bool
+    let canCapture: Bool
+    /// The member's display name as BASE64 CIPHERTEXT (sealed under the Click group key, migration
+    /// 0027), or `nil` if not set yet. A co-member decrypts it client-side with the held group key.
+    let memberNameCiphertextBase64: String?
+    /// Monotonic stamp bumped on each `set_member_name` write — lets a reader prefer the newest
+    /// re-seal. `nil` until the member first sets a name.
+    let memberNameVersion: Int?
+
+    var id: UUID { accountID }
+
+    enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case isAdmin = "is_admin"
+        case canCapture = "can_capture"
+        case memberNameCiphertextBase64 = "member_name_ciphertext"
+        case memberNameVersion = "member_name_version"
+    }
+}
+
 // MARK: - Family 3 row types + invite peek/revoke (table-returning click RPCs, migration 0016)
 
 /// One row of `list_my_clicks()` (0016) — the caller's Clicks for the browse list. The
@@ -203,7 +314,22 @@ struct AcceptCaptureParams: Encodable, Sendable {
 /// gap, recorded for Carl). `Identifiable` via `clickID` so it drops straight into a `ForEach`.
 struct MyClickRow: Decodable, Sendable, Identifiable {
     let clickID: UUID
-    let name: String
+    /// The Click name as BASE64 CIPHERTEXT (sealed under the Click's group key, migration 0023), or
+    /// `nil` for an unconverted legacy Click. A member decrypts it on-device with the held group key;
+    /// the server never returns a readable Click name. When `nameNeedsBackfill` is true the surface
+    /// falls back to a cached/last-good name (no server plaintext is ever sent).
+    let nameCiphertextBase64: String?
+    /// Derived server-side: this Click has no name ciphertext yet (a legacy plaintext Click not yet
+    /// re-encrypted by a member's client). Drives the cached-name fallback + lazy backfill.
+    let nameNeedsBackfill: Bool
+    /// MEMBER-ONLY (migration 0024): the legacy PLAINTEXT Click name, returned ONLY for a Click that
+    /// still needs backfill (no ciphertext), and ONLY because `list_my_clicks` is member-scoped. A
+    /// member's client reads this one-time value, re-seals it under the held group key, and calls
+    /// `update_click` — converting the legacy Click in place (the Click-name analogue of the
+    /// person-name local-roster backfill). `nil` once the name is sealed, and NEVER reaches a
+    /// non-member (peek_invite / exposure use a derived id-stub, never c.name). This is the path that
+    /// keeps a legacy Click from being nameless forever for its members.
+    let namePlaintextForBackfill: String?
     let category: ClickCategory
     let canCapture: Bool
     let isAdmin: Bool
@@ -212,9 +338,36 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
 
     var id: UUID { clickID }
 
+    /// Memberwise init with a default for the migration-0024 `namePlaintextForBackfill` field, so the
+    /// existing fakes/rigs/test helpers that predate it keep compiling (they construct a sealed Click,
+    /// which has no legacy plaintext to backfill). The synthesized `Decodable` conformance (driven by
+    /// `CodingKeys`) is unaffected — it still populates every field from the wire.
+    init(clickID: UUID,
+         nameCiphertextBase64: String?,
+         nameNeedsBackfill: Bool,
+         namePlaintextForBackfill: String? = nil,
+         category: ClickCategory,
+         canCapture: Bool,
+         isAdmin: Bool,
+         state: MembershipState,
+         memberCount: Int) {
+        self.clickID = clickID
+        self.nameCiphertextBase64 = nameCiphertextBase64
+        self.nameNeedsBackfill = nameNeedsBackfill
+        self.namePlaintextForBackfill = namePlaintextForBackfill
+        self.category = category
+        self.canCapture = canCapture
+        self.isAdmin = isAdmin
+        self.state = state
+        self.memberCount = memberCount
+    }
+
     enum CodingKeys: String, CodingKey {
         case clickID = "click_id"
-        case name, category
+        case nameCiphertextBase64 = "name_ciphertext"
+        case nameNeedsBackfill = "name_needs_backfill"
+        case namePlaintextForBackfill = "name_plaintext_for_backfill"
+        case category
         case canCapture = "can_capture"
         case isAdmin = "is_admin"
         case state
@@ -227,21 +380,152 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
 /// revoked invite (the wrapper returns `nil`).
 struct PeekInviteRow: Decodable, Sendable {
     let clickID: UUID
-    let clickName: String
+    /// The DERIVED, non-PII `Click <id-stub>` placeholder (migration 0024). The previewer is NOT a
+    /// member yet — they hold no group key and are NOT entitled to the real Click name — so the preview
+    /// shows this honest, id-derived handle until they join and an admin admits them (they then hold the
+    /// group key and the real name resolves elsewhere). The real plaintext name is NEVER returned here
+    /// (the migration-0024 leak fix), and the ciphertext is not returned either — it is useless without
+    /// the group key and only widens the surface.
+    let clickNamePlaceholder: String
     let clickCategory: ClickCategory
     let memberCount: Int
+    /// The INVITER's display name as BASE64 CIPHERTEXT (sealed under the Click group key, migration
+    /// 0027), or `nil` if the inviter attached no name. NOTE: the invite link does NOT carry the group
+    /// key (it carries only the token), so a non-member previewer holds NO group key and CANNOT decrypt
+    /// this — the preview deliberately ignores it. The invitee instead reads the inviter name (and Click
+    /// name) from the link's own cleartext params (`InviteLinks`, server-blind). This ciphertext is
+    /// retained for a post-admission / future link-payload mechanism; it is inert at preview time (see
+    /// PROTOCOL.md §5 and `JoinViewModel`). Do NOT wire a preview decrypt against it — it always fails closed.
+    let inviterNameCiphertextBase64: String?
+    /// The INVITER's identity PUBLIC key as base64 (public by construction, migration 0027), or `nil`
+    /// if the inviter has not published one. This is the joiner's WRAP TARGET: at join the joiner
+    /// ECIES-seals their pending name under it (`set_pending_name`) so the admitting admin (the
+    /// inviter, in beta) can read who they're admitting before the group key is shared (design §3.3).
+    let inviterIdentityPubkeyBase64: String?
+
+    /// Memberwise init with defaults for the migration-0027 fields, so existing fakes/rigs/test
+    /// helpers that predate them keep compiling. The synthesized `Decodable` conformance (driven by
+    /// `CodingKeys`) is unaffected — it still populates every field from the wire.
+    init(clickID: UUID,
+         clickNamePlaceholder: String,
+         clickCategory: ClickCategory,
+         memberCount: Int,
+         inviterNameCiphertextBase64: String? = nil,
+         inviterIdentityPubkeyBase64: String? = nil) {
+        self.clickID = clickID
+        self.clickNamePlaceholder = clickNamePlaceholder
+        self.clickCategory = clickCategory
+        self.memberCount = memberCount
+        self.inviterNameCiphertextBase64 = inviterNameCiphertextBase64
+        self.inviterIdentityPubkeyBase64 = inviterIdentityPubkeyBase64
+    }
 
     enum CodingKeys: String, CodingKey {
         case clickID = "click_id"
-        case clickName = "click_name"
+        case clickNamePlaceholder = "click_name_placeholder"
         case clickCategory = "click_category"
         case memberCount = "member_count"
+        case inviterNameCiphertextBase64 = "inviter_name_ciphertext"
+        case inviterIdentityPubkeyBase64 = "inviter_identity_pubkey"
     }
 }
 
 struct PeekInviteParams: Encodable, Sendable {
     var token: String
     enum CodingKeys: String, CodingKey { case token = "p_invite_token" }
+}
+
+/// One row of `list_my_people_click_exposure()` (0018) — a single (person, real Click) exposure for
+/// the caller's OWN guarded people, the data behind the two exposure-pill surfaces (Clicks UX pass
+/// items 4/5). Bare column names. The read is guardianship-gated and excludes family Clicks server-side,
+/// so a row always names a REAL Click one of the caller's people is opted into.
+///
+/// Two views slice the same flat rows: the person card groups by `personID` (a pill per Click), the
+/// Click row groups by `clickID` (a pill per person). `optinState` is `.pending` or `.approved` — the
+/// two live exposure states (the row maps them to "pending" / "in" copy). `iAdmin` drives the admin
+/// marker on a person-card pill. `Identifiable` via a composite id so a row drops straight into a
+/// `ForEach` even when one person is in several Clicks (or one Click holds several of the caller's people).
+struct PersonClickExposureRow: Decodable, Sendable, Identifiable, Equatable {
+    let personID: UUID
+    /// The person's display name as BASE64 CIPHERTEXT (sealed under their content key, migration
+    /// 0020), or `nil` for an unconverted legacy row. The read is guardianship-gated (the caller's
+    /// OWN people), so the caller holds the content key and decrypts client-side; the server never
+    /// returns a readable name. When `nameNeedsBackfill` is true the surface falls back to the
+    /// device's LOCAL roster name (no server plaintext is ever sent).
+    let personNameCiphertextBase64: String?
+    /// Derived server-side: this row has no name ciphertext yet (a legacy plaintext row not yet
+    /// re-encrypted by its owning client). Drives the local-roster name fallback + lazy backfill.
+    let nameNeedsBackfill: Bool
+    let clickID: UUID
+    /// The DERIVED, non-PII `Click <id-stub>` placeholder (migration 0024) — the human-readable
+    /// fallback when the caller can't decrypt the Click name (they guard a person opted into it, but
+    /// may not be a MEMBER of it, so may hold no group key). NEVER the real plaintext c.name (the
+    /// migration-0024 leak fix); it is computed in-SQL from the already-visible click.id.
+    let clickNamePlaceholder: String
+    /// The Click name as BASE64 CIPHERTEXT (sealed under the Click's group key, migration 0023), or
+    /// `nil` for an unconverted legacy Click. Decryptable only when the caller is a member holding the
+    /// group key; otherwise the surface falls back to the placeholder (fail-closed for the name).
+    let clickNameCiphertextBase64: String?
+    /// Derived: the Click name has no ciphertext yet (a legacy plaintext Click).
+    let clickNameNeedsBackfill: Bool
+    let clickCategory: ClickCategory
+    let optinState: OptInState
+    let iAdmin: Bool
+
+    /// Composite — (person, Click) is unique in the result, so this is a stable per-row id.
+    var id: String { "\(personID.uuidString):\(clickID.uuidString)" }
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "person_id"
+        case personNameCiphertextBase64 = "person_name_ciphertext"
+        case nameNeedsBackfill = "name_needs_backfill"
+        case clickID = "click_id"
+        case clickNamePlaceholder = "click_name_placeholder"
+        case clickNameCiphertextBase64 = "click_name_ciphertext"
+        case clickNameNeedsBackfill = "click_name_needs_backfill"
+        case clickCategory = "click_category"
+        case optinState = "optin_state"
+        case iAdmin = "i_admin"
+    }
+}
+
+/// One row of `fetch_my_persons()` (migration 0020) — a guardian-scoped read of the caller's OWN
+/// people, returning each person's display name as BASE64 CIPHERTEXT (the owner decrypts with the
+/// content key recovered from their vault wrap) plus a `nameNeedsBackfill` flag. The legacy plaintext
+/// name is NEVER returned over the wire — the owner-side people list decrypts the ciphertext, and for
+/// an unconverted legacy row (ciphertext nil) falls back to the device's local roster name.
+struct MyPersonRow: Decodable, Sendable, Identifiable, Equatable {
+    let personID: UUID
+    /// Base64 of the sealed display name, or `nil` for an unconverted legacy row.
+    let displayNameCiphertextBase64: String?
+    let isSelf: Bool
+    /// The age band as BASE64 CIPHERTEXT (sealed under the person's content key, migration 0025), or
+    /// `nil` for an unconverted legacy row. The owner decrypts it on-device with the content key
+    /// recovered from their vault wrap; the server never returns a readable age band. When
+    /// `ageBandNeedsBackfill` is true the surface falls back to `ageBandLegacy` (the owner's own datum).
+    let ageBandCiphertextBase64: String?
+    /// OWNER-ONLY legacy plaintext enum (migration 0025): the pre-0025 age band, returned ONLY for an
+    /// unconverted legacy row (no ciphertext), and ONLY because this read is guardianship-gated (the
+    /// caller's OWN people), so it is the caller's own datum to re-seal — never a leak to a
+    /// non-entitled caller. `nil` once the row is converted. The client re-seals it under the content
+    /// key and calls `update_person` to backfill, mirroring the Click-name member backfill.
+    let ageBandLegacy: AgeBand?
+    /// Derived: no name ciphertext yet → the client decrypts nothing here and uses its local roster name.
+    let nameNeedsBackfill: Bool
+    /// Derived: no age-band ciphertext yet → the client falls back to `ageBandLegacy` and backfills.
+    let ageBandNeedsBackfill: Bool
+
+    var id: UUID { personID }
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "person_id"
+        case displayNameCiphertextBase64 = "display_name_ciphertext"
+        case isSelf = "is_self"
+        case ageBandCiphertextBase64 = "age_band_ciphertext"
+        case ageBandLegacy = "age_band_legacy"
+        case nameNeedsBackfill = "name_needs_backfill"
+        case ageBandNeedsBackfill = "age_band_needs_backfill"
+    }
 }
 
 struct RevokeInviteParams: Encodable, Sendable {
@@ -262,12 +546,28 @@ struct PendingMemberRow: Decodable, Sendable, Identifiable, Equatable {
     let accountID: UUID
     /// When they joined (membership created_at) — orders the admit queue oldest-first.
     let joinedAt: Date
+    /// The pending member's display name as BASE64 CIPHERTEXT (ECIES-sealed under the inviter's
+    /// identity pubkey, migration 0027 / ADR-0011), or `nil` if not set. The admitting admin — the
+    /// inviter in beta, holding the matching identity private key — decrypts it on-device, so they
+    /// see who they're admitting before the group key is shared. A `nil` ciphertext (or a different
+    /// admin's key — the multi-admin gap) shows the id-stub placeholder (fail-closed, no leak).
+    let pendingNameCiphertextBase64: String?
 
     var id: UUID { accountID }
+
+    /// Memberwise init with a default for the migration-0027 `pendingNameCiphertextBase64` field, so
+    /// existing fakes/rigs/test helpers that predate it keep compiling. The synthesized `Decodable`
+    /// conformance (driven by `CodingKeys`) is unaffected — it still populates every field from the wire.
+    init(accountID: UUID, joinedAt: Date, pendingNameCiphertextBase64: String? = nil) {
+        self.accountID = accountID
+        self.joinedAt = joinedAt
+        self.pendingNameCiphertextBase64 = pendingNameCiphertextBase64
+    }
 
     enum CodingKeys: String, CodingKey {
         case accountID = "account_id"
         case joinedAt = "joined_at"
+        case pendingNameCiphertextBase64 = "pending_name_ciphertext"
     }
 }
 
@@ -415,21 +715,27 @@ typealias ExportedAccountData = JSONValue
 
 struct UpdatePersonParams: Encodable, Sendable {
     var personID: UUID
-    /// New display name. `nil` leaves it unchanged (the RPC defaults the arg to null).
-    var displayName: String?
-    /// New age band. `nil` leaves it unchanged.
-    var ageBand: AgeBand?
+    /// New display name as BASE64 CIPHERTEXT (sealed under the person's content key, migration
+    /// 0020). `nil` leaves the name unchanged (the RPC defaults the arg to null). `text` base64,
+    /// decoded in-SQL — never a raw bytea param (double-encode trap). A plaintext name is NEVER
+    /// sent; this is also the lazy-migration backfill write for a legacy plaintext row.
+    var displayNameCiphertextBase64: String?
+    /// New age band as BASE64 CIPHERTEXT (sealed under the person's content key, migration 0025).
+    /// `nil` leaves the age band unchanged (the RPC defaults the arg to null). `text` base64,
+    /// decoded in-SQL — never a raw bytea param (double-encode trap). A plaintext age-band enum is
+    /// NEVER sent; this is also the lazy-migration backfill write for a legacy plaintext age band.
+    var ageBandCiphertextBase64: String?
 
     enum CodingKeys: String, CodingKey {
         case personID = "p_person_id"
-        case displayName = "p_display_name"
-        case ageBand = "p_age_band"
+        case displayNameCiphertextBase64 = "p_display_name_ciphertext"
+        case ageBandCiphertextBase64 = "p_age_band_ciphertext"
     }
 
-    init(personID: UUID, displayName: String? = nil, ageBand: AgeBand? = nil) {
+    init(personID: UUID, displayNameCiphertextBase64: String? = nil, ageBandCiphertextBase64: String? = nil) {
         self.personID = personID
-        self.displayName = displayName
-        self.ageBand = ageBand
+        self.displayNameCiphertextBase64 = displayNameCiphertextBase64
+        self.ageBandCiphertextBase64 = ageBandCiphertextBase64
     }
 }
 
@@ -483,20 +789,23 @@ struct SetBiometricPauseParams: Encodable, Sendable {
 
 struct UpdateClickParams: Encodable, Sendable {
     var clickID: UUID
-    /// New name. `nil` leaves it unchanged.
-    var name: String?
+    /// New name as BASE64 CIPHERTEXT (sealed under the Click's group key, migration 0023). `nil`
+    /// leaves the name unchanged (the RPC defaults the arg to null). `text` base64, decoded in-SQL —
+    /// never a raw bytea param (double-encode trap). A plaintext name is NEVER sent; this is also the
+    /// lazy-migration backfill write for a legacy plaintext Click.
+    var nameCiphertextBase64: String?
     /// New category. `nil` leaves it unchanged.
     var category: ClickCategory?
 
     enum CodingKeys: String, CodingKey {
         case clickID = "p_click_id"
-        case name = "p_name"
+        case nameCiphertextBase64 = "p_name_ciphertext"
         case category = "p_category"
     }
 
-    init(clickID: UUID, name: String? = nil, category: ClickCategory? = nil) {
+    init(clickID: UUID, nameCiphertextBase64: String? = nil, category: ClickCategory? = nil) {
         self.clickID = clickID
-        self.name = name
+        self.nameCiphertextBase64 = nameCiphertextBase64
         self.category = category
     }
 }
@@ -556,6 +865,50 @@ struct OptOutPersonParams: Encodable, Sendable {
 }
 
 // MARK: - Family 5: premises (0008)
+
+/// `public.premises_kind` (0003). A premises is `permanent` (always active for the Click) or
+/// `event` (active only within its `start_at…end_at` window). The on-device evaluator gates an
+/// event premises on `now ∈ [start_at, end_at]`; a permanent premises has no window.
+enum PremisesKind: String, Codable, Sendable, Equatable {
+    case permanent
+    case event
+}
+
+/// One row of `list_my_premises()` (0021) — a single premises of one of the caller's Clicks, the
+/// data the on-device premises-scoped recognition union evaluates point-in-polygon against
+/// (PROTOCOL.md §7.9). The read returns rows for ALL the caller's Clicks (active+pending
+/// memberships); the client filters by its `can_capture`+`active` Clicks (`list_my_clicks`) and
+/// runs the geo + event-window test locally — the device location NEVER reaches the server.
+///
+/// `polygon` is PLAINTEXT GeoJSON (v1; premises-encryption is v2, data-model.md §5.1). An `event`
+/// row carries `start_at`/`end_at` (NULL for a permanent row); the evaluator honours the window.
+/// `Identifiable` via the premises id so a row drops straight into a `ForEach`. `Equatable` so a
+/// cached `[PremisesRow]` can be diffed cheaply.
+struct PremisesRow: Decodable, Sendable, Identifiable, Equatable {
+    let premisesID: UUID
+    let clickID: UUID
+    let kind: PremisesKind
+    let label: String
+    /// The GeoJSON polygon, plaintext (v1). The exterior ring is the first ring; the on-device
+    /// evaluator ignores holes (we don't author them).
+    let polygon: GeoJSONPolygon
+    /// Event-window start; NULL for a permanent premises.
+    let startAt: Date?
+    /// Event-window end; NULL for a permanent premises.
+    let endAt: Date?
+
+    var id: UUID { premisesID }
+
+    enum CodingKeys: String, CodingKey {
+        case premisesID = "id"
+        case clickID = "click_id"
+        case kind
+        case label
+        case polygon
+        case startAt = "start_at"
+        case endAt = "end_at"
+    }
+}
 
 struct AddPremisesParams: Encodable, Sendable {
     var clickID: UUID
@@ -748,6 +1101,16 @@ struct FetchAccountPubkeyParams: Encodable, Sendable {
     }
 }
 
+/// Params for `fetch_my_person_vault_wrap` (0029) — the owned person whose vault-key content-key
+/// wrap to read back for home-Click-independent content-key recovery (the name/age-band backfill).
+struct FetchMyPersonVaultWrapParams: Encodable, Sendable {
+    var personID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+    }
+}
+
 // MARK: - Family 7: licences and billing (0010)
 
 struct SyncSubscriptionParams: Encodable, Sendable {
@@ -886,13 +1249,30 @@ struct FetchAuditLogParams: Encodable, Sendable {
 
 // MARK: - Family 8 row types (table-returning RPCs)
 
-/// One row of `get_pending_approvals` (0011). `outlierFlag` is a server-side placeholder
-/// (`false`) — outlier scoring is on-device, consistent with no server biometric. `Equatable` so
+/// One row of `get_pending_approvals` (0011 / migration 0022). The pending child's display name is
+/// returned as BASE64 CIPHERTEXT (sealed under the person's content key, 0020) — NOT plaintext — plus
+/// the `.group` content-key wrap + its version the admin uses to recover the content key (the admin is
+/// a Click member, so holds that group key) and decrypt the name on-device. `outlierFlag` is a
+/// server-side placeholder (`false`) — outlier scoring is on-device. `Equatable` so
 /// `PendingApprovalsModel.State` (which carries `[PendingApprovalRow]`) is `Equatable` for the view.
 struct PendingApprovalRow: Decodable, Sendable, Equatable {
     let optinID: UUID
     let personID: UUID
-    let displayName: String
+    /// The child's display name as BASE64 CIPHERTEXT (sealed under the person's content key, 0020), or
+    /// `nil` for an unconverted legacy row. The admin decrypts it via the Click group key (recover the
+    /// content key from `wrappedContentKeyBase64`, then open the name); the server returns no readable
+    /// name. When `nameNeedsBackfill` is true there is no ciphertext yet (the admin shows no name —
+    /// fail-closed — rather than a leaked placeholder).
+    let displayNameCiphertextBase64: String?
+    /// Derived: the person name has no ciphertext yet (a legacy plaintext row).
+    let nameNeedsBackfill: Bool
+    /// The Click group-key version the content key is wrapped under — the admin holds it as a member.
+    /// `nil` only for a malformed partial opt-in (no `.group` wrap); the admin then fails closed.
+    let groupKeyVersionID: UUID?
+    /// The person's content key wrapped under that group-key version (the `.group` wrap the guardian
+    /// wrote at opt-in), base64. The admin unwraps it with the held group key to recover the content
+    /// key, then opens the name. `nil` for a malformed partial opt-in.
+    let wrappedContentKeyBase64: String?
     let optedInAt: Date
     let consentRef: String?
     let outlierFlag: Bool
@@ -900,10 +1280,50 @@ struct PendingApprovalRow: Decodable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case optinID = "optin_id"
         case personID = "person_id"
-        case displayName = "display_name"
+        case displayNameCiphertextBase64 = "display_name_ciphertext"
+        case nameNeedsBackfill = "name_needs_backfill"
+        case groupKeyVersionID = "group_key_version_id"
+        case wrappedContentKeyBase64 = "wrapped_content_key"
         case optedInAt = "opted_in_at"
         case consentRef = "consent_ref"
         case outlierFlag = "outlier_flag"
+    }
+}
+
+/// One row of `list_click_recognised_people` (migration 0028) — an APPROVED recognised PERSON in a
+/// Click (the opted-in persons, DISTINCT from members/accounts). Member-gated. The display name is
+/// returned as BASE64 CIPHERTEXT (sealed under the person's content key, 0020) — never plaintext — plus
+/// the `.group` content-key wrap + its version a member uses to recover the content key (a member holds
+/// the Click group key) and open the name on-device. Same wrap-carrying shape as `PendingApprovalRow`,
+/// for the approved roster rather than the pending queue. `Equatable` so the model's state is `Equatable`
+/// for the view; `Identifiable` via `personID` so a row drops straight into a `ForEach`.
+struct RecognisedPersonRow: Decodable, Sendable, Identifiable, Equatable {
+    let personID: UUID
+    /// The person's display name as BASE64 CIPHERTEXT (sealed under the person's content key, 0020), or
+    /// `nil` for an unconverted legacy row. A member decrypts it via the Click group key (recover the
+    /// content key from `wrappedContentKeyBase64`, then open the name); the server returns no readable
+    /// name. A `nil`/undecryptable name fails closed to a neutral placeholder (never a leaked name).
+    let displayNameCiphertextBase64: String?
+    /// Derived: the person name has no ciphertext yet (a legacy plaintext row).
+    let nameNeedsBackfill: Bool
+    /// The Click group-key version the content key is wrapped under — the member holds it. `nil` only
+    /// for a malformed partial opt-in (no `.group` wrap); the member then fails closed.
+    let groupKeyVersionID: UUID?
+    /// The person's content key wrapped under that group-key version (the `.group` wrap the guardian
+    /// wrote at opt-in), base64. A member unwraps it with the held group key to recover the content key,
+    /// then opens the name. `nil` for a malformed partial opt-in.
+    let wrappedContentKeyBase64: String?
+    let optedInAt: Date
+
+    var id: UUID { personID }
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "person_id"
+        case displayNameCiphertextBase64 = "display_name_ciphertext"
+        case nameNeedsBackfill = "name_needs_backfill"
+        case groupKeyVersionID = "group_key_version_id"
+        case wrappedContentKeyBase64 = "wrapped_content_key"
+        case optedInAt = "opted_in_at"
     }
 }
 

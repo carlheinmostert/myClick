@@ -69,11 +69,11 @@ private final class FakeGuardianOptInApi: GuardianOptInApi, @unchecked Sendable 
     }
 }
 
-/// A fake click stamp returning a fixed source (family) Click id.
-private struct FakeOptInClickStamp: ClickStampStore {
+/// A fake home-Click stamp returning a fixed source (family) Click id.
+private struct FakeOptInHomeClick: HomeClickStore {
     var source: UUID?
-    func activeClickID(forAccount accountID: UUID) -> UUID? { source }
-    func setActiveClickID(_ clickID: UUID, forAccount accountID: UUID) {}
+    func homeClickID(forAccount accountID: UUID) -> UUID? { source }
+    func setHomeClickID(_ clickID: UUID, forAccount accountID: UUID) {}
 }
 
 @MainActor
@@ -101,7 +101,7 @@ final class OptInChildModelTests: XCTestCase {
             children: children,
             crypto: crypto,
             optInApi: api,
-            clickStamp: FakeOptInClickStamp(source: source))
+            homeClick: FakeOptInHomeClick(source: source))
     }
 
     // MARK: - Happy path: recover → wrap → opt_in, in order, NO approve

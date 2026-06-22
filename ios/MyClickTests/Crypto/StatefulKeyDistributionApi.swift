@@ -82,6 +82,20 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
         return UUID()
     }
 
+    /// Model `reenroll_person` (family 2, migration 0006): delete the person's embedding rows so a
+    /// fresh `store_embedding` set lands in clean slots. The content-key wraps (vault + group) are
+    /// NOT touched — `reenroll_person` deletes only `embedding` rows — so the recovered content key
+    /// keeps working. This double doesn't conform to the person API; the test wires its mock
+    /// `reenroll` to call this so the re-enrolment clear lands in the SAME modelled DB the embeddings
+    /// live in (the real server hits one Postgres for both RPCs). Test accessor.
+    func clearEmbeddings(personID: UUID) {
+        embeddings[personID] = nil
+    }
+
+    /// Test accessor: the number of embedding slots currently stored for a person (after upserts /
+    /// clears), so a test can assert a SHORTER re-synced set actually dropped the orphaned slots.
+    func embeddingSlotCount(personID: UUID) -> Int { embeddings[personID]?.count ?? 0 }
+
     @discardableResult
     func putContentKeyWraps(personID: UUID, wraps: [ContentKeyWrap]) async throws -> Int {
         for w in wraps {
@@ -178,6 +192,16 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
 
     func fetchAccountPubkey(accountID: UUID) async throws -> String? { pubkeys[accountID] }
     var pubkeys: [UUID: String] = [:]
+
+    /// Model `fetch_my_person_vault_wrap` (0029): the owner-private vault wrap recorded at
+    /// `putContentKeyWraps`, returned as base64 (or nil when none). The real RPC is is_guardian-gated;
+    /// this double trusts the caller is the owner (the same simplification the other fetches make for
+    /// `currentAccountID`), since the vault-recovery tests drive it as the owner.
+    func fetchMyPersonVaultWrap(personID: UUID) async throws -> String? { vaultWraps[personID] }
+
+    /// Test mutator: drop a person's vault wrap, to simulate the "vault wrap somehow absent" fallback
+    /// branch (the recovery must then fall back to the home-Click group-key path).
+    func clearVaultWrap(personID: UUID) { vaultWraps[personID] = nil }
 
     /// Test accessor: the owner-private vault wrap stored for a person (base64). The owner
     /// can fetch their own person's vault wrap back; family-6 has no group-less roster fetch,

@@ -50,6 +50,22 @@ final class PendingMembersModelTests: XCTestCase {
         PendingMemberRow(accountID: id, joinedAt: Date(timeIntervalSince1970: 1_700_000_000))
     }
 
+    /// A pending row whose name is E2EE at rest (migration 0027): the read carries the name as
+    /// ciphertext, never plaintext. The test base64-encodes the name into the ciphertext field and
+    /// injects a `decryptName` closure that decodes it back — so the model resolves the seeded name
+    /// without crypto, mirroring `PendingApprovalsModelTests`.
+    private func namedRow(_ name: String, id: UUID = UUID()) -> PendingMemberRow {
+        PendingMemberRow(accountID: id, joinedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                         pendingNameCiphertextBase64: Data(name.utf8).base64EncodedString())
+    }
+
+    /// The model under test with a decrypt closure that decodes the base64 the `namedRow` helper encoded.
+    private func model(api: MembershipAdminApi, distributor: GroupKeyDistributing) -> PendingMembersModel {
+        PendingMembersModel(clickID: UUID(), api: api, distributor: distributor, decryptName: { r in
+            r.pendingNameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
+        })
+    }
+
     // MARK: - Load
 
     func test_load_success_showsRows() async {
@@ -61,6 +77,54 @@ final class PendingMembersModelTests: XCTestCase {
         await m.load()
         guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded, got \(m.state)") }
         XCTAssertEqual(rows, [r])
+    }
+
+    // MARK: - #3: the admit queue shows the member's decrypted NAME, not a bare id
+
+    func test_load_decryptsPendingMemberName() async {
+        let log = CallLog()
+        let api = FakeMembershipAdminApi(calls: log)
+        let r = namedRow("Lauren")
+        api.pending = .success([r])
+        let m = model(api: api, distributor: FakeDistributor(calls: log))
+
+        await m.load()
+
+        // The name is decrypted on-device — the ciphertext column is NOT the readable name.
+        XCTAssertEqual(m.displayName(forAccount: r.accountID), "Lauren",
+                       "the pending member's name decrypts on-device so the admin knows who they're admitting")
+    }
+
+    /// FAIL-CLOSED: a pending name that can't be decrypted (a different admin than the inviter — the
+    /// beta multi-admin gap — or no name set) shows NO decrypted name; the row falls back to the
+    /// neutral id-stub, never a leaked or wrong name.
+    func test_load_undecryptableName_failsClosed_noName() async {
+        let log = CallLog()
+        let api = FakeMembershipAdminApi(calls: log)
+        let r = namedRow("Secret")
+        api.pending = .success([r])
+        // A decrypt seam that always fails (a different admin's identity key).
+        let m = PendingMembersModel(clickID: UUID(), api: api,
+                                    distributor: FakeDistributor(calls: log), decryptName: { _ in nil })
+
+        await m.load()
+
+        XCTAssertNil(m.displayName(forAccount: r.accountID),
+                     "no name shown when the pending name can't be decrypted (fail-closed)")
+    }
+
+    func test_admit_dropsResolvedName() async {
+        let log = CallLog()
+        let api = FakeMembershipAdminApi(calls: log)
+        let r = namedRow("Lauren")
+        api.pending = .success([r])
+        let m = model(api: api, distributor: FakeDistributor(calls: log))
+        await m.load()
+        XCTAssertEqual(m.displayName(forAccount: r.accountID), "Lauren")
+
+        await m.admit(r.accountID)
+
+        XCTAssertNil(m.displayName(forAccount: r.accountID), "the resolved name is dropped when the row is admitted")
     }
 
     func test_load_failure_failsLoud() async {

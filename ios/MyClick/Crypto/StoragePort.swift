@@ -79,6 +79,19 @@ protocol StoragePort {
         modelVersion: String
     ) async throws
 
+    /// Re-store a person's template ciphertexts WITHOUT touching any content-key wrap — the
+    /// re-enrolment write (a look added / removed / re-captured after the first enrolment). The
+    /// templates were re-sealed under the SAME content key (§6.3 "one embedding, many locks"),
+    /// so the vault wrap and every Click group wrap already on the server keep opening them; only
+    /// the embedding ciphertexts change. Maps to `store_embedding` per slot ONLY (no
+    /// `put_content_key_wraps`). The caller clears the stale slots first via `reenroll_person`,
+    /// so a now-shorter set leaves no orphaned higher-index rows behind. All opaque bytes.
+    func restoreOwnedTemplateCiphertexts(
+        personID: UUID,
+        templateCiphertexts: [Data],
+        modelVersion: String
+    ) async throws
+
     /// Fetch an account's identity public key — the wrap target (public by construction,
     /// §5.1). Opaque bytes; `nil` if the account has not published a key yet.
     func fetchAccountPublicKey(accountID: UUID) async throws -> Data?
@@ -133,6 +146,15 @@ protocol StoragePort {
     /// (is_member-gated; secrecy beyond membership is crypto-gated, not access-gated). Opaque
     /// bytes — the member decrypts on-device with the held group key of the matching version.
     func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextEntry]
+
+    /// Fetch an OWNED person's `vault_key` content-key wrap — the HOME-CLICK-INDEPENDENT recovery
+    /// seam (migration 0029, PROTOCOL.md §4.2 / §6.3). The owner always holds this wrap (written at
+    /// enrolment) and the account's vault key always opens it, so the content key can be recovered
+    /// WITHOUT a Click's group key — which is what lets a name/age-band re-seal succeed even when the
+    /// account's home (family) Click is stale/duplicate/empty (issue #337). Maps to
+    /// `fetch_my_person_vault_wrap` (is_guardian-gated). Opaque bytes; `nil` when the person has no
+    /// vault wrap (an unconverted/foreign row) → the caller falls back to the group-key path.
+    func fetchMyPersonVaultWrap(personID: UUID) async throws -> Data?
 }
 
 /// The concrete Storage Port: implements the abstract port by calling the family-6 RPCs
@@ -203,6 +225,24 @@ struct ApiClientStoragePort: StoragePort {
         try await api.putContentKeyWraps(
             personID: personID,
             wraps: [.vault(wrappedContentKeyBase64: wrappedContentKey.base64EncodedString())])
+    }
+
+    func restoreOwnedTemplateCiphertexts(
+        personID: UUID,
+        templateCiphertexts: [Data],
+        modelVersion: String
+    ) async throws {
+        // One store_embedding per slot — and NOTHING else. The content key is unchanged
+        // (re-sealed under the same key), so the existing vault + group wraps still open these
+        // ciphertexts; re-putting them would be a wasteful no-op write. The caller has already
+        // cleared the stale slots via reenroll_person, so the upsert lands in clean slots.
+        for (index, ciphertext) in templateCiphertexts.enumerated() {
+            try await api.storeEmbedding(
+                personID: personID,
+                templateIndex: index,
+                ciphertextBase64: ciphertext.base64EncodedString(),
+                modelVersion: modelVersion)
+        }
     }
 
     func fetchAccountPublicKey(accountID: UUID) async throws -> Data? {
@@ -289,5 +329,13 @@ struct ApiClientStoragePort: StoragePort {
                 groupKeyVersionID: row.groupKeyVersionID,
                 wrappedContentKey: Self.decodeServerBase64(row.wrappedContentKeyBase64) ?? Data())
         }
+    }
+
+    func fetchMyPersonVaultWrap(personID: UUID) async throws -> Data? {
+        // `nil` (no vault wrap → caller falls back to the group-key path) is distinct from an empty
+        // Data; decode only a present base64 string. The same `.ignoreUnknownCharacters` discipline
+        // as every other server-base64 read (Postgres `encode(bytea,'base64')` inserts newlines).
+        guard let base64 = try await api.fetchMyPersonVaultWrap(personID: personID) else { return nil }
+        return Self.decodeServerBase64(base64)
     }
 }

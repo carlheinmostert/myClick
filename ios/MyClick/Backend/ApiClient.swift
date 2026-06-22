@@ -60,10 +60,10 @@ final class ApiClient {
     /// a guardian retry is a no-op, and the returned id always equals the passed `id`, so the
     /// enrolment write is resumable and a retry never mints a duplicate person.
     @discardableResult
-    func createPerson(id: UUID, displayName: String, isSelf: Bool = false, ageBand: AgeBand = .unknown) async throws -> UUID {
+    func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool = false, ageBandCiphertextBase64: String? = nil) async throws -> UUID {
         try await callReturning(
             "create_person",
-            params: CreatePersonParams(id: id, displayName: displayName, isSelf: isSelf, ageBand: ageBand)
+            params: CreatePersonParams(id: id, displayNameCiphertextBase64: displayNameCiphertextBase64, isSelf: isSelf, ageBandCiphertextBase64: ageBandCiphertextBase64)
         )
     }
 
@@ -76,17 +76,60 @@ final class ApiClient {
     // MARK: - Family 3: Click and membership (data-model.md §7.4)
 
     /// Mint a Click, the creator's admin membership, and the first group-key version.
-    /// Returns the Click id.
+    /// Returns the Click id. The name arrives as BASE64 CIPHERTEXT (sealed under the Click's group
+    /// key client-side, migration 0023); the server stores only ciphertext, never a readable name.
     @discardableResult
-    func createClick(name: String, category: ClickCategory) async throws -> UUID {
-        try await callReturning("create_click", params: CreateClickParams(name: name, category: category))
+    func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID {
+        try await callReturning("create_click", params: CreateClickParams(nameCiphertextBase64: nameCiphertextBase64, category: category))
     }
 
     /// Return an invite token for a Click (admin-gated). `expiry` nil → server default
-    /// (now + 7 days).
+    /// (now + 7 days). `inviterNameCiphertextBase64` is the inviter's display name sealed under the
+    /// Click group key (migration 0027); the server stores only ciphertext on the invite, so the
+    /// invitee can decrypt who invited them from the group key in the link (ADR-0011). `nil` omits it.
     @discardableResult
-    func createInvite(clickID: UUID, expiry: Date? = nil) async throws -> String {
-        try await callReturning("create_invite", params: CreateInviteParams(clickID: clickID, expiry: expiry))
+    func createInvite(clickID: UUID, expiry: Date? = nil, inviterNameCiphertextBase64: String? = nil) async throws -> String {
+        try await callReturning(
+            "create_invite",
+            params: CreateInviteParams(
+                clickID: clickID, expiry: expiry,
+                inviterNameCiphertextBase64: inviterNameCiphertextBase64))
+    }
+
+    // MARK: - Server-blind account display names (migration 0027)
+
+    /// Set the caller's OWN display name as BASE64 CIPHERTEXT (sealed under the account vault key).
+    /// Self-scoped server-side; the server stores only ciphertext. A plaintext name is NEVER sent.
+    func setMyDisplayName(nameCiphertextBase64: String) async throws {
+        try await callVoid(
+            "set_my_display_name",
+            params: SetMyDisplayNameParams(nameCiphertextBase64: nameCiphertextBase64))
+    }
+
+    /// Set the caller's OWN member name in a Click as BASE64 CIPHERTEXT (sealed under the Click group
+    /// key). Member-gated server-side; the client calls it only once it holds the group key. The
+    /// server stores only ciphertext (+ bumps `member_name_version`). A plaintext name is NEVER sent.
+    func setMemberName(clickID: UUID, nameCiphertextBase64: String) async throws {
+        try await callVoid(
+            "set_member_name",
+            params: SetMemberNameParams(clickID: clickID, nameCiphertextBase64: nameCiphertextBase64))
+    }
+
+    /// Store the caller's pending name (ECIES-sealed under the inviter's identity pubkey, base64) on
+    /// their own pending membership in the invite's Click (migration 0027 / ADR-0011), so the
+    /// admitting admin sees who they're admitting. A plaintext name is NEVER sent.
+    func setPendingName(inviteToken: String, nameCiphertextBase64: String) async throws {
+        try await callVoid(
+            "set_pending_name",
+            params: SetPendingNameParams(inviteToken: inviteToken, nameCiphertextBase64: nameCiphertextBase64))
+    }
+
+    /// List a Click's ACTIVE members for the member-list surface (member-gated server-side — a
+    /// non-member gets an empty list). Each row carries the membership flags + the member name as
+    /// BASE64 CIPHERTEXT (sealed under the group key); a co-member decrypts it on-device. A
+    /// table-returning RPC.
+    func listClickMembers(clickID: UUID) async throws -> [ClickMemberRow] {
+        try await callTable("list_click_members", params: FetchClickParams(clickID: clickID))
     }
 
     /// Join a Click by invite token. Returns the (possibly pre-existing) membership id.
@@ -117,6 +160,26 @@ final class ApiClient {
     /// account-identity gap). A table-returning RPC.
     func listMyClicks() async throws -> [MyClickRow] {
         try await callTableNoParams("list_my_clicks")
+    }
+
+    /// Map the caller's OWN guarded people to the REAL (non-family) Clicks they're opted into, with
+    /// the opt-in state and whether the caller administers each Click (migration 0018). One flat read
+    /// the two exposure-pill surfaces (Clicks UX pass items 4/5) slice differently — by person for the
+    /// Family-screen person cards, by Click for the Clicks-list rows. Guardianship-gated server-side
+    /// (only the caller's people) and family Clicks excluded, so a row always names a real shared Click.
+    /// A no-parameter table-returning RPC.
+    func listMyPeopleClickExposure() async throws -> [PersonClickExposureRow] {
+        try await callTableNoParams("list_my_people_click_exposure")
+    }
+
+    /// Read the caller's OWN people with each person's display name as BASE64 CIPHERTEXT and a
+    /// `nameNeedsBackfill` flag (migration 0020). Guardianship-gated server-side; the owner
+    /// decrypts each name on-device with the content key recovered from their vault wrap. The
+    /// legacy plaintext name is NEVER returned over the wire — an unconverted legacy row carries a
+    /// nil ciphertext and the caller falls back to its local roster name. A no-parameter
+    /// table-returning RPC.
+    func fetchMyPersons() async throws -> [MyPersonRow] {
+        try await callTableNoParams("fetch_my_persons")
     }
 
     /// Preview an invite before joining (Plan 3). Returns `nil` when the token is invalid,
@@ -212,6 +275,16 @@ final class ApiClient {
         try await callTable("fetch_roster_ciphertext", params: FetchClickParams(clickID: clickID))
     }
 
+    /// List a Click's APPROVED recognised PEOPLE — the opted-in persons (distinct from members/
+    /// accounts), for the member-facing "Recognised people" list (Clicks UX wave-2 #6, migration
+    /// 0028). Member-gated server-side (a non-member gets an empty list). Each row carries the
+    /// person's display name as BASE64 CIPHERTEXT (sealed under the person's content key) plus the
+    /// `.group` content-key wrap + its version a member decrypts the name with on-device — the server
+    /// returns no readable name. A table-returning RPC.
+    func listClickRecognisedPeople(clickID: UUID) async throws -> [RecognisedPersonRow] {
+        try await callTable("list_click_recognised_people", params: FetchClickParams(clickID: clickID))
+    }
+
     // MARK: - Family 1 remainder: account data export (data-model.md §7.2)
 
     /// Export the caller's full data subject record (POPIA/GDPR). Self-scoped; no params.
@@ -222,12 +295,13 @@ final class ApiClient {
 
     // MARK: - Family 2 remainder: person + guardianship lifecycle (data-model.md §7.3)
 
-    /// Edit a person's display name and/or age band. Guardian-gated. `nil` args leave the
-    /// corresponding field unchanged.
-    func updatePerson(personID: UUID, displayName: String? = nil, ageBand: AgeBand? = nil) async throws {
+    /// Edit a person's display name and/or age band, both as BASE64 CIPHERTEXT (sealed under the
+    /// person's content key, migrations 0020 + 0025). Guardian-gated. `nil` args leave the
+    /// corresponding field unchanged; a plaintext name or age band is NEVER sent.
+    func updatePerson(personID: UUID, displayNameCiphertextBase64: String? = nil, ageBandCiphertextBase64: String? = nil) async throws {
         try await callVoid(
             "update_person",
-            params: UpdatePersonParams(personID: personID, displayName: displayName, ageBand: ageBand)
+            params: UpdatePersonParams(personID: personID, displayNameCiphertextBase64: displayNameCiphertextBase64, ageBandCiphertextBase64: ageBandCiphertextBase64)
         )
     }
 
@@ -265,11 +339,13 @@ final class ApiClient {
 
     // MARK: - Family 3 remainder: click governance (data-model.md §7.4)
 
-    /// Edit a Click's name and/or category. Admin-gated. `nil` args leave fields unchanged.
-    func updateClick(clickID: UUID, name: String? = nil, category: ClickCategory? = nil) async throws {
+    /// Edit a Click's name and/or category. Admin-gated. `nil` args leave fields unchanged. The name
+    /// arrives as BASE64 CIPHERTEXT (re-sealed under the Click's group key client-side, migration
+    /// 0023); the server stores only ciphertext. This is also the lazy-migration backfill write.
+    func updateClick(clickID: UUID, nameCiphertextBase64: String? = nil, category: ClickCategory? = nil) async throws {
         try await callVoid(
             "update_click",
-            params: UpdateClickParams(clickID: clickID, name: name, category: category)
+            params: UpdateClickParams(clickID: clickID, nameCiphertextBase64: nameCiphertextBase64, category: category)
         )
     }
 
@@ -321,6 +397,15 @@ final class ApiClient {
     }
 
     // MARK: - Family 5: premises (data-model.md §7.6)
+
+    /// List every premises of the caller's Clicks (active+pending memberships) — the read the
+    /// on-device premises-scoped recognition union evaluates against (migration 0021). Plaintext
+    /// polygons (v1). The server has NO geo engine and never learns the device location; the client
+    /// filters by its `can_capture` Clicks (`listMyClicks`) and runs point-in-polygon + the event
+    /// window locally (PROTOCOL.md §7.9). A no-parameter table-returning RPC.
+    func listMyPremises() async throws -> [PremisesRow] {
+        try await callTableNoParams("list_my_premises")
+    }
 
     /// Add a permanent premises geofence to a Click. Admin-gated. Returns the premises id.
     @discardableResult
@@ -422,6 +507,17 @@ final class ApiClient {
         try await client.rpc(
             "fetch_account_pubkey",
             params: FetchAccountPubkeyParams(accountID: accountID)
+        ).execute().value
+    }
+
+    /// Fetch an OWNED person's `vault_key` content-key wrap (migration 0029) — the home-Click-
+    /// independent content-key recovery seam the name/age-band backfill uses. Returns base64 of the
+    /// opaque wrap bytes, or `nil` when the person has no vault wrap (an unconverted/foreign row).
+    /// Guardian-gated server-side: only the owner / a guardian may read back their own person's wrap.
+    func fetchMyPersonVaultWrap(personID: UUID) async throws -> String? {
+        try await client.rpc(
+            "fetch_my_person_vault_wrap",
+            params: FetchMyPersonVaultWrapParams(personID: personID)
         ).execute().value
     }
 
@@ -552,6 +648,36 @@ protocol ClicksReadApi: Sendable {
 
 extension ApiClient: ClicksReadApi {}
 
+// MARK: - ClickNameWriteApi seam (migration 0024 — legacy Click-name member backfill)
+
+/// The narrow write surface the legacy Click-name backfill depends on — exactly the one `update_click`
+/// write that re-seals a Click's name under the group key — so `ClicksListModel` is unit-testable with
+/// a fake instead of a live `SupabaseClient`. `ApiClient` already implements `updateClick`, so the
+/// conformance adds nothing. Mirrors the person-name backfill, which re-seals a local-roster name and
+/// writes it via `update_person`; here the legacy plaintext arrives from `list_my_clicks` (member-only)
+/// because Click names have no local store.
+protocol ClickNameWriteApi: Sendable {
+    func updateClick(clickID: UUID, nameCiphertextBase64: String?, category: ClickCategory?) async throws
+}
+
+extension ApiClient: ClickNameWriteApi {}
+
+// MARK: - PeopleExposureReadApi seam (Clicks UX pass, items 4/5)
+
+/// The narrow read surface the two exposure-pill view-models depend on — exactly the one family-4
+/// read (migration 0018) that maps the caller's people to the real Clicks they're opted into — so the
+/// models are unit-testable with a fake instead of a live `SupabaseClient` (mirrors `ClicksReadApi`).
+/// `ApiClient` already implements `listMyPeopleClickExposure`, so the conformance adds nothing.
+protocol PeopleExposureReadApi: Sendable {
+    func listMyPeopleClickExposure() async throws -> [PersonClickExposureRow]
+}
+
+extension ApiClient: PeopleExposureReadApi {}
+
+// NB: the premises-read seam for the recognition union is `PremisesListing` (declared next to
+// `BackendRosterProvider`, with its `ApiClient` conformance), so there is no separate read-api
+// protocol here — the union's scope resolver depends on `PremisesListing`.
+
 // MARK: - InvitesApi seam (Plan 3)
 
 /// The narrow surface `JoinViewModel` depends on — the two family-3 invite RPCs it needs to
@@ -561,6 +687,10 @@ extension ApiClient: ClicksReadApi {}
 protocol InvitesApi: Sendable {
     func peekInvite(token: String) async throws -> PeekInviteRow?
     func joinClick(inviteToken: String) async throws -> UUID
+    /// Store the joiner's pending name (ECIES-sealed under the inviter's identity pubkey, base64) on
+    /// their own pending membership (migration 0027), so the admitting admin sees who's waiting.
+    /// `ApiClient` implements it; a test double can record the write.
+    func setPendingName(inviteToken: String, nameCiphertextBase64: String) async throws
 }
 
 extension ApiClient: InvitesApi {}

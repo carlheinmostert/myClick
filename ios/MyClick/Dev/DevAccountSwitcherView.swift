@@ -109,6 +109,14 @@ struct DevAccountSwitcherView: View {
             }
             Spacer()
             if isActive {
+                // Recovery affordance (BUG 1): republish THIS device's identity key for the active
+                // account and re-distribute the Clicks it admins, healing wraps orphaned by an earlier
+                // wrong-key publish. Reports (via lastError) what the admin / a re-create must finish.
+                Button("Repair keys") {
+                    Task { await switcher.repairActiveAccountKeys() }
+                }
+                .buttonStyle(.bordered)
+                .accessibilityHint("Republish this device's identity key and re-distribute the Clicks you admin")
                 Label("Active", systemImage: "checkmark.circle.fill")
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.secondary)

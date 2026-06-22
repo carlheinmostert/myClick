@@ -167,13 +167,46 @@ final class ViewfinderModelTests: XCTestCase {
                                      accountID: UUID = UUID(),
                                      clickID: UUID = UUID(),
                                      decrypt: [UUID: [Data]]) -> BackendRosterProvider {
-        let stamp = FakeClickStamp(); stamp.setActiveClickID(clickID, forAccount: accountID)
+        // One entitled, unrestricted (no-premises) Click ⇒ always applicable, so the decrypt result is
+        // exactly the union. No location is needed for an unrestricted Click.
         return BackendRosterProvider(
             accountIDs: FakeAccountIDs(id: accountID),
             crypto: FakeDecrypt(result: .success(decrypt)),
-            clickStamp: stamp,
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(clickID, name: "My family")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
             names: RosterStoreNameSource(store: store))
     }
+
+    #if MYCLICK_DEVELOPER
+    /// BUG 2: re-pointing the local roster through the model bumps `localRosterGeneration` (the signal
+    /// the People / Family list observes) AND the shared store reflects the new account's people at
+    /// once. Without the bump the list would keep its stale `@State` snapshot until the next
+    /// `.onAppear`, leaving the PREVIOUS account's people on screen for several seconds after a switch.
+    @MainActor
+    func test_repointLocalRoster_bumpsGeneration_andReloadsStore() throws {
+        // Two sibling roster files in one dir, under the shared (default) device roster key so both
+        // instances decrypt each other's files — exactly the dev rig's per-account FILE partition.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fileA = dir.appendingPathComponent("roster.json")
+        let fileB = dir.appendingPathComponent("roster-B.json")
+        try RosterStore(fileURL: fileA).add(EnrolledPerson(name: "A person",
+            captures: [QualityCapture(pose: "straight", embedding: Embedding(values: (0..<512).map { _ in Float(0.1) }), score: -1, yaw: 0, pitch: 0)]))
+        try RosterStore(fileURL: fileB).add(EnrolledPerson(name: "B person",
+            captures: [QualityCapture(pose: "straight", embedding: Embedding(values: (0..<512).map { _ in Float(0.2) }), score: -1, yaw: 0, pitch: 0)]))
+
+        let store = RosterStore(fileURL: fileA)
+        let model = ViewfinderModel(store: store, backendRoster: fakeBackendProvider(store: store, decrypt: [:]))
+        let before = model.localRosterGeneration
+        XCTAssertEqual(store.all().map(\.name), ["A person"])
+
+        model.repointLocalRoster(toFileNamed: "roster-B.json")
+        XCTAssertEqual(model.localRosterGeneration, before + 1, "re-pointing must bump the generation the People list observes")
+        XCTAssertEqual(store.all().map(\.name), ["B person"], "the store must reflect the NEW account's people immediately")
+    }
+    #endif
 
     @MainActor
     func test_refreshRoster_isSafeWithAnEmptyBackendRoster() async {
@@ -221,7 +254,7 @@ final class ViewfinderModelTests: XCTestCase {
     // MARK: - Soft-gate nudge mapper (Slice 4: durable -> honest card, transient -> thin banner)
 
     func test_nudge_ready_isNone() {
-        let nudge = ViewfinderModel.nudge(for: .ready)
+        let nudge = ViewfinderModel.nudge(for: .ready(contributing: []))
         XCTAssertEqual(nudge.style, .none)
         XCTAssertTrue(nudge.message.isEmpty)
         XCTAssertNil(nudge.cta)
@@ -244,12 +277,32 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertEqual(nudge.cta?.label, "Enrol someone")
     }
 
-    func test_nudge_noActiveClick_isCardWithRetryCTA() {
-        let nudge = ViewfinderModel.nudge(for: .noActiveClick)
+    func test_nudge_noCaptureClick_isCardWithRetryCTA() {
+        let nudge = ViewfinderModel.nudge(for: .noCaptureClick)
         XCTAssertEqual(nudge.style, .card)
         XCTAssertFalse(nudge.message.isEmpty)
         XCTAssertEqual(nudge.cta?.action, .retry)
         XCTAssertEqual(nudge.cta?.label, "Try again")
+    }
+
+    func test_nudge_outOfPremises_isTransientBannerWithNoCTA() {
+        // A durable-but-place state with no in-app fix: the thin banner, no button (you just have to be
+        // at the Click's place). Honest about WHY — the place, not a failure.
+        let nudge = ViewfinderModel.nudge(for: .outOfPremises)
+        XCTAssertEqual(nudge.style, .banner)
+        XCTAssertFalse(nudge.message.isEmpty)
+        XCTAssertTrue(nudge.message.contains("blurred"))
+        XCTAssertNil(nudge.cta)
+    }
+
+    func test_nudge_premisesUnavailable_isTransientBannerWithNoCTA() {
+        // The premises read failed ⇒ we fail closed and can't check where Clicks apply. A transient fault
+        // with nothing the user can DO — the thin banner, no button. Re-applies on the next good read.
+        let nudge = ViewfinderModel.nudge(for: .premisesUnavailable)
+        XCTAssertEqual(nudge.style, .banner)
+        XCTAssertFalse(nudge.message.isEmpty)
+        XCTAssertTrue(nudge.message.contains("blurred"))
+        XCTAssertNil(nudge.cta)
     }
 
     func test_nudge_decryptFailed_isTransientBannerWithNoCTA() {
@@ -265,7 +318,7 @@ final class ViewfinderModelTests: XCTestCase {
     // outcomes are promoted to the card; the banner string must stay nil on .ready and non-nil for the
     // transient decrypt-failed outcome.
     func test_banner_stillNilOnReady_andSetOnDecryptFailed() {
-        XCTAssertNil(ViewfinderModel.banner(for: .ready))
+        XCTAssertNil(ViewfinderModel.banner(for: .ready(contributing: [])))
         XCTAssertNotNil(ViewfinderModel.banner(for: .decryptFailed))
     }
 
@@ -277,11 +330,34 @@ final class ViewfinderModelTests: XCTestCase {
         let model = ViewfinderModel(store: store, backendRoster: BackendRosterProvider(
             accountIDs: FakeAccountIDs(id: nil),
             crypto: FakeDecrypt(result: .success([:])),
-            clickStamp: FakeClickStamp(),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
             names: RosterStoreNameSource(store: store)))
         await model.refreshRoster()
         XCTAssertEqual(model.rosterOutcome, .signedOut)
         XCTAssertEqual(ViewfinderModel.nudge(for: model.rosterOutcome).cta?.action, .signIn)
+    }
+
+    @MainActor
+    func test_debugSeedContributingClicks_publishesReadyOutcomeAndClears_theBanner() {
+        // The Clicks-pill visual rig (Clicks UX wave 2) seeds the contributing set directly. The seam must
+        // publish exactly what `refreshRoster()` publishes on `.ready`: the contributing Clicks, a `.ready`
+        // outcome carrying the same set, and no banner (recognition is live, not degraded).
+        let model = ViewfinderModel(store: tempStore())
+        let clicks = [
+            BackendRosterProvider.ClickRef(clickID: UUID(), name: "My family"),
+            BackendRosterProvider.ClickRef(clickID: UUID(), name: "Greenfield 3B"),
+        ]
+        model.debugSeedContributingClicks(clicks)
+        XCTAssertEqual(model.contributingClicks, clicks)
+        XCTAssertEqual(model.rosterOutcome, .ready(contributing: clicks))
+        XCTAssertNil(model.rosterUnavailableBanner)
+        // And the empty (everyone-blurred) seed clears it back to a 0-count contributing set.
+        model.debugSeedContributingClicks([])
+        XCTAssertTrue(model.contributingClicks.isEmpty)
+        XCTAssertEqual(model.rosterOutcome, .ready(contributing: []))
     }
 
     // MARK: - light box thumbnail (the round review pill's circular background)

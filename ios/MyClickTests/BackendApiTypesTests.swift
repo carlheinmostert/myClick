@@ -65,29 +65,39 @@ final class BackendApiTypesTests: XCTestCase {
 
     // MARK: - Family 2: person
 
-    func test_createPersonParams_mapsKeysAndEnum() throws {
+    func test_createPersonParams_mapsKeysAndCiphertext() throws {
         let id = UUID()
-        let obj = try jsonObject(CreatePersonParams(id: id, displayName: "Lauren", isSelf: true, ageBand: .adult))
+        // BOTH the display name AND the age band now cross as BASE64 CIPHERTEXT (E2EE at rest,
+        // migrations 0020 + 0025) — never a plaintext p_display_name or a plaintext p_age_band enum.
+        let obj = try jsonObject(CreatePersonParams(
+            id: id, displayNameCiphertextBase64: "Y2lwaGVydGV4dA==", isSelf: true, ageBandCiphertextBase64: "YWdlLWNpcGhlcg=="))
         // The phone owns the person id (migration 0013): it maps to p_id, the RPC's first param.
         XCTAssertEqual(obj["p_id"] as? String, id.uuidString)
-        XCTAssertEqual(obj["p_display_name"] as? String, "Lauren")
+        XCTAssertEqual(obj["p_display_name_ciphertext"] as? String, "Y2lwaGVydGV4dA==")
+        // The age band crosses as base64 ciphertext under p_age_band_ciphertext (migration 0025).
+        XCTAssertEqual(obj["p_age_band_ciphertext"] as? String, "YWdlLWNpcGhlcg==")
+        // The plaintext-name key AND the plaintext-enum key must be GONE — neither crosses the wire.
+        XCTAssertNil(obj["p_display_name"], "no plaintext name param — names are E2EE at rest")
+        XCTAssertNil(obj["p_age_band"], "no plaintext age-band enum param — age band is E2EE at rest")
         XCTAssertEqual(obj["p_is_self"] as? Bool, true)
-        // age_band must serialise as the Postgres enum label, not the Swift case name.
-        XCTAssertEqual(obj["p_age_band"] as? String, "adult")
     }
 
     func test_createPersonParams_defaultsMatchRpcDefaults() throws {
-        // create_person defaults: is_self=false, age_band='unknown' (0013/0006).
-        let obj = try jsonObject(CreatePersonParams(id: UUID(), displayName: "Kid"))
+        // create_person defaults: is_self=false, age_band_ciphertext nil (omitted) (0025).
+        let obj = try jsonObject(CreatePersonParams(id: UUID(), displayNameCiphertextBase64: "Y2lwaGVy"))
         XCTAssertEqual(obj["p_is_self"] as? Bool, false)
-        XCTAssertEqual(obj["p_age_band"] as? String, "unknown")
+        // A nil age-band ciphertext must be omitted so the RPC defaults it to null (age band unset).
+        XCTAssertNil(obj["p_age_band_ciphertext"], "nil age-band ciphertext must be omitted, not sent as null")
     }
 
     // MARK: - Family 3: click
 
-    func test_createClickParams_categoryEnumLabel() throws {
-        let obj = try jsonObject(CreateClickParams(name: "Greenfield 3B", category: .school))
-        XCTAssertEqual(obj["p_name"] as? String, "Greenfield 3B")
+    func test_createClickParams_mapsCiphertextNameKey_andCategoryEnum() throws {
+        // The Click name is E2EE at rest (migration 0023): the param carries base64 CIPHERTEXT under
+        // `p_name_ciphertext` — never a plaintext name, and never the old `p_name` key.
+        let obj = try jsonObject(CreateClickParams(nameCiphertextBase64: "Y2lwaGVy", category: .school))
+        XCTAssertEqual(obj["p_name_ciphertext"] as? String, "Y2lwaGVy")
+        XCTAssertNil(obj["p_name"], "the legacy plaintext-name key must be gone")
         XCTAssertEqual(obj["p_category"] as? String, "school")
     }
 

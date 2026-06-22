@@ -35,17 +35,23 @@ final class BackendApiTypes2dTests: XCTestCase {
 
     func test_updatePersonParams_omitsNilFields() throws {
         let person = UUID()
-        let obj = try jsonObject(UpdatePersonParams(personID: person, displayName: "Sam", ageBand: nil))
+        // The new name crosses as BASE64 CIPHERTEXT under p_display_name_ciphertext (migration 0020).
+        let obj = try jsonObject(UpdatePersonParams(personID: person, displayNameCiphertextBase64: "U2Ft", ageBandCiphertextBase64: nil))
         XCTAssertEqual(obj["p_person_id"] as? String, person.uuidString)
-        XCTAssertEqual(obj["p_display_name"] as? String, "Sam")
-        // A nil age band must be omitted so the RPC keeps the existing value (default null).
-        XCTAssertNil(obj["p_age_band"], "nil ageBand must be omitted, not sent as null")
+        XCTAssertEqual(obj["p_display_name_ciphertext"] as? String, "U2Ft")
+        XCTAssertNil(obj["p_display_name"], "no plaintext name param — names are E2EE at rest")
+        // A nil age-band ciphertext must be omitted so the RPC keeps the existing value (default null).
+        XCTAssertNil(obj["p_age_band_ciphertext"], "nil age-band ciphertext must be omitted, not sent as null")
+        XCTAssertNil(obj["p_age_band"], "no plaintext age-band enum param — age band is E2EE at rest")
     }
 
-    func test_updatePersonParams_ageBandEnumLabel() throws {
-        let obj = try jsonObject(UpdatePersonParams(personID: UUID(), ageBand: .teen))
-        XCTAssertEqual(obj["p_age_band"] as? String, "teen")
-        XCTAssertNil(obj["p_display_name"])
+    func test_updatePersonParams_ageBandCiphertext() throws {
+        // An age-band edit crosses as BASE64 CIPHERTEXT under p_age_band_ciphertext (migration 0025),
+        // never a plaintext enum.
+        let obj = try jsonObject(UpdatePersonParams(personID: UUID(), ageBandCiphertextBase64: "YWdlLWNpcGhlcg=="))
+        XCTAssertEqual(obj["p_age_band_ciphertext"] as? String, "YWdlLWNpcGhlcg==")
+        XCTAssertNil(obj["p_age_band"], "no plaintext age-band enum param — age band is E2EE at rest")
+        XCTAssertNil(obj["p_display_name_ciphertext"])
     }
 
     func test_proposeGuardianParams_mapsKeys() throws {
@@ -79,12 +85,22 @@ final class BackendApiTypes2dTests: XCTestCase {
 
     // MARK: - Family 3 remainder: click governance
 
-    func test_updateClickParams_omitsNilAndMapsEnum() throws {
+    func test_updateClickParams_omitsNilCiphertextName_andMapsEnum() throws {
         let click = UUID()
         let obj = try jsonObject(UpdateClickParams(clickID: click, category: .peer))
         XCTAssertEqual(obj["p_click_id"] as? String, click.uuidString)
-        XCTAssertNil(obj["p_name"], "nil name must be omitted")
+        // The Click name is E2EE at rest (migration 0023): a nil name omits `p_name_ciphertext` (the
+        // partial-update convention), and the legacy `p_name` key is gone entirely.
+        XCTAssertNil(obj["p_name_ciphertext"], "nil ciphertext name must be omitted (leave-unchanged)")
+        XCTAssertNil(obj["p_name"], "the legacy plaintext-name key must be gone")
         XCTAssertEqual(obj["p_category"] as? String, "peer")
+    }
+
+    func test_updateClickParams_carriesCiphertextNameWhenSet() throws {
+        let click = UUID()
+        let obj = try jsonObject(UpdateClickParams(clickID: click, nameCiphertextBase64: "Y2lwaGVy"))
+        XCTAssertEqual(obj["p_name_ciphertext"] as? String, "Y2lwaGVy")
+        XCTAssertNil(obj["p_name"])
     }
 
     func test_setAdminParams_mapsKeysAndBool() throws {
@@ -326,31 +342,45 @@ final class BackendApiTypes2dTests: XCTestCase {
     // MARK: - Family 8 row decoding
 
     func test_pendingApprovalRow_decodesFromRpcColumns() throws {
-        let optin = UUID(), person = UUID()
+        // The child name is E2EE at rest (migration 0020/0022): the row carries the name as base64
+        // CIPHERTEXT + the `.group` content-key wrap + its version (so the admin decrypts on-device),
+        // never a plaintext `display_name`.
+        let optin = UUID(), person = UUID(), version = UUID()
         let json = """
         {"optin_id":"\(optin.uuidString)","person_id":"\(person.uuidString)",
-         "display_name":"Kid A","opted_in_at":"2026-06-18T10:00:00Z",
-         "consent_ref":"form-9","outlier_flag":false}
+         "display_name_ciphertext":"Y2lwaGVy","name_needs_backfill":false,
+         "group_key_version_id":"\(version.uuidString)","wrapped_content_key":"d3JhcA==",
+         "opted_in_at":"2026-06-18T10:00:00Z","consent_ref":"form-9","outlier_flag":false}
         """.data(using: .utf8)!
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let row = try decoder.decode(PendingApprovalRow.self, from: json)
         XCTAssertEqual(row.optinID, optin)
         XCTAssertEqual(row.personID, person)
-        XCTAssertEqual(row.displayName, "Kid A")
+        XCTAssertEqual(row.displayNameCiphertextBase64, "Y2lwaGVy")
+        XCTAssertFalse(row.nameNeedsBackfill)
+        XCTAssertEqual(row.groupKeyVersionID, version)
+        XCTAssertEqual(row.wrappedContentKeyBase64, "d3JhcA==")
         XCTAssertEqual(row.consentRef, "form-9")
         XCTAssertFalse(row.outlierFlag)
     }
 
-    func test_pendingApprovalRow_tolerantOfNullConsentRef() throws {
+    func test_pendingApprovalRow_tolerantOfNullConsentRef_andLegacyName() throws {
+        // A legacy/partial row: null name ciphertext + needs backfill, and (defensive) a null wrap +
+        // version — the admin then fails closed (no name) rather than blocking the queue.
         let json = """
         {"optin_id":"\(UUID().uuidString)","person_id":"\(UUID().uuidString)",
-         "display_name":"Kid B","opted_in_at":"2026-06-18T10:00:00Z",
-         "consent_ref":null,"outlier_flag":true}
+         "display_name_ciphertext":null,"name_needs_backfill":true,
+         "group_key_version_id":null,"wrapped_content_key":null,
+         "opted_in_at":"2026-06-18T10:00:00Z","consent_ref":null,"outlier_flag":true}
         """.data(using: .utf8)!
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let row = try decoder.decode(PendingApprovalRow.self, from: json)
+        XCTAssertNil(row.displayNameCiphertextBase64)
+        XCTAssertTrue(row.nameNeedsBackfill)
+        XCTAssertNil(row.groupKeyVersionID)
+        XCTAssertNil(row.wrappedContentKeyBase64)
         XCTAssertNil(row.consentRef)
         XCTAssertTrue(row.outlierFlag)
     }

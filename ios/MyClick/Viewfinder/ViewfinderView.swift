@@ -63,6 +63,11 @@ struct ViewfinderView: View {
     /// two provisioning round-trips.
     @State private var retryingProvision = false
     @State private var showError = false
+    /// Whether the Clicks pill's dropdown panel is open (Clicks UX wave 2). The pill is a single tap that
+    /// toggles this; the panel is an anchored overlay (not a system `.popover`, whose default chrome fights
+    /// the dark camera UI) showing the contributing Clicks read-only + the entry to full management. Closed
+    /// on launch and whenever the Light Table comes up.
+    @State private var showClicksDropdown = false
     // Placeholder affordance for the future "Clicks" feature (issue #71). The icon ships now to signal the
     // shared-face-data direction; tapping it just shows a "coming soon" note. No Clicks feature is built yet —
     // that is a separate, larger track. Moved here off the old system nav bar in Layer 1 (floating tool pill).
@@ -185,6 +190,11 @@ struct ViewfinderView: View {
         /// The People screen — RosterListView, which owns the ResponsibilityGate + enrol entry (the
         /// `.emptyRoster` card CTA).
         case people
+        /// The full Clicks management screen — ClicksListView. Driven from the Clicks pill's dropdown
+        /// "Manage all your Clicks" row: tapping it closes the dropdown and pushes this destination. The
+        /// row can't be a plain NavigationLink because it lives inside the anchored dropdown overlay (not
+        /// on the nav stack), so it routes through this shared `.navigationDestination(item:)` instead.
+        case clicks
     }
 
     /// THE SOFT-GATE CARD (Slice 4, Carl's locked choice for the DURABLE outcomes). A restrained, honest
@@ -238,6 +248,145 @@ struct ViewfinderView: View {
         .accessibilityLabel("Recognition unavailable. \(nudge.message)")
     }
 
+    // MARK: - Clicks pill + dropdown (recognition-union spec §7.1; Clicks UX wave 2)
+
+    /// The pure presentation behind the pill + dropdown — the count, the names list, the 0-state, and the
+    /// founder-voice copy — derived from the SAME contributing-Clicks union the old report chip used
+    /// (`model.contributingClicks`). One source of truth: the count on the pill and the rows in the
+    /// dropdown can never disagree with what the camera is actually recognising.
+    private var clicksPresentation: ContributingClicksPresentation {
+        ContributingClicksPresentation(model.contributingClicks)
+    }
+
+    /// THE CLICKS PILL — the collapsed control in the floating nav cluster. It merges the two old surfaces
+    /// (the standalone report chip + the round Clicks nav chip) into one: a Clicks glyph + the contributing
+    /// COUNT + a thin divider + a chevron. Single tap toggles the dropdown (`showClicksDropdown`). Same
+    /// translucency / stroke as `navChip` so it reads as part of the cluster; monochrome (no hue — the
+    /// design law), flat (no gradient/shadow). The glyph + chevron counter-rotate by `model.glyphRotation`
+    /// so they stay upright as the device turns, exactly like the round chips.
+    @ViewBuilder private var clicksPill: some View {
+        let p = clicksPresentation
+        Button {
+            withAnimation(.easeInOut(duration: 0.18)) { showClicksDropdown.toggle() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "person.line.dotted.person")
+                    .font(.system(size: 15, weight: .medium))
+                    .rotationEffect(model.glyphRotation)
+                Text("\(p.count)")
+                    .font(.system(size: 15, weight: .semibold))
+                    .monospacedDigit()
+                    // The 0-state reads MUTED, not alarming — it's the calm everyone-is-blurred state, not
+                    // a failure. Any positive count is full white.
+                    .foregroundStyle(p.isEmpty ? .white.opacity(0.45) : .white)
+                Rectangle()
+                    .fill(.white.opacity(0.30))
+                    .frame(width: 1, height: 14)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    // Points down when closed, flips up when open. Counter-rotated WITH the glyph so the
+                    // open/closed flip composes cleanly with the device-orientation upright correction.
+                    .rotationEffect(.degrees(showClicksDropdown ? 180 : 0) + model.glyphRotation)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11)
+            .frame(height: 36)
+            .background(.white.opacity(0.14), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.30), lineWidth: 1))
+            .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(p.pillAccessibilityLabel)
+        .accessibilityHint("Shows which Clicks recognise people here, and opens Click management.")
+    }
+
+    /// THE CLICKS DROPDOWN — the anchored panel the pill opens. Top to bottom: a header, one read-only row
+    /// per contributing Click (eye glyph + name) OR the honest empty line when none, a divider, the
+    /// "Manage all your Clicks" entry to the full ClicksListView, and a founder-voice footer. A custom
+    /// anchored overlay rather than a system `.popover` so it inherits the dark camera styling cleanly
+    /// (popover chrome is light and fights it). Per-Click mute is a deliberate later follow-up — the rows
+    /// are display-only here.
+    @ViewBuilder private var clicksDropdown: some View {
+        let p = clicksPresentation
+        VStack(alignment: .leading, spacing: 0) {
+            Text(p.header)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.7))
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+
+            if p.isEmpty {
+                // The everyone-gets-blurred state — legible and calm, never alarming. Still reaches the
+                // manage row below, so the user is never stranded.
+                Text(p.emptyStateLine)
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            } else {
+                ForEach(p.clicks) { click in
+                    HStack(spacing: 10) {
+                        Image(systemName: "eye")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 18)
+                        Text(click.name)
+                            .font(.subheadline)
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Recognising people from \(click.name)")
+                }
+                .padding(.bottom, 4)
+            }
+
+            Divider().overlay(.white.opacity(0.18)).padding(.horizontal, 14)
+
+            // The full-management entry. Inside an overlay (not the nav stack), so it can't be a plain
+            // NavigationLink — it closes the dropdown then drives the shared `.navigationDestination`.
+            Button {
+                showClicksDropdown = false
+                nudgeRoute = .clicks
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "person.2.badge.gearshape")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 18)
+                    Text(p.manageRowTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Text(p.footer)
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14)
+                .padding(.top, 2)
+                .padding(.bottom, 12)
+        }
+        .frame(width: 250, alignment: .leading)
+        .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(.white.opacity(0.22), lineWidth: 1))
+        .accessibilityAddTraits(.isModal)
+    }
+
     /// Run the soft-gate card's CTA. `.signIn` / `.enrol` push the corresponding screen on the existing
     /// nav stack (a successful sign-in / enrol re-fires `refreshRoster()` through the app's existing
     /// triggers, clearing the card); `.retry` re-runs provisioning in place then re-fetches the roster.
@@ -277,6 +426,18 @@ struct ViewfinderView: View {
         #endif
     }
 
+    /// The local-roster change-stamp handed to `RosterListView` so it re-reads promptly when the DEBUG
+    /// multi-account switcher swaps the active account's roster file (BUG 2). In a production build the
+    /// roster is never re-pointed, so this is a constant 0 and the list reloads only on `.onAppear` —
+    /// the path stays byte-identical.
+    private var localRosterGenerationValue: Int {
+        #if MYCLICK_DEVELOPER
+        model.localRosterGeneration
+        #else
+        0
+        #endif
+    }
+
     /// One circular floating nav chip — the visual language of the pill's tool button (a ~36pt translucent
     /// circle, faint white stroke) wrapping a white SF Symbol that counter-rotates by `model.glyphRotation` so
     /// it stays upright as the device turns (the build-56 glyph rule). Takes the glyph name and the label as
@@ -312,6 +473,8 @@ struct ViewfinderView: View {
                     // matching tracks the same value the camera uses. The override branch is compiled out
                     // of release.
                     pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
+                    // BUG 2: re-read promptly when the DEBUG switcher swaps the active account's roster.
+                    rosterGeneration: localRosterGenerationValue,
                     // After an enrolment opt-in (Slice 3 refresh trigger): the dual-write has just opted the
                     // person into the active Click, so re-decrypt the backend roster to pick them up. The
                     // refresh is async now (it decrypts on-device); fire it off the main-actor closure.
@@ -322,19 +485,12 @@ struct ViewfinderView: View {
             }
             .accessibilityLabel("Family")
 
-            // "Clicks" entry point (issue #71). Pushes the real Clicks browse list (Plan 2) — the
-            // caller's Clicks, a create flow, and per-Click detail. Replaces the #71 placeholder.
-            NavigationLink {
-                // Hand the Clicks list the SHARED RosterStore (the same instance the DEBUG account
-                // switcher repoints) so each Click's "Bring a child in" opt-in picker reads the ACTIVE
-                // account's per-account roster — not a throwaway production() instance pinned to the
-                // legacy roster.json. In a single-account production build this resolves to the same
-                // roster.json either way.
-                ClicksListView(enrolledChildren: { model.store.all() })
-            } label: {
-                navChip("person.line.dotted.person")
-            }
-            .accessibilityLabel("Clicks")
+            // The CLICKS PILL (Clicks UX wave 2) — replaces the round Clicks nav chip AND the old
+            // standalone contributing-Clicks report chip. It shows the live contributing COUNT and opens a
+            // dropdown listing each contributing Click read-only, with "Manage all your Clicks" routing to
+            // the SAME ClicksListView the round chip used to push (now via the `.clicks` nav route below,
+            // since the manage row lives inside an overlay, not on the nav stack).
+            clicksPill
 
             NavigationLink {
                 // SettingsView's developer section (MYCLICK_DEVELOPER only) needs the live RosterStore so
@@ -627,17 +783,42 @@ struct ViewfinderView: View {
                 .transition(.opacity)
             }
         }
+        // THE OUTSIDE-TAP SCRIM for the Clicks dropdown — an invisible full-bleed catcher mounted ONLY
+        // while the dropdown is open, BELOW the nav cluster overlay so a tap anywhere off the panel
+        // dismisses it (the standard popover behaviour, hand-rolled so the panel keeps the dark camera
+        // styling). Hidden during the Light Table review along with everything else.
+        .overlay {
+            if !model.showReview, showClicksDropdown {
+                Color.black.opacity(0.001)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { withAnimation(.easeInOut(duration: 0.18)) { showClicksDropdown = false } }
+            }
+        }
         // THE FLOATING NAV CHIPS — People / Clicks / Settings (Layer 1, floating tool pill). Fixed (non-draggable)
         // chips that replace the old system nav bar, which ate the draggable pill's touches at the top. Top-trailing
         // in the safe area (below the Dynamic Island), where the old cluster sat. Hidden during the Light Table
         // review, exactly as the old nav bar was (the same `showReview` toggle). CRITICAL z-order: this overlay
         // comes IMMEDIATELY BEFORE the pill overlay in the chain, so it renders BELOW the pill — the draggable pill
-        // stays on top and can never be trapped under the chips.
+        // stays on top and can never be trapped under the chips. The Clicks DROPDOWN hangs off the bottom of the
+        // SAME cluster via a trailing-aligned overlay, so it re-anchors to the pill in BOTH orientations (no
+        // hard-coded offsets) and never clips off-screen — it stays inside the cluster's trailing edge.
         .overlay(alignment: .topTrailing) {
             if !model.showReview {
                 navChips
                     .padding(.trailing, 12)
                     .padding(.top, 8)
+                    .overlay(alignment: .topTrailing) {
+                        if showClicksDropdown {
+                            clicksDropdown
+                                // Hang just below the cluster, trailing-aligned so it tucks under the pill
+                                // and grows leftward (never past the screen's leading edge at width 250).
+                                .padding(.top, 44)
+                                .padding(.trailing, 12)
+                                .fixedSize()
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+                    }
             }
         }
         // THE TRANSIENT FAIL-CLOSED BANNER (Slice 3 → Slice 4). The thin top capsule now carries ONLY the
@@ -662,6 +843,9 @@ struct ViewfinderView: View {
                     .accessibilityLabel("Recognition unavailable. \(nudge.message)")
             }
         }
+        // (The old standalone contributing-Clicks report chip lived here. Clicks UX wave 2 merged it into
+        // the Clicks PILL + dropdown in the nav cluster above: the pill shows the contributing COUNT and
+        // its dropdown lists each contributing Click. One control, no overflow into the nav buttons.)
         // THE SOFT-GATE CARD (Slice 4). Mounted BEFORE the floating tool pill overlay below, so it renders
         // UNDER the pill in the z-order and can never trap the draggable pill; anchored to the BOTTOM but
         // padded clear of the control bar so it never overlaps the shutter. Shown only for a `.card` nudge
@@ -685,7 +869,17 @@ struct ViewfinderView: View {
                 RosterListView(
                     store: model.store,
                     pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
+                    rosterGeneration: localRosterGenerationValue,
                     onChange: { Task { await model.refreshRoster() } })
+            case .clicks:
+                // The full Clicks management screen — the SAME destination the old round Clicks nav chip
+                // pushed (handed the SHARED RosterStore so each Click's opt-in picker reads the ACTIVE
+                // account's roster). Reached from the Clicks pill's dropdown "Manage all your Clicks" row.
+                // `accountGeneration` is the SAME switch stamp `RosterListView` gets, so the Clicks list
+                // re-loads when the DEBUG switcher swaps accounts (BUG: a switched-in account saw a stale/
+                // empty Clicks list though `list_my_clicks` returns its Clicks). Constant 0 in production.
+                ClicksListView(accountGeneration: localRosterGenerationValue,
+                               enrolledChildren: { model.store.all() })
             }
         }
         // THE FLOATING TOOL PILL on the viewfinder — a TAP opens the TOOL CARD (now with the Mic toggle on it;
@@ -746,6 +940,12 @@ struct ViewfinderView: View {
                     model.showReview = true
                 }
             }
+            // Clicks UX wave 2 visual rig: under `-ClicksPillOpen`, auto-open the Clicks dropdown shortly
+            // after launch so a camera-less sim screenshot captures the OPEN panel with no manual tap.
+            // Launch-arg gated, DEBUG-only, no-op on a normal launch.
+            if ProcessInfo.processInfo.arguments.contains("-ClicksPillOpen") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showClicksDropdown = true }
+            }
             #endif
         }
         .onDisappear { model.stop() }
@@ -754,7 +954,14 @@ struct ViewfinderView: View {
         // refreshed; coming back re-fetches fail-closed so the recognition roster is current. Never reads
         // the local plaintext roster — a failure simply yields the empty (everyone-obscured) snapshot.
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await model.refreshRoster() } }
+            if phase == .active {
+                Task { await model.refreshRoster() }
+            } else {
+                // Leaving the foreground (background / inactive): the camera is no longer the active
+                // recognition surface, so stop sampling GPS immediately (spec §5.2). Returning to
+                // `.active` re-runs refreshRoster, which re-arms location when a Click is premises-gated.
+                model.stopLocationUpdates()
+            }
         }
         // Apply a live flip of the mic toggle to the running camera's audio session immediately, so
         // turning the mic on/off takes effect without re-opening the camera (the onAppear above applies
@@ -766,6 +973,12 @@ struct ViewfinderView: View {
         // A/B flip in Settings > Developer takes effect immediately without re-opening the camera.
         .onChange(of: settings.pauseDetectionDuringBurst) { _, newValue in
             model.setPauseDetectionDuringBurst(newValue)
+        }
+        // Close the Clicks dropdown whenever the Light Table review surface comes up — its overlays are
+        // already guarded by `!model.showReview`, but resetting the state means the dropdown doesn't pop
+        // back open when the review closes again.
+        .onChange(of: model.showReview) { _, isReviewing in
+            if isReviewing { showClicksDropdown = false }
         }
         .onChange(of: model.lastError) { _, newValue in showError = (newValue != nil) }
         .alert("Capture failed", isPresented: $showError) {

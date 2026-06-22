@@ -11,9 +11,10 @@ import SwiftUI
 /// hides Leave for any family Click, so a second one could be neither left nor meaningfully
 /// managed. So the picker offers only the circles a user legitimately creates more of.
 ///
-/// **Recognition context is untouched.** Creating a new (non-family) Click must NOT change which
-/// roster the camera recognises, so this flow deliberately does not call
-/// `AppSettings.storeActiveClickID` — the active-Click stamp stays put.
+/// **The home (family) Click is untouched.** Creating a new (non-family) Click must NOT change which
+/// Click self-enrolment opts into, so this flow deliberately does not call
+/// `AppSettings.storeHomeClickID` — the home-Click stamp stays put. (Recognition reads the
+/// premises-scoped union of all can_capture Clicks automatically; it never read this stamp.)
 struct CreateClickView: View {
     /// Called after a Click is minted so the list reloads to include it.
     var onCreated: () -> Void = {}
@@ -35,7 +36,7 @@ struct CreateClickView: View {
 
     private let presets: [Preset] = [
         Preset(category: .school, title: "School",
-               blurb: "Admins and chosen staff take photos; everyone else just opts their child in. The safe shape for a big group."),
+               blurb: "Admins and chosen staff take photos; everyone else just opts their people in. The safe shape for a big group."),
         Preset(category: .peer, title: "Peer cohort",
                blurb: "Every adult member can take photos — a class parents' group or a team, where the grown-ups all share."),
     ]

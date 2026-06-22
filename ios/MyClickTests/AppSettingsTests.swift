@@ -214,30 +214,30 @@ final class AppSettingsTests: XCTestCase {
 
     // A fresh install has no active Click for any account: an absent key / missing entry reads back
     // as nil (NOT a zero UUID), which is exactly the "create one" signal the provisioner keys on.
-    func test_activeClickIDDefaultsToNilWhenUnset() {
-        XCTAssertNil(AppSettings.storedActiveClickID(forAccount: UUID(), defaults: suite()))
+    func test_homeClickIDDefaultsToNilWhenUnset() {
+        XCTAssertNil(AppSettings.storedHomeClickID(forAccount: UUID(), defaults: suite()))
     }
 
     // Storing and reading back the active Click round-trips for the same account, and survives a
     // fresh read from the same defaults (UserDefaults-backed → survives relaunch).
-    func test_activeClickIDPersistsForAccount() {
+    func test_homeClickIDPersistsForAccount() {
         let d = suite()
         let account = UUID()
         let click = UUID()
-        XCTAssertNil(AppSettings.storedActiveClickID(forAccount: account, defaults: d))
-        AppSettings.storeActiveClickID(click, forAccount: account, defaults: d)
-        XCTAssertEqual(AppSettings.storedActiveClickID(forAccount: account, defaults: d), click)
+        XCTAssertNil(AppSettings.storedHomeClickID(forAccount: account, defaults: d))
+        AppSettings.storeHomeClickID(click, forAccount: account, defaults: d)
+        XCTAssertEqual(AppSettings.storedHomeClickID(forAccount: account, defaults: d), click)
     }
 
     // The stamp is keyed PER ACCOUNT: storing one account's active Click must not leak to another
     // account (so a sign-out + sign-in as a different person can never read the wrong context).
-    func test_activeClickIDIsPerAccount() {
+    func test_homeClickIDIsPerAccount() {
         let d = suite()
         let accountA = UUID(), accountB = UUID()
         let clickA = UUID()
-        AppSettings.storeActiveClickID(clickA, forAccount: accountA, defaults: d)
-        XCTAssertEqual(AppSettings.storedActiveClickID(forAccount: accountA, defaults: d), clickA)
-        XCTAssertNil(AppSettings.storedActiveClickID(forAccount: accountB, defaults: d),
+        AppSettings.storeHomeClickID(clickA, forAccount: accountA, defaults: d)
+        XCTAssertEqual(AppSettings.storedHomeClickID(forAccount: accountA, defaults: d), clickA)
+        XCTAssertNil(AppSettings.storedHomeClickID(forAccount: accountB, defaults: d),
                      "account B must not see account A's active Click")
     }
 

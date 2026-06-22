@@ -28,7 +28,7 @@ struct OptInChildRig: View {
             ],
             crypto: RigCrossClickCrypto(),
             optInApi: RigGuardianOptInApi(),
-            clickStamp: RigClickStamp()))
+            homeClick: RigHomeClick()))
     }
 }
 
@@ -48,9 +48,9 @@ private final class RigGuardianOptInApi: GuardianOptInApi, @unchecked Sendable {
     func optInPerson(clickID: UUID, personID: UUID, consentRef: String?) async throws -> UUID { UUID() }
 }
 
-private struct RigClickStamp: ClickStampStore {
-    func activeClickID(forAccount accountID: UUID) -> UUID? { UUID() }
-    func setActiveClickID(_ clickID: UUID, forAccount accountID: UUID) {}
+private struct RigHomeClick: HomeClickStore {
+    func homeClickID(forAccount accountID: UUID) -> UUID? { UUID() }
+    func setHomeClickID(_ clickID: UUID, forAccount accountID: UUID) {}
 }
 
 /// THE ADMIN APPROVALS VISUAL RIG. Mounts the REAL `PendingApprovalsSection` (the admin opt-in approval
@@ -73,7 +73,11 @@ struct OptInApprovalsRig: View {
                 }
                 PendingApprovalsSection(
                     clickID: Self.clickID,
-                    model: PendingApprovalsModel(clickID: Self.clickID, api: RigApprovalApi()))
+                    // Child names are E2EE at rest (migration 0020/0022); the rig has no crypto, so it
+                    // injects a decrypt closure resolving the name from a fixed map keyed by opt-in id.
+                    model: PendingApprovalsModel(
+                        clickID: Self.clickID, api: RigApprovalApi(),
+                        decryptName: { row in RigApprovalApi.names[row.optinID] }))
             }
             .navigationTitle("Click")
             .navigationBarTitleDisplayMode(.inline)
@@ -85,14 +89,24 @@ struct OptInApprovalsRig: View {
 /// approve / reject, mirroring the shape `get_pending_approvals` / `approve_optin` / `reject_optin`
 /// emit.
 private final class RigApprovalApi: OptInApprovalApi, @unchecked Sendable {
+    static let milaOptin = UUID(uuidString: "AAAAAAAA-0000-0000-0000-000000000001")!
+    static let theoOptin = UUID(uuidString: "BBBBBBBB-0000-0000-0000-000000000002")!
+    /// The rig's decrypt-name map (child names are E2EE at rest; the seeded rows carry no plaintext).
+    static let names: [UUID: String] = [milaOptin: "Mila", theoOptin: "Theo"]
+
     func getPendingApprovals(clickID: UUID) async throws -> [PendingApprovalRow] {
+        // Names are E2EE at rest (migration 0020/0022): the read carries name ciphertext + the `.group`
+        // wrap, never plaintext. The rig seeds nil ciphertext and resolves names via the injected
+        // decrypt closure above (keyed by opt-in id).
         [
-            PendingApprovalRow(optinID: UUID(uuidString: "AAAAAAAA-0000-0000-0000-000000000001")!,
-                               personID: UUID(), displayName: "Mila",
+            PendingApprovalRow(optinID: Self.milaOptin,
+                               personID: UUID(), displayNameCiphertextBase64: nil, nameNeedsBackfill: true,
+                               groupKeyVersionID: nil, wrappedContentKeyBase64: nil,
                                optedInAt: Date(timeIntervalSince1970: 1_718_000_000),
                                consentRef: nil, outlierFlag: false),
-            PendingApprovalRow(optinID: UUID(uuidString: "BBBBBBBB-0000-0000-0000-000000000002")!,
-                               personID: UUID(), displayName: "Theo",
+            PendingApprovalRow(optinID: Self.theoOptin,
+                               personID: UUID(), displayNameCiphertextBase64: nil, nameNeedsBackfill: true,
+                               groupKeyVersionID: nil, wrappedContentKeyBase64: nil,
                                optedInAt: Date(timeIntervalSince1970: 1_718_100_000),
                                consentRef: nil, outlierFlag: false),
         ]

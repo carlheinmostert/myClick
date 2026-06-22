@@ -190,6 +190,36 @@ final class RosterStoreTests: XCTestCase {
         XCTAssertEqual(s2.all().map(\.name), ["A"])
     }
 
+    #if MYCLICK_DEVELOPER
+    /// BUG 2: `usePerAccountFile` swaps the store to a DIFFERENT account's roster file and re-reads
+    /// `people` from it synchronously, so a switch shows the NEW account's people — never the previous
+    /// account's stale set. Two files in the same directory under the same device key (the dev rig's
+    /// per-account partition is the FILE, not the key); switching between them must flip `all()`.
+    func test_usePerAccountFile_reloadsFromTheNewFile_immediately() throws {
+        let crypto = isolatedCryptoKey()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fileA = dir.appendingPathComponent("roster-A.json")
+        let fileB = dir.appendingPathComponent("roster-B.json")
+
+        // Seed account A's and account B's files with distinct people.
+        let seedA = RosterStore(fileURL: fileA, cryptoKey: crypto)
+        try seedA.add(person("Account A person"))
+        let seedB = RosterStore(fileURL: fileB, cryptoKey: crypto)
+        try seedB.add(person("Account B person"))
+
+        // Start the shared store on A, then re-point to B: `all()` must flip at once (no stale A).
+        let shared = RosterStore(fileURL: fileA, cryptoKey: crypto)
+        XCTAssertEqual(shared.all().map(\.name), ["Account A person"])
+        shared.usePerAccountFile(named: "roster-B.json")
+        XCTAssertEqual(shared.all().map(\.name), ["Account B person"],
+                       "After re-pointing, the store must reflect the NEW account's people immediately — no stale read.")
+        // And back to A is symmetric (a switch BACK shows A again).
+        shared.usePerAccountFile(named: "roster-A.json")
+        XCTAssertEqual(shared.all().map(\.name), ["Account A person"])
+    }
+    #endif
+
     func test_upsert_refusesWhenLoadFailureIsSet_failLoud() throws {
         // The fail-loud guard is preserved: an unreadable-but-present roster must never be clobbered by an
         // upsert. Seal under one key, reopen under a stranger key (loadFailure set), then upsert must throw.

@@ -166,6 +166,26 @@ struct GroupKeyService {
             wrappedContentKey: wrapped)
     }
 
+    // MARK: - App-domain PII fields under the GROUP key (E2EE at rest — Click name)
+
+    /// Seal one app-domain PII field (a Click's name) under a Click GROUP KEY (AES-256-GCM). This is
+    /// the SAME AEAD the content-key field seals use (`VaultCryptoService.sealField`), only the outer
+    /// key is the group key instead of a content key — the name "is just one more thing the group key
+    /// locks" (spec §3): exactly the audience that already holds the group key (every Click member)
+    /// can read the name, and the server, holding only ciphertext, reads neither the roster nor the
+    /// name. No new key material is introduced; this is literally `BlobCrypto.seal` under the group key.
+    func sealField(_ plaintext: Data, underGroupKey groupKey: GroupKey) throws -> Data {
+        try BlobCrypto.seal(plaintext, with: groupKey.symmetricKey)
+    }
+
+    /// Open one app-domain PII field sealed under a Click group key (the mirror of `sealField`).
+    /// AES-GCM is authenticated, so a wrong group key or a tampered/truncated ciphertext THROWS
+    /// rather than yielding attacker-chosen text — which the decrypt-on-read path turns into
+    /// fail-closed (the Click shows no name), never a plaintext fallback.
+    func openField(_ ciphertext: Data, underGroupKey groupKey: GroupKey) throws -> Data {
+        try BlobCrypto.open(ciphertext, with: groupKey.symmetricKey)
+    }
+
     // MARK: - Member: recover held group keys (§7.3)
 
     /// Recover every group-key version this member currently holds for a Click. Each wrap is
@@ -350,6 +370,22 @@ struct GroupKeyService {
         remainingMembers: [(accountID: UUID, identityPublicKey: P256.KeyAgreement.PublicKey)],
         rosterContentKeys: [(personID: UUID, contentKey: SymmetricKey)]
     ) async throws -> DistributedGroupKey {
+        // TODO (leave/remove feature, NOT yet shipped — rotate() has no production caller): this
+        // re-wraps member keys + roster content keys under the new group-key version, but it does NOT
+        // re-seal the GROUP-KEY-SEALED PII fields under the new version. After a rotation those fields
+        // would open under the OLD version and FAIL-CLOSED (no leak, just a missing value for members)
+        // until re-sealed. When the leave/remove feature lands, rotation MUST also re-seal, under the
+        // new version, as first-class steps of the same flow:
+        //   * click.name_ciphertext                (migration 0023);
+        //   * membership.member_name_ciphertext     (migration 0027 — each remaining member's own name;
+        //     bump member_name_version too) — each member re-seals their OWN name (the admin can't seal
+        //     a member's name for them), so the rotation flow must prompt/queue each member's re-seal;
+        //   * invite.inviter_name_ciphertext        (migration 0027 — any still-live invite's inviter
+        //     name) — and, more simply, a rotation may just revoke outstanding invites so stale
+        //     inviter-name ciphertexts never need carrying over.
+        // (The pending-name field is sealed under the inviter IDENTITY PUBKEY, NOT the group key, so it
+        // is unaffected by rotation; the self display name is under the VAULT key, also unaffected.)
+        // Documented in docs/data-model.md §9.6 (group-key rotation re-seal obligation).
         let newVersion = expectedVersion + 1
         let newKey = GroupKey.generate()
 

@@ -70,6 +70,7 @@ targets:
         NSCameraUsageDescription: "MyClick uses the camera to recognise your enrolled people and blur everyone else before a photo is saved."
         NSMicrophoneUsageDescription: "MyClick uses the microphone only when you switch the mic on to record sound with a video. With the mic muted (the default), other apps' audio keeps playing while the camera is open."
         NSPhotoLibraryAddUsageDescription: "MyClick saves the obscured photo to your library. The original is never written to disk."
+        NSLocationWhenInUseUsageDescription: "MyClick checks your location only while the camera is open, to know which of your Clicks recognise people here. Your location stays on this device — it is never sent anywhere, logged, or saved with a photo."
         CFBundleURLTypes:
           - CFBundleURLName: camera.myclick.ios
             CFBundleURLSchemes:

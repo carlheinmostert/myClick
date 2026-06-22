@@ -130,6 +130,156 @@ final class CryptoCore {
         return sealed.wrappedContentKey
     }
 
+    // MARK: - Enrolment with an E2EE display name (names first)
+
+    /// One person's enrolment payload, sealed under a SINGLE freshly-minted content key (§4.3,
+    /// §6.3): the template ciphertexts + the vault wrap (as `enrolOwnedPerson` produces), PLUS
+    /// the display name AND the age band sealed under the SAME content key (E2EE at rest — "the
+    /// name [and the age band are] just another thing the content key locks", spec §3 / §6). Both
+    /// field ciphertexts are produced at the same instant and under the same key as the templates,
+    /// so the audience is guaranteed identical: exactly who can recognise the face can read the
+    /// name and age band; the server, neither.
+    struct SealedEnrolment {
+        var templateCiphertexts: [Data]
+        var wrappedContentKey: Data
+        /// AES-256-GCM(displayName) under the person's content key — the value the writer sends
+        /// to `create_person` as base64. Never a plaintext name leaves the device.
+        var displayNameCiphertext: Data
+        /// AES-256-GCM(ageBand label, e.g. "unknown"/"child") under the SAME person's content key
+        /// (migration 0025). The value the writer sends to `create_person` as base64. Never a
+        /// plaintext age band leaves the device. Sealed at the same instant, under the same key, as
+        /// the name — same audience, same fail-loud discipline.
+        var ageBandCiphertext: Data
+    }
+
+    /// Seal a freshly-enrolled owned person — templates AND display name — under ONE new content
+    /// key, WITHOUT writing anything yet (spec §5.3 encrypt-on-write). The store is deferred to
+    /// `storeSealedEnrolment` because the name ciphertext is needed at `create_person` time, and
+    /// `create_person` must run before `store_embedding` (the embedding row FK-references the
+    /// person). So the writer's order is: `sealEnrolment` → `create_person(nameCiphertext)` →
+    /// `storeSealedEnrolment`. The content key is minted once here and reused for both the
+    /// templates and the name; it is never re-minted, so the single vault wrap (and any later
+    /// group wrap) opens both ("one embedding, many locks", §3 / §6.3).
+    ///
+    /// FAIL-LOUD on write (CLAUDE.md "no silent fallbacks"; spec §5.6): a crypto error throws and
+    /// the enrolment write aborts — the writer NEVER falls back to sending a plaintext name or age.
+    ///
+    /// `ageBand` is the person's age-band label (e.g. "unknown"/"child"); it is sealed under the
+    /// SAME content key, at the SAME instant, as the name and templates (migration 0025) — one
+    /// content key locks all three, so the audience is identical. The default enrolment age band is
+    /// "unknown" (the local model has no age field today), but the path is uniform: even "unknown"
+    /// goes up as ciphertext, never a plaintext enum.
+    func sealEnrolment(templates: [Data], displayName: String, ageBand: AgeBand) throws -> SealedEnrolment {
+        let vault = try vaultCrypto()
+        let contentKey = try vault.newPersonContentKey()
+        let templateCiphertexts = try vault.resealTemplateSet(templates, under: contentKey)
+        let nameCiphertext = try vault.sealField(Data(displayName.utf8), with: contentKey)
+        let ageBandCiphertext = try vault.sealField(Data(ageBand.rawValue.utf8), with: contentKey)
+        let wrappedContentKey = try vault.wrapContentKeyUnderVault(contentKey)
+        return SealedEnrolment(
+            templateCiphertexts: templateCiphertexts,
+            wrappedContentKey: wrappedContentKey,
+            displayNameCiphertext: nameCiphertext,
+            ageBandCiphertext: ageBandCiphertext)
+    }
+
+    /// Store the template ciphertexts + vault wrap of an already-sealed enrolment (the second
+    /// half of `sealEnrolment`, run AFTER `create_person`). Returns the vault-wrapped content key
+    /// so the caller's opt-in re-wraps the SAME content key under the Click group key — never a
+    /// re-minted one (§6.3). The name ciphertext was already carried into `create_person`, so it
+    /// is not re-sent here; the server stores the name once, as ciphertext.
+    @discardableResult
+    func storeSealedEnrolment(
+        personID: UUID, sealed: SealedEnrolment, modelVersion: String
+    ) async throws -> Data {
+        try await storagePort.storeOwnedTemplateSet(
+            personID: personID,
+            templateCiphertexts: sealed.templateCiphertexts,
+            wrappedContentKey: sealed.wrappedContentKey,
+            modelVersion: modelVersion)
+        return sealed.wrappedContentKey
+    }
+
+    /// Re-seal an owned person's display name under their EXISTING content key, recovered from
+    /// the Click roster — the rename / lazy-migration-backfill encrypt-on-write path (spec §5.3,
+    /// §5.5). A rename happens long after enrolment, when no content key is in hand; this recovers
+    /// it the same way `resyncBiometrics` does (the person is opted into `clickID`, so their
+    /// content key is on the server wrapped under that Click's group key) and re-seals the name
+    /// under it. The content key is NEVER re-minted — the same vault + group wraps still open the
+    /// embedding and now the name ("one embedding, many locks").
+    ///
+    /// FAIL-LOUD (spec §5.6): throws `notBootstrapped` if the identity key isn't established, and
+    /// propagates `GroupKeyService.RecoveryError.contentKeyNotRecovered` when the person isn't in
+    /// the Click roster under any held version — so a rename that cannot be sealed aborts rather
+    /// than sending a plaintext name. Returns the base64-ready name ciphertext.
+    func sealDisplayName(_ name: String, forOwnedPerson personID: UUID, inClick clickID: UUID) async throws -> Data {
+        let contentKey = try await recoverOwnedContentKeyVaultFirst(personID: personID, homeClick: clickID)
+        return try vaultCrypto().sealField(Data(name.utf8), with: contentKey)
+    }
+
+    /// Re-seal an owned person's AGE BAND under their EXISTING content key, recovered from the Click
+    /// roster — the age-band edit / lazy-migration-backfill encrypt-on-write path (migration 0025),
+    /// the exact mirror of `sealDisplayName`. An age-band change (or a legacy backfill) happens long
+    /// after enrolment, when no content key is in hand; this recovers it the same way (the person is
+    /// opted into `clickID`, so their content key is on the server wrapped under that Click's group
+    /// key) and re-seals the age-band label under it. The content key is NEVER re-minted — the same
+    /// vault + group wraps still open the embedding, the name, and now the age band ("one embedding,
+    /// many locks"). Seals the enum's raw value (e.g. "child"); `update_person` receives base64
+    /// ciphertext, never a plaintext enum.
+    ///
+    /// FAIL-LOUD (spec §5.6): throws `notBootstrapped` if the identity key isn't established, and
+    /// propagates `GroupKeyService.RecoveryError.contentKeyNotRecovered` when the person isn't in the
+    /// Click roster under any held version — so an age-band write that cannot be sealed aborts rather
+    /// than sending a plaintext enum. Returns the base64-ready age-band ciphertext.
+    func sealAgeBand(_ ageBand: AgeBand, forOwnedPerson personID: UUID, inClick clickID: UUID) async throws -> Data {
+        let contentKey = try await recoverOwnedContentKeyVaultFirst(personID: personID, homeClick: clickID)
+        return try vaultCrypto().sealField(Data(ageBand.rawValue.utf8), with: contentKey)
+    }
+
+    /// Recover an OWNED person's content key — VAULT-FIRST, with the home-Click group-key path as a
+    /// fallback (the robust recovery the lazy-migration name/age-band backfill + rename use; spec §6.3
+    /// "one embedding, many locks").
+    ///
+    /// **Why vault-first.** An owned person always has a `content_key_wrap` with
+    /// `wrapped_under = 'vault_key'` (the owner's self-access wrap, written at enrolment, §4.1 step 7).
+    /// The vault key is per-account, escrowed in iCloud Keychain (§3.1/§10), and is home-Click-
+    /// INDEPENDENT — always available to the owner. Recovering the content key from THIS wrap (the same
+    /// key + the same unwrap that opens the owner's own embeddings and age band) sidesteps a whole class
+    /// of failure: when the account's home (family) Click is stale / duplicate / empty (issue #337 left a
+    /// leftover duplicate family Click that holds NO `.group` wrap for the person), the old group-key-only
+    /// recovery threw `contentKeyNotRecovered`, the re-seal threw, and the name was never sealed. The
+    /// vault wrap ignores the duplicate Click entirely. It recovers the IDENTICAL content key — never
+    /// re-minted — so the vault + every group wrap keep opening the name once it's sealed.
+    ///
+    /// **Fallback, not a replacement.** If the vault wrap is somehow absent (an old row that predates the
+    /// vault wrap, or a foreign person `fetch_my_person_vault_wrap` returns nil for), fall back to the
+    /// pre-existing home-Click group-key recovery — so this is strictly MORE robust than before and the
+    /// normal single-account user (who also has the vault wrap) is unaffected.
+    ///
+    /// **Fail loud, never silently key-less.** Throws `notBootstrapped` if the identity/vault key isn't
+    /// established (never a fresh key), and — when BOTH paths fail — propagates
+    /// `GroupKeyService.RecoveryError.contentKeyNotRecovered`, so a re-seal that cannot find the content
+    /// key aborts rather than sending a plaintext name/age band (spec §5.6). A vault-wrap read failure
+    /// (transport) does NOT mask the group-key fallback: the read error is caught and the group path runs.
+    private func recoverOwnedContentKeyVaultFirst(personID: UUID, homeClick clickID: UUID) async throws -> SymmetricKey {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        // 1. Vault wrap first — home-Click-independent. A present wrap that opens wins outright. A `nil`
+        //    wrap (no vault wrap on the server) or a transport error falls through to the group path; a
+        //    wrap that fails to OPEN (wrong/tampered) also falls through (fail-closed on the vault path).
+        //    `try?` on the `Data?`-returning read flattens to `Data?`, so one binding unwraps both the
+        //    thrown error and the "no wrap" case.
+        if let vaultWrap = try? await storagePort.fetchMyPersonVaultWrap(personID: personID),
+           let contentKey = try? vaultCrypto().unwrapContentKeyFromVault(vaultWrap) {
+            return contentKey
+        }
+        // 2. Fallback: the pre-existing home-Click group-key recovery. Throws
+        //    `contentKeyNotRecovered` if the person isn't in the home Click roster under any held
+        //    version — which, combined with the vault path above failing, is the genuine "no key
+        //    anywhere" case, surfaced loudly (never a plaintext fallback).
+        return try await groupKeyService().recoverContentKey(
+            personID: personID, fromClick: clickID, identity: identityKey)
+    }
+
     /// The newest Click group-key version this account currently holds for `clickID`, or `nil`
     /// when it holds none (PROTOCOL.md §7.3). Recovers the held versions with the account's own
     /// bootstrapped identity key — the private half performs the ECDH on the Secure Enclave —
@@ -168,6 +318,327 @@ final class CryptoCore {
         return try await groupKeyService().decryptRoster(clickID: clickID, identity: identityKey)
     }
 
+    /// Open an owned person's display-name ciphertext — the decrypt-on-read path for the owner's
+    /// people list (spec §5.3). Recovers the person's content key from the Click roster (the
+    /// available recovery seam, identical key to the vault wrap — "one embedding, many locks") and
+    /// opens the name under it. Returns `nil` (FAIL-CLOSED, spec §5.6) when the name cannot be
+    /// decrypted — the caller does not hold the content key, or the ciphertext is
+    /// tampered/truncated (AES-GCM is authenticated, so it throws rather than yielding junk). The
+    /// caller shows no name for that row; there is no plaintext fallback. A `nil` ciphertext (an
+    /// unconverted legacy row) is also `nil` here and the caller falls back to its LOCAL roster
+    /// name (not a server plaintext — none is ever returned over the wire).
+    ///
+    /// Throws only `notBootstrapped` (the identity key isn't established — fail loud, never a
+    /// fresh key). An undecryptable name is a returned `nil`, not a throw, so a single bad row
+    /// never blanks the whole list.
+    func openOwnedDisplayName(_ ciphertext: Data?, forOwnedPerson personID: UUID, inClick clickID: UUID) async throws -> String? {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        guard let ciphertext, !ciphertext.isEmpty else { return nil }   // unconverted legacy row → caller uses local name
+        // Recover the content key from the Click roster; if the person isn't recoverable, fail closed.
+        guard let contentKey = try? await groupKeyService().recoverContentKey(
+            personID: personID, fromClick: clickID, identity: identityKey) else {
+            return nil
+        }
+        // AES-GCM is authenticated: a wrong key / tampered ciphertext throws → fail-closed (nil).
+        guard let plaintext = try? vaultCrypto().openField(ciphertext, with: contentKey),
+              let name = String(data: plaintext, encoding: .utf8) else {
+            return nil
+        }
+        return name
+    }
+
+    /// Open an owned person's age-band ciphertext — the decrypt-on-read path for the owner's people
+    /// list (migration 0025), the exact mirror of `openOwnedDisplayName`. Recovers the person's
+    /// content key from the Click roster (identical key to the vault wrap — "one embedding, many
+    /// locks") and opens the age band under it, mapping the decrypted label back to an `AgeBand`.
+    /// Returns `nil` (FAIL-CLOSED, spec §5.6) when the age band cannot be decrypted — the caller does
+    /// not hold the content key, the ciphertext is tampered/truncated (AES-GCM is authenticated, so
+    /// it throws rather than yielding junk), or the plaintext is not a known age-band label. A `nil`
+    /// ciphertext (an unconverted legacy row) is also `nil` here and the caller falls back to the
+    /// legacy plaintext enum the owner-scoped read returns for that row (never a server plaintext for
+    /// a non-entitled caller — the read is guardianship-gated, so the legacy enum is the owner's own
+    /// datum, to be re-sealed).
+    ///
+    /// Throws only `notBootstrapped` (the identity key isn't established — fail loud, never a fresh
+    /// key). An undecryptable age band is a returned `nil`, not a throw, so a single bad row never
+    /// blanks the whole list.
+    func openOwnedAgeBand(_ ciphertext: Data?, forOwnedPerson personID: UUID, inClick clickID: UUID) async throws -> AgeBand? {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        guard let ciphertext, !ciphertext.isEmpty else { return nil }   // unconverted legacy row → caller uses the legacy enum
+        // Recover the content key from the Click roster; if the person isn't recoverable, fail closed.
+        guard let contentKey = try? await groupKeyService().recoverContentKey(
+            personID: personID, fromClick: clickID, identity: identityKey) else {
+            return nil
+        }
+        // AES-GCM is authenticated: a wrong key / tampered ciphertext throws → fail-closed (nil).
+        guard let plaintext = try? vaultCrypto().openField(ciphertext, with: contentKey),
+              let label = String(data: plaintext, encoding: .utf8),
+              let ageBand = AgeBand(rawValue: label) else {
+            return nil
+        }
+        return ageBand
+    }
+
+    // MARK: - Admin: decrypt a PENDING child's name for the approval queue (follow-on sweep)
+
+    /// Open the display name of a PENDING-opt-in child in the admin's approval queue — the decrypt-on-
+    /// read path for `get_pending_approvals` (migration 0022). The pending child is NOT yet in the
+    /// roster, so `decryptRoster`/`recoverContentKey` (which read only APPROVED opt-ins) cannot reach
+    /// them; instead the queue read returns the child's `.group` content-key wrap (`wrappedContentKey`)
+    /// + its `groupKeyVersionID` directly. The admin is a Click MEMBER, so holds that group key: this
+    /// recovers the held key for the named version, unwraps the content key with it, and opens the name
+    /// under that content key — exactly the audience entitled to recognise the child (every Click
+    /// member) can read the pending name; the server, neither.
+    ///
+    /// Returns `nil` (FAIL-CLOSED, spec §5.6) when the name cannot be decrypted: the admin holds no key
+    /// for that version, the wrap won't open, the ciphertext is tampered (AES-GCM is authenticated), or
+    /// the queue row had no wrap (a malformed partial opt-in). The approval row then shows no name
+    /// rather than a wrong/placeholder one. A `nil` name ciphertext (an unconverted legacy person) is
+    /// also `nil` here. Throws only `notBootstrapped` (the identity key isn't established — fail loud).
+    func openPendingApprovalName(
+        nameCiphertext: Data?,
+        wrappedContentKey: Data?,
+        groupKeyVersionID: UUID?,
+        inClick clickID: UUID
+    ) async throws -> String? {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        guard let nameCiphertext, !nameCiphertext.isEmpty,
+              let wrappedContentKey, !wrappedContentKey.isEmpty,
+              let groupKeyVersionID else {
+            return nil   // no ciphertext or no `.group` wrap → fail-closed (no name shown)
+        }
+        // Recover the held group keys for this Click; pick the version the wrap names. A non-member /
+        // missing version → fail-closed (nil).
+        guard let held = try? await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey),
+              let versionRef = held[groupKeyVersionID] else {
+            return nil
+        }
+        // Unwrap the content key with that group key, then open the name under it. AES-GCM is
+        // authenticated, so a wrong key / tampered ciphertext throws → fail-closed (nil).
+        guard let contentKey = try? BlobCrypto.unwrap(wrappedContentKey, under: versionRef.key.symmetricKey),
+              let plaintext = try? vaultCrypto().openField(nameCiphertext, with: contentKey),
+              let name = String(data: plaintext, encoding: .utf8) else {
+            return nil
+        }
+        return name
+    }
+
+    /// Open the display name of an APPROVED recognised person in a Click's roster — the decrypt-on-read
+    /// path for the "Recognised people" member-facing list (Clicks UX wave-2 #6, migration 0028). A
+    /// recognised person is anyone opted INTO the Click (often, but not always, a child); the list read
+    /// returns, per person, their `display_name_ciphertext` PLUS the `.group` content-key wrap
+    /// (`wrappedContentKey`) + its `groupKeyVersionID`. The viewer is a Click MEMBER, so holds that
+    /// group key: this is the EXACT same recovery as the pending-approval queue — recover the held key
+    /// for the named version, unwrap the content key, open the name under it — so it delegates to
+    /// `openPendingApprovalName`. Exactly the audience entitled to recognise the person (every member)
+    /// can read the name; the server, neither.
+    ///
+    /// Returns `nil` (FAIL-CLOSED, spec §5.6 / CLAUDE.md decrypt discipline) whenever the name can't be
+    /// decrypted: the viewer holds no key for that version, the wrap won't open, the ciphertext is
+    /// tampered (AES-GCM is authenticated), or there's no ciphertext/wrap (an unconverted legacy person).
+    /// The row then shows a neutral placeholder rather than a wrong/leaked name. Throws only
+    /// `notBootstrapped` (the identity key isn't established — fail loud).
+    func openRecognisedPersonName(
+        nameCiphertext: Data?,
+        wrappedContentKey: Data?,
+        groupKeyVersionID: UUID?,
+        inClick clickID: UUID
+    ) async throws -> String? {
+        try await openPendingApprovalName(
+            nameCiphertext: nameCiphertext,
+            wrappedContentKey: wrappedContentKey,
+            groupKeyVersionID: groupKeyVersionID,
+            inClick: clickID)
+    }
+
+    // MARK: - Click name under the group key (E2EE at rest — follow-on sweep)
+
+    /// Seal a Click's name under a group key already in hand — the create-flow encrypt-on-write path
+    /// (spec §3 / §6). When a Click is created, the group key is minted in the SAME flow (the creator
+    /// distributes group-key v1 to self), so the name is sealed under that key at the same instant,
+    /// before `create_click` is called. The audience is guaranteed identical: exactly who holds the
+    /// group key (every Click member) can read the name; the server, neither. No bootstrap needed —
+    /// the key is supplied; this is a pure seal. FAIL-LOUD on write: a crypto error throws and the
+    /// create aborts (the writer NEVER falls back to a plaintext Click name).
+    func sealClickName(_ name: String, underGroupKey groupKey: GroupKey) throws -> Data {
+        try groupKeyService().sealField(Data(name.utf8), underGroupKey: groupKey)
+    }
+
+    /// Re-seal a Click's name under its EXISTING group key, recovered from the held wraps — the
+    /// rename / lazy-migration-backfill encrypt-on-write path (spec §5.3, §5.5). A rename happens long
+    /// after creation, when no group key is in hand; this recovers the newest held version (the same
+    /// fetch the roster read uses) and re-seals the name under it. Only a member who holds the group
+    /// key can rename, which matches the `update_click` `is_admin` gate (an admin is a member).
+    ///
+    /// FAIL-LOUD (spec §5.6): throws `notBootstrapped` if the identity key isn't established, and
+    /// `NoCurrentGroupKeyError` when the account holds no group key for the Click (it can't seal under
+    /// a key it doesn't hold) — so a rename that cannot be sealed aborts rather than sending a
+    /// plaintext name. Returns the base64-ready name ciphertext.
+    func sealClickName(_ name: String, forClick clickID: UUID) async throws -> Data {
+        guard let groupKey = try await heldGroupKeyVersion(forClick: clickID)?.key else {
+            throw NoCurrentGroupKeyError(clickID: clickID)
+        }
+        return try groupKeyService().sealField(Data(name.utf8), underGroupKey: groupKey)
+    }
+
+    /// Open a Click's name ciphertext under the held group key — the decrypt-on-read path for every
+    /// surface that shows a Click name (browse list, detail, exposure pills, the recognition chip;
+    /// spec §3 / §6). Recovers the newest group-key version the account holds for the Click and opens
+    /// the name under it. Returns `nil` (FAIL-CLOSED, spec §5.6) when the name cannot be decrypted —
+    /// the account is not a member (holds no group key), or the ciphertext is tampered/truncated
+    /// (AES-GCM is authenticated, so it throws rather than yielding junk). The caller shows no name
+    /// for that Click; there is no plaintext fallback that could leak a name to a non-member. A `nil`
+    /// ciphertext (an unconverted legacy Click) is also `nil` here and the caller falls back to its
+    /// own cached/last-good name (never a server plaintext — none is ever returned to a non-member).
+    ///
+    /// Throws only `notBootstrapped` (the identity key isn't established — fail loud, never a fresh
+    /// key). An undecryptable name is a returned `nil`, not a throw, so one bad Click never blanks a list.
+    func openClickName(_ ciphertext: Data?, forClick clickID: UUID) async throws -> String? {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        _ = identityKey   // bootstrap gate; heldGroupKeyVersion performs the ECDH with the held key
+        guard let ciphertext, !ciphertext.isEmpty else { return nil }   // unconverted legacy Click → caller uses cached name
+        // Recover the newest held group-key version; a non-member holds none → fail-closed (nil).
+        // `try?` flattens the throw to nil; the function's own optional gives "held a version?".
+        guard let versionRef = (try? await heldGroupKeyVersion(forClick: clickID)) ?? nil else { return nil }
+        let groupKey = versionRef.key
+        // AES-GCM is authenticated: a wrong key / tampered ciphertext throws → fail-closed (nil).
+        guard let plaintext = try? groupKeyService().openField(ciphertext, underGroupKey: groupKey),
+              let name = String(data: plaintext, encoding: .utf8) else {
+            return nil
+        }
+        return name
+    }
+
+    // MARK: - Server-blind ACCOUNT DISPLAY NAME — four audiences, four keys (migration 0027)
+
+    /// Seal the account's OWN display name under the VAULT key — the SELF-view path (design §3.1).
+    /// The vault key is per-account and escrowed in iCloud Keychain (§3.1/§10), so the name decrypts
+    /// on every device the account signs into, and no other account — nor the server — can read it.
+    /// No content-key indirection: a self-only datum has one audience (self), and the vault key is
+    /// self's private key, so the name seals under it directly. FAIL-LOUD on write: a crypto error
+    /// throws and the write aborts (never a plaintext name to `set_my_display_name`). Returns the
+    /// base64-ready ciphertext.
+    func sealOwnDisplayName(_ name: String) throws -> Data {
+        try vaultCrypto().sealUnderVault(Data(name.utf8))
+    }
+
+    /// Open the account's own display-name ciphertext under the vault key — the decrypt-on-read path
+    /// for the self-view (design §3.1). Returns `nil` (FAIL-CLOSED) when the name is unset (a `nil`/
+    /// empty ciphertext) or cannot be decrypted (a tampered ciphertext — AES-GCM is authenticated, so
+    /// it throws rather than yielding junk). The caller shows a neutral placeholder; there is no
+    /// plaintext fallback. Throws only `notBootstrapped` (the vault key isn't established — fail loud).
+    func openOwnDisplayName(_ ciphertext: Data?) throws -> String? {
+        let vault = try vaultCrypto()   // throws notBootstrapped if the vault key isn't established
+        guard let ciphertext, !ciphertext.isEmpty else { return nil }   // unset → no name
+        guard let plaintext = try? vault.openUnderVault(ciphertext),
+              let name = String(data: plaintext, encoding: .utf8) else {
+            return nil   // tampered / wrong key → fail-closed
+        }
+        return name
+    }
+
+    /// Seal a member's OWN display name under a Click's GROUP KEY already in hand — the CO-MEMBER-view
+    /// path when the group key is held in the same flow (design §3.2). Used by the create-Click path:
+    /// the creator mints + distributes group-key v1 to self, then seals their member name under that
+    /// SAME key at the same instant, so every co-member can read it. No bootstrap needed — the key is
+    /// supplied; this is a pure seal that delegates to the Click-name group-key field seal (same
+    /// AEAD, same key audience). FAIL-LOUD on write.
+    func sealMemberName(_ name: String, underGroupKey groupKey: GroupKey) throws -> Data {
+        try sealClickName(name, underGroupKey: groupKey)
+    }
+
+    /// Seal a member's OWN display name under the Click's EXISTING group key, recovered from the held
+    /// wraps — the CO-MEMBER-view path long after the key was distributed (design §3.2): the "Your
+    /// name" edit re-seals the member's name for each Click they belong to. Delegates to the Click-
+    /// name group-key field seal (recovers the newest held version and seals under it). FAIL-LOUD
+    /// (spec §5.6): throws `notBootstrapped` if the identity key isn't established and
+    /// `NoCurrentGroupKeyError` when the account holds no group key for the Click — so a member-name
+    /// write that cannot be sealed aborts rather than sending a plaintext name. Returns the base64-
+    /// ready ciphertext.
+    func sealMemberName(_ name: String, forClick clickID: UUID) async throws -> Data {
+        try await sealClickName(name, forClick: clickID)
+    }
+
+    /// Open a member's display-name ciphertext under the held group key — the decrypt-on-read path for
+    /// the member-list surface (design §3.2). Delegates to `openClickName` (recovers the newest held
+    /// group-key version and opens under it): exactly the same key and audience. Returns `nil`
+    /// (FAIL-CLOSED) when the name is unset or cannot be decrypted (non-member / tampered ciphertext);
+    /// the caller shows a neutral placeholder, never a plaintext fallback. Throws only
+    /// `notBootstrapped`.
+    func openMemberName(_ ciphertext: Data?, forClick clickID: UUID) async throws -> String? {
+        try await openClickName(ciphertext, forClick: clickID)
+    }
+
+    /// Seal the INVITER's own display name under a Click's GROUP KEY already in hand — the
+    /// INVITER-name-view path at `create_invite` (design §3.4). The inviter holds the group key as a
+    /// member; the invite link carries the group key (ADR-0011), so the invitee decrypts who invited
+    /// them. Delegates to the Click-name group-key field seal — same key, same audience as a member
+    /// name. FAIL-LOUD on write. Returns the base64-ready ciphertext.
+    func sealInviterName(_ name: String, underGroupKey groupKey: GroupKey) throws -> Data {
+        try sealClickName(name, underGroupKey: groupKey)
+    }
+
+    /// Seal the INVITER's own display name under the Click's EXISTING group key, recovered from the
+    /// held wraps — the INVITER-name-view path when no key is in hand at invite time (design §3.4).
+    /// Delegates to `sealClickName(_:forClick:)`. FAIL-LOUD: throws `notBootstrapped` /
+    /// `NoCurrentGroupKeyError`. Returns the base64-ready ciphertext.
+    func sealInviterName(_ name: String, forClick clickID: UUID) async throws -> Data {
+        try await sealClickName(name, forClick: clickID)
+    }
+
+    /// Open the INVITER's name ciphertext under the held group key — the decrypt-on-read path for the
+    /// invite preview (design §3.4). The previewer holds the group key from the invite link
+    /// (ADR-0011), so this delegates to `openClickName`. Returns `nil` (FAIL-CLOSED) when the name is
+    /// unset or cannot be decrypted; the preview shows a neutral placeholder. Throws only
+    /// `notBootstrapped`.
+    func openInviterName(_ ciphertext: Data?, forClick clickID: UUID) async throws -> String? {
+        try await openClickName(ciphertext, forClick: clickID)
+    }
+
+    /// Seal a joiner's OWN display name under the INVITER'S IDENTITY PUBLIC KEY (ECIES over P-256) —
+    /// the PENDING-member-view path at join (design §3.3). At join the group key is NOT yet shared
+    /// (admission distributes it, §6.2), so the joiner cannot seal under it; instead they seal to the
+    /// inviter's identity public key (carried in the invite, ADR-0011), so ONLY the inviter/admin's
+    /// Secure Enclave can read the pending name before admitting them. No bootstrap needed — the
+    /// recipient's PUBLIC key is supplied; this is a pure seal via `KeyWrap.sealToPublicKey` (the same
+    /// ECIES primitive that delivers group keys, §3.3). FAIL-LOUD on write: a malformed pubkey or a
+    /// crypto error throws and the write aborts (never a plaintext name to `set_pending_name`).
+    /// Returns the base64-ready ciphertext.
+    func sealNameForInviter(_ name: String, inviterIdentityPubkey: Data) throws -> Data {
+        let recipient: P256.KeyAgreement.PublicKey
+        do {
+            recipient = try P256.KeyAgreement.PublicKey(x963Representation: inviterIdentityPubkey)
+        } catch {
+            throw SealError.malformedInviterPublicKey
+        }
+        return try KeyWrap.sealToPublicKey(Data(name.utf8), under: recipient)
+    }
+
+    /// Open a PENDING member's name ciphertext with the account's OWN Enclave identity private key —
+    /// the decrypt-on-read path for the admit queue (design §3.3). The admitting admin is the inviter
+    /// (beta assumption — see the migration / data-model §9.6), so they hold the matching identity
+    /// private key; the Enclave performs the ECDH. Returns `nil` (FAIL-CLOSED) when the name is unset
+    /// or cannot be decrypted — a DIFFERENT admin (a different identity key, the multi-admin gap), a
+    /// tampered ciphertext (AES-GCM is authenticated), or a `nil` ciphertext. The admit row then shows
+    /// a neutral placeholder for that member, never a wrong/leaked name. Throws only `notBootstrapped`
+    /// (the identity key isn't established — fail loud, never a fresh key).
+    func openPendingMemberName(_ ciphertext: Data?) throws -> String? {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        guard let ciphertext, !ciphertext.isEmpty else { return nil }   // unset → no name
+        guard let plaintext = try? KeyWrap.openFromIdentity(ciphertext, with: identityKey),
+              let name = String(data: plaintext, encoding: .utf8) else {
+            return nil   // wrong identity key (different admin) / tampered → fail-closed
+        }
+        return name
+    }
+
+    /// Raised when a pending-member name is sealed against a malformed inviter identity public key —
+    /// the wrap target cannot be parsed (design §3.3). Surfaced loudly so the join flow's name write
+    /// aborts rather than sending a plaintext name or a degenerate ciphertext.
+    enum SealError: Error, Equatable {
+        case malformedInviterPublicKey
+    }
+
     /// The Slice-4 group-key ratchet, bound to the same Storage Port (§6).
     func groupKeyService() -> GroupKeyService {
         GroupKeyService(storagePort: storagePort)
@@ -195,6 +666,61 @@ final class CryptoCore {
             personID: personID,
             contentKey: contentKey,
             groupKeyVersion: groupKeyVersion)
+    }
+
+    // MARK: - Guardian: re-sync an owned person's templates after their looks change (§6.3)
+
+    /// Re-seal and re-store an owned person's CURRENT template set after their looks changed (a
+    /// look added / removed / re-captured post-enrolment), keeping the SAME content key so the
+    /// vault wrap and every Click group wrap already on the server keep opening the new ciphertexts
+    /// (§6.3 "one embedding, many locks"). The embedding ciphertexts are replaced in place; no new
+    /// content key is minted and no wrap is re-written — only the templates change.
+    ///
+    /// How the content key is recovered: the person is already opted into `clickID` (their family
+    /// Click), so their content key is on the server wrapped under that Click's group key. We
+    /// recover it with the account's held group key — the exact unwrap the camera roster read uses
+    /// — and re-seal the new templates under it. Recovering from the Click roster (rather than the
+    /// vault wrap) reuses `recoverContentKey`, which already exists and is exercised by the
+    /// cross-Click opt-in; family-6 has no "fetch my own vault wrap" read, so this is the available
+    /// recovery seam, and it yields the identical content key ("one embedding, many locks").
+    ///
+    /// Ordering matters: the content key is recovered from the Click roster, which the server joins
+    /// on the person's CURRENT embedding rows (`fetch_roster_ciphertext`). So the recovery must run
+    /// BEFORE the stale slots are cleared — clearing first would empty the roster and the recovery
+    /// would find no content key. The caller supplies the clear as `clearStaleSlots`, which this
+    /// method invokes in the correct window: AFTER the content key is recovered and the new
+    /// templates are re-sealed, but BEFORE the fresh ciphertexts are written — so a now-shorter set
+    /// leaves no orphaned higher-index slots, and a failure to write does not leave the person
+    /// cleared-but-empty for longer than the single re-store call.
+    ///
+    /// **Fail loud, never silently key-less.** Throws `notBootstrapped` if the account's identity
+    /// key isn't established (never a fresh key), and propagates
+    /// `GroupKeyService.RecoveryError.contentKeyNotRecovered` when the person isn't found in the
+    /// Click roster under any version the account holds (so a re-sync aborts BEFORE clearing,
+    /// rather than wiping the roster and writing ciphertexts no wrap could open). The caller owns
+    /// the §4.6 zeroing of the plaintext templates.
+    func resyncOwnedPerson(
+        personID: UUID,
+        inClick clickID: UUID,
+        templates: [Data],
+        modelVersion: String,
+        clearStaleSlots: () async throws -> Void
+    ) async throws {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        // 1. Recover the person's EXISTING content key from the Click roster (the same value the
+        //    vault wrap holds — "one embedding, many locks"). Never re-minted. MUST run while the
+        //    embedding rows still exist, so it happens before the clear below.
+        let contentKey = try await groupKeyService().recoverContentKey(
+            personID: personID, fromClick: clickID, identity: identityKey)
+        // 2. Re-seal the new template set under that same content key. The vault + group wraps are
+        //    untouched and still open these ciphertexts.
+        let ciphertexts = try vaultCrypto().resealTemplateSet(templates, under: contentKey)
+        // 3. Now clear the stale embedding slots (reenroll_person) — after recovery, before the
+        //    re-store — so a now-shorter set drops orphaned higher-index rows.
+        try await clearStaleSlots()
+        // 4. Write the fresh ciphertexts into the clean slots (store_embedding only).
+        try await storagePort.restoreOwnedTemplateCiphertexts(
+            personID: personID, templateCiphertexts: ciphertexts, modelVersion: modelVersion)
     }
 
     // MARK: - Guardian: recover an owned child's content key from a source Click (§6.3)

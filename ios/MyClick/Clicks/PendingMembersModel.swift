@@ -52,28 +52,62 @@ final class PendingMembersModel: ObservableObject {
     @Published private(set) var admitting: UUID?
     /// A failed admit fails loud here — surfaced as an alert by the view, cleared on dismiss.
     @Published var admitFailure: String?
+    /// Decrypted pending-member display names per account id, filled by `resolveNames()` after a
+    /// load. An account absent here has no resolvable name (fail-closed — a different admin than the
+    /// inviter, or no name set); the row shows the neutral "New member ID …" stub instead.
+    @Published private(set) var resolvedNames: [UUID: String] = [:]
 
     private let clickID: UUID
     private let api: MembershipAdminApi
     private let distributor: GroupKeyDistributing
+    /// Decrypt one pending row's name ciphertext with the account's own Enclave identity key (the
+    /// admitting admin is the inviter in beta, design §3.3), or `nil` (fail-closed). Default wires
+    /// `CryptoCore.openPendingMemberName`. Injectable so a test resolves a seeded name without crypto.
+    private let decryptName: (PendingMemberRow) async -> String?
 
     init(clickID: UUID,
          api: MembershipAdminApi = Backend.api,
-         distributor: GroupKeyDistributing = Backend.crypto) {
+         distributor: GroupKeyDistributing = Backend.crypto,
+         decryptName: ((PendingMemberRow) async -> String?)? = nil) {
         self.clickID = clickID
         self.api = api
         self.distributor = distributor
+        self.decryptName = decryptName ?? { row in
+            let nameBytes = row.pendingNameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+            return try? Backend.crypto.openPendingMemberName(nameBytes)
+        }
     }
 
     /// Load the Click's pending-members queue (admin-gated server-side — a non-admin gets an
-    /// empty list, which renders as "no one waiting"). Fails loud into `.failed`.
+    /// empty list, which renders as "no one waiting"), then decrypt each pending member's name on
+    /// device so the admin sees WHO they're admitting (#3 — a name, not a bare id). Fails loud into
+    /// `.failed`.
     func load() async {
         state = .loading
         do {
-            state = .loaded(try await api.listPendingMembers(clickID: clickID))
+            let rows = try await api.listPendingMembers(clickID: clickID)
+            await resolveNames(rows)
+            state = .loaded(rows)
         } catch {
             state = .failed("Couldn't load who's waiting to join. Check your connection and try again.")
         }
+    }
+
+    /// Decrypt every pending member's display name on-device (with the admin's own identity key — they
+    /// are the inviter in beta). Fail-closed: a name that can't be opened (a different admin, no name
+    /// set, a tampered ciphertext) is absent from the map and the row shows the neutral id-stub.
+    private func resolveNames(_ rows: [PendingMemberRow]) async {
+        var resolved: [UUID: String] = [:]
+        for row in rows {
+            if let name = await decryptName(row) { resolved[row.accountID] = name }
+        }
+        resolvedNames = resolved
+    }
+
+    /// The decrypted pending-member name for an account, or `nil` (fail-closed). The row reads this;
+    /// an absent name shows the neutral "New member ID …" stub rather than a leaked or wrong name.
+    func displayName(forAccount accountID: UUID) -> String? {
+        resolvedNames[accountID]
     }
 
     /// Admit a pending member — **distribute the group key, then flip the membership active**
@@ -98,6 +132,7 @@ final class PendingMembersModel: ObservableObject {
                 rows.removeAll { $0.accountID == accountID }
                 state = .loaded(rows)
             }
+            resolvedNames[accountID] = nil   // drop the resolved name too; the row is gone
             Haptics.tap()
         } catch {
             // Fail loud, leave the member in the pending list (the admit did NOT take). The

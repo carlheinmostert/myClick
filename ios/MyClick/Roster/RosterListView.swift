@@ -6,15 +6,32 @@ struct RosterListView: View {
     let store: RosterStore
     let pipeline: RecognitionPipeline
     let onChange: () -> Void
+    /// A change-stamp from the owner (`ViewfinderModel.localRosterGeneration`) that bumps whenever the
+    /// shared local roster FILE is re-pointed under this view — the DEBUG multi-account switcher
+    /// swapping the active account (BUG 2). The list re-reads `store.all()` on every change so a switch
+    /// shows the NEW account's people at once, never the previous account's for several seconds. In a
+    /// production / single-account build this never changes (default 0), so the list behaves exactly as
+    /// before — it reloads only on `.onAppear`.
+    let rosterGeneration: Int
     @State private var people: [EnrolledPerson] = []
 
+    /// The per-(person, Click) exposure rows that drive each person card's Click pills (Clicks UX
+    /// pass item 4). Loaded on appear; fail-soft (a blip leaves the pills absent, never blanks the
+    /// roster). Injectable for the previews / rigs.
+    @StateObject private var exposure: PeopleExposureModel
+
+    @MainActor
     init(store: RosterStore,
          pipeline: RecognitionPipeline,
          enrolmentWriter: EnrolmentBackendWriter = Backend.enrolmentWriter,
+         exposure: PeopleExposureModel? = nil,
+         rosterGeneration: Int = 0,
          onChange: @escaping () -> Void) {
         self.store = store
         self.pipeline = pipeline
         self.enrolmentWriter = enrolmentWriter
+        _exposure = StateObject(wrappedValue: exposure ?? PeopleExposureModel())
+        self.rosterGeneration = rosterGeneration
         self.onChange = onChange
     }
 
@@ -82,23 +99,29 @@ struct RosterListView: View {
                         // A pose count gives a little "is this person fully enrolled" reassurance. The
                         // trailing caption is the aggregate capture score (0-100, or "--" when nothing is
                         // scored) — a small neutral quality readout, no colour scale.
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(person.name)
-                                // The total carries the headline reassurance; the per-set breakdown below it
-                                // makes a base + glasses person read as the full count (the flat total alone
-                                // hid that the variant pass landed — base 10 + reading glasses 10 = 20).
-                                Text("^[\(person.captures.count) capture](inflect: true) on file")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                if PersonCardModel.showsBreakdown(person) {
-                                    Text(PersonCardModel.captureBreakdown(person))
-                                        .font(.caption2).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(person.name)
+                                    // The total carries the headline reassurance; the per-set breakdown below it
+                                    // makes a base + glasses person read as the full count (the flat total alone
+                                    // hid that the variant pass landed — base 10 + reading glasses 10 = 20).
+                                    Text("^[\(person.captures.count) capture](inflect: true) on file")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    if PersonCardModel.showsBreakdown(person) {
+                                        Text(PersonCardModel.captureBreakdown(person))
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                    }
                                 }
+                                Spacer()
+                                Text("score \(Self.aggregateScoreLabel(person))")
+                                    .font(.caption).monospacedDigit()
+                                    .foregroundStyle(.secondary)
                             }
-                            Spacer()
-                            Text("score \(Self.aggregateScoreLabel(person))")
-                                .font(.caption).monospacedDigit()
-                                .foregroundStyle(.secondary)
+                            // Item 4: which REAL Clicks this person is opted into (in / pending), with an
+                            // admin marker on Clicks I administer. A calm "Only in My Family" when they're in
+                            // none. No pill for the hidden family Click (the exposure read excludes it).
+                            clickExposurePills(forPerson: person.id)
                         }
                     }
                     .contextMenu {
@@ -187,8 +210,19 @@ struct RosterListView: View {
                 .listRowBackground(Color.clear)
             }
         }
-        .navigationTitle("Family")
+        .navigationTitle("My Family")
         .onAppear(perform: reload)
+        // BUG 2: when the DEBUG switcher re-points the shared local roster to a different account, the
+        // owner bumps `localRosterGeneration`. Re-read promptly so this list reflects the now-active
+        // account at once — no multi-second window showing the previous account's people. A no-op in a
+        // single-account build (the value never changes), and also reloads the exposure pills.
+        .onChange(of: rosterGeneration) { _, _ in
+            reload()
+            Task { await exposure.load() }
+        }
+        // Item 4: load the per-person Click-exposure map for the pills. Fail-soft inside the model —
+        // a blip leaves pills absent (reads as "Only in My Family"), never blanks the roster.
+        .task { await exposure.load() }
         // Programmatic push into enrolment. Driven by `startEnrolment` so the gate can sit in front of the
         // navigation — set true either directly (already acknowledged) or by the sheet's "I understand".
         .navigationDestination(isPresented: $startEnrolment) {
@@ -272,14 +306,14 @@ struct RosterListView: View {
     }
 
     /// Whether the one-time local-roster import affordance should appear. ALL must hold: signed in (an
-    /// account to opt people in under), an active Click stamped (somewhere to write — the writer throws
-    /// NoActiveClickError otherwise), at least one person enrolled locally (something to import), and the
-    /// per-account import-done flag NOT yet set (one-time). A partial-failure run leaves the flag unset, so
-    /// the affordance stays until a clean run completes. Computed from live state so it disappears the
+    /// account to opt people in under), a home (family) Click stamped (somewhere to write — the writer
+    /// throws NoHomeClickError otherwise), at least one person enrolled locally (something to import), and
+    /// the per-account import-done flag NOT yet set (one-time). A partial-failure run leaves the flag unset,
+    /// so the affordance stays until a clean run completes. Computed from live state so it disappears the
     /// instant a successful import stamps the flag.
     private var showImportAffordance: Bool {
         guard let accountID = session.accountID else { return false }
-        guard AppSettings.storedActiveClickID(forAccount: accountID) != nil else { return false }
+        guard AppSettings.storedHomeClickID(forAccount: accountID) != nil else { return false }
         guard localPeopleCount > 0 else { return false }
         return !AppSettings.hasImportedLocalRoster(forAccount: accountID)
     }
@@ -357,7 +391,7 @@ struct RosterListView: View {
                 // auto-save, so the edited name lands on the next save even though `write`
                 // short-circuited. Fail-soft + logged inside `syncDisplayName` — never blocks
                 // enrolment (the local name is already preserved).
-                await enrolmentWriter.syncDisplayName(personID: result.serverPersonID, displayName: person.name)
+                await enrolmentWriter.syncDisplayName(personID: result.serverPersonID, displayName: person.name, accountID: accountID)
                 await MainActor.run {
                     reload()
                     // Confirm ONCE per session: only the call that actually wrote shows the banner,
@@ -369,6 +403,31 @@ struct RosterListView: View {
                 // local-only without telling the user. The full technical error is logged privately.
                 let message = AuthDiagnostics.userFacingMessage(for: error, context: .provisioning)
                 await MainActor.run { backendWriteFailure = message }
+            }
+        }
+    }
+
+    /// Item 4: the per-person Click-exposure pills. For each REAL Click this person is opted into, a
+    /// pill (in / pending) with an admin marker on the Clicks I administer. When they're in no real
+    /// Click, a calm "Only in My Family" note — they're recognised at home and nowhere shared. No pill
+    /// for the family Click (the exposure read excludes it). The empty note shows only once the read has
+    /// resolved, so it doesn't flash before the first load.
+    @ViewBuilder private func clickExposurePills(forPerson personID: UUID) -> some View {
+        let clicks = exposure.clicks(forPerson: personID)
+        if clicks.isEmpty {
+            if exposure.hasLoaded {
+                ExposureEmptyNote(text: "Only in My Family")
+            }
+        } else {
+            ExposurePillWrap {
+                ForEach(clicks) { row in
+                    // The Click name is E2EE at rest (migration 0023); the model resolves it on-device
+                    // (decrypt under the held group key, else the non-PII placeholder — never a leaked
+                    // real name for a Click the caller isn't a member of).
+                    ExposurePill(label: exposure.clickDisplayName(forClickID: row.clickID),
+                                 status: row.optinState == .approved ? .in : .pending,
+                                 showsAdmin: row.iAdmin)
+                }
             }
         }
     }
@@ -416,6 +475,11 @@ struct PersonDetailView: View {
     // the developer per-look cohesion readout (#282) behind the "Capture quality readout" toggle; the UI that
     // reads it is itself compiled out of release via MYCLICK_DEVELOPER, so a public build never touches it.
     @EnvironmentObject private var settings: AppSettings
+    // The signed-in auth session, injected at the app root over the whole nav stack (same source as
+    // RosterListView). Read for the account id the biometric re-sync needs when a look is added /
+    // re-captured / removed in this screen — so the changed set reaches the server, not just the
+    // local roster.
+    @EnvironmentObject private var session: AuthSessionModel
     @State private var editedName: String
     @FocusState private var nameFocused: Bool
 
@@ -678,6 +742,9 @@ struct PersonDetailView: View {
                 person.captures = updated.captures   // reflect the new count immediately
                 reloadCrops()                        // refresh the gallery's decrypted crops
                 onChange()
+                // A re-captured look changed the biometric set — push the updated templates to the
+                // server so the camera (server-roster-matched) and other accounts use the new look.
+                resyncBiometricsToBackend()
             }
         }
         // The ADD-A-LOOK journey (item 53): the dashed "Add a look" chip starts a scoped recapture of a NEW
@@ -694,6 +761,8 @@ struct PersonDetailView: View {
                 person.captures = updated.captures
                 reloadCrops()
                 onChange()
+                // A new look ADDS templates to the set — push the larger set so recognition uses it.
+                resyncBiometricsToBackend()
             }
         }
         // The expanded look: solo cells show the single stored crop large with its provenance stated
@@ -1347,6 +1416,9 @@ struct PersonDetailView: View {
             reloadCrops()
             seedLookName()
             onChange()
+            // A removed look SHRINKS the set — re-sync so the server drops the removed templates
+            // (reenroll_person clears the slots, the re-store writes only the surviving looks).
+            resyncBiometricsToBackend()
         } catch {
             removeLookFailure = "Nothing was removed — the roster could not be updated. (\(String(describing: error)))"
         }
@@ -1364,6 +1436,8 @@ struct PersonDetailView: View {
             reloadCrops()
             onChange()
             expandedCell = nil
+            // A removed taught capture SHRINKS the set — re-sync so the server drops it too.
+            resyncBiometricsToBackend()
         } catch {
             removeFailure = "Nothing was removed — the roster could not be updated. (\(String(describing: error)))"
         }
@@ -1393,9 +1467,32 @@ struct PersonDetailView: View {
         // `RosterStore` stays a pure local store; the backend sync lives here in the view layer,
         // matching where `writeEnrolledPersonToBackend` already does its backend work. Fail-soft +
         // logged inside `syncDisplayName`; a name-sync hiccup never blocks the local rename, and a
-        // later rename retries it (the RPC is idempotent).
+        // later rename retries it (the RPC is idempotent). The name is sealed under the person's
+        // content key before it leaves the device (E2EE at rest, migration 0020) — no signed-in
+        // account means no Click roster to recover the content key from, so the sync is skipped
+        // (the rename is still preserved locally and retries on the next save once signed in).
         let personID = person.id
-        Task { await enrolmentWriter.syncDisplayName(personID: personID, displayName: trimmed) }
+        guard let accountID = session.accountID else { return }
+        Task { await enrolmentWriter.syncDisplayName(personID: personID, displayName: trimmed, accountID: accountID) }
+    }
+
+    /// Re-sync this person's CURRENT biometric set to the backend after a look changed in this screen
+    /// (a look added, re-captured, or removed). `write` sealed the templates only on the first
+    /// enrolment save, so a look changed afterwards stays local-only and the camera — which matches
+    /// against the SERVER roster — never sees it. This pushes the updated set so the owner's camera and
+    /// every other account use the new looks (the biometric counterpart of `commitName`'s name sync).
+    ///
+    /// Reads the LATEST `person` (the mutation closures update it before calling this). No signed-in
+    /// account means there is no Click to re-sync against, so we skip — the same honest "not signed in
+    /// yet" state `writeEnrolledPersonToBackend` skips on. Fail-soft + logged inside `resyncBiometrics`;
+    /// a re-sync hiccup never blocks the local change, and the next look-change retries it.
+    private func resyncBiometricsToBackend() {
+        guard let accountID = session.accountID else { return }
+        let snapshot = person
+        Task {
+            await enrolmentWriter.resyncBiometrics(
+                person: snapshot, accountID: accountID, modelVersion: Backend.embedderModelVersion)
+        }
     }
 }
 

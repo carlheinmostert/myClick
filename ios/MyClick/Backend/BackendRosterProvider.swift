@@ -19,15 +19,18 @@ struct AuthServiceAccountIDProvider: AccountIDProviding {
     func currentAccountID() async -> UUID? { await auth.currentAccountID() }
 }
 
-/// The crypto seam the roster provider depends on — decrypt the active Click's opted-in roster
-/// into `personID -> plaintext template blobs` (PROTOCOL.md §7.3). Named as a one-method
-/// protocol so the provider can be unit-tested with a double instead of a live `CryptoCore` +
-/// Secure Enclave. `CryptoCore` implements it (its `decryptRoster(clickID:)` seam), so the
-/// production conformance adds nothing to its behaviour.
+/// The crypto seam the roster provider depends on — decrypt ONE Click's opted-in roster into
+/// `personID -> plaintext template blobs` (PROTOCOL.md §7.3). Named as a one-method protocol so
+/// the provider can be unit-tested with a double instead of a live `CryptoCore` + Secure Enclave.
+/// `CryptoCore` implements it (its `decryptRoster(clickID:)` seam), so the production conformance
+/// adds nothing to its behaviour. The union calls this ONCE PER applicable Click and merges the
+/// results — the crypto is already per-Click and pure, so the union is "decrypt each, merge,"
+/// not new cryptography (recognition-union spec §4.1).
 protocol RosterDecrypting {
     /// `personID -> plaintext 2048-byte template blobs` (in slot order). Throws when the core
     /// is not bootstrapped, or propagates any Storage-Port error — every throw is treated as
-    /// fail-closed by the provider (an EMPTY recognition roster).
+    /// fail-closed PER CLICK by the provider (that one Click contributes nothing; the union of
+    /// the survivors is still correct and safe).
     ///
     /// Not declared `Sendable`: `CryptoCore` (the production conformer) is a reference type
     /// holding mutable key handles and is intentionally not `Sendable`; it is used here exactly
@@ -37,6 +40,41 @@ protocol RosterDecrypting {
 }
 
 extension CryptoCore: RosterDecrypting {}
+
+/// The Click-name decrypt seam — open one Click's name ciphertext (sealed under the Click's group
+/// key, migration 0023) into plaintext, or `nil` (fail-closed) when the account holds no group key
+/// for it (PROTOCOL.md §6 / spec §6). Named as a one-method protocol so the provider can be unit-
+/// tested with a double instead of a live `CryptoCore` + Secure Enclave. `CryptoCore` implements it
+/// (its `openClickName(_:forClick:)` seam). The chip needs the human-readable Click name, which is
+/// no longer on the wire (the wire carries ciphertext), so the provider decrypts it the same way it
+/// decrypts the roster — with the held group key. Not `Sendable` for the same reason as
+/// `RosterDecrypting` (`CryptoCore` is a reference type holding mutable key handles).
+protocol ClickNameDecrypting {
+    func openClickName(_ ciphertext: Data?, forClick clickID: UUID) async throws -> String?
+}
+
+extension CryptoCore: ClickNameDecrypting {}
+
+/// The membership-list seam — "which Clicks am I in, and what is my role in each?" The union lists
+/// the caller's Clicks (`list_my_clicks`, migration 0016) and keeps only the ones it can capture
+/// under. `ApiClient` already implements `listMyClicks`, so the production conformance adds nothing;
+/// a test substitutes a double returning seeded `MyClickRow`s. This REPLACES the single-active-Click
+/// stamp on the recognition path (recognition-union spec §3 / §8).
+protocol MembershipListing: Sendable {
+    func listMyClicks() async throws -> [MyClickRow]
+}
+
+extension ApiClient: MembershipListing {}
+
+/// The premises-list seam — "what are the geofences of my Clicks?" The union fetches premises
+/// (`list_my_premises`, migration 0021) and resolves scope on-device (point-in-polygon, §5).
+/// `ApiClient` already implements `listMyPremises`; a test substitutes a double returning seeded
+/// `PremisesRow`s.
+protocol PremisesListing: Sendable {
+    func listMyPremises() async throws -> [PremisesRow]
+}
+
+extension ApiClient: PremisesListing {}
 
 /// The id -> display-name source the roster provider bridges in. The decrypted roster ciphertext
 /// carries the biometric templates but NOT the names (names are app-domain metadata, never sealed
@@ -60,143 +98,354 @@ struct RosterStoreNameSource: RosterNameSource {
     }
 }
 
-/// Builds the camera's recognition roster from the DECRYPTED BACKEND roster (Slice 3) — the source
-/// of the recognition universe is now "the people opted into my active Click, decrypted on-device
-/// with my Secure Enclave identity key + held group keys", NOT the local plaintext roster.
+/// Builds the camera's recognition roster as the PREMISES-SCOPED UNION of every Click the
+/// photographer can capture under (recognition-union spec §3) — replacing the single manually
+/// stamped "active Click" with the model the founding brief and `PROTOCOL.md` §7.1 already
+/// describe: recognition is computed from photographer identity, automatically. There is no
+/// shutter-time Click picker; the union is the union of the photographer's `can_capture` +
+/// `active` Clicks, each scoped by its premises (location), de-duplicated by person.
+///
+/// ## The computation (spec §3)
+///
+/// 1. Signed in? No account id -> `.empty(.signedOut)`.
+/// 2. List my Clicks; keep `canCapture == true && state == .active`. Empty -> `.empty(.noCaptureClick)`.
+/// 3. Resolve premises per Click, partition into APPLICABLE vs out-of-scope:
+///      * no premises  -> always applicable (the unrestricted, warned, always-on case);
+///      * has premises -> applicable iff the device location is inside an active polygon (§5);
+///      * location required but unavailable -> those Clicks are NOT applicable (fail-closed —
+///        never assumed inside); no-premises Clicks are unaffected.
+///    No applicable Clicks -> `.empty(.outOfPremises)`.
+/// 4. Decrypt each applicable Click (per-Click fail-closed), MERGE de-duplicating by personID (§4.2).
+/// 5. Reconstruct `[EnrolledPerson]`; outcome `.ready(contributing:)` / `.emptyRoster` / `.decryptFailed`.
 ///
 /// ## Fail-closed is the load-bearing contract
 ///
-/// Recognition is the gate that keeps a child VISIBLE; everything else is obscured. So every failure
-/// path here yields an EMPTY roster (`RosterSnapshot.empty`), never a fallback to the local plaintext
-/// roster:
-///   * not signed in (no account id) -> empty;
-///   * no active Click stamped -> empty;
-///   * `decryptRoster` throws (core not bootstrapped, Storage-Port error, e.g. the SIMULATOR where the
-///     software identity key cannot unwrap a device-Enclave-wrapped group key) -> empty;
-///   * a decrypt that succeeds but yields no people -> empty.
-/// In EVERY one of those, the camera obscures everyone. The provider reports the outcome
-/// (`RosterOutcome`) so the viewfinder can raise a loud, non-blocking banner — the degraded state is
-/// visible, never silent (CLAUDE.md "no silent fallbacks").
-///
-/// ## Reconstruction
-///
-/// For each `(personID, blobs)` the decrypt returns, an `EnrolledPerson` is rebuilt: the name comes
-/// from the local id -> name bridge (a neutral placeholder when unknown — a freshly-synced person the
-/// local roster has not yet named), and the templates are `blobs.map { Embedding(blob:) }` wrapped as
-/// bare, non-corrected, non-occluding `QualityCapture`s carrying the legacy-pose sentinel + unknown
-/// score — exactly the shape the migration path builds for unlabelled templates, so the `Matcher`
-/// scores them on the base bar with no behaviour change. The recognition engine (Matcher / threshold /
-/// RecognitionPipeline) is BYTE-FOR-BYTE UNCHANGED; only the SOURCE of the roster moved.
+/// Recognition is the gate that keeps a child VISIBLE; everything else is obscured. Every failure
+/// path yields an EMPTY roster (`RosterSnapshot.empty`), never a fallback to the local plaintext
+/// roster. Per-Click failures are COMPOSITIONAL: one Click failing to decrypt (transport error, no
+/// held key, the SIMULATOR's software-key unwrap failure) removes only THAT Click's contribution;
+/// the union of the survivors is still correct and safe. `.decryptFailed` is reported only when
+/// applicable Clicks existed and EVERY decrypt failed.
 struct BackendRosterProvider {
     private let accountIDs: AccountIDProviding
     private let crypto: RosterDecrypting
-    private let clickStamp: ClickStampStore
+    private let clickNames: ClickNameDecrypting
+    private let memberships: MembershipListing
+    private let premises: PremisesListing
+    private let location: LocationResolving
     private let names: RosterNameSource
+    /// Injected clock for the event-window evaluation — `Date()` in production, a fixed instant in
+    /// tests so the `event` premises window gate is deterministic.
+    private let now: @Sendable () -> Date
 
     private static let log = Logger(subsystem: "camera.myclick", category: "BackendRoster")
 
     init(accountIDs: AccountIDProviding,
          crypto: RosterDecrypting,
-         clickStamp: ClickStampStore,
-         names: RosterNameSource) {
+         clickNames: ClickNameDecrypting,
+         memberships: MembershipListing,
+         premises: PremisesListing,
+         location: LocationResolving,
+         names: RosterNameSource,
+         now: @escaping @Sendable () -> Date = { Date() }) {
         self.accountIDs = accountIDs
         self.crypto = crypto
-        self.clickStamp = clickStamp
+        self.clickNames = clickNames
+        self.memberships = memberships
+        self.premises = premises
+        self.location = location
         self.names = names
+        self.now = now
     }
 
     /// The production provider, wired to the app's shared collaborators: the auth session (account
-    /// id), the bootstrapped `CryptoCore` (the decrypt), the per-account active-Click stamp, and the
-    /// local roster as the NAME source only.
-    static func production(store: RosterStore) -> BackendRosterProvider {
+    /// id), the bootstrapped `CryptoCore` (the per-Click decrypt), the membership + premises reads,
+    /// the on-device location resolver, and the local roster as the NAME source only.
+    ///
+    /// NB: it no longer reads `HomeClickStore` at all — the single-active-Click stamp is RETIRED
+    /// from recognition (spec §8). The stamp survives only as the enrolment/provisioning "home
+    /// (family) Click" (`HomeClickStore`), a separate concern.
+    static func production(store: RosterStore,
+                           location: LocationResolving) -> BackendRosterProvider {
         BackendRosterProvider(
             accountIDs: AuthServiceAccountIDProvider(),
             crypto: Backend.crypto,
-            clickStamp: AppSettingsClickStampStore(),
+            clickNames: Backend.crypto,
+            memberships: Backend.api,
+            premises: Backend.api,
+            location: location,
             names: RosterStoreNameSource(store: store))
     }
 
+    /// A Click contributing (or eligible to contribute) to recognition — id + display name, the
+    /// minimum the viewfinder chip needs to report "whose people will this camera recognise here?"
+    /// (spec §7.1). Carried by `.ready(contributing:)`. `Identifiable`/`Equatable` so it drops into
+    /// a `ForEach` and the snapshot stays `Equatable`.
+    struct ClickRef: Equatable, Identifiable, Sendable {
+        let clickID: UUID
+        let name: String
+        var id: UUID { clickID }
+    }
+
     /// Why the roster is what it is — surfaced to the viewfinder so a degraded (everyone-obscured)
-    /// state is never silent. `.ready` carries a non-empty recognition roster; every other case is a
-    /// fail-closed EMPTY roster with a reason for the loud banner.
+    /// state is never silent. `.ready` carries a non-empty recognition roster AND which Clicks
+    /// contributed (the chip); every other case is a fail-closed EMPTY roster with a reason for the
+    /// loud banner.
     enum RosterOutcome: Equatable {
-        /// The active Click's roster decrypted to at least one person — recognition is live.
-        case ready
+        /// At least one person was reconstructed — recognition is live. `contributing` is the set of
+        /// Clicks that actually contributed at least one person, driving the viewfinder chip (§7.1).
+        case ready(contributing: [ClickRef])
         /// No signed-in account — nothing to decrypt. (The app provisions a Click on sign-in.)
         case signedOut
-        /// Signed in, but no active Click stamped — nothing to recognise against.
-        case noActiveClick
-        /// The decrypt could not run / failed (core not bootstrapped, Storage-Port error, or — on the
-        /// simulator — the software identity key cannot unwrap a device-Enclave-wrapped group key).
+        /// Signed in, but no Click I can capture under (no `can_capture` + `active` membership) —
+        /// nothing to recognise against. (Replaces the old single-stamp `.noActiveClick`.)
+        case noCaptureClick
+        /// I have Clicks I can capture under, but NONE currently apply here — every one is
+        /// premises-gated and the device is outside all their polygons, or location is unavailable.
+        /// An honest, distinct state: the place, not a failure. (New.)
+        case outOfPremises
+        /// The premises read FAILED, so we cannot prove where any entitled Click applies. We CANNOT
+        /// distinguish "this Click genuinely has no premises (unrestricted)" from "this Click's
+        /// premises failed to load" — so the only safe rule is to treat NONE as applicable (decrypt
+        /// nothing) and say so loudly. Re-applies on the next successful premises read (spec §9/§13).
+        case premisesUnavailable
+        /// Applicable Clicks existed and EVERY decrypt failed (a genuine crypto/transport fault, or —
+        /// on the simulator — the software identity key cannot unwrap a device-Enclave-wrapped group
+        /// key). Distinct from "correctly empty."
         case decryptFailed
-        /// The decrypt ran but the active Click's roster is empty (no one opted in yet).
+        /// Applicable Clicks decrypted, but nobody is opted in to any of them yet.
         case emptyRoster
     }
 
     /// The result of one roster fetch: the recognition roster (EMPTY on every fail-closed path) and
     /// the outcome that produced it. The snapshot the camera matches against is ALWAYS `roster`; the
-    /// `outcome` drives the banner only.
+    /// `outcome` drives the banner + the chip only.
     struct RosterSnapshot: Equatable {
         let roster: [EnrolledPerson]
         let outcome: RosterOutcome
+        /// Whether at least one entitled Click is premises-gated (has premises rows) — drives the
+        /// location lifecycle (spec §5.2): the camera requests *When In Use* authorization and starts
+        /// location updates ONLY when this is `true`. A user whose entitled Clicks are all unrestricted
+        /// (`false`) is NEVER prompted for location. Defaults to `false` (the zero-permission default).
+        let locationNeeded: Bool
+
+        init(roster: [EnrolledPerson], outcome: RosterOutcome, locationNeeded: Bool = false) {
+            self.roster = roster
+            self.outcome = outcome
+            self.locationNeeded = locationNeeded
+        }
 
         /// The canonical fail-closed snapshot: an empty roster (everyone obscured) with a reason.
-        static func empty(_ outcome: RosterOutcome) -> RosterSnapshot {
-            RosterSnapshot(roster: [], outcome: outcome)
+        static func empty(_ outcome: RosterOutcome, locationNeeded: Bool = false) -> RosterSnapshot {
+            RosterSnapshot(roster: [], outcome: outcome, locationNeeded: locationNeeded)
         }
     }
 
-    /// Fetch and reconstruct the recognition roster for the active Click, fail-closed throughout.
-    /// Never throws — every error is folded into a `.empty(...)` snapshot, because a recognition
-    /// path that threw would have to be handled SOMEWHERE, and the only safe handling is "obscure
-    /// everyone" — so the provider does that handling here and hands back a snapshot the caller can
-    /// install unconditionally. The local plaintext roster is NEVER read for templates on any path.
+    /// Fetch and reconstruct the recognition roster as the premises-scoped union, fail-closed
+    /// throughout. Never throws — every error is folded into a `.empty(...)` snapshot (or, for a
+    /// per-Click decrypt error, drops only that Click), because the only safe handling of a
+    /// recognition error is "obscure everyone." The local plaintext roster is NEVER read for
+    /// templates on any path.
     func currentRoster() async -> RosterSnapshot {
         // (1) Signed in? No session -> nothing to decrypt -> obscure everyone.
         guard let accountID = await accountIDs.currentAccountID() else {
             return .empty(.signedOut)
         }
+        _ = accountID  // resolved for the signed-in gate; the union reads memberships server-side via auth.uid().
 
-        // (2) An active Click stamped? No Click -> nothing to recognise against -> obscure everyone.
-        guard let clickID = clickStamp.activeClickID(forAccount: accountID) else {
-            return .empty(.noActiveClick)
-        }
-
-        // (3) Decrypt the opted-in roster on-device with the identity + held group keys. ANY throw
-        //     (core not bootstrapped, Storage-Port error, or the simulator's software-key unwrap
-        //     failure) is fail-closed: log loudly (privacy-safe — no key/plaintext bytes), obscure
-        //     everyone. NEVER fall back to the local plaintext roster for templates.
-        let decrypted: [UUID: [Data]]
+        // (2) List my Clicks; keep only the ones I can CAPTURE under right now (can_capture +
+        //     an active membership). can_capture reflects capture ELIGIBILITY by the Click's ACL
+        //     shape (family/peer symmetric -> every active member; school asymmetric -> admin +
+        //     selected staff), decoupled from the deferred billing licence (migration 0026 /
+        //     ADR-0012). A pending membership, or a school member not yet granted capture,
+        //     contributes nothing.
+        let myClicks: [MyClickRow]
         do {
-            decrypted = try await crypto.decryptRoster(clickID: clickID)
+            myClicks = try await memberships.listMyClicks()
         } catch {
+            // The membership read failing is a transport fault on the recognition path — fail-closed.
             Self.log.error(
-                "Roster decrypt failed (fail-closed: empty roster, everyone obscured): \(String(describing: error), privacy: .public)")
+                "listMyClicks failed (fail-closed: empty roster, everyone obscured): \(String(describing: error), privacy: .public)")
             return .empty(.decryptFailed)
         }
-
-        // (4) An empty decrypt -> no one opted in yet -> obscure everyone (still fail-closed copy).
-        guard !decrypted.isEmpty else {
-            return .empty(.emptyRoster)
+        let entitled = myClicks.filter { $0.canCapture && $0.state == .active }
+        guard !entitled.isEmpty else {
+            return .empty(.noCaptureClick)
         }
 
-        // (5) Reconstruct [EnrolledPerson]: names from the local id->name bridge, templates from the
-        //     decrypted blobs. The name bridge is a DISPLAY lookup only — the recognition templates
-        //     come exclusively from the decrypted backend roster. A person whose every blob was
-        //     malformed reconstructs to ZERO captures, which can never match anything (the Matcher
-        //     scores nothing for a capture-less person); such a person is DROPPED from the recognition
-        //     roster rather than carried as dead weight — fail-closed (they would be obscured anyway,
-        //     and they must not count as a recognised member).
+        // (3) Resolve premises per Click and partition into APPLICABLE vs out-of-scope. A premises read
+        //     FAILURE is load-bearing for safety: we then CANNOT tell "this Click genuinely has no
+        //     premises (unrestricted)" from "this Click's premises failed to load." The ONLY safe rule
+        //     is fail-CLOSED — treat NO Click as applicable (decrypt nothing) and surface the distinct
+        //     `.premisesUnavailable` state. An empty map alone could NOT carry that, because an empty
+        //     map reads as "every Click is unrestricted ⇒ applicable everywhere" — the exact fail-OPEN
+        //     bug a school Click (real polygon) would hit. So we thread the failure as a flag.
+        let premisesByClick: [UUID: [PremisesRow]]
+        let premisesReadFailed: Bool
+        do {
+            let rows = try await premises.listMyPremises()
+            premisesByClick = Dictionary(grouping: rows, by: { $0.clickID })
+            premisesReadFailed = false
+        } catch {
+            // Fail-closed: we cannot prove ANY Click's scope, so none is applicable this pass. The next
+            // successful premises read re-applies the eligible Clicks. Log once (privacy-safe — no value).
+            Self.log.error(
+                "listMyPremises failed (fail-closed: ALL Clicks unapplicable this pass; .premisesUnavailable): \(String(describing: error), privacy: .public)")
+            premisesByClick = [:]
+            premisesReadFailed = true
+        }
+
+        // At least one entitled Click is premises-gated iff some entitled Click has premises rows — which
+        // tells the camera whether to ask for location at all (spec §5.2). On a read FAILURE we cannot
+        // know, so we conservatively report location IS needed (the safe-direction default): the camera
+        // keeps location armed so the next pass can re-scope, and the user isn't silently left without it.
+        let locationNeeded = premisesReadFailed
+            || entitled.contains { !(premisesByClick[$0.clickID] ?? []).isEmpty }
+
+        let scope = Self.resolveScope(
+            entitled: entitled,
+            premisesByClick: premisesByClick,
+            premisesReadFailed: premisesReadFailed,
+            coordinate: location.currentCoordinate(),
+            now: now())
+
+        guard !scope.applicable.isEmpty else {
+            // I have entitled Clicks, but none apply here. Two honest, distinct states:
+            //   * the premises read FAILED ⇒ we can't check the places ⇒ `.premisesUnavailable`;
+            //   * the read succeeded but the place is wrong (all premises-gated + outside, or location
+            //     off) ⇒ `.outOfPremises`.
+            return .empty(premisesReadFailed ? .premisesUnavailable : .outOfPremises,
+                          locationNeeded: locationNeeded)
+        }
+
+        // (4) Decrypt + union the applicable Clicks. Each decrypt is fail-closed PER CLICK; the
+        //     merge de-dups by personID at the slot level (§4.2). The Click NAME is E2EE at rest
+        //     (migration 0023): it is no longer on the wire as plaintext, so it is decrypted on-device
+        //     here with the held group key (the same key that decrypts the roster). A name that won't
+        //     decrypt falls back to the neutral chip label — the photographer holds the group key for
+        //     a Click they can capture under, so this is normally a clean decrypt.
+        var perClick: [RosterUnion.ClickContribution] = []
+        var clickNameByID: [UUID: String] = [:]
+        var anyDecryptFailed = false
+        var anyDecryptSucceeded = false
+        let rowByClick = Dictionary(entitled.map { ($0.clickID, $0) },
+                                    uniquingKeysWith: { first, _ in first })
+        for click in scope.applicable {
+            // Resolve the chip name: the family-Click fixed local string, else the decrypted name,
+            // else the neutral fallback. Done before the roster decrypt so the name is available even
+            // if a per-Click roster decrypt yields no people.
+            let resolvedName = await chipName(for: click, rowByClick: rowByClick)
+            clickNameByID[click.clickID] = resolvedName
+            do {
+                let decrypted = try await crypto.decryptRoster(clickID: click.clickID)
+                anyDecryptSucceeded = true
+                perClick.append(RosterUnion.ClickContribution(
+                    clickID: click.clickID,
+                    name: resolvedName,
+                    roster: decrypted))
+            } catch {
+                anyDecryptFailed = true
+                // Per-Click fail-closed: log loudly (privacy-safe — no key/plaintext bytes), drop
+                // only this Click; the union of the survivors is still correct and safe.
+                Self.log.error(
+                    "decryptRoster failed for one Click (dropped from union; survivors stand): \(String(describing: error), privacy: .public)")
+            }
+        }
+
+        // EVERY applicable Click failed to decrypt -> genuine fault (or the simulator's software-key
+        // unwrap failure) -> fail-closed `.decryptFailed`.
+        if !anyDecryptSucceeded {
+            return .empty(anyDecryptFailed ? .decryptFailed : .emptyRoster, locationNeeded: locationNeeded)
+        }
+
+        // (5) Merge + reconstruct. The merge yields one [personID: [Data]] de-duped by person, plus
+        //     the set of Clicks that actually contributed at least one person (the chip).
+        let merged = RosterUnion.merge(perClick)
+        guard !merged.roster.isEmpty else {
+            // Applicable Clicks decrypted but nobody is opted in to any of them.
+            return .empty(.emptyRoster, locationNeeded: locationNeeded)
+        }
+
         let nameByID = names.nameByID()
-        let roster: [EnrolledPerson] = decrypted.compactMap { personID, blobs -> EnrolledPerson? in
+        let roster: [EnrolledPerson] = merged.roster.compactMap { personID, blobs -> EnrolledPerson? in
             let person = reconstruct(personID: personID, name: nameByID[personID], blobs: blobs)
             return person.captures.isEmpty ? nil : person
         }
-        // A non-empty decrypt could still reconstruct to zero usable people if EVERY person's blobs
-        // were malformed (a contract violation) — report it fail-closed rather than as a `.ready`
-        // empty roster, so the banner never lies.
-        guard !roster.isEmpty else { return .empty(.decryptFailed) }
-        return RosterSnapshot(roster: roster, outcome: .ready)
+        // A non-empty merge could still reconstruct to zero usable people if EVERY person's blobs
+        // were malformed (a contract violation) — report fail-closed rather than a lying `.ready`.
+        guard !roster.isEmpty else { return .empty(.decryptFailed, locationNeeded: locationNeeded) }
+
+        let contributing = merged.contributingClickIDs.map { clickID in
+            ClickRef(clickID: clickID, name: clickNameByID[clickID] ?? Self.neutralChipName)
+        }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return RosterSnapshot(roster: roster, outcome: .ready(contributing: contributing),
+                              locationNeeded: locationNeeded)
+    }
+
+    /// The neutral chip label for a Click whose name could not be decrypted (fail-closed on the name,
+    /// never a leaked placeholder). The Click still contributes to recognition; only its NAME is
+    /// withheld from the chip when the group key isn't held — which for an entitled photographer is
+    /// the rare case (they hold the key for a Click they capture under).
+    static let neutralChipName = "Your Click"
+
+    /// Resolve the chip name for one applicable Click: the family-Click fixed local string, else the
+    /// decrypted name (E2EE at rest under the group key, migration 0023), else the neutral fallback.
+    /// Fail-closed on the name — a Click whose name won't decrypt shows the neutral label, never a
+    /// server placeholder.
+    private func chipName(for click: MyClickRow, rowByClick: [UUID: MyClickRow]) async -> String {
+        if click.category == .family { return ClicksListModel.familyClickDisplayName }
+        let row = rowByClick[click.clickID] ?? click
+        let bytes = row.nameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+        if let name = try? await clickNames.openClickName(bytes, forClick: click.clickID),
+           let trimmed = Optional(name.trimmingCharacters(in: .whitespacesAndNewlines)), !trimmed.isEmpty {
+            return trimmed
+        }
+        return Self.neutralChipName
+    }
+
+    // MARK: - Scope resolution (pure; spec §3 step 3 / §5)
+
+    /// The applicable-Click set after premises + location scoping. `applicable` is the subset of
+    /// entitled Clicks that contribute here; the rest are out-of-scope. Carried as `MyClickRow`s so
+    /// the decrypt loop has the name for the chip. (Not `Equatable`: `MyClickRow` is a wire DTO and
+    /// the resolver is tested by asserting on the applicable ids, not by value-comparing the struct.)
+    struct ScopeResolution {
+        let applicable: [MyClickRow]
+    }
+
+    /// Partition the entitled Clicks into APPLICABLE vs out-of-scope (PURE — the sim-testable core
+    /// of the location gate, spec §10). Rules (spec §3 step 3):
+    ///   * if `premisesReadFailed`, NO Click is applicable — fail-CLOSED. With the read failed we
+    ///     cannot distinguish a genuinely unrestricted Click (no premises) from one whose premises
+    ///     simply failed to load, so we decrypt nothing rather than risk recognising a school Click's
+    ///     roster off-premises. The caller maps the empty set to the distinct `.premisesUnavailable`
+    ///     state, which re-applies on the next successful read (spec §9/§13);
+    ///   * else, a Click with NO premises rows is ALWAYS applicable (unrestricted, warned, always-on);
+    ///   * a Click WITH premises is applicable iff `coordinate` is inside one of its active polygons
+    ///     (point-in-polygon, union across that Click's polygons, event-window honoured);
+    ///   * if `coordinate` is `nil` (location unavailable — denied, restricted, or no fix), a
+    ///     premises-gated Click is NOT applicable (fail-closed; never assumed inside), while a
+    ///     no-premises Click STILL is (it needs no location).
+    static func resolveScope(entitled: [MyClickRow],
+                             premisesByClick: [UUID: [PremisesRow]],
+                             premisesReadFailed: Bool,
+                             coordinate: GeoCoordinate?,
+                             now: Date) -> ScopeResolution {
+        // Fail-closed on a premises read failure: prove-nothing ⇒ apply-nothing. The empty map alone
+        // could NOT express this — an entitled Click absent from the map reads as "unrestricted ⇒
+        // applicable," which is the fail-OPEN bug. The flag overrides that, unconditionally.
+        guard !premisesReadFailed else { return ScopeResolution(applicable: []) }
+        let applicable = entitled.filter { click in
+            let rows = premisesByClick[click.clickID] ?? []
+            if rows.isEmpty {
+                // No premises ⇒ unrestricted ⇒ always applicable (the always-on, warned case).
+                return true
+            }
+            // Has premises ⇒ needs a fix inside an active polygon. No fix ⇒ fail-closed out.
+            guard let coordinate else { return false }
+            return PremisesEvaluator.isInScope(coordinate: coordinate, premises: rows, now: now)
+        }
+        return ScopeResolution(applicable: applicable)
     }
 
     /// A neutral placeholder name for a person the decrypted roster names by id but the local roster

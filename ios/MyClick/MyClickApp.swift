@@ -23,10 +23,15 @@ struct MyClickApp: App {
     /// dismisses. Identifiable so it drives `.sheet(item:)`.
     @State private var pendingJoin: JoinToken?
 
-    /// A one-shot wrapper so a fresh token (even the same value twice) re-presents the sheet.
+    /// A one-shot wrapper so a fresh token (even the same value twice) re-presents the sheet. Carries
+    /// the LINK-borne Click name + inviter name (server-blind — the inviter chose to tell the invitee
+    /// out-of-band; they never touch our server), so the join preview can name both in English. Both
+    /// optional: an old token-only link leaves them nil and the preview falls back to its name-free copy.
     private struct JoinToken: Identifiable {
         let id = UUID()
         let value: String
+        let clickName: String?
+        let inviterName: String?
     }
 
     var body: some Scene {
@@ -43,8 +48,10 @@ struct MyClickApp: App {
                     // auth callback: route it to the join sheet and return BEFORE the magic-link path
                     // below ever sees it. The existing auth Task is left byte-for-byte unchanged — only
                     // this early guard is added, so the magic-link callback still exchanges as before.
-                    if let token = InviteLinks.token(from: url) {
-                        pendingJoin = JoinToken(value: token)
+                    if let ctx = InviteLinks.context(from: url) {
+                        pendingJoin = JoinToken(value: ctx.token,
+                                                clickName: ctx.clickName,
+                                                inviterName: ctx.inviterName)
                         return
                     }
                     Task {
@@ -102,6 +109,21 @@ struct MyClickApp: App {
                 // never crashes the app.
                 .task {
                     do {
+                        #if MYCLICK_DEVELOPER
+                        // BUG 1 (the serious one): before the launch-time provision runs, re-point the
+                        // crypto core + local roster at the persisted ACTIVE switcher account. After a
+                        // switch the Supabase SDK persists the (suffixed-tag) account as live, but
+                        // `Backend.crypto` is built on the BARE/legacy tags — so without this the launch
+                        // `refreshAndProvision()` would bootstrap the LEGACY identity key and publish ITS
+                        // pubkey AS the live account (`create_account` overwrites identity_public_key),
+                        // orphaning every group_key_wrap the account holds (id-stub Click names + empty
+                        // recognition roster, failing closed and silent). Re-pointing first makes the
+                        // loaded private key match the pubkey the wraps were made to, so the provision
+                        // republishes the SAME pubkey (a server-side no-op). A no-op for the single
+                        // legacy account, so production is unaffected. It also surfaces a loud diagnostic
+                        // (switcher.lastError) on a confirmed device/server pubkey divergence.
+                        await accountSwitcher.restoreActiveOnLaunch(session: session, viewfinder: viewfinder)
+                        #endif
                         try await session.refreshAndProvision()
                         // Slice 3 refresh trigger (cold-launch sign-in): once the restored session is
                         // provisioned and the crypto is bootstrapped, re-decrypt the backend roster so the
@@ -109,6 +131,27 @@ struct MyClickApp: App {
                         // run before this completed (landing fail-closed); this catches it up. Fail-closed —
                         // never reads the local plaintext roster.
                         await viewfinder.refreshRoster()
+                        // Server-blind member name (migration 0027 / design §7 item 3): now that the
+                        // account is provisioned and the crypto is bootstrapped, reconcile the account's
+                        // stored display name into every Click it is now an ACTIVE member of. This is the
+                        // seam that names a freshly-ADMITTED member to their co-members on their next
+                        // launch (the admin distributes the key at admission but can't seal the member's
+                        // name for them). Idempotent, fail-soft, and a no-op if no name was set.
+                        if let accountID = session.accountID {
+                            await ProfileNameModel.reconcileMemberName(accountID: accountID)
+                            // Server-blind PERSON name backfill (migration 0020): heal any legacy
+                            // owned person whose stored name is still UNENCRYPTED (plaintext at rest,
+                            // NULL ciphertext) by re-sealing the device's local name under the person's
+                            // content key. This is what makes a pre-name-encryption person ("Lauren")
+                            // finally show their name in "Recognised people" / the approvals queue (which
+                            // show ONLY the decrypted ciphertext), not just the Members list. Per-owner:
+                            // it heals only THIS account's own persons (it can't seal another account's).
+                            // Idempotent, fail-soft, off the UI — never blocks launch. Detached so a slow
+                            // network round-trip doesn't hold the launch task's other awaits.
+                            Task.detached {
+                                await Backend.enrolmentWriter.backfillLegacyPersonNames(accountID: accountID)
+                            }
+                        }
                     }
                     catch {
                         AuthDiagnostics.log.error("launch provisioning failed: \(error.localizedDescription, privacy: .private)")
@@ -120,8 +163,19 @@ struct MyClickApp: App {
                 // gate is derived live from the shared session, and the session is injected so the
                 // sheet's `.onChange(session.accountID)` reload (and its Sign in sheet) work.
                 .sheet(item: $pendingJoin) { join in
-                    JoinView(model: JoinViewModel(token: join.value,
-                                                  isSignedIn: { session.accountID != nil }))
+                    JoinView(model: JoinViewModel(
+                        token: join.value,
+                        // Link-carried, server-blind names so the preview can say "join <Click>,
+                        // invited by <inviter>" without asking the server (which only has the id-stub).
+                        clickName: join.clickName,
+                        inviterName: join.inviterName,
+                        isSignedIn: { session.accountID != nil },
+                        // The joiner's own name to seal as the server-blind pending name (§3.3):
+                        // the signed-in account's stored "Your name" (or the default "You").
+                        displayName: {
+                            guard let accountID = session.accountID else { return AccountProvisioner.defaultDisplayName }
+                            return AppSettings.storedDisplayName(forAccount: accountID) ?? AccountProvisioner.defaultDisplayName
+                        }))
                         .environmentObject(session)
                 }
         }
@@ -197,6 +251,12 @@ struct MyClickApp: App {
                 // be screenshotted on the camera-less sim (production lacks list_my_clicks). Gated by
                 // `-ClicksBrowseRig`.
                 ClicksBrowseRig()
+            } else if RosterExposureRig.isActive {
+                // The Family-screen person-card EXPOSURE-PILL rig (Clicks UX pass item 4): seeds people
+                // through the real RosterStore and mounts the REAL RosterListView with a fake exposure
+                // read, so the per-person Click pills (in / pending / admin) + the "Only in My Family"
+                // calm state render on the camera-less sim. Gated by `-RosterExposureRig`.
+                RosterExposureRig()
             } else if JoinRig.isActive {
                 // The Clicks-JOIN visual rig (Plan 3): mounts the REAL JoinView with a fake InvitesApi
                 // returning a sample invite preview + a successful join, so the invite-preview and
@@ -227,10 +287,22 @@ struct MyClickApp: App {
                 // renders camera-less and the real approve/reject runs against succeeding fakes. Gated
                 // by `-OptInApprovalsRig`.
                 OptInApprovalsRig()
+            } else if WhoIsInRig.isActive {
+                // The "WHO'S IN" rig (Clicks UX wave-2 #4/#6): mounts the REAL ClickMembersSection +
+                // ClickRecognisedPeopleSection side by side for an admin viewer, seeded by fakes, so the
+                // distinct "Members" (accounts, with rights tags + the admin toggle) and "Recognised
+                // people" (opted-in persons) lists render camera-less (migrations 0027/0028 live on the
+                // Supabase staging branch). Gated by `-WhoIsInRig`.
+                WhoIsInRig()
             } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {
                 // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
                 // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.
                 ShutterFeedbackRig()
+            } else if ClicksPillRig.isActive {
+                // The Clicks-pill visual rig (Clicks UX wave 2): the real viewfinder with a seeded
+                // contributing-Clicks set, so the merged Clicks pill + dropdown are screenshot-able on the
+                // camera-less sim. Pair with `-ClicksPillOpen` / `-ClicksPillEmpty`. Gated by `-ClicksPillRig`.
+                ClicksPillRig()
             } else {
                 mainScene
             }
