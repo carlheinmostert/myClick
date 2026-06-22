@@ -9,7 +9,7 @@ protocol ImageObscuring {
 /// Everything outside the boxes is preserved byte-for-byte: we draw the original first,
 /// then over-draw only the blurred face patches. Fail-closed is the caller's responsibility
 /// (it passes every box it could not positively confirm as a match).
-struct FaceObscurer {
+struct FaceObscurer: ImageObscuring {
     // Tuning (blur radius scaling + floor) is shared across all obscurers via RecognitionConfig:
     // full-resolution faces can be 400+ px wide, so the blur scales with face width rather than
     // using a fixed radius that would be visibly insufficient. Defaulted so existing call sites
@@ -48,4 +48,3 @@ struct FaceObscurer {
     }
 }
 
-extension FaceObscurer: ImageObscuring {}

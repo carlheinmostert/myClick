@@ -20,14 +20,17 @@ enum SubjectMaskGeometry {
     /// The SHARP subject region: `faceBox` expanded by `margin` of its own size on each side,
     /// clamped inside `bounds`, integral. Returns null-rect when the clamp leaves nothing.
     static func subjectRegion(faceBox: CGRect, margin: CGFloat, within bounds: CGRect) -> CGRect {
-        let expanded = faceBox.insetBy(dx: -faceBox.width * margin, dy: -faceBox.height * margin)
-        return expanded.intersection(bounds).integral
+        expandedAndClamped(faceBox: faceBox, margin: margin, within: bounds)
     }
 
     /// The wider CONTEXT crop around a face: `faceBox` expanded by `margin` (the review-context
     /// knob) on each side, clamped to the frame, integral. The box the snapshot/sidecar image is
     /// cropped to.
     static func contextRect(faceBox: CGRect, margin: CGFloat, within bounds: CGRect) -> CGRect {
+        expandedAndClamped(faceBox: faceBox, margin: margin, within: bounds)
+    }
+
+    private static func expandedAndClamped(faceBox: CGRect, margin: CGFloat, within bounds: CGRect) -> CGRect {
         let expanded = faceBox.insetBy(dx: -faceBox.width * margin, dy: -faceBox.height * margin)
         return expanded.intersection(bounds).integral
     }
@@ -75,7 +78,7 @@ final class SubjectBlurCompositor {
     // `.cacheIntermediates: false` (burst CoreImage leak fix): one-shot mask renders reuse nothing, so the
     // default intermediate cache only accumulates — part of the ~2 GB "CoreImage" pile the device VM breakdown
     // named. Disable it; nothing here benefits from caching.
-    private static let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
+    private static let ciContext = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
 
     /// Canonical mask side. The cached mask is rendered once at this size and scaled to each
     /// frame's subject region; 512 keeps the scaled feather smooth at preview resolutions.
@@ -107,7 +110,7 @@ final class SubjectBlurCompositor {
             .cropped(to: plateau)
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: band / 2])
             .cropped(to: extent)
-        guard let rendered = context.createCGImage(mask, from: extent) else { return nil }
+        guard let rendered = ciContext.createCGImage(mask, from: extent) else { return nil }
         return CIImage(cgImage: rendered)
     }
 
@@ -126,7 +129,7 @@ final class SubjectBlurCompositor {
         let region = sharpRegion?.intersection(extent) ?? .null
         guard !region.isNull, !region.isEmpty, let cachedMask else {
             // No subject region (or no usable mask): the whole frame blurs. Fail-closed.
-            return Self.context.createCGImage(blurred, from: extent)
+            return Self.ciContext.createCGImage(blurred, from: extent)
         }
 
         // Scale + translate the cached mask onto the subject region. CoreImage is bottom-left
@@ -144,7 +147,7 @@ final class SubjectBlurCompositor {
             kCIInputBackgroundImageKey: blurred,
             kCIInputMaskImageKey: mask,
         ])
-        return Self.context.createCGImage(composited, from: extent)
+        return Self.ciContext.createCGImage(composited, from: extent)
     }
 
     /// Build the MASKED context crop for one captured face: crop the frame to the wider context
