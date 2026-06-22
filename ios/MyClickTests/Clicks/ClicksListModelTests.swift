@@ -6,7 +6,13 @@ import XCTest
 /// no backend (mirrors the `FakeClickProvisioningApi` pattern in AccountProvisionerTests).
 private final class FakeClicksApi: ClicksReadApi, @unchecked Sendable {
     var result: Result<[MyClickRow], Error> = .success([])
-    func listMyClicks() async throws -> [MyClickRow] { try result.get() }
+    /// How many times `listMyClicks` was invoked — so a test can prove the reload-on-account-switch
+    /// path (FIX B) actually re-hits the API rather than serving a stale cached list.
+    private(set) var loadCount = 0
+    func listMyClicks() async throws -> [MyClickRow] {
+        loadCount += 1
+        return try result.get()
+    }
 }
 
 @MainActor
@@ -234,5 +240,50 @@ final class ClicksListModelTests: XCTestCase {
     /// The decrypted name of one Click row, via the model surface the view reads.
     private func resolvedName(_ m: ClicksListModel, _ row: MyClickRow) -> String? {
         m.displayName(forClick: row.clickID)
+    }
+
+    // MARK: - FIX B: reload-on-account-switch (the Clicks list re-loads for the switched-in account)
+
+    /// THE BUG. The DEBUG dev-switcher re-points crypto + auth + roster on a switch, but the Clicks list
+    /// did NOT re-load — a switched-in account saw the PREVIOUS account's stale/empty list though
+    /// `list_my_clicks` returns its own Clicks server-side.
+    ///
+    /// THE FIX is a published generation the view observes (`ViewfinderModel.localRosterGeneration`), the
+    /// SAME signal `RosterListView` already uses for BUG 2; on a bump the view re-runs `reload()` →
+    /// `model.load()`. This test proves the model half: a second `load()` (what the bumped `.onChange`
+    /// triggers) RE-FETCHES from the API and reflects the now-active account's DIFFERENT Clicks — no
+    /// stale window. Two `load()` calls hit the API twice; the resolved list swaps from account A's to B's.
+    func test_load_reFetches_soASwitchedInAccountSeesItsOwnClicks() async {
+        let api = FakeClicksApi()
+        // Account A's Clicks.
+        api.result = .success([row("Greenfield 3B")])
+        let m = model(api: api)
+        await m.load()
+        XCTAssertEqual(resolvedNames(m), ["Greenfield 3B"])
+        XCTAssertEqual(api.loadCount, 1)
+
+        // The switch happens: auth/crypto/roster re-pointed to account B; `list_my_clicks` now returns
+        // B's Clicks. The bumped generation drives the view to re-run `load()`.
+        api.result = .success([row("Saturday football"), row("Cricket carpool")])
+        await m.load()
+
+        // The list re-loaded for the NEW account — B's Clicks, not A's; the API was hit again.
+        XCTAssertEqual(api.loadCount, 2, "a switch re-fetches; the list is not served from a stale cache")
+        XCTAssertEqual(Set(resolvedNames(m)), ["Saturday football", "Cricket carpool"],
+                       "the switched-in account sees ITS OWN Clicks, not the previous account's")
+    }
+
+    /// The reload-on-switch is fail-soft like every other load: if B's fetch blips, the model keeps A's
+    /// last-good list and surfaces the error — it never blanks mid-switch (a switch can't lose the screen).
+    func test_load_onSwitch_keepsLastGoodList_onTransientFailure() async {
+        let api = FakeClicksApi()
+        api.result = .success([row("Greenfield 3B")])
+        let m = model(api: api)
+        await m.load()
+
+        api.result = .failure(URLError(.timedOut))
+        await m.load()
+        XCTAssertEqual(resolvedNames(m), ["Greenfield 3B"], "a blip mid-switch keeps the last-good list")
+        XCTAssertNotNil(m.errorMessage)
     }
 }

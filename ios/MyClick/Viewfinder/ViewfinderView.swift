@@ -875,7 +875,11 @@ struct ViewfinderView: View {
                 // The full Clicks management screen — the SAME destination the old round Clicks nav chip
                 // pushed (handed the SHARED RosterStore so each Click's opt-in picker reads the ACTIVE
                 // account's roster). Reached from the Clicks pill's dropdown "Manage all your Clicks" row.
-                ClicksListView(enrolledChildren: { model.store.all() })
+                // `accountGeneration` is the SAME switch stamp `RosterListView` gets, so the Clicks list
+                // re-loads when the DEBUG switcher swaps accounts (BUG: a switched-in account saw a stale/
+                // empty Clicks list though `list_my_clicks` returns its Clicks). Constant 0 in production.
+                ClicksListView(accountGeneration: localRosterGenerationValue,
+                               enrolledChildren: { model.store.all() })
             }
         }
         // THE FLOATING TOOL PILL on the viewfinder — a TAP opens the TOOL CARD (now with the Mic toggle on it;

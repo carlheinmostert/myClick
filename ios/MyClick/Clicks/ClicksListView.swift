@@ -21,10 +21,20 @@ struct ClicksListView: View {
     /// single-account production build resolves to anyway — the same `roster.json` the shared store reads.
     private let enrolledChildren: () -> [EnrolledPerson]
 
+    /// A change-stamp from the owner (`ViewfinderModel.localRosterGeneration`) that bumps whenever the
+    /// DEBUG multi-account switcher swaps the active account — the SAME signal `RosterListView` observes.
+    /// The list (and its exposure pills) re-load on every change, so a switched-in account sees ITS OWN
+    /// Clicks promptly instead of the previous account's stale/empty list for several seconds. In a
+    /// production / single-account build this is a constant 0 (the active account never changes), so the
+    /// list behaves exactly as before — it loads only on `.task`/`.refreshable`.
+    let accountGeneration: Int
+
     @MainActor
-    init(enrolledChildren: @escaping () -> [EnrolledPerson] = { RosterStore.production().all() }) {
+    init(accountGeneration: Int = 0,
+         enrolledChildren: @escaping () -> [EnrolledPerson] = { RosterStore.production().all() }) {
         _model = StateObject(wrappedValue: ClicksListModel())
         _exposure = StateObject(wrappedValue: PeopleExposureModel())
+        self.accountGeneration = accountGeneration
         self.enrolledChildren = enrolledChildren
     }
 
@@ -36,9 +46,11 @@ struct ClicksListView: View {
     @MainActor
     init(model: ClicksListModel,
          exposure: PeopleExposureModel? = nil,
+         accountGeneration: Int = 0,
          enrolledChildren: @escaping () -> [EnrolledPerson] = { RosterStore.production().all() }) {
         _model = StateObject(wrappedValue: model)
         _exposure = StateObject(wrappedValue: exposure ?? PeopleExposureModel())
+        self.accountGeneration = accountGeneration
         self.enrolledChildren = enrolledChildren
     }
     #endif
@@ -119,6 +131,13 @@ struct ClicksListView: View {
         .navigationTitle("Clicks")
         .task { await reload() }
         .refreshable { await reload() }
+        // When the DEBUG switcher swaps the active account, the owner bumps the generation. Re-load the
+        // Clicks list AND its exposure pills promptly, so a switched-in account sees its own Clicks at
+        // once — no stale/empty window showing the previous account's list. A no-op in a single-account
+        // build (the value never changes).
+        .onChange(of: accountGeneration) { _, _ in
+            Task { await reload() }
+        }
     }
 
     /// Load both reads together — the Clicks list and the people-exposure map — so a row's pills
