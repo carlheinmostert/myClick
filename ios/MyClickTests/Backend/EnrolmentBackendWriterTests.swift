@@ -85,6 +85,33 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         func setHomeClickID(_ clickID: UUID, forAccount accountID: UUID) { map[accountID] = clickID }
     }
 
+    /// Records the owned-people enumeration the name backfill reads (`fetch_my_persons`). Primable
+    /// with the rows the server would return (each carrying a `nameNeedsBackfill` flag) and primable
+    /// to throw (the transport-failure path). Counts the calls so a test can assert how often the
+    /// backfill enumerated. Guardianship is modelled by the test only seeding the account's own rows.
+    private final class MockMyPersonsApi: MyPersonsReadApi, @unchecked Sendable {
+        var rows: [MyPersonRow] = []
+        var errorToThrow: Error?
+        private(set) var fetchCount = 0
+        func fetchMyPersons() async throws -> [MyPersonRow] {
+            fetchCount += 1
+            if let errorToThrow { throw errorToThrow }
+            return rows
+        }
+    }
+
+    /// Build a `MyPersonRow` the way `fetch_my_persons` would return it for the name backfill — only
+    /// the fields the backfill reads (`personID`, `nameNeedsBackfill`) vary; the rest are inert.
+    private func myPersonRow(personID: UUID, nameNeedsBackfill: Bool) -> MyPersonRow {
+        MyPersonRow(personID: personID,
+                    displayNameCiphertextBase64: nameNeedsBackfill ? nil : "Y2lwaGVy",
+                    isSelf: false,
+                    ageBandCiphertextBase64: nil,
+                    ageBandLegacy: nil,
+                    nameNeedsBackfill: nameNeedsBackfill,
+                    ageBandNeedsBackfill: false)
+    }
+
     private struct CreatePersonFailed: Error, Equatable {}
     private struct OptInFailed: Error, Equatable {}
     private struct ApproveFailed: Error, Equatable {}
@@ -464,6 +491,201 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
         // No throw, no crash — the call just returns; the error was caught and logged, not surfaced.
         await writer.syncDisplayName(personID: p.id, displayName: "Dana", accountID: ctx.accountID)
+    }
+
+    // MARK: - backfillLegacyPersonNames — self-healing legacy person-name backfill (migration 0020)
+
+    /// A person the server reports as `nameNeedsBackfill` (NULL ciphertext) and that has a LOCAL
+    /// plaintext name gets re-sealed under their content key and stored via `update_person` as
+    /// CIPHERTEXT — the legacy person finally has an encrypted name, so "Recognised people" can show
+    /// it. The plaintext name never appears in the ciphertext, and it decrypts back under the same
+    /// content key (one embedding, many locks).
+    func test_backfill_sealsAndStores_aLegacyPersonNeedingBackfill() async throws {
+        let clickID = UUID()
+        let ctx = try await makeClickContext(clickID: clickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = MockPersonApi()
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
+        let myPersons = MockMyPersonsApi()
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            homeClick: stamp, myPersonsApi: myPersons)
+
+        // WRITE the person first so its content key exists in the Click roster for the heal to recover.
+        let p = person(name: "Lauren", embeddingCount: 4)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[clickID] = [p.id]   // admit to the roster so recoverContentKey finds the person
+
+        // The server reports this owned person still has an unencrypted name; the device holds the
+        // local plaintext name "Lauren".
+        myPersons.rows = [myPersonRow(personID: p.id, nameNeedsBackfill: true)]
+
+        await writer.backfillLegacyPersonNames(
+            accountID: ctx.accountID, localName: { $0 == p.id ? "Lauren" : nil })
+
+        // It enumerated the owned persons exactly once and stored the re-sealed name.
+        XCTAssertEqual(myPersons.fetchCount, 1)
+        let update = try XCTUnwrap(personApi.updateCalls.first, "the legacy person's name was re-sealed + stored")
+        XCTAssertEqual(update.personID, p.id)
+        let ct = try XCTUnwrap(Data(base64Encoded: update.displayNameCiphertextBase64))
+        XCTAssertNil(ct.range(of: Data("Lauren".utf8)), "the plaintext name never appears in the ciphertext")
+
+        // It decrypts back to the local name under the person's content key (read AS the Click member,
+        // since self's private identity key isn't exposed to the test).
+        ctx.api.currentAccountID = ctx.memberID
+        let contentKey = try await ctx.core.groupKeyService().recoverContentKey(
+            personID: p.id, fromClick: clickID, identity: ctx.memberIdentity)
+        let recovered = String(data: try BlobCrypto.open(ct, with: contentKey), encoding: .utf8)
+        XCTAssertEqual(recovered, "Lauren", "the backfilled name decrypts back under the person's content key")
+    }
+
+    /// A person whose server name is ALREADY encrypted (`nameNeedsBackfill == false`) is SKIPPED —
+    /// the pass is idempotent and never re-seals a name that's already sealed. No `update_person`.
+    func test_backfill_skips_anAlreadyEncryptedPerson() async throws {
+        let clickID = UUID()
+        let ctx = try await makeClickContext(clickID: clickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = MockPersonApi()
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
+        let myPersons = MockMyPersonsApi()
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            homeClick: stamp, myPersonsApi: myPersons)
+
+        let p = person(name: "Mara", embeddingCount: 3)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[clickID] = [p.id]
+
+        // The server says this person's name is already sealed — nothing to heal — even though a local
+        // name exists. The backfill must NOT touch it.
+        myPersons.rows = [myPersonRow(personID: p.id, nameNeedsBackfill: false)]
+
+        await writer.backfillLegacyPersonNames(
+            accountID: ctx.accountID, localName: { _ in "Mara" })
+
+        XCTAssertEqual(myPersons.fetchCount, 1)
+        XCTAssertTrue(personApi.updateCalls.isEmpty, "an already-encrypted person is never re-sealed (idempotent)")
+    }
+
+    /// A person whose CONTENT KEY this account does NOT hold (not in any roster version the account
+    /// holds) is SKIPPED, not falsely "healed": the content-key recovery throws inside the reused
+    /// `syncDisplayName` seam, which fails soft (caught + logged) and sends NOTHING — crucially never a
+    /// plaintext name. The backfill never crashes on it. (Models Carl's view of Lauren's person, whose
+    /// content key only Lauren's device holds.)
+    func test_backfill_skips_personWhoseContentKeyIsNotHeld() async throws {
+        let clickID = UUID()
+        let ctx = try await makeClickContext(clickID: clickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = MockPersonApi()
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
+        let myPersons = MockMyPersonsApi()
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            homeClick: stamp, myPersonsApi: myPersons)
+
+        // A person id that was NEVER written to this account's Click roster — so there is no content-key
+        // wrap for the account to recover. The server reports it needs backfill and a local name exists.
+        let strangerPersonID = UUID()
+        myPersons.rows = [myPersonRow(personID: strangerPersonID, nameNeedsBackfill: true)]
+
+        await writer.backfillLegacyPersonNames(
+            accountID: ctx.accountID, localName: { _ in "Lauren" })
+
+        XCTAssertEqual(myPersons.fetchCount, 1)
+        XCTAssertTrue(personApi.updateCalls.isEmpty,
+                      "a person whose content key isn't held is skipped — never sealed, NEVER a plaintext send")
+    }
+
+    /// A person with no LOCAL plaintext name on THIS device (e.g. enrolled on another device) is
+    /// skipped — there is nothing on this device to re-seal, and we never invent a name. The other
+    /// person, which DOES have a local name, still heals.
+    func test_backfill_skips_personWithNoLocalName_butHealsTheOther() async throws {
+        let clickID = UUID()
+        let ctx = try await makeClickContext(clickID: clickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = MockPersonApi()
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
+        let myPersons = MockMyPersonsApi()
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            homeClick: stamp, myPersonsApi: myPersons)
+
+        let named = person(name: "Noah", embeddingCount: 2)
+        _ = try await writer.write(person: named, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[clickID] = [named.id]
+        let noLocalNamePersonID = UUID()
+
+        myPersons.rows = [
+            myPersonRow(personID: noLocalNamePersonID, nameNeedsBackfill: true),  // no local name → skip
+            myPersonRow(personID: named.id, nameNeedsBackfill: true),             // has local name → heal
+        ]
+
+        await writer.backfillLegacyPersonNames(
+            accountID: ctx.accountID, localName: { $0 == named.id ? "Noah" : nil })
+
+        XCTAssertEqual(personApi.updateCalls.map(\.personID), [named.id],
+                       "only the person with a local name heals; the nameless one is skipped, not invented")
+    }
+
+    /// One person's failure does NOT stop the others: a `update_person` RPC failure on the first
+    /// person (fail-soft, caught inside the reused `syncDisplayName`) still lets the second person's
+    /// heal go through. The pass never throws.
+    func test_backfill_perPersonFailure_doesNotStopTheOthers() async throws {
+        let clickID = UUID()
+        let ctx = try await makeClickContext(clickID: clickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        // A person api that throws ONLY for the first person's update, then succeeds — so we can prove
+        // the loop continued past the failure.
+        final class FlakyPersonApi: PersonProvisioningApi, @unchecked Sendable {
+            let failForPersonID: UUID
+            private(set) var succeededUpdates: [UUID] = []
+            init(failForPersonID: UUID) { self.failForPersonID = failForPersonID }
+            @discardableResult
+            func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?) async throws -> UUID { id }
+            func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws {
+                if personID == failForPersonID { throw OptInFailed() }   // first person's store throws
+                succeededUpdates.append(personID)
+            }
+            func reenroll(personID: UUID) async throws {}
+        }
+
+        // Write TWO persons so both content keys are recoverable from the roster.
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
+        let setupWriter = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: MockPersonApi(), optInApi: MockOptInApi(), homeClick: stamp)
+        let first = person(name: "Olga", embeddingCount: 2)
+        let second = person(name: "Pim", embeddingCount: 2)
+        _ = try await setupWriter.write(person: first, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        _ = try await setupWriter.write(person: second, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[clickID] = [first.id, second.id]
+
+        let flaky = FlakyPersonApi(failForPersonID: first.id)
+        let myPersons = MockMyPersonsApi()
+        myPersons.rows = [
+            myPersonRow(personID: first.id, nameNeedsBackfill: true),   // store throws — fail-soft
+            myPersonRow(personID: second.id, nameNeedsBackfill: true),  // must still heal
+        ]
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: flaky, optInApi: MockOptInApi(),
+            homeClick: stamp, myPersonsApi: myPersons)
+
+        // No throw despite the first person's failure.
+        await writer.backfillLegacyPersonNames(
+            accountID: ctx.accountID,
+            localName: { id in id == first.id ? "Olga" : (id == second.id ? "Pim" : nil) })
+
+        XCTAssertEqual(flaky.succeededUpdates, [second.id],
+                       "the second person heals even though the first one's store failed (per-person fail-soft)")
     }
 
     // MARK: - resyncBiometrics — a biometric change reaches the backend (the bug fix)

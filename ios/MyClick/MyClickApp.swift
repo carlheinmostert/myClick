@@ -124,6 +124,18 @@ struct MyClickApp: App {
                         // name for them). Idempotent, fail-soft, and a no-op if no name was set.
                         if let accountID = session.accountID {
                             await ProfileNameModel.reconcileMemberName(accountID: accountID)
+                            // Server-blind PERSON name backfill (migration 0020): heal any legacy
+                            // owned person whose stored name is still UNENCRYPTED (plaintext at rest,
+                            // NULL ciphertext) by re-sealing the device's local name under the person's
+                            // content key. This is what makes a pre-name-encryption person ("Lauren")
+                            // finally show their name in "Recognised people" / the approvals queue (which
+                            // show ONLY the decrypted ciphertext), not just the Members list. Per-owner:
+                            // it heals only THIS account's own persons (it can't seal another account's).
+                            // Idempotent, fail-soft, off the UI — never blocks launch. Detached so a slow
+                            // network round-trip doesn't hold the launch task's other awaits.
+                            Task.detached {
+                                await Backend.enrolmentWriter.backfillLegacyPersonNames(accountID: accountID)
+                            }
                         }
                     }
                     catch {

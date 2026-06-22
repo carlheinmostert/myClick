@@ -50,6 +50,19 @@ extension ApiClient: PersonProvisioningApi {
     }
 }
 
+/// The narrow OWNED-people read surface the name-backfill depends on (migration 0020).
+///
+/// `fetch_my_persons` is guardianship-gated server-side: it returns ONLY the caller's OWN people
+/// (self + the dependents they enrolled), each with a `name_needs_backfill` flag that is the
+/// server's truth about whether the stored display name is still unencrypted (NULL ciphertext).
+/// Named as a protocol so the backfill is unit-testable with a double; `ApiClient` already
+/// implements `fetchMyPersons`, so the conformance adds nothing.
+protocol MyPersonsReadApi: Sendable {
+    func fetchMyPersons() async throws -> [MyPersonRow]
+}
+
+extension ApiClient: MyPersonsReadApi {}
+
 /// The narrow opt-in / approval surface the enrolment writer depends on (data-model.md §7.5).
 ///
 /// `opt_in_person` is the guardian half of a two-sided grant (it mints a PENDING opt-in);
@@ -111,6 +124,10 @@ actor EnrolmentBackendWriter {
     private let personApi: PersonProvisioningApi
     private let optInApi: OptInApi
     private let homeClick: HomeClickStore
+    /// The OWNED-people read used by the name backfill to find which of the account's persons still
+    /// have an unencrypted server name (`name_needs_backfill`). Guardianship-gated server-side, so it
+    /// only ever returns persons this account owns — exactly the set whose names it can re-seal.
+    private let myPersonsApi: MyPersonsReadApi
 
     /// The set of person ids already written to the backend in THIS process — the in-process
     /// fire-once guard for the repeated auto-saves of one enrolment session. A member means
@@ -131,11 +148,13 @@ actor EnrolmentBackendWriter {
          personApi: PersonProvisioningApi = Backend.api,
          optInApi: OptInApi = Backend.api,
          homeClick: HomeClickStore = AppSettingsHomeClickStore(),
+         myPersonsApi: MyPersonsReadApi = Backend.api,
          onTemplatesZeroed: (@Sendable ([Data]) -> Void)? = nil) {
         self.crypto = crypto
         self.personApi = personApi
         self.optInApi = optInApi
         self.homeClick = homeClick
+        self.myPersonsApi = myPersonsApi
         self.onTemplatesZeroed = onTemplatesZeroed
     }
 
@@ -398,6 +417,73 @@ actor EnrolmentBackendWriter {
             // don't swallow it silently: log privately (no template bytes — only the id and the error).
             AuthDiagnostics.log.error(
                 "biometric re-sync failed for person \(personID, privacy: .public): \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    // MARK: - backfillLegacyPersonNames — self-healing legacy person-name backfill (migration 0020)
+
+    /// Self-heal the legacy persons this account OWNS whose stored display name is still UNENCRYPTED
+    /// (a pre-name-encryption enrolment: plaintext `person.display_name`, NULL
+    /// `display_name_ciphertext`). Such a person shows their name in the Members list (member names
+    /// were sealed recently) but a neutral placeholder in "Recognised people" / the approvals queue,
+    /// which deliberately show ONLY the decrypted ciphertext name (server-blindness). This re-seals
+    /// each such name under the person's EXISTING content key and stores the ciphertext, so the real
+    /// name appears everywhere a decrypted name is shown.
+    ///
+    /// **Inherently per-owner — this can ONLY heal the CURRENT account's own persons.** Re-sealing a
+    /// name needs the person's CONTENT key, which only the owner can recover (from their Click roster
+    /// wraps). `fetch_my_persons` is guardianship-gated server-side, so the enumerated set IS exactly
+    /// the account's own persons — there is no way to attempt (or even see) another account's person.
+    /// A shared person ("Lauren") whose name is unencrypted on Carl's view heals when LAUREN's device
+    /// runs this, not Carl's.
+    ///
+    /// **Reuses the rename seam, no new crypto.** Each per-person heal is the exact `syncDisplayName`
+    /// path the rename / lazy-migration-backfill write already uses (recover content key from the
+    /// account's home Click roster → `sealDisplayName` → `update_person` as base64 ciphertext). A
+    /// plaintext name is NEVER sent or logged.
+    ///
+    /// **Detection is the server's truth.** A person is healed only when the server says
+    /// `nameNeedsBackfill == true` (its display name ciphertext IS NULL). An already-encrypted person
+    /// is skipped — so the pass is idempotent and a second launch re-seals nothing.
+    ///
+    /// **Fail-SOFT per person** (mirrors `syncDisplayName`): one person's seal/RPC/lookup failure is
+    /// caught-and-logged inside `syncDisplayName` and never aborts the rest; an empty enumeration or a
+    /// failed `fetch_my_persons` simply returns (the next launch retries). Designed to run in the
+    /// BACKGROUND off launch — it never throws, never crashes, never blocks the UI. A person with no
+    /// local plaintext name to seal (e.g. enrolled on another device, not in this device's roster) is
+    /// skipped — there is nothing on THIS device to re-seal, and we never invent a name.
+    ///
+    /// - Parameters:
+    ///   - accountID: the signed-in account (whose home Click roster the content key is recovered from).
+    ///   - localName: the device's plaintext name for a person id, or `nil` when this device has none.
+    ///     Defaults to the on-disk `RosterStore` (the local source of truth for owned persons' names).
+    func backfillLegacyPersonNames(
+        accountID: UUID,
+        localName: @Sendable (UUID) -> String? = { id in
+            RosterStore.production().all().first(where: { $0.id == id })?.name
+        }
+    ) async {
+        // Enumerate the account's OWN persons (guardianship-gated). A transport failure here is not
+        // fatal — the backfill is self-healing, so it simply waits for the next launch.
+        let persons: [MyPersonRow]
+        do {
+            persons = try await myPersonsApi.fetchMyPersons()
+        } catch {
+            AuthDiagnostics.log.error(
+                "person-name backfill: couldn't enumerate owned persons: \(error.localizedDescription, privacy: .private)")
+            return
+        }
+
+        for person in persons where person.nameNeedsBackfill {
+            // Only this device's local plaintext name can seed the heal — the server never returns the
+            // legacy plaintext (server-blindness). No local name → nothing to re-seal on THIS device; skip.
+            guard let name = localName(person.personID) else { continue }
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            // Reuse the rename seam: recover the content key from the home Click roster, seal the name
+            // under it, store the ciphertext. Fail-soft per person (caught + logged inside); never a
+            // plaintext send. One failure does not stop the others.
+            await syncDisplayName(personID: person.personID, displayName: trimmed, accountID: accountID)
         }
     }
 }
