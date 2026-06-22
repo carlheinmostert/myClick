@@ -607,6 +607,19 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
     }
 
+    #if DEBUG
+    /// DEV-ONLY: directly seed the contributing-Clicks set so a camera-less rig can render the Clicks
+    /// pill + dropdown without a backend round-trip (the real union needs a signed-in account + the
+    /// Supabase staging branch). Mirrors what `refreshRoster()` publishes on `.ready`; no production path
+    /// calls it (compiled out of release). Sets the outcome to `.ready` too so the soft-gate card stays
+    /// down and the pill is the only Clicks surface on screen.
+    @MainActor func debugSeedContributingClicks(_ clicks: [BackendRosterProvider.ClickRef]) {
+        contributingClicks = clicks
+        rosterOutcome = .ready(contributing: clicks)
+        rosterUnavailableBanner = nil
+    }
+    #endif
+
     /// The loud, non-blocking viewfinder banner for a fail-closed roster outcome, or `nil` when the
     /// roster loaded normally (`.ready`). Founder-voice, plain English — honest that everyone is
     /// blurred while the Click roster can't be reached. A pure mapping so it is unit-testable.

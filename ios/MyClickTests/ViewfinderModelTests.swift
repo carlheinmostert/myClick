@@ -311,6 +311,26 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertEqual(ViewfinderModel.nudge(for: model.rosterOutcome).cta?.action, .signIn)
     }
 
+    @MainActor
+    func test_debugSeedContributingClicks_publishesReadyOutcomeAndClears_theBanner() {
+        // The Clicks-pill visual rig (Clicks UX wave 2) seeds the contributing set directly. The seam must
+        // publish exactly what `refreshRoster()` publishes on `.ready`: the contributing Clicks, a `.ready`
+        // outcome carrying the same set, and no banner (recognition is live, not degraded).
+        let model = ViewfinderModel(store: tempStore())
+        let clicks = [
+            BackendRosterProvider.ClickRef(clickID: UUID(), name: "My family"),
+            BackendRosterProvider.ClickRef(clickID: UUID(), name: "Greenfield 3B"),
+        ]
+        model.debugSeedContributingClicks(clicks)
+        XCTAssertEqual(model.contributingClicks, clicks)
+        XCTAssertEqual(model.rosterOutcome, .ready(contributing: clicks))
+        XCTAssertNil(model.rosterUnavailableBanner)
+        // And the empty (everyone-blurred) seed clears it back to a 0-count contributing set.
+        model.debugSeedContributingClicks([])
+        XCTAssertTrue(model.contributingClicks.isEmpty)
+        XCTAssertEqual(model.rosterOutcome, .ready(contributing: []))
+    }
+
     // MARK: - light box thumbnail (the round review pill's circular background)
 
     /// A solid opaque CGImage to stand in for a captured frame.
