@@ -271,6 +271,11 @@ struct MyClickApp: App {
                 // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
                 // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.
                 ShutterFeedbackRig()
+            } else if ClicksPillRig.isActive {
+                // The Clicks-pill visual rig (Clicks UX wave 2): the real viewfinder with a seeded
+                // contributing-Clicks set, so the merged Clicks pill + dropdown are screenshot-able on the
+                // camera-less sim. Pair with `-ClicksPillOpen` / `-ClicksPillEmpty`. Gated by `-ClicksPillRig`.
+                ClicksPillRig()
             } else {
                 mainScene
             }
