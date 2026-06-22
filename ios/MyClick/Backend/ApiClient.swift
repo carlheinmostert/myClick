@@ -596,11 +596,13 @@ final class ApiClient {
         try await callTable("fetch_audit_log", params: FetchAuditLogParams(clickID: clickID, filters: filters))
     }
 
-    /// Export a Click's consent record as CSV (the school compliance artefact).
-    /// Admin-gated. Returns the CSV text.
-    func exportClickConsentCSV(clickID: UUID) async throws -> String {
-        try await callReturning("export_click_consent_csv", params: FetchClickParams(clickID: clickID))
-    }
+    // NOTE: exportClickConsentCSV was removed (migration 0032). The
+    // export_click_consent_csv RPC assembled a consent CSV server-side from the
+    // now-placeholder person.display_name and the door-closed consent_ref — the
+    // last server-side plaintext-PII read — and was never called from any view.
+    // A correct consent export is client-assembled from decrypted name ciphertext
+    // + consent metadata, part of the deferred encrypted-consent-record slice
+    // (data-model.md §9.5).
 
     // MARK: - RPC plumbing
 
