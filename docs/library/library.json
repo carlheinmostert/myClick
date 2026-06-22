@@ -437,6 +437,12 @@
           "title": "Handover brief — burst fix + tool pill (2026-06-14)",
           "desc": "Fresh-session handoff (2026-06-14): two features built, suite-green (769 tests), both device-test-pending. The rapid-fire-with-a-face Jetsam crash fixed (build 444 — three stacked accumulators, the dominant one a GPU/IOSurface-backed obscured render now copied to heap), plus the floating tool pill (shred / manual obscure / develop / markers across viewfinder + Light Table strip + loupe) and two viewfinder fixes. Bundled on feat/floating-tool-pill @ 4ce3fd0; the A/B memory bench and landscape geometry are the unverified parts. Branch/worktree map and device-test checklist.",
           "badge": "live"
+        },
+        {
+          "file": "docs/handovers/2026-06-22-slice-6-mode-b-kickoff.md",
+          "title": "Slice 6 — Mode B (school import) kickoff handover (2026-06-22)",
+          "desc": "Fresh-session starting point for Slice 6. The Clicks social foundation (Slices 2-4 + UX wave) is LIVE in production, privacy-gated. What Mode B is (import a batch, pick a Click, obscure non-matches, export; original never retained), what to reuse (recognition/obscure pipeline + E2EE roster decrypt) vs new (batch import, explicit Click-context picker, review-by-grid, export + audit log, school asymmetric ACL), the design surface to brainstorm, the rails (code->staging/docs->main, ask-before-coding, protocol-spec-first, device-truth, privacy gate before prod), and the first move (brainstorm -> writing-plans -> build).",
+          "badge": "live"
         }
       ]
     }
