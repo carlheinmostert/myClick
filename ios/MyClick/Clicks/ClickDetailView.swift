@@ -211,7 +211,7 @@ struct ClickDetailView: View {
                 dangerZone
             }
         }
-        .navigationTitle("Click")
+        .navigationTitle(navTitle)
         .navigationBarTitleDisplayMode(.inline)
         // LEAVE — self-scoped, for a non-family Click. Honest about the one-way consequence.
         .confirmationDialog("Leave this Click?",
@@ -264,6 +264,19 @@ struct ClickDetailView: View {
                     children: enrolledChildren()))
             }
         }
+    }
+
+    /// The navigation title: the Click's DECRYPTED name. `committedName` is the on-device-decrypted
+    /// name handed in by the list model (it used the held group key — the same one that decrypts the
+    /// member names on this screen — via `openClickName`), and it stays live as the user renames inline.
+    /// Fallback is graceful and NEVER shows ciphertext: an empty name (a legacy Click with a null name
+    /// ciphertext, or one that couldn't be decrypted, where `decryptedName` arrived nil → "") resolves to
+    /// the fixed family string for the family Click, else the neutral "Click" placeholder. Mirrors the
+    /// list's fail-closed behaviour — a name we can't read is never leaked or shown as bytes.
+    private var navTitle: String {
+        let trimmed = committedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return isFamily ? ClicksListModel.familyClickDisplayName : "Click"
     }
 
     /// MEMBER-only: the entry point to bring one of your enrolled people into THIS Click (the
