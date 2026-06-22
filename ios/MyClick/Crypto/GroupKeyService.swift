@@ -336,22 +336,81 @@ struct GroupKeyService {
         case contentKeyNotRecovered(personID: UUID, clickID: UUID)
     }
 
+    // MARK: - Admin: pre-rotation re-seal inputs (the names to carry over, §9.6)
+
+    /// The admin's pre-rotation read, in a tidy shape (PROTOCOL.md §9.6; migration 0031): the Click
+    /// name ciphertext under the OLD key (read once — it repeats per row) plus each active member's
+    /// account_id, identity public key, and member-name ciphertext/version. The admin decrypts the
+    /// names under the old key and re-seals under the new key in `rotate`.
+    struct ReSealInputs: Equatable {
+        let clickNameCiphertext: Data?
+        let members: [RotationReSealInputEntry]
+    }
+
+    func reSealInputs(clickID: UUID) async throws -> ReSealInputs {
+        let rows = try await storagePort.fetchRotationReSealInputs(clickID: clickID)
+        // The Click name scalar repeats on every row; read it from the first non-nil.
+        let clickName = rows.compactMap(\.clickNameCiphertext).first
+        return ReSealInputs(clickNameCiphertext: clickName, members: rows)
+    }
+
+    // MARK: - Admin: recover EVERY opted-in person's content key for a Click (rotation carry-over)
+
+    /// Recover the content key of EVERY opted-in person in a Click's roster, under the member's held
+    /// group keys (PROTOCOL.md §6.3 / §7.3). This is the rotation carry-over input: the admin (a
+    /// member) recovers each roster person's content key so `rotate` can re-wrap them under the new
+    /// version. Like `decryptRoster` it prefers the NEWEST version held per person and is fail-closed
+    /// per row (a version not held, or a wrap that won't open, is skipped), but it RETURNS the content
+    /// keys instead of opening the embeddings — no plaintext template is ever built here.
+    ///
+    /// Returns `personID -> contentKey`. A person absent from the result (no held version, no openable
+    /// wrap) is simply not carried over — they would need re-opting-in, which is the correct
+    /// fail-closed posture (we never invent a content key we couldn't recover).
+    func recoverAllContentKeys(clickID: UUID, identity: IdentityKey) async throws -> [UUID: SymmetricKey] {
+        let held = try await fetchHeldGroupKeys(clickID: clickID, identity: identity)
+        let rows = try await storagePort.fetchRosterCiphertext(clickID: clickID)
+        // (person) -> (versionUsed, contentKey) — keep the content key recovered under the newest
+        // version the member holds (the live one a removed member cannot have).
+        var best: [UUID: (version: Int, contentKey: SymmetricKey)] = [:]
+        for row in rows {
+            guard let versionRef = held[row.groupKeyVersionID] else { continue }     // version not held
+            if let existing = best[row.personID], existing.version >= versionRef.version { continue }
+            guard let ck = try? BlobCrypto.unwrap(row.wrappedContentKey, under: versionRef.key.symmetricKey) else {
+                continue   // a wrap we hold the version for but cannot open → skip, fail-closed
+            }
+            best[row.personID] = (versionRef.version, ck)
+        }
+        return best.mapValues(\.contentKey)
+    }
+
     // MARK: - Admin: rotate / revoke (§6.4, §6.5, §9)
 
+    /// One active member's name carried across a rotation: the name ciphertext sealed under the OLD
+    /// group key (read from `fetchRotationReSealInputs`) + the version stamp to bump to. `rotate`
+    /// decrypts each under the old key and re-seals under the new one.
+    struct MemberNameInput: Equatable {
+        let accountID: UUID
+        /// The member's name ciphertext under the OLD group key, or `nil` if the member set no name.
+        let oldNameCiphertext: Data?
+        /// The current `member_name_version`, or `nil` if never set; the re-seal lands at +1.
+        let currentVersion: Int?
+    }
+
     /// Rotate the Click group key on a membership change — the engine of revocation
-    /// (§6.4, §9.1). Mints a fresh group key at `expectedVersion + 1`, wraps it for the
-    /// **remaining** members only (the removed member is simply absent from this list), and
-    /// re-wraps the roster content keys under the new key. After this lands, the old version
-    /// is dead: a member who held only it can decrypt nothing uploaded under the new version
-    /// (§9.1). The removed member's old key is never reachable into — see the forward-only
-    /// note below.
+    /// (§6.4, §9.1, §9.6). Mints a fresh group key at `expectedVersion + 1`, wraps it for the
+    /// **remaining** members only (the removed member is simply absent from this list), re-wraps
+    /// the roster content keys under the new key, AND re-seals the group-key-sealed PII (the Click
+    /// name + each member name) under the new key. After this lands, the old version is dead: a
+    /// member who held only it can decrypt nothing uploaded under the new version, and the re-sealed
+    /// names open only under the new key (§9.1, §9.6). The server additionally revokes live invites
+    /// and deletes the removed member's old wraps (`removedAccountID`, defence in depth).
     ///
     /// **Optimistic concurrency (§6.5).** `expectedVersion` is the version the caller
     /// believes is current. The server rejects the rotation if the live max version differs
-    /// (migration 0009, errcode 40001), so two admins racing serialise: the first wins, the
+    /// (migration 0009/0031, errcode 40001), so two admins racing serialise: the first wins, the
     /// second must refetch the current version and retry. This service does not retry
     /// automatically — it surfaces the rejection so the caller decides (a retry needs a
-    /// fresh roster read under the now-current key).
+    /// fresh roster + re-seal read under the now-current key).
     ///
     /// **Forward-only, stated honestly (§9.3).** Rotation is forward-immediate but cannot
     /// reach backwards: photos a removed member already took and saved, or already
@@ -359,33 +418,25 @@ struct GroupKeyService {
     /// photo library or feed. Rotation changes only what *future* captures recognise; it
     /// does not and cannot un-share what already left the device.
     ///
-    /// The caller supplies `rosterContentKeys` — the (person, content key) pairs to carry
-    /// over — which it obtained by decrypting the roster as a member (the admin is a member,
-    /// so it already holds these). The service never invents content keys; it only re-wraps
-    /// the ones handed to it.
+    /// The caller supplies `oldGroupKey` (the version it currently holds as a member — used ONLY to
+    /// decrypt the names for re-sealing, never sent), `rosterContentKeys` (the (person, content key)
+    /// pairs to carry over, obtained by decrypting the roster as a member), `clickNameCiphertext`
+    /// (the Click name under the old key), and `memberNames` (each active member's name under the old
+    /// key). The service never invents key material; it only re-wraps / re-seals what it is handed.
+    /// A name that does not decrypt under the old key is **skipped** (fail-closed — it simply isn't
+    /// carried over, and that member's name shows the id-stub until next set), never aborting the
+    /// rotation: revocation must complete even if one name is unreadable.
     @discardableResult
     func rotate(
         clickID: UUID,
         expectedVersion: Int,
+        oldGroupKey: GroupKey,
         remainingMembers: [(accountID: UUID, identityPublicKey: P256.KeyAgreement.PublicKey)],
-        rosterContentKeys: [(personID: UUID, contentKey: SymmetricKey)]
+        rosterContentKeys: [(personID: UUID, contentKey: SymmetricKey)],
+        clickNameCiphertext: Data?,
+        memberNames: [MemberNameInput],
+        removedAccountID: UUID?
     ) async throws -> DistributedGroupKey {
-        // TODO (leave/remove feature, NOT yet shipped — rotate() has no production caller): this
-        // re-wraps member keys + roster content keys under the new group-key version, but it does NOT
-        // re-seal the GROUP-KEY-SEALED PII fields under the new version. After a rotation those fields
-        // would open under the OLD version and FAIL-CLOSED (no leak, just a missing value for members)
-        // until re-sealed. When the leave/remove feature lands, rotation MUST also re-seal, under the
-        // new version, as first-class steps of the same flow:
-        //   * click.name_ciphertext                (migration 0023);
-        //   * membership.member_name_ciphertext     (migration 0027 — each remaining member's own name;
-        //     bump member_name_version too) — each member re-seals their OWN name (the admin can't seal
-        //     a member's name for them), so the rotation flow must prompt/queue each member's re-seal;
-        //   * invite.inviter_name_ciphertext        (migration 0027 — any still-live invite's inviter
-        //     name) — and, more simply, a rotation may just revoke outstanding invites so stale
-        //     inviter-name ciphertexts never need carrying over.
-        // (The pending-name field is sealed under the inviter IDENTITY PUBKEY, NOT the group key, so it
-        // is unaffected by rotation; the self display name is under the VAULT key, also unaffected.)
-        // Documented in docs/data-model.md §9.6 (group-key rotation re-seal obligation).
         let newVersion = expectedVersion + 1
         let newKey = GroupKey.generate()
 
@@ -405,12 +456,38 @@ struct GroupKeyService {
                 wrappedContentKey: try BlobCrypto.wrap(entry.contentKey, under: newKey.symmetricKey))
         }
 
+        // Re-seal the GROUP-KEY-SEALED PII under the new key (§9.6). Each field is decrypted under
+        // the OLD key and re-sealed under the NEW key. A field that doesn't decrypt is skipped (left
+        // to fail closed on read until next set) — never a reason to abort revocation.
+        let reSealedClickName: Data? = clickNameCiphertext.flatMap { ct in
+            guard let plaintext = try? BlobCrypto.open(ct, with: oldGroupKey.symmetricKey),
+                  let resealed = try? BlobCrypto.seal(plaintext, with: newKey.symmetricKey) else {
+                Self.log.error("Rotation: Click name failed to re-seal under new version; skipping (fail-closed).")
+                return nil
+            }
+            return resealed
+        }
+        let reSealedMembers: [MemberNameReSealEntry] = memberNames.compactMap { input in
+            guard let ct = input.oldNameCiphertext, !ct.isEmpty else { return nil } // no name set → nothing to carry
+            guard let plaintext = try? BlobCrypto.open(ct, with: oldGroupKey.symmetricKey),
+                  let resealed = try? BlobCrypto.seal(plaintext, with: newKey.symmetricKey) else {
+                Self.log.error("Rotation: a member name failed to re-seal under new version; skipping (fail-closed).")
+                return nil
+            }
+            return MemberNameReSealEntry(
+                accountID: input.accountID,
+                nameCiphertext: resealed,
+                nameVersion: (input.currentVersion ?? 0) + 1)
+        }
+
         let versionID = try await storagePort.rotateGroupKey(
             clickID: clickID,
             expectedVersion: expectedVersion,
             newVersion: newVersion,
             memberWraps: memberWraps,
-            rewrappedContentKeys: rewrapped)
+            rewrappedContentKeys: rewrapped,
+            nameReseals: GroupNameReSeals(clickNameCiphertext: reSealedClickName, members: reSealedMembers),
+            removedAccountID: removedAccountID)
         return DistributedGroupKey(versionID: versionID, version: newVersion)
     }
 

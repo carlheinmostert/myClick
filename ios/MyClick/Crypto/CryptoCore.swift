@@ -799,6 +799,75 @@ final class CryptoCore {
             toNewMember: newMemberID, currentVersion: current, inClick: clickID)
     }
 
+    // MARK: - Admin: rotate the group key on member removal / leave (§6.4, §9, §9.6)
+
+    /// Rotate the Click's group key — the engine of revocation (PROTOCOL.md §6.4, §9). The admin's
+    /// device does ALL the crypto: it mints a fresh group key, wraps it for every REMAINING active
+    /// member (the removed account is excluded → locked out, §9.1), re-wraps the opted-in roster's
+    /// content keys under the new version, and re-seals the group-key-sealed PII (the Click name +
+    /// each member name) under the new key (§9.6). The server then additionally revokes live invites
+    /// and deletes the removed member's old wraps (defence in depth).
+    ///
+    /// Call this RIGHT AFTER the membership state flip:
+    ///   * REMOVE — the admin flips the target 'removed' (`remove_member`), then calls this with
+    ///     `removedAccountID:` set. The removed member loses access at once (forward-immediate).
+    ///   * LEAVE-completion — an admin completing a rotation owed by a prior leave (the leaver could
+    ///     not rotate) calls this with `removedAccountID: nil` — the leaver's 'left' membership
+    ///     already excludes them from the active-member list, so they receive no new key.
+    ///
+    /// **Fail loud.** Throws `notBootstrapped` if the admin's identity key isn't established, and
+    /// `NoCurrentGroupKeyError` if the admin holds no group key for the Click (it cannot rotate a key
+    /// it doesn't hold). A stale-version rejection (a racing admin won, §6.5) propagates from the RPC
+    /// so the caller can refetch + retry. The membership flip having already landed, a failed rotation
+    /// means the Click is in the honest "needs rotation" state — the caller surfaces it.
+    @discardableResult
+    func rotateGroupKey(forClick clickID: UUID, removedAccountID: UUID?) async throws -> DistributedGroupKey {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        // 1. Recover the version the admin currently holds — the OLD key (used to decrypt names for
+        //    re-seal and to recover roster content keys) and the expectedVersion for the rotation.
+        guard let current = try await heldGroupKeyVersion(forClick: clickID) else {
+            throw NoCurrentGroupKeyError(clickID: clickID)
+        }
+
+        // 2. Gather the re-seal inputs (admin-gated read): the Click name + each ACTIVE member's
+        //    account_id, identity pubkey, and member-name ciphertext/version under the OLD key.
+        let inputs = try await groupKeyService().reSealInputs(clickID: clickID)
+
+        // 3. The REMAINING members = the active members minus the removed account. A member with no
+        //    published / malformed pubkey is skipped from the new-key distribution (they could not
+        //    unwrap it anyway); they will need re-keying when they republish — fail-closed, not a
+        //    silent grant. The removed account is never in this list.
+        var remainingMembers: [(accountID: UUID, identityPublicKey: P256.KeyAgreement.PublicKey)] = []
+        var memberNames: [GroupKeyService.MemberNameInput] = []
+        for row in inputs.members where row.accountID != removedAccountID {
+            memberNames.append(GroupKeyService.MemberNameInput(
+                accountID: row.accountID,
+                oldNameCiphertext: row.memberNameCiphertext,
+                currentVersion: row.memberNameVersion))
+            guard let pubkeyData = row.identityPublicKey,
+                  let pubkey = try? P256.KeyAgreement.PublicKey(x963Representation: pubkeyData) else {
+                continue   // unpublished / malformed pubkey → cannot wrap the new key for them yet
+            }
+            remainingMembers.append((accountID: row.accountID, identityPublicKey: pubkey))
+        }
+
+        // 4. Recover every opted-in person's content key (under the held keys) to carry over.
+        let contentKeyMap = try await groupKeyService().recoverAllContentKeys(clickID: clickID, identity: identityKey)
+        let rosterContentKeys = contentKeyMap.map { (personID: $0.key, contentKey: $0.value) }
+
+        // 5. Rotate: mint + wrap + re-wrap + re-seal, atomically server-side. The removed member's
+        //    old wraps are deleted server-side via removedAccountID.
+        return try await groupKeyService().rotate(
+            clickID: clickID,
+            expectedVersion: current.version,
+            oldGroupKey: current.key,
+            remainingMembers: remainingMembers,
+            rosterContentKeys: rosterContentKeys,
+            clickNameCiphertext: inputs.clickNameCiphertext,
+            memberNames: memberNames,
+            removedAccountID: removedAccountID)
+    }
+
     /// Raised when an admin tries to admit a member to a Click for which the admin holds no group
     /// key — there is nothing to distribute. Surfaced loudly so the admit orchestration aborts
     /// before flipping the membership active (no keyless member, §6.2).

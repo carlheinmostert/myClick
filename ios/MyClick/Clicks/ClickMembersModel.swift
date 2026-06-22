@@ -19,6 +19,24 @@ protocol ClickMembersApi: Sendable {
 
 extension ApiClient: ClickMembersApi {}
 
+/// The crypto seam the member-list model uses to ROTATE the Click group key after a removal
+/// (PROTOCOL.md §6.4, §9). Named as a one-method protocol so the model is unit-testable with a
+/// double instead of a live `CryptoCore` + Secure Enclave (mirrors `GroupKeyDistributing`).
+/// `CryptoCore` implements it via `rotateGroupKey(forClick:removedAccountID:)`.
+///
+/// Not `Sendable` for the same reason as `GroupKeyDistributing`: the production conformer
+/// (`CryptoCore`) is a reference type holding mutable key handles and is intentionally not `Sendable`.
+protocol GroupKeyRotating {
+    /// Mint a fresh group key, wrap it for the REMAINING members only, re-wrap the roster + re-seal
+    /// the names under the new version, and (server-side) revoke live invites + delete the removed
+    /// member's old wraps. Call AFTER the membership state flip. Throws if the admin isn't
+    /// bootstrapped, holds no group key, or a racing admin already rotated (stale version, §6.5).
+    @discardableResult
+    func rotateGroupKey(forClick clickID: UUID, removedAccountID: UUID?) async throws -> DistributedGroupKey
+}
+
+extension CryptoCore: GroupKeyRotating {}
+
 /// The model behind `ClickDetailView`'s "Members" section (Clicks UX wave-2, item #4 — "once I've
 /// approved somebody there's no way to see who is actually in the Click"). It lists the Click's
 /// ACTIVE members (accounts) with each member's role flags, and — for an admin viewer — lets them
@@ -78,6 +96,12 @@ final class ClickMembersModel: ObservableObject {
     @Published private(set) var changing: UUID?
     /// A failed admin change fails loud here — surfaced as an alert by the view, cleared on dismiss.
     @Published var changeFailure: String?
+    /// The account currently being removed (its row shows a spinner + disables its control), or `nil`
+    /// when no removal is in flight. One at a time keeps the flip → rotate ordering simple.
+    @Published private(set) var removing: UUID?
+    /// A failed removal fails loud here — surfaced as an alert by the view, cleared on dismiss. The
+    /// state flip and the key rotation surface here distinctly so the admin knows which half failed.
+    @Published var removeFailure: String?
 
     private let clickID: UUID
     /// The viewer's own account id — drives the "(you)" marker and suppresses a self-revoke control.
@@ -86,6 +110,9 @@ final class ClickMembersModel: ObservableObject {
     /// server's braces: the RPC is admin-gated, but a non-admin should never see the control at all).
     let viewerIsAdmin: Bool
     private let api: ClickMembersApi
+    /// Rotate the Click group key after a removal (the engine of revocation, §6.4/§9). Default wires
+    /// `CryptoCore`; injectable so a test drives the flip → rotate ordering with a double.
+    private let rotator: GroupKeyRotating
     /// Decrypt one member's name ciphertext on-device (via the held Click group key), or `nil`
     /// (fail-closed). Default wires `CryptoCore.openMemberName`. Injectable so a test resolves a
     /// seeded name without crypto.
@@ -95,11 +122,13 @@ final class ClickMembersModel: ObservableObject {
          selfAccountID: UUID?,
          viewerIsAdmin: Bool,
          api: ClickMembersApi = Backend.api,
+         rotator: GroupKeyRotating = Backend.crypto,
          decryptName: ((ClickMemberRow) async -> String?)? = nil) {
         self.clickID = clickID
         self.selfAccountID = selfAccountID
         self.viewerIsAdmin = viewerIsAdmin
         self.api = api
+        self.rotator = rotator
         let clickIDForDecrypt = clickID
         self.decryptName = decryptName ?? { row in
             let nameBytes = row.memberNameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
@@ -153,6 +182,54 @@ final class ClickMembersModel: ObservableObject {
                 ? "Couldn't make them an admin right now. Try again in a moment."
                 : "Couldn't remove their admin rights right now. Try again in a moment."
         }
+    }
+
+    /// Remove a member, then ROTATE the group key — **flip the membership 'removed' first, rotate
+    /// second** (PROTOCOL.md §6.4, §9), in exactly that order, the inverse of admit's "crypto first".
+    /// The flip drops the target from the active member set so the rotation's re-seal read
+    /// (`fetch_rotation_reseal_inputs`, scoped to active members) already excludes them; the rotation
+    /// then mints v+1 wrapped for the REMAINING members only — the removed account never receives it
+    /// and is locked out of all FUTURE content (forward-immediate revocation, §9.1). The server also
+    /// revokes live invites and deletes the removed member's old wraps (defence in depth).
+    ///
+    /// **Fail-loud, both halves distinctly (CLAUDE.md "no silent fallbacks").** A failed FLIP leaves
+    /// the member in place and surfaces a message — nothing rotated, the member is untouched. A flip
+    /// that SUCCEEDS but whose ROTATION fails is the dangerous in-between: the member is out of the
+    /// roster but still holds the live key, so revocation is INCOMPLETE — we surface that explicitly so
+    /// the admin retries (the server's `needs_rotation` honesty is the durable backstop). We drop the
+    /// row from the local list only when BOTH halves land. Refuses to remove the viewer's OWN row (a
+    /// self-remove from the admin surface is an accident waiting to lock someone out).
+    func removeMember(_ accountID: UUID) async {
+        guard viewerIsAdmin else { return }              // non-admins have no governance affordance
+        guard accountID != selfAccountID else { return } // never remove yourself from this surface
+        guard removing == nil else { return }            // one removal at a time keeps the ordering simple
+        removing = accountID
+        defer { removing = nil }
+        // 1. FLIP FIRST: drop the target from the active roster (`remove_member`). If this throws,
+        //    nothing has rotated and the member is untouched — fail loud and leave the row.
+        do {
+            try await api.removeMember(clickID: clickID, accountID: accountID)
+        } catch {
+            removeFailure = "Couldn't remove this member right now. They're still in the Click — try again in a moment."
+            return
+        }
+        // 2. ROTATE SECOND: mint v+1 for the remaining members only, re-wrap the roster, re-seal the
+        //    names, and (server-side) delete the removed member's old wraps. A throw here means the
+        //    member is OUT of the roster but the key has NOT yet rotated — revocation is incomplete,
+        //    so we say so plainly (the server's needs-rotation stamp is the durable backstop, and a
+        //    retry completes it). We do NOT drop the row in this case — the removal didn't fully take.
+        do {
+            try await rotator.rotateGroupKey(forClick: clickID, removedAccountID: accountID)
+        } catch {
+            removeFailure = "Removed them, but couldn't finish re-keying the Click. They may still see new photos until you try again."
+            return
+        }
+        // 3. Both halves landed — drop the row locally so the section updates immediately.
+        if case .loaded(var members) = state {
+            members.removeAll { $0.accountID == accountID }
+            state = .loaded(Self.sorted(members))
+        }
+        Haptics.tap()
     }
 
     /// Stable display order: admins first, then capturers, then by id (so the order doesn't jitter as
