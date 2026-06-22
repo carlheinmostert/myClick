@@ -666,9 +666,10 @@ struct PendingApprovalsSection: View {
             VStack(alignment: .leading, spacing: 2) {
                 // The person's name is E2EE at rest (migration 0020/0022); the model decrypts it
                 // on-device via the Click group key. A name that didn't resolve (fail-closed) shows a
-                // neutral "Someone of theirs" rather than a leaked placeholder — and never "child"
-                // (term lock: a recognised person isn't always a child). The admin still approves the row.
-                Text(model.displayName(forOptin: row.optinID) ?? "Someone of theirs").font(.body)
+                // neutral placeholder rather than a leak — and never "child" (term lock: a recognised
+                // person isn't always a child). Aligned with "Recognised people": it reads as a known
+                // person whose name hasn't synced yet, not a stranger. The admin still approves the row.
+                Text(model.displayName(forOptin: row.optinID) ?? "Name not set yet").font(.body)
                 Text("Asked to join").font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
@@ -889,8 +890,10 @@ struct ClickRecognisedPeopleSection: View {
     @ViewBuilder private func recognisedRow(_ row: RecognisedPersonRow) -> some View {
         HStack(spacing: 12) {
             // FAIL-CLOSED: a name that didn't resolve shows a neutral placeholder — never a leaked
-            // stub, plaintext, or another person's name (CLAUDE.md decrypt discipline).
-            Text(model.displayName(forPerson: row.personID) ?? "Someone recognised here").font(.body)
+            // stub, plaintext, or another person's name (CLAUDE.md decrypt discipline). The copy reads
+            // as a KNOWN face whose name hasn't synced yet (a legacy person pre-name-encryption, healing
+            // on the owner's next launch), NOT an anonymous stranger.
+            Text(model.displayName(forPerson: row.personID) ?? "Recognised · name not set yet").font(.body)
             Spacer(minLength: 12)
         }
         .padding(.vertical, 2)
