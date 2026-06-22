@@ -1064,6 +1064,46 @@ struct RewrappedContentKey: Encodable, Sendable {
     }
 }
 
+/// One active member's re-sealed name carried in `rotate_group_key`'s `p_name_reseals.members`
+/// (migration 0031, PROTOCOL.md §9.6). The admin decrypted this member's name under the OLD group
+/// key and re-sealed it under the NEW key; `nameVersion` is the bumped `member_name_version`.
+/// Bare (un-prefixed) field names — it is a jsonb-array element, not an RPC parameter.
+struct MemberNameReseal: Encodable, Sendable {
+    var accountID: UUID
+    /// The member's display name re-sealed under the NEW Click group-key version, base64.
+    var nameCiphertextBase64: String
+    /// The bumped `member_name_version` the re-seal lands at.
+    var nameVersion: Int
+
+    enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case nameCiphertextBase64 = "name_ciphertext"
+        case nameVersion = "name_version"
+    }
+}
+
+/// The group-key-sealed PII re-sealed under the new version on rotation (migration 0031,
+/// PROTOCOL.md §9.6). Sent as `rotate_group_key`'s `p_name_reseals` object: the Click name (one
+/// scalar) plus each active member's re-sealed name. Inviter names are NOT re-sealed — rotation
+/// revokes live invites instead (the link's old-version inviter-name ciphertext would fail closed).
+/// Bare field names — it is a jsonb object, not an RPC parameter.
+struct GroupNameReseals: Encodable, Sendable {
+    /// The Click name re-sealed under the NEW group-key version, base64, or `nil` to leave it as-is.
+    var clickNameCiphertextBase64: String?
+    /// Each active member's re-sealed name. May be empty (no members had a name to carry over).
+    var members: [MemberNameReseal]
+
+    enum CodingKeys: String, CodingKey {
+        case clickNameCiphertextBase64 = "click_name"
+        case members
+    }
+
+    init(clickNameCiphertextBase64: String? = nil, members: [MemberNameReseal] = []) {
+        self.clickNameCiphertextBase64 = clickNameCiphertextBase64
+        self.members = members
+    }
+}
+
 struct RotateGroupKeyParams: Encodable, Sendable {
     var clickID: UUID
     /// The version the caller believes is current (optimistic-concurrency guard).
@@ -1074,6 +1114,12 @@ struct RotateGroupKeyParams: Encodable, Sendable {
     var memberWraps: [MemberWrap]
     /// Roster content keys re-wrapped under the new version (carry-over). May be empty.
     var rewrappedContentKeys: [RewrappedContentKey]
+    /// The group-key-sealed PII re-sealed under the new version (Click name + member names,
+    /// migration 0031 / PROTOCOL.md §9.6).
+    var nameReseals: GroupNameReseals
+    /// The removed account whose group-key wraps to delete defence-in-depth across all versions.
+    /// `nil` for a leave-driven rotation (the leaver's 'left' membership already excludes them).
+    var removedAccountID: UUID?
 
     enum CodingKeys: String, CodingKey {
         case clickID = "p_click_id"
@@ -1081,15 +1127,42 @@ struct RotateGroupKeyParams: Encodable, Sendable {
         case newVersion = "p_new_version"
         case memberWraps = "p_member_wraps"
         case rewrappedContentKeys = "p_rewrapped_content_keys"
+        case nameReseals = "p_name_reseals"
+        case removedAccountID = "p_removed_account_id"
     }
 
     init(clickID: UUID, expectedVersion: Int, newVersion: Int,
-         memberWraps: [MemberWrap], rewrappedContentKeys: [RewrappedContentKey] = []) {
+         memberWraps: [MemberWrap], rewrappedContentKeys: [RewrappedContentKey] = [],
+         nameReseals: GroupNameReseals = GroupNameReseals(), removedAccountID: UUID? = nil) {
         self.clickID = clickID
         self.expectedVersion = expectedVersion
         self.newVersion = newVersion
         self.memberWraps = memberWraps
         self.rewrappedContentKeys = rewrappedContentKeys
+        self.nameReseals = nameReseals
+        self.removedAccountID = removedAccountID
+    }
+}
+
+/// One row of `fetch_rotation_reseal_inputs` (migration 0031) — the admin device's pre-rotation
+/// read. One row per active member; `clickNameCiphertextBase64` repeats the single Click-name
+/// scalar on every row (the device reads it once). All opaque base64.
+struct RotationReSealInputRow: Decodable, Sendable {
+    /// The Click name ciphertext under the OLD group key, base64, or `nil` (unset / non-admin).
+    let clickNameCiphertextBase64: String?
+    let accountID: UUID
+    /// The member's identity public key (the new-key wrap target), base64, or `nil` if unpublished.
+    let identityPublicKeyBase64: String?
+    /// The member's name ciphertext under the OLD group key, base64, or `nil` if unset.
+    let memberNameCiphertextBase64: String?
+    let memberNameVersion: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case clickNameCiphertextBase64 = "click_name_ciphertext"
+        case accountID = "account_id"
+        case identityPublicKeyBase64 = "identity_public_key"
+        case memberNameCiphertextBase64 = "member_name_ciphertext"
+        case memberNameVersion = "member_name_version"
     }
 }
 

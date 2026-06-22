@@ -29,6 +29,41 @@ struct GroupKeyWrapEntry: Equatable {
     let wrappedGroupKey: Data
 }
 
+/// One active member's name re-sealed under a new group-key version on rotation (PROTOCOL.md
+/// §9.6; migration 0031). Opaque bytes — the admin device decrypted the name under the OLD key
+/// and re-sealed it under the NEW key; the server only stores the ciphertext.
+struct MemberNameReSealEntry: Equatable {
+    let accountID: UUID
+    let nameCiphertext: Data
+    let nameVersion: Int
+}
+
+/// The group-key-sealed PII carried over to the new version on rotation (PROTOCOL.md §9.6;
+/// migration 0031): the Click name and each active member's name, all opaque bytes. Inviter
+/// names are not carried — rotation revokes live invites instead.
+struct GroupNameReSeals: Equatable {
+    /// The Click name re-sealed under the new version, or `nil` to leave it unchanged.
+    var clickNameCiphertext: Data?
+    var members: [MemberNameReSealEntry]
+
+    init(clickNameCiphertext: Data? = nil, members: [MemberNameReSealEntry] = []) {
+        self.clickNameCiphertext = clickNameCiphertext
+        self.members = members
+    }
+}
+
+/// One row of `fetchRotationReSealInputs` (PROTOCOL.md §9.6; migration 0031) — the admin device's
+/// pre-rotation read. One row per active member; `clickNameCiphertext` repeats the single
+/// Click-name scalar. All opaque bytes; `nil` where the column is unset.
+struct RotationReSealInputEntry: Equatable {
+    let clickNameCiphertext: Data?
+    let accountID: UUID
+    /// The member's identity public key (the new-key wrap target), or `nil` if unpublished.
+    let identityPublicKey: Data?
+    let memberNameCiphertext: Data?
+    let memberNameVersion: Int?
+}
+
 /// One row of a Click's roster ciphertext (PROTOCOL.md §7.3, §6.3). Per opted-in person and
 /// template slot: the embedding ciphertext and the person's content key wrapped under the
 /// Click group-key version named by `groupKeyVersionID`. All opaque bytes; the member
@@ -120,20 +155,31 @@ protocol StoragePort {
         memberWraps: [GroupKeyMemberWrap]
     ) async throws -> UUID
 
-    /// Rotate the Click group key on a membership change (PROTOCOL.md §6.4, §6.5, §9.1).
-    /// Mints `newVersion`, distributes the per-member wraps of the new key, and re-wraps the
-    /// roster content keys under the new version. **Optimistic concurrency**: `expectedVersion`
-    /// is the version the caller believes is current; the server rejects a stale rotation
-    /// (errcode 40001) so two racing admins serialise — the second refetches and retries
-    /// (§6.5). Maps to `rotate_group_key` (is_admin-gated). Opaque bytes.
+    /// Rotate the Click group key on a membership change (PROTOCOL.md §6.4, §6.5, §9.1, §9.6).
+    /// Mints `newVersion`, distributes the per-member wraps of the new key, re-wraps the roster
+    /// content keys, re-seals the group-key-sealed PII (`nameReseals`: Click name + member names)
+    /// under the new version, revokes live invites, and deletes `removedAccountID`'s old wraps
+    /// (defence in depth). **Optimistic concurrency**: `expectedVersion` is the version the caller
+    /// believes is current; the server rejects a stale rotation (errcode 40001) so two racing
+    /// admins serialise — the second refetches and retries (§6.5). Maps to `rotate_group_key`
+    /// (is_admin-gated, atomic). Opaque bytes.
     @discardableResult
     func rotateGroupKey(
         clickID: UUID,
         expectedVersion: Int,
         newVersion: Int,
         memberWraps: [GroupKeyMemberWrap],
-        rewrappedContentKeys: [GroupRewrappedContentKey]
+        rewrappedContentKeys: [GroupRewrappedContentKey],
+        nameReseals: GroupNameReSeals,
+        removedAccountID: UUID?
     ) async throws -> UUID
+
+    /// Fetch the admin device's pre-rotation re-seal inputs (PROTOCOL.md §9.6; migration 0031):
+    /// the Click name ciphertext + each active member's account_id, identity public key, and
+    /// member-name ciphertext/version, all opaque bytes. Maps to `fetch_rotation_reseal_inputs`
+    /// (is_admin-gated). The admin re-seals every group-key-sealed name under the new version
+    /// before calling `rotateGroupKey`.
+    func fetchRotationReSealInputs(clickID: UUID) async throws -> [RotationReSealInputEntry]
 
     /// Fetch the calling member's group-key wraps for a Click (PROTOCOL.md §7.3). One row
     /// per version wrapped for this member; the Secure Enclave unwraps each. Maps to
@@ -292,7 +338,9 @@ struct ApiClientStoragePort: StoragePort {
         expectedVersion: Int,
         newVersion: Int,
         memberWraps: [GroupKeyMemberWrap],
-        rewrappedContentKeys: [GroupRewrappedContentKey]
+        rewrappedContentKeys: [GroupRewrappedContentKey],
+        nameReseals: GroupNameReSeals,
+        removedAccountID: UUID?
     ) async throws -> UUID {
         // The server enforces the optimistic-concurrency guard on expectedVersion (§6.5);
         // a stale rotation throws (errcode 40001) and the caller refetches and retries.
@@ -307,7 +355,26 @@ struct ApiClientStoragePort: StoragePort {
             rewrappedContentKeys: rewrappedContentKeys.map {
                 RewrappedContentKey(personID: $0.personID,
                                     wrappedContentKeyBase64: $0.wrappedContentKey.base64EncodedString())
-            })
+            },
+            nameReseals: GroupNameReseals(
+                clickNameCiphertextBase64: nameReseals.clickNameCiphertext?.base64EncodedString(),
+                members: nameReseals.members.map {
+                    MemberNameReseal(accountID: $0.accountID,
+                                     nameCiphertextBase64: $0.nameCiphertext.base64EncodedString(),
+                                     nameVersion: $0.nameVersion)
+                }),
+            removedAccountID: removedAccountID)
+    }
+
+    func fetchRotationReSealInputs(clickID: UUID) async throws -> [RotationReSealInputEntry] {
+        try await api.fetchRotationReSealInputs(clickID: clickID).map { row in
+            RotationReSealInputEntry(
+                clickNameCiphertext: row.clickNameCiphertextBase64.flatMap(Self.decodeServerBase64),
+                accountID: row.accountID,
+                identityPublicKey: row.identityPublicKeyBase64.flatMap(Self.decodeServerBase64),
+                memberNameCiphertext: row.memberNameCiphertextBase64.flatMap(Self.decodeServerBase64),
+                memberNameVersion: row.memberNameVersion)
+        }
     }
 
     func fetchMyGroupKeyWraps(clickID: UUID) async throws -> [GroupKeyWrapEntry] {

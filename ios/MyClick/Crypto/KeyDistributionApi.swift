@@ -26,12 +26,19 @@ protocol KeyDistributionApi {
     @discardableResult
     func rotateGroupKey(
         clickID: UUID, expectedVersion: Int, newVersion: Int,
-        memberWraps: [MemberWrap], rewrappedContentKeys: [RewrappedContentKey]
+        memberWraps: [MemberWrap], rewrappedContentKeys: [RewrappedContentKey],
+        nameReseals: GroupNameReseals, removedAccountID: UUID?
     ) async throws -> UUID
 
     func fetchMyGroupKeyWraps(clickID: UUID) async throws -> [GroupKeyWrapRow]
     func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextRow]
     func fetchAccountPubkey(accountID: UUID) async throws -> String?
+
+    /// Fetch the admin device's pre-rotation re-seal inputs (migration 0031, PROTOCOL.md §9.6):
+    /// the Click name ciphertext + each active member's account_id, identity public key, and
+    /// member-name ciphertext/version, all opaque base64. Admin-gated. The admin re-seals every
+    /// group-key-sealed name under the new version before calling `rotateGroupKey`.
+    func fetchRotationReSealInputs(clickID: UUID) async throws -> [RotationReSealInputRow]
 
     /// Fetch an OWNED person's `vault_key` content-key wrap, base64, or `nil` when none exists
     /// (migration 0029). The home-Click-independent recovery seam: the vault key always opens this

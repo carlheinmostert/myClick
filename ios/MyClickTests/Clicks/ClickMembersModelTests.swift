@@ -6,14 +6,38 @@ import XCTest
 private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     var members: Result<[ClickMemberRow], Error> = .success([])
     var setAdminResult: Result<Void, Error> = .success(())
+    var removeResult: Result<Void, Error> = .success(())
     private(set) var setAdminCalls: [(accountID: UUID, isAdmin: Bool)] = []
     private(set) var removed: [UUID] = []
+    /// Monotonic op log so a test can assert the flip → rotate ORDERING across the two seams.
+    private(set) var ops: [String] = []
 
     func listClickMembers(clickID: UUID) async throws -> [ClickMemberRow] { try members.get() }
     func setAdmin(clickID: UUID, accountID: UUID, isAdmin: Bool) async throws {
         setAdminCalls.append((accountID, isAdmin)); try setAdminResult.get()
     }
-    func removeMember(clickID: UUID, accountID: UUID) async throws { removed.append(accountID) }
+    func removeMember(clickID: UUID, accountID: UUID) async throws {
+        ops.append("remove"); removed.append(accountID); try removeResult.get()
+    }
+    /// Called by the rotator fake so the flip → rotate ordering lands in one shared, ordered log.
+    func opsAppendRotate() { ops.append("rotate") }
+}
+
+/// A fake `GroupKeyRotating` recording the rotation call (and the removed account it was handed),
+/// sharing the API fake's op log so a test can prove the rotation ran AFTER the state flip.
+private final class FakeRotator: GroupKeyRotating, @unchecked Sendable {
+    var result: Result<Void, Error> = .success(())
+    private(set) var rotations: [(clickID: UUID, removedAccountID: UUID?)] = []
+    let opLog: () -> Void
+    init(onRotate: @escaping () -> Void = {}) { self.opLog = onRotate }
+
+    @discardableResult
+    func rotateGroupKey(forClick clickID: UUID, removedAccountID: UUID?) async throws -> DistributedGroupKey {
+        opLog()
+        rotations.append((clickID, removedAccountID))
+        try result.get()
+        return DistributedGroupKey(versionID: UUID(), version: 2)
+    }
 }
 
 @MainActor
@@ -30,8 +54,10 @@ final class ClickMembersModelTests: XCTestCase {
     }
 
     /// The model under test with a decrypt closure that decodes the base64 the `row` helper encoded.
-    private func model(selfID: UUID? = nil, viewerIsAdmin: Bool = false, api: ClickMembersApi) -> ClickMembersModel {
-        ClickMembersModel(clickID: UUID(), selfAccountID: selfID, viewerIsAdmin: viewerIsAdmin, api: api, decryptName: { r in
+    private func model(selfID: UUID? = nil, viewerIsAdmin: Bool = false, api: ClickMembersApi,
+                       rotator: GroupKeyRotating = FakeRotator()) -> ClickMembersModel {
+        ClickMembersModel(clickID: UUID(), selfAccountID: selfID, viewerIsAdmin: viewerIsAdmin,
+                          api: api, rotator: rotator, decryptName: { r in
             r.memberNameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
         })
     }
@@ -165,5 +191,99 @@ final class ClickMembersModelTests: XCTestCase {
         await m.setAdmin(me, to: false)
 
         XCTAssertTrue(api.setAdminCalls.isEmpty, "the viewer can't revoke their own admin here")
+    }
+
+    // MARK: - Remove + rotate (the engine of revocation, §6.4/§9)
+
+    /// The happy path: remove flips the membership FIRST, then rotates the group key SECOND, and only
+    /// then drops the row. The rotation is handed the removed account (defence-in-depth wrap delete).
+    func test_removeMember_flipsThenRotates_inOrder_thenDropsRow() async {
+        let api = FakeMembersApi()
+        let target = UUID()
+        api.members = .success([row("Me", id: UUID(), isAdmin: true), row("Them", id: target)])
+        // The rotator appends "rotate" to the SHARED API op-log so the ordering is provable.
+        let ordered = FakeRotator(onRotate: { api.opsAppendRotate() })
+        let m = model(selfID: UUID(), viewerIsAdmin: true, api: api, rotator: ordered)
+        await m.load()
+
+        await m.removeMember(target)
+
+        XCTAssertEqual(api.removed, [target], "the state flip ran")
+        XCTAssertEqual(ordered.rotations.map(\.removedAccountID), [target],
+                       "the rotation ran and was handed the removed account")
+        XCTAssertEqual(api.ops, ["remove", "rotate"], "FLIP first, ROTATE second — never the reverse")
+        XCTAssertNil(m.removeFailure)
+        guard case .loaded(let members) = m.state else { return XCTFail("expected loaded") }
+        XCTAssertFalse(members.contains { $0.accountID == target }, "the removed row is dropped only after both halves land")
+    }
+
+    /// A failed FLIP fails loud and rotates NOTHING — the member is untouched and stays in the list.
+    func test_removeMember_flipFails_failsLoud_doesNotRotate_keepsRow() async {
+        let api = FakeMembersApi()
+        let target = UUID()
+        api.members = .success([row("Them", id: target)])
+        api.removeResult = .failure(URLError(.timedOut))
+        let rotator = FakeRotator()
+        let m = model(selfID: UUID(), viewerIsAdmin: true, api: api, rotator: rotator)
+        await m.load()
+
+        await m.removeMember(target)
+
+        XCTAssertNotNil(m.removeFailure, "a failed flip fails loud")
+        XCTAssertTrue(rotator.rotations.isEmpty, "no rotation when the flip itself failed")
+        guard case .loaded(let members) = m.state else { return XCTFail("expected loaded") }
+        XCTAssertTrue(members.contains { $0.accountID == target }, "the row stays — the removal didn't take")
+    }
+
+    /// The dangerous in-between: the flip SUCCEEDS but the ROTATION fails — the member is out of the
+    /// roster but still holds the live key. We fail loud distinctly and KEEP the row (the removal
+    /// didn't fully take; the server's needs-rotation stamp + a retry complete it).
+    func test_removeMember_rotationFails_failsLoud_keepsRow() async {
+        let api = FakeMembersApi()
+        let target = UUID()
+        api.members = .success([row("Them", id: target)])
+        let rotator = FakeRotator()
+        rotator.result = .failure(CryptoCore.NoCurrentGroupKeyError(clickID: UUID()))
+        let m = model(selfID: UUID(), viewerIsAdmin: true, api: api, rotator: rotator)
+        await m.load()
+
+        await m.removeMember(target)
+
+        XCTAssertEqual(api.removed, [target], "the flip did land")
+        XCTAssertEqual(rotator.rotations.count, 1, "the rotation was attempted")
+        XCTAssertNotNil(m.removeFailure, "an incomplete revocation fails loud")
+        guard case .loaded(let members) = m.state else { return XCTFail("expected loaded") }
+        XCTAssertTrue(members.contains { $0.accountID == target },
+                      "the row stays — revocation is incomplete until the re-key lands")
+    }
+
+    /// A non-admin viewer has no remove affordance — `removeMember` is a no-op (neither seam is hit).
+    func test_removeMember_nonAdminViewer_isNoOp() async {
+        let api = FakeMembersApi()
+        let target = UUID()
+        api.members = .success([row("Them", id: target)])
+        let rotator = FakeRotator()
+        let m = model(selfID: UUID(), viewerIsAdmin: false, api: api, rotator: rotator)
+        await m.load()
+
+        await m.removeMember(target)
+
+        XCTAssertTrue(api.removed.isEmpty, "a non-admin never calls remove_member")
+        XCTAssertTrue(rotator.rotations.isEmpty, "a non-admin never rotates")
+    }
+
+    /// The viewer can never remove their OWN row from this surface (an accidental self-lockout).
+    func test_removeMember_refusesSelfRemove() async {
+        let api = FakeMembersApi()
+        let me = UUID()
+        api.members = .success([row("Me", id: me, isAdmin: true)])
+        let rotator = FakeRotator()
+        let m = model(selfID: me, viewerIsAdmin: true, api: api, rotator: rotator)
+        await m.load()
+
+        await m.removeMember(me)
+
+        XCTAssertTrue(api.removed.isEmpty, "the viewer can't remove themselves here")
+        XCTAssertTrue(rotator.rotations.isEmpty)
     }
 }

@@ -61,10 +61,17 @@ final class StoragePortGroupTests: XCTestCase {
         let clickID = UUID()
         let member = GroupKeyMemberWrap(accountID: UUID(), wrappedGroupKey: Data([0xAA]))
         let rewrap = GroupRewrappedContentKey(personID: UUID(), wrappedContentKey: Data([0xBB, 0xCC]))
+        let memberNameAccount = UUID()
+        let removed = UUID()
+        let reseals = GroupNameReSeals(
+            clickNameCiphertext: Data([0xDD, 0xEE]),
+            members: [MemberNameReSealEntry(accountID: memberNameAccount,
+                                            nameCiphertext: Data([0xF0, 0xF1]), nameVersion: 5)])
 
         _ = try await port.rotateGroupKey(
             clickID: clickID, expectedVersion: 3, newVersion: 4,
-            memberWraps: [member], rewrappedContentKeys: [rewrap])
+            memberWraps: [member], rewrappedContentKeys: [rewrap],
+            nameReseals: reseals, removedAccountID: removed)
 
         let call = try XCTUnwrap(mock.rotationCalls.first)
         XCTAssertEqual(call.clickID, clickID)
@@ -76,6 +83,13 @@ final class StoragePortGroupTests: XCTestCase {
         XCTAssertEqual(call.rewrappedContentKeys.count, 1)
         XCTAssertEqual(call.rewrappedContentKeys[0].personID, rewrap.personID)
         XCTAssertEqual(Data(base64Encoded: call.rewrappedContentKeys[0].wrappedContentKeyBase64), rewrap.wrappedContentKey)
+        // The re-seal payload + removed account translate through the port byte-for-byte (§9.6).
+        XCTAssertEqual(call.removedAccountID, removed, "the removed account is carried for the wrap-delete")
+        XCTAssertEqual(Data(base64Encoded: call.nameReseals.clickNameCiphertextBase64 ?? ""), Data([0xDD, 0xEE]))
+        XCTAssertEqual(call.nameReseals.members.count, 1)
+        XCTAssertEqual(call.nameReseals.members[0].accountID, memberNameAccount)
+        XCTAssertEqual(call.nameReseals.members[0].nameVersion, 5)
+        XCTAssertEqual(Data(base64Encoded: call.nameReseals.members[0].nameCiphertextBase64), Data([0xF0, 0xF1]))
     }
 
     // MARK: - fetch round-trips: opaque rows decode to Data byte-for-byte (§7.3)

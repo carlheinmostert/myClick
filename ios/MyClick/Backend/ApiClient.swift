@@ -477,17 +477,21 @@ final class ApiClient {
         )
     }
 
-    /// Rotate a Click's group key with optimistic concurrency on `expectedVersion`
-    /// (PROTOCOL.md §6.5). Admin-gated. Installs `newVersion`, stores each member's new
-    /// wrap, and carries over any re-wrapped roster content keys. Returns the new
-    /// group-key-version id.
+    /// Rotate a Click's group key on a membership change with optimistic concurrency on
+    /// `expectedVersion` (PROTOCOL.md §6.4/§6.5/§9; migration 0031). Admin-gated, atomic. Installs
+    /// `newVersion`, stores each REMAINING member's new wrap, carries over the re-wrapped roster
+    /// content keys, re-seals the group-key-sealed PII (Click name + member names) under the new
+    /// version, revokes live invites, and deletes `removedAccountID`'s old wraps. Returns the new
+    /// group-key-version id. All crypto is done on the admin device; this carries only ciphertext.
     @discardableResult
     func rotateGroupKey(
         clickID: UUID,
         expectedVersion: Int,
         newVersion: Int,
         memberWraps: [MemberWrap],
-        rewrappedContentKeys: [RewrappedContentKey] = []
+        rewrappedContentKeys: [RewrappedContentKey] = [],
+        nameReseals: GroupNameReseals = GroupNameReseals(),
+        removedAccountID: UUID? = nil
     ) async throws -> UUID {
         try await callReturning(
             "rotate_group_key",
@@ -496,9 +500,20 @@ final class ApiClient {
                 expectedVersion: expectedVersion,
                 newVersion: newVersion,
                 memberWraps: memberWraps,
-                rewrappedContentKeys: rewrappedContentKeys
+                rewrappedContentKeys: rewrappedContentKeys,
+                nameReseals: nameReseals,
+                removedAccountID: removedAccountID
             )
         )
+    }
+
+    /// Fetch the admin device's pre-rotation re-seal inputs (migration 0031): the Click name
+    /// ciphertext + each active member's account_id, identity public key, and member-name
+    /// ciphertext/version — all opaque base64 — so the admin re-seals every group-key-sealed name
+    /// under the new version. Admin-gated server-side (a non-admin gets an empty list). A
+    /// table-returning RPC.
+    func fetchRotationReSealInputs(clickID: UUID) async throws -> [RotationReSealInputRow] {
+        try await callTable("fetch_rotation_reseal_inputs", params: FetchClickParams(clickID: clickID))
     }
 
     /// Fetch an account's identity public key (the wrap target; public by construction).
