@@ -306,18 +306,30 @@ final class ApiClient {
     }
 
     /// Propose a co-guardian for a person (the propose half of a two-sided grant).
-    /// Guardian-gated.
-    func proposeGuardian(personID: UUID, accountID: UUID) async throws {
+    /// Guardian-gated: only an existing guardian of the person may propose. Writes
+    /// a durable pending proposal naming `proposedAccountID` (migration 0030).
+    func proposeGuardian(personID: UUID, proposedAccountID: UUID) async throws {
         try await callVoid(
             "propose_guardian",
-            params: ProposeGuardianParams(personID: personID, accountID: accountID)
+            params: ProposeGuardianParams(personID: personID, proposedAccountID: proposedAccountID)
         )
     }
 
     /// Accept a co-guardian invitation for oneself (the accept half). Mints the
-    /// guardianship row.
+    /// guardianship row ONLY if the caller is the named `proposedAccountID` of a
+    /// live proposal for this person; otherwise the server fails loud and mints
+    /// nothing (migration 0030 — server-enforced two-sided consent).
     func acceptGuardian(personID: UUID) async throws {
         try await callVoid("accept_guardian", params: AcceptGuardianParams(personID: personID))
+    }
+
+    /// Withdraw a pending co-guardian proposal. Guardian-gated, idempotent
+    /// (migration 0030).
+    func revokeGuardianProposal(personID: UUID, proposedAccountID: UUID) async throws {
+        try await callVoid(
+            "revoke_guardian_proposal",
+            params: RevokeGuardianProposalParams(personID: personID, proposedAccountID: proposedAccountID)
+        )
     }
 
     /// Hand a person's primary guardianship to another account. Guardian-gated.

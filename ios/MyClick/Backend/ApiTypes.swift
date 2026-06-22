@@ -741,12 +741,15 @@ struct UpdatePersonParams: Encodable, Sendable {
 
 struct ProposeGuardianParams: Encodable, Sendable {
     var personID: UUID
-    /// The account being invited to co-guardian the person. Half of a two-sided grant.
-    var accountID: UUID
+    /// The account being invited to co-guardian the person. Half of a two-sided
+    /// grant: `propose_guardian` writes a durable pending proposal naming this
+    /// account; `accept_guardian` only mints the guardianship if THIS account is
+    /// the one that accepts (migration 0030 — server-enforced two-sided consent).
+    var proposedAccountID: UUID
 
     enum CodingKeys: String, CodingKey {
         case personID = "p_person_id"
-        case accountID = "p_account_id"
+        case proposedAccountID = "p_proposed_account_id"
     }
 }
 
@@ -755,6 +758,17 @@ struct AcceptGuardianParams: Encodable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case personID = "p_person_id"
+    }
+}
+
+struct RevokeGuardianProposalParams: Encodable, Sendable {
+    var personID: UUID
+    /// The proposed co-guardian whose pending proposal is being withdrawn.
+    var proposedAccountID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+        case proposedAccountID = "p_proposed_account_id"
     }
 }
 
