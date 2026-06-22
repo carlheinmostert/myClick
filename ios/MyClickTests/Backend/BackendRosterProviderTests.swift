@@ -242,6 +242,43 @@ final class BackendRosterProviderTests: XCTestCase {
         XCTAssertEqual(Set(contributing.map(\.name)), ["My family", "Greenfield 3B"])
     }
 
+    /// THE "RECOGNISING HERE" REGRESSION END-TO-END (the Lauren bug): a person opted into TWO applicable
+    /// Clicks with the SAME template and NOBODY else still credits BOTH Clicks in `contributing`, while the
+    /// roster the matcher consumes holds EXACTLY ONE person for that id. Before the fix the older Click won
+    /// her in the de-dup and the other Click contributed only already-seen blobs, so it vanished from the
+    /// chip — confusing the user who correctly expects every Click that contains a recognised person to show.
+    func test_union_samePersonIdenticalTemplateInTwoClicks_bothInChip_oneRosterEntry() async {
+        let family = UUID(), peer = UUID()
+        let lauren = UUID()
+        let template = blob(seed: 1)   // the SAME template through both Clicks (de-dups to one slot)
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [
+                family: .success([lauren: [template]]),
+                peer: .success([lauren: [template]]),
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(family, name: "My family"),
+                                         clickRow(peer, name: "Lauren & Me")]),
+            premises: FakePremises([]),                       // both unrestricted ⇒ both applicable
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [lauren: "Lauren"]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        guard case .ready(let contributing) = snapshot.outcome else {
+            return XCTFail("expected .ready, got \(snapshot.outcome)")
+        }
+        // The matcher roster is de-duped: exactly ONE person, with the single collapsed slot.
+        XCTAssertEqual(snapshot.roster.map(\.id), [lauren], "the matcher roster holds exactly one person id")
+        XCTAssertEqual(snapshot.roster.first { $0.id == lauren }?.captures.count, 1,
+                       "the identical shared slot collapses to one template (no double-count)")
+        // BOTH Clicks appear in 'Recognising here' — each genuinely contains Lauren.
+        XCTAssertEqual(Set(contributing.map(\.clickID)), [family, peer],
+                       "both Clicks contain the recognised person ⇒ both in the contributing chip set")
+        XCTAssertEqual(Set(contributing.map(\.name)), ["My family", "Lauren & Me"])
+    }
+
     /// One Click decrypting + one Click FAILING: the survivor forms the roster, the failure drops out,
     /// and the outcome is `.ready` with ONLY the survivor in the contributing set (per-Click fail-closed).
     func test_union_oneClickFails_survivorStands_failureDropsOut() async {
