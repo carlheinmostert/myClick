@@ -11,11 +11,21 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
 
+    /// The auth session, injected from the app root (same model `onOpenURL` refreshes
+    /// after the magic-link callback). Backs the "Sign in / Account" row below so its
+    /// label tracks the signed-in state without this view holding any session logic.
+    @EnvironmentObject private var session: AuthSessionModel
+
     #if MYCLICK_DEVELOPER
     /// The SAME live `RosterStore` the recognition pipeline reads from (injected from the app root via
     /// `viewfinder.store`), so "Export roster" dumps exactly what is enrolled right now. Dev-only: this
     /// reference exists solely to back the JSON-export affordance below and is compiled out of release.
     let rosterStore: RosterStore
+
+    /// The shared viewfinder model, handed to the dev-only "Accounts (dev)" switcher so a switch can
+    /// refresh the camera roster for the now-active recognition context. Dev-only; compiled out of
+    /// release.
+    let viewfinder: ViewfinderModel
 
     /// Temp-file URL of the most recent export, set when "Export roster" is tapped. Drives the
     /// `ShareLink` so Carl can AirDrop / Save the file. `nil` until the first successful export.
@@ -51,6 +61,34 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            // Account (ships in every build). A reachable entry point to the email magic-link
+            // sign-in flow — it does NOT gate the camera or any local flow (the app opens
+            // straight to the camera with a local roster). The row label tracks the session:
+            // "Account" once signed in, "Sign in" otherwise. Tapping pushes SignInView.
+            Section {
+                NavigationLink {
+                    SignInView(session: session)
+                } label: {
+                    LabeledContent(session.isSignedIn ? "Account" : "Sign in") {
+                        Text(session.isSignedIn ? "Signed in" : "Signed out")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                // Your name (server-blind account display name, migration 0027). Signed-in only —
+                // the name is sealed under the account vault key (self) + each Click group key
+                // (co-members) and written via RPCs that resolve auth.uid(). Inline-editable with a
+                // dashed-underline affordance and a sensible default ("You") — never a blank form, no
+                // Save button (the house rule); it auto-persists on focus-out and seals before any RPC,
+                // so a plaintext name never leaves the device.
+                if let accountID = session.accountID {
+                    YourNameRow(accountID: accountID)
+                }
+            } footer: {
+                Text("Sign in with an email magic link to connect this device to your account. The camera and your local people work without signing in. Your name is end-to-end encrypted — we store it sealed, and only you and the people in your Clicks can read it.")
+            }
+            .task { await session.refresh() }
+
             // Enrolment (ships in every build — a real end-user setting, not dev tooling).
             Section {
                 // Spoken pose prompts. ON by default: during guided enrolment the on-device voice reads each
@@ -71,7 +109,23 @@ struct SettingsView: View {
             Section {
                 // Build number (issue #71). Moved here off the viewfinder corner (Carl's request) where it
                 // overlapped the Light Table button. Stamped from the git commit count at build time.
-                LabeledContent("Build", value: "\(BuildInfo.number)")
+                //
+                // The backend environment is appended after the build number so a Debug build reads
+                // "NNN · staging" and is never mistaken for production. Debug → staging (carries the
+                // in-progress Clicks migrations); Release → production (see SupabaseConfig). Monochrome,
+                // .secondary, tiny — non-intrusive.
+                LabeledContent("Build") {
+                    Text("\(BuildInfo.number) · \(SupabaseConfig.environmentName)")
+                        .foregroundStyle(.secondary)
+                }
+
+                // Multi-account switcher (dev only). Lets this one phone hold several signed-in
+                // accounts and switch the live one, so the two-user Clicks flow (admit / opt-in /
+                // approve) can be tested on a single device. Each account keeps its own
+                // Secure-Enclave identity key, so a switch genuinely re-keys the principal.
+                NavigationLink("Accounts (dev)") {
+                    DevAccountSwitcherView(viewfinder: viewfinder)
+                }
 
                 #if DEBUG
                 // Session peak memory (wave-suspend-detect — the measurement instrument). The highest
@@ -329,4 +383,44 @@ struct SettingsView: View {
     }
     #endif
     #endif
+}
+
+/// The "Your name" inline-editable row in Settings' Account section (server-blind account display
+/// name, migration 0027). Matches the house inline-rename pattern (Click / person rename): a
+/// `TextField` over a `DashedUnderline`, auto-committing on focus-out — no Save button, no blank form
+/// (it seeds a sensible default, "You"). On commit the model seals the name under the vault key (self)
+/// and each Click group key (co-members) and persists locally; a plaintext name never leaves the device.
+private struct YourNameRow: View {
+    @StateObject private var model: ProfileNameModel
+    @FocusState private var focused: Bool
+
+    init(accountID: UUID) {
+        _model = StateObject(wrappedValue: ProfileNameModel(accountID: accountID))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            LabeledContent("Your name") {
+                TextField("Your name", text: $model.name)
+                    .multilineTextAlignment(.trailing)
+                    .focused($focused)
+                    .submitLabel(.done)
+                    .onSubmit { Task { await model.commit() } }
+                    .foregroundStyle(.secondary)
+            }
+            // Dashed-underline affordance (the house inline-editable signal), trailing-aligned to sit
+            // under the field. Subtle — it signals "tap to edit" without colour.
+            DashedUnderline().frame(height: 1)
+            if let saveFailure = model.saveFailure {
+                Text(saveFailure)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
+        // Auto-persist on focus-out (no Save button — the house rule).
+        .onChange(of: focused) { _, isFocused in
+            if !isFocused { Task { await model.commit() } }
+        }
+    }
 }

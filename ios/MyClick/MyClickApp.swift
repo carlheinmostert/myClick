@@ -5,9 +5,184 @@ import RecognitionKit
 struct MyClickApp: App {
     @StateObject private var viewfinder = ViewfinderModel()
     @StateObject private var settings = AppSettings()
+    // The view-facing mirror of the auth session. Injected into the nav stack so the
+    // Settings -> Account view binds to it, and poked by `onOpenURL` (below) after the
+    // magic-link callback so that view flips to signed-in once the round-trip lands.
+    @StateObject private var session = AuthSessionModel()
+
+    #if MYCLICK_DEVELOPER
+    // DEBUG / internal-build multi-account switcher: holds N signed-in accounts on one phone so the
+    // two-user Clicks flow can be tested on a single device. Compiled out of the public App Store
+    // build (ADR-0004). The onOpenURL add-account branch below is the only production-path change,
+    // and it too is gated, so the non-developer onOpenURL is byte-identical to before.
+    @StateObject private var accountSwitcher = DevAccountSwitcher()
+    #endif
+
+    /// A pending Click-invite token captured from a `myclick://join?code=…` deep-link (Plan 3).
+    /// Setting it presents the join sheet over whatever's on screen; cleared when the sheet
+    /// dismisses. Identifiable so it drives `.sheet(item:)`.
+    @State private var pendingJoin: JoinToken?
+
+    /// A one-shot wrapper so a fresh token (even the same value twice) re-presents the sheet. Carries
+    /// the LINK-borne Click name + inviter name (server-blind — the inviter chose to tell the invitee
+    /// out-of-band; they never touch our server), so the join preview can name both in English. Both
+    /// optional: an old token-only link leaves them nil and the preview falls back to its name-free copy.
+    private struct JoinToken: Identifiable {
+        let id = UUID()
+        let value: String
+        let clickName: String?
+        let inviterName: String?
+    }
 
     var body: some Scene {
         WindowGroup {
+            rootView
+                // Catch the magic-link callback. The OS hands us `myclick://login-callback`
+                // (see AuthService.callbackURL + the CFBundleURLTypes scheme in project.yml)
+                // when the user taps the link from their email. We exchange it for a session
+                // off the main actor; on success the stored session makes subsequent RPCs
+                // authenticated and the existing flow proceeds. On failure we fail gracefully
+                // — log and carry on, never crash (no exception-driven control flow).
+                .onOpenURL { url in
+                    // Plan 3 — Click-invite deep-link. A `myclick://join?code=<token>` URL is NOT an
+                    // auth callback: route it to the join sheet and return BEFORE the magic-link path
+                    // below ever sees it. The existing auth Task is left byte-for-byte unchanged — only
+                    // this early guard is added, so the magic-link callback still exchanges as before.
+                    if let ctx = InviteLinks.context(from: url) {
+                        pendingJoin = JoinToken(value: ctx.token,
+                                                clickName: ctx.clickName,
+                                                inviterName: ctx.inviterName)
+                        return
+                    }
+                    Task {
+                        do {
+                            _ = try await Backend.auth.handle(url: url)
+                            #if MYCLICK_DEVELOPER
+                            // DEBUG add-account branch (gated). If the switcher armed an add-account,
+                            // this just-landed session is a NEW held account: mint its own suffixed
+                            // Keychain tags, re-point the crypto core to them, provision under those
+                            // keys, and store it — rather than the normal single-account path below.
+                            // `consumePendingAddAccount()` is one-shot, so when NOT adding this is a
+                            // plain `false` and the code falls through to the exact production path.
+                            if accountSwitcher.consumePendingAddAccount() {
+                                await session.refresh()
+                                await accountSwitcher.finishAddingAccount(session: session, viewfinder: viewfinder)
+                                return
+                            }
+                            #endif
+                            // Success: refresh the published session (flips an open Account
+                            // view to signed-in) AND provision the backend account — the
+                            // Slice-0 step (mint keys + create_account), idempotent and run
+                            // on every sign-in seam. `refreshAndProvision` is @MainActor and
+                            // publishes its in-flight/success/failure state to the session
+                            // model, which SignInView renders.
+                            try await session.refreshAndProvision()
+                            // Slice 3 refresh trigger (sign-in): the account is now provisioned with its
+                            // active Click + held group key, so re-decrypt the backend roster to bring the
+                            // camera's recognition set up to date. Fail-closed — never reads the local roster.
+                            await viewfinder.refreshRoster()
+                        } catch {
+                            // Fail loud: the provisioning failure is already published to
+                            // `session.provisioning` (mapped to a public message in SignInView);
+                            // the handshake/provisioning error is also logged here. Never
+                            // swallowed silently, never crashes the app.
+                            //
+                            // SECURITY: never log `url`. The magic-link callback URL carries the
+                            // Supabase access/refresh tokens in its query — logging it would leak
+                            // live credentials into the device console, Xcode logs, and crash
+                            // reports. Log the error only (the full technical detail goes to the
+                            // private auth log via AuthDiagnostics).
+                            AuthDiagnostics.log.error("magic-link callback / provisioning failed: \(error.localizedDescription, privacy: .private)")
+                        }
+                    }
+                }
+                // Restore the persisted auth session AND bootstrap the crypto (identity + vault
+                // keys) on COLD LAUNCH, so the signed-in account is fully live app-wide before the
+                // user does anything — not only after they open Settings/Sign-in. Without this:
+                //   - session.accountID is nil, so enrolment's backend dual-write silently no-ops; and
+                //   - CryptoCore is unbootstrapped, so enrolment's vault-key sealing throws
+                //     `notBootstrapped` before any embedding is stored (vaultCrypto() requires the
+                //     vault key that bootstrap() loads).
+                // refreshAndProvision is idempotent (createAccount/createClick are; bootstrap
+                // loads-or-mints the keys) and publishes any in-flight/failure state to
+                // session.provisioning. Wrapped so a launch-time failure (e.g. offline) is logged,
+                // never crashes the app.
+                .task {
+                    do {
+                        #if MYCLICK_DEVELOPER
+                        // BUG 1 (the serious one): before the launch-time provision runs, re-point the
+                        // crypto core + local roster at the persisted ACTIVE switcher account. After a
+                        // switch the Supabase SDK persists the (suffixed-tag) account as live, but
+                        // `Backend.crypto` is built on the BARE/legacy tags — so without this the launch
+                        // `refreshAndProvision()` would bootstrap the LEGACY identity key and publish ITS
+                        // pubkey AS the live account (`create_account` overwrites identity_public_key),
+                        // orphaning every group_key_wrap the account holds (id-stub Click names + empty
+                        // recognition roster, failing closed and silent). Re-pointing first makes the
+                        // loaded private key match the pubkey the wraps were made to, so the provision
+                        // republishes the SAME pubkey (a server-side no-op). A no-op for the single
+                        // legacy account, so production is unaffected. It also surfaces a loud diagnostic
+                        // (switcher.lastError) on a confirmed device/server pubkey divergence.
+                        await accountSwitcher.restoreActiveOnLaunch(session: session, viewfinder: viewfinder)
+                        #endif
+                        try await session.refreshAndProvision()
+                        // Slice 3 refresh trigger (cold-launch sign-in): once the restored session is
+                        // provisioned and the crypto is bootstrapped, re-decrypt the backend roster so the
+                        // camera recognises the active Click from launch. The model's own init fetch may have
+                        // run before this completed (landing fail-closed); this catches it up. Fail-closed —
+                        // never reads the local plaintext roster.
+                        await viewfinder.refreshRoster()
+                        // Server-blind member name (migration 0027 / design §7 item 3): now that the
+                        // account is provisioned and the crypto is bootstrapped, reconcile the account's
+                        // stored display name into every Click it is now an ACTIVE member of. This is the
+                        // seam that names a freshly-ADMITTED member to their co-members on their next
+                        // launch (the admin distributes the key at admission but can't seal the member's
+                        // name for them). Idempotent, fail-soft, and a no-op if no name was set.
+                        if let accountID = session.accountID {
+                            await ProfileNameModel.reconcileMemberName(accountID: accountID)
+                            // Server-blind PERSON name backfill (migration 0020): heal any legacy
+                            // owned person whose stored name is still UNENCRYPTED (plaintext at rest,
+                            // NULL ciphertext) by re-sealing the device's local name under the person's
+                            // content key. This is what makes a pre-name-encryption person ("Lauren")
+                            // finally show their name in "Recognised people" / the approvals queue (which
+                            // show ONLY the decrypted ciphertext), not just the Members list. Per-owner:
+                            // it heals only THIS account's own persons (it can't seal another account's).
+                            // Idempotent, fail-soft, off the UI — never blocks launch. Detached so a slow
+                            // network round-trip doesn't hold the launch task's other awaits.
+                            Task.detached {
+                                await Backend.enrolmentWriter.backfillLegacyPersonNames(accountID: accountID)
+                            }
+                        }
+                    }
+                    catch {
+                        AuthDiagnostics.log.error("launch provisioning failed: \(error.localizedDescription, privacy: .private)")
+                    }
+                }
+                // Plan 3 — present the Click-invite join sheet when a `myclick://join?code=…` link
+                // arrives (set by the `onOpenURL` guard above). Attached on the root so it overlays
+                // the camera without disturbing the viewfinder's own NavigationStack. The signed-in
+                // gate is derived live from the shared session, and the session is injected so the
+                // sheet's `.onChange(session.accountID)` reload (and its Sign in sheet) work.
+                .sheet(item: $pendingJoin) { join in
+                    JoinView(model: JoinViewModel(
+                        token: join.value,
+                        // Link-carried, server-blind names so the preview can say "join <Click>,
+                        // invited by <inviter>" without asking the server (which only has the id-stub).
+                        clickName: join.clickName,
+                        inviterName: join.inviterName,
+                        isSignedIn: { session.accountID != nil },
+                        // The joiner's own name to seal as the server-blind pending name (§3.3):
+                        // the signed-in account's stored "Your name" (or the default "You").
+                        displayName: {
+                            guard let accountID = session.accountID else { return AccountProvisioner.defaultDisplayName }
+                            return AppSettings.storedDisplayName(forAccount: accountID) ?? AccountProvisioner.defaultDisplayName
+                        }))
+                        .environmentObject(session)
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var rootView: some View {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-LoupeShapeRepro") {
                 LoupeShapeReproHarness()
@@ -70,17 +245,70 @@ struct MyClickApp: App {
                 // fit, and a placed manual mask's outline + handles can be screenshotted + real-tapped. Gated by
                 // `-LightTableRepro`.
                 LightTableReproHarness()
+            } else if ClicksBrowseRig.isActive {
+                // The Clicks-browse visual rig (Plan 2): mounts the REAL ClicksListView with a fake
+                // ClicksReadApi returning a few sample Clicks, so the list / create / detail screens can
+                // be screenshotted on the camera-less sim (production lacks list_my_clicks). Gated by
+                // `-ClicksBrowseRig`.
+                ClicksBrowseRig()
+            } else if RosterExposureRig.isActive {
+                // The Family-screen person-card EXPOSURE-PILL rig (Clicks UX pass item 4): seeds people
+                // through the real RosterStore and mounts the REAL RosterListView with a fake exposure
+                // read, so the per-person Click pills (in / pending / admin) + the "Only in My Family"
+                // calm state render on the camera-less sim. Gated by `-RosterExposureRig`.
+                RosterExposureRig()
+            } else if JoinRig.isActive {
+                // The Clicks-JOIN visual rig (Plan 3): mounts the REAL JoinView with a fake InvitesApi
+                // returning a sample invite preview + a successful join, so the invite-preview and
+                // joined-confirmation screens render camera-less (production lacks peek_invite/join_click,
+                // which live on the Supabase staging branch). Gated by `-JoinRig`.
+                JoinRig()
+            } else if InviteSectionRig.isActive {
+                // The invite-SECTION visual rig (Plan 3): mounts the REAL ClickDetailView for an admin
+                // Click with an invite token pre-seeded, so the Share + Revoke state renders camera-less
+                // (production lacks the durable-invite migration). Gated by `-InviteSectionRig`.
+                InviteSectionRig()
+            } else if PendingMembersRig.isActive {
+                // The PENDING-MEMBERS admit rig (admit flow): mounts the REAL PendingMembersSection for
+                // an admin Click with two pending accounts seeded, so the admit queue + per-row Admit
+                // renders camera-less and the real distribute-then-admit orchestration runs against
+                // succeeding fakes (production lacks migration 0017). Gated by `-PendingMembersRig`.
+                PendingMembersRig()
+            } else if OptInChildRig.isActive {
+                // The CROSS-CLICK OPT-IN consent rig: mounts the REAL OptInChildView with fake crypto +
+                // opt-in collaborators, so the child picker, consent copy, read-back gate, and Accept
+                // render camera-less and the real recover → opt-in → wrap orchestration runs against
+                // succeeding fakes (the live crypto round-trip needs staging-branch RPCs). Gated by
+                // `-OptInChildRig`.
+                OptInChildRig()
+            } else if OptInApprovalsRig.isActive {
+                // The ADMIN APPROVALS rig: mounts the REAL PendingApprovalsSection for an admin Click
+                // with two named pending opt-ins seeded, so the approvals list + per-row Approve/Reject
+                // renders camera-less and the real approve/reject runs against succeeding fakes. Gated
+                // by `-OptInApprovalsRig`.
+                OptInApprovalsRig()
+            } else if WhoIsInRig.isActive {
+                // The "WHO'S IN" rig (Clicks UX wave-2 #4/#6): mounts the REAL ClickMembersSection +
+                // ClickRecognisedPeopleSection side by side for an admin viewer, seeded by fakes, so the
+                // distinct "Members" (accounts, with rights tags + the admin toggle) and "Recognised
+                // people" (opted-in persons) lists render camera-less (migrations 0027/0028 live on the
+                // Supabase staging branch). Gated by `-WhoIsInRig`.
+                WhoIsInRig()
             } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {
                 // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
                 // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.
                 ShutterFeedbackRig()
+            } else if ClicksPillRig.isActive {
+                // The Clicks-pill visual rig (Clicks UX wave 2): the real viewfinder with a seeded
+                // contributing-Clicks set, so the merged Clicks pill + dropdown are screenshot-able on the
+                // camera-less sim. Pair with `-ClicksPillOpen` / `-ClicksPillEmpty`. Gated by `-ClicksPillRig`.
+                ClicksPillRig()
             } else {
                 mainScene
             }
             #else
             mainScene
             #endif
-        }
     }
 
     @ViewBuilder
@@ -104,5 +332,22 @@ struct MyClickApp: App {
             // Inject app settings into the whole navigation stack so destinations pushed from the toolbar
             // (People -> Enroll) can read the gated developer readout flag via @EnvironmentObject.
             .environmentObject(settings)
+            // Inject the auth session so Settings -> Account (SignInView) binds to the same model the
+            // onOpenURL magic-link handler refreshes — the view flips signed-in after the callback.
+            .environmentObject(session)
+            // DEBUG only: inject the multi-account switcher so Settings -> Developer -> Accounts (dev)
+            // binds to the same store the onOpenURL add-account branch drives. Compiled out of the
+            // public build along with the rest of the switcher, so the App Store binary is unaffected.
+            .injectDevAccountSwitcher(devAccountSwitcher)
+    }
+
+    /// The shared switcher in a developer build, `nil` otherwise. Read by the gated
+    /// `injectDevAccountSwitcher` modifier below; the whole surface vanishes from the public build.
+    private var devAccountSwitcher: DevAccountSwitcherRef? {
+        #if MYCLICK_DEVELOPER
+        DevAccountSwitcherRef(accountSwitcher)
+        #else
+        nil
+        #endif
     }
 }

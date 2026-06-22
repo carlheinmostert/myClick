@@ -6,11 +6,70 @@ struct RosterListView: View {
     let store: RosterStore
     let pipeline: RecognitionPipeline
     let onChange: () -> Void
+    /// A change-stamp from the owner (`ViewfinderModel.localRosterGeneration`) that bumps whenever the
+    /// shared local roster FILE is re-pointed under this view — the DEBUG multi-account switcher
+    /// swapping the active account (BUG 2). The list re-reads `store.all()` on every change so a switch
+    /// shows the NEW account's people at once, never the previous account's for several seconds. In a
+    /// production / single-account build this never changes (default 0), so the list behaves exactly as
+    /// before — it reloads only on `.onAppear`.
+    let rosterGeneration: Int
     @State private var people: [EnrolledPerson] = []
+
+    /// The per-(person, Click) exposure rows that drive each person card's Click pills (Clicks UX
+    /// pass item 4). Loaded on appear; fail-soft (a blip leaves the pills absent, never blanks the
+    /// roster). Injectable for the previews / rigs.
+    @StateObject private var exposure: PeopleExposureModel
+
+    @MainActor
+    init(store: RosterStore,
+         pipeline: RecognitionPipeline,
+         enrolmentWriter: EnrolmentBackendWriter = Backend.enrolmentWriter,
+         exposure: PeopleExposureModel? = nil,
+         rosterGeneration: Int = 0,
+         onChange: @escaping () -> Void) {
+        self.store = store
+        self.pipeline = pipeline
+        self.enrolmentWriter = enrolmentWriter
+        _exposure = StateObject(wrappedValue: exposure ?? PeopleExposureModel())
+        self.rosterGeneration = rosterGeneration
+        self.onChange = onChange
+    }
 
     // Settings carry the persisted `acknowledgedResponsibilityVersion`. Injected as an EnvironmentObject by
     // the app root over the whole navigation stack, so this pushed destination can read and update it.
     @EnvironmentObject private var settings: AppSettings
+
+    // The signed-in auth session, injected at the app root over the whole nav stack. Read for the
+    // account id the Slice-2 dual-write opts the enrolled person in under (the family-Click admin).
+    @EnvironmentObject private var session: AuthSessionModel
+
+    // The Slice-2 backend dual-write: when a person is enrolled, ALSO write their embeddings to the
+    // backend as E2EE ciphertext and opt them into the active Click. Additive to the local-roster
+    // write below (the camera keeps reading the local roster this slice). Defaults to the shared
+    // `Backend.enrolmentWriter`; injectable for previews/tests.
+    let enrolmentWriter: EnrolmentBackendWriter
+
+    // "Saved securely to your Click" confirmation, shown briefly after a successful backend write.
+    @State private var savedToClickConfirmation = false
+    // A FAILED backend dual-write, surfaced LOUDLY (never swallowed): a curated, public-facing
+    // message via AuthDiagnostics; the full technical error is logged privately. nil = no failure.
+    @State private var backendWriteFailure: String?
+
+    // MARK: - Slice 4: one-time local-roster import state
+
+    // The honest confirm before the ONE-TIME import of this device's legacy local people into the active
+    // Click. Driven by the explicit affordance below; runs the (idempotent) importer on confirm.
+    @State private var showImportConfirm = false
+    // The aggregated result line shown after a run ("Added X · Y already in your Click · couldn't add Z").
+    // nil = no result pending. Founder voice; fail-loud (a failed person is named with its reason).
+    @State private var importResultLine: String?
+    // True while the one-time import is running, so the affordance shows progress and a re-tap can't fire
+    // two concurrent runs.
+    @State private var importing = false
+    // The local people count captured when the screen appeared / reloaded — the import SOURCE size, the
+    // live N the affordance shows. Read from RosterStore.all() (the local roster is NOT retired; it is the
+    // additive import source). Recomputed in `reload()`.
+    @State private var localPeopleCount = 0
 
     // The biometric-responsibility acknowledgment sheet (forced at the first enrol attempt and again on any
     // material wording change). Presented only when the gate fires; on "I understand" we record the version
@@ -40,23 +99,29 @@ struct RosterListView: View {
                         // A pose count gives a little "is this person fully enrolled" reassurance. The
                         // trailing caption is the aggregate capture score (0-100, or "--" when nothing is
                         // scored) — a small neutral quality readout, no colour scale.
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(person.name)
-                                // The total carries the headline reassurance; the per-set breakdown below it
-                                // makes a base + glasses person read as the full count (the flat total alone
-                                // hid that the variant pass landed — base 10 + reading glasses 10 = 20).
-                                Text("^[\(person.captures.count) capture](inflect: true) on file")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                if PersonCardModel.showsBreakdown(person) {
-                                    Text(PersonCardModel.captureBreakdown(person))
-                                        .font(.caption2).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(person.name)
+                                    // The total carries the headline reassurance; the per-set breakdown below it
+                                    // makes a base + glasses person read as the full count (the flat total alone
+                                    // hid that the variant pass landed — base 10 + reading glasses 10 = 20).
+                                    Text("^[\(person.captures.count) capture](inflect: true) on file")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    if PersonCardModel.showsBreakdown(person) {
+                                        Text(PersonCardModel.captureBreakdown(person))
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                    }
                                 }
+                                Spacer()
+                                Text("score \(Self.aggregateScoreLabel(person))")
+                                    .font(.caption).monospacedDigit()
+                                    .foregroundStyle(.secondary)
                             }
-                            Spacer()
-                            Text("score \(Self.aggregateScoreLabel(person))")
-                                .font(.caption).monospacedDigit()
-                                .foregroundStyle(.secondary)
+                            // Item 4: which REAL Clicks this person is opted into (in / pending), with an
+                            // admin marker on Clicks I administer. A calm "Only in My Family" when they're in
+                            // none. No pill for the hidden family Click (the exposure read excludes it).
+                            clickExposurePills(forPerson: person.id)
                         }
                     }
                     .contextMenu {
@@ -94,6 +159,31 @@ struct RosterListView: View {
                 }
             }
 
+            // ONE-TIME local-roster import (Slice 4). Shown ONLY when this device has legacy people enrolled
+            // locally, the account is signed in WITH an active Click, and the import hasn't already been run
+            // for this account. The local roster is NOT retired — this is the ADDITIVE bridge that pushes
+            // those people into the Click as E2EE ciphertext via the idempotent backend writer, so the
+            // camera (which recognises ONLY from the decrypted backend roster) can see them. Explicit and
+            // one-time (house rule); never auto-runs.
+            if showImportAffordance {
+                Section {
+                    Button {
+                        showImportConfirm = true
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                if importing { ProgressView() }
+                                Text("Bring your saved people into your Click")
+                            }
+                            Text("^[\(localPeopleCount) person](inflect: true) enrolled on this device. They'll be added end-to-end encrypted — the server still can't read them.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(importing)
+                    .accessibilityIdentifier("import-local-roster")
+                }
+            }
+
             // The note persists as a calm standing footer regardless of acknowledgment state. The one-liner
             // is always visible; "Why only family?" expands it inline to the full wording (option C). No
             // colour-coding, no warning styling — plain secondary text in the founder voice (house rule).
@@ -120,8 +210,19 @@ struct RosterListView: View {
                 .listRowBackground(Color.clear)
             }
         }
-        .navigationTitle("People")
+        .navigationTitle("My Family")
         .onAppear(perform: reload)
+        // BUG 2: when the DEBUG switcher re-points the shared local roster to a different account, the
+        // owner bumps `localRosterGeneration`. Re-read promptly so this list reflects the now-active
+        // account at once — no multi-second window showing the previous account's people. A no-op in a
+        // single-account build (the value never changes), and also reloads the exposure pills.
+        .onChange(of: rosterGeneration) { _, _ in
+            reload()
+            Task { await exposure.load() }
+        }
+        // Item 4: load the per-person Click-exposure map for the pills. Fail-soft inside the model —
+        // a blip leaves pills absent (reads as "Only in My Family"), never blanks the roster.
+        .task { await exposure.load() }
         // Programmatic push into enrolment. Driven by `startEnrolment` so the gate can sit in front of the
         // navigation — set true either directly (already acknowledged) or by the sheet's "I understand".
         .navigationDestination(isPresented: $startEnrolment) {
@@ -138,8 +239,16 @@ struct RosterListView: View {
                           }) { person in
                 // Idempotent upsert: enrolment auto-saves on every trigger (leave / completion /
                 // Next), all carrying the same stable id, so repeated commits update one record.
+                // This is the LOCAL half of the Slice-2 DUAL-WRITE — kept unchanged so the camera
+                // keeps recognising from the local roster this slice.
                 try? store.upsert(person)
                 reload()
+                // The BACKEND half: also write the person's embeddings to the backend as E2EE
+                // ciphertext and opt them into the active Click. Fire-and-forget on the main actor's
+                // task — the local roster (and thus the camera) is already updated above, so the
+                // user is never blocked on the network. Fail-loud: a backend/crypto error surfaces a
+                // curated alert, never a silent local-only fallback.
+                writeEnrolledPersonToBackend(person)
             }
         }
         // The forced acknowledgment sheet. A single primary action ("I understand") records the current
@@ -155,11 +264,172 @@ struct RosterListView: View {
                 onCancel: { showResponsibilitySheet = false }
             )
         }
+        // Slice-2 confirmation: a calm, brief "Saved securely to your Click" once the backend
+        // dual-write lands (embeddings sealed + opted into the Click). Plain founder-voice copy,
+        // no colour-coding. An alert keeps it loud-enough-to-notice without a new banner surface.
+        .alert("Saved securely to your Click",
+               isPresented: $savedToClickConfirmation) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Their face stays encrypted — only your Click can recognise them, and the server can't read any of it.")
+        }
+        // Slice-2 fail-loud: a backend/crypto write error is surfaced (curated message), never
+        // swallowed and never a silent local-only fallback. The person is still in the local roster
+        // (the dual-write's local half ran), so the camera keeps working — but we say plainly that
+        // the secure backend copy did NOT save.
+        .alert("Couldn't save to your Click",
+               isPresented: Binding(get: { backendWriteFailure != nil },
+                                    set: { if !$0 { backendWriteFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(backendWriteFailure ?? "")
+        }
+        // Slice 4: the ONE-TIME import's honest confirm. Names plainly what it does and the encryption
+        // promise; the primary action runs the import, Cancel does nothing. Founder voice, no colour.
+        .confirmationDialog("Bring your saved people into your Click?",
+                            isPresented: $showImportConfirm, titleVisibility: .visible) {
+            Button("Add to my Click") { runLocalRosterImport() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("^[\(localPeopleCount) person](inflect: true) enrolled on this device will be added to your Click, end-to-end encrypted. The server still can't read them, and this only needs doing once.")
+        }
+        // Slice 4: the aggregated result, fail-loud. One line names every bucket — added, already present,
+        // and any that failed (with their reason). An alert keeps it loud-enough-to-notice without a new
+        // surface; the done flag is stamped only on a fully-successful run (handled in `runLocalRosterImport`).
+        .alert("Import to your Click",
+               isPresented: Binding(get: { importResultLine != nil },
+                                    set: { if !$0 { importResultLine = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importResultLine ?? "")
+        }
+    }
+
+    /// Whether the one-time local-roster import affordance should appear. ALL must hold: signed in (an
+    /// account to opt people in under), a home (family) Click stamped (somewhere to write — the writer
+    /// throws NoHomeClickError otherwise), at least one person enrolled locally (something to import), and
+    /// the per-account import-done flag NOT yet set (one-time). A partial-failure run leaves the flag unset,
+    /// so the affordance stays until a clean run completes. Computed from live state so it disappears the
+    /// instant a successful import stamps the flag.
+    private var showImportAffordance: Bool {
+        guard let accountID = session.accountID else { return false }
+        guard AppSettings.storedHomeClickID(forAccount: accountID) != nil else { return false }
+        guard localPeopleCount > 0 else { return false }
+        return !AppSettings.hasImportedLocalRoster(forAccount: accountID)
+    }
+
+    /// Run the Slice-4 one-time import: push this device's local people into the active Click via the
+    /// idempotent backend writer, aggregate the outcome, surface it, and — ONLY on a fully-successful run —
+    /// stamp the per-account import-done flag so the affordance never re-appears. Then re-decrypt the
+    /// backend roster so the migrated people show up in recognition. Sequenced only when the account is
+    /// Click-ready; a per-person NoActiveClick/NoHeldGroupKey error is surfaced honestly in the summary,
+    /// never crashes. Fail-loud + aggregated — never the single-person fire-and-forget alert.
+    private func runLocalRosterImport() {
+        guard let accountID = session.accountID, !importing else { return }
+        let people = store.all()                       // the live import source (local roster not retired)
+        guard !people.isEmpty else { return }
+        importing = true
+        Task {
+            let importer = LocalRosterImporter(
+                writer: enrolmentWriter,
+                // Curate every thrown error to a public-facing line (never the raw error, which can name
+                // RPCs / SQL); the full technical error is logged privately by AuthDiagnostics.
+                reason: { AuthDiagnostics.userFacingMessage(for: $0, context: .provisioning) })
+            let summary = await importer.run(people: people,
+                                             accountID: accountID,
+                                             modelVersion: Backend.embedderModelVersion)
+            // Stamp the done flag ONLY when nothing failed — a partial run stays retriable (the writer is
+            // idempotent on person.id, so a retry resends only what didn't land).
+            if summary.allSucceeded {
+                AppSettings.markLocalRosterImported(forAccount: accountID)
+            }
+            await MainActor.run {
+                importResultLine = summary.summaryLine
+                importing = false
+                reload()              // refresh the local count + the affordance visibility
+                // Re-decrypt the backend roster so the just-migrated people appear in recognition (Slice 3
+                // refresh trigger). Kept INSIDE the MainActor.run so the whole completion runs on the main
+                // actor with one isolation story; onChange spawns the refreshRoster Task, so behaviour is
+                // unchanged. Fail-closed throughout; never reads the local plaintext roster for templates.
+                onChange()
+            }
+        }
     }
 
     private func reload() {
         people = store.all()
+        localPeopleCount = people.count
         onChange()
+    }
+
+    /// The BACKEND half of the Slice-2 dual-write: write the just-enrolled person's embeddings to
+    /// the backend as E2EE ciphertext and opt them into the active Click, then surface the "Saved
+    /// securely to your Click" confirmation. The phone owns the person id (migration 0013), so the
+    /// local roster record and the backend records already share one id — there is nothing to
+    /// reconcile after the write. Fail-loud: any backend/crypto error is shown in a curated alert
+    /// (full error logged privately via AuthDiagnostics) — never a silent local-only fallback.
+    ///
+    /// Requires a signed-in account (the family-Click admin the person is opted in under). With no
+    /// session there is no Click to write to, so we skip the backend write silently — NOT a
+    /// swallowed failure but the honest "not signed in yet" state (Slice 1 provisions the Click on
+    /// sign-in; until then enrolment stays local-only and the camera still works).
+    private func writeEnrolledPersonToBackend(_ person: EnrolledPerson) {
+        guard let accountID = session.accountID else { return }
+        Task {
+            do {
+                let result = try await enrolmentWriter.write(
+                    person: person,
+                    accountID: accountID,
+                    modelVersion: Backend.embedderModelVersion)
+                // No id reconciliation: the phone owns the id, so the local roster record and the
+                // backend records already agree on person.id (== result.serverPersonID).
+                //
+                // Sync the CURRENT display name to the server too. `write` stamps the name only on
+                // its fire-once `create_person`, so a name edited on the review screen after the
+                // first save would otherwise never reach the backend (the server, and every other
+                // account, would keep the default mint name). This is idempotent and runs on each
+                // auto-save, so the edited name lands on the next save even though `write`
+                // short-circuited. Fail-soft + logged inside `syncDisplayName` — never blocks
+                // enrolment (the local name is already preserved).
+                await enrolmentWriter.syncDisplayName(personID: result.serverPersonID, displayName: person.name, accountID: accountID)
+                await MainActor.run {
+                    reload()
+                    // Confirm ONCE per session: only the call that actually wrote shows the banner,
+                    // so the repeated auto-saves (review / Next / leave) don't re-flash it.
+                    if result.newlyWritten { savedToClickConfirmation = true }
+                }
+            } catch {
+                // Fail loud — surface a curated message; never swallow, never silently fall back to
+                // local-only without telling the user. The full technical error is logged privately.
+                let message = AuthDiagnostics.userFacingMessage(for: error, context: .provisioning)
+                await MainActor.run { backendWriteFailure = message }
+            }
+        }
+    }
+
+    /// Item 4: the per-person Click-exposure pills. For each REAL Click this person is opted into, a
+    /// pill (in / pending) with an admin marker on the Clicks I administer. When they're in no real
+    /// Click, a calm "Only in My Family" note — they're recognised at home and nowhere shared. No pill
+    /// for the family Click (the exposure read excludes it). The empty note shows only once the read has
+    /// resolved, so it doesn't flash before the first load.
+    @ViewBuilder private func clickExposurePills(forPerson personID: UUID) -> some View {
+        let clicks = exposure.clicks(forPerson: personID)
+        if clicks.isEmpty {
+            if exposure.hasLoaded {
+                ExposureEmptyNote(text: "Only in My Family")
+            }
+        } else {
+            ExposurePillWrap {
+                ForEach(clicks) { row in
+                    // The Click name is E2EE at rest (migration 0023); the model resolves it on-device
+                    // (decrypt under the held group key, else the non-PII placeholder — never a leaked
+                    // real name for a Click the caller isn't a member of).
+                    ExposurePill(label: exposure.clickDisplayName(forClickID: row.clickID),
+                                 status: row.optinState == .approved ? .in : .pending,
+                                 showsAdmin: row.iAdmin)
+                }
+            }
+        }
     }
 
     /// The row's aggregate-score label: the person's mean scored-capture quality rendered as a 0-100
@@ -195,12 +465,21 @@ struct PersonDetailView: View {
     let store: RosterStore
     let pipeline: RecognitionPipeline
     let onChange: () -> Void
+    /// The Slice-2 backend writer — used here ONLY for its `syncDisplayName` seam, so an inline
+    /// rename in this screen reaches the server (and every other account), not just the local
+    /// roster. Defaults to the shared writer; injectable for previews/tests.
+    let enrolmentWriter: EnrolmentBackendWriter
 
     @Environment(\.dismiss) private var dismiss
     // Injected over the same navigation stack as RosterListView (the app root provides it). Read ONLY to gate
     // the developer per-look cohesion readout (#282) behind the "Capture quality readout" toggle; the UI that
     // reads it is itself compiled out of release via MYCLICK_DEVELOPER, so a public build never touches it.
     @EnvironmentObject private var settings: AppSettings
+    // The signed-in auth session, injected at the app root over the whole nav stack (same source as
+    // RosterListView). Read for the account id the biometric re-sync needs when a look is added /
+    // re-captured / removed in this screen — so the changed set reaches the server, not just the
+    // local roster.
+    @EnvironmentObject private var session: AuthSessionModel
     @State private var editedName: String
     @FocusState private var nameFocused: Bool
 
@@ -272,11 +551,13 @@ struct PersonDetailView: View {
     }
 
     init(person: EnrolledPerson, store: RosterStore, pipeline: RecognitionPipeline,
-         onChange: @escaping () -> Void) {
+         onChange: @escaping () -> Void,
+         enrolmentWriter: EnrolmentBackendWriter = Backend.enrolmentWriter) {
         _person = State(initialValue: person)
         self.store = store
         self.pipeline = pipeline
         self.onChange = onChange
+        self.enrolmentWriter = enrolmentWriter
         _editedName = State(initialValue: person.name)
     }
 
@@ -461,6 +742,9 @@ struct PersonDetailView: View {
                 person.captures = updated.captures   // reflect the new count immediately
                 reloadCrops()                        // refresh the gallery's decrypted crops
                 onChange()
+                // A re-captured look changed the biometric set — push the updated templates to the
+                // server so the camera (server-roster-matched) and other accounts use the new look.
+                resyncBiometricsToBackend()
             }
         }
         // The ADD-A-LOOK journey (item 53): the dashed "Add a look" chip starts a scoped recapture of a NEW
@@ -477,6 +761,8 @@ struct PersonDetailView: View {
                 person.captures = updated.captures
                 reloadCrops()
                 onChange()
+                // A new look ADDS templates to the set — push the larger set so recognition uses it.
+                resyncBiometricsToBackend()
             }
         }
         // The expanded look: solo cells show the single stored crop large with its provenance stated
@@ -1130,6 +1416,9 @@ struct PersonDetailView: View {
             reloadCrops()
             seedLookName()
             onChange()
+            // A removed look SHRINKS the set — re-sync so the server drops the removed templates
+            // (reenroll_person clears the slots, the re-store writes only the surviving looks).
+            resyncBiometricsToBackend()
         } catch {
             removeLookFailure = "Nothing was removed — the roster could not be updated. (\(String(describing: error)))"
         }
@@ -1147,6 +1436,8 @@ struct PersonDetailView: View {
             reloadCrops()
             onChange()
             expandedCell = nil
+            // A removed taught capture SHRINKS the set — re-sync so the server drops it too.
+            resyncBiometricsToBackend()
         } catch {
             removeFailure = "Nothing was removed — the roster could not be updated. (\(String(describing: error)))"
         }
@@ -1171,6 +1462,37 @@ struct PersonDetailView: View {
         try? store.rename(person.id, to: trimmed)
         person.name = trimmed
         onChange()
+        // Sync the rename to the server too, so the chosen name reaches every OTHER account (an
+        // admin viewing this opted-in child, the recognition roster) — not just the local roster.
+        // `RosterStore` stays a pure local store; the backend sync lives here in the view layer,
+        // matching where `writeEnrolledPersonToBackend` already does its backend work. Fail-soft +
+        // logged inside `syncDisplayName`; a name-sync hiccup never blocks the local rename, and a
+        // later rename retries it (the RPC is idempotent). The name is sealed under the person's
+        // content key before it leaves the device (E2EE at rest, migration 0020) — no signed-in
+        // account means no Click roster to recover the content key from, so the sync is skipped
+        // (the rename is still preserved locally and retries on the next save once signed in).
+        let personID = person.id
+        guard let accountID = session.accountID else { return }
+        Task { await enrolmentWriter.syncDisplayName(personID: personID, displayName: trimmed, accountID: accountID) }
+    }
+
+    /// Re-sync this person's CURRENT biometric set to the backend after a look changed in this screen
+    /// (a look added, re-captured, or removed). `write` sealed the templates only on the first
+    /// enrolment save, so a look changed afterwards stays local-only and the camera — which matches
+    /// against the SERVER roster — never sees it. This pushes the updated set so the owner's camera and
+    /// every other account use the new looks (the biometric counterpart of `commitName`'s name sync).
+    ///
+    /// Reads the LATEST `person` (the mutation closures update it before calling this). No signed-in
+    /// account means there is no Click to re-sync against, so we skip — the same honest "not signed in
+    /// yet" state `writeEnrolledPersonToBackend` skips on. Fail-soft + logged inside `resyncBiometrics`;
+    /// a re-sync hiccup never blocks the local change, and the next look-change retries it.
+    private func resyncBiometricsToBackend() {
+        guard let accountID = session.accountID else { return }
+        let snapshot = person
+        Task {
+            await enrolmentWriter.resyncBiometrics(
+                person: snapshot, accountID: accountID, modelVersion: Backend.embedderModelVersion)
+        }
     }
 }
 

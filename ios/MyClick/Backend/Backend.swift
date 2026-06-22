@@ -1,5 +1,6 @@
 import Foundation
 import Supabase
+import RecognitionKit
 
 /// The single shared Supabase client, configured from `SupabaseConfig`.
 ///
@@ -24,4 +25,40 @@ enum Backend {
 
     /// The typed RPC gateway. Every app-domain read/write goes through here.
     static let api = ApiClient(client: client)
+
+    /// The owner-path crypto composition root (PROTOCOL.md §3/§4/§10), wired to the real
+    /// RPC-backed Storage Port. This is the one place `CryptoCore` is constructed for app
+    /// code: it mints/loads the Secure-Enclave identity key + iCloud-escrowed vault key and
+    /// pushes only opaque ciphertext across the port (`ApiClientStoragePort` → family-6 RPCs).
+    static let crypto = CryptoCore(storagePort: ApiClientStoragePort(api: api))
+
+    /// Provisions the backend account after sign-in (data-model.md §7.2 + §7.4). Ties
+    /// `crypto.bootstrap()` (mint/load keys, get the identity public key) to
+    /// `api.createAccount(...)` (mint the account row + publish the key), then — Slice 1 —
+    /// `api.createClick(...)` + `GroupKeyService.createAndDistribute(...)` to give the account
+    /// its first family Click with group-key v1 held by self. Both steps are idempotent and
+    /// fail-loud; the home (family) Click id is persisted via `AppSettings` (the v1 idempotency
+    /// bridge + the self-enrolment target — NOT the camera's recognition context).
+    static let provisioner = AccountProvisioner(crypto: crypto, api: api, clickApi: api)
+
+    /// Writes a freshly-enrolled person to the backend as E2EE ciphertext and opts them into
+    /// the account's active Click (Slice 2). The dual-write companion to the local-roster
+    /// `RosterStore.upsert` — `create_person` (canonical id) + `crypto.enrolOwnedPerson` (seal
+    /// + store opaque ciphertext) + opt-in/auto-approve. Reuses the same `crypto` + `api`.
+    static let enrolmentWriter = EnrolmentBackendWriter(crypto: crypto, personApi: api, optInApi: api)
+
+    /// The single shared on-device location resolver for the premises-scoped recognition union
+    /// (recognition-union spec §5). Foreground + camera-active only, *When In Use* only; the
+    /// resolved coordinate NEVER leaves the device. One shared instance so the same coarse fix
+    /// drives every recognition refresh while the camera is the active surface. On the simulator
+    /// (no real GPS) this simply never produces a fix — premises-gated Clicks then fail-closed out,
+    /// which is the expected sim behaviour; the geo decision is sim-tested via the pure evaluator.
+    static let location = CoreLocationProvider()
+
+    /// The embedder model version, as the wire string the family-6 `store_embedding` RPC stamps
+    /// on each template (data-model.md §7.7). Derived from the single source of truth
+    /// (`MobileFaceNetEmbedder.modelVersion`, an Int) so the wire tag and the model can never
+    /// drift apart — bump the Int and this string follows. The matching read path (Slice 3)
+    /// reads it back from the roster ciphertext rows.
+    static let embedderModelVersion = "mfn-v\(MobileFaceNetEmbedder.modelVersion)"
 }

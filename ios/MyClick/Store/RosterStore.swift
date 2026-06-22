@@ -34,7 +34,10 @@ import RecognitionKit
 /// reference to a half-built instance) or from inside a public method's `queue.sync` block. They
 /// must never call back into a public method, which would re-enter `queue.sync` and deadlock.
 final class RosterStore {
-    private let fileURL: URL
+    /// The on-disk roster file. A `var` only so the DEBUG multi-account switcher can re-point it at a
+    /// per-account file (`usePerAccountFile`). Production never re-points it — the single account always
+    /// uses the bare `roster.json` it was minted under, so the production path is byte-identical.
+    private var fileURL: URL
     private let key: SymmetricKey
     private var people: [EnrolledPerson]
 
@@ -124,6 +127,48 @@ final class RosterStore {
         }
     }
 
+    #if MYCLICK_DEVELOPER
+    /// Re-point this store at a PER-ACCOUNT roster file and reload `people` from it — the DEBUG
+    /// multi-account switcher's local-roster isolation seam (mirrors `CryptoCore.repoint` for the
+    /// per-account key material). The single fixed `roster.json` is device-wide, so without this every
+    /// held account would see every other account's locally-enrolled people; this gives each held
+    /// account its OWN file, exactly as each gets its own Keychain key tags.
+    ///
+    /// `fileName` lives in the SAME Application Support directory as the bare `roster.json`. The
+    /// legacy / first account passes the bare `"roster.json"` (so it is byte-identical to production —
+    /// it is never re-pathed in practice, this just makes a switch BACK to it correct); an added
+    /// account passes `"roster-<accountID>.json"`, derived the same way its key tags are.
+    ///
+    /// Reloads `people` from the new file via the same `Self.load` the initialiser uses: a missing
+    /// file is a legitimately-empty roster (a fresh account starts with no local people), and a
+    /// present-but-unreadable file sets `loadFailure` exactly as `init` would, so a switch can never
+    /// clobber a roster it cannot read. The device-wide encryption `key` is reused unchanged
+    /// (acceptable for this on-device dev rig — the partition is the FILE, not the key).
+    ///
+    /// Deliberately does NOT run the §4.8 sidecar reconciliation: the sidecar store is shared
+    /// device-wide and keyed by capture id, and reconciling it against this single account's partial
+    /// roster would crypto-shred every OTHER held account's sidecars (their capture ids look like
+    /// orphans from here). Sidecars stay shared and safe — each account only ever requests its own
+    /// capture ids, which are the only ones in its own roster.
+    func usePerAccountFile(named fileName: String) {
+        queue.sync {
+            let dir = fileURL.deletingLastPathComponent()
+            fileURL = dir.appendingPathComponent(fileName)
+            switch Self.load(from: fileURL, key: key) {
+            case .loaded(let loaded):
+                people = loaded
+                _loadFailure = nil
+            case .empty:
+                people = []
+                _loadFailure = nil
+            case .unreadable(let preservedAt):
+                people = []
+                _loadFailure = UnreadableRosterError(preservedAt: preservedAt)
+            }
+        }
+    }
+    #endif
+
     /// Crypto-shred the sidecars of every capture id present in `before` but absent from `after` — the
     /// single diff every capture-dropping mutation funnels through (ADR-0007's 1:1 lifecycle). Called
     /// AFTER a successful `save()`, never before: shredding first and then failing the save would
@@ -167,6 +212,11 @@ final class RosterStore {
             }
         }
     }
+
+    // NOTE: `reconcilePersonID(from:to:)` was removed when the phone took ownership of the person
+    // id (migration 0013). The backend no longer mints a fresh canonical id, so the local roster
+    // record and the backend records already share one id (the client-generated `EnrolledPerson.id`)
+    // — there is nothing to reconcile after the enrolment write.
 
     func rename(_ id: UUID, to name: String) throws {
         try queue.sync {

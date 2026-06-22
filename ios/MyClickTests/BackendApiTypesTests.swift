@@ -27,14 +27,26 @@ final class BackendApiTypesTests: XCTestCase {
 
     // MARK: - Config pointer
 
-    func test_supabaseConfig_pointsAtStagingBranch() {
-        // The 2d client must point at the staging branch (gjwsgizrruxhviuffhqj) where the
-        // full RPC surface lives, until Carl promotes. If someone swaps the URL to
-        // production prematurely, isStagingBranch flips and this fails loudly.
+    func test_supabaseConfig_selectsEnvironmentByBuildConfiguration() {
+        // The backend pointer is environment-aware (see SupabaseConfig): DEBUG builds talk
+        // to the STAGING branch (gjwsgizrruxhviuffhqj), which carries the in-progress Clicks
+        // migrations ahead of the staging->main gate; Release builds talk to PRODUCTION
+        // (wmfunnzchykqkkeuqmev). The test suite runs under the Debug configuration, so under
+        // #if DEBUG it must see staging, and the #else arm pins the Release contract so a
+        // bad flip fails loudly either way.
+        #if DEBUG
         XCTAssertEqual(SupabaseConfig.url.host, "gjwsgizrruxhviuffhqj.supabase.co")
         XCTAssertTrue(SupabaseConfig.isStagingBranch,
-                      "2d points at the staging branch; flip this + the URL together at promotion")
-        // The publishable key is the modern public key form, never a service-role key.
+                      "DEBUG builds point at the staging branch; isStagingBranch must be true")
+        XCTAssertEqual(SupabaseConfig.environmentName, "staging")
+        #else
+        XCTAssertEqual(SupabaseConfig.url.host, "wmfunnzchykqkkeuqmev.supabase.co")
+        XCTAssertFalse(SupabaseConfig.isStagingBranch,
+                       "Release builds point at production; isStagingBranch must be false")
+        XCTAssertEqual(SupabaseConfig.environmentName, "production")
+        #endif
+        // The publishable key is the modern public key form, never a service-role key —
+        // true in both environments.
         XCTAssertTrue(SupabaseConfig.publishableKey.hasPrefix("sb_publishable_"))
     }
 
@@ -53,26 +65,39 @@ final class BackendApiTypesTests: XCTestCase {
 
     // MARK: - Family 2: person
 
-    func test_createPersonParams_mapsKeysAndEnum() throws {
-        let obj = try jsonObject(CreatePersonParams(displayName: "Lauren", isSelf: true, ageBand: .adult))
-        XCTAssertEqual(obj["p_display_name"] as? String, "Lauren")
+    func test_createPersonParams_mapsKeysAndCiphertext() throws {
+        let id = UUID()
+        // BOTH the display name AND the age band now cross as BASE64 CIPHERTEXT (E2EE at rest,
+        // migrations 0020 + 0025) — never a plaintext p_display_name or a plaintext p_age_band enum.
+        let obj = try jsonObject(CreatePersonParams(
+            id: id, displayNameCiphertextBase64: "Y2lwaGVydGV4dA==", isSelf: true, ageBandCiphertextBase64: "YWdlLWNpcGhlcg=="))
+        // The phone owns the person id (migration 0013): it maps to p_id, the RPC's first param.
+        XCTAssertEqual(obj["p_id"] as? String, id.uuidString)
+        XCTAssertEqual(obj["p_display_name_ciphertext"] as? String, "Y2lwaGVydGV4dA==")
+        // The age band crosses as base64 ciphertext under p_age_band_ciphertext (migration 0025).
+        XCTAssertEqual(obj["p_age_band_ciphertext"] as? String, "YWdlLWNpcGhlcg==")
+        // The plaintext-name key AND the plaintext-enum key must be GONE — neither crosses the wire.
+        XCTAssertNil(obj["p_display_name"], "no plaintext name param — names are E2EE at rest")
+        XCTAssertNil(obj["p_age_band"], "no plaintext age-band enum param — age band is E2EE at rest")
         XCTAssertEqual(obj["p_is_self"] as? Bool, true)
-        // age_band must serialise as the Postgres enum label, not the Swift case name.
-        XCTAssertEqual(obj["p_age_band"] as? String, "adult")
     }
 
     func test_createPersonParams_defaultsMatchRpcDefaults() throws {
-        // create_person defaults: is_self=false, age_band='unknown' (0006).
-        let obj = try jsonObject(CreatePersonParams(displayName: "Kid"))
+        // create_person defaults: is_self=false, age_band_ciphertext nil (omitted) (0025).
+        let obj = try jsonObject(CreatePersonParams(id: UUID(), displayNameCiphertextBase64: "Y2lwaGVy"))
         XCTAssertEqual(obj["p_is_self"] as? Bool, false)
-        XCTAssertEqual(obj["p_age_band"] as? String, "unknown")
+        // A nil age-band ciphertext must be omitted so the RPC defaults it to null (age band unset).
+        XCTAssertNil(obj["p_age_band_ciphertext"], "nil age-band ciphertext must be omitted, not sent as null")
     }
 
     // MARK: - Family 3: click
 
-    func test_createClickParams_categoryEnumLabel() throws {
-        let obj = try jsonObject(CreateClickParams(name: "Greenfield 3B", category: .school))
-        XCTAssertEqual(obj["p_name"] as? String, "Greenfield 3B")
+    func test_createClickParams_mapsCiphertextNameKey_andCategoryEnum() throws {
+        // The Click name is E2EE at rest (migration 0023): the param carries base64 CIPHERTEXT under
+        // `p_name_ciphertext` — never a plaintext name, and never the old `p_name` key.
+        let obj = try jsonObject(CreateClickParams(nameCiphertextBase64: "Y2lwaGVy", category: .school))
+        XCTAssertEqual(obj["p_name_ciphertext"] as? String, "Y2lwaGVy")
+        XCTAssertNil(obj["p_name"], "the legacy plaintext-name key must be gone")
         XCTAssertEqual(obj["p_category"] as? String, "school")
     }
 

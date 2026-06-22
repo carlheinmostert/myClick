@@ -49,17 +49,38 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           "${SRCROOT}/scripts/generate-build-info.sh"
+    # XcodeGen generates the Info.plist from the `properties` below (the source of
+    # truth) into MyClick/Info.plist; that generated file is git-ignored and recreated
+    # by `xcodegen generate`, exactly like the .xcodeproj.
+    #
+    # We OWN the file (GENERATE_INFOPLIST_FILE = NO) rather than letting Xcode
+    # auto-generate it, because the auto-generated path only accepts scalar
+    # INFOPLIST_KEY_* build settings and silently drops array keys like
+    # CFBundleURLTypes — which we need to register the `myclick` URL scheme. The OS
+    # hands magic-link callbacks (`myclick://login-callback`, see
+    # AuthService.callbackURL) back to the app via that scheme, where MyClickApp's
+    # `.onOpenURL` exchanges them for a session. The usage strings and launch screen
+    # (previously INFOPLIST_KEY_* settings) move here as literal plist entries.
+    info:
+      path: MyClick/Info.plist
+      properties:
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSCameraUsageDescription: "MyClick uses the camera to recognise your enrolled people and blur everyone else before a photo is saved."
+        NSMicrophoneUsageDescription: "MyClick uses the microphone only when you switch the mic on to record sound with a video. With the mic muted (the default), other apps' audio keeps playing while the camera is open."
+        NSPhotoLibraryAddUsageDescription: "MyClick saves the obscured photo to your library. The original is never written to disk."
+        NSLocationWhenInUseUsageDescription: "MyClick checks your location only while the camera is open, to know which of your Clicks recognise people here. Your location stays on this device — it is never sent anywhere, logged, or saved with a photo."
+        CFBundleURLTypes:
+          - CFBundleURLName: camera.myclick.ios
+            CFBundleURLSchemes:
+              - myclick
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios
         MARKETING_VERSION: "0.1"
-        GENERATE_INFOPLIST_FILE: YES
+        GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait"
-        INFOPLIST_KEY_NSCameraUsageDescription: "MyClick uses the camera to recognise your enrolled people and blur everyone else before a photo is saved."
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: "MyClick uses the microphone only when you switch the mic on to record sound with a video. With the mic muted (the default), other apps' audio keeps playing while the camera is open."
-        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "MyClick saves the obscured photo to your library. The original is never written to disk."
       configs:
         # MYCLICK_DEVELOPER gates the in-app capture-quality readout (Settings > Developer + the enrolment
         # debug breakdown). It is set for BOTH current configs so Carl's local Debug AND Release device
@@ -84,6 +105,16 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+      configs:
+        # Mirror the MyClick app target's conditions so test files that are themselves gated behind
+        # `#if MYCLICK_DEVELOPER` (e.g. the DEBUG account-switcher tests) are actually COMPILED INTO
+        # the test bundle — otherwise the whole guarded file is dropped and its tests silently never
+        # run. The app's DEBUG-only symbols are still exported regardless; this only affects test
+        # files' own `#if` guards.
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER"
     dependencies:
       - target: MyClick
       - package: RecognitionKit

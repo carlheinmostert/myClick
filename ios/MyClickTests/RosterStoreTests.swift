@@ -190,6 +190,36 @@ final class RosterStoreTests: XCTestCase {
         XCTAssertEqual(s2.all().map(\.name), ["A"])
     }
 
+    #if MYCLICK_DEVELOPER
+    /// BUG 2: `usePerAccountFile` swaps the store to a DIFFERENT account's roster file and re-reads
+    /// `people` from it synchronously, so a switch shows the NEW account's people — never the previous
+    /// account's stale set. Two files in the same directory under the same device key (the dev rig's
+    /// per-account partition is the FILE, not the key); switching between them must flip `all()`.
+    func test_usePerAccountFile_reloadsFromTheNewFile_immediately() throws {
+        let crypto = isolatedCryptoKey()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fileA = dir.appendingPathComponent("roster-A.json")
+        let fileB = dir.appendingPathComponent("roster-B.json")
+
+        // Seed account A's and account B's files with distinct people.
+        let seedA = RosterStore(fileURL: fileA, cryptoKey: crypto)
+        try seedA.add(person("Account A person"))
+        let seedB = RosterStore(fileURL: fileB, cryptoKey: crypto)
+        try seedB.add(person("Account B person"))
+
+        // Start the shared store on A, then re-point to B: `all()` must flip at once (no stale A).
+        let shared = RosterStore(fileURL: fileA, cryptoKey: crypto)
+        XCTAssertEqual(shared.all().map(\.name), ["Account A person"])
+        shared.usePerAccountFile(named: "roster-B.json")
+        XCTAssertEqual(shared.all().map(\.name), ["Account B person"],
+                       "After re-pointing, the store must reflect the NEW account's people immediately — no stale read.")
+        // And back to A is symmetric (a switch BACK shows A again).
+        shared.usePerAccountFile(named: "roster-A.json")
+        XCTAssertEqual(shared.all().map(\.name), ["Account A person"])
+    }
+    #endif
+
     func test_upsert_refusesWhenLoadFailureIsSet_failLoud() throws {
         // The fail-loud guard is preserved: an unreadable-but-present roster must never be clobbered by an
         // upsert. Seal under one key, reopen under a stranger key (loadFailure set), then upsert must throw.
@@ -1036,4 +1066,43 @@ final class RosterStoreTests: XCTestCase {
         var v = [Float](repeating: 0, count: 512); v[0] = 1
         return v
     }
+
+    // MARK: - usePerAccountFile (the DEBUG multi-account switcher's local-roster isolation seam)
+
+    #if MYCLICK_DEVELOPER
+    func test_usePerAccountFile_isolatesPeoplePerFile() throws {
+        // One directory holds both the legacy `roster.json` and a per-account `roster-<id>.json`.
+        // The SAME store instance (the one the camera + People list share) is re-pointed between
+        // them, exactly as the switcher does on an account switch.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let legacyURL = dir.appendingPathComponent("roster.json")
+        let crypto = isolatedCryptoKey()
+        let store = RosterStore(fileURL: legacyURL, cryptoKey: crypto)
+
+        // Legacy account enrols A under the bare file.
+        try store.add(person("A"))
+        XCTAssertEqual(store.all().map(\.name), ["A"])
+
+        // Switch to an added account: its per-account file does not exist yet, so the account starts
+        // with an EMPTY local roster (a fresh account has no local people).
+        let perAccount = "roster-\(UUID().uuidString).json"
+        store.usePerAccountFile(named: perAccount)
+        XCTAssertTrue(store.all().isEmpty, "a fresh added account sees none of the legacy account's people")
+
+        // Added account enrols B; it lands in its own file only.
+        try store.add(person("B"))
+        XCTAssertEqual(store.all().map(\.name), ["B"])
+
+        // Switch BACK to the legacy account: A is restored, B is not visible.
+        store.usePerAccountFile(named: "roster.json")
+        XCTAssertEqual(store.all().map(\.name), ["A"], "the legacy account sees only its own people")
+
+        // Switch forward again: B is restored, A is not visible — the two rosters are isolated.
+        store.usePerAccountFile(named: perAccount)
+        XCTAssertEqual(store.all().map(\.name), ["B"], "the added account sees only its own people")
+
+        try? FileManager.default.removeItem(at: dir)
+    }
+    #endif
 }
