@@ -81,6 +81,10 @@ targets:
         MARKETING_VERSION: "0.1"
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
+        # App icon lives in MyClick/Assets.xcassets/AppIcon.appiconset (single 1024
+        # master, opaque, no alpha). The MyClick folder is already a source path so the
+        # catalog compiles automatically; this names which set is the app icon.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       configs:
         # MYCLICK_DEVELOPER gates the in-app capture-quality readout (Settings > Developer + the enrolment
         # debug breakdown). It is set for BOTH current configs so Carl's local Debug AND Release device
