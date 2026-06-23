@@ -1,6 +1,7 @@
 import CoreImage
 import CoreGraphics
 import Dispatch
+import os
 #if DEBUG
 import Foundation   // NSLock for the DEBUG-only disjoint-slot-write assertion below; not linked in release.
 #endif
@@ -86,6 +87,14 @@ public struct RecognitionEngine {
     private let rotationAngles: [Double]
     private let mergeIoUThreshold: Double
     private let secondaryDetectors: [FaceDetecting]
+
+    /// Observability for the still path's recall passes. The rotation and secondary-detector passes
+    /// are fail-soft (`try?` + silent `return`): a throw there contributes no boxes but never fails the
+    /// capture, so a broken pass silently degrades recall with no trace. These log lines make such a
+    /// drop visible without changing behaviour (the passes stay fail-soft, the still stays fail-closed
+    /// on a tiled throw). `Logger` is `Sendable`/thread-safe, so it is safe to call from inside the
+    /// `concurrentPerform` fan-out. Refs #184.
+    private static let log = Logger(subsystem: "camera.myclick.recognitionkit", category: "engine")
 
     /// Mirrors `CaptureProcessor`'s init defaults so the bench and the app compose the engine
     /// identically.
@@ -206,7 +215,13 @@ public struct RecognitionEngine {
                     // Second detector / dual engine. Runs on the upright full-res frame; fail-soft
                     // (try?) so a bad model contributes nothing.
                     let s = i - secondaryBase
-                    guard let boxes = try? secondaryDetectors[s].detectFaces(in: upright) else { return }
+                    guard let boxes = try? secondaryDetectors[s].detectFaces(in: upright) else {
+                        // Fail-soft (try?): this secondary detector threw and contributes no boxes.
+                        // Behaviour is unchanged (still fail-closed via the tiled pass); log so a broken
+                        // secondary pass is visible as a recall-degrading event rather than silent. Refs #184.
+                        Self.log.error("secondary detect pass failed (index \(s, privacy: .public)); contributing no boxes (recall degraded)")
+                        return
+                    }
                     var out: [FaceBox] = []
                     for b in boxes {
                         let r = b.rect.integral.intersection(CGRect(origin: .zero, size: originalSize))
@@ -218,8 +233,17 @@ public struct RecognitionEngine {
                     // Rotation pass: detect on one in-plane rotation of the FULL frame, map back.
                     let a = i - rotationBase
                     let angle = rotationAngles[a]
-                    guard let rotated = ImageRotation.rotate(upright, degrees: angle, context: Self.rotationContext),
-                          let boxes = try? baseDetector.detectFaces(in: rotated.image) else { return }
+                    // Fail-soft: a rotation failure OR a detector throw on the rotated frame contributes
+                    // no boxes (recall degraded) but never fails the still. Split the guard so the cause
+                    // is distinguishable in logs; behaviour is unchanged. Refs #184.
+                    guard let rotated = ImageRotation.rotate(upright, degrees: angle, context: Self.rotationContext) else {
+                        Self.log.error("rotation pass failed: could not rotate frame by \(angle, privacy: .public)deg; contributing no boxes (recall degraded)")
+                        return
+                    }
+                    guard let boxes = try? baseDetector.detectFaces(in: rotated.image) else {
+                        Self.log.error("rotation pass failed: detect on \(angle, privacy: .public)deg-rotated frame threw; contributing no boxes (recall degraded)")
+                        return
+                    }
                     var out: [FaceBox] = []
                     for b in boxes {
                         let mapped = RotatedBoxMapping.unmap(b.rect, degrees: angle,
