@@ -673,27 +673,50 @@ final class ApiClient {
 
     // MARK: - RPC plumbing
 
+    /// Run an RPC `body` and, on failure, rethrow the underlying error wrapped in an `RpcError`
+    /// that names the RPC. The success path is untouched — `body`'s value is returned byte-for-byte;
+    /// only the error case gains context, so a caller (and a crash report) can tell WHICH RPC failed
+    /// instead of seeing a bare, indistinguishable PostgREST/decoding error.
+    private func wrappingRpcErrors<R>(_ name: String, _ body: () async throws -> R) async throws -> R {
+        do {
+            return try await body()
+        } catch let error as RpcError {
+            // Already annotated (e.g. a nested helper) — don't double-wrap.
+            throw error
+        } catch {
+            throw RpcError(rpc: name, underlying: error)
+        }
+    }
+
     /// Call an RPC that returns a scalar value (uuid / text), decoding it.
     private func callReturning<P: Encodable & Sendable, R: Decodable & Sendable>(
         _ name: String,
         params: P
     ) async throws -> R {
-        try await client.rpc(name, params: params).execute().value
+        try await wrappingRpcErrors(name) {
+            try await client.rpc(name, params: params).execute().value
+        }
     }
 
     /// Call a no-parameter RPC that returns a decoded value (e.g. `export_my_data`).
     private func callReturningNoParams<R: Decodable & Sendable>(_ name: String) async throws -> R {
-        try await client.rpc(name).execute().value
+        try await wrappingRpcErrors(name) {
+            try await client.rpc(name).execute().value
+        }
     }
 
     /// Call an RPC that returns `void`. We `.execute()` and discard the (empty) result.
     private func callVoid<P: Encodable & Sendable>(_ name: String, params: P) async throws {
-        try await client.rpc(name, params: params).execute()
+        try await wrappingRpcErrors(name) {
+            try await client.rpc(name, params: params).execute()
+        }
     }
 
     /// Call a no-parameter RPC that returns `void`.
     private func callVoidNoParams(_ name: String) async throws {
-        try await client.rpc(name).execute()
+        try await wrappingRpcErrors(name) {
+            try await client.rpc(name).execute()
+        }
     }
 
     /// Call a table-returning RPC, decoding the rows into `[R]`.
@@ -701,12 +724,41 @@ final class ApiClient {
         _ name: String,
         params: P
     ) async throws -> [R] {
-        try await client.rpc(name, params: params).execute().value
+        try await wrappingRpcErrors(name) {
+            try await client.rpc(name, params: params).execute().value
+        }
     }
 
     /// Call a no-parameter table-returning RPC (e.g. `list_my_clicks`), decoding the rows.
     private func callTableNoParams<R: Decodable & Sendable>(_ name: String) async throws -> [R] {
-        try await client.rpc(name).execute().value
+        try await wrappingRpcErrors(name) {
+            try await client.rpc(name).execute().value
+        }
+    }
+}
+
+// MARK: - RpcError
+
+/// An error from a backend RPC call, annotated with the failing RPC's name.
+///
+/// `ApiClient`'s plumbing rethrows the raw Supabase/PostgREST/decoding error wrapped in this type so a
+/// caller — and an Apple-native crash report (CLAUDE.md: no third-party crash reporters) — can tell WHICH
+/// RPC failed. The original error is preserved in `underlying`, so a caller that needs the specific
+/// failure can still match on `error.underlying`.
+struct RpcError: Error {
+    /// The name of the `SECURITY DEFINER` RPC that failed (e.g. `"create_account"`).
+    let rpc: String
+    /// The raw error the Supabase client threw (a PostgREST error, a decoding error, a transport error…).
+    let underlying: Error
+}
+
+extension RpcError: CustomStringConvertible {
+    var description: String { "RPC \(rpc) failed: \(underlying)" }
+}
+
+extension RpcError: LocalizedError {
+    var errorDescription: String? {
+        (underlying as? LocalizedError)?.errorDescription ?? "RPC \(rpc) failed: \(underlying.localizedDescription)"
     }
 }
 
