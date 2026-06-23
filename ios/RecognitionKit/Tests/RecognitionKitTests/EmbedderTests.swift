@@ -57,4 +57,31 @@ final class EmbedderTests: XCTestCase {
         let e2 = try embedFace("personA_1")
         XCTAssertEqual(e1.cosineSimilarity(to: e2), 1.0, accuracy: 1e-4)
     }
+
+    // MARK: - Fail-closed on blob size mismatch (Refs #174)
+
+    /// A mismatched-length blob pair must NOT return NaN (which compares false
+    /// against any threshold and silently flips a keep/blur decision). It must
+    /// return the lowest similarity so the pair is treated as a non-match.
+    func test_cosineSimilarity_sizeMismatch_failsClosedNotNaN() {
+        let valid = Data(count: MobileFaceNetEmbedder.embeddingByteLength)
+        let shortBlob = Data(count: MobileFaceNetEmbedder.embeddingByteLength - 4)
+
+        let s = MobileFaceNetEmbedder.cosineSimilarity(valid, shortBlob)
+        XCTAssertFalse(s.isNaN, "size mismatch must not yield NaN")
+        XCTAssertEqual(s, -1.0, "size mismatch must fail closed to the lowest similarity")
+
+        // Both orderings, and an empty blob, must behave the same.
+        XCTAssertEqual(MobileFaceNetEmbedder.cosineSimilarity(shortBlob, valid), -1.0)
+        XCTAssertEqual(MobileFaceNetEmbedder.cosineSimilarity(valid, Data()), -1.0)
+    }
+
+    /// A mismatched similarity must fall below any plausible match threshold,
+    /// so the keep/blur decision lands on "obscure".
+    func test_cosineSimilarity_sizeMismatch_belowMatchThreshold() {
+        let valid = Data(count: MobileFaceNetEmbedder.embeddingByteLength)
+        let longBlob = Data(count: MobileFaceNetEmbedder.embeddingByteLength + 4)
+        let s = MobileFaceNetEmbedder.cosineSimilarity(valid, longBlob)
+        XCTAssertLessThan(s, Matcher.defaultThreshold, "mismatch must fail the match threshold")
+    }
 }
