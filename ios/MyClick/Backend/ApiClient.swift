@@ -340,6 +340,46 @@ final class ApiClient {
         )
     }
 
+    // MARK: - Family 2 remainder: Click-scoped co-guardianship requests (#339, backend PR #391)
+
+    /// Ask to co-guardian an EXISTING child record (the second-guardian path for the duplicate-child
+    /// case, #339). Gated server-side: the caller must be a member of `clickID` AND the child must be
+    /// opted into that Click — so the request only ever fires off the on-device, Click-scoped duplicate
+    /// match, and the "already enrolled?" knowledge never crosses the Click boundary. Returns the
+    /// request id, or `nil` when the caller is ALREADY a guardian of the child (no request minted — the
+    /// server short-circuits the no-op). Idempotent: a repeated ask returns the existing pending request.
+    @discardableResult
+    func requestGuardianship(personID: UUID, clickID: UUID) async throws -> UUID? {
+        try await client.rpc(
+            "request_guardianship",
+            params: RequestGuardianshipParams(personID: personID, clickID: clickID)
+        ).execute().value
+    }
+
+    /// The canonical guardian's inbox: the pending co-guardianship requests for children they guard
+    /// (`list_guardianship_requests_for_me`). Guardianship-gated server-side — a caller who guards no
+    /// child with a pending request gets an empty list. A no-parameter table-returning RPC.
+    func listGuardianshipRequestsForMe() async throws -> [GuardianshipRequestRow] {
+        try await callTableNoParams("list_guardianship_requests_for_me")
+    }
+
+    /// Grant co-guardianship to the requester (`accept_guardianship_request`). The requester becomes a
+    /// co-guardian of the EXISTING record — same effect as `accept_guardian`, riding the existing key
+    /// distribution server-side, so no duplicate Person record is ever minted. Canonical-guardian-gated.
+    func acceptGuardianshipRequest(requestID: UUID) async throws {
+        try await callVoid(
+            "accept_guardianship_request",
+            params: AcceptGuardianshipRequestParams(requestID: requestID))
+    }
+
+    /// Decline a pending co-guardianship request (`decline_guardianship_request`). The requester is NOT
+    /// added; the request is closed. Canonical-guardian-gated.
+    func declineGuardianshipRequest(requestID: UUID) async throws {
+        try await callVoid(
+            "decline_guardianship_request",
+            params: DeclineGuardianshipRequestParams(requestID: requestID))
+    }
+
     /// Pause (or record the reason for pausing) a person's biometric processing.
     /// Guardian-gated.
     func setBiometricPause(personID: UUID, reason: String? = nil) async throws {
