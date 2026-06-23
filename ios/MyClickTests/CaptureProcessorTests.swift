@@ -12,6 +12,30 @@ private struct NoFacePipeline: RecognitionPipeline {
     }
 }
 
+/// A pipeline whose `match` is FAKED with a fixed cosine score and a threshold, so the embed -> match
+/// keep/obscure decision can be exercised deterministically without a real CoreML embedder or model.
+/// Detection still goes through the injected detectors (the still path never calls `pipeline.detectFaces`),
+/// so a box is delivered to the engine via a `FakeSecondaryDetector`; `embed` returns a throwaway vector
+/// (the crop always succeeds via the square-margin fallback on an in-bounds box) and `match` reports
+/// `isMatch = similarity >= threshold` against the FIRST roster person. This isolates the one thing under
+/// test — that a match surfaces a KEPT, named face and a non-match surfaces a hidden (obscured) one, and
+/// that the keep/obscure verdict flips exactly at the threshold boundary.
+private struct MatchingPipeline: RecognitionPipeline {
+    /// The cosine score `match` reports for every probe — set above/below/at the threshold per test.
+    let similarity: Double
+    /// The match threshold; `isMatch` is `similarity >= threshold` (Matcher's own gate is `>=`).
+    let threshold: Double
+
+    func detectFaces(in image: CGImage) -> [FaceBox] { [] }   // unused on the still path
+    func embed(face: CGImage) throws -> Embedding { Embedding(values: Array(repeating: 1, count: 512)) }
+    func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
+        let person = roster.first
+        let isMatch = person != nil && similarity >= threshold
+        return MatchResult(person: isMatch ? person : nil, similarity: similarity, isMatch: isMatch,
+                           bestPerson: person, bestScore: similarity)
+    }
+}
+
 /// A body detector that returns a fixed set of body rects regardless of the image — lets the head
 /// fallback be exercised deterministically without Vision/hardware.
 private struct FakeBodyDetector: HumanBodyDetecting {
@@ -175,6 +199,82 @@ final class CaptureProcessorTests: XCTestCase {
         XCTAssertTrue(proc.secondaryDetectors.isEmpty, "default must be Vision-only (no secondaries)")
         let item = proc.process(solid(), roster: [])
         XCTAssertEqual(item?.faces.count, 0, "no secondary detectors -> identical to before")
+    }
+
+    // MARK: - Embed-and-match: recognised KEPT / stranger OBSCURED
+
+    /// A one-person roster. The embedding is a throwaway (the `MatchingPipeline` decides the verdict
+    /// from its fixed score, not by actually comparing vectors), so its contents don't matter — only
+    /// that the roster has a named person for a match to surface.
+    private func roster(name: String) -> [EnrolledPerson] {
+        let capture = QualityCapture(pose: "front", embedding: Embedding(values: Array(repeating: 1, count: 512)),
+                                     score: 1, yaw: 0, pitch: 0)
+        return [EnrolledPerson(name: name, captures: [capture])]
+    }
+
+    /// A face box the primary passes miss (the solid image has none); a secondary detector reports it so
+    /// it reaches the engine's embed -> match kernel. Fully in-bounds of the 50x50 frame, so the
+    /// square-margin fallback crop always succeeds and the embed/match path runs.
+    private func injectedFaceBox() -> FaceBox {
+        FaceBox(rect: CGRect(x: 10, y: 10, width: 20, height: 20))
+    }
+
+    func test_recognisedFace_isKept_andSurfacedWithName() {
+        // The single detected face matches an enrolled person (score 0.9 over a 0.4 threshold). It must be
+        // KEPT (not hidden) and carry the matched person's name for the review caption — the positive
+        // recognition path the NoFacePipeline never exercises.
+        let pipeline = MatchingPipeline(similarity: 0.9, threshold: 0.4)
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: pipeline,
+                                    secondaryDetectors: [FakeSecondaryDetector(boxes: [injectedFaceBox()])])
+        let item = proc.process(solid(), roster: roster(name: "Lauren"))
+        XCTAssertEqual(item?.faces.count, 1, "the injected face must reach the review item")
+        let face = item?.faces.first
+        XCTAssertEqual(face?.isMatch, true, "a recognised face is a match")
+        XCTAssertEqual(face?.isHidden, false, "a recognised face is KEPT (not obscured)")
+        XCTAssertEqual(face?.name, "Lauren", "a recognised face surfaces the matched person's name")
+        XCTAssertEqual(item?.keptYoursCount, 1, "the kept-yours count reflects the recognised face")
+        XCTAssertEqual(item?.recognitionUnavailable, false, "a successful match is not an embedder outage")
+    }
+
+    func test_stranger_isObscured_withNoName() {
+        // Same injected face, but the score sits BELOW threshold (0.2 < 0.4) -> no match -> a stranger.
+        // It must be OBSCURED (hidden) and carry NO name: a caption is only ever a positive signal of a
+        // known person, never hung on a face we don't have consent to remember.
+        let pipeline = MatchingPipeline(similarity: 0.2, threshold: 0.4)
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: pipeline,
+                                    secondaryDetectors: [FakeSecondaryDetector(boxes: [injectedFaceBox()])])
+        let item = proc.process(solid(), roster: roster(name: "Lauren"))
+        XCTAssertEqual(item?.faces.count, 1, "the injected face must reach the review item")
+        let face = item?.faces.first
+        XCTAssertEqual(face?.isMatch, false, "a sub-threshold score is not a match")
+        XCTAssertEqual(face?.isHidden, true, "a stranger is OBSCURED (fail-closed hidden)")
+        XCTAssertEqual(face?.name, "", "a stranger is never captioned")
+        XCTAssertEqual(item?.keptYoursCount, 0, "no recognised face -> nothing kept")
+        XCTAssertEqual(item?.hiddenCount, 1, "the stranger is counted as obscured")
+        // EVERY face embedded fine (the score was simply below threshold), so this is NOT an outage.
+        XCTAssertEqual(item?.recognitionUnavailable, false, "a real stranger is not an embedder outage")
+    }
+
+    func test_matchThresholdBoundary_keepsAtOrAbove_obscuresJustBelow() {
+        // The keep/obscure verdict turns on the threshold gate (`similarity >= threshold`). Exercise the
+        // boundary: a score exactly AT the threshold is KEPT; a hair below is OBSCURED. Proves the still
+        // path surfaces the engine's threshold-gated verdict verbatim, not an off-by-one of the comparison.
+        let threshold = 0.4
+        let box = injectedFaceBox()
+
+        let atThreshold = CaptureProcessor(detector: TiledFaceDetector(),
+                                           pipeline: MatchingPipeline(similarity: threshold, threshold: threshold),
+                                           secondaryDetectors: [FakeSecondaryDetector(boxes: [box])])
+        let kept = atThreshold.process(solid(), roster: roster(name: "Lauren"))?.faces.first
+        XCTAssertEqual(kept?.isMatch, true, "a score exactly at the threshold matches (>=)")
+        XCTAssertEqual(kept?.isHidden, false, "an at-threshold match is KEPT")
+
+        let belowThreshold = CaptureProcessor(detector: TiledFaceDetector(),
+                                              pipeline: MatchingPipeline(similarity: threshold - 0.0001, threshold: threshold),
+                                              secondaryDetectors: [FakeSecondaryDetector(boxes: [box])])
+        let obscured = belowThreshold.process(solid(), roster: roster(name: "Lauren"))?.faces.first
+        XCTAssertEqual(obscured?.isMatch, false, "a score just below the threshold does not match")
+        XCTAssertEqual(obscured?.isHidden, true, "a just-below-threshold face is OBSCURED")
     }
 
     // MARK: - Rotation passes: tilted-head recall
