@@ -307,9 +307,15 @@ public struct RecognitionEngine {
             // No crop at all -> hide (stranger), embedFailed, alignment path unknown.
             return RecognizedFace(rect: box.rect, isMatch: false, personName: nil, similarity: 0, embedFailed: true)
         }
-        guard let embedding = try? pipeline.embed(face: aligned.crop) else {
+        let embedding: Embedding
+        do {
+            embedding = try pipeline.embed(face: aligned.crop)
+        } catch {
             // Crop produced (so the path IS known) but the embedder failed. Flag embedFailed so a
             // whole-capture embedder outage is distinguishable from a real stranger (issue #59).
+            // Log the swallowed CoreML inference failure so a silently-degraded recogniser (every
+            // face then fail-closed to no-match/obscured) is observable rather than invisible (#334).
+            Self.log.error("embed failed: CoreML inference threw \(String(describing: error), privacy: .public); face fail-closed to stranger (recognition degraded)")
             return RecognizedFace(rect: box.rect, isMatch: false, personName: nil, similarity: 0,
                                   embedFailed: true, eyesAligned: aligned.eyesAligned)
         }
