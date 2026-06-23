@@ -6,16 +6,38 @@ import os
 import QuartzCore
 import UIKit
 
+/// Why a video-input attach failed, so the owner can surface the RIGHT loud state instead of one
+/// catch-all alert. A `permissionDenied` failure has a fix the user can take (grant access in
+/// Settings); a `noInput` failure (genuinely no usable camera for the requested position) does not.
+/// Collapsing both into one message left a denied user with no path forward — see #299.
+enum CameraInputFailure: Equatable {
+    /// Camera permission is denied or restricted: offer an Open-Settings affordance.
+    case permissionDenied
+    /// Permission is fine, but no usable video input could be attached (no camera / hardware busy).
+    case noInput
+}
+
 protocol CameraSessionDelegate: AnyObject {
     /// Throttled live frames for the viewfinder loop (delivered on a background queue).
     func cameraSession(_ s: CameraSession, didOutput frame: CGImage)
-    /// The session failed to attach a video input (no usable camera for the requested position). The
+    /// The session failed to attach a video input. `reason` distinguishes a permission denial (which the
+    /// user can fix in Settings) from a generic no-camera failure (which they cannot) — see #299. The
     /// owner should surface a loud error state rather than waiting on frames that will never arrive.
-    /// Delivered on a background queue. Default no-op so non-enrolment callers can ignore it.
+    /// Delivered on a background queue. Default bridges to the legacy `cameraSessionDidFailInput` so
+    /// non-overriding callers keep working; only callers that want the distinction implement this.
+    func cameraSession(_ s: CameraSession, didFailInputWith reason: CameraInputFailure)
+    /// Legacy fail-loud signal (no reason). Retained so probes / older callers compile unchanged. New
+    /// code should implement `cameraSession(_:didFailInputWith:)` instead. Default no-op.
     func cameraSessionDidFailInput(_ s: CameraSession)
 }
 
 extension CameraSessionDelegate {
+    func cameraSession(_ s: CameraSession, didFailInputWith reason: CameraInputFailure) {
+        // Default: fold the reason away and call the legacy hook, so a delegate that only implements
+        // the old method still gets notified. A delegate that wants the permission-denied distinction
+        // overrides THIS method (and typically leaves the legacy one to the no-op default).
+        cameraSessionDidFailInput(s)
+    }
     func cameraSessionDidFailInput(_ s: CameraSession) {}
 }
 
@@ -639,7 +661,7 @@ final class CameraSession: NSObject {
                 if !isRunningUnderXCTest && !SimRig.active {
                     assertionFailure("CameraSession could not attach a video input for the requested position")
                 }
-                delegate?.cameraSessionDidFailInput(self)
+                delegate?.cameraSession(self, didFailInputWith: currentInputFailureReason())
             }
             return false
         }
@@ -660,7 +682,21 @@ final class CameraSession: NSObject {
         if !isRunningUnderXCTest && !SimRig.active {
             assertionFailure("CameraSession could not attach a video input for the requested position")
         }
-        delegate?.cameraSessionDidFailInput(self)
+        delegate?.cameraSession(self, didFailInputWith: currentInputFailureReason())
+    }
+
+    /// Classify why the input attach failed, so the owner can offer an Open-Settings path on a denial and
+    /// a plain "no camera" message otherwise (#299). A `.denied` / `.restricted` authorization status is
+    /// the cause when permission is the blocker — including access revoked mid-session, which drops the
+    /// live input and routes back through these failure paths. Any other status (authorized — the camera
+    /// is simply absent or busy — or notDetermined) reads as a generic `.noInput`.
+    private func currentInputFailureReason() -> CameraInputFailure {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .denied, .restricted:
+            return .permissionDenied
+        default:
+            return .noInput
+        }
     }
 
     func start() {

@@ -17,6 +17,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// so a still face's outline doesn't buzz. LIVE PREVIEW ONLY — never baked into the saved photo.
     @Published var recognisedFaces: [RecognisedFace] = []
     @Published var lastError: String?
+    /// True when the camera failed to start specifically because access is denied/restricted (#299). The
+    /// view shows a distinct "camera access needed" alert with an Open-Settings button — a path the user
+    /// can actually act on — instead of the generic `lastError` "Capture failed" message, which is for
+    /// failures the user can't fix from Settings. Set on the camera background queue; @Published, so it is
+    /// flipped on main in the delegate callback.
+    @Published var cameraAccessDenied: Bool = false
     /// How many captures are currently being obscured in the background (issue #40). The shutter is
     /// decoupled from processing: a press bumps this immediately and the deferred obscure pass drops it
     /// when it lands, so it counts work IN FLIGHT (the "in the oven" shots) rather than gating the next
@@ -1347,15 +1353,21 @@ extension ViewfinderModel: CameraSessionDelegate {
         }
     }
 
-    func cameraSessionDidFailInput(_ s: CameraSession) {
-        // The session came up with no usable video input (no camera for the requested position,
-        // access revoked mid-session, or the input couldn't be added). Without this, the viewfinder
-        // would sit on its "waiting for a safe frame" spinner forever with no explanation — a frozen
-        // black screen. Project rule: no silent fallbacks — surface it loudly so the user knows the
-        // camera isn't running. Reuses the existing `lastError` alert plumbing in ViewfinderView.
+    func cameraSession(_ s: CameraSession, didFailInputWith reason: CameraInputFailure) {
+        // The session came up with no usable video input. Without surfacing this, the viewfinder would
+        // sit on its "waiting for a safe frame" spinner forever with no explanation — a frozen black
+        // screen. Project rule: no silent fallbacks. We split the two causes (#299) so a denied user
+        // gets a path to fix it, not a dead-end "Capture failed" alert:
+        //   - permissionDenied -> a distinct alert with an Open-Settings button (the user CAN fix this);
+        //   - noInput          -> the generic lastError alert (no camera / busy hardware — no fix here).
         // Delivered on the camera background queue; hop to main where @Published lives.
         DispatchQueue.main.async {
-            self.lastError = "The camera isn't available right now. Check that myClick has camera access in Settings."
+            switch reason {
+            case .permissionDenied:
+                self.cameraAccessDenied = true
+            case .noInput:
+                self.lastError = "The camera isn't available right now. Check that myClick has camera access in Settings."
+            }
         }
     }
 }
