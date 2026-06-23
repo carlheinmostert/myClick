@@ -139,9 +139,9 @@ struct ReviewView: View {
     // refusal). PROTOCOL §4.7 — refusals are surfaced, never silently swallowed.
     @State private var whoIsThisFaceId: UUID?
     @State private var correctionNote: (title: String, message: String)?
-    @State private var cardSize: CGSize = UIScreen.main.bounds.size  // captured from the card's GeometryReader
+    @State private var cardSize: CGSize = .zero   // seeded empty; populated by the card's GeometryReader (onAppear / onChange of display) — no deprecated UIScreen.main (#185)
     @State private var reviewedCount = 0          // controls fade once the user is fluent
-    @State private var rootSize: CGSize = UIScreen.main.bounds.size  // ZStack size, for screen-centre math
+    @State private var rootSize: CGSize = .zero   // seeded empty; populated by the ZStack's backgroundPreferenceValue GeometryReader (onAppear / onChange of size) — no deprecated UIScreen.main (#185)
     @State private var folderCenter: CGPoint = .zero   // live on-screen centre of the Save dock (folder bump anchor)
     @State private var trashCenter: CGPoint = .zero    // live on-screen centre of the Discard dock (trash bump anchor)
     @State private var skipCenter: CGPoint = .zero     // live on-screen centre of the Skip glyph (CHANGE 2 absorb target)
