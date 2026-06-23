@@ -830,12 +830,12 @@ struct ViewfinderView: View {
                     }
             }
         }
-        // THE TRANSIENT FAIL-CLOSED BANNER (Slice 3 → Slice 4). The thin top capsule now carries ONLY the
-        // TRANSIENT outcome (`.decryptFailed` — can't reach the Click right now; also the permanent
-        // simulator state): a loud, non-blocking, button-less capsule. The DURABLE outcomes (signed out /
-        // empty roster / no active Click) are surfaced by the honest soft-gate CARD below instead. It is
-        // `.allowsHitTesting(false)` so it never eats a shutter / pill touch, and hidden during the Light
-        // Table review. `nudge.style == .banner` is the only thing on this surface now.
+        // THE TRANSIENT FAIL-CLOSED BANNER (Slice 3 → Slice 4). The thin top capsule carries the PLACE-bound
+        // outcomes with no in-app fix (`.outOfPremises`, `.premisesUnavailable`): a loud, non-blocking,
+        // button-less capsule. The DURABLE outcomes (signed out / empty roster / no active Click) AND the
+        // recoverable `.decryptFailed` (issue #325) are surfaced by the honest soft-gate CARD below instead.
+        // It is `.allowsHitTesting(false)` so it never eats a shutter / pill touch, and hidden during the
+        // Light Table review. `nudge.style == .banner` is the only thing on this surface now.
         .overlay(alignment: .top) {
             if !model.showReview, nudge.style == .banner {
                 Text(nudge.message)

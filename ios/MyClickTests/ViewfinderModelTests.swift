@@ -305,13 +305,16 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertNil(nudge.cta)
     }
 
-    func test_nudge_decryptFailed_isTransientBannerWithNoCTA() {
-        // The TRANSIENT (also the permanent sim) outcome stays the thin, auto-fading capsule — no button.
+    func test_nudge_decryptFailed_isCardWithRetryCTA() {
+        // A can't-reach-the-Click / key-fetch fault can PERSIST (issue #325), so it's an honest card with a
+        // Retry recovery affordance — not a dead button-less banner. Retry re-runs provisioning + re-fetches
+        // the roster (re-driving the decrypt that failed).
         let nudge = ViewfinderModel.nudge(for: .decryptFailed)
-        XCTAssertEqual(nudge.style, .banner, "decrypt-failed is the transient outcome — a thin banner, not a card")
+        XCTAssertEqual(nudge.style, .card, "decrypt-failed can persist — it's a recoverable card, not a dead banner")
         XCTAssertFalse(nudge.message.isEmpty)
         XCTAssertTrue(nudge.message.contains("blurred"))
-        XCTAssertNil(nudge.cta, "the transient banner carries no call to action")
+        XCTAssertEqual(nudge.cta?.action, .retry, "the recovery affordance re-drives the failed key-fetch/decrypt")
+        XCTAssertEqual(nudge.cta?.label, "Try again")
     }
 
     // The legacy thin-banner string mapper is kept (the transient banner reads it). Only the durable
