@@ -127,7 +127,7 @@ final class CaptureSidecarStoreTests: XCTestCase {
         let store = try tempStore()
         let id = UUID()
         try store.put(try cropJPEG(), forCaptureID: id, matcherRect: nil)
-        store.shred(captureIDs: [id])
+        try store.shred(captureIDs: [id])
         XCTAssertFalse(store.hasSidecar(forCaptureID: id))
         XCTAssertThrowsError(try store.loadSidecar(forCaptureID: id), "a shredded sidecar cannot be loaded")
         let blobURL = directories.last!.appendingPathComponent("\(id.uuidString).crop.enc")
@@ -140,11 +140,35 @@ final class CaptureSidecarStoreTests: XCTestCase {
         let doomed = UUID(), kept = UUID()
         try store.put(try cropJPEG(), forCaptureID: doomed, matcherRect: nil)
         try store.put(try cropJPEG(), forCaptureID: kept, matcherRect: nil)
-        store.shred(captureIDs: [doomed])
-        store.shred(captureIDs: [doomed])               // second shred: no-op, no throw
-        store.shred(captureIDs: [UUID()])               // unknown id: nothing to shred
+        try store.shred(captureIDs: [doomed])
+        try store.shred(captureIDs: [doomed])           // second shred: no-op, no throw
+        try store.shred(captureIDs: [UUID()])           // unknown id: nothing to shred
         XCTAssertTrue(store.hasSidecar(forCaptureID: kept), "shred touches only the named ids")
         XCTAssertEqual(store.stats().count, 1)
+    }
+
+    /// #267 (fail loud): a shred that does NOT actually destroy the bytes must THROW, never silently
+    /// report success. We simulate the silent-failure mode by making the blob undeletable — the
+    /// directory holding the `.crop.enc` is locked read-only, so `FileManager.removeItem` cannot
+    /// delete it and the verify step finds the bytes still present.
+    func test_shred_throwsWhenTheBlobCannotBeRemoved() throws {
+        let store = try tempStore()
+        let id = UUID()
+        try store.put(try cropJPEG(), forCaptureID: id, matcherRect: nil)
+        let dir = directories.last!
+        // Make the blob's directory non-writable so the file cannot be unlinked. Restore in defer so
+        // tearDown can clean up regardless of the assertion outcome.
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+
+        XCTAssertThrowsError(try store.shred(captureIDs: [id]),
+                             "a shred that left the bytes on disk must fail loud, not report success") { error in
+            guard case StoreError.shredIncomplete(let ids) = error else {
+                return XCTFail("expected StoreError.shredIncomplete, got \(error)")
+            }
+            XCTAssertEqual(ids, [id], "the failed shred names the capture id whose bytes remain")
+        }
     }
 
     // MARK: - Launch reconciliation (§4.8: no orphans)
