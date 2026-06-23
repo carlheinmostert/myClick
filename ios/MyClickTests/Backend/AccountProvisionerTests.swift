@@ -84,6 +84,39 @@ final class AccountProvisionerTests: XCTestCase {
         func setHomeClickID(_ clickID: UUID, forAccount accountID: UUID) { map[accountID] = clickID }
     }
 
+    /// A `ClicksReadApi` stand-in for the server-side idempotency read (issue #320). It returns a
+    /// canned set of `list_my_clicks` rows, can be primed to THROW (the offline path the provisioner
+    /// must fall back from gracefully), and records how many times it was consulted so a test can prove
+    /// the read actually ran.
+    private final class MockClicksReadApi: ClicksReadApi, @unchecked Sendable {
+        /// The rows `list_my_clicks` "returns". Default empty = "this account owns no Clicks yet".
+        var rows: [MyClickRow] = []
+        /// When set, `listMyClicks` throws this — to exercise the offline / transient-failure fallback.
+        var errorToThrow: Error?
+        /// How many times the read was invoked (so a test can assert it was consulted at all).
+        private(set) var callCount = 0
+
+        /// Build a single `.family` admin row as `list_my_clicks` would emit for an account that already
+        /// owns its family Click (the reinstall / second-device case the server read heals).
+        static func familyAdminRow(clickID: UUID) -> MyClickRow {
+            MyClickRow(
+                clickID: clickID,
+                nameCiphertextBase64: "ZmFr", // opaque, irrelevant to the idempotency decision
+                nameNeedsBackfill: false,
+                category: .family,
+                canCapture: true,
+                isAdmin: true,
+                state: .active,
+                memberCount: 1)
+        }
+
+        func listMyClicks() async throws -> [MyClickRow] {
+            callCount += 1
+            if let errorToThrow { throw errorToThrow }
+            return rows
+        }
+    }
+
     private struct ProvisionFailed: Error, Equatable {}
     private struct ClickFailed: Error, Equatable {}
 
@@ -458,6 +491,129 @@ final class AccountProvisionerTests: XCTestCase {
         XCTAssertEqual(clickApi.calls.count, 2, "no stamp + no reconciliation → the retry creates a SECOND Click")
         XCTAssertEqual(port.distributedGroupKeys.count, 1, "the recovered retry distributes group-key v1 once")
         // Only now, after both halves succeed, is the active-Click id stamped.
+        XCTAssertEqual(stamp.homeClickID(forAccount: accountID), clickApi.returnedClickID)
+    }
+
+    // MARK: - Server-side idempotency (issue #320 — list_my_clicks replaces the local stamp)
+
+    /// (#320-a) The reinstall / second-device case: NO local stamp, but the server (`list_my_clicks`)
+    ///          reports the account already owns a family Click. The provisioner must NOT mint a second
+    ///          Click — it returns `.alreadyPresent` for the server's Click and HEALS the local stamp,
+    ///          so the offline self-enrolment target works thereafter. This is the duplicate-family-Click
+    ///          failure mode the local-stamp-only bridge could not see.
+    func test_ensureFirstClick_serverReportsExistingFamily_noStamp_doesNotCreateSecondClick() async throws {
+        let (core, idStore, vaultStore, port) = try makeCoreWithPort()
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let clickApi = MockClickApi()
+        let stamp = MockHomeClick()                 // EMPTY — as on a fresh install / second device
+        let serverClickID = UUID()
+        let clicksRead = MockClicksReadApi()
+        clicksRead.rows = [MockClicksReadApi.familyAdminRow(clickID: serverClickID)]
+
+        let provisioner = AccountProvisioner(
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp, clicksRead: clicksRead)
+        let accountID = UUID()
+
+        let outcome = try await provisioner.ensureFirstClick(accountID: accountID)
+
+        // The decisive assertion: the server-reported Click is adopted, no second Click is minted.
+        XCTAssertEqual(outcome, .alreadyPresent(clickID: serverClickID))
+        XCTAssertEqual(clickApi.calls.count, 0, "an existing server family Click must NOT trigger a second create")
+        XCTAssertEqual(port.distributedGroupKeys.count, 0)
+        XCTAssertEqual(clicksRead.callCount, 1, "the server idempotency read was consulted")
+        // The local stamp is healed to the server's Click (the self-enrolment target now resolves offline).
+        XCTAssertEqual(stamp.homeClickID(forAccount: accountID), serverClickID)
+    }
+
+    /// (#320-b) A NON-family or non-admin server Click does NOT count as "already provisioned my family
+    ///          Click": the account still mints its own `.family` Click. Proves the server match is
+    ///          narrowed to `category == .family && isAdmin` (the exact shape the provisioner creates),
+    ///          so e.g. a school Click the account administers, or a family Click it merely joined, does
+    ///          not suppress the onboarding family Click.
+    func test_ensureFirstClick_serverHasOnlyNonFamilyOrJoined_stillCreatesFamilyClick() async throws {
+        let (core, idStore, vaultStore, port) = try makeCoreWithPort()
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let clickApi = MockClickApi()
+        let stamp = MockHomeClick()
+        let clicksRead = MockClicksReadApi()
+        clicksRead.rows = [
+            // A school Click the account administers — wrong category.
+            MyClickRow(clickID: UUID(), nameCiphertextBase64: "ZmFr", nameNeedsBackfill: false,
+                       category: .school, canCapture: true, isAdmin: true, state: .active, memberCount: 3),
+            // A family Click the account merely JOINED (not admin) — does not count as "my own family".
+            MyClickRow(clickID: UUID(), nameCiphertextBase64: "ZmFr", nameNeedsBackfill: false,
+                       category: .family, canCapture: false, isAdmin: false, state: .active, memberCount: 4),
+        ]
+
+        let provisioner = AccountProvisioner(
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp, clicksRead: clicksRead)
+        let accountID = UUID()
+
+        let outcome = try await provisioner.ensureFirstClick(accountID: accountID)
+
+        // None of the server rows is an own-admin family Click → the family Click IS created.
+        XCTAssertEqual(outcome, .created(clickID: clickApi.returnedClickID))
+        XCTAssertEqual(clickApi.calls.count, 1)
+        XCTAssertEqual(clickApi.calls.first?.category, .family)
+        XCTAssertEqual(stamp.homeClickID(forAccount: accountID), clickApi.returnedClickID)
+    }
+
+    /// (#320-c) OFFLINE-graceful with a stamp: the server read THROWS (no network), and a local stamp
+    ///          already exists. The provisioner must fall back to the stamp — `.alreadyPresent`, no
+    ///          create — never hard-fail sign-in for lack of network (CLAUDE.md "behaviour correct offline").
+    func test_ensureFirstClick_serverReadThrows_withStamp_fallsBackToStamp() async throws {
+        let (core, idStore, vaultStore, port) = try makeCoreWithPort()
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let clickApi = MockClickApi()
+        let stamp = MockHomeClick()
+        let stamped = UUID()
+        stamp.setHomeClickID(stamped, forAccount: UUID())   // unrelated; replaced below for the real account
+        let clicksRead = MockClicksReadApi()
+        clicksRead.errorToThrow = ProvisionFailed()         // offline / transient read failure
+
+        let provisioner = AccountProvisioner(
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp, clicksRead: clicksRead)
+        let accountID = UUID()
+        stamp.setHomeClickID(stamped, forAccount: accountID)  // a prior launch minted the family Click
+
+        let outcome = try await provisioner.ensureFirstClick(accountID: accountID)
+
+        XCTAssertEqual(outcome, .alreadyPresent(clickID: stamped), "offline → honour the local stamp")
+        XCTAssertEqual(clickApi.calls.count, 0, "a failed read must NOT cause a duplicate when a stamp exists")
+        XCTAssertEqual(port.distributedGroupKeys.count, 0)
+        XCTAssertEqual(clicksRead.callCount, 1, "the read was attempted before falling back")
+    }
+
+    /// (#320-d) OFFLINE-graceful with NO stamp: the server read THROWS and there is no local stamp.
+    ///          The provisioner degrades to the original v1 behaviour — it mints exactly one family
+    ///          Click (better to create than to block sign-in with no network). The failed read is
+    ///          fail-SOFT (swallowed to a log), unlike a genuine create failure which still fails loud.
+    func test_ensureFirstClick_serverReadThrows_noStamp_degradesToCreatingOneClick() async throws {
+        let (core, idStore, vaultStore, port) = try makeCoreWithPort()
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let clickApi = MockClickApi()
+        let stamp = MockHomeClick()                  // EMPTY
+        let clicksRead = MockClicksReadApi()
+        clicksRead.errorToThrow = ProvisionFailed()  // offline
+
+        let provisioner = AccountProvisioner(
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp, clicksRead: clicksRead)
+        let accountID = UUID()
+
+        let outcome = try await provisioner.ensureFirstClick(accountID: accountID)
+
+        // The read failed SOFT (not propagated) and the provisioner created the family Click once.
+        XCTAssertEqual(outcome, .created(clickID: clickApi.returnedClickID))
+        XCTAssertEqual(clickApi.calls.count, 1, "no stamp + failed read → degrade to creating exactly one Click")
+        XCTAssertEqual(port.distributedGroupKeys.count, 1)
         XCTAssertEqual(stamp.homeClickID(forAccount: accountID), clickApi.returnedClickID)
     }
 }
