@@ -5,12 +5,14 @@
 > Formerly **Guardian Photo Streaming** — the name it was shared with Cat under (2026-06-07).
 
 > **Status: DRAFT, conceptual. Post-v1.0.** This captures a feature concept worked through in a
-> design session on 2026-06-07. It depends on the v1.0 social-Click foundations — per-Click group
-> keys, recognition rosters, the obscuring pipeline — already working. The conceptual model below is
-> agreed between Carl and the design session; the normative cryptographic and data-flow detail will
-> follow in the protocol spec (protocol-spec-first rule), and several product decisions remain open and
-> are flagged for input. Sections marked "open" invite shaping rather than presenting a finished
-> decision.
+> design session on 2026-06-07 and sharpened in a follow-up design session that resolved most of the
+> open product questions and settled the Light Table publish model, the receive model, and the
+> stream-browsing model (this revision). It depends on the v1.0 social-Click foundations — per-Click
+> group keys, recognition rosters, the obscuring pipeline — already working. The conceptual model
+> below is agreed between Carl and the design sessions; the normative cryptographic and data-flow
+> detail will follow in the protocol spec (protocol-spec-first rule), and a few product decisions
+> remain open and are flagged for input. Sections marked "open" invite shaping rather than presenting a
+> finished decision.
 
 ## Table of Contents
 
@@ -26,9 +28,13 @@
 10. [Money](#10-money)
 11. [What this changes in our promises and copy](#11-what-this-changes-in-our-promises-and-copy)
 12. [Legal and DPIA notes](#12-legal-and-dpia-notes)
-13. [Decisions locked in this session](#13-decisions-locked-in-this-session)
-14. [Open decisions](#14-open-decisions)
-15. [Sequence](#15-sequence)
+13. [Publishing and saving from the Light Table](#13-publishing-and-saving-from-the-light-table)
+14. [What you receive when you subscribe to a Click](#14-what-you-receive-when-you-subscribe-to-a-click)
+15. [Browsing the stream: the seen-map](#15-browsing-the-stream-the-seen-map)
+16. [Two refinements to delivery and withdrawal](#16-two-refinements-to-delivery-and-withdrawal)
+17. [Decisions locked](#17-decisions-locked)
+18. [Open decisions](#18-open-decisions)
+19. [Sequence](#19-sequence)
 
 ---
 
@@ -208,7 +214,22 @@ For the brand sprint — these are copy and positioning decisions, owned with Ca
   within a set window" framing (founding brief §1, §6).
 - Grow the "what we store" page by one encrypted, time-limited line.
 - Write the two-consent copy — two clearly separated questions (recognition, distribution) with the
-  honest consequence line for "no." This is high-stakes copy and belongs in the brand sprint.
+  honest consequence line for "no." This is high-stakes copy and belongs in the brand sprint. Two
+  things this copy must now do, both decided since the first draft:
+  - **The distribution question is mandatory to answer.** Adding a child to a Click forces an explicit
+    yes or no on distribution before the child's membership completes — there is no silent default in
+    either direction. If the question somehow goes unanswered, the stored state is off (fail-closed),
+    but the screen never lets it sit there silently. The guardian can change the answer later.
+  - **The blast-radius line must be honest about who actually receives.** When distribution is on, the
+    child can appear in the stream of *any* subscribing member of that Click — not only the families of
+    children photographed alongside them. The number we show at the consent moment is "this Click's
+    subscribing members," not "the other parents in the photo." Saying anything narrower would be a
+    quiet overstatement of the protection. (See [section 14](#14-what-you-receive-when-you-subscribe-to-a-click)
+    for why the receiving audience is wider than the photographed group.)
+- Rename today's "Develop" save action to **Download**. The darkroom word "develop" now belongs to a
+  photo's live state on the stream (see [section 13](#13-publishing-and-saving-from-the-light-table));
+  the action that copies a photo into your Apple Photos is **Download** everywhere in the app. This is a
+  copy-guide change: do not call the save action "develop" any more.
 - Develop the positioning line — **Responsible Convenience: protect and receive.** It is a true claim
   and a saleable one, which is rare.
 
@@ -224,41 +245,226 @@ For the brand sprint — these are copy and positioning decisions, owned with Ca
 - Nothing readable is ever stored. Everything relayed is obscured and end-to-end encrypted; there is no
   readable child image on our servers at any resolution. We are not doing low-res, and the principle is
   why: there is no privacy discount for resolution, so we keep nothing readable at all.
+- One honest piece of metadata to declare. To route a photo to the right families, the relay knows which
+  recognised children co-appear in a photo within a Click — by person id, never by face or name. That is
+  a small increment of co-appearance information on top of the social graph the server already concedes
+  it can see. We name it in the DPIA and put it in scope for the v2 metadata-hiding work, rather than
+  letting it pass unstated.
 
-## 13. Decisions locked in this session
+## 13. Publishing and saving from the Light Table
+
+The Light Table is where a photo waits after the shutter — the private, encrypted holding place on your
+own phone. A photo sitting there is *not* in your Apple Photos and is *not* in iCloud. Nothing leaves
+your phone until you choose to send a copy out, and there are only ever two ways to send one out — both
+of which make a *copy* and leave the photo where it is. Only one action removes a photo.
+
+- **Share** puts a copy onto the Click's stream. On the Light Table this reads as dragging the photo
+  onto "the line" — a clothesline the photo hangs on. Once it is on the line, the photo is **developing**:
+  it is live to the Click, and the people you stream to can *look* at it.
+- **Download** copies the photo into your own Apple Photos. This is the moment a photo can reach iCloud,
+  so it is the action we guard hardest on your private side — a bulk "Download everything" gets the loud
+  "are you sure" confirmation, the same as today. Download works on a photo sitting on the table or on a
+  photo hanging on the line. Crucially, it is the *same* action a parent uses to save a photo out of a
+  stream they receive. "Download means: into my Apple Photos" is one consistent verb across the whole
+  app, whether the photo is one you took or one that arrived for you.
+- **Shred** destroys the Light Table copy. It is the only action that removes a photo from the table,
+  and it never touches your Apple Photos or anyone else's — it removes the on-device copy only. Shredding
+  a photo that is still developing also pulls its share back.
+
+Share, Download, and Shred are independent, so every combination is natural: keep a photo just for
+yourself (Download, never put it on the line); share it but never save your own copy (line, never
+Download); do both; or do neither and leave it on the table — or Shred it.
+
+### 13.1 Developing, then fixed
+
+A photo on the line moves through two states, borrowed honestly from the darkroom:
+
+- **Developing.** The photo is live. The people you stream to can *look* at it, but they cannot
+  Download it yet. If you change your mind, you drag the photo back off the line — that is a **Revoke**,
+  and while a photo is still developing a revoke is a total recall: it comes back, and no one keeps it.
+- **Fixed.** After a short cool-off, the photo *fixes*. Now the people you stream to can Download it
+  into their own Apple Photos. From this point a recall is forward-only — we can stop serving the photo
+  and pull back any copy nobody has Downloaded yet, but a copy someone already saved is in their camera
+  roll and out of our reach. We say so plainly. (The exact cool-off duration is still open — see
+  [section 18](#18-open-decisions).)
+
+This is why "develop" finally has a job. The darkroom metaphor names the live-on-the-line state, where a
+photo is exposed but not yet permanent. It is *not* the name of the save action — saving is Download.
+
+### 13.2 If nobody does anything
+
+A photo left hanging on the line stays there for the full retention window and then deletes itself.
+We crypto-shred it — we throw away the key, not merely the file — so it vanishes from the stream and from
+the gallery of anyone who looked but never Downloaded it. It clears off your line too. Nobody has to
+remember to clean up. Copies that someone Downloaded before the window closed survive, forward-only, the
+same honest limit as everywhere else.
+
+### 13.3 The names, settled
+
+The action and state names are settled (the exact words on the buttons are final-tunable in the brand
+sprint, but the model is fixed): **develop / developing** names the live-on-the-line state; **Download**
+is the save-to-Apple-Photos action (this renames today's "Develop"-to-Photos action — we do not call the
+save action "develop" any more); **Shred** is delete. The photographer's own Light Table copy is *not*
+governed by the stream's retention window — it has its own, much longer local "bounded-with-a-nudge"
+leash (the pocket retention of ADR-0006). Only what you put on the line lives on the relay's clock.
+
+## 14. What you receive when you subscribe to a Click
+
+What a subscription buys is the right to *receive* — not the right to "receive my own child." This
+matters, and it widens the paying audience in a good way. A grandparent, an aunt, a coach who is a
+member of the Click can subscribe and receive, whether or not any child in the roster is theirs.
+Receiving is decoupled from enrolment.
+
+Inside each Click you turn the stream on or off, and choose a scope:
+
+- **Off** — you receive nothing from this Click (you still see the count nudge if photos are waiting).
+- **Just mine** — you receive only photos one of your own opted-in children appears in. This is the
+  default for a parent who has children in the Click.
+- **Everything** — you receive every photo in the Click (subject to the rule below).
+
+The scope choices that make sense depend on the Click:
+
+- If you have no children opted in to the Click, "Just mine" would be empty, so only "Everything" is
+  meaningful.
+- If you have children opted in, "Just mine" is the default, and "Everything" is available depending on
+  the Click's shape.
+
+"Everything" is gated by the Click's shape, reusing the distinction the model already draws between
+symmetric and asymmetric Clicks:
+
+- In a **symmetric** Click — a family, a friend group, a class parent group, where everyone is a peer —
+  any member may choose "Everything."
+- In an **asymmetric** Click — a school, where a few staff capture for a large body of parents —
+  "Everything" is for staff and admins only. An ordinary parent receives just their own children's
+  photos. A single parent receiving every photo of every child in an 800-family school is exactly the
+  outcome the asymmetric shape exists to prevent.
+
+And the off-switch always wins. Even in the "Everything" view, every sharing-off child is blurred. A
+family's "no" to distribution fully protects their child in every copy that leaves, including the
+all-photos view. "Everything" means every *photo*, never every *face*.
+
+The money is one global subscription (see [section 10](#10-money)) — turning a Click's stream on, and
+choosing its scope, are free settings layered on top. You do not pay per Click.
+
+This is also why the consent copy must be honest about reach (see
+[section 11](#11-what-this-changes-in-our-promises-and-copy)): because any subscribing member can choose
+"Everything," a child whose distribution is on can appear in any subscribing member's stream of that
+Click — not only in the streams of the families whose children were photographed alongside them. The
+blast-radius number we show at consent time is "this Click's subscribing members."
+
+## 15. Browsing the stream: the seen-map
+
+Infinite feeds are designed never to end. You scroll, you lose track of what you have already seen, and
+you never feel finished — that is the point of them, and it is the opposite of what a parent looking
+through their child's day wants. myClick's stream is **bounded**: it is the Click's photos within the
+retention window, a finite set. Because it is finite, it can be *completed*. Designing for completion
+rather than for endless engagement is the philosophical heart of this feature, and a genuine
+differentiator a feed-driven competitor cannot copy without abandoning their own business model.
+
+To make a stream completable, the app keeps a quiet, private record of what you have actually looked at:
+
+- **A per-photo attention record, on your device only.** For each photo it notes whether — and roughly
+  how long — you looked at it, bucketed into plain meanings (did not register / glanced / properly
+  looked) with a cap, so the reward is for attention, not for staring at one photo.
+- **A timeline scrubber.** Across the bottom runs time: earlier on the left, now on the right. The
+  scrubber zooms to fit the content — when there are many photos it clusters them by event or day with a
+  sense of how much is in each cluster; when there are few it shows one cell per photo. The fill is a
+  single, calm accent (not a rainbow heat-map — the app's look is one accent on a neutral ground): faint
+  means "not yet seen," filled means "seen." You scrub to the faint gaps. When the whole strip is
+  filled, you are caught up.
+- **Stable position.** New photos never shove your place in the scroll. They collect in a clearly
+  marked "new since you last looked" band that you choose to visit, so you are never disoriented by the
+  ground moving under you.
+
+Two rules are load-bearing and non-negotiable:
+
+- **The attention record never leaves your device.** It is never sent to the server, and it is never
+  turned into a read-receipt for anyone. There is no "Carl viewed your photo." That kind of read-receipt
+  is precisely the surveillance pattern this product defines itself against, and we do not build it. (In
+  the data model this record is on-device-only review metadata, like the order you arrange photos in on
+  the Light Table — it never enters the cryptographic protocol or the server at all.)
+- **We gamify closure, never engagement.** The reward is the calm of "you are all caught up" — the
+  feeling of an empty inbox or closing a ring once. There are no streaks, no daily nudges, no points for
+  coming back. Streaks and daily targets would rebuild the very FOMO machine we are rejecting. The only
+  thing the map ever pushes you toward is *finishing*, not *returning*.
+
+The map also does a concrete job: it helps you grab the keepers before they expire. Scrub to the unseen
+gaps, Download the ones you want before the window closes. A faint stretch whose photos are about to
+expire can earn one gentle, honest nudge — "you have not looked at these and they go soon" — which is a
+reminder to finish, not a hook to keep you scrolling.
+
+(The exact axis spacing — proportional clock-time in the zoomed-out overview so the day's rhythm shows,
+even spacing with time labels when zoomed in so each photo is easy to tap — is a recommendation, not
+hard-locked. See [section 18](#18-open-decisions). The axis is always "time," just at the right
+resolution for what is on screen.)
+
+## 16. Two refinements to delivery and withdrawal
+
+Two cryptographic decisions were settled this session. They are technical, and the normative detail
+lives in PROTOCOL.md and the data model — but each has a plain consequence worth stating here, because
+each protects a promise the feature makes.
+
+- **A membership change must not silently empty a parent's waiting gallery.** When someone leaves or is
+  removed from a Click, the Click's group key rotates. As part of that rotation, every photo still
+  in flight on the stream is re-locked for the members who remain — so a routine membership change does
+  not quietly wipe the photos other parents are still waiting to see. The person who left is excluded, so
+  they lose access immediately. A new member, on the other hand, sees no backlog of photos from before
+  they joined — what is past stays past for them.
+- **Withdrawing distribution re-blurs the child; it does not yank the whole photo.** If a guardian
+  switches a child's distribution off while photos that child is in are still on the stream, we do not
+  punish everyone by pulling the whole photo. Instead, the relay stops serving that photo, and the
+  withdrawing guardian's *own* phone quietly redoes it — blurring just their child (using the exact
+  face region we already recorded, so no fresh face-finding is needed), re-locking it, and putting the
+  corrected version back. The old version is crypto-shredded. Honest apps drop the copies nobody saved;
+  anything already saved is forward-only, as always. The server never edits a pixel — a phone does, and
+  the server stays blind. A guardian's phone may always fetch its own child's photos for this purpose,
+  subscription or not, because this is a privacy operation, not a convenience.
+
+## 17. Decisions locked
 
 | Topic | Decision |
 | --- | --- |
 | Brand | Free for consent and protection; paid for streaming. "Free for parents" repositioned to "free to enrol and protect." |
-| Pricing shape | Monthly subscription, unlimited within the retention window. No credits, no metering, no low-res. |
-| Household | One subscription covers both co-parents via Apple Family Sharing. |
-| Two consents | Recognition and distribution are separate; distribution is per child, per Click, parent-controlled. |
+| Pricing shape | One small monthly subscription per parent + a discounted annual option, unlimited photos within the retention window. No credits, no per-photo metering, no deliberately-degraded low-res teasers. |
+| Price anchor | "Music-subscription" tier (working anchor R35-R49/month), positioned against the WhatsApp scroll, not against iCloud storage. ZAR primary; Apple tiers map to other markets. The exact number is set with Cat at launch (see [section 18](#18-open-decisions)). |
+| Household | One subscription covers the household via Apple Family Sharing (up to five members). |
+| Free trial | A 30-day window whose clock starts when the *first photo is delivered* to the parent — not at sign-up, not at purchase. One trial per account (not per Click). Full viewing and saving during the 30 days; after expiry it reverts to the count-only nudge until they subscribe. This is an app-managed entitlement window, deliberately *not* StoreKit's built-in intro trial (which would start at purchase). |
+| Two consents | Recognition and distribution are separate. Distribution is per child, per Click, parent-controlled, and **mandatory to answer** at the moment a child joins a Click — no silent default in either direction; the stored fallback in the absence of an answer is off (fail-closed), but the screen never lets it sit silently. |
 | Photo rule | Blur sharing-off children in the shared copy and deliver; never withhold the whole photo; never a per-recipient version. |
 | Delivery | End-to-end encrypted relay; the server gates download by entitlement and never decrypts. |
-| Retention | Default 1 month, maximum 3 months, per-Click configurable; crypto-shred; opt-out reminders. |
+| Receive model | Receiving is decoupled from enrolment — any member with the sub or trial may receive. Per-Click scope: Off / Just-mine (default for parents with children in the Click) / Everything. "Everything" is gated by Click shape — any member in a symmetric Click; staff/admins only in an asymmetric (school) Click. Every sharing-off child stays blurred even in the "Everything" view. The money is one global subscription; scope is a free setting on top. |
+| Retention / TTL | One window governs both the relay and the parents' in-app gallery. Default 30 days, Click-configurable from ~7 days up to a 3-month ceiling; crypto-shred at the window; opt-out reminders. The photographer's own Light Table copy is *not* governed by this window (separate, longer local pocket leash, ADR-0006). |
+| Light Table publish model | Share (drag onto the line) and Download (to Apple Photos) are independent, non-destructive copy-out actions; only Shred removes the on-device copy (and revokes a still-developing share). On-the-line states: developing (view-only to recipients; drag back = total recall) then fixed after a cool-off (recipients may Download; recall forward-only). "Develop/developing" names the on-the-line state; the save action is renamed **Download**; **Shred** is delete. |
+| Seen-map | A bounded, completable stream with an on-device-only per-photo attention record and a single-accent timeline scrubber. The attention record never leaves the device and is never a read-receipt to anyone. Gamify closure ("you're all caught up"), never engagement (no streaks, no daily nudges). |
+| Group-key rotation | On rotation, every unshredded stream photo is re-locked for the remaining members (Decision A) — a membership change never silently empties a waiting gallery. The leaver loses access immediately; new members get no pre-join backlog. |
+| Withdrawal | Withdrawing distribution re-blurs the child on the withdrawing guardian's own device and re-publishes a corrected version; the old version is crypto-shredded (Decision B). Never pull-the-whole-photo; never per-recipient versions. Already-saved copies are forward-only. |
+| School-sponsored streaming | Kept open via a source-agnostic entitlement (a school can be the payer for a parent's receive entitlement). Source-agnosticism is baked in now; the school-facing billing/admin UX is deferred until a school asks. Not "never," not a roadmap commitment. |
+| Apple App Store policy | Verified, no blocker. Auto-renewable subscriptions are allowed regardless of category; gating *receiving* (new value) behind a paywall is allowed; the 30-days-from-first-photo window is an app-managed entitlement, not a StoreKit intro trial; Family Sharing covers up to five; the transparent count-nudge (no blurred ransom teaser) clears the anti-bait-and-switch rules. |
 | Positioning | Responsible Convenience. |
 
-## 14. Open decisions
+## 18. Open decisions
+
+A short list now — most of what was open is settled above.
 
 | Open question | Notes |
 | --- | --- |
-| Free-trial shape | (i) first 30 days free, or (ii) the first Click or event streams fully free, then it locks. The session leans (ii) — it converts at peak demonstrated value and does not start a clock before any event happens. |
-| Price point | "Small", positioned against the WhatsApp scroll, not against iCloud storage. To be set. |
-| TTL default | One month proposed; open to revisit before build. |
-| Default distribution per Click type | On for the family Click; off by default for large school Clicks? Needs a sensible default that respects the blast-radius logic. |
-| Apple policy | Auto-renewable consumer subscription via StoreKit 2; confirm fit with App Store review guidelines. |
-| School-sponsored streaming | Build later, or never? Door left open, not a v-next commitment. |
-| In-product feature name | "Live Gallery", "photo stream", something else — the brand sprint owns it. |
+| Exact price number | The structure is locked; the exact monthly price (working anchor R35-R49) is set with Cat at launch, ideally A/B tested. |
+| Develop cool-off duration | How long a photo stays "developing" (view-only, totally recallable) before it fixes. Short; exact value to tune. |
+| Seen-map axis spacing | Recommendation, not hard-locked: proportional clock-time in the overview (the day's rhythm), even spacing with time labels when zoomed in (each photo tappable). |
+| In-product feature name | The marketing/surface label of the feature is parked for the brand sprint (Cat owns naming). Working term: "the Stream." The Light Table action/state names are settled (see [section 13](#13-publishing-and-saving-from-the-light-table)). |
 
-## 15. Sequence
+## 19. Sequence
 
 Protocol-spec-first, as always. Nothing here ships in v1.0; this is the first major parent-side feature
 for the version after, and it is the parent monetisation the current model lacks.
 
-1. Add a relay-and-distribution section to PROTOCOL.md — the normative cryptography and data-flow —
+1. Add a relay-and-distribution section to PROTOCOL.md — the normative cryptography and data-flow,
+   including the group-key-rotation re-seal of in-flight blobs and the withdrawal re-publish flow —
    before any code is written.
-2. Extend the data model: the distribution-consent join, the streaming entitlement, the retention and
-   TTL fields, and the relay storage. (The billing model is already provider-agnostic, which helps.)
-3. Write the UX spec for the two-consent screens and the in-app gallery, including the save, expire, and
-   pull-back states.
+2. Extend the data model: the distribution-consent flag, the streaming entitlement, the receive-scope,
+   the retention and TTL fields, and the relay storage. (The billing model is already provider-agnostic,
+   which helps.) Recorded in [data-model.md](data-model.md) and [ADR-0016](adr/0016-streaming-relay-distribution-and-light-table-publish.md).
+3. Write the UX spec for the two-consent screens, the Light Table publish-and-save model, the receive
+   scope, the in-app gallery, and the seen-map — including the developing, fixed, revoke, save, and
+   expire states.
 4. Then implementation — gated on the v1.0 social-Click foundations being solid.
