@@ -12,33 +12,39 @@ enum ProvenanceWriter {
     struct WriteError: Error {}
 
     static func embed(_ stamp: ProvenanceStamp, into jpeg: Data) throws -> Data {
-        let token = stamp.encode()
+        let token = stamp.encode() as CFString
 
         guard let src = CGImageSourceCreateWithData(jpeg as CFData, nil) else { throw WriteError() }
 
-        // Carry the source's own properties forward, then OVERLAY the EXIF UserComment. We merge into the
-        // existing EXIF sub-dictionary so orientation and any camera fields survive untouched.
-        var props = (CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]) ?? [:]
-        var exif = (props[kCGImagePropertyExifDictionary] as? [CFString: Any]) ?? [:]
-        exif[kCGImagePropertyExifUserComment] = token
-        props[kCGImagePropertyExifDictionary] = exif
-
-        // Build the XMP metadata: register the myClick namespace + prefix, then set the property.
-        let mutableMeta = CGImageMetadataCreateMutable()
+        // Build ONE metadata object holding both containers, then rewrite the JPEG's metadata IN PLACE with
+        // `CGImageDestinationCopyImageSource`: it copies the already-compressed image bytes through UNCHANGED
+        // (no pixel decode + re-encode, so no generational quality loss — the spec's "avoid a re-encode")
+        // and only merges in the metadata. `kCGImageDestinationMergeMetadata` keeps the source's own
+        // metadata (orientation, camera fields) intact.
+        let meta = CGImageMetadataCreateMutable()
+        // EXIF UserComment via the image-property bridge, so it serialises into the EXIF segment and reads
+        // back through CGImageSourceCopyPropertiesAtIndex[Exif][UserComment].
+        guard CGImageMetadataSetValueMatchingImageProperty(
+            meta, kCGImagePropertyExifDictionary, kCGImagePropertyExifUserComment, token) else { throw WriteError() }
+        // Custom XMP namespace property (the modern-pipeline-preserved fallback; no-migration home for a
+        // future signature).
         guard CGImageMetadataRegisterNamespaceForPrefix(
-            mutableMeta, ProvenanceNamespace.xmpURI as CFString,
+            meta, ProvenanceNamespace.xmpURI as CFString,
             ProvenanceNamespace.xmpPrefix as CFString, nil) else { throw WriteError() }
         let path = "\(ProvenanceNamespace.xmpPrefix):\(ProvenanceNamespace.xmpProperty)" as CFString
-        guard CGImageMetadataSetValueWithPath(mutableMeta, nil, path, token as CFString) else { throw WriteError() }
+        guard CGImageMetadataSetValueWithPath(meta, nil, path, token) else { throw WriteError() }
 
-        // One destination, both containers: `mutableMeta` sets the XMP, `props` sets the EXIF UserComment
-        // + carries orientation. A single image re-emit + finalize embeds everything in the JPEG bytes.
-        guard let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw WriteError() }
         let out = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(
             out, UTType.jpeg.identifier as CFString, 1, nil) else { throw WriteError() }
-        CGImageDestinationAddImageAndMetadata(dest, image, mutableMeta, props as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else { throw WriteError() }
+        let options: [CFString: Any] = [
+            kCGImageDestinationMetadata: meta,
+            kCGImageDestinationMergeMetadata: true,
+        ]
+        var error: Unmanaged<CFError>?
+        guard CGImageDestinationCopyImageSource(dest, src, options as CFDictionary, &error) else {
+            throw WriteError()
+        }
         return out as Data
     }
 }
