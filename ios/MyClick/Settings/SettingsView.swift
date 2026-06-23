@@ -274,6 +274,17 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                // On-demand provenance report (Mode B Plan 2). Reads the in-file stamp back from developed
+                // photos and folds a batch aggregate. Dev-only; the read path promotes to a parent/school
+                // surface later with no change. Click ids resolve to names locally — the file stamp stays
+                // name-free.
+                NavigationLink("Provenance report (dev)") {
+                    ProvenanceReportView(clickName: { id in
+                        viewfinder.contributingClicks.first(where: { $0.clickID == id })?.name
+                            ?? String(id.uuidString.prefix(8))
+                    })
+                }
+
                 // Encrypted face-crop sidecar readout (ADR-0007). Sidecars are default-on with NO user
                 // toggle (Carl's call: the gallery IS the transparency story), so the only surface here
                 // is a passive count/size line for the developer. Reads the journal, decrypts nothing.
