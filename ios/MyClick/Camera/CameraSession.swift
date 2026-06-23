@@ -681,11 +681,34 @@ final class CameraSession: NSObject {
     }
     func stop()  {
         queue.async { if self.session.isRunning { self.session.stopRunning() } }
+        flushPendingCaptures()
         NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)
         UIDevice.current.endGeneratingDeviceOrientationNotifications()
     }
 
+    /// Cancel every in-flight capture on teardown (leaked-closure fix, issue #281). When `stop()` tears the
+    /// session down, any capture whose `AVCapturePhotoCaptureDelegate` completion has NOT yet fired will never
+    /// fire — AVFoundation won't deliver `didFinishProcessingPhoto` for a stopped session. Those entries would
+    /// otherwise sit in `photoCompletions` forever, leaking their closures (and whatever each closure captures)
+    /// and leaving the caller hung waiting on a result that can't arrive. We drain the map and call each pending
+    /// completion with `nil` — the established fail-closed "couldn't take the photo" signal (`capturedFrame`
+    /// already returns `nil` on a capture error), so callers resolve the same way they do for any failed grab.
+    /// Take the closures OUT under the lock, then invoke them OUTSIDE it so a slow caller never holds the lock
+    /// (mirrors the delegate's remove-then-call discipline). The happy-path capture flow is untouched.
+    private func flushPendingCaptures() {
+        photoCompletionsLock.lock()
+        let pending = photoCompletions
+        photoCompletions.removeAll()
+        photoCompletionsLock.unlock()
+        for completion in pending.values { completion(nil) }
+    }
+
     deinit {
+        // Belt-and-braces for the leaked-closure fix (issue #281): if the session is torn down without a
+        // preceding `stop()`, any still-pending capture completions are resolved fail-closed here too, so a
+        // caller is never left hung. By the time `deinit` runs these closures cannot be retaining `self`
+        // strongly (else we wouldn't reach `deinit`), so draining them is safe.
+        flushPendingCaptures()
         NotificationCenter.default.removeObserver(self)
     }
 
