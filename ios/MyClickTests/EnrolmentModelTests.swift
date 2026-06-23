@@ -2208,11 +2208,27 @@ final class EnrolmentModelTests: XCTestCase {
         }
     }
 
-    /// A 200x200 frame with a high-contrast checkerboard so `CaptureQualityScorer.sharpness` reads high and
-    /// `meanLuminance` is mid-bright — the image sub-signals needed for the composite to clear the capture
-    /// threshold for an on-target pose. (The Simulator has no real face feed; this drives the scorer math
-    /// directly through the model.)
+    // Synthetic-frame fixtures are byte-identical for a given `side`, but the suite asks for them many
+    // hundreds of times (several call sites sit inside `for _ in 0..<n` loops). Re-rendering each one
+    // through a fresh CGContext + makeImage() on every call had every EnrolmentModelTests case
+    // simultaneously hammering IOSurface decodes; under cross-job contention on the self-hosted CI runner
+    // the piled-up makeImage() renders starved the decoder (CGImage [-62]) and crashed the test host,
+    // falsely failing whichever cases were in flight (#280). Memoize: render each distinct image ONCE and
+    // hand back the cached CGImage. CGImage is immutable + thread-safe to share; the returned pixels are
+    // byte-identical to the unmemoized path, so every content assertion still holds. A simple lock guards
+    // the static cache for the parallel-test host. Keyed by side per kind (the kinds draw differently).
+    private static let fixtureLock = NSLock()
+    private static var qualityFrameCache: [Int: CGImage] = [:]
+    private static var darkFrameCache: [Int: CGImage] = [:]
+
+    /// A `side`x`side` frame with a high-contrast checkerboard so `CaptureQualityScorer.sharpness` reads high
+    /// and `meanLuminance` is mid-bright — the image sub-signals needed for the composite to clear the
+    /// capture threshold for an on-target pose. (The Simulator has no real face feed; this drives the scorer
+    /// math directly through the model.) Memoized per `side` — see the fixture-cache note above.
     private func qualityFrame(_ side: Int = 200) -> CGImage {
+        Self.fixtureLock.lock()
+        defer { Self.fixtureLock.unlock() }
+        if let cached = Self.qualityFrameCache[side] { return cached }
         let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpaceCreateDeviceRGB(),
                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -2225,18 +2241,26 @@ final class EnrolmentModelTests: XCTestCase {
                 ctx.fill(CGRect(x: x, y: y, width: cell, height: cell))
             }
         }
-        return ctx.makeImage()!
+        let image = ctx.makeImage()!
+        Self.qualityFrameCache[side] = image
+        return image
     }
 
     /// A small, dark, featureless frame: low luminance + (with a tiny face) low face fraction, so the
     /// composite stays below the capture threshold. Used to prove sub-threshold frames are skipped.
+    /// Memoized per `side` — see the fixture-cache note above.
     private func darkFrame(_ side: Int = 40) -> CGImage {
+        Self.fixtureLock.lock()
+        defer { Self.fixtureLock.unlock() }
+        if let cached = Self.darkFrameCache[side] { return cached }
         let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpaceCreateDeviceRGB(),
                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         ctx.setFillColor(red: 0.02, green: 0.02, blue: 0.02, alpha: 1)
         ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
-        return ctx.makeImage()!
+        let image = ctx.makeImage()!
+        Self.darkFrameCache[side] = image
+        return image
     }
 
     /// Drain pending `DispatchQueue.main.async` work so assertions see the published mirrors.
