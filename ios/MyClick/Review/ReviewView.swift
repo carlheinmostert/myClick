@@ -18,45 +18,34 @@ enum ReviewActionTiming {
     static let total: Double = 0.2
 }
 
-/// Captures the on-screen centre of the folder ("Save") glyph so the save animation can fly the
-/// card to the real control rather than a guessed offset. The folder control tags itself with an
-/// .anchorPreference(bounds); the ZStack resolves it against its own coordinate space.
-private struct FolderCenterKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? = nil
+/// Captures the on-screen bounds of one triage control's glyph so its animation can resolve the
+/// real control rather than a guessed offset. The control tags itself with `.anchorPreference(bounds)`
+/// and the ZStack resolves the anchor against its own coordinate space.
+///
+/// All four triage controls (Save/folder, Discard/trash, Skip/clock, Undo) share the SAME anchor
+/// behaviour — keep the last non-nil anchor reported — and differed only by type. A single generic
+/// `PreferenceKey` parameterised by a phantom marker keeps each control's anchor on its own distinct
+/// preference channel (so `AnchorCenterKey<Folder>` and `AnchorCenterKey<Trash>` never collide)
+/// while sharing one implementation.
+///
+/// The markers below carry no payload; they exist only to make the generic specialisations distinct
+/// types. Mnemonics: Folder = Save, Trash = Discard, Skip = clock, Undo = restore.
+private enum FolderAnchor {}
+private enum TrashAnchor {}
+private enum SkipAnchor {}
+private enum UndoAnchor {}
+
+private struct AnchorCenterKey<Marker>: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
         value = nextValue() ?? value
     }
 }
 
-/// Captures the on-screen centre of the trash ("Discard") glyph so the discard pour can terminate
-/// exactly where the trash sits — top-centre, below the header (issue #38). The anchor rides the
-/// control, so the pour follows wherever the control is laid out.
-private struct TrashCenterKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
-/// Captures the on-screen centre of the Skip (clock) glyph so the skip animation can shrink the card
-/// INTO the real Skip control rather than lifting it to the back (CHANGE 2). Mirrors the
-/// folder/trash anchor pattern.
-private struct SkipCenterKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
-/// Captures the on-screen centre of the Undo glyph so the restored card can grow OUT of the real
-/// Undo control — the exact mirror of save folding INTO the folder (FIX 3). Mirrors the
-/// folder/trash/skip anchor pattern.
-private struct UndoCenterKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
+private typealias FolderCenterKey = AnchorCenterKey<FolderAnchor>
+private typealias TrashCenterKey = AnchorCenterKey<TrashAnchor>
+private typealias SkipCenterKey = AnchorCenterKey<SkipAnchor>
+private typealias UndoCenterKey = AnchorCenterKey<UndoAnchor>
 
 /// Identifies the inputs to the focus card's obscured render (FIX 4). The cache is rebuilt only when
 /// this changes: the item's identity OR its blur set (the rects that feed the SegmentationObscurer).
