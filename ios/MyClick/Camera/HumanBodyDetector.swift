@@ -1,6 +1,7 @@
 // MyClick/Camera/HumanBodyDetector.swift
 import Vision
 import CoreGraphics
+import RecognitionKit
 
 /// Detects whole-person bounding boxes in a still frame. Behind a protocol so tests inject a fake;
 /// the real impl runs one Vision `VNDetectHumanRectanglesRequest` pass on the upright full-res image.
@@ -37,13 +38,12 @@ struct HumanBodyDetector: HumanBodyDetecting {
     }
 
     /// Convert a Vision normalised bounding box (origin BOTTOM-LEFT, [0,1]) to a pixel rect with a
-    /// TOP-LEFT origin. This y-flip is the likely bug source, so it is a static, unit-tested function:
-    /// the top-left y is `(1 - maxY) * height` (Vision's maxY is the box's TOP edge from the bottom).
+    /// TOP-LEFT origin. This y-flip is the likely bug source, so it stays a static, unit-tested entry
+    /// point — but the transform itself now lives once in `VisionGeometry.pixelRect` (Refs #349), shared
+    /// with `FaceDetector` so the face and body passes can never compute it differently. This thin
+    /// forwarder keeps the existing call site and tests unchanged.
     static func pixelRect(fromNormalized bb: CGRect, imageWidth w: CGFloat, imageHeight h: CGFloat) -> CGRect {
-        CGRect(x: bb.minX * w,
-               y: (1 - bb.maxY) * h,
-               width: bb.width * w,
-               height: bb.height * h)
+        VisionGeometry.pixelRect(fromNormalized: bb, imageWidth: w, imageHeight: h)
     }
 }
 

@@ -183,7 +183,8 @@ public struct FaceDetector: FaceDetecting {
             let lmObs: VNFaceObservation? = pairing[i].map { landmarks[$0] }
             if requireLandmarks && !hasFacialLandmarks(lmObs) { return nil }
             let bb = obs.boundingBox
-            let rect = CGRect(x: bb.minX * w, y: (1 - bb.maxY) * h, width: bb.width * w, height: bb.height * h)
+            // Shared Vision normalised -> pixel y-flip (Refs #349).
+            let rect = VisionGeometry.pixelRect(fromNormalized: bb, imageWidth: w, imageHeight: h)
             let eyes = lmObs.map { eyeCentres($0, boundingBox: $0.boundingBox, imageW: w, imageH: h) } ?? (nil, nil)
             let smile = lmObs.flatMap { smileMetric($0) }
             return FaceBox(rect: rect.integral.intersection(bounds),
