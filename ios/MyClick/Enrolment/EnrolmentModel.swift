@@ -375,7 +375,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
     var isRecordingBaseSet: Bool { activeVariant == nil && completedVariants.isEmpty }
 
     let camera: CameraSession
-    private let pipeline: RecognitionPipeline
+    /// The detect + embed seams (ISP, Refs #263). Enrolment detects faces in the sweep frames and embeds
+    /// the winning crop; it never matches against a roster (enrolment builds the roster, it doesn't query
+    /// it), so it depends on `FaceDetecting & FaceEmbedding`, not the full `RecognitionPipeline`.
+    private let pipeline: any FaceDetecting & FaceEmbedding
     /// The encrypted face-crop sidecar store (ADR-0007 / PROTOCOL §4.8), or nil to disable sidecar
     /// persistence (tests). At each best-of-window COMMIT — the moment the aligned matcher crop exists in
     /// memory and its embedding has just been extracted — the crop's JPEG is sealed into the sidecar under
