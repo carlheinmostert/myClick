@@ -61,6 +61,20 @@ final class PremisesSectionModel: ObservableObject {
         rows.count == 1 && rows.first?.premisesID == premisesID
     }
 
+    /// Does deleting `premisesID` require the unrestricted-scope confirmation? True iff it is the LAST
+    /// premises — deleting it leaves the Click recognising everywhere, the stark case design §Unrestricted
+    /// scope demands an explicit confirmation for. Deleting one of several never needs it.
+    func deleteNeedsUnrestrictedConfirmation(_ premisesID: UUID) -> Bool {
+        isLastPremises(premisesID)
+    }
+
+    /// Plain, monochrome, no-alarm-red copy (the brand's honest-about-limits voice) for the
+    /// unrestricted-scope states.
+    static let unrestrictedBanner = "This Click recognises everywhere, with no place limit."
+    static let deleteLastConfirmTitle = "Remove the last place?"
+    static let deleteLastConfirmMessage =
+        "With no places left, this Click recognises everywhere, always — the widest scope there is. You can add a place again any time."
+
     func load() async {
         state = .loading
         do {
