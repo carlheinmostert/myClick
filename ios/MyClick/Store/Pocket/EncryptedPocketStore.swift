@@ -62,7 +62,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// leaves orphan blobs (no sidecar) that `reconcile` deletes; the item is "present" only once its sidecar
     /// exists and references existing blobs.
     @discardableResult
-    func putUndecided(original: CGImage, render: CGImage, faces: [FaceRecord]) throws -> UUID {
+    func putUndecided(original: CGImage, render: CGImage, faces: [FaceRecord],
+                      mode: String? = nil, clickRefs: [UUID]? = nil) throws -> UUID {
         let id = UUID()
         let contentKey = SymmetricKey(size: .bits256)
         let originalName = "\(id).orig.enc"
@@ -87,7 +88,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
             id: id, state: .undecided, createdAt: now, decidedAt: nil, savedToPhotos: false,
             wrappedContentKey: try BlobCrypto.wrap(contentKey, under: storeKey),
             originalBlob: originalName, renderBlob: renderName, thumbnailBlob: thumbName,
-            faces: faces, displayOrder: order)
+            faces: faces, displayOrder: order, mode: mode, clickRefs: clickRefs)
         try journal.upsert(record)     // commit marker, written LAST
         return id
     }
