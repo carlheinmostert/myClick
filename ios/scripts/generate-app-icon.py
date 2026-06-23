@@ -19,7 +19,7 @@ Writes:   ios/MyClick/Assets.xcassets/AppIcon.appiconset/icon-1024.png
 import math
 import os
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 # ---- COLOURS (grayscale; change here to recolour for the brand sprint) -------
 BG          = (0, 0, 0)        # aperture base (pitch black)
@@ -27,6 +27,8 @@ SEAM        = (150, 150, 154)  # iris blade seam lines
 FACE        = (255, 255, 255)  # the round opening / skin
 RIDGE_GRAY  = (200, 201, 210)  # subtle fingerprint ridges
 RIDGE_DARK  = (34, 34, 42)     # ridges darkened to form the facial features
+DEV_BAND    = (214, 40, 40)    # red DEV banner (the .dev build only) — deliberately
+                               # off-brand so a dev build is unmistakable on the phone
 
 # ---- GEOMETRY (fractions of the canvas / opening radius R) -------------------
 SS       = 3      # supersample factor (render at SIZE*SS, downscale for AA)
@@ -105,16 +107,54 @@ def render(size):
     return Image.fromarray(arr, "RGB").resize((size, size), Image.LANCZOS)
 
 
-def main():
+def _load_font(px):
+    for p in ("/System/Library/Fonts/SFNSRounded.ttf",
+              "/System/Library/Fonts/SFNS.ttf",
+              "/System/Library/Fonts/Helvetica.ttc"):
+        try:
+            return ImageFont.truetype(p, px)
+        except Exception:
+            pass
+    return ImageFont.load_default()
+
+
+def render_dev(size):
+    """The .dev build's icon: the production mark with a red DEV banner across the
+    bottom, so a development build is unmistakable next to the real app."""
+    img = render(size).convert("RGB")
+    d = ImageDraw.Draw(img)
+    band_h = int(size * 0.20)
+    d.rectangle([0, size - band_h, size, size], fill=DEV_BAND)
+    font = _load_font(int(band_h * 0.60))
+    tb = d.textbbox((0, 0), "DEV", font=font)
+    tw, th = tb[2] - tb[0], tb[3] - tb[1]
+    d.text(((size - tw) / 2 - tb[0], size - band_h + (band_h - th) / 2 - tb[1]),
+           "DEV", fill=(255, 255, 255), font=font)
+    return img
+
+
+CONTENTS_JSON = (
+    '{\n  "images" : [\n    {\n      "filename" : "icon-1024.png",\n'
+    '      "idiom" : "universal",\n      "platform" : "ios",\n'
+    '      "size" : "1024x1024"\n    }\n  ],\n'
+    '  "info" : {\n    "author" : "xcode",\n    "version" : 1\n  }\n}\n'
+)
+
+
+def _write_set(set_name, image):
     here = os.path.dirname(os.path.abspath(__file__))
-    dest = os.path.normpath(os.path.join(here, "..", "MyClick", "Assets.xcassets",
-                                         "AppIcon.appiconset"))
+    dest = os.path.normpath(os.path.join(here, "..", "MyClick", "Assets.xcassets", set_name))
     os.makedirs(dest, exist_ok=True)
-    icon = render(1024)
-    assert icon.mode == "RGB", f"icon must be opaque RGB, got {icon.mode}"
-    out = os.path.join(dest, "icon-1024.png")
-    icon.save(out)
-    print(f"wrote {out} ({icon.size[0]}x{icon.size[1]}, {icon.mode})")
+    assert image.mode == "RGB", f"icon must be opaque RGB, got {image.mode}"
+    image.save(os.path.join(dest, "icon-1024.png"))
+    with open(os.path.join(dest, "Contents.json"), "w") as fh:
+        fh.write(CONTENTS_JSON)
+    print(f"wrote {set_name}/icon-1024.png (1024x1024, RGB)")
+
+
+def main():
+    _write_set("AppIcon.appiconset", render(1024))           # production / TestFlight
+    _write_set("AppIcon-Dev.appiconset", render_dev(1024))   # Debug .dev build
 
 
 if __name__ == "__main__":

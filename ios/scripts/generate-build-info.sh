@@ -37,28 +37,37 @@ XCCONFIG_OUT="$MYCLICK_DIR/BuildNumber.xcconfig"
 # than silently shipping 0.
 FALLBACK_NUMBER=1
 
+# Echo the commit count, or empty string when git can't be read (so the caller can
+# decide whether to fall back or preserve already-stamped files).
 derive_number() {
-    # Not a git repo → fallback.
     if ! git -C "$IOS_DIR" rev-parse --git-dir >/dev/null 2>&1; then
-        echo "$FALLBACK_NUMBER"
-        return
+        echo ""; return                       # not a git repo / git not reachable
     fi
-
-    # Shallow clone → the count is wrong; fall back rather than stamp a low number.
     is_shallow=$(git -C "$IOS_DIR" rev-parse --is-shallow-repository 2>/dev/null || echo "true")
     if [ "$is_shallow" = "true" ]; then
-        echo "$FALLBACK_NUMBER"
-        return
+        echo ""; return                       # shallow clone → count is wrong
     fi
-
     count=$(git -C "$IOS_DIR" rev-list --count HEAD 2>/dev/null || echo "")
     case "$count" in
-        ''|*[!0-9]*) echo "$FALLBACK_NUMBER" ;;  # empty or non-numeric → fallback
+        ''|*[!0-9]*) echo "" ;;               # empty or non-numeric → couldn't determine
         *)           echo "$count" ;;
     esac
 }
 
-BUILD_NUMBER=$(derive_number)
+RAW=$(derive_number)
+if [ -z "$RAW" ]; then
+    # Couldn't read git here — e.g. xcodebuild's SANDBOXED script phase (which can't
+    # reach .git) or a shallow CI clone. Never clobber an already-stamped value: the
+    # lane / regenerate step stamps these files where git IS available (the real count),
+    # so if they already exist, keep them. Only write the fallback when nothing exists.
+    if [ -f "$SWIFT_OUT" ] && [ -f "$XCCONFIG_OUT" ]; then
+        echo "generate-build-info: git unavailable here; preserving existing stamped files"
+        exit 0
+    fi
+    BUILD_NUMBER=$FALLBACK_NUMBER
+else
+    BUILD_NUMBER=$RAW
+fi
 
 # --- BuildInfo.swift (on-screen readout) ---------------------------------------
 if [ ! -f "$TEMPLATE" ]; then
