@@ -11,3 +11,11 @@ build/
 # Info.plist is generated from project.yml's `info.properties` (the source of truth),
 # same as the .xcodeproj — regenerate with `xcodegen generate`.
 MyClick/Info.plist
+
+# Fastlane: never commit the App Store Connect API key or run artifacts.
+*.p8
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/test_output/
+fastlane/*.mobileprovision
+*.ipa
