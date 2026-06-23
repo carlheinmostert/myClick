@@ -177,11 +177,13 @@ struct PremisesEditorView: View {
 
     /// Run the full search for a chosen completion and move the camera to it. LOCATE-only: the polygon
     /// is untouched (the admin then taps to draw). Fail-soft — a search that returns nothing just leaves
-    /// the camera where it was (no crash, no fake recentre).
+    /// the camera where it was (no crash, no fake recentre). The completions list collapses on selection
+    /// so the recentred map is immediately visible (the admin then taps the map to draw there).
     private func recentre(on completion: MKLocalSearchCompletion) {
         search.resolve(completion) { region in
             if let region { withAnimation { camera = .region(region) } }
         }
+        search.clear()
         labelFocused = false
     }
 
@@ -321,6 +323,13 @@ final class AddressSearchModel: NSObject, ObservableObject, MKLocalSearchComplet
 
     nonisolated func completer(_ completer: MKLocalSearchCompleter, didFailWithError error: Error) {
         Task { @MainActor in self.completions = [] }   // fail-soft: clear, don't crash
+    }
+
+    /// Collapse the search after a selection: clear the query + the completions so the list folds away
+    /// and the recentred map is visible. Setting `queryText` empty also clears the completer fragment.
+    func clear() {
+        queryText = ""
+        completions = []
     }
 
     /// Resolve a completion to a region for the camera. Calls back on the main actor with the region,
