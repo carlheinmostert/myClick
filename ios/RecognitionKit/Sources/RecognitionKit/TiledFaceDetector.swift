@@ -73,39 +73,44 @@ public struct TiledFaceDetector: TiledFaceDetecting {
 
         // Slot 0 is the full-image pass; its throw is fail-closed for the whole detector (captured and
         // rethrown after the barrier, exactly as the serial `try` propagated). Slots 1... are the tiles,
-        // fail-soft (try?) as before. Only slot 0 writes `fullError`, and it is read only after the
-        // concurrentPerform barrier (which establishes happens-before), so a plain captured var is safe.
+        // fail-soft (try?) as before. The full-image pass's error is written into its OWN preallocated
+        // slot (`errorSlots[0]`) rather than a shared `var`: a write to a disjoint array element is not a
+        // captured-mutable-`var` capture, so Swift 6 strict concurrency accepts it. The error is read out
+        // of the slot only after the concurrentPerform barrier (which establishes happens-before), exactly
+        // as the serial `try` propagated — behaviour is identical (#333).
         let slotCount = tiles.count + 1
         var slots = Array<[FaceBox]>(repeating: [], count: slotCount)
-        var fullError: Error?
+        var errorSlots = Array<Error?>(repeating: nil, count: slotCount)
 
         slots.withUnsafeMutableBufferPointer { slotBuf in
-            DispatchQueue.concurrentPerform(iterations: slotCount) { i in
-                if i == 0 {
-                    do { slotBuf[0] = try detector.detectFaces(in: image) }
-                    catch { fullError = error }
-                    return
+            errorSlots.withUnsafeMutableBufferPointer { errBuf in
+                DispatchQueue.concurrentPerform(iterations: slotCount) { i in
+                    if i == 0 {
+                        do { slotBuf[0] = try detector.detectFaces(in: image) }
+                        catch { errBuf[0] = error }
+                        return
+                    }
+                    let tile = tiles[i - 1]
+                    guard !tile.isEmpty, let crop = image.cropping(to: tile) else { return }
+                    let minFacePx = min(tile.width, tile.height) * minFaceRatioInTile
+                    // A tile that is too small for Vision to process is skipped rather than propagated;
+                    // the full-image pass already covers the content.
+                    let boxes = (try? detector.detectFaces(in: crop)) ?? []
+                    var out: [FaceBox] = []
+                    for b in boxes {
+                        // Reject boxes that are too small relative to the tile — these are
+                        // almost always false positives from low-context edge crops.
+                        guard b.rect.width >= minFacePx else { continue }
+                        // Tile-local pixel coords -> full-image coords.
+                        let r = b.rect.offsetBy(dx: tile.minX, dy: tile.minY)
+                        out.append(FaceBox(rect: r, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
+                    }
+                    slotBuf[i] = out
                 }
-                let tile = tiles[i - 1]
-                guard !tile.isEmpty, let crop = image.cropping(to: tile) else { return }
-                let minFacePx = min(tile.width, tile.height) * minFaceRatioInTile
-                // A tile that is too small for Vision to process is skipped rather than propagated;
-                // the full-image pass already covers the content.
-                let boxes = (try? detector.detectFaces(in: crop)) ?? []
-                var out: [FaceBox] = []
-                for b in boxes {
-                    // Reject boxes that are too small relative to the tile — these are
-                    // almost always false positives from low-context edge crops.
-                    guard b.rect.width >= minFacePx else { continue }
-                    // Tile-local pixel coords -> full-image coords.
-                    let r = b.rect.offsetBy(dx: tile.minX, dy: tile.minY)
-                    out.append(FaceBox(rect: r, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
-                }
-                slotBuf[i] = out
             }
         }
 
-        if let e = fullError { throw e }   // full-image pass failed -> fail closed, exactly as serial
+        if let e = errorSlots[0] { throw e }   // full-image pass failed -> fail closed, exactly as serial
 
         var all = slots[0]
         for k in 1..<slotCount { all.append(contentsOf: slots[k]) }
