@@ -625,6 +625,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // stays the thin banner. The two never disagree — both derive from the SAME outcome.
             self.rosterOutcome = snapshot.outcome
             self.contributingClicks = contributing
+            // Mirror the live recognition context onto the review queue so the DEGRADED save path (pocket
+            // unavailable) can stamp with the same Click set the healthy path reads off the pocket record.
+            // Names never leave the device — only the opaque ids ride into the best-effort fallback stamp.
+            self.reviewQueue.contributingClickIDs = contributing.map(\.clickID)
         }
     }
 
