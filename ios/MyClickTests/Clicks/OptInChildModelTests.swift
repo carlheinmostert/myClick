@@ -76,6 +76,40 @@ private struct FakeOptInHomeClick: HomeClickStore {
     func setHomeClickID(_ clickID: UUID, forAccount accountID: UUID) {}
 }
 
+/// A fake `DuplicateChildChecking` (#339): returns a primed result (a `Match` triggers the nudge; `nil`
+/// proceeds) or throws (the "couldn't check" fail-loud path). Records the Click it was asked about.
+private final class FakeDuplicateCheck: DuplicateChildChecking, @unchecked Sendable {
+    var result: Result<DuplicateChildDetector.Match?, Error>
+    private(set) var checkedClick: UUID?
+    private(set) var checkCount = 0
+
+    init(result: Result<DuplicateChildDetector.Match?, Error> = .success(nil)) {
+        self.result = result
+    }
+
+    func findDuplicate(of child: EnrolledPerson, inClick clickID: UUID,
+                       knownNames: [UUID: String]) async throws -> DuplicateChildDetector.Match? {
+        checkCount += 1
+        checkedClick = clickID
+        return try result.get()
+    }
+}
+
+/// A fake `GuardianRequestApi` (#339): records the co-guardian request and can fail loud.
+private final class FakeGuardianRequestApi: GuardianRequestApi, @unchecked Sendable {
+    var result: Result<UUID?, Error> = .success(UUID())
+    private(set) var requestedPerson: UUID?
+    private(set) var requestedClick: UUID?
+    private(set) var requestCount = 0
+
+    func requestGuardianship(personID: UUID, clickID: UUID) async throws -> UUID? {
+        requestCount += 1
+        requestedPerson = personID
+        requestedClick = clickID
+        return try result.get()
+    }
+}
+
 @MainActor
 final class OptInChildModelTests: XCTestCase {
 
@@ -92,7 +126,9 @@ final class OptInChildModelTests: XCTestCase {
         crypto: FakeCrossClickCrypto,
         api: FakeGuardianOptInApi,
         source: UUID?,
-        children: [EnrolledPerson]
+        children: [EnrolledPerson],
+        duplicateCheck: FakeDuplicateCheck = FakeDuplicateCheck(),     // default: no duplicate ⇒ proceeds
+        requestApi: FakeGuardianRequestApi = FakeGuardianRequestApi()
     ) -> OptInChildModel {
         OptInChildModel(
             targetClickID: UUID(),
@@ -101,7 +137,9 @@ final class OptInChildModelTests: XCTestCase {
             children: children,
             crypto: crypto,
             optInApi: api,
-            homeClick: FakeOptInHomeClick(source: source))
+            homeClick: FakeOptInHomeClick(source: source),
+            duplicateCheck: duplicateCheck,
+            requestApi: requestApi)
     }
 
     // MARK: - Happy path: recover → wrap → opt_in, in order, NO approve
@@ -244,5 +282,148 @@ final class OptInChildModelTests: XCTestCase {
         XCTAssertEqual(model.selectedChild?.id, a.id)
         model.selectedChildID = b.id
         XCTAssertEqual(model.selectedChild?.id, b.id)
+    }
+
+    // MARK: - #339: duplicate-child nudge (the check runs BEFORE opt-in)
+
+    private func makeMatch() -> DuplicateChildDetector.Match {
+        DuplicateChildDetector.Match(personID: UUID(), name: "Mila", similarity: 0.82)
+    }
+
+    /// A duplicate found → the nudge is surfaced and NO opt-in is written (the orchestration never runs).
+    func test_optIn_duplicateFound_surfacesNudge_writesNothing() async {
+        let log = CrossClickCallLog()
+        let crypto = FakeCrossClickCrypto(log: log, heldKey: heldVersion())
+        let api = FakeGuardianOptInApi(log: log)
+        let match = makeMatch()
+        let dup = FakeDuplicateCheck(result: .success(match))
+        let model = makeModel(log: log, crypto: crypto, api: api, source: UUID(),
+                              children: [makeChild()], duplicateCheck: dup)
+
+        await model.optInSelectedChild()
+
+        XCTAssertEqual(model.duplicateMatch, match, "a >= 0.55 match surfaces the co-guardian nudge")
+        XCTAssertFalse(model.didOptIn)
+        XCTAssertEqual(log.calls, [], "no opt-in orchestration runs while the nudge is up — nothing is written")
+        XCTAssertNil(api.optedInPerson)
+        XCTAssertEqual(dup.checkedClick, model.targetClickID, "the duplicate check is CLICK-SCOPED to the target")
+    }
+
+    /// No duplicate → the check ran, found nothing, and the normal opt-in proceeds end to end.
+    func test_optIn_noDuplicate_proceedsNormally() async {
+        let log = CrossClickCallLog()
+        let crypto = FakeCrossClickCrypto(log: log, heldKey: heldVersion())
+        let api = FakeGuardianOptInApi(log: log)
+        let dup = FakeDuplicateCheck(result: .success(nil))
+        let model = makeModel(log: log, crypto: crypto, api: api, source: UUID(),
+                              children: [makeChild()], duplicateCheck: dup)
+
+        await model.optInSelectedChild()
+
+        XCTAssertNil(model.duplicateMatch)
+        XCTAssertTrue(model.didOptIn, "below the bar, the normal cross-Click opt-in proceeds")
+        XCTAssertEqual(log.calls, [.heldKey, .recover, .wrap, .optIn])
+        XCTAssertEqual(dup.checkCount, 1)
+    }
+
+    /// The duplicate check THROWS → fail loud, write nothing (never blindly proceed past a check we
+    /// couldn't run).
+    func test_optIn_duplicateCheckThrows_failsLoud_writesNothing() async {
+        let log = CrossClickCallLog()
+        let crypto = FakeCrossClickCrypto(log: log, heldKey: heldVersion())
+        let api = FakeGuardianOptInApi(log: log)
+        let dup = FakeDuplicateCheck(result: .failure(NSError(domain: "decrypt", code: 1)))
+        let model = makeModel(log: log, crypto: crypto, api: api, source: UUID(),
+                              children: [makeChild()], duplicateCheck: dup)
+
+        await model.optInSelectedChild()
+
+        XCTAssertNil(model.duplicateMatch)
+        XCTAssertFalse(model.didOptIn)
+        XCTAssertNotNil(model.failure)
+        XCTAssertEqual(log.calls, [], "a check that couldn't run must not let opt-in proceed")
+        XCTAssertNil(api.optedInPerson)
+    }
+
+    /// "Join as co-guardian" → fires `request_guardianship` for the matched record + target Click, and
+    /// surfaces the request-sent state. No duplicate Person is created (no opt-in orchestration runs).
+    func test_requestCoGuardian_firesRequest_forMatchedRecord() async {
+        let log = CrossClickCallLog()
+        let crypto = FakeCrossClickCrypto(log: log, heldKey: heldVersion())
+        let api = FakeGuardianOptInApi(log: log)
+        let match = makeMatch()
+        let dup = FakeDuplicateCheck(result: .success(match))
+        let req = FakeGuardianRequestApi()
+        let model = makeModel(log: log, crypto: crypto, api: api, source: UUID(),
+                              children: [makeChild()], duplicateCheck: dup, requestApi: req)
+
+        await model.optInSelectedChild()         // surfaces the nudge
+        await model.requestCoGuardian()          // guardian taps "Join as co-guardian"
+
+        XCTAssertEqual(req.requestCount, 1)
+        XCTAssertEqual(req.requestedPerson, match.personID, "the request targets the EXISTING matched record")
+        XCTAssertEqual(req.requestedClick, model.targetClickID)
+        XCTAssertTrue(model.didRequestCoGuardian, "the request-sent state is surfaced")
+        XCTAssertFalse(model.didOptIn, "no second record is minted")
+        XCTAssertNil(api.optedInPerson)
+    }
+
+    /// "Different child" → dismiss the nudge and proceed with the normal opt-in (a separate record IS
+    /// the right outcome). The duplicate check is NOT re-run (the guardian overrode it).
+    func test_proceedAsDifferentChild_dismissesNudge_andOptsIn() async {
+        let log = CrossClickCallLog()
+        let crypto = FakeCrossClickCrypto(log: log, heldKey: heldVersion())
+        let api = FakeGuardianOptInApi(log: log)
+        let dup = FakeDuplicateCheck(result: .success(makeMatch()))
+        let model = makeModel(log: log, crypto: crypto, api: api, source: UUID(),
+                              children: [makeChild()], duplicateCheck: dup)
+
+        await model.optInSelectedChild()             // nudge up
+        XCTAssertNotNil(model.duplicateMatch)
+
+        await model.proceedAsDifferentChild()        // "This is a different child"
+
+        XCTAssertNil(model.duplicateMatch, "the nudge is dismissed")
+        XCTAssertTrue(model.didOptIn, "the normal opt-in proceeds for the genuinely-different child")
+        XCTAssertEqual(log.calls, [.heldKey, .recover, .wrap, .optIn])
+        XCTAssertEqual(dup.checkCount, 1, "the override skips a second duplicate check")
+    }
+
+    /// A failed co-guardian request fails loud and leaves the nudge in place so the guardian can retry
+    /// or choose "Different child".
+    func test_requestCoGuardian_failure_failsLoud_keepsNudge() async {
+        let log = CrossClickCallLog()
+        let crypto = FakeCrossClickCrypto(log: log, heldKey: heldVersion())
+        let api = FakeGuardianOptInApi(log: log)
+        let dup = FakeDuplicateCheck(result: .success(makeMatch()))
+        let req = FakeGuardianRequestApi()
+        req.result = .failure(NSError(domain: "rpc", code: 1))
+        let model = makeModel(log: log, crypto: crypto, api: api, source: UUID(),
+                              children: [makeChild()], duplicateCheck: dup, requestApi: req)
+
+        await model.optInSelectedChild()
+        await model.requestCoGuardian()
+
+        XCTAssertFalse(model.didRequestCoGuardian)
+        XCTAssertNotNil(model.failure)
+        XCTAssertNotNil(model.duplicateMatch, "a failed request keeps the nudge so the guardian can retry")
+    }
+
+    /// Changing the selection clears the nudge + the override (they were for the OLD child).
+    func test_resetForNewSelection_clearsNudgeAndOverride() async {
+        let log = CrossClickCallLog()
+        let crypto = FakeCrossClickCrypto(log: log, heldKey: heldVersion())
+        let api = FakeGuardianOptInApi(log: log)
+        let dup = FakeDuplicateCheck(result: .success(makeMatch()))
+        let a = makeChild("Ana"), b = makeChild("Bo")
+        let model = makeModel(log: log, crypto: crypto, api: api, source: UUID(),
+                              children: [a, b], duplicateCheck: dup)
+
+        await model.optInSelectedChild()
+        XCTAssertNotNil(model.duplicateMatch)
+
+        model.selectedChildID = b.id
+        model.resetForNewSelection()
+        XCTAssertNil(model.duplicateMatch, "switching child clears the prior nudge")
     }
 }

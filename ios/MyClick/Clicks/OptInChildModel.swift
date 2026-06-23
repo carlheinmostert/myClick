@@ -47,6 +47,40 @@ protocol GuardianOptInApi: Sendable {
 
 extension ApiClient: GuardianOptInApi {}
 
+/// The co-guardianship-request surface the duplicate-child nudge depends on — EXACTLY the one
+/// `request_guardianship` RPC it fires when the guardian chooses "Join as co-guardian" instead of
+/// minting a duplicate (#339). Splitting it onto its own narrow seam keeps the model unit-testable
+/// with a fake, and keeps the request DELIBERATELY separate from the opt-in seam — choosing to
+/// co-guardian an existing record is a different consent act from opting your own record in.
+/// `ApiClient` already implements `requestGuardianship`, so the conformance adds nothing.
+protocol GuardianRequestApi: Sendable {
+    /// Ask to co-guardian the EXISTING `personID` already enrolled in `clickID` (gated server-side:
+    /// member of the Click + child opted into it). Returns the request id, or `nil` when the caller is
+    /// already a guardian (the server no-op short-circuit).
+    @discardableResult
+    func requestGuardianship(personID: UUID, clickID: UUID) async throws -> UUID?
+}
+
+extension ApiClient: GuardianRequestApi {}
+
+/// The Click-scoped duplicate-check seam the model depends on (#339) — decrypt THIS Click's roster and
+/// score the child being opted in against the already-enrolled persons, returning a likely-duplicate
+/// match (a DIFFERENT person id whose face matches at >= 0.55) or `nil`. Named as a one-method protocol
+/// so the model is unit-testable with a fake (a match triggers the nudge; `nil` proceeds normally)
+/// without a live `CryptoCore`. `DuplicateChildDetector` is the production conformer.
+///
+/// NOT `Sendable` — it wraps the `RosterDecrypting` seam, whose production conformer (`CryptoCore`) is a
+/// reference type holding mutable key handles and is intentionally not `Sendable` (same reason as
+/// `CrossClickOptInCrypto`). Held as `Backend.crypto` and called across `await` on the `@MainActor`
+/// model, which the project's Swift 5 concurrency mode allows.
+protocol DuplicateChildChecking {
+    func findDuplicate(of child: EnrolledPerson,
+                       inClick clickID: UUID,
+                       knownNames: [UUID: String]) async throws -> DuplicateChildDetector.Match?
+}
+
+extension DuplicateChildDetector: DuplicateChildChecking {}
+
 /// The model behind `OptInChildView`: a guardian brings ONE of their already-enrolled children into a
 /// Click they are an active member of — the cross-Click opt-in (PROTOCOL.md §6.3, corrected by
 /// ADR-0011). It is the privacy core of "sharing a child into a Click": after this lands (and a Click
@@ -95,6 +129,16 @@ final class OptInChildModel: ObservableObject {
     /// confirmation (the child is NOT yet recognised; approval is a separate human step).
     @Published private(set) var didOptIn = false
 
+    /// A likely-duplicate match found in THIS Click's roster (#339): the same face is already enrolled
+    /// here by ANOTHER guardian. Non-nil drives the co-guardian NUDGE — "this child looks already
+    /// enrolled; join as a co-guardian instead?" — rather than silently minting a duplicate. Cleared by
+    /// "Different child" (which then proceeds with the normal opt-in).
+    @Published private(set) var duplicateMatch: DuplicateChildDetector.Match?
+    /// True once the co-guardian request landed (`request_guardianship`) — the view shows the honest
+    /// "request sent, awaiting the other guardian" state. The child is NOT co-guardianed until the
+    /// canonical guardian accepts; this only records the ask.
+    @Published private(set) var didRequestCoGuardian = false
+
     /// The TARGET Click the child is being brought into.
     let targetClickID: UUID
     let targetClickName: String
@@ -103,6 +147,15 @@ final class OptInChildModel: ObservableObject {
     private let crypto: CrossClickOptInCrypto
     private let optInApi: GuardianOptInApi
     private let homeClick: HomeClickStore
+    /// The Click-scoped duplicate-child check run before opt-in (#339). Default wires the production
+    /// `DuplicateChildDetector` (decrypts THIS Click's roster via `CryptoCore`).
+    private let duplicateCheck: DuplicateChildChecking
+    /// The co-guardianship-request API fired by "Join as co-guardian" (#339).
+    private let requestApi: GuardianRequestApi
+    /// True once "Different child" has dismissed the nudge for the current selection, so the next
+    /// Accept skips the duplicate check and proceeds with the normal opt-in (the guardian has asserted
+    /// it is a genuinely different child).
+    private var duplicateOverridden = false
 
     /// - Parameters:
     ///   - targetClickID/Name: the Click the child is brought into.
@@ -115,7 +168,9 @@ final class OptInChildModel: ObservableObject {
          children: [EnrolledPerson],
          crypto: CrossClickOptInCrypto = Backend.crypto,
          optInApi: GuardianOptInApi = Backend.api,
-         homeClick: HomeClickStore = AppSettingsHomeClickStore()) {
+         homeClick: HomeClickStore = AppSettingsHomeClickStore(),
+         duplicateCheck: DuplicateChildChecking = DuplicateChildDetector(),
+         requestApi: GuardianRequestApi = Backend.api) {
         self.targetClickID = targetClickID
         self.targetClickName = targetClickName
         self.accountID = accountID
@@ -124,6 +179,8 @@ final class OptInChildModel: ObservableObject {
         self.crypto = crypto
         self.optInApi = optInApi
         self.homeClick = homeClick
+        self.duplicateCheck = duplicateCheck
+        self.requestApi = requestApi
     }
 
     /// The selected child (the pick the consent copy + Accept act on).
@@ -140,13 +197,45 @@ final class OptInChildModel: ObservableObject {
     /// mints a family Click on first sign-in); surfaced loudly rather than silently.
     struct NoSourceClickError: Error { let accountID: UUID }
 
-    /// Run the cross-Click opt-in for the selected child. Fail-loud at every step; nothing partial is
-    /// left that recognises the child before an admin approves. Idempotent enough to retry: a repeated
-    /// `opt_in_person` returns the existing pending opt-in, and the `.group` wrap upserts in place.
+    /// Reset the duplicate-nudge state when the selection changes (the view wires this to
+    /// `selectedChildID`). The check + any prior override are for the OLD child; the new selection must
+    /// be checked afresh on its next Accept.
+    func resetForNewSelection() {
+        duplicateMatch = nil
+        duplicateOverridden = false
+        didRequestCoGuardian = false
+    }
+
+    /// Run the cross-Click opt-in for the selected child. Before opting in, run the CLICK-SCOPED
+    /// duplicate check (#339): if the same face is already enrolled in THIS Click by another guardian,
+    /// surface the co-guardian nudge instead of silently minting a duplicate. The guardian then either
+    /// joins as a co-guardian (`requestCoGuardian`) or asserts it's a different child (`proceedAsDifferentChild`),
+    /// which re-enters here with the override set.
+    ///
+    /// Fail-loud at every step; nothing partial is left that recognises the child before an admin
+    /// approves. Idempotent enough to retry: a repeated `opt_in_person` returns the existing pending
+    /// opt-in, and the `.group` wrap upserts in place.
     func optInSelectedChild() async {
         guard !isWorking, let child = selectedChild else { return }
         isWorking = true
         defer { isWorking = false }
+
+        // #339: Click-scoped duplicate detection FIRST (unless the guardian already overrode it for this
+        // selection by choosing "Different child"). A match surfaces the nudge and stops here — no opt-in
+        // is written until the guardian decides. A check that THROWS fails loud rather than silently
+        // proceeding past a check we couldn't run (we won't blindly risk minting a duplicate).
+        if !duplicateOverridden {
+            do {
+                if let match = try await duplicateCheck.findDuplicate(
+                    of: child, inClick: targetClickID, knownNames: knownNames()) {
+                    duplicateMatch = match
+                    return
+                }
+            } catch {
+                failure = "Couldn't check whether \(child.name) is already in \(targetClickName). Nothing changed — try again in a moment."
+                return
+            }
+        }
 
         do {
             // a. The guardian must already hold the TARGET Click's group key (be an admitted member).
@@ -195,5 +284,42 @@ final class OptInChildModel: ObservableObject {
             // child: the roster is gated on the approved opt-in, which never happened.
             failure = "Couldn't bring \(selectedChild?.name ?? "them") into \(targetClickName) right now. Nothing changed — try again in a moment."
         }
+    }
+
+    // MARK: - Co-guardian nudge actions (#339)
+
+    /// "Join as co-guardian" — the guardian agrees the matched record is the same child, so instead of
+    /// minting a duplicate they ask to co-guardian the EXISTING record (`request_guardianship`). On
+    /// success the view shows the honest "request sent, awaiting the other guardian" state; the child is
+    /// NOT co-guardianed until the canonical guardian accepts. Fail-loud — a failed request shows a
+    /// message and leaves the nudge in place so the guardian can retry or choose "Different child".
+    func requestCoGuardian() async {
+        guard !isWorking, let match = duplicateMatch else { return }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await requestApi.requestGuardianship(personID: match.personID, clickID: targetClickID)
+            didRequestCoGuardian = true
+            Haptics.keepLanded()
+        } catch {
+            failure = "Couldn't send the co-guardian request right now. Nothing changed — try again in a moment."
+        }
+    }
+
+    /// "Different child" — the guardian asserts the matched record is NOT the same child, so dismiss the
+    /// nudge and proceed with the normal opt-in (minting a separate record is the correct outcome here).
+    /// Sets the per-selection override so the re-run skips the duplicate check and goes straight to the
+    /// cross-Click opt-in orchestration.
+    func proceedAsDifferentChild() async {
+        duplicateOverridden = true
+        duplicateMatch = nil
+        await optInSelectedChild()
+    }
+
+    /// The local roster's id -> name map, so the duplicate nudge can name the matched record when the
+    /// guardian's device already knows it (it usually won't, across accounts — then the nudge stays
+    /// honestly nameless). NEVER required: a `nil` name yields neutral copy, never a leaked stub.
+    private func knownNames() -> [UUID: String] {
+        Dictionary(children.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 }

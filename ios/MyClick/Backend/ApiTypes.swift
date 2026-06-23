@@ -799,6 +799,68 @@ struct SetBiometricPauseParams: Encodable, Sendable {
     }
 }
 
+// MARK: - Family 2 remainder: Click-scoped co-guardianship requests (#339, backend PR #391)
+//
+// The second-guardian path for the duplicate-child case: when a guardian goes to opt a child into a
+// Click and the on-device Click-scoped duplicate check finds the same face already enrolled there by
+// ANOTHER guardian, the right move is to JOIN that existing record as a co-guardian — not to mint a
+// second Person record for one physical child (the consent/revocation/roster-accounting gap #339
+// describes). These four params/rows wrap the request → inbox → accept/decline RPCs the backend added.
+// The request is gated server-side (caller is a Click member + the child is opted into that Click), so
+// the "already enrolled?" knowledge never leaks across the Click boundary.
+
+struct RequestGuardianshipParams: Encodable, Sendable {
+    /// The EXISTING (other guardian's) Person record the caller wants to co-guardian — the person id of
+    /// the already-enrolled child the duplicate check matched in this Click.
+    var personID: UUID
+    /// The Click whose roster the duplicate was found in. The request is scoped to it server-side.
+    var clickID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+        case clickID = "p_click_id"
+    }
+}
+
+struct AcceptGuardianshipRequestParams: Encodable, Sendable {
+    var requestID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "p_request_id"
+    }
+}
+
+struct DeclineGuardianshipRequestParams: Encodable, Sendable {
+    var requestID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "p_request_id"
+    }
+}
+
+/// One row of `list_guardianship_requests_for_me` — a pending co-guardianship request for a child the
+/// caller is the canonical guardian of. The CodingKeys map to the BARE column names the RPC emits.
+struct GuardianshipRequestRow: Decodable, Sendable, Identifiable, Equatable {
+    let requestID: UUID
+    let personID: UUID
+    let clickID: UUID
+    /// The account asking to co-guardian the child. No name here — the inbox shows a short id stub
+    /// (the account-identity / cross-account name gap, same as the pending-members queue), never a
+    /// fabricated name.
+    let requesterAccountID: UUID
+    let createdAt: Date
+
+    var id: UUID { requestID }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case personID = "person_id"
+        case clickID = "click_id"
+        case requesterAccountID = "requester_account_id"
+        case createdAt = "created_at"
+    }
+}
+
 // MARK: - Family 3 remainder: click governance
 
 struct UpdateClickParams: Encodable, Sendable {

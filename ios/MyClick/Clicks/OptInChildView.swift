@@ -34,6 +34,10 @@ struct OptInChildView: View {
             Group {
                 if model.didOptIn {
                     confirmation
+                } else if model.didRequestCoGuardian {
+                    coGuardianRequested
+                } else if model.duplicateMatch != nil {
+                    duplicateNudge
                 } else if model.children.isEmpty {
                     noChildren
                 } else {
@@ -44,7 +48,7 @@ struct OptInChildView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(model.didOptIn ? "Done" : "Cancel") { dismiss() }
+                    Button(model.didOptIn || model.didRequestCoGuardian ? "Done" : "Cancel") { dismiss() }
                 }
             }
         }
@@ -52,7 +56,11 @@ struct OptInChildView: View {
         .task { gate.start(reduceMotion: reduceMotion) }
         // Changing the selected child RESETS the gate — the read-back they were partway through was
         // for the OLD child; they must read THIS one before Accept unlocks again (the house rule).
-        .onChange(of: model.selectedChildID) { _, _ in gate.start(reduceMotion: reduceMotion) }
+        // It also clears any duplicate nudge / override: those were for the OLD child (#339).
+        .onChange(of: model.selectedChildID) { _, _ in
+            gate.start(reduceMotion: reduceMotion)
+            model.resetForNewSelection()
+        }
         // A failed opt-in fails loud; nothing changed, so the form stays as it was.
         .alert("Couldn't bring them in",
                isPresented: Binding(get: { model.failure != nil },
@@ -150,6 +158,84 @@ struct OptInChildView: View {
                 .font(.title3.weight(.semibold))
                 .multilineTextAlignment(.center)
             Text("An admin of \(model.targetClickName) needs to approve before \(selectedName) is recognised. Until then nothing's changed — they're not yet visible to anyone's camera.")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Co-guardian nudge (#339 — the same face is already in this Click)
+
+    /// The CO-GUARDIAN NUDGE: the Click-scoped duplicate check found the same face already enrolled in
+    /// this Click by ANOTHER guardian. Rather than silently mint a duplicate (which would quietly break
+    /// revocation and inflate consent counts), offer the right move — join the existing record as a
+    /// co-guardian — while still honestly letting the guardian say "this is a different child" and
+    /// proceed. Monochrome throughout; no colour, state via words + weight.
+    @ViewBuilder private var duplicateNudge: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "person.2")
+                .font(.system(size: 40, weight: .regular))
+                .foregroundStyle(.primary)
+            VStack(spacing: 10) {
+                Text("\(selectedName) looks already enrolled in \(model.targetClickName).")
+                    .font(.title3.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                Text("Someone else in \(model.targetClickName) seems to have already brought this child in. You can join their record as a co-guardian instead of adding a second one — that keeps a single record, so opting out later works as expected.")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            VStack(spacing: 12) {
+                Button {
+                    Task { await model.requestCoGuardian() }
+                } label: {
+                    HStack {
+                        if model.isWorking { ProgressView().padding(.trailing, 4) }
+                        Text("Join as co-guardian")
+                            .font(.body.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.primary)
+                .controlSize(.large)
+                .disabled(model.isWorking)
+                .accessibilityIdentifier("optin.coguardian.join")
+
+                Button {
+                    Task { await model.proceedAsDifferentChild() }
+                } label: {
+                    Text("This is a different child")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .disabled(model.isWorking)
+                .accessibilityIdentifier("optin.coguardian.different")
+            }
+            Text("Only members of \(model.targetClickName) can see this — the check never leaves this Click, and the server can't read any of it.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// The co-guardian request landed: the honest "waiting for the other guardian" state. Nothing is
+    /// recognised differently yet — the canonical guardian must accept before co-guardianship exists.
+    @ViewBuilder private var coGuardianRequested: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "paperplane")
+                .font(.system(size: 44, weight: .regular))
+                .foregroundStyle(.primary)
+            Text("Request sent.")
+                .font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
+            Text("The other guardian of this child needs to accept before you're a co-guardian. Until then nothing's changed — no second record was added.")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
