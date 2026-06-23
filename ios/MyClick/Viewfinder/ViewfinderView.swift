@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import RecognitionKit
 
 /// Live white markers over the recognised faces in the viewfinder (the "trust display"). For each
@@ -63,6 +64,9 @@ struct ViewfinderView: View {
     /// two provisioning round-trips.
     @State private var retryingProvision = false
     @State private var showError = false
+    /// Mirrors `model.cameraAccessDenied` into a presentation flag for the distinct permission-denied
+    /// alert (#299), which offers an Open-Settings button the generic capture-failure alert lacks.
+    @State private var showCameraAccessDenied = false
     /// Whether the Clicks pill's dropdown panel is open (Clicks UX wave 2). The pill is a single tap that
     /// toggles this; the panel is an anchored overlay (not a system `.popover`, whose default chrome fights
     /// the dark camera UI) showing the contributing Clicks read-only + the entry to full management. Closed
@@ -998,6 +1002,20 @@ struct ViewfinderView: View {
             Button("OK") { model.lastError = nil }
         } message: {
             Text(model.lastError ?? "")
+        }
+        // Distinct permission-denied path (#299): a denied camera gets an Open-Settings affordance — the
+        // user can actually act on this — instead of the dead-end "Capture failed" alert above.
+        .onChange(of: model.cameraAccessDenied) { _, denied in showCameraAccessDenied = denied }
+        .alert("Camera access needed", isPresented: $showCameraAccessDenied) {
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+                model.cameraAccessDenied = false
+            }
+            Button("Not now", role: .cancel) { model.cameraAccessDenied = false }
+        } message: {
+            Text("myClick needs the camera to take photos. Turn it on in Settings.")
         }
     }
 }
