@@ -556,10 +556,12 @@ struct ViewfinderView: View {
         withAnimation(.easeInOut(duration: 1.0)) { model.showReview = true }
     }
 
-    /// THE DRILL-IN HANDLE STATE (part 2) — everything the bar's leading Light-Table entry handle paints, plus
-    /// the open action. The progress FRACTION is the in-memory burst's done-fraction (ready out of ready +
+    /// THE DRILL-IN HANDLE STATE (part 2 / #329) — everything the bar's leading Light-Table entry handle paints,
+    /// plus the open action. The progress FRACTION is the in-memory burst's done-fraction (ready out of ready +
     /// processing), exactly as the old corner reviewPill computed it; the COUNT is the shared on-table total
-    /// (`model.onTableCount`), so the handle and the Light Table's own `/ total` always agree.
+    /// (`model.onTableCount`), so the handle and the Light Table's own `/ total` always agree; the THUMBNAIL is
+    /// the last photo introduced onto the table — the last finished capture OR the last imported photo, since
+    /// `model.lastThumbnail` is updated by both the shutter path and the Mode B importer (#329).
     private func inHandleState() -> FloatingToolPill.InHandle {
         let ready = queue.readyCount
         let processing = model.processingCount
@@ -571,10 +573,12 @@ struct ViewfinderView: View {
             processingFraction: fraction,
             isProcessing: processing > 0,
             onOpen: { openLightTable() },
-            // Keep the entry handle reachable even with an empty table (Mode B): the empty Light Table hosts the
-            // "Import photos" on-glass CTA + the card's Import action, so the user must be able to open the table
-            // with nothing on it yet to import a school batch.
-            allowsEmptyOpen: true)
+            // ALWAYS VISIBLE on the viewfinder (#329): the Light Table icon is a first-class, discoverable
+            // affordance — present before any photo exists (so the empty table + its import / empty-state CTAs
+            // are one tap away), and previewing state at a glance once photos arrive (count + last-photo
+            // thumbnail). Empty it shows the default Light Table glyph with no count; non-empty it shows the
+            // last-introduced obscured thumbnail + the on-table count.
+            alwaysVisible: true)
     }
 
     var body: some View {

@@ -1165,7 +1165,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
                                      obscurer: captureObscurer,
                                      store: store,
                                      session: session)
-        return await importer.importImages(images)
+        let result = await importer.importImages(images)
+        // Reflect the LAST photo INTRODUCED onto the table on the viewfinder's Light Table icon (#329): a Mode B
+        // import "introduces" photos exactly as a capture does, so update `lastThumbnail` from the last
+        // successfully sealed render. It is the SAME obscured render written to the pocket — never the raw
+        // original, so the always-visible icon can never surface an unblurred face. Downscaled off no critical
+        // path (the importer already finished); nil (an empty / all-skipped batch) leaves the previous thumbnail.
+        if let render = importer.lastSealedRender, let thumb = Self.downscaled(render, maxDimension: 180) {
+            lastThumbnail = thumb
+        }
+        return result
     }
 
     /// Build the round light box button's background: a small, OBSCURED thumbnail of a finished capture.
