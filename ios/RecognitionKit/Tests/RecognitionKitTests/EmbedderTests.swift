@@ -4,19 +4,7 @@ import CoreGraphics
 @testable import RecognitionKit
 
 final class EmbedderTests: XCTestCase {
-    private func loadFixture(_ base: String) throws -> CGImage {
-        let exts = ["jpg", "jpeg", "JPG", "JPEG", "heic", "HEIC", "png", "PNG"]
-        var url: URL?
-        for e in exts {
-            if let u = Bundle.module.url(forResource: base, withExtension: e) { url = u; break }
-        }
-        guard let found = url else {
-            throw XCTSkip("fixture \(base) not present; drop local face images to run this test")
-        }
-        let ci = try XCTUnwrap(CIImage(contentsOf: found, options: [.applyOrientationProperty: true]))
-        let ctx = CIContext()
-        return try XCTUnwrap(ctx.createCGImage(ci, from: ci.extent))
-    }
+    // `loadFixture` lives in TestHelpers.swift, shared across the suite (Refs #187).
 
     /// Detect the largest face in the fixture, crop to it, and embed — mirrors the real pipeline.
     private func embedFace(_ base: String) throws -> Embedding {
