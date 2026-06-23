@@ -50,6 +50,23 @@ private struct FakeSecondaryDetector: FaceDetecting {
     func detectFaces(in image: CGImage) throws -> [FaceBox] { boxes }
 }
 
+/// A pipeline whose `embed` ALWAYS throws — stands in for the embedding model being wholly
+/// unavailable at runtime (e.g. the CoreML model failed to load, or the Neural Engine refused the
+/// request). Detection still runs through the injected detectors, so a box reaches the engine's
+/// crop -> embed kernel; the embed throw is caught (`try?`) inside the engine and the face comes back
+/// flagged `embedFailed = true`, hidden (fail-closed). With EVERY detected face failing to embed,
+/// `CaptureProcessor` trips the whole-capture `recognitionUnavailable` flag (issue #59). `match` is
+/// never reached, so its body is unreachable — it returns a no-match for completeness.
+private struct EmbedFailurePipeline: RecognitionPipeline {
+    func detectFaces(in image: CGImage) -> [FaceBox] { [] }   // unused on the still path
+    func embed(face: CGImage) throws -> Embedding { throw EmbedderUnavailableError() }
+    func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
+        MatchResult(person: nil, similarity: 0, isMatch: false)
+    }
+}
+
+private struct EmbedderUnavailableError: Error {}
+
 private struct TiledDetectorError: Error {}
 
 /// A tiled (first-pass) detector that always throws — stands in for the tiled pass failing at
@@ -275,6 +292,56 @@ final class CaptureProcessorTests: XCTestCase {
         let obscured = belowThreshold.process(solid(), roster: roster(name: "Lauren"))?.faces.first
         XCTAssertEqual(obscured?.isMatch, false, "a score just below the threshold does not match")
         XCTAssertEqual(obscured?.isHidden, true, "a just-below-threshold face is OBSCURED")
+    }
+
+    // MARK: - recognitionUnavailable: whole-capture embedder outage (issue #59)
+
+    func test_embedderDown_everyFaceFailsToEmbed_tripsRecognitionUnavailable_andObscuresAll() {
+        // The embedding pipeline is wholly down: `embed` throws for every face. A secondary detector
+        // injects one in-bounds box so a face reaches the engine's crop -> embed kernel, where the throw
+        // is caught and the face comes back `embedFailed = true`. With the ONLY detected face failing to
+        // embed, the whole capture is flagged `recognitionUnavailable` — the user's own people would come
+        // back blurred, which inverts the promise, so the review screen can show a banner.
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: EmbedFailurePipeline(),
+                                    secondaryDetectors: [FakeSecondaryDetector(boxes: [injectedFaceBox()])])
+        let item = proc.process(solid(), roster: roster(name: "Lauren"))
+        XCTAssertEqual(item?.faces.count, 1, "the injected face must reach the review item even with embed down")
+        XCTAssertEqual(item?.recognitionUnavailable, true,
+                       "every detected face failed to embed -> whole-capture recognition unavailable")
+        // Fail-closed must hold: the one face is obscured, unmatched, and uncaptioned — nothing leaks.
+        let face = item?.faces.first
+        XCTAssertEqual(face?.isHidden, true, "an un-embeddable face is OBSCURED (fail-closed hidden)")
+        XCTAssertEqual(face?.isMatch, false, "an un-embeddable face can never be a match")
+        XCTAssertEqual(face?.name, "", "an un-embeddable face is never captioned")
+        XCTAssertEqual(item?.keptYoursCount, 0, "an embedder outage keeps nobody")
+        XCTAssertEqual(item?.hiddenCount, 1, "the un-embeddable face is counted as obscured")
+    }
+
+    func test_embedderDown_multipleFaces_allObscured_andFlagSet() {
+        // Two injected boxes, both un-embeddable. EVERY face failing to embed (not just some) is what
+        // trips the flag, so assert it holds for more than one face and that ALL of them are obscured.
+        let boxA = FaceBox(rect: CGRect(x: 6, y: 6, width: 14, height: 14))
+        let boxB = FaceBox(rect: CGRect(x: 28, y: 28, width: 14, height: 14))
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: EmbedFailurePipeline(),
+                                    secondaryDetectors: [FakeSecondaryDetector(boxes: [boxA, boxB])])
+        let item = proc.process(solid(), roster: roster(name: "Lauren"))
+        XCTAssertEqual(item?.faces.count, 2, "both injected faces reach the review item")
+        XCTAssertEqual(item?.recognitionUnavailable, true,
+                       "ALL detected faces failed to embed -> recognition unavailable")
+        XCTAssertTrue(item?.faces.allSatisfy { $0.isHidden } ?? false,
+                      "every un-embeddable face is obscured (fail-closed)")
+        XCTAssertEqual(item?.keptYoursCount, 0, "nothing kept when the embedder is down")
+    }
+
+    func test_noFacesAtAll_isNotAnOutage_recognitionUnavailableStaysFalse() {
+        // An empty `recognized` (no faces detected at all) is NOT an embedder outage — there was nothing
+        // to embed. The flag is `!recognized.isEmpty && all embedFailed`, so a faceless capture must stay
+        // false even when the (would-be) embedder is the failing one. Guards the `!isEmpty` guard.
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: EmbedFailurePipeline())
+        let item = proc.process(solid(), roster: roster(name: "Lauren"))
+        XCTAssertEqual(item?.faces.count, 0, "a solid image with no injected box has no faces")
+        XCTAssertEqual(item?.recognitionUnavailable, false,
+                       "no faces is not an outage — there was nothing to embed")
     }
 
     // MARK: - Rotation passes: tilted-head recall
