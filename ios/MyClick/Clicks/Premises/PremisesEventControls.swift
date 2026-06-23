@@ -22,16 +22,25 @@ struct PremisesEventControls: View {
 
     var body: some View {
         Section {
-            DatePicker("Starts", selection: $startAt)
-            // The end is constrained to be at/after the start so the window can never invert.
-            DatePicker("Ends", selection: $endAt, in: startAt...)
             if isExisting {
+                // An event's window is fixed at creation; the only change the backend allows afterwards is
+                // extending the END (extend_event). So show the authored window READ-ONLY and offer Extend —
+                // never editable pickers that would silently fail to persist (CLAUDE.md "no silent fallbacks").
+                LabeledContent("Starts", value: startAt.formatted(date: .abbreviated, time: .shortened))
+                LabeledContent("Ends", value: endAt.formatted(date: .abbreviated, time: .shortened))
                 Button("Extend the end time by an hour") { onExtend(endAt.addingTimeInterval(3600)) }
+            } else {
+                // Authoring a fresh event: the window IS settable here because it feeds add_event_premises at
+                // create (the only point the backend accepts a window). The mint flow currently defaults it; a
+                // create-time window picker is a follow-up.
+                DatePicker("Starts", selection: $startAt)
+                // The end is constrained to be at/after the start so the window can never invert.
+                DatePicker("Ends", selection: $endAt, in: startAt...)
             }
         } header: {
             Text("When")
         } footer: {
-            Text("Recognition only fires inside this place, and only during this window. After it ends, the place stops recognising automatically.")
+            Text("Recognition only fires inside this place, and only during this window. After it ends, the place stops recognising automatically. The start is fixed when the event is created; you can extend the end.")
                 .font(.caption)
         }
 
