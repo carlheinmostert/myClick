@@ -14,6 +14,12 @@ final class ModeBImporter {
         case blocked(reason: String)
     }
 
+    /// The OBSCURED render of the LAST photo successfully sealed in the most recent `importImages` run — the
+    /// "last introduced onto the Light Table" for the Mode B path (#329), so the viewfinder's Light Table icon
+    /// can preview the just-imported batch the same way it previews the last capture. Never the raw original
+    /// (it is the same obscured render written to the pocket). nil if the last run sealed nothing.
+    private(set) var lastSealedRender: CGImage?
+
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "myClick", category: "ModeB")
 
     private let context: ModeBContextProviding
@@ -38,8 +44,14 @@ final class ModeBImporter {
             return .blocked(reason: reason)
         case .proceed(let roster, let banner):
             var sealed = 0
+            lastSealedRender = nil
             for image in images {                      // incremental: one original at a time (spec §6, §12)
-                if seal(image, roster: roster) { sealed += 1 }
+                if let render = seal(image, roster: roster) {
+                    sealed += 1
+                    // Track the last successfully sealed obscured render — the "last introduced onto the table"
+                    // for the viewfinder's Light Table icon thumbnail (#329). Obscured render only, never raw.
+                    lastSealedRender = render
+                }
             }
             return .imported(count: sealed, banner: banner)
         }
@@ -49,8 +61,9 @@ final class ModeBImporter {
     /// rects -> bridge faces -> putUndecided -> surface. Fail-closed at every step: a recognition MISS obscures
     /// the WHOLE frame; an obscure/render FAILURE skips the photo entirely — we NEVER write the unobscured
     /// original (doing so would leak the exact faces that needed hiding; the shutter path refuses it too,
-    /// ViewfinderModel:918).
-    private func seal(_ image: CGImage, roster: [EnrolledPerson]) -> Bool {
+    /// ViewfinderModel:918). Returns the OBSCURED render on success (so the caller can preview the last
+    /// introduced photo on the viewfinder's Light Table icon, #329), or nil if the photo was skipped.
+    private func seal(_ image: CGImage, roster: [EnrolledPerson]) -> CGImage? {
         let item = recognizer.process(image, roster: roster)
             ?? ReviewItem(id: UUID(), original: image,
                           faces: [ReviewFace(rect: CGRect(origin: .zero,
@@ -58,15 +71,15 @@ final class ModeBImporter {
                                              isMatch: false, isHidden: true)])
         guard let render = obscurer.obscure(image, blurring: item.blurRects) else {
             Self.log.error("Mode B: obscure produced no render (faces present) — skipping to fail closed; the unobscured original is never written")
-            return false
+            return nil
         }
         let faces = item.faces.map(FaceBridge.record)
         do {
             let id = try store.putUndecided(original: image, render: render, faces: faces)
             session.appendPersisted(id: id, render: render, faces: faces)
-            return true
+            return render
         } catch {
-            return false
+            return nil
         }
     }
 }
