@@ -92,8 +92,13 @@ final class AccountProvisionerTests: XCTestCase {
         /// The rows `list_my_clicks` "returns". Default empty = "this account owns no Clicks yet".
         var rows: [MyClickRow] = []
         /// When set, `listMyClicks` throws this — to exercise the offline / transient-failure fallback.
+        /// If `throwOnlyFirstNCalls` is also set, only the first N calls throw (the retry-then-succeed
+        /// path, issue #396); otherwise every call throws (the retries-exhausted path).
         var errorToThrow: Error?
-        /// How many times the read was invoked (so a test can assert it was consulted at all).
+        /// When > 0 (with `errorToThrow` set), only the FIRST N invocations throw and subsequent ones
+        /// succeed — so a test can prove the retry loop rides out a transient blip (issue #396).
+        var throwOnlyFirstNCalls = 0
+        /// How many times the read was invoked (so a test can assert it was consulted / retried).
         private(set) var callCount = 0
 
         /// Build a single `.family` admin row as `list_my_clicks` would emit for an account that already
@@ -112,7 +117,11 @@ final class AccountProvisionerTests: XCTestCase {
 
         func listMyClicks() async throws -> [MyClickRow] {
             callCount += 1
-            if let errorToThrow { throw errorToThrow }
+            if let errorToThrow {
+                // `throwOnlyFirstNCalls == 0` → every call throws (retries-exhausted). Otherwise throw
+                // only while callCount is within the first N, then succeed (retry-then-succeed, #396).
+                if throwOnlyFirstNCalls == 0 || callCount <= throwOnlyFirstNCalls { throw errorToThrow }
+            }
             return rows
         }
     }
@@ -575,10 +584,11 @@ final class AccountProvisionerTests: XCTestCase {
         let stamped = UUID()
         stamp.setHomeClickID(stamped, forAccount: UUID())   // unrelated; replaced below for the real account
         let clicksRead = MockClicksReadApi()
-        clicksRead.errorToThrow = ProvisionFailed()         // offline / transient read failure
+        clicksRead.errorToThrow = ProvisionFailed()         // offline / transient read failure (every attempt)
 
         let provisioner = AccountProvisioner(
-            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp, clicksRead: clicksRead)
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp, clicksRead: clicksRead,
+            serverReadRetryBaseDelayNanos: 0)   // #396: no real sleeping in the retry loop under test
         let accountID = UUID()
         stamp.setHomeClickID(stamped, forAccount: accountID)  // a prior launch minted the family Click
 
@@ -587,7 +597,8 @@ final class AccountProvisionerTests: XCTestCase {
         XCTAssertEqual(outcome, .alreadyPresent(clickID: stamped), "offline → honour the local stamp")
         XCTAssertEqual(clickApi.calls.count, 0, "a failed read must NOT cause a duplicate when a stamp exists")
         XCTAssertEqual(port.distributedGroupKeys.count, 0)
-        XCTAssertEqual(clicksRead.callCount, 1, "the read was attempted before falling back")
+        // #396: the read is RETRIED (3 attempts total) before falling back to the stamp.
+        XCTAssertEqual(clicksRead.callCount, 3, "the read was retried to exhaustion before falling back")
     }
 
     /// (#320-d) OFFLINE-graceful with NO stamp: the server read THROWS and there is no local stamp.
@@ -602,18 +613,138 @@ final class AccountProvisionerTests: XCTestCase {
         let clickApi = MockClickApi()
         let stamp = MockHomeClick()                  // EMPTY
         let clicksRead = MockClicksReadApi()
-        clicksRead.errorToThrow = ProvisionFailed()  // offline
+        clicksRead.errorToThrow = ProvisionFailed()  // offline (every attempt)
 
         let provisioner = AccountProvisioner(
-            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp, clicksRead: clicksRead)
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp, clicksRead: clicksRead,
+            serverReadRetryBaseDelayNanos: 0)   // #396: no real sleeping in the retry loop under test
         let accountID = UUID()
 
         let outcome = try await provisioner.ensureFirstClick(accountID: accountID)
 
-        // The read failed SOFT (not propagated) and the provisioner created the family Click once.
+        // The read failed SOFT (not propagated, after retries) and the provisioner created the Click once.
         XCTAssertEqual(outcome, .created(clickID: clickApi.returnedClickID))
         XCTAssertEqual(clickApi.calls.count, 1, "no stamp + failed read → degrade to creating exactly one Click")
         XCTAssertEqual(port.distributedGroupKeys.count, 1)
         XCTAssertEqual(stamp.homeClickID(forAccount: accountID), clickApi.returnedClickID)
+        XCTAssertEqual(clicksRead.callCount, 3, "the read was retried to exhaustion before degrading to create")
+    }
+
+    // MARK: - Tri-state read: confirmed-empty vs read-failure (issue #396)
+
+    /// (#396-a) THE CORE BUG: a STALE local stamp + the server CONFIRMS no family Click. Before the fix
+    ///          `existingFamilyClickIDFromServer` returned `nil` for "confirmed empty", indistinguishable
+    ///          from a read failure, and the caller honoured the stale stamp → the account was left with
+    ///          no family Click and no path to auto-create one. The tri-state fix makes a confirmed-empty
+    ///          server read ALWAYS create, regardless of the stale stamp, and overwrite it with the real id.
+    func test_ensureFirstClick_confirmedEmpty_withStaleStamp_createsAndHealsStamp() async throws {
+        let (core, idStore, vaultStore, port) = try makeCoreWithPort()
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let clickApi = MockClickApi()
+        let stamp = MockHomeClick()
+        let accountID = UUID()
+        let staleClickID = UUID()
+        stamp.setHomeClickID(staleClickID, forAccount: accountID)   // a leftover id for a Click that no longer exists
+        let clicksRead = MockClicksReadApi()
+        clicksRead.rows = []                                         // server SUCCEEDS and confirms: no family Click
+
+        let provisioner = AccountProvisioner(
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp, clicksRead: clicksRead,
+            serverReadRetryBaseDelayNanos: 0)
+
+        let outcome = try await provisioner.ensureFirstClick(accountID: accountID)
+
+        // The decisive #396 assertion: a confirmed-empty server read CREATES, ignoring the stale stamp.
+        XCTAssertEqual(outcome, .created(clickID: clickApi.returnedClickID),
+                       "a confirmed-empty server read must create even when a stale stamp is present")
+        XCTAssertEqual(clickApi.calls.count, 1, "the genuinely-missing family Click is created")
+        XCTAssertEqual(clickApi.calls.first?.category, .family)
+        XCTAssertEqual(port.distributedGroupKeys.count, 1)
+        // The stale stamp is overwritten with the real, freshly-created Click id (no longer dangling).
+        XCTAssertEqual(stamp.homeClickID(forAccount: accountID), clickApi.returnedClickID)
+        XCTAssertEqual(clicksRead.callCount, 1, "a successful read is not retried")
+    }
+
+    /// (#396-b) The stamp is consulted ONLY on a read failure, NEVER on a confirmed-empty result. With the
+    ///          server confirming empty AND a stale stamp present, the stamp must NOT short-circuit creation
+    ///          — proved by the create actually running (the contrast to the #320-c read-FAILURE case, where
+    ///          the same stamp DOES short-circuit). Together these pin the invariant from both sides.
+    func test_ensureFirstClick_confirmedEmpty_doesNotConsultStamp_whileReadFailureDoes() async throws {
+        let (core, idStore, vaultStore, port) = try makeCoreWithPort()
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let stampedID = UUID()
+
+        // Case 1 — CONFIRMED EMPTY + stamp present → CREATE (stamp ignored).
+        do {
+            let clickApi = MockClickApi()
+            let stamp = MockHomeClick()
+            let accountID = UUID()
+            stamp.setHomeClickID(stampedID, forAccount: accountID)
+            let clicksRead = MockClicksReadApi()
+            clicksRead.rows = []   // confirmed empty
+            let provisioner = AccountProvisioner(
+                crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp, clicksRead: clicksRead,
+                serverReadRetryBaseDelayNanos: 0)
+            let outcome = try await provisioner.ensureFirstClick(accountID: accountID)
+            XCTAssertEqual(outcome, .created(clickID: clickApi.returnedClickID))
+            XCTAssertEqual(clickApi.calls.count, 1, "confirmed-empty ignores the stamp and creates")
+        }
+
+        // Case 2 — READ FAILURE + same stamp present → ADOPT the stamp (no create).
+        do {
+            let clickApi = MockClickApi()
+            let stamp = MockHomeClick()
+            let accountID = UUID()
+            stamp.setHomeClickID(stampedID, forAccount: accountID)
+            let clicksRead = MockClicksReadApi()
+            clicksRead.errorToThrow = ProvisionFailed()   // every attempt fails
+            let provisioner = AccountProvisioner(
+                crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp, clicksRead: clicksRead,
+                serverReadRetryBaseDelayNanos: 0)
+            let outcome = try await provisioner.ensureFirstClick(accountID: accountID)
+            XCTAssertEqual(outcome, .alreadyPresent(clickID: stampedID), "read-failure adopts the stamp")
+            XCTAssertEqual(clickApi.calls.count, 0, "read-failure with a stamp does not create")
+        }
+
+        _ = port   // silence unused warning; both sub-cases assert via clickApi
+    }
+
+    /// (#396-c) Retry-then-SUCCEED (approved option 1): the first read attempt fails transiently but a
+    ///          RETRY succeeds and reports the real answer. With the server (on retry) reporting an
+    ///          existing family Click, the provisioner adopts it — proving the retry result is acted on,
+    ///          not discarded as a failure. The stamp is never consulted because the read ultimately
+    ///          succeeded.
+    func test_ensureFirstClick_serverReadFailsThenSucceeds_actsOnRetryResult() async throws {
+        let (core, idStore, vaultStore, port) = try makeCoreWithPort()
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let clickApi = MockClickApi()
+        let stamp = MockHomeClick()                 // EMPTY — so only a real read result can yield .alreadyPresent
+        let accountID = UUID()
+        let serverClickID = UUID()
+        let clicksRead = MockClicksReadApi()
+        clicksRead.errorToThrow = ProvisionFailed()
+        clicksRead.throwOnlyFirstNCalls = 1                                  // fail once, then succeed
+        clicksRead.rows = [MockClicksReadApi.familyAdminRow(clickID: serverClickID)]
+
+        let provisioner = AccountProvisioner(
+            crypto: core, api: MockAccountApi(), clickApi: clickApi, homeClick: stamp, clicksRead: clicksRead,
+            serverReadRetryBaseDelayNanos: 0)
+
+        let outcome = try await provisioner.ensureFirstClick(accountID: accountID)
+
+        // The retry SUCCEEDED and its real answer (an existing family Click) was acted on — no create.
+        XCTAssertEqual(outcome, .alreadyPresent(clickID: serverClickID),
+                       "a successful retry's real answer is acted on, not treated as a failure")
+        XCTAssertEqual(clickApi.calls.count, 0, "the existing server Click suppresses creation")
+        XCTAssertEqual(port.distributedGroupKeys.count, 0)
+        XCTAssertEqual(clicksRead.callCount, 2, "one failure, then one successful retry")
+        // The stamp (empty before) is healed to the server's Click.
+        XCTAssertEqual(stamp.homeClickID(forAccount: accountID), serverClickID)
     }
 }
