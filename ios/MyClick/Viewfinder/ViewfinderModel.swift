@@ -1093,6 +1093,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
         guard let session = lightTable, let store = pocketStore else { return }
         guard item.status == .ready, let original = item.original else { return }
         let faces = item.faces.map(FaceBridge.record)
+        // The opaque Click ids contributing to recognition right now — the provenance stamp's Click set
+        // for this capture (names never leave the device; only the ids ride into the sealed record).
+        // Captured by VALUE here, off the main-actor `self`, BEFORE the detached task: the closure must not
+        // touch main-actor state.
+        let clickIDs = contributingClicks.map(\.clickID)
         // CONCURRENT, OFF-MAIN write (burst-perf optimisation #4). The heavy AES-seal + four-file write runs in a
         // `Task.detached`, so it (a) does NOT run on the main actor — the press-synchronous shutter stays free —
         // and (b) is NOT serialized behind a single actor — the in-flight burst's writes (cap 3) OVERLAP. This is
@@ -1118,7 +1123,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
         let writtenID: UUID? = await Task.detached(priority: .userInitiated) {
             defer { sharedObscurerContext.clearCaches() }
             do {
-                return try store.putUndecided(original: original, render: render, faces: faces)
+                return try store.putUndecided(original: original, render: render, faces: faces,
+                                              mode: ProvenanceStamp.Mode.capture.rawValue, clickRefs: clickIDs)
             } catch {
                 os_log("failed to persist capture to the Light Table pocket: %{public}@",
                        log: .default, type: .error, String(describing: error))
