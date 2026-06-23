@@ -58,7 +58,11 @@ actor CapturePipeline {
         // `process` returns nil only when the rigorous detection fan-out failed (its tiled pass threw);
         // every other stage is fail-closed in place. Name that stage instead of throwing contextlessly.
         guard let item = processor.process(original, roster: roster) else { throw ProcessingFailed.detection }
-        let ms = Int(Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000)
+        // Guard the UInt64 subtraction: if the monotonic clock appears to go backwards
+        // (skew / reordering), `now - start` would underflow-trap in a debug build. Clamp to 0.
+        let now = DispatchTime.now().uptimeNanoseconds
+        let elapsedNanos = now >= start.uptimeNanoseconds ? now - start.uptimeNanoseconds : 0
+        let ms = Int(Double(elapsedNanos) / 1_000_000)
         log.log("capture processed: \(item.faces.count) faces in \(ms) ms")
         return (item, ms)
     }
