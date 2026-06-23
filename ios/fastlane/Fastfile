@@ -1,26 +1,29 @@
 # myClick TestFlight automation.
 #
-# Auth is via an App Store Connect API key (no Apple ID / 2FA). Set three env
-# vars before running any lane (the .p8 is git-ignored, never committed):
+# Auth is via an App Store Connect API key (no Apple ID / 2FA). Set three env vars
+# before running any lane (the .p8 is git-ignored, never committed):
 #
 #   export ASC_KEY_ID=XXXXXXXXXX
 #   export ASC_ISSUER_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
 #   export ASC_KEY_PATH=/absolute/path/to/AuthKey_XXXXXXXXXX.p8
 #
 # Then, from ios/:
-#   bundle exec fastlane create_app   # one-time: registers the App Store Connect record
-#   bundle exec fastlane beta         # build + upload a TestFlight build
+#   fastlane build_only   # build the signed Release IPA
+#   fastlane upload_only  # upload the built IPA to TestFlight
+#   fastlane beta         # both — production only, must be on main
 #
-# The .xcodeproj is XcodeGen-managed and git-ignored, so every lane regenerates
-# it first. The build number is stamped from the git commit count by the target's
-# pre-build script (keeps CFBundleVersion unique + in lock-step with the on-screen
-# readout), so we do not set it here.
+# Install fastlane with Homebrew (`brew install fastlane`); the system Ruby is too new
+# for the bundler install. The .xcodeproj is XcodeGen-managed and git-ignored, so every
+# build lane regenerates it. Adding/removing TestFlight testers + submitting the first
+# external build for beta review is done in the App Store Connect UI (see NOTES.md) —
+# fastlane 2.236's tester APIs are broken against the current App Store Connect API.
 
 default_platform(:ios)
 
 IOS_DIR = File.expand_path("..", __dir__)
 PROJECT = File.join(IOS_DIR, "MyClick.xcodeproj")
 APP_ID  = "camera.myclick.ios"
+IPA     = File.join(IOS_DIR, "build", "myClick.ipa")
 
 def asc_key
   app_store_connect_api_key(
@@ -32,39 +35,86 @@ def asc_key
 end
 
 def regenerate_project
-  Dir.chdir(IOS_DIR) { sh("xcodegen", "generate") }
+  Dir.chdir(IOS_DIR) do
+    sh("scripts/generate-build-info.sh") # stamp the build number where git is reachable
+    sh("xcodegen", "generate")
+  end
+end
+
+# Register the App ID in the Developer portal via the API key if it's missing
+# (the app_store_connect_api_key action sets the Spaceship token first).
+def ensure_bundle_id
+  require "spaceship"
+  exists = Spaceship::ConnectAPI::BundleId.all.any? { |b| b.identifier == APP_ID }
+  if exists
+    UI.message("App ID #{APP_ID} already registered")
+  else
+    Spaceship::ConnectAPI::BundleId.create(name: "myClick", identifier: APP_ID, platform: "IOS")
+    UI.success("Registered App ID #{APP_ID}")
+  end
 end
 
 platform :ios do
-  desc "One-time: create the app record in App Store Connect"
-  lane :create_app do
-    produce(
-      api_key: asc_key,
-      app_identifier: APP_ID,
-      app_name: "myClick",
-      language: "English (U.K.)",
-      sku: "myclick-ios-001",
-      team_id: "J9R837QRR6"
-    )
-  end
-
-  desc "Build and upload a build to TestFlight (internal testers)"
-  lane :beta do
+  desc "Build the signed Release IPA (creates dist cert + app-store profile via the key)"
+  lane :build_only do
     regenerate_project
     key = asc_key
+    ensure_bundle_id
+    cert(api_key: key) # ensure an Apple Distribution certificate exists
+    sigh(api_key: key, app_identifier: APP_ID, platform: "ios") # app-store profile
+    prof = lane_context[SharedValues::SIGH_NAME]
     build_app(
       project: PROJECT,
       scheme: "MyClick",
       configuration: "Release",
       export_method: "app-store",
       output_directory: File.join(IOS_DIR, "build"),
-      clean: true
+      output_name: "myClick.ipa",
+      clean: true,
+      # Archive signs automatically per-target (so the Swift packages get no profile);
+      # the explicit profile is applied only at export.
+      xcargs: "-allowProvisioningUpdates " \
+              "-authenticationKeyID #{ENV.fetch('ASC_KEY_ID')} " \
+              "-authenticationKeyIssuerID #{ENV.fetch('ASC_ISSUER_ID')} " \
+              "-authenticationKeyPath #{ENV.fetch('ASC_KEY_PATH')}",
+      export_options: {
+        method: "app-store",
+        signingStyle: "manual",
+        teamID: "J9R837QRR6",
+        provisioningProfiles: { APP_ID => prof }
+      }
     )
+  end
+
+  desc "Upload the built IPA to TestFlight (the app record must already exist)"
+  lane :upload_only do
     upload_to_testflight(
-      api_key: key,
+      api_key: asc_key,
       app_identifier: APP_ID,
+      app_platform: "ios",
+      ipa: IPA,
       skip_waiting_for_build_processing: true,
       distribute_external: false
     )
+  end
+
+  desc "Build + upload to TestFlight — production only, must be on main"
+  lane :beta do
+    # Guardrail: production TestFlight ships only from main. A Release build from
+    # staging or a feature branch would otherwise upload to the real app.
+    ensure_git_branch(branch: "main")
+    build_only
+    upload_only
+  end
+
+  desc "Show TestFlight build processing state"
+  lane :tf_status do
+    asc_key
+    require "spaceship"
+    app = Spaceship::ConnectAPI::App.find(APP_ID)
+    UI.message("App: #{app.name} (#{app.id})")
+    app.get_builds(includes: "preReleaseVersion", limit: 5).each do |b|
+      UI.message("build #{b.version}  state=#{b.processing_state}")
+    end
   end
 end

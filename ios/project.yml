@@ -70,6 +70,10 @@ targets:
         # lawyer must confirm this exemption before external/public testing. If ruled
         # non-exempt, set this to true and file the annual self-classification report.
         ITSAppUsesNonExemptEncryption: false
+        # Home-screen name, per build configuration: "myClick" for Release/TestFlight,
+        # "myClick dev" for the Debug .dev build. APP_DISPLAY_NAME is a build setting
+        # defined per config below; Xcode expands it when processing the Info.plist.
+        CFBundleDisplayName: "$(APP_DISPLAY_NAME)"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -91,6 +95,10 @@ targets:
         # master, opaque, no alpha). The MyClick folder is already a source path so the
         # catalog compiles automatically; this names which set is the app icon.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Let the build-number pre-build script reach .git during the archive (Xcode 26
+        # defaults user-script sandboxing on, which blocks it and drops the build number
+        # to the fallback). The script is also preserve-on-failure as a backstop.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
       configs:
         # MYCLICK_DEVELOPER gates the in-app capture-quality readout (Settings > Developer + the enrolment
         # debug breakdown). It is set for BOTH current configs so Carl's local Debug AND Release device
@@ -99,12 +107,15 @@ targets:
         # Developer section are compiled out of a shipped release (privacy posture, ADR-0004).
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
-          # Debug device builds ship under a separate .dev bundle so they never collide
-          # with the production app or its TestFlight builds on the same phone. Release
-          # keeps the production identifier (camera.myclick.ios) used for TestFlight.
+          # Debug device builds ship under a separate .dev bundle + a DEV-badged icon +
+          # "myClick dev" name, so they never collide with — or be mistaken for — the
+          # production app / its TestFlight builds on the same phone.
           PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev
+          ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-Dev
+          APP_DISPLAY_NAME: "myClick dev"
         Release:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER"
+          APP_DISPLAY_NAME: "myClick"
     dependencies:
       - package: RecognitionKit
         product: RecognitionKit
