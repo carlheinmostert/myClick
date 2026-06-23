@@ -126,9 +126,16 @@ struct FloatingToolPill: View {
         let isProcessing: Bool
         /// Open the Light Table (the warm-up cross-dissolve). Run on a tap of the handle.
         let onOpen: () -> Void
-        /// The handle paints only when there is SOMETHING to review — a worn thumbnail, an on-table count, or a
-        /// batch still processing. Otherwise the viewfinder's leading slot is empty (no stray entry handle).
-        var hasContent: Bool { thumbnail != nil || count > 0 || isProcessing }
+        /// Keep the handle reachable even with an EMPTY table (Mode B). The Light Table's empty surface hosts the
+        /// "Import photos" on-glass CTA + the card's Import action, so the user must be able to open the table
+        /// with nothing on it yet. When true the handle always paints (its neutral `photo.stack` disc), so the
+        /// empty table — and the import entry points on it — stay one tap away. Default false preserves the old
+        /// "no stray entry handle when there's nothing to review" behaviour for any caller that doesn't opt in.
+        var allowsEmptyOpen: Bool = false
+        /// The handle paints when there is SOMETHING to review — a worn thumbnail, an on-table count, or a batch
+        /// still processing — OR when empty-open is allowed (so the import entry points on the empty table are
+        /// reachable). Otherwise the viewfinder's leading slot is empty (no stray entry handle).
+        var hasContent: Bool { thumbnail != nil || count > 0 || isProcessing || allowsEmptyOpen }
     }
 
     /// THE DRILL-OUT HANDLE inputs (part 3) — the single consistent back button on the Light Table surfaces.
