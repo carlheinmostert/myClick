@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import RecognitionKit
 
 /// Mode B's only new orchestration (spec §6): resolve the active context the same way the camera does,
@@ -12,6 +13,8 @@ final class ModeBImporter {
         case imported(count: Int, banner: String?)
         case blocked(reason: String)
     }
+
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "myClick", category: "ModeB")
 
     private let context: ModeBContextProviding
     private let recognizer: StillRecognizing
@@ -43,15 +46,20 @@ final class ModeBImporter {
     }
 
     /// Mirror the capture path's seal recipe (ViewfinderModel ~1089–1115): recognise -> obscure the hidden
-    /// rects -> bridge faces -> putUndecided -> surface. Fail-closed: if recognition or the render fails we
-    /// still seal a fully-obscured copy rather than dropping the photo or leaking the original.
+    /// rects -> bridge faces -> putUndecided -> surface. Fail-closed at every step: a recognition MISS obscures
+    /// the WHOLE frame; an obscure/render FAILURE skips the photo entirely — we NEVER write the unobscured
+    /// original (doing so would leak the exact faces that needed hiding; the shutter path refuses it too,
+    /// ViewfinderModel:918).
     private func seal(_ image: CGImage, roster: [EnrolledPerson]) -> Bool {
         let item = recognizer.process(image, roster: roster)
             ?? ReviewItem(id: UUID(), original: image,
                           faces: [ReviewFace(rect: CGRect(origin: .zero,
                                                           size: CGSize(width: image.width, height: image.height)),
                                              isMatch: false, isHidden: true)])
-        let render = obscurer.obscure(image, blurring: item.blurRects) ?? image
+        guard let render = obscurer.obscure(image, blurring: item.blurRects) else {
+            Self.log.error("Mode B: obscure produced no render (faces present) — skipping to fail closed; the unobscured original is never written")
+            return false
+        }
         let faces = item.faces.map(FaceBridge.record)
         do {
             let id = try store.putUndecided(original: image, render: render, faces: faces)

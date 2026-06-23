@@ -33,6 +33,9 @@ final class ModeBImporterTests: XCTestCase {
     private struct PassThroughObscurer: ImageObscuring {
         func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? { image }
     }
+    private struct FailingObscurer: ImageObscuring {
+        func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? { nil }   // render failure
+    }
 
     private func makeImporter(_ outcome: BackendRosterProvider.RosterOutcome,
                               roster: [EnrolledPerson] = []) throws -> (ModeBImporter, EncryptedPocketStore, LightTableSession) {
@@ -71,5 +74,21 @@ final class ModeBImporterTests: XCTestCase {
             XCTAssertNotNil(banner)
         } else { XCTFail("expected imported with banner") }
         XCTAssertEqual(try s.loadAll().count, 1)
+    }
+
+    func test_renderFailure_failsClosed_sealsNothing() async throws {
+        let s = try store()
+        let session = LightTableSession(store: s)
+        let snap = BackendRosterProvider.RosterSnapshot(roster: [EnrolledPerson(id: UUID(), name: "Sam", captures: [])],
+                                                        outcome: .ready(contributing: []))
+        let importer = ModeBImporter(context: FixedContext(snap: snap),
+                                     recognizer: OneFaceRecognizer(),   // a hidden face -> non-empty blurRects
+                                     obscurer: FailingObscurer(),        // obscure render fails
+                                     store: s, session: session)
+        let result = await importer.importImages([img()])
+        if case .imported(let count, _) = result { XCTAssertEqual(count, 0) } else { XCTFail("expected imported(0)") }
+        // The privacy-critical assertion: a render failure must NOT write the unobscured original to the pocket.
+        XCTAssertEqual(try s.loadAll().count, 0)
+        XCTAssertEqual(session.negativeFrames.count, 0)
     }
 }
