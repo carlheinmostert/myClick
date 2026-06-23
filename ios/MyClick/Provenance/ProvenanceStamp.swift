@@ -1,0 +1,79 @@
+import Foundation
+
+/// The identity-free provenance stamp written into every developed photo (capture or import).
+/// No name, no biometric, no location — only counts, opaque Click ids, mode, time, and the app
+/// version. The codec is pure (no I/O); `ProvenanceWriter`/`ProvenanceReader` carry it in/out of
+/// the JPEG. The schema version is FIRST so a future build can drop in a signature or new field with
+/// no migration — an unknown-version token still surfaces the fields this build understands.
+struct ProvenanceStamp: Equatable {
+
+    /// `c` (Mode A capture) or `i` (Mode B import). The compact wire token uses the single-letter form.
+    enum Mode: String, Equatable {
+        case capture = "c"
+        case `import` = "i"
+    }
+
+    /// Bump only on a breaking schema change. Adding a field (e.g. a signature) does NOT bump it — a
+    /// new optional field is forward/backward tolerant via the codec below.
+    static let currentSchemaVersion = 1
+
+    let schemaVersion: Int
+    let mode: Mode
+    /// The FULL set of contributing Click ids (opaque UUIDs, no names). Empty when nothing contributed.
+    let clickIDs: [UUID]
+    let kept: Int
+    let obscured: Int
+    let timestamp: Date
+    /// `BuildInfo.number` + environment, e.g. "734 · staging". Free-form; carried verbatim.
+    let appVersion: String
+
+    init(schemaVersion: Int = currentSchemaVersion, mode: Mode, clickIDs: [UUID],
+         kept: Int, obscured: Int, timestamp: Date, appVersion: String) {
+        self.schemaVersion = schemaVersion
+        self.mode = mode
+        self.clickIDs = clickIDs
+        self.kept = kept
+        self.obscured = obscured
+        self.timestamp = timestamp
+        self.appVersion = appVersion
+    }
+
+    private static let iso: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    /// Encode to a compact, self-contained JSON token. `v` first by convention (the reader keys on it).
+    func encode() -> String {
+        let obj: [String: Any] = [
+            "v": schemaVersion,
+            "mode": mode.rawValue,
+            "clicks": clickIDs.map { $0.uuidString },
+            "kept": kept,
+            "obscured": obscured,
+            "ts": Self.iso.string(from: timestamp),
+            "app": appVersion,
+        ]
+        // sortedKeys keeps `v` deterministically placed and the token stable for tests.
+        let data = (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Parse a token. Returns nil on any malformation — never throws — so a reader treats an absent or
+    /// foreign stamp as "no stamp", not an error. An unknown future `v` still parses the known fields.
+    init?(token: String) {
+        guard let data = token.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let v = obj["v"] as? Int,
+              let modeRaw = obj["mode"] as? String, let mode = Mode(rawValue: modeRaw),
+              let kept = obj["kept"] as? Int,
+              let obscured = obj["obscured"] as? Int,
+              let tsRaw = obj["ts"] as? String, let ts = Self.iso.date(from: tsRaw),
+              let app = obj["app"] as? String
+        else { return nil }
+        let clickStrings = (obj["clicks"] as? [String]) ?? []
+        self.init(schemaVersion: v, mode: mode, clickIDs: clickStrings.compactMap(UUID.init(uuidString:)),
+                  kept: kept, obscured: obscured, timestamp: ts, appVersion: app)
+    }
+}
