@@ -69,9 +69,4 @@ final class FaceDetectorTests: XCTestCase {
                                                         landmarkBoxes: [disjoint])
         XCTAssertEqual(pairing, [nil], "no overlap -> nil so FaceAlignment uses the square-margin fallback")
     }
-
-    func test_iou_identicalIsOne_disjointIsZero() {
-        XCTAssertEqual(FaceDetector.iou(leftBox, leftBox), 1, accuracy: 1e-6)
-        XCTAssertEqual(FaceDetector.iou(leftBox, rightBox), 0, accuracy: 1e-6)
-    }
 }

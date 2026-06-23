@@ -206,23 +206,13 @@ public struct FaceDetector: FaceDetecting {
     static func pairLandmarksToPoses(poseBoxes: [CGRect], landmarkBoxes: [CGRect]) -> [Int?] {
         poseBoxes.map { pose in
             var bestIdx: Int?
-            var bestIoU: CGFloat = 0
+            var bestIoU = 0.0
             for (j, lm) in landmarkBoxes.enumerated() {
-                let overlap = iou(pose, lm)
+                let overlap = BoxMerging.iou(pose, lm)
                 if overlap > bestIoU { bestIoU = overlap; bestIdx = j }
             }
             return bestIdx
         }
-    }
-
-    /// Intersection-over-union of two rects; 0 when they do not overlap or either is empty.
-    static func iou(_ a: CGRect, _ b: CGRect) -> CGFloat {
-        let inter = a.intersection(b)
-        guard !inter.isNull, inter.width > 0, inter.height > 0 else { return 0 }
-        let interArea = inter.width * inter.height
-        let union = a.width * a.height + b.width * b.height - interArea
-        guard union > 0 else { return 0 }
-        return interArea / union
     }
 
     /// True when the landmarks observation carries at least one populated facial landmark region
