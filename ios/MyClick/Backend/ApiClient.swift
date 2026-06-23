@@ -290,7 +290,7 @@ final class ApiClient {
     /// Export the caller's full data subject record (POPIA/GDPR). Self-scoped; no params.
     /// Returns the opaque `jsonb` blob the RPC assembles — its shape is owned server-side.
     func exportMyData() async throws -> ExportedAccountData {
-        try await client.rpc("export_my_data").execute().value
+        try await callReturningNoParams("export_my_data")
     }
 
     // MARK: - Family 2 remainder: person + guardianship lifecycle (data-model.md §7.3)
@@ -571,10 +571,10 @@ final class ApiClient {
     /// Fetch an account's identity public key (the wrap target; public by construction).
     /// Returns base64, or `nil` if the account has not published a key yet.
     func fetchAccountPubkey(accountID: UUID) async throws -> String? {
-        try await client.rpc(
+        try await callReturning(
             "fetch_account_pubkey",
             params: FetchAccountPubkeyParams(accountID: accountID)
-        ).execute().value
+        )
     }
 
     /// Fetch an OWNED person's `vault_key` content-key wrap (migration 0029) — the home-Click-
@@ -679,6 +679,11 @@ final class ApiClient {
         params: P
     ) async throws -> R {
         try await client.rpc(name, params: params).execute().value
+    }
+
+    /// Call a no-parameter RPC that returns a decoded value (e.g. `export_my_data`).
+    private func callReturningNoParams<R: Decodable & Sendable>(_ name: String) async throws -> R {
+        try await client.rpc(name).execute().value
     }
 
     /// Call an RPC that returns `void`. We `.execute()` and discard the (empty) result.
