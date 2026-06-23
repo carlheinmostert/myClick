@@ -31,7 +31,7 @@ final class RosterStoreTests: XCTestCase {
     }
 
     private func capture(_ value: Float, pose: String = "straight") -> QualityCapture {
-        QualityCapture(pose: pose, embedding: Embedding(values: (0..<512).map { _ in value }),
+        QualityCapture(pose: pose, embedding: try! Embedding(values: (0..<512).map { _ in value }),
                        score: -1, yaw: 0, pitch: 0)
     }
 
@@ -83,7 +83,7 @@ final class RosterStoreTests: XCTestCase {
     // MARK: - renameVariant (the person card's inline look rename, item 53)
 
     private func variantCapture(_ value: Float, pose: String, variant: String?) -> QualityCapture {
-        QualityCapture(pose: pose, embedding: Embedding(values: (0..<512).map { _ in value }),
+        QualityCapture(pose: pose, embedding: try! Embedding(values: (0..<512).map { _ in value }),
                        score: 0.8, yaw: 0, pitch: 0, variant: variant)
     }
 
@@ -93,7 +93,7 @@ final class RosterStoreTests: XCTestCase {
         let p = EnrolledPerson(name: "A", captures: [
             variantCapture(0.1, pose: "straight", variant: nil),                       // bare
             QualityCapture(id: glassesID, pose: "straight",
-                           embedding: Embedding(values: (0..<512).map { _ in Float(0.2) }),
+                           embedding: try! Embedding(values: (0..<512).map { _ in Float(0.2) }),
                            score: 0.8, yaw: 0, pitch: 0, variant: "New look"),         // the look to rename
         ])
         try s.add(p)
@@ -246,7 +246,7 @@ final class RosterStoreTests: XCTestCase {
 
     /// A 512-d embedding seeded so distinct seeds give distinct vectors (mirrors the matcher tests' helper).
     private func embedding(_ seed: Float) -> Embedding {
-        Embedding(values: (0..<512).map { sin(Float($0) * 0.01 + seed) })
+        try! Embedding(values: (0..<512).map { sin(Float($0) * 0.01 + seed) })
     }
 
     func test_appendCorrection_appendsTaggedCorrectionToExistingPerson() throws {
@@ -837,7 +837,7 @@ final class RosterStoreTests: XCTestCase {
             let name: String
             let templates: [Embedding]
         }
-        let emb = Embedding(values: (0..<512).map { _ in Float(0.3) })
+        let emb = try! Embedding(values: (0..<512).map { _ in Float(0.3) })
         let legacy = [LegacyOnDiskPerson(name: "Fia", templates: [emb, emb]),
                       LegacyOnDiskPerson(name: "Gus", templates: [emb])]
         try JSONEncoder().encode(legacy).write(to: url, options: .atomic)
@@ -1039,13 +1039,13 @@ final class RosterStoreTests: XCTestCase {
         let fake = FakeSidecarStore()
         let s = tempStore(sidecars: fake)
         // An existing weaker capture in the same (pose, variant) cell as the incoming correction.
-        let weaker = QualityCapture(pose: "straight", embedding: Embedding(values: unit()),
+        let weaker = QualityCapture(pose: "straight", embedding: try! Embedding(values: unit()),
                                     score: 0.6, yaw: 0, pitch: 0, isCorrection: true)
         let p = EnrolledPerson(name: "A", captures: [weaker])
         try s.add(p)
 
         // A stronger correction of the same cell evicts the weaker one (per-cell best wins).
-        let survivor = try s.appendCorrection(toPersonID: p.id, embedding: Embedding(values: unit()),
+        let survivor = try s.appendCorrection(toPersonID: p.id, embedding: try! Embedding(values: unit()),
                                               pose: "straight", score: 0.9, yaw: 0, pitch: 0,
                                               variant: nil, occludesEyes: false)
         XCTAssertNotNil(survivor, "the stronger correction landed; its id comes back for the sidecar")
@@ -1060,12 +1060,12 @@ final class RosterStoreTests: XCTestCase {
         let s = tempStore(sidecars: fake)
         // An existing STRONGER capture in the cell: the incoming (weaker but gate-clearing) correction
         // is evicted on the way in by the per-cell-best rule.
-        let stronger = QualityCapture(pose: "straight", embedding: Embedding(values: unit()),
+        let stronger = QualityCapture(pose: "straight", embedding: try! Embedding(values: unit()),
                                       score: 0.95, yaw: 0, pitch: 0, isCorrection: true)
         let p = EnrolledPerson(name: "A", captures: [stronger])
         try s.add(p)
 
-        let survivor = try s.appendCorrection(toPersonID: p.id, embedding: Embedding(values: unit()),
+        let survivor = try s.appendCorrection(toPersonID: p.id, embedding: try! Embedding(values: unit()),
                                               pose: "straight", score: 0.7, yaw: 0, pitch: 0,
                                               variant: nil, occludesEyes: false)
         XCTAssertNil(survivor, "an immediately-evicted correction reports nil: nothing to sidecar")

@@ -193,9 +193,9 @@ final class ViewfinderModelTests: XCTestCase {
         let fileA = dir.appendingPathComponent("roster.json")
         let fileB = dir.appendingPathComponent("roster-B.json")
         try RosterStore(fileURL: fileA).add(EnrolledPerson(name: "A person",
-            captures: [QualityCapture(pose: "straight", embedding: Embedding(values: (0..<512).map { _ in Float(0.1) }), score: -1, yaw: 0, pitch: 0)]))
+            captures: [QualityCapture(pose: "straight", embedding: try! Embedding(values: (0..<512).map { _ in Float(0.1) }), score: -1, yaw: 0, pitch: 0)]))
         try RosterStore(fileURL: fileB).add(EnrolledPerson(name: "B person",
-            captures: [QualityCapture(pose: "straight", embedding: Embedding(values: (0..<512).map { _ in Float(0.2) }), score: -1, yaw: 0, pitch: 0)]))
+            captures: [QualityCapture(pose: "straight", embedding: try! Embedding(values: (0..<512).map { _ in Float(0.2) }), score: -1, yaw: 0, pitch: 0)]))
 
         let store = RosterStore(fileURL: fileA)
         let model = ViewfinderModel(store: store, backendRoster: fakeBackendProvider(store: store, decrypt: [:]))

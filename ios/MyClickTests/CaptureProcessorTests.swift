@@ -6,7 +6,7 @@ import RecognitionKit
 
 private struct NoFacePipeline: RecognitionPipeline {
     func detectFaces(in image: CGImage) -> [FaceBox] { [] }
-    func embed(face: CGImage) throws -> Embedding { Embedding(values: Array(repeating: 0, count: 512)) }
+    func embed(face: CGImage) throws -> Embedding { try! Embedding(values: Array(repeating: 0, count: 512)) }
     func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
         MatchResult(person: nil, similarity: 0, isMatch: false)
     }
@@ -27,7 +27,7 @@ private struct MatchingPipeline: RecognitionPipeline {
     let threshold: Double
 
     func detectFaces(in image: CGImage) -> [FaceBox] { [] }   // unused on the still path
-    func embed(face: CGImage) throws -> Embedding { Embedding(values: Array(repeating: 1, count: 512)) }
+    func embed(face: CGImage) throws -> Embedding { try! Embedding(values: Array(repeating: 1, count: 512)) }
     func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
         let person = roster.first
         let isMatch = person != nil && similarity >= threshold
@@ -224,7 +224,7 @@ final class CaptureProcessorTests: XCTestCase {
     /// from its fixed score, not by actually comparing vectors), so its contents don't matter — only
     /// that the roster has a named person for a match to surface.
     private func roster(name: String) -> [EnrolledPerson] {
-        let capture = QualityCapture(pose: "front", embedding: Embedding(values: Array(repeating: 1, count: 512)),
+        let capture = QualityCapture(pose: "front", embedding: try! Embedding(values: Array(repeating: 1, count: 512)),
                                      score: 1, yaw: 0, pitch: 0)
         return [EnrolledPerson(name: name, captures: [capture])]
     }

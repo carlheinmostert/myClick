@@ -456,17 +456,17 @@ struct BackendRosterProvider {
     /// `Embedding(blob:)` wrapped as a bare, non-corrected, non-occluding `QualityCapture` carrying
     /// the legacy-pose sentinel + unknown score — the same neutral shape the local roster's
     /// unlabelled-template migration uses, so the `Matcher` scores them on the base bar unchanged. A
-    /// blob that is not exactly 2048 bytes is skipped (defensive — `Embedding(blob:)` would trap on a
+    /// blob that is not exactly 2048 bytes is skipped (defensive — `Embedding(blob:)` throws on a
     /// wrong length; on a privacy path we drop the bad slot rather than crash).
     private func reconstruct(personID: UUID, name: String?, blobs: [Data]) -> EnrolledPerson {
         let captures: [QualityCapture] = blobs.compactMap { blob in
-            guard blob.count == Embedding.byteLength else {
+            guard let embedding = try? Embedding(blob: blob) else {
                 Self.log.error(
                     "Skipping a roster template of wrong length \(blob.count, privacy: .public) (expected \(Embedding.byteLength, privacy: .public)) — fail-closed, that slot is not recognised")
                 return nil
             }
             return QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
-                                  embedding: Embedding(blob: blob),
+                                  embedding: embedding,
                                   score: -1, yaw: 0, pitch: 0,
                                   capturedAt: QualityCapture.unknownCapturedAt)
         }

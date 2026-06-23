@@ -41,7 +41,7 @@ final class DuplicateChildDetectorTests: XCTestCase {
         var values = [Float](repeating: 0, count: Embedding.dimension)
         values[0] = x
         values[1] = y
-        return Embedding(values: values)
+        return try! Embedding(values: values)
     }
 
     /// A unit direction at `angle` radians in the leading 2-plane — so two angles `θ1`, `θ2` give a
