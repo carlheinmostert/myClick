@@ -780,7 +780,7 @@ struct ViewfinderView: View {
                                        // on-glass CTA + the card's Import action) call. Routes a picked batch through the
                                        // model, which resolves context like the camera, recognises + obscures + seals each
                                        // image, and appends it to this open Light Table session.
-                                       onImport: { images in await model.importImages(images) })
+                                       onImport: { images, onProgress in await model.importImages(images, onProgress: onProgress) })
                             // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new
                             // `LightTableView` with `activated == false` every reopen, so `onAppear` →
                             // `playActivation()` re-warms it instead of the view coming back powered-down.

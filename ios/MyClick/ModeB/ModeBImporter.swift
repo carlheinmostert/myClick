@@ -37,7 +37,24 @@ final class ModeBImporter {
         self.session = session
     }
 
-    func importImages(_ images: [CGImage]) async -> Result {
+    /// Import a picked batch, recognising + obscuring each image and sealing it into the encrypted pocket.
+    ///
+    /// OFF THE MAIN THREAD: the heavy per-image work (recognise with `CaptureProcessor` + obscure) is pure CPU
+    /// and runs on a background executor (`Task.detached(.userInitiated)`), so the camera/Light Table UI stays
+    /// responsive — you can scroll and the spinner animates — instead of freezing for the whole batch. The pocket
+    /// WRITE (`putUndecided` — three JPEG encodes + AES seal + four file writes per photo) ALSO runs off-main,
+    /// mirroring the capture path's burst-perf treatment of the same work; only the SwiftUI mutation
+    /// (`appendPersisted`) hops back to the main actor. Because we `await` the off-main work BETWEEN images and append on the main actor each time, every
+    /// sealed photo lands on the Light Table the instant it finishes — the batch visibly trickles in one-by-one
+    /// rather than appearing all at once at the end.
+    ///
+    /// PROGRESS: `onProgress(done, total)` fires on the main actor after EACH image is attempted — `done` counts
+    /// 1...N over `total == images.count`, so a progress affordance can advance steadily even past a skipped
+    /// (fail-closed) photo. It is DEFAULTED to a no-op so existing call sites / tests compile unchanged. The
+    /// returned `.imported(count:)` reflects only the photos actually SEALED — a fail-closed skip advances the
+    /// bar but does not inflate the count.
+    func importImages(_ images: [CGImage],
+                      onProgress: @MainActor (_ done: Int, _ total: Int) -> Void = { _, _ in }) async -> Result {
         let snapshot = await context.currentContext()
         switch ModeBGate.decide(snapshot) {
         case .blocked(let reason):
@@ -45,41 +62,75 @@ final class ModeBImporter {
         case .proceed(let roster, let banner):
             var sealed = 0
             lastSealedRender = nil
-            for image in images {                      // incremental: one original at a time (spec §6, §12)
-                if let render = seal(image, roster: roster) {
+            let total = images.count
+            let recognizer = self.recognizer        // captured by value for the detached compute (no main-actor self)
+            let obscurer = self.obscurer
+            for (offset, image) in images.enumerated() {     // incremental: one original at a time (spec §6, §12)
+                // Heavy CPU (recognise + obscure + bridge faces) OFF the main thread. Returns a small value
+                // bundle (render + face records) or nil to fail closed — see `computeSeal`.
+                let sealable = await Task.detached(priority: .userInitiated) {
+                    Self.computeSeal(image, roster: roster, recognizer: recognizer, obscurer: obscurer)
+                }.value
+                // Store write OFF-main, then the SwiftUI append back on the main actor — see `persist`.
+                if let sealable, await persist(sealable, original: image) {
                     sealed += 1
                     // Track the last successfully sealed obscured render — the "last introduced onto the table"
                     // for the viewfinder's Light Table icon thumbnail (#329). Obscured render only, never raw.
-                    lastSealedRender = render
+                    lastSealedRender = sealable.render
                 }
+                // Progress is per ATTEMPT (advances even on a fail-closed skip), so the bar reaches N of N.
+                onProgress(offset + 1, total)
             }
             return .imported(count: sealed, banner: banner)
         }
     }
 
-    /// Mirror the capture path's seal recipe (ViewfinderModel ~1089–1115): recognise -> obscure the hidden
-    /// rects -> bridge faces -> putUndecided -> surface. Fail-closed at every step: a recognition MISS obscures
-    /// the WHOLE frame; an obscure/render FAILURE skips the photo entirely — we NEVER write the unobscured
-    /// original (doing so would leak the exact faces that needed hiding; the shutter path refuses it too,
-    /// ViewfinderModel:918). Returns the OBSCURED render on success (so the caller can preview the last
-    /// introduced photo on the viewfinder's Light Table icon, #329), or nil if the photo was skipped.
-    private func seal(_ image: CGImage, roster: [EnrolledPerson]) -> CGImage? {
+    /// The result of the off-main heavy step for one image: the OBSCURED render to write + the bridged face
+    /// records. A value type with no reference to main-actor state, so it crosses the actor boundary cleanly.
+    private struct Sealable {
+        let render: CGImage
+        let faces: [FaceRecord]
+    }
+
+    /// The HEAVY, main-actor-free half of the seal recipe (recognise -> obscure -> bridge faces). Pure CPU —
+    /// it touches no actor-isolated state, so it runs on a background executor via `Task.detached`. Mirrors the
+    /// capture path's recipe (ViewfinderModel ~1089–1115). Fail-closed: a recognition MISS obscures the WHOLE
+    /// frame; an obscure/render FAILURE returns nil so the caller SKIPS the photo entirely — we NEVER write the
+    /// unobscured original (doing so would leak the exact faces that needed hiding; the shutter path refuses it
+    /// too, ViewfinderModel:918). `nonisolated static` so it has no implicit `self` to hop back to the main actor.
+    private nonisolated static func computeSeal(_ image: CGImage, roster: [EnrolledPerson],
+                                                recognizer: StillRecognizing, obscurer: ImageObscuring) -> Sealable? {
         let item = recognizer.process(image, roster: roster)
             ?? ReviewItem(id: UUID(), original: image,
                           faces: [ReviewFace(rect: CGRect(origin: .zero,
                                                           size: CGSize(width: image.width, height: image.height)),
                                              isMatch: false, isHidden: true)])
         guard let render = obscurer.obscure(image, blurring: item.blurRects) else {
-            Self.log.error("Mode B: obscure produced no render (faces present) — skipping to fail closed; the unobscured original is never written")
+            log.error("Mode B: obscure produced no render (faces present) — skipping to fail closed; the unobscured original is never written")
             return nil
         }
-        let faces = item.faces.map(FaceBridge.record)
-        do {
-            let id = try store.putUndecided(original: image, render: render, faces: faces)
-            session.appendPersisted(id: id, render: render, faces: faces)
-            return render
-        } catch {
-            return nil
-        }
+        return Sealable(render: render, faces: item.faces.map(FaceBridge.record))
+    }
+
+    /// Seal one computed photo: write the obscured render + encrypted original to the pocket OFF the main actor
+    /// (the write is heavy — three JPEG encodes + AES seal + four file writes per photo — so it gets the same
+    /// `Task.detached` treatment the capture path uses, ViewfinderModel ~1118), then hop back to the main actor
+    /// for the one SwiftUI mutation (`appendPersisted`). Returns true when sealed, false when the write threw
+    /// (the photo is dropped — still fail-closed, nothing unobscured is written). The `clearCaches()` defer drops
+    /// the shared CoreImage GPU caches after each write so they don't ratchet up across a large school batch.
+    private func persist(_ sealable: Sealable, original: CGImage) async -> Bool {
+        let store = self.store   // Sendable (all-immutable members); captured by value into the detached write
+        let writtenID: UUID? = await Task.detached(priority: .userInitiated) {
+            defer { sharedObscurerContext.clearCaches() }
+            do {
+                return try store.putUndecided(original: original, render: sealable.render, faces: sealable.faces)
+            } catch {
+                Self.log.error("Mode B: failed to write imported photo to the pocket — dropping it (still fail-closed; no unobscured original written)")
+                return nil
+            }
+        }.value
+        guard let id = writtenID else { return false }
+        session.appendPersisted(id: id, render: sealable.render, faces: sealable.faces)   // back on the main actor
+        return true
     }
 }
