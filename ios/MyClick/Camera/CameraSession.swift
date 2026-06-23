@@ -399,18 +399,63 @@ final class CameraSession: NSObject {
     /// Notification handler for device-orientation changes. Posted on the main thread.
     @objc private func interfaceOrientationDidChange() { refreshInterfaceOrientation() }
 
-    /// Reads the window-scene interface orientation and stores it under the lock. The scene read
-    /// touches `UIApplication`, which is main-thread-only — hop to main if we're not already there.
+    /// Resolves the orientation to drive the upright-capture transform and stores it under the lock.
+    /// The scene read touches `UIApplication`, which is main-thread-only — hop to main if we're not
+    /// already there.
+    ///
+    /// LANDSCAPE-CAPTURE FIX (issue #167). The app's UI is LOCKED to portrait
+    /// (`UISupportedInterfaceOrientations` in project.yml), so `UIWindowScene.interfaceOrientation`
+    /// is ALWAYS `.portrait` no matter how the phone is physically held — the chrome never rotates.
+    /// Sourcing the capture orientation from the window scene therefore always picked the portrait
+    /// branch of `captureOrientation(for:position:)`, so a photo shot in physical landscape was
+    /// `.right`-rotated into a PORTRAIT frame (saved 90deg-wrong) and the obscure boxes — computed in
+    /// that same wrongly-portrait upright space — followed the wrong axis (the leak Carl's screenshot
+    /// showed). The PHYSICAL device orientation is what we actually want, and the app already watches
+    /// it (for the glyph counter-rotation) precisely because the window scene is frozen. So prefer the
+    /// device orientation here, mapping it to the equivalent interface orientation, and fall back to
+    /// the window scene only when the device orientation is flat/unknown (face-up/-down on a table,
+    /// where there is no meaningful capture orientation and the last good value should stand).
     private func refreshInterfaceOrientation() {
         if Thread.isMainThread {
-            let io = UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .first?.interfaceOrientation ?? .portrait
+            let device = UIDevice.current.orientation
+            let io: UIInterfaceOrientation
+            if let mapped = Self.interfaceOrientation(forDevice: device) {
+                io = mapped
+            } else {
+                // Device orientation is flat/unknown (faceUp/faceDown/unknown) or upside-down (not an
+                // allowed UI orientation). Fall back to the window scene — itself portrait under the
+                // lock, which is the correct neutral default when the phone is laid flat.
+                io = UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .first?.interfaceOrientation ?? .portrait
+            }
             orientationLock.lock()
             cachedInterfaceOrientation = io
             orientationLock.unlock()
         } else {
             DispatchQueue.main.async { [weak self] in self?.refreshInterfaceOrientation() }
+        }
+    }
+
+    /// Map the PHYSICAL device orientation to the `UIInterfaceOrientation` that makes a capture upright
+    /// (issue #167). Pure (no device state) so it is unit-testable alongside the orientation table.
+    ///
+    /// THE DEVICE<->INTERFACE LANDSCAPE INVERSION (the trap): UIKit defines `landscapeLeft`/
+    /// `landscapeRight` on OPPOSITE conventions for device vs interface. When the device's HOME button /
+    /// bottom edge points to the user's right (`UIDeviceOrientation.landscapeLeft`), the UI is in
+    /// `UIInterfaceOrientation.landscapeRight`, and vice versa. Getting this backwards flips a landscape
+    /// capture 180deg (upside-down), so the cross-over here is deliberate and load-bearing — it is the
+    /// exact inverse Apple's own `UIInterfaceOrientation(deviceOrientation:)` used before deprecation.
+    ///
+    /// Returns nil for orientations that carry no meaningful capture upright (`faceUp`, `faceDown`,
+    /// `unknown`) and for `portraitUpsideDown` (not an allowed UI orientation under the portrait lock),
+    /// so the caller keeps the window-scene fallback rather than honouring an undefined turn.
+    static func interfaceOrientation(forDevice device: UIDeviceOrientation) -> UIInterfaceOrientation? {
+        switch device {
+        case .portrait:       return .portrait
+        case .landscapeLeft:  return .landscapeRight   // device left-edge-down == interface landscapeRight
+        case .landscapeRight: return .landscapeLeft    // device right-edge-down == interface landscapeLeft
+        default:              return nil               // faceUp/faceDown/unknown/portraitUpsideDown: caller falls back
         }
     }
 
