@@ -44,7 +44,7 @@ private struct TagKeyedPipeline: RecognitionPipeline {
         cursor.index += 1
         var v = [Float](repeating: 0, count: 512)
         v[tag % 512] = 1
-        return Embedding(values: v)
+        return try! Embedding(values: v)
     }
     func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
         let matched = e.values[knownTag % 512] == 1

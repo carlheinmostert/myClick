@@ -104,11 +104,13 @@ private final class RosterExposureRigModel: ObservableObject {
     }
 
     /// One seeded capture: a real 512-d embedding (a single non-zero so the L2 norm is well-defined).
+    /// `try!` is honest here — `values` is a statically-built 512-element array, so the dimension
+    /// check can never fail; this is a dev-only seeding rig.
     private static func capture(seed: Float) -> QualityCapture {
         var values = [Float](repeating: 0, count: Embedding.dimension)
         values[0] = seed
         return QualityCapture(pose: EnrolmentPose.straight.name,
-                              embedding: Embedding(values: values), score: 0.8,
+                              embedding: try! Embedding(values: values), score: 0.8,
                               yaw: 0, pitch: 0, variant: nil)
     }
 }

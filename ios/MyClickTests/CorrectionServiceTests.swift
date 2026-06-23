@@ -29,7 +29,7 @@ private struct StubEmbedPipeline: RecognitionPipeline {
     func detectFaces(in image: CGImage) throws -> [FaceBox] { [] }
     func embed(face: CGImage) throws -> Embedding {
         var v = [Float](repeating: 0, count: Embedding.dimension); v[0] = 1
-        return Embedding(values: v)
+        return try! Embedding(values: v)
     }
     func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
         MatchResult(person: nil, similarity: 0, isMatch: false)

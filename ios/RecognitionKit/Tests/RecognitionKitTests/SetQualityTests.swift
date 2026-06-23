@@ -12,7 +12,8 @@ final class SetQualityTests: XCTestCase {
     private func capture(axis: Int, variant: String? = nil) -> QualityCapture {
         var v = [Float](repeating: 0, count: Embedding.dimension)
         v[axis] = 1
-        return QualityCapture(pose: "p\(axis)", embedding: Embedding(values: v), score: 0.8,
+        // try! is honest: v is a statically-correct 512-d array (#297).
+        return QualityCapture(pose: "p\(axis)", embedding: try! Embedding(values: v), score: 0.8,
                               yaw: 0, pitch: 0, variant: variant)
     }
 

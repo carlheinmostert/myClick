@@ -7,7 +7,7 @@ final class EnrolledPersonTests: XCTestCase {
 
     /// A capture with a given score; embedding/pose/angles are irrelevant to the score aggregate.
     private func capture(score: Double) -> QualityCapture {
-        QualityCapture(pose: "straight", embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+        QualityCapture(pose: "straight", embedding: try! Embedding(values: [Float](repeating: 0, count: 512)),
                        score: score, yaw: 0, pitch: 0)
     }
 
@@ -42,13 +42,13 @@ final class EnrolledPersonTests: XCTestCase {
     // MARK: - Eyewear variants (glasses-aware enrolment, Refs #92)
 
     private func capture(variant: String?) -> QualityCapture {
-        QualityCapture(pose: "straight", embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+        QualityCapture(pose: "straight", embedding: try! Embedding(values: [Float](repeating: 0, count: 512)),
                        score: 0.5, yaw: 0, pitch: 0, variant: variant)
     }
 
     func test_qualityCapture_defaultVariantIsNilBase() {
         let c = QualityCapture(pose: "straight",
-                               embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                               embedding: try! Embedding(values: [Float](repeating: 0, count: 512)),
                                score: 0.5, yaw: 0, pitch: 0)
         XCTAssertNil(c.variant, "a capture defaults to the no-glasses base set")
         XCTAssertTrue(c.isBase, "a nil variant reads as the base set")
@@ -66,7 +66,7 @@ final class EnrolledPersonTests: XCTestCase {
         }
         // Force an explicit "variant" value into the JSON for the empty-string normalisation case.
         capture = QualityCapture(pose: "left",
-                                 embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                                 embedding: try! Embedding(values: [Float](repeating: 0, count: 512)),
                                  score: 0.7, yaw: 0, pitch: 0, variant: variantValue)
         return try JSONEncoder().encode(capture)
     }
@@ -156,7 +156,7 @@ final class EnrolledPersonTests: XCTestCase {
 
     func test_qualityCapture_defaultOccludesEyesIsFalse() {
         let c = QualityCapture(pose: "straight",
-                               embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                               embedding: try! Embedding(values: [Float](repeating: 0, count: 512)),
                                score: 0.5, yaw: 0, pitch: 0)
         XCTAssertFalse(c.occludesEyes, "a capture defaults to NOT eyes-occluded (the base / normal bar)")
     }
@@ -174,7 +174,7 @@ final class EnrolledPersonTests: XCTestCase {
 
     func test_qualityCapture_occludesEyesRoundTripsWhenTrue() throws {
         let cap = QualityCapture(pose: "straight",
-                                 embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                                 embedding: try! Embedding(values: [Float](repeating: 0, count: 512)),
                                  score: 0.5, yaw: 0, pitch: 0,
                                  variant: "sunglasses", occludesEyes: true)
         let encoded = try JSONEncoder().encode(cap)
@@ -190,7 +190,7 @@ final class EnrolledPersonTests: XCTestCase {
 
     func test_qualityCapture_defaultIsCorrectionIsFalse() {
         let c = QualityCapture(pose: "straight",
-                               embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                               embedding: try! Embedding(values: [Float](repeating: 0, count: 512)),
                                score: 0.5, yaw: 0, pitch: 0)
         XCTAssertFalse(c.isCorrection, "a capture defaults to a sweep capture (not a correction)")
     }
@@ -208,7 +208,7 @@ final class EnrolledPersonTests: XCTestCase {
 
     func test_qualityCapture_isCorrectionRoundTripsWhenTrue() throws {
         let cap = QualityCapture(pose: "left",
-                                 embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                                 embedding: try! Embedding(values: [Float](repeating: 0, count: 512)),
                                  score: 0.7, yaw: 0, pitch: 0, isCorrection: true)
         let encoded = try JSONEncoder().encode(cap)
         let json = String(data: encoded, encoding: .utf8) ?? ""
@@ -222,7 +222,7 @@ final class EnrolledPersonTests: XCTestCase {
         // A non-correction (sweep) capture must encode EXACTLY as it did before #164 — no spurious
         // "isCorrection" key — so existing rosters stay byte-identical (the same guarantee as occludesEyes).
         let sweep = QualityCapture(pose: "straight",
-                                   embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                                   embedding: try! Embedding(values: [Float](repeating: 0, count: 512)),
                                    score: 0.5, yaw: 0, pitch: 0)  // isCorrection defaults to false
         let data = try JSONEncoder().encode(sweep)
         let json = String(data: data, encoding: .utf8) ?? ""
@@ -232,7 +232,7 @@ final class EnrolledPersonTests: XCTestCase {
     // MARK: - Correction budget (EnrolledPerson.budgeted; PROTOCOL §4.7 / spec §16)
 
     private func scored(pose: String, variant: String? = nil, score: Double) -> QualityCapture {
-        QualityCapture(pose: pose, embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+        QualityCapture(pose: pose, embedding: try! Embedding(values: [Float](repeating: 0, count: 512)),
                        score: score, yaw: 0, pitch: 0, variant: variant)
     }
 
@@ -283,7 +283,7 @@ final class EnrolledPersonTests: XCTestCase {
             scored(pose: "pose\(i % 10)", variant: "variant\(i / 10)", score: 0.6)
         }
         captures.append(QualityCapture(
-            pose: "pose0", embedding: Embedding(values: [Float](repeating: 1, count: 512)),
+            pose: "pose0", embedding: try! Embedding(values: [Float](repeating: 1, count: 512)),
             score: 0.9, yaw: 0, pitch: 0, variant: "newVariant", isCorrection: true))
         let result = EnrolledPerson.budgeted(captures)   // default cap (30) — well below 41 cells
         XCTAssertEqual(result.count, 41, "41 occupied cells, 41 per-cell bests, zero evictions")
@@ -296,7 +296,7 @@ final class EnrolledPersonTests: XCTestCase {
         // the overflow (4) is evicted from them, later indices first on the score tie.
         let legacy = (0..<6).map { i in
             QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
-                           embedding: Embedding(values: [Float(i)] + [Float](repeating: 0, count: 511)),
+                           embedding: try! Embedding(values: [Float(i)] + [Float](repeating: 0, count: 511)),
                            score: -1, yaw: 0, pitch: 0)
         }
         let captures = legacy + [scored(pose: "a", score: 0.5), scored(pose: "b", score: 0.6)]
@@ -316,11 +316,11 @@ final class EnrolledPersonTests: XCTestCase {
         // collapse N legacy templates to 1.
         let legacy = (0..<5).map { i in
             QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
-                           embedding: Embedding(values: [Float(i)] + [Float](repeating: 0, count: 511)),
+                           embedding: try! Embedding(values: [Float(i)] + [Float](repeating: 0, count: 511)),
                            score: -1, yaw: 0, pitch: 0)
         }
         let correction = QualityCapture(
-            pose: "left", embedding: Embedding(values: [Float](repeating: 1, count: 512)),
+            pose: "left", embedding: try! Embedding(values: [Float](repeating: 1, count: 512)),
             score: 0.8, yaw: 0.3, pitch: 0, isCorrection: true)
         let result = EnrolledPerson.budgeted(legacy + [correction])
         XCTAssertEqual(result.count, 6, "all 5 legacy captures AND the correction survive")
@@ -332,7 +332,7 @@ final class EnrolledPersonTests: XCTestCase {
         // The exemption is ONLY for the sentinel pose: two same-cell scored captures still collapse to the
         // best even when legacy captures are present in the same set.
         let legacy = QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
-                                    embedding: Embedding(values: [Float](repeating: 0, count: 512)),
+                                    embedding: try! Embedding(values: [Float](repeating: 0, count: 512)),
                                     score: -1, yaw: 0, pitch: 0)
         let weak = scored(pose: "straight", score: 0.4)
         let strong = scored(pose: "straight", score: 0.9)
@@ -361,7 +361,7 @@ final class EnrolledPersonTests: XCTestCase {
 
     private func correction(pose: String, variant: String? = nil, score: Double,
                             seed: Float = 1) -> QualityCapture {
-        QualityCapture(pose: pose, embedding: Embedding(values: [Float](repeating: seed, count: 512)),
+        QualityCapture(pose: pose, embedding: try! Embedding(values: [Float](repeating: seed, count: 512)),
                        score: score, yaw: 0, pitch: 0, variant: variant, isCorrection: true)
     }
 
@@ -435,7 +435,7 @@ final class EnrolledPersonTests: XCTestCase {
         // landing on a migrated person still leaves every legacy capture in place.
         let legacy = (0..<3).map { i in
             QualityCapture(pose: EnrolledPerson.legacyPoseSentinel,
-                           embedding: Embedding(values: [Float(i)] + [Float](repeating: 0, count: 511)),
+                           embedding: try! Embedding(values: [Float(i)] + [Float](repeating: 0, count: 511)),
                            score: -1, yaw: 0, pitch: 0)
         }
         let taught = correction(pose: "down", score: 0.8)

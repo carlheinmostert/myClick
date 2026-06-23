@@ -166,7 +166,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
     private func person(name: String, embeddingCount n: Int) -> EnrolledPerson {
         let captures: [QualityCapture] = (0..<n).map { slot in
             let values = (0..<Embedding.dimension).map { Float(($0 + slot) % 7) + 1 }
-            return QualityCapture(pose: "straight", embedding: Embedding(values: values),
+            return QualityCapture(pose: "straight", embedding: try! Embedding(values: values),
                                   score: 0.9, yaw: 0, pitch: 0)
         }
         return EnrolledPerson(name: name, captures: captures)
@@ -738,7 +738,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
             name: "Nadia",
             captures: (0..<2).map { slot in
                 let values = (0..<Embedding.dimension).map { Float(($0 + slot) % 5) + 11 }   // distinct from original
-                return QualityCapture(pose: "straight", embedding: Embedding(values: values),
+                return QualityCapture(pose: "straight", embedding: try! Embedding(values: values),
                                       score: 0.9, yaw: 0, pitch: 0)
             })
         await writer.resyncBiometrics(person: changed, accountID: ctx.accountID, modelVersion: "mfn-v2")

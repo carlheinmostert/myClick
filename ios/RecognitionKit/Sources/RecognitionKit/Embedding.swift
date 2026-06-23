@@ -1,6 +1,24 @@
 import Foundation
 import Accelerate
 
+/// Thrown by `Embedding`'s public initialisers when the input is not the
+/// expected 512-d (`[Float]`) / 2048-byte (`Data`) shape. Recoverable: callers
+/// on the recognition path fail closed — a malformed embedding is treated as
+/// "not a recognised face" (the record is skipped / the face stays obscured),
+/// never an app crash. See issue #297.
+public struct EmbeddingDimensionError: Error, Equatable {
+    /// The dimension the input actually had (float count for `values`, byte
+    /// count for `blob`), for diagnostics.
+    public let actual: Int
+    /// The dimension the input should have had.
+    public let expected: Int
+
+    public init(actual: Int, expected: Int) {
+        self.actual = actual
+        self.expected = expected
+    }
+}
+
 /// A 512-dimensional, L2-normalised face embedding.
 /// The backing wire form is the 2048-byte (512 x Float32 little-endian) blob the model emits.
 public struct Embedding: Equatable, Sendable, Codable {
@@ -9,16 +27,26 @@ public struct Embedding: Equatable, Sendable, Codable {
 
     public let values: [Float]   // length 512, unit L2 norm
 
-    public init(values: [Float]) {
-        precondition(values.count == Embedding.dimension, "embedding must be 512-d")
+    /// Builds an embedding from a 512-d float vector, L2-normalising it.
+    /// Throws `EmbeddingDimensionError` on a wrong-length input rather than
+    /// trapping, so untrusted input fails closed instead of crashing (#297).
+    public init(values: [Float]) throws {
+        guard values.count == Embedding.dimension else {
+            throw EmbeddingDimensionError(actual: values.count, expected: Embedding.dimension)
+        }
         self.values = Embedding.l2normalised(values)
     }
 
-    public init(blob: Data) {
-        precondition(blob.count == Embedding.byteLength, "blob must be 2048 bytes")
+    /// Builds an embedding from the 2048-byte little-endian Float32 wire blob.
+    /// Throws `EmbeddingDimensionError` on a wrong-length blob rather than
+    /// trapping, so untrusted input fails closed instead of crashing (#297).
+    public init(blob: Data) throws {
+        guard blob.count == Embedding.byteLength else {
+            throw EmbeddingDimensionError(actual: blob.count, expected: Embedding.byteLength)
+        }
         var floats = [Float](repeating: 0, count: Embedding.dimension)
         _ = floats.withUnsafeMutableBytes { blob.copyBytes(to: $0) }
-        self.init(values: floats)
+        try self.init(values: floats)
     }
 
     public var blob: Data {
@@ -49,7 +77,7 @@ public struct Embedding: Equatable, Sendable, Codable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let v = try c.decode([Float].self, forKey: .values)
-        self.init(values: v)
+        try self.init(values: v)
     }
 
     public func encode(to encoder: Encoder) throws {
