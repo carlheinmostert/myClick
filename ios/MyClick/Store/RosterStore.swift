@@ -174,10 +174,17 @@ final class RosterStore {
     /// AFTER a successful `save()`, never before: shredding first and then failing the save would
     /// destroy sidecars whose captures are still on disk (irreversible); the reverse order merely
     /// leaves orphans for the launch reconciliation to catch. PRECONDITION: caller holds `queue`.
-    private func shredRemovedSidecars(before: [QualityCapture], after: [QualityCapture]) {
+    ///
+    /// FAILS LOUD (issue #267): the underlying `shred` throws if a face crop was not actually destroyed
+    /// (journal save failed, blob delete threw, or a blob remained on disk after deletion). This method
+    /// propagates that throw so the enclosing mutation surfaces as a FAILED operation rather than
+    /// reporting success on a silent shred failure (fail closed). The roster record was already saved
+    /// without the dropped captures, so a thrown shred leaves a recoverable orphan that the launch
+    /// reconciliation crypto-shreds — never a face crop reported as gone while its bytes remain.
+    private func shredRemovedSidecars(before: [QualityCapture], after: [QualityCapture]) throws {
         guard let sidecars else { return }
         let removed = Set(before.map(\.id)).subtracting(after.map(\.id))
-        if !removed.isEmpty { sidecars.shred(captureIDs: removed) }
+        if !removed.isEmpty { try sidecars.shred(captureIDs: removed) }
     }
 
     func all() -> [EnrolledPerson] { queue.sync { people } }
@@ -205,7 +212,7 @@ final class RosterStore {
                 try save()
                 // Sidecar lifecycle (ADR-0007): captures replaced out of the record — e.g. a scoped
                 // recapture's replaced sweep captures — lose their sidecars the moment they are gone.
-                shredRemovedSidecars(before: before, after: person.captures)
+                try shredRemovedSidecars(before: before, after: person.captures)
             } else {
                 people.append(person)
                 try save()
@@ -365,7 +372,7 @@ final class RosterStore {
             // Sidecar lifecycle (ADR-0007): whatever the budget evicted — an older same-cell capture,
             // or surplus past the cap — loses its sidecar now. Diffed against the PRE-append set so the
             // brand-new correction (which has no sidecar yet) never shows up as "removed".
-            shredRemovedSidecars(before: before, after: budgeted)
+            try shredRemovedSidecars(before: before, after: budgeted)
             let survived = budgeted.contains { $0.id == correction.id }
             return survived ? correction.id : nil
         }
@@ -404,7 +411,7 @@ final class RosterStore {
             people[i].captures = after
             try save()
             // Sidecar lifecycle (ADR-0007): the removed capture's crop is crypto-shredded with it.
-            shredRemovedSidecars(before: before, after: after)
+            try shredRemovedSidecars(before: before, after: after)
         }
     }
 
@@ -472,7 +479,7 @@ final class RosterStore {
             try save()
             // Sidecar lifecycle (ADR-0007): every removed capture's crop is crypto-shredded with it, via the
             // same diff every capture-dropping mutation uses — the existing replace/remove shred path.
-            shredRemovedSidecars(before: before, after: after)
+            try shredRemovedSidecars(before: before, after: after)
         }
     }
 
@@ -487,7 +494,7 @@ final class RosterStore {
             people[i].captures = captures
             try save()
             // Sidecar lifecycle (ADR-0007): the replaced captures' sidecars are shredded with them.
-            shredRemovedSidecars(before: before, after: captures)
+            try shredRemovedSidecars(before: before, after: captures)
         }
     }
 
@@ -497,7 +504,7 @@ final class RosterStore {
             people.removeAll { $0.id == id }
             try save()
             // Sidecar lifecycle (ADR-0007): a person delete shreds EVERY sidecar the person carried.
-            shredRemovedSidecars(before: before, after: [])
+            try shredRemovedSidecars(before: before, after: [])
         }
     }
 

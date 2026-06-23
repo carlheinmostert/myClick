@@ -1823,7 +1823,7 @@ final class EnrolmentModelTests: XCTestCase {
             throw StoreError.itemNotFound(id)
         }
         func hasSidecar(forCaptureID id: UUID) -> Bool { puts.contains { $0.id == id } }
-        func shred(captureIDs: Set<UUID>) {}
+        func shred(captureIDs: Set<UUID>) throws {}
         func reconcile(liveCaptureIDs: Set<UUID>) {}
         func loadForReEmbedding(forCaptureID id: UUID) throws -> SidecarImage {
             throw StoreError.itemNotFound(id)

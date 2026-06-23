@@ -936,13 +936,19 @@ final class RosterStoreTests: XCTestCase {
     private final class FakeSidecarStore: CaptureSidecarStoring {
         private(set) var shredded: [Set<UUID>] = []
         private(set) var reconciledWith: [Set<UUID>] = []
+        /// When set, the next `shred` THROWS this instead of recording — exercises the #267 fail-loud
+        /// path: a shred that did not actually destroy the bytes must surface as a failed mutation.
+        var shredError: Error?
         var allShredded: Set<UUID> { shredded.reduce(into: Set<UUID>()) { $0.formUnion($1) } }
         func put(_ jpegData: Data, forCaptureID id: UUID, matcherRect: CGRect?) throws {}
         func loadSidecar(forCaptureID id: UUID) throws -> SidecarImage {
             throw StoreError.itemNotFound(id)
         }
         func hasSidecar(forCaptureID id: UUID) -> Bool { false }
-        func shred(captureIDs: Set<UUID>) { shredded.append(captureIDs) }
+        func shred(captureIDs: Set<UUID>) throws {
+            if let shredError { throw shredError }
+            shredded.append(captureIDs)
+        }
         func reconcile(liveCaptureIDs: Set<UUID>) { reconciledWith.append(liveCaptureIDs) }
         func loadForReEmbedding(forCaptureID id: UUID) throws -> SidecarImage {
             throw StoreError.itemNotFound(id)
@@ -991,6 +997,42 @@ final class RosterStoreTests: XCTestCase {
         try s.delete(p.id)
         XCTAssertEqual(fake.allShredded, Set(captures.map(\.id)),
                        "a person delete shreds all of their sidecars")
+    }
+
+    /// #267 (fail loud): when the sidecar shred fails (the bytes were not actually destroyed), the
+    /// roster mutation that triggered it must SURFACE that failure as a thrown error — never report
+    /// success on a silent shred failure (fail closed). The roster record is already saved (shred runs
+    /// after save), so the dropped capture's sidecar is left as a recoverable orphan for the launch
+    /// reconciliation to crypto-shred — exactly the safe ordering, with a loud signal at the call site.
+    func test_replaceTemplates_propagatesAFailedShred_asAFailedMutation() throws {
+        let fake = FakeSidecarStore()
+        let s = tempStore(sidecars: fake)
+        let olds = [capture(0.1, pose: "straight"), capture(0.2, pose: "left")]
+        let p = EnrolledPerson(name: "A", captures: olds)
+        try s.add(p)
+        fake.shredError = StoreError.shredIncomplete(olds.map(\.id))
+        XCTAssertThrowsError(try s.replaceTemplates(p.id, with: [capture(0.5, pose: "straight")]),
+                             "a failed shred must surface as a failed replace, not a silent success") { error in
+            guard case StoreError.shredIncomplete = error else {
+                return XCTFail("expected the shred failure to propagate, got \(error)")
+            }
+        }
+    }
+
+    /// The same fail-loud propagation on the person-delete path: a delete whose sidecar shred fails
+    /// throws rather than reporting the person's biometric fully gone.
+    func test_delete_propagatesAFailedShred_asAFailedMutation() throws {
+        let fake = FakeSidecarStore()
+        let s = tempStore(sidecars: fake)
+        let p = EnrolledPerson(name: "A", captures: [capture(0.1, pose: "straight")])
+        try s.add(p)
+        fake.shredError = StoreError.shredIncomplete([p.captures[0].id])
+        XCTAssertThrowsError(try s.delete(p.id),
+                             "a delete whose shred failed must fail loud, not report success") { error in
+            guard case StoreError.shredIncomplete = error else {
+                return XCTFail("expected the shred failure to propagate, got \(error)")
+            }
+        }
     }
 
     func test_appendCorrection_budgetEviction_shredsTheEvictedId_andReturnsSurvivorId() throws {
