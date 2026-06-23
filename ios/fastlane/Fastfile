@@ -1,0 +1,70 @@
+# myClick TestFlight automation.
+#
+# Auth is via an App Store Connect API key (no Apple ID / 2FA). Set three env
+# vars before running any lane (the .p8 is git-ignored, never committed):
+#
+#   export ASC_KEY_ID=XXXXXXXXXX
+#   export ASC_ISSUER_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+#   export ASC_KEY_PATH=/absolute/path/to/AuthKey_XXXXXXXXXX.p8
+#
+# Then, from ios/:
+#   bundle exec fastlane create_app   # one-time: registers the App Store Connect record
+#   bundle exec fastlane beta         # build + upload a TestFlight build
+#
+# The .xcodeproj is XcodeGen-managed and git-ignored, so every lane regenerates
+# it first. The build number is stamped from the git commit count by the target's
+# pre-build script (keeps CFBundleVersion unique + in lock-step with the on-screen
+# readout), so we do not set it here.
+
+default_platform(:ios)
+
+IOS_DIR = File.expand_path("..", __dir__)
+PROJECT = File.join(IOS_DIR, "MyClick.xcodeproj")
+APP_ID  = "camera.myclick.ios"
+
+def asc_key
+  app_store_connect_api_key(
+    key_id: ENV.fetch("ASC_KEY_ID"),
+    issuer_id: ENV.fetch("ASC_ISSUER_ID"),
+    key_filepath: ENV.fetch("ASC_KEY_PATH"),
+    in_house: false
+  )
+end
+
+def regenerate_project
+  Dir.chdir(IOS_DIR) { sh("xcodegen", "generate") }
+end
+
+platform :ios do
+  desc "One-time: create the app record in App Store Connect"
+  lane :create_app do
+    produce(
+      api_key: asc_key,
+      app_identifier: APP_ID,
+      app_name: "myClick",
+      language: "English (U.K.)",
+      sku: "myclick-ios-001",
+      team_id: "J9R837QRR6"
+    )
+  end
+
+  desc "Build and upload a build to TestFlight (internal testers)"
+  lane :beta do
+    regenerate_project
+    key = asc_key
+    build_app(
+      project: PROJECT,
+      scheme: "MyClick",
+      configuration: "Release",
+      export_method: "app-store",
+      output_directory: File.join(IOS_DIR, "build"),
+      clean: true
+    )
+    upload_to_testflight(
+      api_key: key,
+      app_identifier: APP_ID,
+      skip_waiting_for_build_processing: true,
+      distribute_external: false
+    )
+  end
+end
