@@ -81,6 +81,13 @@ struct LightTableView: View {
     /// host so the status-strip glyphs stay upright in landscape, matching the pill. Defaults to no rotation.
     var glyphRotation: Angle = .zero
     var onPowerOff: () -> Void              // the light switch: dismiss; the table persists
+    /// MODE B — run the import on a picked batch of externally-taken photos (spec §6). The host (ViewfinderView)
+    /// wires this to `ViewfinderModel.importImages`, which resolves the active Click context the same way the
+    /// camera does, recognises + obscures each image, seals it into the encrypted pocket, and appends it to THIS
+    /// open Light Table session (so the imported frames roll onto the strip in place). The two import entry points
+    /// — the empty-table on-glass CTA and the card's Import action — call this. Defaults to a `.blocked` no-op so
+    /// non-host callers (the repro harness / previews) compile with no import pipeline.
+    var onImport: ([CGImage]) async -> ModeBImporter.Result = { _ in .blocked(reason: "Import isn't available here.") }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -159,6 +166,27 @@ struct LightTableView: View {
     @State private var undoRingTrim: CGFloat = 0
 
     private enum DragAxis { case none, horizontal, vertical }
+
+    // MARK: Mode B — import entry state (the empty-table CTA + the card's Import action)
+    //
+    /// True while the "Import from" source choice (Photos / Files) is shown. Both import entry points — the
+    /// empty-table on-glass CTA and the card's Import action — set this; picking a source clears it and sets
+    /// `importSource`.
+    @State private var showingImportSource = false
+    /// Which picker to present, or nil when none is up. Drives the `.sheet`; cleared when the picker dismisses.
+    @State private var importSource: ImportSource?
+    /// The plain banner shown after a successful import — the gate's "everyone obscured" note when recognition is
+    /// degraded (non-nil banner), else a short "Imported N photos" confirmation. nil at rest; auto-clears.
+    @State private var importBanner: String?
+    /// A blocking reason from the gate (off-premises / no capture Click / signed out / table not ready), shown in
+    /// an alert. nil at rest.
+    @State private var importBlockedReason: String?
+
+    /// The two import sources, `Identifiable` so it keys the `.sheet(item:)`.
+    private enum ImportSource: String, Identifiable {
+        case photos, files
+        var id: String { rawValue }
+    }
 
     // Choreography state (issue #153 item 6 — the room open/close, rebuilt as discrete beats).
     //
@@ -979,6 +1007,45 @@ struct LightTableView: View {
             } message: {
                 Text(stripCorrectionNote?.message ?? "")
             }
+            // MODE B — the "Import from" source choice. Both import entry points (the empty-table on-glass CTA and
+            // the card's Import action) set `showingImportSource`; this offers Photos (camera roll) vs Files (where
+            // an AirDrop / WeTransfer / SD-card delivery lands). Picking a source sets `importSource`, which the
+            // `.sheet` below presents.
+            .confirmationDialog("Import from",
+                                isPresented: $showingImportSource,
+                                titleVisibility: .visible) {
+                Button("Photos") { importSource = .photos }
+                    .accessibilityIdentifier("lighttable.import.source.photos")
+                Button("Files") { importSource = .files }
+                    .accessibilityIdentifier("lighttable.import.source.files")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Pull in externally-taken photos to recognise and obscure against this Click.")
+            }
+            // MODE B — present the chosen picker. Its `onPicked` decodes the batch and runs the import through the
+            // host handler; an empty pick (cancel) is a no-op. The sheet dismisses itself; `runImport` clears
+            // `importSource` so it can't re-present.
+            .sheet(item: $importSource) { source in
+                switch source {
+                case .photos: PhotosImportPicker(onPicked: runImport)
+                case .files:  FilesImportPicker(onPicked: runImport)
+                }
+            }
+            // MODE B — the gate's blocking reason (off-premises / no capture Click / signed out / table not ready),
+            // shown plainly rather than importing an all-blurred batch or failing silently (no silent fallbacks).
+            .alert("Can't import",
+                   isPresented: Binding(get: { importBlockedReason != nil },
+                                        set: { if !$0 { importBlockedReason = nil } })) {
+                Button("OK") { importBlockedReason = nil }
+            } message: {
+                Text(importBlockedReason ?? "")
+            }
+            // MODE B — the post-import banner (the gate's "everyone obscured" note when recognition is degraded,
+            // else a short "Imported N photos" confirmation). Reuses the SAME `errorBanner` chrome as the session's
+            // own notices so the two read as one; auto-clears.
+            .overlay(alignment: .top) {
+                if let banner = importBanner { importBannerView(banner) }
+            }
             .onAppear {
                 // Capture the laser-curtain geometry from the measured surface so the gesture handlers (which
                 // compute the fed-through fraction every tick, with no geo in scope) and `beamYLocal` agree
@@ -1360,6 +1427,28 @@ struct LightTableView: View {
                 .task {
                     try? await Task.sleep(for: .seconds(4))
                     session.lastError = nil
+                }
+            Spacer()
+        }
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    /// MODE B — the post-import banner (Mode B). Same frosted chrome as `errorBanner` so the table's notices read
+    /// as one surface; tap to dismiss, auto-clears after 4s. Drives `importBanner` (nil at rest).
+    private func importBannerView(_ message: String) -> some View {
+        VStack {
+            Text(message)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 18).padding(.vertical, 12)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.horizontal, 24)
+                .padding(.top, 60)
+                .onTapGesture { importBanner = nil }
+                .task {
+                    try? await Task.sleep(for: .seconds(4))
+                    importBanner = nil
                 }
             Spacer()
         }
@@ -1928,6 +2017,17 @@ struct LightTableView: View {
                          requiresConfirm: false,
                          isEnabled: { undoAvailable },
                          activate: { performUndo() }),
+                // IMPORT (Mode B) — pull a batch of externally-taken photos (a DSLR shoot, an AirDrop / WeTransfer
+                // delivery) ONTO this table to be recognised + obscured against the active Click. NON-DESTRUCTIVE
+                // and never a leak — it only ADDS encrypted, already-obscured frames to the on-device pocket
+                // (develop to Photos stays the separate, gated action) — so it fires on a SINGLE tap
+                // (`requiresConfirm: false`), exactly like Keep all, NOT the arm-confirm gate Develop uses. The tap
+                // opens the "Import from" source choice (Photos / Files); the chosen picker then runs the import.
+                // Always enabled — import is how you put photos on an empty table in the first place.
+                PillTool(id: "import", glyph: "tray.and.arrow.down", label: "Import", kind: .action,
+                         requiresConfirm: false,
+                         isEnabled: { true },
+                         activate: { showingImportSource = true }),
             ]
         case .viewfinder:
             return []
@@ -2745,12 +2845,48 @@ struct LightTableView: View {
     // gated Undo action. The `finishCut` draining-ring writes (`undoRingTrim`) are retained but no longer painted —
     // they cost nothing and keep the cut path unchanged; the visible take-back affordance is the bar chip.
 
+    // MARK: Mode B — running a picked import batch
+
+    /// Run a picked batch through the host's import handler and surface the result honestly (no silent failure):
+    /// a gate `.blocked` raises an alert with the plain reason; a successful import shows the gate's "everyone
+    /// obscured" note when recognition was degraded, else a short "Imported N photos" confirmation. The imported
+    /// frames are appended to the open session by the importer itself, so the strip refreshes in place. Called from
+    /// the picker's `onPicked` (an empty pick is a no-op — the user cancelled / chose nothing).
+    private func runImport(_ images: [CGImage]) {
+        importSource = nil
+        guard !images.isEmpty else { return }
+        Task {
+            switch await onImport(images) {
+            case .blocked(let reason):
+                importBlockedReason = reason
+            case .imported(let count, let banner):
+                importBanner = banner ?? "Imported \(count) photo\(count == 1 ? "" : "s")."
+            }
+        }
+    }
+
     // MARK: empty state (nothing left to decide)
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 16) {
             Image(systemName: "checkmark.seal.fill").font(.largeTitle).foregroundStyle(.white.opacity(0.8))
             Text("Nothing left on the table").foregroundStyle(.white.opacity(0.8))
+            // MODE B — the on-glass IMPORT CTA. An empty table is exactly when a school wants to pull in a batch
+            // of externally-taken photos, so the import affordance lives right on the empty surface (the SAME
+            // action the card's Import tool runs — both set `showingImportSource`). Monochrome / single-accent:
+            // a hollow white-stroked capsule with an SF Symbol + label, no colour-coding (the app-UI rule).
+            Button {
+                Haptics.tap()
+                showingImportSource = true
+            } label: {
+                Label("Import photos", systemImage: "tray.and.arrow.down")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18).padding(.vertical, 10)
+                    .overlay(Capsule().stroke(.white.opacity(0.9), lineWidth: 1.5))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("lighttable.empty.import")
         }
         // Warms in with the room (beat 1): it stands in for the film when there are no negatives to roll in.
         .opacity(roomLit ? 1 : 0)
