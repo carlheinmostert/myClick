@@ -158,6 +158,17 @@ struct RosterCryptoKey {
     }
 
     private func deriveWrappingKey(from enclaveKey: SecureEnclave.P256.KeyAgreement.PrivateKey) throws -> SymmetricKey {
+        // Self-ECDH key-wrap. CryptoKit's Secure Enclave API exposes only
+        // KeyAgreement and Signing — there is NO direct "encrypt with the SE
+        // key" primitive. So we derive a deterministic AES-GCM wrapping key by
+        // having the Enclave key do ECDH key-agreement with its OWN public key,
+        // then HKDF the result. This looks unusual (DH normally has two
+        // parties) but is the accepted workaround, and is sound here: the SE
+        // private scalar is non-extractable — it never leaves the chip — so the
+        // wrapping key can only ever be reproduced by THIS device's Enclave.
+        // Full rationale + alternatives considered: ADR-0013 and PROTOCOL.md
+        // (roster key-wrapping / Secure-Enclave self-ECDH). Decision (#311):
+        // keep this scheme; the gap was documentation, not the crypto.
         let shared = try enclaveKey.sharedSecretFromKeyAgreement(with: enclaveKey.publicKey)
         return shared.hkdfDerivedSymmetricKey(
             using: SHA256.self,
