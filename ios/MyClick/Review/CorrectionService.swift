@@ -147,6 +147,14 @@ struct CorrectionService: FaceCorrecting {
         /// `CorrectionQualityError` fired). The face still un-blurs in this photo; it just didn't improve
         /// the profile.
         case tooPoorToLearn
+        /// The confirmed face is too heavily ROLLED to teach (issue #292): its measured |roll| exceeds
+        /// `EnrolmentModel.maxAcceptableRoll` — a head-on-shoulder or lying-down face. Pose is classified on
+        /// yaw/pitch only (roll is not a recognised template axis, PROTOCOL §4), so a horizontal face would
+        /// otherwise be mis-filed into a pitch cell and could displace a genuine representative in that cell's
+        /// single correction seat (§4.7). Refused loudly BEFORE any teach — a typed refusal consistent with
+        /// the gate refusals above, never a silent skip. The face still un-blurs in this photo (identity is
+        /// the user's assertion); it just did not improve the profile, and nothing was stored.
+        case rollRejected
         /// The d1 core's never-mint guard fired (`UnknownPersonError`) — the id wasn't in the roster. Should
         /// not happen (the picker only offers existing members), but surfaced rather than crashed (fail-loud).
         case unknownPerson
@@ -181,6 +189,18 @@ struct CorrectionService: FaceCorrecting {
         // crop would silently teach the neighbour — the exact mis-teach the guard exists to refuse.
         guard Self.confirmsTappedFace(detected: box.rect, tapped: faceRect) else {
             return .faceNotConfirmed
+        }
+
+        // EXTREME-ROLL GUARD (issue #292): refuse to TEACH a heavily-rolled (head-on-shoulder / lying-down)
+        // face BEFORE embedding or appending. Pose is classified on yaw/pitch only — roll is not a template
+        // axis (PROTOCOL §4) — so a horizontal face reads some yaw/pitch, would land on a cardinal/diagonal
+        // cell, and could take (and out-score) a genuine representative in that cell's single correction seat
+        // (§4.7). `box.roll` is already in hand from `bestBox`; the SAME ceiling the sweep gate uses
+        // (`EnrolmentModel.maxAcceptableRoll`) decides, so both paths reject the same tilts. A loud, typed
+        // refusal — never a silent skip (house rule). A nil roll (unmeasured tilt) is not a high tilt, so it
+        // passes here exactly as it does in the sweep gate.
+        guard EnrolmentModel.rollWithinCeiling(box.roll) else {
+            return .rollRejected
         }
 
         // Align + embed exactly as enrolment/recognition do (one canonical space), REPORTING which path

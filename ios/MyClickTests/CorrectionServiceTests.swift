@@ -185,6 +185,15 @@ final class CorrectionServiceTests: XCTestCase {
         FaceBox(rect: cropLocal(fullImageRect, tapped: tapped), yaw: 0, pitch: 0)
     }
 
+    /// A confirming box (maps onto the tapped rect, landmarks present) carrying an explicit ROLL, for the
+    /// #292 roll-guard tests. Frontal yaw/pitch so the ONLY thing under test is the roll.
+    private func rolledBox(roll: Double, atFullImage fullImageRect: CGRect, tapped: CGRect) -> FaceBox {
+        let rect = cropLocal(fullImageRect, tapped: tapped)
+        return FaceBox(rect: rect, yaw: 0, pitch: 0, roll: roll,
+                       leftEye: CGPoint(x: rect.midX - rect.width * 0.2, y: rect.midY),
+                       rightEye: CGPoint(x: rect.midX + rect.width * 0.2, y: rect.midY))
+    }
+
     func test_teach_callsAppendCorrection_withSelectedId() {
         let faceRect = CGRect(x: 80, y: 80, width: 50, height: 50)
         var capturedId: UUID?
@@ -246,6 +255,68 @@ final class CorrectionServiceTests: XCTestCase {
         XCTAssertEqual(svc.teach(personID: UUID(),
                                  faceRect: CGRect(x: 80, y: 80, width: 50, height: 50), in: solid()),
                        .faceNotConfirmed)
+    }
+
+    // MARK: Roll guard (issue #292: a lying-down / head-on-shoulder face must not be TAUGHT)
+
+    func test_teach_refusesExtremeRoll_asRollRejected_neverReachesCore() {
+        // THE #292 device scenario: a confirmed face that is rolled ~90 degrees (lying down). Pose is
+        // classified on yaw/pitch only, so this frontal-reading horizontal face would otherwise be filed into
+        // a pitch cell. The roll guard must refuse it BEFORE the core — typed, loud — and the core (and any
+        // sidecar/refresh hook) must never be touched.
+        let faceRect = CGRect(x: 80, y: 80, width: 50, height: 50)
+        let svc = CorrectionService(
+            pipeline: StubEmbedPipeline(),
+            faceDetector: OneFaceDetector(box: rolledBox(roll: 1.5, atFullImage: faceRect, tapped: faceRect)),
+            appendCorrection: { _, _ in XCTFail("a lying-down face must NEVER be taught (#292)"); return nil })
+        XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .rollRejected)
+    }
+
+    func test_teach_acceptsMildRoll_teachesNormally() {
+        // A gentle head-tilt within the ceiling is a fine template — the eye-line alignment levels it for the
+        // embedding — so the teach goes through exactly as an untilted face would.
+        let faceRect = CGRect(x: 80, y: 80, width: 50, height: 50)
+        var taught = false
+        let svc = CorrectionService(
+            pipeline: StubEmbedPipeline(),
+            faceDetector: OneFaceDetector(box: rolledBox(roll: 0.2, atFullImage: faceRect, tapped: faceRect)),
+            appendCorrection: { _, _ in taught = true; return UUID() })
+        XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .taught)
+        XCTAssertTrue(taught, "a gently-tilted face teaches normally")
+    }
+
+    func test_teach_rollBoundary_atCeilingTeaches_justBeyondRejected() {
+        // The boundary, against the SHARED ceiling: a tilt exactly at `maxAcceptableRoll` still teaches; a
+        // tilt just beyond it is refused. Pins both paths to the one tunable.
+        let faceRect = CGRect(x: 80, y: 80, width: 50, height: 50)
+        let ceiling = EnrolmentModel.maxAcceptableRoll
+        let atCeiling = CorrectionService(
+            pipeline: StubEmbedPipeline(),
+            faceDetector: OneFaceDetector(box: rolledBox(roll: ceiling, atFullImage: faceRect, tapped: faceRect)),
+            appendCorrection: { _, _ in UUID() })
+        XCTAssertEqual(atCeiling.teach(personID: UUID(), faceRect: faceRect, in: solid()), .taught,
+                       "a tilt exactly at the ceiling still teaches")
+        let pastCeiling = CorrectionService(
+            pipeline: StubEmbedPipeline(),
+            faceDetector: OneFaceDetector(box: rolledBox(roll: ceiling + 0.05, atFullImage: faceRect, tapped: faceRect)),
+            appendCorrection: { _, _ in XCTFail("a tilt past the ceiling must be refused"); return nil })
+        XCTAssertEqual(pastCeiling.teach(personID: UUID(), faceRect: faceRect, in: solid()), .rollRejected,
+                       "a tilt just past the ceiling is refused")
+    }
+
+    func test_teach_rollRejected_storesNoSidecar_andDoesNotFireRefreshHook() {
+        // A roll-refused teach is a clean no-write: no sidecar, no roster-refresh (nothing landed). Consistent
+        // with the other refusal paths.
+        let faceRect = CGRect(x: 80, y: 80, width: 50, height: 50)
+        var fired = 0
+        let svc = CorrectionService(
+            pipeline: StubEmbedPipeline(),
+            faceDetector: OneFaceDetector(box: rolledBox(roll: 1.5, atFullImage: faceRect, tapped: faceRect)),
+            appendCorrection: { _, _ in XCTFail("must not reach the core"); return nil },
+            persistSidecar: { _, _, _ in XCTFail("a roll-refused teach must store no sidecar") },
+            onTaught: { fired += 1 })
+        XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .rollRejected)
+        XCTAssertEqual(fired, 0, "the refresh hook fires only when the roster actually changed")
     }
 
     // MARK: Occlusion inference + seam threading (spec §14: conservative, tighten-only)
