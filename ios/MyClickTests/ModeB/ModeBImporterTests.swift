@@ -58,6 +58,40 @@ final class ModeBImporterTests: XCTestCase {
         XCTAssertEqual(session.negativeFrames.count, 3)     // surfaced on the Light Table
     }
 
+    func test_proceed_reportsProgressPerImage_increasingDoneOverTotal() async throws {
+        let (importer, _, _) = try makeImporter(.ready(contributing: []),
+                                                roster: [EnrolledPerson(id: UUID(), name: "Sam", captures: [])])
+        var progress: [(done: Int, total: Int)] = []
+        let result = await importer.importImages([img(), img(), img(), img()]) { done, total in
+            progress.append((done: done, total: total))
+        }
+        // onProgress fires once per image (N times), with done counting 1...N and the correct total (N).
+        XCTAssertEqual(progress.map(\.done), [1, 2, 3, 4])
+        XCTAssertTrue(progress.allSatisfy { $0.total == 4 })
+        // The Result reflects all four sealed.
+        if case .imported(let count, _) = result { XCTAssertEqual(count, 4) } else { XCTFail("expected imported(4)") }
+    }
+
+    func test_renderFailure_progressAdvancesPerAttempt_butCountStaysZero() async throws {
+        // A fail-closed skip must still ADVANCE the progress bar (per attempt) without inflating the sealed count.
+        let s = try store()
+        let session = LightTableSession(store: s)
+        let snap = BackendRosterProvider.RosterSnapshot(roster: [EnrolledPerson(id: UUID(), name: "Sam", captures: [])],
+                                                        outcome: .ready(contributing: []))
+        let importer = ModeBImporter(context: FixedContext(snap: snap),
+                                     recognizer: OneFaceRecognizer(),   // a hidden face -> non-empty blurRects
+                                     obscurer: FailingObscurer(),        // every obscure render fails -> every photo skipped
+                                     store: s, session: session)
+        var progress: [(done: Int, total: Int)] = []
+        let result = await importer.importImages([img(), img()]) { done, total in
+            progress.append((done: done, total: total))
+        }
+        XCTAssertEqual(progress.map(\.done), [1, 2])          // bar advanced per attempt
+        XCTAssertTrue(progress.allSatisfy { $0.total == 2 })
+        if case .imported(let count, _) = result { XCTAssertEqual(count, 0) } else { XCTFail("expected imported(0)") }
+        XCTAssertEqual(try s.loadAll().count, 0)              // nothing sealed (fail-closed)
+    }
+
     func test_blocked_sealsNothing() async throws {
         let (importer, s, session) = try makeImporter(.outOfPremises)
         let result = await importer.importImages([img(), img()])

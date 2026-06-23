@@ -87,7 +87,11 @@ struct LightTableView: View {
     /// open Light Table session (so the imported frames roll onto the strip in place). The two import entry points
     /// — the empty-table on-glass CTA and the card's Import action — call this. Defaults to a `.blocked` no-op so
     /// non-host callers (the repro harness / previews) compile with no import pipeline.
-    var onImport: ([CGImage]) async -> ModeBImporter.Result = { _ in .blocked(reason: "Import isn't available here.") }
+    ///
+    /// `onProgress(done, total)` fires on the main actor after each image is processed (`done` counts 1...N over
+    /// `total`), so the table can show an honest "Importing N of M…" affordance while the heavy recognise+obscure
+    /// work runs off the main thread and the photos trickle in one-by-one.
+    var onImport: (_ images: [CGImage], _ onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void) async -> ModeBImporter.Result = { _, _ in .blocked(reason: "Import isn't available here.") }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -181,6 +185,11 @@ struct LightTableView: View {
     /// A blocking reason from the gate (off-premises / no capture Click / signed out / table not ready), shown in
     /// an alert. nil at rest.
     @State private var importBlockedReason: String?
+    /// Live import progress `(done, total)` while a batch is being recognised + obscured off the main thread,
+    /// or nil at rest. Drives the "Importing N of M…" affordance (a spinner + count); set as each image is
+    /// processed and cleared when the import finishes. The photos themselves trickle onto the strip in place
+    /// as they're sealed (the importer appends each one on the main actor), so this is purely the count cue.
+    @State private var importProgress: (done: Int, total: Int)?
 
     /// The two import sources, `Identifiable` so it keys the `.sheet(item:)`.
     private enum ImportSource: String, Identifiable {
@@ -1044,7 +1053,13 @@ struct LightTableView: View {
             // else a short "Imported N photos" confirmation). Reuses the SAME `errorBanner` chrome as the session's
             // own notices so the two read as one; auto-clears.
             .overlay(alignment: .top) {
-                if let banner = importBanner { importBannerView(banner) }
+                // MODE B — while a batch imports, the "Importing N of M…" spinner; otherwise the post-import banner.
+                // They share the top slot and never co-exist (the banner only shows after progress clears).
+                if let progress = importProgress {
+                    importProgressView(done: progress.done, total: progress.total)
+                } else if let banner = importBanner {
+                    importBannerView(banner)
+                }
             }
             .onAppear {
                 // Capture the laser-curtain geometry from the measured surface so the gesture handlers (which
@@ -1450,6 +1465,34 @@ struct LightTableView: View {
                     try? await Task.sleep(for: .seconds(4))
                     importBanner = nil
                 }
+            Spacer()
+        }
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    /// MODE B — the in-flight import affordance: a spinner + "Importing N of M…" while a batch is recognised +
+    /// obscured off the main thread. Same frosted chrome as the import banner so the table's notices read as one
+    /// surface, but with a `ProgressView` spinner and NO auto-clear (it clears when the import finishes). Drives
+    /// `importProgress` (nil at rest). Monochrome / single-accent — a white spinner + white label, no colour-coding.
+    private func importProgressView(done: Int, total: Int) -> some View {
+        VStack {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .tint(.white)
+                // Clamp `done` to at least 1 once underway so the label reads "Importing 1 of M…" from the
+                // first frame rather than a momentary "0 of M".
+                Text("Importing \(max(done, 1)) of \(total)…")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, 18).padding(.vertical, 12)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 24)
+            .padding(.top, 60)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("lighttable.import.progress")
             Spacer()
         }
         .transition(.move(edge: .top).combined(with: .opacity))
@@ -2855,8 +2898,17 @@ struct LightTableView: View {
     private func runImport(_ images: [CGImage]) {
         importSource = nil
         guard !images.isEmpty else { return }
+        // Seed the progress affordance immediately so the spinner + "Importing 1 of M…" shows the instant the
+        // batch starts (before the first off-main image finishes), then advances per image and clears at the end.
+        importProgress = (done: 0, total: images.count)
         Task {
-            switch await onImport(images) {
+            let result = await onImport(images) { done, total in
+                // Fired on the main actor by the importer after each image; drive the count cue.
+                importProgress = (done: done, total: total)
+            }
+            // The batch is done — drop the spinner, then surface the honest result (no silent failure).
+            importProgress = nil
+            switch result {
             case .blocked(let reason):
                 importBlockedReason = reason
             case .imported(let count, let banner):

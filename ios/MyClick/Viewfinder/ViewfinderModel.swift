@@ -1151,7 +1151,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Fail-closed on readiness: if the pocket / Light Table aren't open (no Keychain key, etc.) we
     /// return `.blocked` with a plain reason rather than silently dropping the batch.
     @MainActor
-    func importImages(_ images: [CGImage]) async -> ModeBImporter.Result {
+    func importImages(_ images: [CGImage],
+                      onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void = { _, _ in }) async -> ModeBImporter.Result {
         guard let store = pocketStore, let session = lightTable else {
             return .blocked(reason: "The Light Table isn't ready yet.")
         }
@@ -1165,7 +1166,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
                                      obscurer: captureObscurer,
                                      store: store,
                                      session: session)
-        let result = await importer.importImages(images)
+        let result = await importer.importImages(images, onProgress: onProgress)
         // Reflect the LAST photo INTRODUCED onto the table on the viewfinder's Light Table icon (#329): a Mode B
         // import "introduces" photos exactly as a capture does, so update `lastThumbnail` from the last
         // successfully sealed render. It is the SAME obscured render written to the pocket — never the raw
