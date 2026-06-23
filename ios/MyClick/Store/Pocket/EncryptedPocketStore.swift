@@ -230,7 +230,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
                 let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
                 let render = try ImageCodec.decode(
                     try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
-                try await saver.save(render)
+                try await saver.save(render, stamp: nil)
                 var updated = record
                 updated.savedToPhotos = true
                 try journal.upsert(updated)     // persist "saved" to this item's sidecar BEFORE shredding

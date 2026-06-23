@@ -6,11 +6,12 @@ import RecognitionKit
 
 private final class FakeSaver: PhotoSaving {
     var saved: [CGImage] = []
-    func save(_ image: CGImage) async throws { saved.append(image) }
+    private(set) var lastStamp: ProvenanceStamp?
+    func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws { saved.append(image); lastStamp = stamp }
 }
 private struct ThrowingSaver: PhotoSaving {
     struct Boom: Error {}
-    func save(_ image: CGImage) async throws { throw Boom() }
+    func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws { throw Boom() }
 }
 private struct PassThroughObscurer: ImageObscuring {
     func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? { image }

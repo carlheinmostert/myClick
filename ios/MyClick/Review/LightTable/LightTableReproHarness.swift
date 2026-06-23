@@ -89,7 +89,7 @@ struct LightTableReproHarness: View {
 
 /// A no-op `PhotoSaving` for the rig — develop is never exercised here (and the sim has no Photos entitlement).
 private struct NoOpPhotoSaver: PhotoSaving {
-    func save(_ image: CGImage) async throws {}
+    func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws {}
 }
 
 @MainActor

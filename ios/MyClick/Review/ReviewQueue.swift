@@ -298,7 +298,7 @@ final class ReviewQueue: ObservableObject {
             return false
         }
         do {
-            try await saver.save(out)
+            try await saver.save(out, stamp: nil)
             if let i = items.firstIndex(where: { $0.id == item.id }) { items.remove(at: i) }
             clampIndex()
             lastDispatched = nil

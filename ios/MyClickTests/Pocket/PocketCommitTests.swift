@@ -6,7 +6,7 @@ private final class SpySaver: PhotoSaving {
     var saved: [CGImage] = []
     var failAfter: Int? = nil      // throw once this many saves have succeeded
     struct Boom: Error {}
-    func save(_ image: CGImage) async throws {
+    func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws {
         if let n = failAfter, saved.count >= n { throw Boom() }
         saved.append(image)
     }
