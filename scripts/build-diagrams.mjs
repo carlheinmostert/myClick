@@ -11,9 +11,18 @@ import { join } from 'node:path';
 
 const SRC = 'docs/data-model-diagrams.md';
 const OUT = 'docs/data-model-diagrams.html';
-const PUP = '/tmp/mmdc-puppeteer.json';
 
-const lines = readFileSync(SRC, 'utf8').split('\n');
+const dir = mkdtempSync(join(tmpdir(), 'mmd-'));
+const PUP = join(dir, 'puppeteer.json');
+
+let lines;
+try {
+  lines = readFileSync(SRC, 'utf8').split('\n');
+} catch (err) {
+  console.error(`Cannot read source file "${SRC}": ${err.message}`);
+  console.error('Run this script from the repo root: node scripts/build-diagrams.mjs');
+  process.exit(1);
+}
 const blocks = [];
 let lastHeading = 'Diagram';
 let lastPara = '';
@@ -36,13 +45,21 @@ while (i < lines.length) {
   i++;
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'mmd-'));
-function render(code, idx) {
+function render(code, idx, title) {
   const inF = join(dir, `d${idx}.mmd`);
   const outF = join(dir, `d${idx}.svg`);
   writeFileSync(inF, code);
-  execFileSync('npx', ['-y', '@mermaid-js/mermaid-cli@11', '-i', inF, '-o', outF, '-p', PUP, '-b', 'transparent'],
-    { stdio: 'inherit', env: { ...process.env, PUPPETEER_SKIP_DOWNLOAD: 'true', npm_config_prefer_offline: 'true' } });
+  console.log(`Rendering diagram ${idx}: ${title}`);
+  try {
+    execFileSync(
+      'npx',
+      ['-y', '@mermaid-js/mermaid-cli@11', '-i', inF, '-o', outF, '-p', PUP, '-b', 'transparent'],
+      { stdio: 'inherit', env: { ...process.env, PUPPETEER_SKIP_DOWNLOAD: 'true', npm_config_prefer_offline: 'true' } },
+    );
+  } catch (err) {
+    console.error(`\nFailed to render diagram ${idx} "${title}": ${err.message}`);
+    process.exit(1);
+  }
   return readFileSync(outF, 'utf8').replace(/<\?xml[\s\S]*?\?>/, '').replace(/<!DOCTYPE[\s\S]*?>/i, '');
 }
 
@@ -62,7 +79,7 @@ function slug(t) {
 let bodyHtml = '';
 let tocItems = '';
 blocks.forEach((b, idx) => {
-  const svg = render(b.code, idx + 1);
+  const svg = render(b.code, idx + 1, b.title);
   const id = slug(b.title);
   tocItems += '<li><a href="#' + id + '">' + inlineMd(b.title) + '</a></li>';
   bodyHtml += '<section><h2 id="' + id + '">' + inlineMd(b.title) + '</h2>';
@@ -157,5 +174,10 @@ const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">'
 + '<script>' + CLIENT_JS + '</script>'
 + '</body></html>';
 
-writeFileSync(OUT, html);
+try {
+  writeFileSync(OUT, html);
+} catch (err) {
+  console.error(`Cannot write output file "${OUT}": ${err.message}`);
+  process.exit(1);
+}
 console.log(`Wrote ${OUT} with ${blocks.length} interactive diagram(s) + navigable TOC`);
