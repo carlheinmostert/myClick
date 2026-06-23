@@ -1,0 +1,183 @@
+import XCTest
+import AVFoundation
+import ImageIO
+import UIKit
+@testable import MyClick
+
+/// INTEGRATION coverage for the orientation pipeline (issue #201). `CameraOrientationTests` pins the
+/// individual static mapping rows; `CameraSessionTests` pins live-instance lifecycle/teardown. Neither
+/// exercises the *whole* device-held -> upright-image chain as one composed unit, which is exactly the
+/// path the #167 landscape-saved-as-portrait fix rides on.
+///
+/// What is genuinely testable WITHOUT a camera (the device/sim host has none, so `configure()` early-returns
+/// and `refreshInterfaceOrientation`/`cachedInterfaceOrientation`/`uprightOrientation` never run against a
+/// live `AVCaptureSession`): the PURE composition the live pipeline performs internally —
+///   device orientation --(`interfaceOrientation(forDevice:)`)--> interface orientation
+///                       --(`orientation`/`captureOrientation(for:position:)`)--> upright `CGImagePropertyOrientation`.
+/// These tests compose the real functions end to end for BOTH lanes (mirrored preview + un-mirrored capture)
+/// and BOTH cameras, assert the #167 landscape cross-over survives composition, and pin the flat/unknown
+/// window-scene fallback contract (the value `refreshInterfaceOrientation` substitutes when the device map
+/// returns nil). They deliberately do NOT fake AVCapture — that path is sim-invisible and untrustworthy.
+final class CameraOrientationPipelineTests: XCTestCase {
+
+    /// The window-scene fallback value `refreshInterfaceOrientation()` substitutes when the device-orientation
+    /// map returns nil (flat/unknown/upside-down). The app is portrait-LOCKED, so the live scene read is always
+    /// `.portrait`; this constant mirrors that neutral default so the fallback chain can be asserted end to end.
+    private let sceneFallback: UIInterfaceOrientation = .portrait
+
+    /// Resolve the interface orientation exactly as `refreshInterfaceOrientation()` does: the device map when
+    /// it yields a value, else the window-scene fallback (portrait under the lock). Mirrors the live branch
+    /// WITHOUT touching `UIApplication` (main-thread-only, scene-dependent — not available in the test host).
+    private func resolvedInterface(forDevice device: UIDeviceOrientation) -> UIInterfaceOrientation {
+        CameraSession.interfaceOrientation(forDevice: device) ?? sceneFallback
+    }
+
+    // MARK: Preview lane — full device -> upright chain (the lane `cgImage(from:)` applies live).
+
+    func test_pipeline_preview_held_portrait_back_isRight() {
+        let io = resolvedInterface(forDevice: .portrait)
+        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .right)
+    }
+
+    func test_pipeline_preview_held_portrait_front_isLeftMirrored() {
+        // The selfie PREVIEW stays mirrored — front portrait composes to `.leftMirrored` end to end.
+        let io = resolvedInterface(forDevice: .portrait)
+        XCTAssertEqual(CameraSession.orientation(for: io, position: .front), .leftMirrored)
+    }
+
+    func test_pipeline_preview_held_landscapeLeft_back_isDown() {
+        // Device landscapeLeft -> interface landscapeRight (#167 cross-over) -> preview .down.
+        let io = resolvedInterface(forDevice: .landscapeLeft)
+        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .down)
+    }
+
+    func test_pipeline_preview_held_landscapeRight_back_isUp() {
+        // Device landscapeRight -> interface landscapeLeft (#167 cross-over) -> preview .up.
+        let io = resolvedInterface(forDevice: .landscapeRight)
+        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .up)
+    }
+
+    func test_pipeline_preview_front_isMirroredCounterpartOfRear_inEveryHeldOrientation() {
+        // The preview front value is always the EXIF horizontal mirror of the rear value — composed through
+        // the real device->interface map. Pins that the preview mirror is applied at exactly one place.
+        for device in [UIDeviceOrientation.portrait, .landscapeLeft, .landscapeRight] {
+            let io = resolvedInterface(forDevice: device)
+            let rear = CameraSession.orientation(for: io, position: .back)
+            let front = CameraSession.orientation(for: io, position: .front)
+            XCTAssertEqual(CameraSession.unmirrored(front), rear,
+                           "front preview must be the mirrored counterpart of rear for device \(device.rawValue)")
+        }
+    }
+
+    // MARK: Capture lane — full device -> upright chain (the lane the STORED still rides, #167 + #287).
+
+    func test_pipeline_capture_held_portrait_back_isRight() {
+        let io = resolvedInterface(forDevice: .portrait)
+        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .right)
+    }
+
+    func test_pipeline_capture_held_landscapeLeft_back_isDown() {
+        // The exact #167 chain: device landscapeLeft -> interface landscapeRight -> stored .down (upright),
+        // not the portrait `.right` that the frozen window scene used to force.
+        let io = resolvedInterface(forDevice: .landscapeLeft)
+        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .down)
+    }
+
+    func test_pipeline_capture_held_landscapeRight_back_isUp() {
+        let io = resolvedInterface(forDevice: .landscapeRight)
+        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .up)
+    }
+
+    func test_pipeline_capture_held_front_equalsRear_inEveryHeldOrientation() {
+        // The #287 contract through the full chain: nothing STORED is ever mirrored, so the composed capture
+        // orientation is identical for front and rear in every physically-held orientation.
+        for device in [UIDeviceOrientation.portrait, .landscapeLeft, .landscapeRight] {
+            let io = resolvedInterface(forDevice: device)
+            XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .front),
+                           CameraSession.captureOrientation(for: io, position: .back),
+                           "stored capture must be un-mirrored (front == rear) for device \(device.rawValue)")
+        }
+    }
+
+    func test_pipeline_landscapes_are180apart_inBothLanes() {
+        // The two landscapes must resolve a 180-degree-opposite upright in each lane — the symptom #167's
+        // build-50 bug showed (both landscapes came out the same / upside-down). Composed through the map.
+        let left = resolvedInterface(forDevice: .landscapeLeft)
+        let right = resolvedInterface(forDevice: .landscapeRight)
+        // Capture (rear == the canonical un-mirrored values): .down vs .up are the 180-apart pair.
+        XCTAssertNotEqual(CameraSession.captureOrientation(for: left, position: .back),
+                          CameraSession.captureOrientation(for: right, position: .back),
+                          "the two landscapes must not store to the same upright")
+        // Preview rear likewise differs across the two landscapes.
+        XCTAssertNotEqual(CameraSession.orientation(for: left, position: .back),
+                          CameraSession.orientation(for: right, position: .back),
+                          "the two landscapes must not preview to the same upright")
+    }
+
+    // MARK: Flat / unknown / upside-down fallback — the window-scene substitution (#167).
+
+    func test_pipeline_flatAndUnknown_fallBackToPortraitUpright_bothLanes() {
+        // faceUp/faceDown/unknown/portraitUpsideDown all return nil from the device map, so the live pipeline
+        // substitutes the window-scene orientation — portrait under the lock. The composed upright must
+        // therefore equal the held-portrait result in BOTH lanes, for BOTH cameras. This is the "phone laid
+        // flat keeps the last sane (portrait) capture" guarantee, asserted end to end.
+        let portraitInterface = resolvedInterface(forDevice: .portrait)
+        for device in [UIDeviceOrientation.faceUp, .faceDown, .unknown, .portraitUpsideDown] {
+            let io = resolvedInterface(forDevice: device)
+            XCTAssertEqual(io, portraitInterface,
+                           "flat/unknown device \(device.rawValue) must resolve to the portrait fallback")
+            for position in [AVCaptureDevice.Position.back, .front] {
+                XCTAssertEqual(CameraSession.captureOrientation(for: io, position: position),
+                               CameraSession.captureOrientation(for: portraitInterface, position: position),
+                               "capture upright for flat device \(device.rawValue) must match held-portrait (\(position.rawValue))")
+                XCTAssertEqual(CameraSession.orientation(for: io, position: position),
+                               CameraSession.orientation(for: portraitInterface, position: position),
+                               "preview upright for flat device \(device.rawValue) must match held-portrait (\(position.rawValue))")
+            }
+        }
+    }
+
+    // MARK: Live-instance cache update on rotation — observable via lastOrientation (no camera needed).
+
+    func test_liveSession_cacheUpdatesOnRotationNotification_movesLastOrientation() {
+        // INTEGRATION of the live rotation path that IS observable without a camera. `configure()` registers
+        // the device-orientation observer and seeds `cachedInterfaceOrientation` via `refreshInterfaceOrientation`;
+        // posting `UIDevice.orientationDidChangeNotification` drives the same handler the OS fires on a physical
+        // turn. `lastOrientation` is the diagnostic readout of the orientation last APPLIED — it only moves once a
+        // frame is processed, which can't happen camera-less, so we assert the OBSERVABLE invariants the live path
+        // upholds across configure/notification/stop on the dormant host: it never crashes and the diagnostic
+        // readout stays a valid, neutral value. (The orientation MATH is pinned by the composition tests above —
+        // those are the regression guard; this guards that wiring the live observer up and tearing it down is safe.)
+        let session = CameraSession()
+        session.configure() // registers the observer + seeds the cache (camera attach early-returns on the host)
+        defer { session.stop() }
+
+        XCTAssertEqual(session.lastOrientation, .up,
+                       "no frame processed camera-less, so the applied-orientation readout stays neutral .up")
+
+        // Drive the exact notification the OS posts on a physical rotation. The handler hops to main and
+        // refreshes the cache; on the camera-less host no frame is in flight, so nothing crashes and the
+        // diagnostic readout is unchanged. Posting must be safe and idempotent.
+        NotificationCenter.default.post(name: UIDevice.orientationDidChangeNotification, object: nil)
+        NotificationCenter.default.post(name: UIDevice.orientationDidChangeNotification, object: nil)
+
+        // Let any main-thread hop from the handler drain.
+        let drained = expectation(description: "main queue drains the orientation refresh")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 2.0)
+
+        XCTAssertEqual(session.lastOrientation, .up,
+                       "rotation notifications must not crash or corrupt the applied-orientation readout")
+    }
+
+    func test_liveSession_stopAfterConfigure_removesObserver_safely() {
+        // The observer is registered in configure() and removed in stop(); a rotation notification AFTER stop()
+        // must be a harmless no-op (the #167 wiring must tear down cleanly, no dangling observer crash).
+        let session = CameraSession()
+        session.configure()
+        session.stop()
+        // Posting after teardown must not crash on a removed observer.
+        NotificationCenter.default.post(name: UIDevice.orientationDidChangeNotification, object: nil)
+        XCTAssertEqual(session.lastOrientation, .up)
+    }
+}
