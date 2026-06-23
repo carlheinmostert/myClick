@@ -378,6 +378,11 @@
           "desc": "Bite-sized TDD plan for Mode B Plan 2: identity-free EXIF+XMP provenance stamp on every developed photo + an on-demand report."
         },
         {
+          "file": "docs/superpowers/plans/2026-06-23-premises-management-ui-plan.md",
+          "title": "Plan — Premises management UI",
+          "desc": "Bite-sized TDD plan for Slice 5: the address-search + polygon-draw premises editor (permanent + event), UI-only on the existing RPCs."
+        },
+        {
           "file": "docs/superpowers/plans/2026-05-28-recognition-spike.md",
           "title": "Plan — Recognition spike",
           "desc": "Implementation plan for Slice 1."
