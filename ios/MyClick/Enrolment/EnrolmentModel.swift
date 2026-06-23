@@ -1361,6 +1361,20 @@ final class EnrolmentModel: NSObject, ObservableObject {
         }
     }
 
+    /// Belt-and-braces teardown (Refs #183): if the model is deallocated without a preceding `stop()` —
+    /// the view's `onDisappear`/`.task`-cancellation never ran — the owned `AVCaptureSession` (and the
+    /// camera's orientation observer) would otherwise leak, the session running on indefinitely. Stop the
+    /// camera here so the session is always torn down with its owner. This is idempotent with `stop()`:
+    /// `CameraSession.stop()` is guarded (`if self.session.isRunning`) and its observer removal is a safe
+    /// no-op when already removed, so a deinit after a normal `stop()` does nothing. We deliberately do NOT
+    /// replay the full `stop()` here — the lock-guarded capture state and snapshots are released with the
+    /// object, the `[weak self]` countdown task cannot be retaining us by the time deinit runs, and the
+    /// `@Published` UI-state clears are pointless on a half-deallocated object. The leak is the live session;
+    /// stopping it is the whole job.
+    deinit {
+        camera.stop()
+    }
+
     /// Point the live preview at a specific camera (the selector taps), and record the choice so Start
     /// can enable. Switches only if the requested side differs from the current one.
     func selectCamera(_ facing: Facing) {
