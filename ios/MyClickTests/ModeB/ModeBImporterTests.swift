@@ -110,6 +110,25 @@ final class ModeBImporterTests: XCTestCase {
         XCTAssertEqual(try s.loadAll().count, 1)
     }
 
+    func test_importedRecords_carryModeImport_andTheContributingClickIDs() async throws {
+        let a = BackendRosterProvider.ClickRef(clickID: UUID(), name: "3B")
+        let s = try store()
+        let session = LightTableSession(store: s)
+        let snap = BackendRosterProvider.RosterSnapshot(
+            roster: [EnrolledPerson(id: UUID(), name: "Sam", captures: [])],
+            outcome: .ready(contributing: [a]))
+        let importer = ModeBImporter(context: FixedContext(snap: snap),
+                                     recognizer: OneFaceRecognizer(), obscurer: PassThroughObscurer(),
+                                     store: s, session: session)
+        _ = await importer.importImages([img()])
+        // Re-open the sealed sidecar and assert the provenance fields landed (mode + Click ids).
+        let journal = PocketJournal(directory: dir, storeKey: try key.storeKey())
+        let records = try journal.load()
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(records[0].mode, "i")
+        XCTAssertEqual(records[0].clickRefs, [a.clickID])
+    }
+
     func test_renderFailure_failsClosed_sealsNothing() async throws {
         let s = try store()
         let session = LightTableSession(store: s)

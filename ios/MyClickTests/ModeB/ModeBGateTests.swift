@@ -9,7 +9,7 @@ final class ModeBGateTests: XCTestCase {
 
     func test_ready_proceedsWithRoster() {
         let snap = BackendRosterProvider.RosterSnapshot(roster: [person()], outcome: .ready(contributing: []))
-        guard case let .proceed(roster, banner) = ModeBGate.decide(snap) else { return XCTFail("expected proceed") }
+        guard case let .proceed(roster, banner, _) = ModeBGate.decide(snap) else { return XCTFail("expected proceed") }
         XCTAssertEqual(roster.count, 1)
         XCTAssertNil(banner)
     }
@@ -29,18 +29,38 @@ final class ModeBGateTests: XCTestCase {
     }
 
     func test_emptyRoster_proceedsObscuringEveryone() {
-        guard case let .proceed(roster, banner) = ModeBGate.decide(.empty(.emptyRoster)) else { return XCTFail() }
+        guard case let .proceed(roster, banner, _) = ModeBGate.decide(.empty(.emptyRoster)) else { return XCTFail() }
         XCTAssertTrue(roster.isEmpty)              // everyone obscured (fail-closed floor B)
         XCTAssertNotNil(banner)                    // but the UI explains why
     }
 
     func test_faults_proceedObscuringEveryone_withBanner() {
         for outcome: BackendRosterProvider.RosterOutcome in [.decryptFailed, .premisesUnavailable] {
-            guard case let .proceed(roster, banner) = ModeBGate.decide(.empty(outcome)) else {
+            guard case let .proceed(roster, banner, _) = ModeBGate.decide(.empty(outcome)) else {
                 return XCTFail("expected proceed for \(outcome)")
             }
             XCTAssertTrue(roster.isEmpty)
             XCTAssertNotNil(banner)
         }
+    }
+
+    func test_ready_carriesTheContributingClickIDs() {
+        let a = BackendRosterProvider.ClickRef(clickID: UUID(), name: "3B")
+        let b = BackendRosterProvider.ClickRef(clickID: UUID(), name: "Marketing")
+        let snap = BackendRosterProvider.RosterSnapshot(
+            roster: [person()],
+            outcome: .ready(contributing: [a, b]))
+        guard case .proceed(_, _, let clickIDs) = ModeBGate.decide(snap) else {
+            return XCTFail("expected proceed")
+        }
+        XCTAssertEqual(Set(clickIDs), Set([a.clickID, b.clickID]))
+    }
+
+    func test_emptyRoster_proceedsWithNoClickIDs() {
+        let snap = BackendRosterProvider.RosterSnapshot(roster: [], outcome: .emptyRoster)
+        guard case .proceed(_, _, let clickIDs) = ModeBGate.decide(snap) else {
+            return XCTFail("expected proceed")
+        }
+        XCTAssertTrue(clickIDs.isEmpty)
     }
 }
