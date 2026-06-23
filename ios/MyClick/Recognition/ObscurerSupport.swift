@@ -2,8 +2,17 @@ import CoreImage
 import CoreGraphics
 import Foundation
 
-/// Shared infrastructure for the three obscurers (`FaceObscurer`, `EllipseObscurer`,
-/// `SegmentationObscurer`). Kept in one place so the resource and the duplicated math live together.
+/// Shared infrastructure for the two live obscurers (`EllipseObscurer` — the live viewfinder path —
+/// and `SegmentationObscurer` — the capture/save path). Kept in one place so the resource and the
+/// duplicated math live together.
+
+/// The obscure contract every obscurer conforms to: blur the given face regions (top-left pixel
+/// coords) and return a new image. Everything outside the boxes is preserved byte-for-byte. An empty
+/// box set returns the input unchanged. Fail-closed is the caller's responsibility (it passes every
+/// box it could not positively confirm as a match).
+protocol ImageObscuring {
+    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage?
+}
 
 /// Create an 8-bit premultiplied-last RGBA bitmap `CGContext` for `width`x`height` in the given
 /// colour space. This is the one CPU-bitmap-context recipe the obscure path uses in two places —

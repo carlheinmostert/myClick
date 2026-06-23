@@ -23,7 +23,7 @@ enum MaskCanvas {
 /// The ellipse is the box expanded modestly (wider, and taller toward crown/chin) so it fully
 /// covers the face, then its mask is Gaussian-feathered for a soft blend. Background corners of
 /// the box stay sharp - that is the point. Coordinates: `boxes` are top-left origin pixel rects;
-/// CoreImage is bottom-left origin, so Y is flipped to match FaceObscurer's convention.
+/// CoreImage is bottom-left origin, so Y is flipped to convert between the two conventions.
 struct EllipseObscurer: ImageObscuring {
     // Shared tuning (blur scale/floor, feather scale/floor) lives in RecognitionConfig.
     let config: RecognitionConfig
