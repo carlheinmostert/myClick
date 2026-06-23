@@ -1132,6 +1132,36 @@ final class ViewfinderModel: NSObject, ObservableObject {
         #endif
     }
 
+    // MARK: Mode B — import processing (school photo batches)
+    //
+    /// Compose and run the Mode B importer on a picked batch (spec §6). This is the production assembly
+    /// point: it wires the SAME collaborators the camera uses — the backend roster resolver (so import
+    /// resolves its recognition context identically to a shutter press), the segmentation obscurer, the
+    /// encrypted pocket, and the Light Table session. Each imported original is recognised at STILL
+    /// fidelity (a `CaptureProcessor` at the live threshold + small-face floor, the same recipe
+    /// `buildPipelines` uses for the shutter path — NOT the fast single-pass live `FrameProcessor`),
+    /// obscured, sealed into the pocket, and appended to the open Light Table via `appendPersisted`.
+    ///
+    /// Fail-closed on readiness: if the pocket / Light Table aren't open (no Keychain key, etc.) we
+    /// return `.blocked` with a plain reason rather than silently dropping the batch.
+    @MainActor
+    func importImages(_ images: [CGImage]) async -> ModeBImporter.Result {
+        guard let store = pocketStore, let session = lightTable else {
+            return .blocked(reason: "The Light Table isn't ready yet.")
+        }
+        // Still-fidelity recogniser built at the current threshold + small-face floor, exactly as the
+        // shutter path's `CapturePipeline` composes its `CaptureProcessor` (see `buildPipelines`).
+        let recognizer = CaptureProcessor(
+            detector: TiledFaceDetector(minFaceRatioInTile: Self.currentMinFaceRatio()),
+            pipeline: DefaultRecognitionPipeline(threshold: Self.currentThreshold()))
+        let importer = ModeBImporter(context: BackendModeBContextProvider(provider: backendRoster),
+                                     recognizer: recognizer,
+                                     obscurer: captureObscurer,
+                                     store: store,
+                                     session: session)
+        return await importer.importImages(images)
+    }
+
     /// Build the round light box button's background: a small, OBSCURED thumbnail of a finished capture.
     ///
     /// OBSCURE ONCE (ADR-0008 follow-on a): `render` is the capture's obscured image, already computed

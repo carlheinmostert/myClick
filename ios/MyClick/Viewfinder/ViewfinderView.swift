@@ -570,7 +570,11 @@ struct ViewfinderView: View {
             count: reviewCount,
             processingFraction: fraction,
             isProcessing: processing > 0,
-            onOpen: { openLightTable() })
+            onOpen: { openLightTable() },
+            // Keep the entry handle reachable even with an empty table (Mode B): the empty Light Table hosts the
+            // "Import photos" on-glass CTA + the card's Import action, so the user must be able to open the table
+            // with nothing on it yet to import a school batch.
+            allowsEmptyOpen: true)
     }
 
     var body: some View {
@@ -767,7 +771,12 @@ struct ViewfinderView: View {
                                        // does; the onChange(of: settings.micEnabled) below applies the audio session.
                                        onMicToggle: { settings.micEnabled.toggle() },
                                        glyphRotation: model.glyphRotation,
-                                       onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { model.showReview = false } })
+                                       onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { model.showReview = false } },
+                                       // MODE B — the import handler the Light Table's two entry points (the empty-table
+                                       // on-glass CTA + the card's Import action) call. Routes a picked batch through the
+                                       // model, which resolves context like the camera, recognises + obscures + seals each
+                                       // image, and appends it to this open Light Table session.
+                                       onImport: { images in await model.importImages(images) })
                             // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new
                             // `LightTableView` with `activated == false` every reopen, so `onAppear` →
                             // `playActivation()` re-warms it instead of the view coming back powered-down.
