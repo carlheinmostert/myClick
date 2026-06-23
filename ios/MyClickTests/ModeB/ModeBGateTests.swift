@@ -1,0 +1,46 @@
+import XCTest
+import RecognitionKit
+@testable import MyClick
+
+final class ModeBGateTests: XCTestCase {
+    private func person() -> EnrolledPerson {
+        EnrolledPerson(id: UUID(), name: "Sam", captures: [])
+    }
+
+    func test_ready_proceedsWithRoster() {
+        let snap = BackendRosterProvider.RosterSnapshot(roster: [person()], outcome: .ready(contributing: []))
+        guard case let .proceed(roster, banner) = ModeBGate.decide(snap) else { return XCTFail("expected proceed") }
+        XCTAssertEqual(roster.count, 1)
+        XCTAssertNil(banner)
+    }
+
+    func test_outOfPremises_isBlockedWithReason() {
+        let snap = BackendRosterProvider.RosterSnapshot.empty(.outOfPremises)
+        guard case let .blocked(reason) = ModeBGate.decide(snap) else { return XCTFail("expected blocked") }
+        XCTAssertTrue(reason.localizedCaseInsensitiveContains("premises"))
+    }
+
+    func test_noCaptureClick_isBlocked() {
+        guard case .blocked = ModeBGate.decide(.empty(.noCaptureClick)) else { return XCTFail("expected blocked") }
+    }
+
+    func test_signedOut_isBlocked() {
+        guard case .blocked = ModeBGate.decide(.empty(.signedOut)) else { return XCTFail("expected blocked") }
+    }
+
+    func test_emptyRoster_proceedsObscuringEveryone() {
+        guard case let .proceed(roster, banner) = ModeBGate.decide(.empty(.emptyRoster)) else { return XCTFail() }
+        XCTAssertTrue(roster.isEmpty)              // everyone obscured (fail-closed floor B)
+        XCTAssertNotNil(banner)                    // but the UI explains why
+    }
+
+    func test_faults_proceedObscuringEveryone_withBanner() {
+        for outcome: BackendRosterProvider.RosterOutcome in [.decryptFailed, .premisesUnavailable] {
+            guard case let .proceed(roster, banner) = ModeBGate.decide(.empty(outcome)) else {
+                return XCTFail("expected proceed for \(outcome)")
+            }
+            XCTAssertTrue(roster.isEmpty)
+            XCTAssertNotNil(banner)
+        }
+    }
+}
