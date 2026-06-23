@@ -303,6 +303,15 @@ struct MyClickApp: App {
                 // contributing-Clicks set, so the merged Clicks pill + dropdown are screenshot-able on the
                 // camera-less sim. Pair with `-ClicksPillOpen` / `-ClicksPillEmpty`. Gated by `-ClicksPillRig`.
                 ClicksPillRig()
+            } else if PremisesRig.isActive {
+                // The PREMISES "Places" rig (premises management UI, Slice 5): mounts the REAL
+                // PremisesPlacesSection (+ the map editor it opens) for an admin school Click, seeded by
+                // a mutable fake PremisesApi + a fixed location, so the places list, mint-with-default →
+                // editor, address search, tap-to-add, and the unrestricted-scope delete confirmation
+                // render camera-less (migration 0021's premises RPCs live on the Supabase staging branch;
+                // production lacks them, and the sim has no GPS). Pair with `-PremisesRigEmpty` for the
+                // "recognises everywhere" banner. Gated by `-PremisesRig`.
+                PremisesRig()
             } else {
                 mainScene
             }

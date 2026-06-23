@@ -1,0 +1,125 @@
+import Foundation
+
+/// The narrow premises surface `PremisesSectionModel` depends on — the six premises RPCs the
+/// "Places" UI calls — so the model is unit-testable with a fake instead of a live `SupabaseClient`
+/// (mirrors `RecognisedPeopleApi` / `OptInApprovalApi`). `ApiClient` already implements all six, so
+/// the conformance adds nothing to its behaviour. `event_exclude_person` is NOT here — the per-child
+/// opt-out is deferred (design §Deferred).
+protocol PremisesApi: Sendable {
+    func listMyPremises() async throws -> [PremisesRow]
+    func addPremises(clickID: UUID, label: String, polygon: GeoJSONPolygon) async throws -> UUID
+    func addEventPremises(clickID: UUID, label: String, polygon: GeoJSONPolygon,
+                          startAt: Date, endAt: Date, notifyCopy: String?) async throws -> UUID
+    func extendEvent(premisesID: UUID, newEndAt: Date) async throws
+    func updatePremises(premisesID: UUID, label: String?, polygon: GeoJSONPolygon?) async throws
+    func deletePremises(premisesID: UUID) async throws
+}
+
+extension ApiClient: PremisesApi {}
+
+/// The model behind `ClickDetailView`'s admin-only "Places" section (premises management UI, Slice 5).
+/// It lists ONE Click's premises (filtered from the all-Clicks `list_my_premises` read) and runs the
+/// add / edit / extend / delete mutators against the existing RPCs. The polygons are PLAINTEXT GeoJSON
+/// (v1); this model only carries them — the conversion to/from the editor's vertices is `PremisesGeometry`.
+///
+/// Fail-loud on the network (CLAUDE.md "no silent fallbacks"): a failed list lands in `.failed`; a
+/// failed mutator surfaces via `mutationFailure` and leaves the list as it was so the admin can retry.
+@MainActor
+final class PremisesSectionModel: ObservableObject {
+    enum State: Equatable {
+        case loading
+        case loaded([PremisesRow])
+        case failed(String)
+    }
+
+    @Published private(set) var state: State = .loading
+    /// A failed add / edit / delete fails loud here; the caller shows it and the list is unchanged.
+    @Published var mutationFailure: String?
+
+    let clickID: UUID
+    private let api: PremisesApi
+
+    init(clickID: UUID, api: PremisesApi = Backend.api) {
+        self.clickID = clickID
+        self.api = api
+    }
+
+    /// This Click's loaded premises, or an empty array when not yet loaded / failed.
+    var rows: [PremisesRow] {
+        if case .loaded(let rows) = state { return rows }
+        return []
+    }
+
+    /// A Click with ZERO premises recognises everywhere (the unrestricted case the resolver treats as
+    /// always-applicable). The Places section uses this to show the stark "recognises everywhere" copy
+    /// and to gate the last-premises-delete confirmation.
+    var isUnrestricted: Bool { rows.isEmpty }
+
+    /// Is `premisesID` the only premises left? Deleting it leaves the Click unrestricted — the gated
+    /// case the confirmation guards.
+    func isLastPremises(_ premisesID: UUID) -> Bool {
+        rows.count == 1 && rows.first?.premisesID == premisesID
+    }
+
+    /// Does deleting `premisesID` require the unrestricted-scope confirmation? True iff it is the LAST
+    /// premises — deleting it leaves the Click recognising everywhere, the stark case design §Unrestricted
+    /// scope demands an explicit confirmation for. Deleting one of several never needs it.
+    func deleteNeedsUnrestrictedConfirmation(_ premisesID: UUID) -> Bool {
+        isLastPremises(premisesID)
+    }
+
+    /// Plain, monochrome, no-alarm-red copy (the brand's honest-about-limits voice) for the
+    /// unrestricted-scope states.
+    static let unrestrictedBanner = "This Click recognises everywhere, with no place limit."
+    static let deleteLastConfirmTitle = "Remove the last place?"
+    static let deleteLastConfirmMessage =
+        "With no places left, this Click recognises everywhere, always — the widest scope there is. You can add a place again any time."
+
+    func load() async {
+        state = .loading
+        do {
+            let all = try await api.listMyPremises()
+            state = .loaded(all.filter { $0.clickID == clickID })
+        } catch {
+            state = .failed("Couldn't load this Click's places. Check your connection and try again.")
+        }
+    }
+
+    func add(label: String, polygon: GeoJSONPolygon) async {
+        await mutate { _ = try await self.api.addPremises(clickID: self.clickID, label: label, polygon: polygon) }
+    }
+
+    func addEvent(label: String, polygon: GeoJSONPolygon, startAt: Date, endAt: Date, notifyCopy: String?) async {
+        await mutate {
+            _ = try await self.api.addEventPremises(clickID: self.clickID, label: label, polygon: polygon,
+                                                    startAt: startAt, endAt: endAt, notifyCopy: notifyCopy)
+        }
+    }
+
+    func updateLabel(premisesID: UUID, label: String) async {
+        await mutate { try await self.api.updatePremises(premisesID: premisesID, label: label, polygon: nil) }
+    }
+
+    func updatePolygon(premisesID: UUID, polygon: GeoJSONPolygon) async {
+        await mutate { try await self.api.updatePremises(premisesID: premisesID, label: nil, polygon: polygon) }
+    }
+
+    func extend(premisesID: UUID, newEndAt: Date) async {
+        await mutate { try await self.api.extendEvent(premisesID: premisesID, newEndAt: newEndAt) }
+    }
+
+    func delete(premisesID: UUID) async {
+        await mutate { try await self.api.deletePremises(premisesID: premisesID) }
+    }
+
+    /// Run a mutator, then refresh the list so the section reflects the change. A failure fails loud
+    /// (a visible message) and leaves the list untouched.
+    private func mutate(_ body: @escaping () async throws -> Void) async {
+        do {
+            try await body()
+            await load()
+        } catch {
+            mutationFailure = "Couldn't save that change right now. Try again in a moment."
+        }
+    }
+}
