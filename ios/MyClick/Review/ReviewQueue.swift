@@ -22,6 +22,11 @@ final class ReviewQueue: ObservableObject {
     /// after a discard/skip, false after a save or once an undo has consumed it.
     @Published private(set) var canUndo: Bool = false
 
+    /// The opaque Click ids contributing to the live recognition context, mirrored from the viewfinder so
+    /// the DEGRADED save path (pocket unavailable) can still stamp with the same Click set the healthy path
+    /// reads off the pocket record. Best-effort: empty when no context is set. Names never enter here.
+    var contributingClickIDs: [UUID] = []
+
     private let obscurer: ImageObscuring
     private let saver: PhotoSaving
     private let manualCapture: ManualFaceCapture
@@ -298,7 +303,20 @@ final class ReviewQueue: ObservableObject {
             return false
         }
         do {
-            try await saver.save(out)
+            // DEGRADED fallback (pocket unavailable). Best-effort provenance: mode is capture (this path only
+            // ever runs for a live capture), counts come from the in-memory item's final face set (the same
+            // kept/obscured derivation the healthy path recomputes), and the Click ids come from the live
+            // recognition context mirrored onto the queue (the photo never went through the pocket, so there
+            // is no persisted ref). Names never enter — only opaque ids.
+            let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
+            let stamp = ProvenanceStamp(
+                mode: .capture,
+                clickIDs: contributingClickIDs,
+                kept: item.keptYoursCount,
+                obscured: item.hiddenCount,
+                timestamp: Date(),
+                appVersion: appVersion)
+            try await saver.save(out, stamp: stamp)
             if let i = items.firstIndex(where: { $0.id == item.id }) { items.remove(at: i) }
             clampIndex()
             lastDispatched = nil

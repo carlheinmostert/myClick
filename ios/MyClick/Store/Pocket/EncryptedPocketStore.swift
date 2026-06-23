@@ -62,7 +62,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// leaves orphan blobs (no sidecar) that `reconcile` deletes; the item is "present" only once its sidecar
     /// exists and references existing blobs.
     @discardableResult
-    func putUndecided(original: CGImage, render: CGImage, faces: [FaceRecord]) throws -> UUID {
+    func putUndecided(original: CGImage, render: CGImage, faces: [FaceRecord],
+                      mode: String? = nil, clickRefs: [UUID]? = nil) throws -> UUID {
         let id = UUID()
         let contentKey = SymmetricKey(size: .bits256)
         let originalName = "\(id).orig.enc"
@@ -87,7 +88,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
             id: id, state: .undecided, createdAt: now, decidedAt: nil, savedToPhotos: false,
             wrappedContentKey: try BlobCrypto.wrap(contentKey, under: storeKey),
             originalBlob: originalName, renderBlob: renderName, thumbnailBlob: thumbName,
-            faces: faces, displayOrder: order)
+            faces: faces, displayOrder: order, mode: mode, clickRefs: clickRefs)
         try journal.upsert(record)     // commit marker, written LAST
         return id
     }
@@ -229,7 +230,11 @@ final class EncryptedPocketStore: @unchecked Sendable {
                 let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
                 let render = try ImageCodec.decode(
                     try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
-                try await saver.save(render)
+                // Build the identity-free provenance stamp from the FULL record (mode + Click ids persisted by
+                // the seal caller; kept/obscured RECOMPUTED here from the final face set — nothing extra stored).
+                let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
+                let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion)
+                try await saver.save(render, stamp: stamp)
                 var updated = record
                 updated.savedToPhotos = true
                 try journal.upsert(updated)     // persist "saved" to this item's sidecar BEFORE shredding

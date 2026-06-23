@@ -6,11 +6,12 @@ import RecognitionKit
 
 private final class FakeSaver: PhotoSaving {
     var saved: [CGImage] = []
-    func save(_ image: CGImage) async throws { saved.append(image) }
+    private(set) var lastStamp: ProvenanceStamp?
+    func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws { saved.append(image); lastStamp = stamp }
 }
 private struct ThrowingSaver: PhotoSaving {
     struct Boom: Error {}
-    func save(_ image: CGImage) async throws { throw Boom() }
+    func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws { throw Boom() }
 }
 private struct PassThroughObscurer: ImageObscuring {
     func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? { image }
@@ -55,6 +56,27 @@ final class ReviewQueueTests: XCTestCase {
         XCTAssertEqual(q.count, 2)
         XCTAssertNotNil(q.current)
         XCTAssertEqual(q.currentIndex, 0)
+    }
+
+    func test_fallbackSave_stampsWithCaptureMode_countsFromItem_andLiveClickIDs() async throws {
+        // DEGRADED fallback (the encrypted pocket couldn't open): the save never went through the pocket,
+        // so there is no persisted mode/clickRefs to read. It must still stamp best-effort — mode .capture
+        // (this path only runs for a live capture), counts from the in-memory item's final face set, and
+        // Click ids from the live recognition context mirrored onto the queue. The stamp lands on the saver.
+        let saver = FakeSaver()
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: saver)
+        let click = UUID()
+        q.contributingClickIDs = [click]
+        let kept = ReviewFace(rect: CGRect(x: 0, y: 0, width: 2, height: 2), isMatch: true, isHidden: false)
+        let hidden = ReviewFace(rect: CGRect(x: 2, y: 2, width: 2, height: 2), isMatch: false, isHidden: true)
+        q.enqueue(ReviewItem(id: UUID(), original: solid(), faces: [kept, hidden]))
+        let ok = await q.save()
+        XCTAssertTrue(ok)
+        let stamp = try XCTUnwrap(saver.lastStamp, "the fallback save passes a best-effort stamp (not nil)")
+        XCTAssertEqual(stamp.mode, .capture)
+        XCTAssertEqual(stamp.kept, 1)
+        XCTAssertEqual(stamp.obscured, 1)
+        XCTAssertEqual(stamp.clickIDs, [click])
     }
 
     func test_save_writesObscuredAndRemovesCurrent() async {

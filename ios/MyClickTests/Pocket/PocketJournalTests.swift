@@ -116,4 +116,43 @@ final class PocketJournalTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("journal.enc").path))
         XCTAssertEqual(Set(try journal().load().map(\.id)), [a.id, b.id])
     }
+
+    // MARK: - Unified provenance: mode + clickRefs (optional, legacy-safe)
+
+    func test_modeAndClickRefs_persistAndDecodeRoundTrip() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pj-prov-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let journal = PocketJournal(directory: dir, storeKey: SymmetricKey(size: .bits256))
+        let id = UUID()
+        let clickA = UUID(); let clickB = UUID()
+        let record = PocketRecord(
+            id: id, state: .undecided, createdAt: Date(), decidedAt: nil, savedToPhotos: false,
+            wrappedContentKey: Data([1, 2, 3]), originalBlob: "\(id).orig.enc",
+            renderBlob: "\(id).render.enc", thumbnailBlob: "\(id).thumb.enc",
+            faces: [], displayOrder: 1.0, mode: "i", clickRefs: [clickA, clickB])
+        try journal.upsert(record)
+        let loaded = try XCTUnwrap(journal.loadOne(id))
+        XCTAssertEqual(loaded.mode, "i")
+        XCTAssertEqual(Set(loaded.clickRefs ?? []), Set([clickA, clickB]))
+    }
+
+    func test_legacySidecarWithoutProvenanceFields_decodesWithDefaults() throws {
+        // A sidecar JSON written BEFORE these fields existed must decode to nil mode / nil clickRefs.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pj-legacy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let key = SymmetricKey(size: .bits256)
+        let journal = PocketJournal(directory: dir, storeKey: key)
+        let id = UUID()
+        let legacyJSON = """
+        {"id":"\(id.uuidString)","state":"undecided","createdAt":0,"savedToPhotos":false,
+         "wrappedContentKey":"AQID","originalBlob":"o","renderBlob":"r","faces":[]}
+        """
+        let ciphertext = try BlobCrypto.seal(Data(legacyJSON.utf8), with: key)
+        try ciphertext.write(to: dir.appendingPathComponent("\(id)\(PocketJournal.sidecarSuffix)"))
+        let loaded = try XCTUnwrap(journal.loadOne(id))
+        XCTAssertNil(loaded.mode)
+        XCTAssertNil(loaded.clickRefs)
+    }
 }

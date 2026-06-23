@@ -70,6 +70,58 @@ struct FilesImportPicker: UIViewControllerRepresentable {
     }
 }
 
+/// Data-returning Photos picker for the provenance REPORT: the report reads metadata from the raw bytes,
+/// which the decode-and-drop import pickers discard. Loads the full file representation (not a decoded
+/// CGImage) so EXIF/XMP survives to the reader.
+struct PhotosDataPicker: UIViewControllerRepresentable {
+    let onPicked: ([Data]) -> Void
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.filter = .images
+        config.selectionLimit = 0
+        let vc = PHPickerViewController(configuration: config)
+        vc.delegate = context.coordinator
+        return vc
+    }
+    func updateUIViewController(_ vc: PHPickerViewController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(onPicked: onPicked) }
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onPicked: ([Data]) -> Void
+        init(onPicked: @escaping ([Data]) -> Void) { self.onPicked = onPicked }
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            picker.dismiss(animated: true)
+            let providers = results.map(\.itemProvider)
+            Task {
+                var datas: [Data] = []
+                for p in providers where p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    if let data = try? await p.loadImageData() { datas.append(data) }   // raw bytes, metadata intact
+                }
+                await MainActor.run { self.onPicked(datas) }
+            }
+        }
+    }
+}
+
+/// Data-returning Files picker counterpart for the report.
+struct FilesDataPicker: UIViewControllerRepresentable {
+    let onPicked: ([Data]) -> Void
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let vc = UIDocumentPickerViewController(forOpeningContentTypes: [.image], asCopy: true)
+        vc.allowsMultipleSelection = true
+        vc.delegate = context.coordinator
+        return vc
+    }
+    func updateUIViewController(_ vc: UIDocumentPickerViewController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(onPicked: onPicked) }
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPicked: ([Data]) -> Void
+        init(onPicked: @escaping ([Data]) -> Void) { self.onPicked = onPicked }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPicked(urls.compactMap { try? Data(contentsOf: $0) })
+        }
+    }
+}
+
 private extension NSItemProvider {
     /// Load an item's image bytes via the data-representation API, bridged to async.
     func loadImageData() async throws -> Data? {

@@ -121,7 +121,7 @@ final class LightTableSessionTests: XCTestCase {
 
     private final class SpySaver: PhotoSaving {
         var saved = 0
-        func save(_ image: CGImage) async throws { saved += 1 }
+        func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws { saved += 1 }
     }
 
     func test_onlyDevelopWritesToPhotos_keepAndShredNeverDo() async throws {
@@ -472,7 +472,7 @@ final class LightTableSessionTests: XCTestCase {
     /// written to Photos (full-res vs thumbnail).
     private final class DimensionRecordingSaver: PhotoSaving {
         var savedSizes: [CGSize] = []
-        func save(_ image: CGImage) async throws {
+        func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws {
             savedSizes.append(CGSize(width: image.width, height: image.height))
         }
     }

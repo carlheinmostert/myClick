@@ -59,7 +59,7 @@ final class ModeBImporter {
         switch ModeBGate.decide(snapshot) {
         case .blocked(let reason):
             return .blocked(reason: reason)
-        case .proceed(let roster, let banner):
+        case .proceed(let roster, let banner, let clickIDs):
             var sealed = 0
             lastSealedRender = nil
             let total = images.count
@@ -72,7 +72,7 @@ final class ModeBImporter {
                     Self.computeSeal(image, roster: roster, recognizer: recognizer, obscurer: obscurer)
                 }.value
                 // Store write OFF-main, then the SwiftUI append back on the main actor — see `persist`.
-                if let sealable, await persist(sealable, original: image) {
+                if let sealable, await persist(sealable, original: image, clickIDs: clickIDs) {
                     sealed += 1
                     // Track the last successfully sealed obscured render — the "last introduced onto the table"
                     // for the viewfinder's Light Table icon thumbnail (#329). Obscured render only, never raw.
@@ -118,12 +118,15 @@ final class ModeBImporter {
     /// for the one SwiftUI mutation (`appendPersisted`). Returns true when sealed, false when the write threw
     /// (the photo is dropped — still fail-closed, nothing unobscured is written). The `clearCaches()` defer drops
     /// the shared CoreImage GPU caches after each write so they don't ratchet up across a large school batch.
-    private func persist(_ sealable: Sealable, original: CGImage) async -> Bool {
+    private func persist(_ sealable: Sealable, original: CGImage, clickIDs: [UUID]) async -> Bool {
         let store = self.store   // Sendable (all-immutable members); captured by value into the detached write
         let writtenID: UUID? = await Task.detached(priority: .userInitiated) {
             defer { sharedObscurerContext.clearCaches() }
             do {
-                return try store.putUndecided(original: original, render: sealable.render, faces: sealable.faces)
+                return try store.putUndecided(original: original, render: sealable.render,
+                                              faces: sealable.faces,
+                                              mode: ProvenanceStamp.Mode.import.rawValue,
+                                              clickRefs: clickIDs)
             } catch {
                 Self.log.error("Mode B: failed to write imported photo to the pocket — dropping it (still fail-closed; no unobscured original written)")
                 return nil
