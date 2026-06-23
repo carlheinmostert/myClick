@@ -332,6 +332,17 @@ final class ReviewQueue: ObservableObject {
 
     /// Restore the last discarded/skipped card at the current index and point at it. No-op after a
     /// save. Restore position is intentionally simple (at currentIndex); exact placement is tunable.
+    ///
+    /// WHY `async` (do NOT drop it): the body is currently synchronous — there is no internal
+    /// `await` today. The keyword is part of the call-site contract, not an implementation detail.
+    /// Callers `await queue.undo()` so the suspension point lets all of this method's @MainActor
+    /// state mutations (which change `current` / `item.id`) fully settle before the next step in an
+    /// animation sequence runs — see ReviewView's undo grow-in, which depends on the restored item
+    /// being current *after* the await before it renders the entry transform. Keeping `async` also
+    /// future-proofs the signature: if undo later needs to await (e.g. persistence, re-render), the
+    /// many `await q.undo()` call sites and tests don't have to change. Drop `async` and that
+    /// ordering guarantee — and the freedom to add awaits later without a churning signature change —
+    /// goes with it.
     func undo() async {
         guard let last = lastDispatched else { return }
         switch last.disposition {
