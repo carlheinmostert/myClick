@@ -1,12 +1,18 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2.4, 2026-05-28*
+*Prepared for Cat · By Carl-Hein Mostert · v2.5, 2026-06-23*
 
 > A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5), and a further revision that added **event premises** so a school's photography can travel with its kids to off-site events (away sports days, camps, eisteddfods) without breaking the consent model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
 ## Revision history
 
 Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
+
+### v2.5 — 2026-06-23 (unified, identity-free photo provenance)
+
+| Section | Original | Changed to | Why |
+|---|---|---|---|
+| §3 Mode B + §4 Schools + §16 v1.0 scope — the audit stamp | Provenance was framed as a Mode-B / school feature, with output photos carrying a human-readable `Processed via myClick · Click: <click-id> · v1.0` EXIF string (a Click id written inline on the file). | Reframed as a unified, **identity-free** provenance stamp on *every* developed photo — captured (Mode A) and imported (Mode B) alike. Dropped the inline human-readable Click-id string; the shipped stamp is an opaque token (mode, opaque Click ids, kept/obscured counts, date, app version) written into EXIF `UserComment` + a custom XMP block, read back and resolved to names on-device only. Added a new "What's actually written on the photo" subsection and the honest survival limits (survives a CMS/DAM upload; absent — never "tampered" — through metadata-stripping resizers and social platforms) to the trust posture. | Mode B Plan 2 (unified photo provenance). A photo travels out of our hands once it reaches Apple Photos and the school's CMS, so the file must carry no name; and a captured photo is obscured under the same consent context as an imported one, so the rigor should not split by mode. Decision recorded in [ADR-0014](adr/0014-unified-photo-provenance.md); design at [docs/superpowers/specs/2026-06-23-unified-photo-provenance-design.md](superpowers/specs/2026-06-23-unified-photo-provenance-design.md). |
 
 ### v2.4 — 2026-05-28 (competitive landscape)
 
@@ -147,11 +153,19 @@ A **"Normal mode" override** in the viewfinder disables Safe Mode entirely for a
 
 The school workflow. You import a batch of photos — from a professional photographer's shoot delivered on SD card or via AirDrop, from your own camera roll, from WeTransfer or Dropbox — into myClick. You select which Click context to process the batch under. myClick processes each photo (detecting faces, comparing against the Click's opted-in roster, obscuring non-matches) and writes the obscured versions out.
 
-This replaces what schools today do manually with a spreadsheet and Photoshop. Mode B is faster, more accurate, and audit-logged per photo with EXIF tagging that survives into the school's CMS.
+This replaces what schools today do manually with a spreadsheet and Photoshop. Mode B is faster, more accurate, and carries the same identity-free, in-file provenance stamp that every photo myClick develops carries (see "What's actually written on the photo" below) — an audit trail that survives into the school's CMS without writing any name onto the file.
 
 **Critically**: myClick never keeps a copy of the imported original. The original stays in your photo library (or wherever you imported it from); we process it in-memory and write the obscured version. No persistent biometric is created for unconsented faces — embeddings of non-matching faces are computed in-memory only and zeroed immediately after the obscuring decision. We don't build a recognition database of children we don't have consent to remember.
 
 This positioning matters. Mode B is not a *concession* on the privacy claim — it's a dramatic improvement on the manual workflow that schools already perform on already-on-disk originals. The professional photographer's CF card already exists, the laptop already has the un-touched-up files, the social-media post is the moment of public disclosure. myClick replaces the most error-prone step in that chain (the manual cross-reference and blur) with an automated, audit-logged, defensible-under-POPIA process.
+
+### What's actually written on the photo (provenance, both modes)
+
+Every photo myClick develops — captured in the app (Mode A) *or* imported and processed (Mode B) — carries a small, **identity-free provenance stamp** written into the file's own metadata. It records the obscuring mode, the opaque ids of the Click context it was processed under (no names), how many faces were kept and how many obscured, the date, and the app version. That is the whole audit trail, and it is the same rigor either way — there is no honest reason a captured photo and an imported photo should be stamped differently.
+
+The stamp is written into the photo's EXIF (a `UserComment` field, the part that survives an upload into a school's CMS) and into a custom XMP block (the part that survives modern photo pipelines like Lightroom and most resizers), so it rides along into the places schools actually send photos. A small on-device report reads the stamps back and resolves the Click ids to names *locally*, for the marketing officer's eyes only — the file itself never carries a name.
+
+We are honest about its limits. It is a **marker, not a court-proof certificate**: it says "this photo passed through myClick's obscuring under a named consent context." Some downstream pipelines (server-side resizers, social platforms) strip all metadata — when that happens the stamp is simply **absent**, and the report says "no stamp found", never "tampered". An optional cryptographic signature can be added later with no migration, if the audit ever needs proof rather than a marker.
 
 ### First-launch onboarding
 
@@ -353,7 +367,7 @@ This workflow is well-known in private-school circles. Schools that do it dilige
 myClick replaces this workflow entirely with Mode B import processing. The school gets:
 
 - Automatic obscuring (no spreadsheet cross-reference)
-- Audit log per photo (who was recognised, under which Click, when, with EXIF stamp)
+- Audit trail per photo via the identity-free in-file provenance stamp (mode, opaque Click ids, kept/obscured counts, date, app version — read back and resolved to names on-device)
 - Faster turnaround (minutes per batch, not hours per event)
 - Lower error rate than manual touch-up
 - Defensible legal posture under POPIA / GDPR-K (processing in data subject's interest, no persistent biometric for unconsented children)
@@ -386,7 +400,7 @@ There are real product implications to schools being a v1.0 user:
 - **Batch processing UX** — a single school event yields 500-2000 photos. The Mode B flow needs to handle batches, not one-photo-at-a-time. Process entire batch in background, present a review-by-grid screen for any flagged photos (low confidence, multiple ambiguous matches), bulk export.
 - **Capturer ACL with admin-only or staff-only defaults** — schools don't want parents capturing under the school's institutional Click; the admin sets `can_capture` for selected staff only.
 - **Per-child per-purpose consent (deferred to v1.1, but data-model ready)** — a parent might consent to school internal photos but NOT to public socials. v1.0 ships with a single per-Click consent toggle; v1.1 can split this into purposes (internal-only, internal-and-newsletter, internal-and-public-socials) once we have school feedback.
-- **EXIF audit stamp** — output photos carry `Processed via myClick · Click: <click-id> · v1.0`. This is the audit trail that survives the photo into the school's CMS and into any compliance review.
+- **Identity-free provenance stamp** — output photos carry an in-file stamp (EXIF `UserComment` + a custom XMP block) recording mode, the opaque Click ids, kept/obscured counts, date, and app version — no names on the file. This is the audit trail that survives the photo into the school's CMS and into any compliance review; it is the *same* stamp every developed photo carries, not a Mode-B-only feature. See "What's actually written on the photo" above and [ADR-0014](../adr/0014-unified-photo-provenance.md).
 - **Format support** — initial Mode B supports HEIC and JPEG (the formats schools actually deliver from photographers and from staff iPhones). RAW formats (DNG / NEF / CR3 / ARW) deferred to v1.2.
 
 ### How we know who's really opting in (and why we don't need KYC)
@@ -648,7 +662,7 @@ The minimum-viable product, fully scoped. v2 of the brief expands the v1.0 scope
 - Post-shutter review screen for photos (tap-to-unblur)
 - Video lands in Photos immediately with "myClick applied" badge → scrub-review in app
 - Audio captured + viewfinder disclosure banner
-- EXIF tag on output ("myClick · click: \<click-id> · v1.0")
+- Identity-free in-file provenance stamp on every developed photo (EXIF `UserComment` + XMP; mode, opaque Click ids, kept/obscured counts, date, app version — no names)
 - "Normal mode" override toggle per-capture
 - **Active-Clicks chip in viewfinder** — small pill showing which Clicks are currently contributing to the recognition set
 - **Per-capture Click exclusion** via post-shutter review (drop a Click from this specific photo)
@@ -663,7 +677,7 @@ The minimum-viable product, fully scoped. v2 of the brief expands the v1.0 scope
 - Batch processing in background with progress indicator
 - Review-by-grid screen for the batch, flagging low-confidence matches
 - Bulk export to user-selected folder or Apple Photos
-- Per-photo EXIF audit stamp + per-batch audit log entry
+- Identity-free in-file provenance stamp per photo (the same stamp Mode A writes) + an on-device, on-demand batch report read back from the stamps
 - No persistent storage of imported originals or unconsented faces
 
 ### Account and identity
@@ -757,7 +771,7 @@ The minimum-viable product, fully scoped. v2 of the brief expands the v1.0 scope
 - Server E2EE module open-source
 - Protocol spec published
 - `security@myclick.app` + SECURITY.md
-- "What we store" public page
+- "What we store" public page — including the identity-free, on-device-only provenance stamp every developed photo carries, stated with its honest survival limits (survives a CMS/DAM upload; absent — never "tampered" — through metadata-stripping resizers and social platforms)
 - Founder blog with ≥3 launch-day posts (one explicitly on the school workflow)
 - Public commitment to paid audit at R500k MRR
 
