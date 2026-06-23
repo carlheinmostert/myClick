@@ -45,6 +45,75 @@ final class SubjectMaskTests: XCTestCase {
         XCTAssertEqual(rect.midY, box.midY, accuracy: 0.001)
     }
 
+    // MARK: - matcherRect edge cases (#358)
+
+    /// A wider-than-tall face, centred well inside the frame: the square takes the LARGER
+    /// (width-led) side, stays square, and remains centred on the face. Counterpart to the
+    /// taller-than-wide case above, so both branches of `max(width, height)` are exercised.
+    func test_matcherRect_widerThanTall_squaresOnTheWidth() {
+        let box = CGRect(x: 80, y: 100, width: 80, height: 40)   // wider than tall
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let rect = SubjectMaskGeometry.matcherRect(faceBox: box, within: bounds, marginFraction: 0.25)
+        XCTAssertEqual(rect.width, rect.height, "the matcher extent is square")
+        // expanded width = 80 * (1 + 2*0.25) = 120; side = the larger (width-led) dimension.
+        XCTAssertEqual(rect.width, 120, "side = the larger expanded dimension (80 * 1.5)")
+        XCTAssertEqual(rect.midX, box.midX, accuracy: 0.001, "still centred on the face in X")
+        XCTAssertEqual(rect.midY, box.midY, accuracy: 0.001, "still centred on the face in Y")
+        // Squared about the face centre AND fully inside the frame.
+        XCTAssertTrue(bounds.contains(rect), "the matcher extent stays inside the stored image")
+    }
+
+    /// A face near the TOP-LEFT corner: the squared box would spill past the origin, so the
+    /// returned rect is clamped to the frame (origin pinned to 0,0). The clamp is the documented
+    /// invariant — the matcher extent never reaches outside the stored image.
+    func test_matcherRect_cornerFace_clampsWithinBounds() {
+        let box = CGRect(x: 0, y: 0, width: 40, height: 30)   // hard against the top-left corner
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let rect = SubjectMaskGeometry.matcherRect(faceBox: box, within: bounds, marginFraction: 0.5)
+        // The squared extent (side = 60) would start at negative coords; the clamp pins it to 0,0.
+        XCTAssertEqual(rect.minX, 0, "the off-origin side is clamped to the frame edge")
+        XCTAssertEqual(rect.minY, 0, "the off-origin side is clamped to the frame edge")
+        XCTAssertEqual(rect, CGRect(x: 0, y: 0, width: 60, height: 55),
+                       "clamped to the part of the squared box that lies inside the frame")
+        // Invariant: the clamped rect is wholly inside the stored image, on every side.
+        XCTAssertTrue(bounds.contains(rect), "the matcher extent never spills outside the frame")
+        XCTAssertGreaterThanOrEqual(rect.minX, bounds.minX)
+        XCTAssertGreaterThanOrEqual(rect.minY, bounds.minY)
+        XCTAssertLessThanOrEqual(rect.maxX, bounds.maxX)
+        XCTAssertLessThanOrEqual(rect.maxY, bounds.maxY)
+    }
+
+    /// A face flush against the RIGHT edge: the square overshoots the frame on one side and is
+    /// clamped to the edge (maxX pinned to the bound). The clamped rect is no longer square — the
+    /// "squared about the centre" invariant describes the pre-clamp extent; the clamp wins at the
+    /// boundary so a sharp crop never reaches outside the image.
+    func test_matcherRect_boundaryClampsToFrameEdge() {
+        let box = CGRect(x: 190, y: 90, width: 20, height: 20)   // right edge of a 200-wide frame
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let rect = SubjectMaskGeometry.matcherRect(faceBox: box, within: bounds, marginFraction: 0.5)
+        // Squared extent: side = 40, centred at (200, 100) -> x:180..220, clipped at maxX = 200.
+        XCTAssertEqual(rect, CGRect(x: 180, y: 80, width: 20, height: 40),
+                       "the overshooting side is clamped to the frame edge (width loses 20)")
+        XCTAssertEqual(rect.maxX, bounds.maxX, "the clamped edge sits exactly on the frame boundary")
+        XCTAssertTrue(bounds.contains(rect), "the matcher extent stays inside the stored image")
+    }
+
+    /// Degenerate boundary: a face entirely OUTSIDE the frame. `CGRect.intersection` returns the
+    /// NULL rect when the squared extent shares no area with the bounds — NOT `.zero`.
+    ///
+    /// NOTE (#358): this asserts the *current* behaviour, not a claim that a null rect is the right
+    /// contract. A caller that treats the result as a valid in-frame crop (e.g. `cropping(to:)`)
+    /// would get nil/no crop from a null rect rather than an empty-but-located rect. In practice a
+    /// detected face box is always inside the frame, so this path is defensive — flagged here so the
+    /// invariant is documented, not silently relied upon.
+    func test_matcherRect_faceFullyOutsideFrame_returnsNullRect() {
+        let box = CGRect(x: 300, y: 300, width: 40, height: 40)   // wholly outside a 200x200 frame
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let rect = SubjectMaskGeometry.matcherRect(faceBox: box, within: bounds, marginFraction: 0.25)
+        XCTAssertTrue(rect.isNull, "no overlap with the frame yields the null rect (current behaviour)")
+        XCTAssertTrue(rect.isEmpty, "the null rect is empty")
+    }
+
     func test_featherWidth_isAFractionOfTheLargerSide() {
         let region = CGRect(x: 0, y: 0, width: 100, height: 250)
         XCTAssertEqual(SubjectMaskGeometry.featherWidth(for: region, edgeFeather: 0.12), 30,
