@@ -75,8 +75,7 @@ struct EllipseObscurer: ImageObscuring {
             let dh = box.height * heightExpand
             // Expand the box outward (never inward) so the ellipse fully contains the face.
             let grown = box.insetBy(dx: -dw, dy: -dh)
-            // Flip Y: top-left rect -> bottom-left CoreImage rect.
-            let ciRect = CGRect(x: grown.minX, y: h - grown.maxY, width: grown.width, height: grown.height)
+            let ciRect = topLeftToCIRect(grown, imageHeight: h)
             guard let ellipse = filledEllipse(in: ciRect, extent: extent) else { return nil }
             mask = ellipse.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: mask])
         }

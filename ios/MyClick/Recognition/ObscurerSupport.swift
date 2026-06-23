@@ -84,6 +84,13 @@ func obscureRadii(for boxes: [CGRect], config: RecognitionConfig) -> (blur: Doub
     return (blur, feather)
 }
 
+/// Convert a rect from top-left pixel-coordinate origin (Vision / FaceBox convention) to
+/// CoreImage's bottom-left origin. Both `FaceObscurer` and `EllipseObscurer` need this
+/// identical flip; keeping it here prevents silent divergence if the formula ever changes.
+func topLeftToCIRect(_ rect: CGRect, imageHeight h: CGFloat) -> CGRect {
+    CGRect(x: rect.minX, y: h - rect.maxY, width: rect.width, height: rect.height)
+}
+
 /// Turn a hard white-on-black coverage mask into a soft-edged one whose feather ramp lives
 /// *entirely outside* the covered region — the opaque core stays a hard 1.0.
 ///
