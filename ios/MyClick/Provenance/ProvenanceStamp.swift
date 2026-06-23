@@ -77,3 +77,19 @@ struct ProvenanceStamp: Equatable {
                   kept: kept, obscured: obscured, timestamp: ts, appVersion: app)
     }
 }
+
+extension ProvenanceStamp {
+    /// Assemble a stamp from a sealed pocket record at develop time. Counts are RECOMPUTED here from the
+    /// record's final face set (kept = matched-and-not-hidden, obscured = hidden) — the SAME derivation as
+    /// `ReviewItem.keptYoursCount` / `hiddenCount` — so the stamp reflects the photo as actually developed
+    /// and nothing extra is persisted for counts. A legacy/unset `mode` is treated as a capture; nil
+    /// `clickRefs` becomes the empty set.
+    static func from(record: PocketRecord, appVersion: String) -> ProvenanceStamp {
+        let kept = record.faces.filter { $0.isMatch && !$0.isHidden }.count
+        let obscured = record.faces.filter { $0.isHidden }.count
+        let mode: Mode = (record.mode == "i") ? .import : .capture
+        return ProvenanceStamp(mode: mode, clickIDs: record.clickRefs ?? [],
+                               kept: kept, obscured: obscured,
+                               timestamp: record.createdAt, appVersion: appVersion)
+    }
+}
