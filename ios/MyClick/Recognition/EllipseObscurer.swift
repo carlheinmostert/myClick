@@ -8,10 +8,7 @@ enum MaskCanvas {
     /// An opaque black CIImage at the given extent, or nil if the bitmap context can't be created.
     static func black(extent: CGRect) -> CIImage? {
         let w = Int(extent.width.rounded()), h = Int(extent.height.rounded())
-        guard w > 0, h > 0,
-              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
-                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        guard let ctx = makeBitmapContext(width: w, height: h, space: CGColorSpaceCreateDeviceRGB())
         else { return nil }
         ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
