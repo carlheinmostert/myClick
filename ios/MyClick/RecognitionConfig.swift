@@ -8,10 +8,11 @@ import RecognitionKit
 /// stranger ~0.10. 0.30 sits comfortably between, above strangers and below same-person
 /// (multi-template enrolment lifts same-person further). Tune on device.
 ///
-/// The obscure tuning is shared by all three obscurers (`FaceObscurer`, `EllipseObscurer`,
-/// `SegmentationObscurer`) — they read these from the injected config rather than each declaring
-/// its own copy. Per-strategy geometry that genuinely differs (ellipse vs head-region expansion)
-/// stays on the individual obscurers; only the values that are identical across strategies live here.
+/// The obscure tuning is shared by both obscurers (`EllipseObscurer` — the live viewfinder path —
+/// and `SegmentationObscurer` — the capture/save path) — they read these from the injected config
+/// rather than each declaring its own copy. Per-strategy geometry that genuinely differs (ellipse vs
+/// head-region expansion) stays on the individual obscurers; only the values that are identical
+/// across strategies live here.
 struct RecognitionConfig {
     /// Cosine-similarity cut-off for "this is a recognised face". Above strangers, below same-person.
     /// Derived from `Matcher.defaultThreshold` so RecognitionKit is the single source of truth for the
