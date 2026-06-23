@@ -1,0 +1,894 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myClick Streaming — the life of a streamed photo</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --accent:#e6b34d;
+    --node:#1b212b; --node-stroke:#3a4452;
+    --flow:#5b6675; --flowhead:#8a93a1;
+    /* ===== instructive colour layer: WHERE the photo is / how readable it is ===== */
+    --device:#5fbf8f;   /* green — a READABLE photo on a device (safe, on-device only) */
+    --line-c:#5aa9e6;   /* blue  — CIPHERTEXT on the blind relay / "the line" — server cannot read it */
+    --leave:#d98a5b;    /* warm  — a copy that LEFT into Apple Photos / iCloud (the one persistent keep) */
+    --queue:#b08ad9;    /* violet — dashed membership-change ACCESS edges (rotation / withdrawal) */
+    --gone:#6b7686;     /* grey  — crypto-shredded / gone */
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px;-webkit-font-smoothing:antialiased}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  h1{font-size:22px;margin:0 0 2px;font-weight:650}
+  .sub{color:var(--dim);margin:0 0 16px;max-width:1040px}
+  .sub b{color:var(--ink)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .stage{position:relative}
+  svg{display:block;width:100%;height:auto}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:22px;align-items:start;margin-top:18px}
+  @media(max-width:1080px){.row{grid-template-columns:1fr}}
+  h2.h{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 0 12px}
+  .legend li{margin:7px 0;color:var(--dim);font-size:13px}
+  .legend b{color:var(--ink)} .legend .key{color:var(--accent);font-weight:700}
+  .foot{color:var(--dim);font-size:12px;margin-top:16px;max-width:1040px}
+  .foot b{color:var(--ink)} .foot code{color:#cdd5e0;background:#12161c;padding:1px 4px;border-radius:4px;font-size:11px}
+
+  /* ===== pan/zoom control cluster ===== */
+  .zoomctl{
+    position:absolute;top:14px;right:14px;z-index:30;
+    display:flex;flex-direction:column;gap:6px;align-items:stretch;
+    background:rgba(12,14,18,.82);border:1px solid var(--node-stroke);
+    border-radius:11px;padding:6px;backdrop-filter:blur(6px);
+    box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .zoomctl button{
+    appearance:none;cursor:pointer;font:600 15px -apple-system,Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:#1b212b;border:1px solid var(--node-stroke);
+    border-radius:8px;width:34px;height:30px;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    transition:background .12s ease,border-color .12s ease}
+  .zoomctl button:hover{background:#232c39;border-color:var(--accent)}
+  .zoomctl button:active{background:#2a3543}
+  .zoomctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .zoomctl .reset{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+    width:34px;height:26px;color:var(--dim)}
+  .zoomctl .reset:hover{color:var(--ink)}
+  .zoomlevel{font:600 10px ui-monospace,Menlo,monospace;color:var(--dim);
+    text-align:center;padding:1px 0 2px;user-select:none}
+
+  /* drag affordance on the diagram surface */
+  #diagram{touch-action:none}
+  #diagram.grab{cursor:grab}
+  #diagram.grabbing{cursor:grabbing}
+
+  /* tooltip */
+  #tip{
+    position:fixed;z-index:50;max-width:370px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-title .num{display:inline-block;min-width:18px;height:18px;line-height:18px;
+    text-align:center;border-radius:50%;background:var(--accent);color:#0f1115;
+    font-weight:800;font-size:11px;margin-right:7px}
+  #tip .tt-title .num.edge{border-radius:4px}
+  #tip .tt-body{color:#cfd6df}
+  #tip.kind-device{border-left-color:var(--device)}
+  #tip.kind-device .tt-title .num{background:var(--device)}
+  #tip.kind-line{border-left-color:var(--line-c)}
+  #tip.kind-line .tt-title .num{background:var(--line-c)}
+  #tip.kind-leave{border-left-color:var(--leave)}
+  #tip.kind-leave .tt-title .num{background:var(--leave)}
+  #tip.kind-gone{border-left-color:var(--gone)}
+  #tip.kind-gone .tt-title .num{background:var(--gone)}
+
+  /* svg interactive affordance */
+  g.node-g{cursor:default}
+  g.node-g:hover .node-bg{stroke:var(--accent)}
+</style>
+</head>
+<body>
+  <h2 class="sr-only">This diagram traces the life of one photo streamed through myClick Streaming, colouring it by where it is and how readable it is. A photo is captured in Mode A as an unobscured frame that lives in memory only, then lands in the Light Table, the encrypted holding place on the photographer's own phone that is not in Apple Photos. From the Light Table the photographer can either download a copy into their own Apple Photos, which is the only place a readable copy persists and is forward-only, or shred it, which is the only delete and also revokes a still-developing share. To stream it, the photographer drags the photo onto the line, which builds a shared copy with strangers and sharing-off children blurred, seals that copy under a fresh per-blob key, and wraps the key under the Click group key, crossing from a readable green photo on the device to blue ciphertext on the line. On the blind relay the photo is a ciphertext blob plus metadata that the server can route by but never decrypt. It is first developing, view-only to recipients and fully recallable so that dragging it back is a total recall, then after a short cool-off it becomes fixed, so recipients may download it and recall becomes forward-only. The delivery gate serves the ciphertext only to a member with an active entitlement whose receive scope matches and only once the photo is fixed; a member without an entitlement gets a count only, never a teaser image. A guardian's device downloads the ciphertext, decrypts it with the Click group key, and views it in the private in-app gallery, where it is a readable green photo again; the guardian may then download it into their own Apple Photos, the forward-only keep. At the end of the time-to-live window the relay crypto-shreds the photo automatically, discarding the per-blob key and deleting the object, so it vanishes from any gallery that had not downloaded it. Two membership-change branches are drawn as dashed access edges: a group-key rotation on a member leaving re-seals every unshredded in-flight blob for the remaining members while excluding the leaver, and a withdrawal makes the relay stop serving while the withdrawing guardian's own device re-blurs the child against the known face region and re-publishes a corrected version, the old version crypto-shredded, the server never editing a pixel. Green marks a readable photo on a device, blue marks ciphertext on the relay that the server cannot read, and a warm tint marks a copy that has left into Apple Photos. The diagram can be zoomed, panned by dragging, and reset; every node carries a round number, every solid flow edge a square F badge, and every dashed access edge a square A badge.</h2>
+
+  <h1>myClick Streaming — the life of a streamed photo</h1>
+  <p class="sub">Colour marks the one axis that matters here: <b style="color:var(--device)">green = a readable photo on a device</b> (safe, on-device only), <b style="color:var(--line-c)">blue = ciphertext on the blind relay — "the line"</b> (the server holds the bytes but no key, and never decrypts), <b style="color:var(--leave)">warm = a copy that has left into Apple Photos</b> (the one place a readable copy persists — forward-only). The two green&nbsp;&rarr;&nbsp;blue&nbsp;&rarr;&nbsp;green crossings are the only moments the photo changes form. Dashed <b style="color:var(--queue)">A#</b> edges are the two membership-change branches (rotation re-seal, withdrawal re-publish). Numbers and the solid-vs-dashed lines carry the diagram on their own — colour just reinforces it. Hover any node or edge for the detail; zoom with the controls top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
+
+  <div class="card stage">
+    <!-- ===== floating zoom / pan controls ===== -->
+    <div class="zoomctl" role="group" aria-label="Diagram zoom and pan controls">
+      <button id="zoomIn"  type="button" aria-label="Zoom in"  title="Zoom in">+</button>
+      <div class="zoomlevel" id="zoomLevel" aria-hidden="true">100%</div>
+      <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
+    </div>
+
+    <svg id="diagram" viewBox="0 0 1280 1520" role="img"
+         aria-label="The life of a streamed photo, coloured by where it is: green on a device, blue as ciphertext on the blind relay, warm once it leaves into Apple Photos. Zoomable and pannable.">
+      <defs>
+        <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
+        <marker id="devhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5fbf8f"/></marker>
+        <marker id="linehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5aa9e6"/></marker>
+        <marker id="lvhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#d98a5b"/></marker>
+        <marker id="gonehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#6b7686"/></marker>
+        <marker id="queuehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#b08ad9"/></marker>
+      </defs>
+      <style>
+        .node-bg{fill:#1b212b;stroke:#3a4452;stroke-width:1.4}
+        .pill-bg{fill:#222a36;stroke:#46546a;stroke-width:1.4}
+        .dia-bg{fill:#12161c;stroke:#6b7686;stroke-width:1.4}
+
+        /* ===== INSTRUCTIVE COLOUR LAYER — node tints =====
+           Colour REINFORCES the numbers/shape/labels; the diagram still
+           parses with zero colour (numbering + solid-vs-dashed carry it). */
+        .device-bg{fill:#15201b;stroke:var(--device);stroke-width:1.8}   /* readable on a device */
+        .line-bg{fill:#121d28;stroke:var(--line-c);stroke-width:1.7}      /* ciphertext on the relay */
+        .gate-bg{fill:#0f1a24;stroke:var(--line-c);stroke-width:2.4}      /* the delivery gate, emphasised */
+        .leave-bg{fill:#241a14;stroke:var(--leave);stroke-width:1.8}      /* left into Apple Photos */
+        .gone-bg{fill:#15171b;stroke:var(--gone);stroke-width:1.7;stroke-dasharray:6 4} /* crypto-shredded */
+        /* keep hover affordance meaningful regardless of base tint */
+        g.node-g:hover .device-bg{stroke:var(--device)}
+        g.node-g:hover .line-bg,
+        g.node-g:hover .gate-bg{stroke:var(--line-c)}
+        g.node-g:hover .leave-bg{stroke:var(--leave)}
+        g.node-g:hover .gone-bg{stroke:var(--gone)}
+
+        .t{fill:#e7ebf0;font:600 13.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .ts{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .tcode{fill:#cdd5e0;font:10.5px ui-monospace,Menlo,monospace}
+
+        .fl{stroke:#5b6675;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
+        .ac{stroke:#b08ad9;stroke-width:1.6;stroke-dasharray:6 4;fill:none;stroke-linejoin:round}
+        /* ===== INSTRUCTIVE COLOUR LAYER — edge tints (override the base .fl stroke) ===== */
+        .fl.device{stroke:var(--device);stroke-width:2}   /* photo readable on a device */
+        .fl.line{stroke:var(--line-c);stroke-width:2}      /* ciphertext moving on / through the relay */
+        .fl.leave{stroke:var(--leave);stroke-width:2}      /* the copy that leaves into Apple Photos */
+        .fl.gone{stroke:var(--gone);stroke-width:1.8;stroke-dasharray:2 4}  /* dissolves at the TTL */
+
+        .edgelbl{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .nd{fill:#c5a6e6;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .zonelbl{fill:#6f7886;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.12em}
+        .zonesub{fill:#566070;font:10px -apple-system,Segoe UI,Roboto,sans-serif}
+
+        /* zone bands — faint coloured backplates so the three places read at a glance */
+        .zone-device{fill:#5fbf8f;opacity:.045}
+        .zone-line{fill:#5aa9e6;opacity:.05}
+        .zone-stroke-device{fill:none;stroke:var(--device);stroke-width:1;stroke-dasharray:3 5;opacity:.5}
+        .zone-stroke-line{fill:none;stroke:var(--line-c);stroke-width:1;stroke-dasharray:3 5;opacity:.5}
+
+        .badge{fill:#e6b34d}
+        .badge-leave{fill:#d98a5b}
+        .badge-gone{fill:#6b7686}
+        .bt{fill:#0f1115;font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
+
+        /* connector reference badges (square, to read distinctly from round step badges) */
+        .ebadge-bg{fill:#0f1115;stroke-width:1.3}
+        .ebadge-flow{stroke:#8a93a1}
+        .ebadge-acc{stroke:#b08ad9}
+        .ebt{font:800 10px ui-monospace,Menlo,monospace}
+        .ebt-flow{fill:#c4ccd8}
+        .ebt-acc{fill:#d9c1ef}
+        g.edge-g{cursor:default}
+        g.edge-g:focus{outline:none}
+        g.edge-g:focus-visible .ebadge-bg{stroke:var(--accent);stroke-width:2}
+      </style>
+
+      <!-- ============================================================
+           VIEWPORT: every diagram element lives inside this single <g>.
+           Pan/zoom is applied as transform="translate(tx,ty) scale(s)"
+           on #viewport — the layout never changes, only the transform.
+           ============================================================ -->
+      <g id="viewport">
+
+      <!-- ================= ZONE BANDS (decorative backplates, behind everything) ================= -->
+      <rect class="zone-device" x="40" y="40" width="1200" height="370" rx="14"/>
+      <rect class="zone-stroke-device" x="40" y="40" width="1200" height="370" rx="14"/>
+      <text class="zonelbl" x="58" y="66">PHOTOGRAPHER'S DEVICE</text>
+      <text class="zonesub" x="58" y="82">readable photo · on-device only · the unobscured frame already died in memory</text>
+
+      <rect class="zone-line" x="40" y="430" width="1200" height="560" rx="14"/>
+      <rect class="zone-stroke-line" x="40" y="430" width="1200" height="560" rx="14"/>
+      <text class="zonelbl" x="58" y="456">THE BLIND RELAY · "THE LINE"</text>
+      <text class="zonesub" x="58" y="472">ciphertext only · the server holds the bytes and a wrapped key, never a usable key — it never decrypts</text>
+
+      <rect class="zone-device" x="40" y="1010" width="1200" height="380" rx="14"/>
+      <rect class="zone-stroke-device" x="40" y="1010" width="1200" height="380" rx="14"/>
+      <text class="zonelbl" x="58" y="1036">GUARDIAN'S DEVICE</text>
+      <text class="zonesub" x="58" y="1052">readable again only after the Click group key decrypts it · private in-app gallery</text>
+
+      <!-- ================= SOLID FLOW EDGES (orthogonal) ================= -->
+      <!-- main spine, photographer device -->
+      <path class="fl device flowedge" data-edge="F1" data-tip="F1" d="M360,98 L360,126" marker-end="url(#devhead)"/>
+      <path class="fl device flowedge" data-edge="F2" data-tip="F2" d="M360,210 L360,250" marker-end="url(#devhead)"/>
+      <!-- Share -> the line: the green -> blue crossing -->
+      <path class="fl line flowedge" data-edge="F3" data-tip="F3" d="M360,326 L360,506" marker-end="url(#linehead)"/>
+      <!-- the line -> developing -->
+      <path class="fl line flowedge" data-edge="F4" data-tip="F4" d="M360,594 L360,624" marker-end="url(#linehead)"/>
+      <!-- developing -> fixed -->
+      <path class="fl line flowedge" data-edge="F5" data-tip="F5" d="M360,708 L360,738" marker-end="url(#linehead)"/>
+      <!-- fixed -> delivery gate -->
+      <path class="fl line flowedge" data-edge="F6" data-tip="F6" d="M360,822 L360,852" marker-end="url(#linehead)"/>
+      <!-- delivery gate (served) -> guardian's device: the blue -> green crossing -->
+      <path class="fl line flowedge" data-edge="F7" data-tip="F7" d="M360,944 L360,1086" marker-end="url(#devhead)"/>
+      <!-- guardian device -> guardian's Apple Photos (the keep) -->
+      <path class="fl leave flowedge" data-edge="F8" data-tip="F8" d="M360,1176 L360,1216" marker-end="url(#lvhead)"/>
+
+      <!-- gate -> count only (NO entitlement branch) -->
+      <path class="fl line flowedge" data-edge="F9" data-tip="F9" d="M444,898 L600,898" marker-end="url(#linehead)"/>
+
+      <!-- Light Table -> photographer's Apple Photos (Download) -->
+      <path class="fl leave flowedge" data-edge="F10" data-tip="F10" d="M560,168 L760,168" marker-end="url(#lvhead)"/>
+      <!-- Light Table -> Shred (on-device destroy) -->
+      <path class="fl gone flowedge" data-edge="F11" data-tip="F11" d="M560,196 L760,196" marker-end="url(#gonehead)"/>
+
+      <!-- the line / fixed -> crypto-shred at TTL (off to the right corridor at x=940) -->
+      <path class="fl gone flowedge" data-edge="F12" data-tip="F12" d="M656,896 L940,896 L940,838" marker-end="url(#gonehead)"/>
+
+      <!-- ================= NODES ================= -->
+
+      <!-- 1 Capture (Mode A) — readable on device (green), pill -->
+      <g class="node-g" data-tip="t1" data-kind="device">
+        <rect class="pill-bg device-bg" x="220" y="60" width="280" height="38" rx="19"/>
+        <text class="t" x="372" y="84" text-anchor="middle">Capture (Mode A)</text>
+        <circle class="badge" cx="238" cy="79" r="11"/><text class="bt" x="238" y="83" text-anchor="middle">1</text>
+      </g>
+
+      <!-- 2 Light Table — encrypted on-device holding place (green) -->
+      <g class="node-g" data-tip="t2" data-kind="device">
+        <rect class="node-bg device-bg" x="220" y="126" width="340" height="84" rx="9"/>
+        <text class="t" x="390" y="151" text-anchor="middle">Light Table</text>
+        <text class="ts" x="390" y="170" text-anchor="middle">encrypted on-device pocket · review</text>
+        <text class="ts" x="390" y="187" text-anchor="middle">NOT in Apple Photos · NOT in iCloud</text>
+        <text class="tcode" x="390" y="204" text-anchor="middle">Share · Download · Shred</text>
+        <circle class="badge" cx="238" cy="147" r="11"/><text class="bt" x="238" y="151" text-anchor="middle">2</text>
+      </g>
+
+      <!-- 3 Share (drag onto the line) — builds the shared copy, the green->blue boundary (still green: built on device) -->
+      <g class="node-g" data-tip="t3" data-kind="device">
+        <rect class="node-bg device-bg" x="220" y="250" width="340" height="76" rx="9"/>
+        <text class="t" x="390" y="275" text-anchor="middle">Share — drag onto the line</text>
+        <text class="ts" x="390" y="293" text-anchor="middle">build shared copy: strangers + sharing-off children blurred</text>
+        <text class="ts" x="390" y="310" text-anchor="middle">seal under a fresh per-blob key · wrap under the group key</text>
+        <circle class="badge" cx="238" cy="271" r="11"/><text class="bt" x="238" y="275" text-anchor="middle">3</text>
+      </g>
+
+      <!-- 11/F10 photographer's Apple Photos (Download) — leaves the device (warm) -->
+      <g class="node-g" data-tip="tDownPhoto" data-kind="leave">
+        <rect class="leave-bg" x="760" y="146" width="320" height="44" rx="9"/>
+        <text class="t" x="920" y="166" text-anchor="middle">Download → photographer's Apple Photos</text>
+        <text class="ts" x="920" y="183" text-anchor="middle" fill="#e0a987">the iCloud leak boundary · forward-only</text>
+        <circle class="badge-leave" cx="778" cy="160" r="11"/><text class="bt" x="778" y="164" text-anchor="middle">D</text>
+      </g>
+
+      <!-- Shred (on-device destroy) — gone (grey) -->
+      <g class="node-g" data-tip="tShred" data-kind="gone">
+        <rect class="gone-bg" x="760" y="200" width="320" height="44" rx="9"/>
+        <text class="t" x="920" y="220" text-anchor="middle">Shred — destroyed on-device</text>
+        <text class="ts" x="920" y="237" text-anchor="middle">the only delete · also revokes a still-developing share</text>
+        <circle class="badge-gone" cx="778" cy="214" r="11"/><text class="bt" x="778" y="218" text-anchor="middle">S</text>
+      </g>
+
+      <!-- 4 the blind relay / the line — ciphertext blob + metadata (blue) -->
+      <g class="node-g" data-tip="t4" data-kind="line">
+        <rect class="node-bg line-bg" x="200" y="506" width="380" height="88" rx="9"/>
+        <text class="t" x="390" y="531" text-anchor="middle">The blind relay — "the line"</text>
+        <text class="ts" x="390" y="549" text-anchor="middle">ciphertext blob in Storage + a metadata row</text>
+        <text class="ts" x="390" y="566" text-anchor="middle">subject tags · encrypted face-region sidecar</text>
+        <text class="ts" x="390" y="583" text-anchor="middle" fill="#9fc8ec">server holds no key · never decrypts</text>
+        <circle class="badge" cx="218" cy="527" r="11"/><text class="bt" x="218" y="531" text-anchor="middle">4</text>
+      </g>
+
+      <!-- 5 developing — live, view-only, fully recallable (blue) -->
+      <g class="node-g" data-tip="t5" data-kind="line">
+        <rect class="node-bg line-bg" x="200" y="624" width="380" height="84" rx="9"/>
+        <text class="t" x="390" y="649" text-anchor="middle">Developing</text>
+        <text class="ts" x="390" y="667" text-anchor="middle">live · recipients may VIEW, not yet Download</text>
+        <text class="ts" x="390" y="684" text-anchor="middle">fully recallable — drag back = Revoke = total recall</text>
+        <text class="ts" x="390" y="701" text-anchor="middle" fill="#9fc8ec">no one keeps it</text>
+        <circle class="badge" cx="218" cy="645" r="11"/><text class="bt" x="218" y="649" text-anchor="middle">5</text>
+      </g>
+
+      <!-- 6 fixed — after a cool-off; recipients may Download; recall forward-only (blue) -->
+      <g class="node-g" data-tip="t6" data-kind="line">
+        <rect class="node-bg line-bg" x="200" y="738" width="380" height="84" rx="9"/>
+        <text class="t" x="390" y="763" text-anchor="middle">Fixed — after a short cool-off</text>
+        <text class="ts" x="390" y="781" text-anchor="middle">recipients may now Download</text>
+        <text class="ts" x="390" y="798" text-anchor="middle">recall becomes forward-only — a saved copy is out of reach</text>
+        <circle class="badge" cx="218" cy="759" r="11"/><text class="bt" x="218" y="763" text-anchor="middle">6</text>
+      </g>
+
+      <!-- 7 delivery gate (diamond) — member + entitlement + scope + fixed (blue, emphasised) -->
+      <g class="node-g" data-tip="t7" data-kind="line">
+        <polygon class="dia-bg gate-bg" points="360,852 444,898 360,944 276,898"/>
+        <text class="t" x="360" y="893" text-anchor="middle">deliver?</text>
+        <text class="ts" x="360" y="910" text-anchor="middle">member + entitlement</text>
+        <text class="ts" x="360" y="924" text-anchor="middle">+ scope + fixed</text>
+        <circle class="badge" cx="360" cy="860" r="11"/><text class="bt" x="360" y="864" text-anchor="middle">7</text>
+      </g>
+      <text class="edgelbl" x="392" y="982" text-anchor="middle">serve ciphertext</text>
+      <text class="edgelbl" x="522" y="888" text-anchor="middle">no entitlement</text>
+
+      <!-- count-only destination (no entitlement) -->
+      <g class="node-g" data-tip="tCount" data-kind="line">
+        <rect class="node-bg line-bg" x="600" y="872" width="280" height="52" rx="9"/>
+        <text class="t" x="740" y="895" text-anchor="middle">a COUNT only</text>
+        <text class="ts" x="740" y="912" text-anchor="middle">"N photos waiting" · never a teaser image</text>
+        <circle class="badge" cx="618" cy="888" r="11"/><text class="bt" x="618" y="892" text-anchor="middle">7b</text>
+      </g>
+
+      <!-- 8 guardian's device — download ciphertext, decrypt with group key, private gallery (green) -->
+      <g class="node-g" data-tip="t8" data-kind="device">
+        <rect class="node-bg device-bg" x="200" y="1086" width="380" height="90" rx="9"/>
+        <text class="t" x="390" y="1112" text-anchor="middle">Guardian's device</text>
+        <text class="ts" x="390" y="1130" text-anchor="middle">download ciphertext · decrypt with the Click group key</text>
+        <text class="ts" x="390" y="1147" text-anchor="middle">view in the private in-app gallery</text>
+        <text class="ts" x="390" y="1164" text-anchor="middle" fill="#86d4ab">readable again — on this device only</text>
+        <circle class="badge" cx="218" cy="1107" r="11"/><text class="bt" x="218" y="1111" text-anchor="middle">8</text>
+      </g>
+
+      <!-- 9 guardian's Apple Photos — the keep, forward-only (warm) -->
+      <g class="node-g" data-tip="t9" data-kind="leave">
+        <rect class="leave-bg" x="220" y="1216" width="340" height="76" rx="9"/>
+        <text class="t" x="390" y="1241" text-anchor="middle">Download → guardian's Apple Photos</text>
+        <text class="ts" x="390" y="1259" text-anchor="middle" fill="#e0a987">the keep · the only readable copy that persists</text>
+        <text class="ts" x="390" y="1276" text-anchor="middle" fill="#e0a987">forward-only — survives the TTL crypto-shred</text>
+        <circle class="badge-leave" cx="238" cy="1237" r="11"/><text class="bt" x="238" y="1241" text-anchor="middle">9</text>
+      </g>
+
+      <!-- 10 crypto-shred at the TTL window — relay discards the per-blob key + deletes the object (blue -> gone) -->
+      <g class="node-g" data-tip="t10" data-kind="gone">
+        <rect class="gone-bg" x="760" y="752" width="380" height="86" rx="9"/>
+        <text class="t" x="950" y="777" text-anchor="middle">Crypto-shred at the TTL window</text>
+        <text class="ts" x="950" y="795" text-anchor="middle">automatic · discard the per-blob key + delete the object</text>
+        <text class="ts" x="950" y="812" text-anchor="middle">vanishes from any gallery that hadn't Downloaded it</text>
+        <text class="tcode" x="950" y="829" text-anchor="middle">default 30 days · Click-configurable 7-90</text>
+        <circle class="badge-gone" cx="778" cy="773" r="11"/><text class="bt" x="778" y="777" text-anchor="middle">10</text>
+      </g>
+
+      <!-- ================= DASHED ACCESS EDGES (membership-change branches) ================= -->
+      <!-- A1 rotation re-seal: a member-leave rotation re-locks every in-flight blob (the line, developing, fixed)
+           for the remaining members. Drops down the right corridor and steps left into the developing blob. -->
+      <path class="ac accedge" data-edge="A1" data-tip="A1" d="M760,690 L660,690 L660,666 L580,666" marker-end="url(#queuehead)"/>
+      <!-- A2 withdrawal — the relay stops serving: points back at the line (node 4). Up the far-right corridor. -->
+      <path class="ac accedge" data-edge="A2" data-tip="A2" d="M1100,1120 L1200,1120 L1200,524 L580,524" marker-end="url(#queuehead)"/>
+      <!-- A3 withdrawal — the guardian's own device re-publishes a corrected version back onto the line (node 4).
+           Routed one corridor further right so it crosses A2 in open space (the two arms of one withdrawal). -->
+      <path class="ac accedge" data-edge="A3" data-tip="A3" d="M1100,1160 L1240,1160 L1240,560 L580,560" marker-end="url(#queuehead)"/>
+
+      <!-- A1 source: member-leave / group-key rotation event (relocated above the in-flight band, right side) -->
+      <g class="node-g" data-tip="tRotate" data-kind="line">
+        <rect class="node-bg line-bg" x="760" y="624" width="300" height="120" rx="9"/>
+        <text class="t" x="910" y="654" text-anchor="middle">Member leaves → key rotation</text>
+        <text class="ts" x="910" y="675" text-anchor="middle">re-lock every unshredded in-flight blob</text>
+        <text class="ts" x="910" y="692" text-anchor="middle">for the members who REMAIN</text>
+        <text class="ts" x="910" y="713" text-anchor="middle">the leaver is excluded — loses access at once</text>
+        <text class="ts" x="910" y="730" text-anchor="middle">new members get no pre-join backlog</text>
+      </g>
+
+      <!-- A2/A3 source: withdrawal — guardian's own device re-blurs + re-publishes -->
+      <g class="node-g" data-tip="tWithdraw" data-kind="device">
+        <rect class="node-bg device-bg" x="940" y="1086" width="160" height="160" rx="9"/>
+        <text class="t" x="1020" y="1114" text-anchor="middle">Withdrawal</text>
+        <text class="ts" x="1020" y="1134" text-anchor="middle">relay STOPS serving</text>
+        <text class="ts" x="1020" y="1156" text-anchor="middle">own device re-blurs</text>
+        <text class="ts" x="1020" y="1171" text-anchor="middle">the child against the</text>
+        <text class="ts" x="1020" y="1186" text-anchor="middle">known face region</text>
+        <text class="ts" x="1020" y="1208" text-anchor="middle">re-publish a new</text>
+        <text class="ts" x="1020" y="1223" text-anchor="middle">version · old shred</text>
+        <text class="ts" x="1020" y="1238" text-anchor="middle">server edits no pixel</text>
+      </g>
+
+      <!-- connector reference badges are injected here by script, inside #viewport -->
+      <g id="edgeBadges"></g>
+
+      </g><!-- /#viewport -->
+    </svg>
+  </div>
+
+  <!-- ===================== READ PANELS ===================== -->
+  <div class="row">
+    <div class="card legend">
+      <h2 class="h">What the colours mean</h2>
+      <ul style="padding-left:18px;margin:0 0 14px">
+        <li><b style="color:var(--device)">Green = a readable photo on a device.</b> The Light Table (2), the Share build (3), the guardian's gallery (8) and the withdrawal re-blur all happen on a phone, where the photo is in the clear. The only readable copies live here and never leave the device on their own.</li>
+        <li><b style="color:var(--line-c)">Blue = ciphertext on the blind relay — "the line".</b> Steps 4–7: the shared copy is sealed under a fresh per-blob key, that key wrapped under the Click group key. The relay holds the bytes and the wrapped key but <b>never a usable key</b>, so it routes and gates, and never reads a photo.</li>
+        <li><b style="color:var(--leave)">Warm = a copy that has left into Apple Photos.</b> Download — by the photographer (D) or by the guardian (9). This is the one place a readable copy persists, and it is <b>forward-only</b>: once it is in a camera roll it is out of reach, and it survives the TTL crypto-shred.</li>
+        <li><b style="color:var(--gone)">Grey / dashed = gone.</b> Shred (S) destroys the on-device copy; the TTL crypto-shred (10) discards the per-blob key and deletes the object so the photo vanishes from any gallery that hadn't Downloaded it.</li>
+        <li><b style="color:var(--queue)">Violet dashed (A#) = the two membership-change branches.</b> Rotation re-seal (A1) and withdrawal re-publish (A2/A3) — they re-lock or replace in-flight blobs without the server ever editing a pixel.</li>
+        <li><b>Greyscale-safe:</b> colour only reinforces — the numbers and the solid-vs-dashed lines carry the whole diagram with no colour at all.</li>
+      </ul>
+      <h2 class="h">How to read it</h2>
+      <ul style="padding-left:18px;margin:0">
+        <li><b>Numbered boxes</b> = the life of the photo, steps 1–10 (plus the photographer's Download D / Shred S, and the count-only 7b). Reference them by number.</li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge; <span style="color:var(--queue);font-weight:700">A#</span> = a dashed access edge. Say "step 5 / flow F4 / access A1".</li>
+        <li><b>The two crossings</b> are the only moments the photo changes form: Share (3) seals green&nbsp;&rarr;&nbsp;blue onto the line; the guardian's device (8) decrypts blue&nbsp;&rarr;&nbsp;green again.</li>
+        <li><b>Developing vs fixed:</b> while developing (5) a recall is total — drag it back and nobody keeps it. Once fixed (6), recipients may Download and recall is forward-only.</li>
+        <li><b>Line-jumps:</b> where a connector hops over another with a little arc, the two lines cross but do <i>not</i> connect.</li>
+        <li><b>Pan &amp; zoom:</b> use the +/&minus; buttons or scroll / pinch to zoom; drag the background to pan; <b>Reset</b> restores the default view.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2 class="h">The promise, stated plainly</h2>
+      <p style="color:var(--dim);font-size:13px;margin:0 0 10px">We never hold a photo we can read, and we delete what we hold within a set window. We are not a cloud photo vault — we are an automated delivery pipe that forgets on a clock.</p>
+      <h2 class="h" style="margin-top:14px">Two consents, two dials</h2>
+      <p style="color:var(--dim);font-size:13px;margin:0 0 10px"><b style="color:var(--ink)">Recognition</b> keeps a child visible in a Click's photos. <b style="color:var(--ink)">Distribution</b> lets other families receive copies — set per child, per Click, and <b style="color:var(--ink)">mandatory to answer</b> (no silent default; fail-closed to off).</p>
+      <h2 class="h" style="margin-top:14px">What the server can and cannot see</h2>
+      <p style="color:var(--dim);font-size:13px;margin:0">It can see <b style="color:var(--ink)">who may download which blob</b> (member + entitlement + scope + fixed) and the subject <b style="color:var(--ink)">person-id co-appearance tags</b> it routes by. It can <b style="color:var(--ink)">never</b> see a face, a name, or a photo — there is no key on the server, at any resolution.</p>
+    </div>
+  </div>
+
+  <p class="foot"><b>The blind relay</b> stores a ciphertext blob plus a metadata row (<code>click_id</code>, <code>group_key_version</code>, <code>expires_at</code>, <code>state</code>, <code>wrapped_blob_key</code>, the subject <code>person_id</code> tags, and an encrypted <code>face_regions_ciphertext</code> sidecar). <b>Crypto-shred</b> = discard the wrap and delete the object, so the ciphertext is unrecoverable while the Click's group key lives on. <b>Decision A (rotation re-seal):</b> on a member leave/remove the group key rotates and every unshredded in-flight blob is re-wrapped for the remaining members — a routine membership change never silently empties a waiting gallery; the leaver loses access at once; new members get no pre-join backlog. <b>Decision B (withdrawal re-publish):</b> the relay stops serving, the withdrawing guardian's own device re-blurs just their child against the known face region (no re-detection), re-seals a new version, and the old one is crypto-shredded — the server never edits a pixel. See the <b>Streaming pipeline</b> and <b>Streaming storage &amp; delivery</b> diagrams for the crypto and the entities.</p>
+
+  <div id="tip" role="tooltip" aria-hidden="true"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ============================================================
+     1) TOOLTIP CONTENT — every tooltip is self-contained:
+        each acronym is expanded inline the first time it appears
+        within that tooltip.
+     ============================================================ */
+  var TIPS = {
+    t1: { n:"1", title:"Capture (Mode A)", kind:"device", body:
+      "The photographer takes the photo with the myClick camera (Mode A = in-app capture). The unobscured frame lives in MEMORY ONLY and is never written to disk — it dies the instant the obscured output is produced. Strangers (anyone not in the Click's recognition roster) are always blurred. GREEN here means: a readable photo, on this device only. This is the start of the photo's life." },
+
+    t2: { n:"2", title:"Light Table — the encrypted holding place", kind:"device", body:
+      "After the shutter, the obscured photo waits in the Light Table — the encrypted pocket on the photographer's OWN phone (ADR-0006). A photo here is NOT in Apple Photos and NOT in iCloud; nothing leaves until the photographer chooses. Three actions are possible: Share (put a copy on the line), Download (copy into Apple Photos), and Shred (destroy the on-device copy). Still GREEN — readable, on-device only." },
+
+    t3: { n:"3", title:"Share — drag onto the line", kind:"device", body:
+      "Dragging the photo onto 'the line' (a clothesline metaphor) builds the SHARED COPY — distinct from the photographer's own copy. The shared copy additionally blurs every sharing-off recognised child (a child whose family has not said yes to distribution), leaving only sharing-on children clear; strangers are already blurred. That shared copy is sealed under a FRESH per-blob content key (a one-photo AES-256-GCM key — Advanced Encryption Standard, 256-bit, Galois/Counter Mode authenticated encryption), and the per-blob key is then WRAPPED under the Click's current group key. This build happens on the device, so it is GREEN — but it seals the photo green to blue: the next thing to exist is ciphertext on the line." },
+
+    tDownPhoto: { n:"D", title:"Download → photographer's Apple Photos", kind:"leave", body:
+      "From the Light Table, the photographer can Download a copy into their own Apple Photos. This is the iCloud leak boundary — the one place a readable copy persists and can sync off-device — so it is the action guarded hardest on the private side (a bulk 'Download all' gets the loud confirm). WARM means it has left the device's safety; it is forward-only: once in a camera roll, it is out of myClick's reach. 'Download = into my Apple Photos' is the same verb everywhere in the app." },
+
+    tShred: { n:"S", title:"Shred — destroyed on-device", kind:"gone", body:
+      "Shred is the ONLY action that removes a photo from the Light Table. It destroys the on-device copy and never touches Apple Photos or anyone else's copy. If the photo is still developing on the line, shredding it also REVOKES the share (a still-developing share is a total recall). GREY / dashed means: gone." },
+
+    t4: { n:"4", title:"The blind relay — 'the line'", kind:"line", body:
+      "The shared copy now exists as a CIPHERTEXT blob in object storage (Supabase Storage, fronted by a CDN — Content Delivery Network) plus a metadata row the server may route by: click id, group-key version, who uploaded it, an expires-at (= upload time + the Click's TTL — Time To Live), the state (developing/fixed), the subject person-id routing tags, and an encrypted face-region sidecar (subject face bounding boxes, sealed under the group key, used later for the withdrawal re-blur). The server holds the bytes and a WRAPPED key, never a usable key — it NEVER decrypts. BLUE = ciphertext on the relay." },
+
+    t5: { n:"5", title:"Developing", kind:"line", body:
+      "The photo is live on the line, but recipients may only VIEW it, not yet Download it. It is FULLY RECALLABLE: if the photographer drags it back off the line, that is a Revoke and it is a TOTAL RECALL — the photo comes back and no one keeps a copy. ('View-only while developing' is app-enforced for honest clients; a hostile client that already decrypted a developing blob to show it could retain it — the same universal limit as a screenshot.) Still BLUE — ciphertext on the relay." },
+
+    t6: { n:"6", title:"Fixed — after a short cool-off", kind:"line", body:
+      "After a short cool-off the photo FIXES. Now recipients may Download it into their own Apple Photos. From this point a recall is FORWARD-ONLY: the relay can stop serving the photo and pull back any copy nobody has Downloaded yet, but a copy someone already saved is in their camera roll and out of reach — stated plainly. (The exact cool-off duration is still open.) Still BLUE — ciphertext on the relay." },
+
+    t7: { n:"7", title:"Delivery gate", kind:"line", body:
+      "For each download request the blind relay checks four things it is ALLOWED to see: is the caller a member of the Click, do they hold an active entitlement (own subscription, trial, or school-sponsored), does their receive-scope match (off / just-mine / everything), and is the blob FIXED. All yes -> it hands over the CIPHERTEXT (it still cannot read it). The relay gates WHICH encrypted blob it hands out, never WHETHER it can read one. BLUE — ciphertext on the relay." },
+
+    tCount: { n:"7b", title:"a COUNT only", kind:"line", body:
+      "A member WITHOUT an active entitlement is never left blind and never teased: the relay returns only a COUNT of waiting photos ('N photos waiting') — never a blurred 'ransom' teaser image of their child. The honest nudge to subscribe, not a manipulation. BLUE — still just ciphertext and metadata on the relay." },
+
+    t8: { n:"8", title:"Guardian's device — decrypt + view", kind:"device", body:
+      "A guardian's device downloads the ciphertext blob and decrypts it with the Click GROUP KEY — which only members hold, never the server. The photo appears in the private in-app gallery, encrypted at rest on the device. This is the second crossing: blue ciphertext becomes a READABLE GREEN photo again, on this device only." },
+
+    t9: { n:"9", title:"Download → guardian's Apple Photos", kind:"leave", body:
+      "The guardian Downloads the photo into their own Apple Photos — the same Download verb the photographer uses. This is THE KEEP: the only readable copy that persists. WARM means it has left myClick's reach; it is forward-only and it SURVIVES the TTL crypto-shred (10). A photo the guardian never Downloads simply expires with the window." },
+
+    t10:{ n:"10", title:"Crypto-shred at the TTL window", kind:"gone", body:
+      "At the end of the retention window (TTL = Time To Live; default 30 days, Click-configurable from ~7 up to a 3-month ceiling) the relay AUTOMATICALLY crypto-shreds the blob: it discards the per-blob key (the wrap) and deletes the object, so the ciphertext is unrecoverable while the Click's group key lives on. The photo vanishes from the line and from the gallery of anyone who looked but never Downloaded it. Nobody has to clean up. Copies already Downloaded survive, forward-only. BLUE turns to GREY — gone." },
+
+    tRotate: { title:"Member leaves -> group-key rotation", kind:"line", body:
+      "When a member leaves or is removed from the Click, the Click's group key ROTATES (changes to a new version). Source of the rotation re-seal branch (A1)." },
+
+    tWithdraw: { title:"Withdrawal -> re-blur + re-publish", kind:"device", body:
+      "When a guardian switches a child's distribution OFF while photos that child is in are still on the line, the relay stops serving them and the guardian's OWN device redoes the work. Source of the withdrawal branch (A2/A3)." },
+
+    /* ---- access edges A# ---- */
+    A1: { n:"A1", edge:true, title:"access A1 · rotation re-seal", body:
+      "Dashed access edge (Decision A). On a member leave/remove the group key rotates, and as part of that rotation every UNSHREDDED in-flight blob's per-blob key is RE-WRAPPED under the new group-key version FOR THE REMAINING MEMBERS (its face-region sidecar is re-sealed too). The leaver is EXCLUDED and loses access at once; a new member sees no pre-join backlog. This keeps a routine membership change from silently emptying the waiting galleries of everyone who stayed." },
+
+    A2: { n:"A2", edge:true, title:"access A2 · withdrawal stops serving + re-blurs", body:
+      "Dashed access edge (Decision B), part 1. When a guardian withdraws a child's distribution, the relay immediately STOPS SERVING every in-flight blob that child is a subject of, and the withdrawing guardian's OWN device downloads each one and re-blurs JUST their child — using the exact known face region from the encrypted sidecar (ADR-0007), so no fresh face detection is needed. A guardian's device may always fetch its own child's blobs for this, subscription or not — a privacy operation, not a convenience." },
+
+    A3: { n:"A3", edge:true, title:"access A3 · withdrawal re-publishes a corrected version", body:
+      "Dashed access edge (Decision B), part 2. The withdrawing guardian's device re-seals the re-blurred photo as a NEW blob version and uploads it back onto the line; the OLD version is crypto-shredded. Honest clients purge the old unsaved copies; anything already saved is forward-only. The SERVER NEVER EDITS A PIXEL — a device does, and the server stays blind throughout." },
+
+    /* ---- flow edges F# ---- */
+    F1: { n:"F1", edge:true, title:"flow F1 · capture -> Light Table", body:
+      "Solid flow edge (green). The obscured photo lands in the encrypted on-device Light Table to wait." },
+    F2: { n:"F2", edge:true, title:"flow F2 · Light Table -> Share", body:
+      "Solid flow edge (green). The photographer chooses to Share — dragging the photo onto the line." },
+    F3: { n:"F3", edge:true, title:"flow F3 · Share -> the line (green to blue)", body:
+      "Solid flow edge — the first crossing. The sealed-and-wrapped shared copy is uploaded; what exists next is ciphertext on the blind relay." },
+    F4: { n:"F4", edge:true, title:"flow F4 · the line -> developing", body:
+      "Solid flow edge (blue). The freshly uploaded blob enters the developing state — live, view-only, fully recallable." },
+    F5: { n:"F5", edge:true, title:"flow F5 · developing -> fixed", body:
+      "Solid flow edge (blue). After the short cool-off the blob fixes; recipients may now Download it." },
+    F6: { n:"F6", edge:true, title:"flow F6 · fixed -> delivery gate", body:
+      "Solid flow edge (blue). A fixed blob is eligible for the delivery gate's checks." },
+    F7: { n:"F7", edge:true, title:"flow F7 · served -> guardian's device (blue to green)", body:
+      "Solid flow edge — the second crossing. The relay serves the ciphertext; the guardian's device decrypts it with the group key into a readable photo." },
+    F8: { n:"F8", edge:true, title:"flow F8 · guardian gallery -> Download", body:
+      "Solid flow edge (warm). The guardian Downloads the photo into their own Apple Photos — the forward-only keep." },
+    F9: { n:"F9", edge:true, title:"flow F9 · no entitlement -> count only", body:
+      "Solid flow edge (blue). A member without an active entitlement gets only a count of waiting photos — never a teaser." },
+    F10:{ n:"F10", edge:true, title:"flow F10 · Light Table -> photographer's Apple Photos", body:
+      "Solid flow edge (warm). Download from the Light Table: a copy leaves into the photographer's own Apple Photos (the iCloud leak boundary)." },
+    F11:{ n:"F11", edge:true, title:"flow F11 · Light Table -> Shred", body:
+      "Solid flow edge (grey). Shred destroys the on-device copy — the only delete; it also revokes a still-developing share." },
+    F12:{ n:"F12", edge:true, title:"flow F12 · the line -> crypto-shred at TTL", body:
+      "Solid flow edge (grey). At the TTL window the in-flight blob is automatically crypto-shredded — key discarded, object deleted." }
+  };
+
+  /* ============================================================
+     2) HOVER TOOLTIP SYSTEM — positioned HTML div (not SVG <title>)
+        The tooltip reads screen-space cursor coordinates
+        (evt.clientX/Y) and getBoundingClientRect(), which already
+        reflect the viewport transform — so hover detection and
+        placement stay correct at any zoom or pan.
+     ============================================================ */
+  var tip = document.getElementById('tip');
+  var current = null;
+
+  function showTip(key, evt){
+    var data = TIPS[key];
+    if(!data){ return; }
+    var numClass = 'num' + (data.edge ? ' edge' : '');
+    var numHtml = data.n ? '<span class="'+numClass+'">'+escapeHtml(data.n)+'</span>' : '';
+    var kindCls = data.kind ? (' kind-' + data.kind) : '';
+    tip.className = 'show' + kindCls;
+    tip.innerHTML =
+      '<div class="tt-title">'+numHtml+escapeHtml(data.title)+'</div>'+
+      '<div class="tt-body">'+escapeHtml(data.body)+'</div>';
+    tip.setAttribute('aria-hidden','false');
+    positionTip(evt);
+  }
+  function hideTip(){
+    tip.className = '';
+    tip.setAttribute('aria-hidden','true');
+    current = null;
+  }
+  function positionTip(evt){
+    var pad = 16;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = evt.clientX + 18;
+    var y = evt.clientY + 18;
+    if(x + tw + pad > window.innerWidth){ x = evt.clientX - tw - 18; }
+    if(x < pad){ x = pad; }
+    if(y + th + pad > window.innerHeight){ y = evt.clientY - th - 18; }
+    if(y < pad){ y = pad; }
+    tip.style.left = x + 'px';
+    tip.style.top  = y + 'px';
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+
+  // Shared wiring for any element that carries a data-tip key (nodes + edges + badges).
+  function wireTip(el, key, role){
+    el.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
+    el.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
+    el.addEventListener('mouseleave', hideTip);
+    el.setAttribute('tabindex','0');
+    el.setAttribute('role', role || 'img');
+    var d = TIPS[key];
+    if(d){ el.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
+    el.addEventListener('focus', function(){
+      var r = el.getBoundingClientRect();
+      showTip(key, { clientX:r.left + r.width/2, clientY:r.top + r.height/2 });
+    });
+    el.addEventListener('blur', hideTip);
+  }
+
+  var groups = document.querySelectorAll('#diagram g.node-g');
+  Array.prototype.forEach.call(groups, function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
+  });
+
+  /* ============================================================
+     3) CONNECTOR REFERENCE BADGES
+        Every routed connector (solid flow F#, dashed access A#)
+        gets a small SQUARE badge at a clear point on the path so it
+        reads distinctly from the ROUND step badges 1-10.
+        Computed from the ORIGINAL path geometry, BEFORE the
+        line-jump pass rebuilds the "d" — and injected inside
+        #viewport so badges pan/zoom with everything else.
+     ============================================================ */
+  var svg = document.getElementById('diagram');
+  var badgeLayer = document.getElementById('edgeBadges');
+
+  function parsePts(d){
+    var pts = [];
+    var re = /([ML])\s*(-?\d+(?:\.\d+)?)[ ,]+(-?\d+(?:\.\d+)?)/g, m;
+    while((m = re.exec(d))){ pts.push({x:parseFloat(m[2]), y:parseFloat(m[3])}); }
+    return pts;
+  }
+  function segsOf(pts){
+    var segs = [];
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      if(Math.abs(a.x-b.x) < 0.01 || Math.abs(a.y-b.y) < 0.01){
+        segs.push({a:a, b:b,
+          horiz: Math.abs(a.y-b.y) < 0.01,
+          vert:  Math.abs(a.x-b.x) < 0.01});
+      }
+    }
+    return segs;
+  }
+  function badgeAnchor(pts){
+    var segs = segsOf(pts);
+    if(!segs.length){
+      var a0 = pts[0], b0 = pts[pts.length-1];
+      return { x:(a0.x+b0.x)/2, y:(a0.y+b0.y)/2 };
+    }
+    var best = segs[0], bestLen = -1;
+    segs.forEach(function(s){
+      var len = s.horiz ? Math.abs(s.b.x-s.a.x) : Math.abs(s.b.y-s.a.y);
+      if(len > bestLen){ bestLen = len; best = s; }
+    });
+    return { x:(best.a.x+best.b.x)/2, y:(best.a.y+best.b.y)/2 };
+  }
+
+  var EDGE_W = 19, EDGE_H = 15;
+
+  function makeEdgeBadge(p, label, isFlow, tipKey){
+    var g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','edge-g');
+    g.setAttribute('data-tip', tipKey);
+    var rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x', (p.x - EDGE_W/2).toFixed(1));
+    rect.setAttribute('y', (p.y - EDGE_H/2).toFixed(1));
+    rect.setAttribute('width', EDGE_W);
+    rect.setAttribute('height', EDGE_H);
+    rect.setAttribute('rx', 3);
+    rect.setAttribute('class', 'ebadge-bg ' + (isFlow ? 'ebadge-flow' : 'ebadge-acc'));
+    var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + 3.5).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('class', 'ebt ' + (isFlow ? 'ebt-flow' : 'ebt-acc'));
+    txt.textContent = label;
+    g.appendChild(rect);
+    g.appendChild(txt);
+    return g;
+  }
+
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p){
+      var label = p.getAttribute('data-edge');
+      var tipKey = p.getAttribute('data-tip');
+      if(!label){ return; }
+      var isFlow = p.classList.contains('flowedge');
+      var pts = parsePts(p.getAttribute('d'));
+      var anchor = badgeAnchor(pts);
+      var badge = makeEdgeBadge(anchor, label, isFlow, tipKey);
+      badgeLayer.appendChild(badge);
+      wireTip(badge, tipKey, 'img');
+    });
+
+  /* ============================================================
+     4) LINE-JUMPS — post-process every orthogonal connector.
+        (must run AFTER badges are computed, since it mutates
+        each path's "d".)
+     ============================================================ */
+  function crossHV(h, v){
+    var hx1 = Math.min(h.a.x, h.b.x), hx2 = Math.max(h.a.x, h.b.x);
+    var hy  = h.a.y;
+    var vy1 = Math.min(v.a.y, v.b.y), vy2 = Math.max(v.a.y, v.b.y);
+    var vx  = v.a.x;
+    var eps = 2;
+    var insideH = vx > hx1 + eps && vx < hx2 - eps;
+    var insideV = hy > vy1 + eps && hy < vy2 - eps;
+    if(insideH && insideV){ return {x:vx, y:hy}; }
+    return null;
+  }
+
+  var edges = [];
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p, idx){
+      var d = p.getAttribute('d');
+      var pts = parsePts(d);
+      edges.push({ el:p, idx:idx, pts:pts, segs:segsOf(pts) });
+    });
+
+  var R = 7;
+
+  edges.forEach(function(later){
+    var hops = [];
+    later.segs.forEach(function(ls, si){
+      edges.forEach(function(earlier){
+        if(earlier.idx >= later.idx){ return; }
+        earlier.segs.forEach(function(es){
+          var cp = null;
+          if(ls.horiz && es.vert){ cp = crossHV(ls, es); }
+          else if(ls.vert && es.horiz){ cp = crossHV(es, ls); }
+          if(cp){
+            var onH = ls.horiz && Math.abs(cp.y - ls.a.y) < 0.5 &&
+                      cp.x > Math.min(ls.a.x,ls.b.x)+0.5 && cp.x < Math.max(ls.a.x,ls.b.x)-0.5;
+            var onV = ls.vert && Math.abs(cp.x - ls.a.x) < 0.5 &&
+                      cp.y > Math.min(ls.a.y,ls.b.y)+0.5 && cp.y < Math.max(ls.a.y,ls.b.y)-0.5;
+            if(onH || onV){ hops.push({segIndex:si, point:cp, horiz:ls.horiz}); }
+          }
+        });
+      });
+    });
+    if(hops.length){ rebuildWithHops(later, hops); }
+  });
+
+  function rebuildWithHops(edge, hops){
+    var pts = edge.pts;
+    var bySeg = {};
+    hops.forEach(function(h){
+      (bySeg[h.segIndex] = bySeg[h.segIndex] || []).push(h);
+    });
+
+    var d = 'M' + fmt(pts[0]);
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      var segHops = bySeg[i];
+      if(!segHops || !segHops.length){
+        d += ' L' + fmt(b);
+        continue;
+      }
+      var horiz = Math.abs(a.y-b.y) < 0.01;
+      var dir = horiz ? Math.sign(b.x-a.x) : Math.sign(b.y-a.y);
+      var seen = {};
+      segHops = segHops.filter(function(h){
+        var k = Math.round(h.point.x)+','+Math.round(h.point.y);
+        if(seen[k]) return false; seen[k]=1; return true;
+      }).sort(function(p,q){
+        return horiz ? (p.point.x-q.point.x)*dir : (p.point.y-q.point.y)*dir;
+      });
+      segHops.forEach(function(h){
+        if(horiz){
+          var preX = h.point.x - dir*R;
+          var postX = h.point.x + dir*R;
+          d += ' L' + fmt({x:preX, y:a.y});
+          var sweep = dir > 0 ? 1 : 0;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + fmt({x:postX, y:a.y});
+        } else {
+          var preY = h.point.y - dir*R;
+          var postY = h.point.y + dir*R;
+          d += ' L' + fmt({x:a.x, y:preY});
+          var sweepV = dir > 0 ? 0 : 1;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweepV + ' ' + fmt({x:a.x, y:postY});
+        }
+      });
+      d += ' L' + fmt(b);
+    }
+    edge.el.setAttribute('d', d);
+  }
+  function fmt(p){ return (Math.round(p.x*100)/100) + ',' + (Math.round(p.y*100)/100); }
+
+  /* ============================================================
+     5) PAN + ZOOM — one transform on #viewport.
+     ============================================================ */
+  var viewport = document.getElementById('viewport');
+  var zoomLevelEl = document.getElementById('zoomLevel');
+
+  var VB_W = 1280, VB_H = 1520;
+  var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
+  var state = { s:1, tx:0, ty:0 };
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function applyTransform(){
+    viewport.setAttribute('transform',
+      'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
+    zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
+    svg.setAttribute('aria-label',
+      'The life of a streamed photo. Zoom ' + Math.round(state.s*100) + ' percent.');
+  }
+  function r2(n){ return Math.round(n*100)/100; }
+  function r4(n){ return Math.round(n*10000)/10000; }
+
+  function clientToUser(clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    var ux = (clientX - rect.left) / rect.width  * VB_W;
+    var uy = (clientY - rect.top)  / rect.height * VB_H;
+    return { x:(ux - state.tx) / state.s, y:(uy - state.ty) / state.s };
+  }
+
+  function zoomBy(factor, clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    if(clientX == null){ clientX = rect.left + rect.width/2; }
+    if(clientY == null){ clientY = rect.top  + rect.height/2; }
+    var fx = (clientX - rect.left) / rect.width  * VB_W;
+    var fy = (clientY - rect.top)  / rect.height * VB_H;
+    var newS = clamp(state.s * factor, MIN_S, MAX_S);
+    if(newS === state.s){ return; }
+    var cx = (fx - state.tx) / state.s;
+    var cy = (fy - state.ty) / state.s;
+    state.tx = fx - cx * newS;
+    state.ty = fy - cy * newS;
+    state.s  = newS;
+    applyTransform();
+  }
+
+  function resetView(){
+    state.s = 1; state.tx = 0; state.ty = 0;
+    applyTransform();
+  }
+
+  document.getElementById('zoomIn').addEventListener('click', function(){ zoomBy(STEP); });
+  document.getElementById('zoomOut').addEventListener('click', function(){ zoomBy(1/STEP); });
+  document.getElementById('zoomReset').addEventListener('click', resetView);
+
+  svg.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? STEP : 1/STEP;
+    factor = Math.pow(factor, Math.min(1, Math.abs(e.deltaY)/100 + 0.25));
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive:false });
+
+  /* ============================================================
+     6) DRAG-TO-PAN
+     ============================================================ */
+  var panning = false, panStart = null, moved = false;
+
+  svg.classList.add('grab');
+
+  function isInteractive(target){
+    return !!(target.closest && (target.closest('g.node-g') || target.closest('g.edge-g')));
+  }
+
+  svg.addEventListener('pointerdown', function(e){
+    if(e.button !== 0) return;
+    if(isInteractive(e.target)) return;
+    panning = true; moved = false;
+    panStart = { x:e.clientX, y:e.clientY, tx:state.tx, ty:state.ty };
+    svg.classList.add('grabbing');
+    svg.classList.remove('grab');
+    hideTip();
+    try { svg.setPointerCapture(e.pointerId); } catch(_){}
+  });
+
+  svg.addEventListener('pointermove', function(e){
+    if(!panning) return;
+    var rect = svg.getBoundingClientRect();
+    var dx = (e.clientX - panStart.x) / rect.width  * VB_W;
+    var dy = (e.clientY - panStart.y) / rect.height * VB_H;
+    if(Math.abs(e.clientX-panStart.x) + Math.abs(e.clientY-panStart.y) > 3){ moved = true; }
+    state.tx = panStart.tx + dx;
+    state.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  function endPan(e){
+    if(!panning) return;
+    panning = false;
+    svg.classList.remove('grabbing');
+    svg.classList.add('grab');
+    try { svg.releasePointerCapture(e.pointerId); } catch(_){}
+  }
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+  svg.addEventListener('pointerleave', function(e){ if(panning) endPan(e); });
+
+  svg.setAttribute('tabindex','0');
+  svg.addEventListener('keydown', function(e){
+    var pan = 40;
+    if(e.key === '+' || e.key === '='){ zoomBy(STEP); e.preventDefault(); }
+    else if(e.key === '-' || e.key === '_'){ zoomBy(1/STEP); e.preventDefault(); }
+    else if(e.key === '0'){ resetView(); e.preventDefault(); }
+    else if(e.key === 'ArrowLeft'){ state.tx += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowRight'){ state.tx -= pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowUp'){ state.ty += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowDown'){ state.ty -= pan; applyTransform(); e.preventDefault(); }
+  });
+
+  applyTransform();
+
+})();
+</script>
+</body>
+</html>

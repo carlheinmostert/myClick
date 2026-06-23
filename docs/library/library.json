@@ -147,6 +147,12 @@
           "badge": "draft"
         },
         {
+          "file": "docs/diagrams/myclick-streaming-lifecycle.html",
+          "title": "myClick Streaming — the life of a streamed photo",
+          "desc": "The full lifecycle of one streamed photo (draft, post-v1.0): capture (Mode A) -> the Light Table (the encrypted on-device holding place, not in Apple Photos) -> Share (drag onto the line: strangers + sharing-off children blurred, sealed under a fresh per-blob key wrapped under the Click group key) -> the blind relay / the line (ciphertext only; the server holds no key) -> developing (view-only, drag-back = total recall) -> fixed after a cool-off (recipients may Download, recall forward-only) -> the delivery gate (member + active entitlement + receive-scope + fixed serves ciphertext; otherwise a COUNT only) -> the guardian's device (decrypt with the group key, view in the private gallery) -> Download into Apple Photos (the keep, forward-only) -> crypto-shred at the TTL window. Plus the photographer-side Download/Shred endpoints, and the two membership-change branches: rotation re-seal (re-locks in-flight blobs for remaining members) and withdrawal re-publish (own device re-blurs the child against the known face region; the server never edits a pixel). Colour axis: green = a readable photo on a device, blue = ciphertext on the relay the server cannot read, warm = a copy that has left into Apple Photos.",
+          "badge": "draft"
+        },
+        {
           "file": "docs/diagrams/myclick-build-roadmap.html",
           "title": "myClick build roadmap",
           "desc": "The risk-first v1.0 build sequence in implementation-plan spec order (Carl's decision 2026-06-18: full social stack in spec order). Three phase-bands: the camera that sees faces (Slices 1, 1.5 — built); the Click / v1.0 social foundation (Slices 2-7 — backend, crypto, Clicks + group keys, premises, Mode B, billing — next); and beyond v1.0 (Later + myClick Streaming, gated on the social foundation). Colour encodes build status."
