@@ -41,9 +41,10 @@ final class ModeBImporter {
     ///
     /// OFF THE MAIN THREAD: the heavy per-image work (recognise with `CaptureProcessor` + obscure) is pure CPU
     /// and runs on a background executor (`Task.detached(.userInitiated)`), so the camera/Light Table UI stays
-    /// responsive — you can scroll and the spinner animates — instead of freezing for the whole batch. Only the
-    /// cheap store write (`putUndecided`) and the SwiftUI mutation (`appendPersisted`) run back on the main
-    /// actor. Because we `await` the off-main work BETWEEN images and append on the main actor each time, every
+    /// responsive — you can scroll and the spinner animates — instead of freezing for the whole batch. The pocket
+    /// WRITE (`putUndecided` — three JPEG encodes + AES seal + four file writes per photo) ALSO runs off-main,
+    /// mirroring the capture path's burst-perf treatment of the same work; only the SwiftUI mutation
+    /// (`appendPersisted`) hops back to the main actor. Because we `await` the off-main work BETWEEN images and append on the main actor each time, every
     /// sealed photo lands on the Light Table the instant it finishes — the batch visibly trickles in one-by-one
     /// rather than appearing all at once at the end.
     ///
@@ -70,8 +71,8 @@ final class ModeBImporter {
                 let sealable = await Task.detached(priority: .userInitiated) {
                     Self.computeSeal(image, roster: roster, recognizer: recognizer, obscurer: obscurer)
                 }.value
-                // Cheap store write + SwiftUI append, back on the main actor (we are already main-actor here).
-                if let sealable, persist(sealable, original: image) {
+                // Store write OFF-main, then the SwiftUI append back on the main actor — see `persist`.
+                if let sealable, await persist(sealable, original: image) {
                     sealed += 1
                     // Track the last successfully sealed obscured render — the "last introduced onto the table"
                     // for the viewfinder's Light Table icon thumbnail (#329). Obscured render only, never raw.
@@ -111,17 +112,25 @@ final class ModeBImporter {
         return Sealable(render: render, faces: item.faces.map(FaceBridge.record))
     }
 
-    /// The CHEAP, main-actor half of the seal: write the obscured render + encrypted original to the pocket and
-    /// surface the frame on the open Light Table. Returns true when the photo was sealed, false when the store
-    /// write threw (the photo is dropped — still fail-closed, nothing unobscured is written). Runs on the main
-    /// actor (`LightTableSession` is `@MainActor`; the store write is cheap relative to recognition).
-    private func persist(_ sealable: Sealable, original: CGImage) -> Bool {
-        do {
-            let id = try store.putUndecided(original: original, render: sealable.render, faces: sealable.faces)
-            session.appendPersisted(id: id, render: sealable.render, faces: sealable.faces)
-            return true
-        } catch {
-            return false
-        }
+    /// Seal one computed photo: write the obscured render + encrypted original to the pocket OFF the main actor
+    /// (the write is heavy — three JPEG encodes + AES seal + four file writes per photo — so it gets the same
+    /// `Task.detached` treatment the capture path uses, ViewfinderModel ~1118), then hop back to the main actor
+    /// for the one SwiftUI mutation (`appendPersisted`). Returns true when sealed, false when the write threw
+    /// (the photo is dropped — still fail-closed, nothing unobscured is written). The `clearCaches()` defer drops
+    /// the shared CoreImage GPU caches after each write so they don't ratchet up across a large school batch.
+    private func persist(_ sealable: Sealable, original: CGImage) async -> Bool {
+        let store = self.store   // Sendable (all-immutable members); captured by value into the detached write
+        let writtenID: UUID? = await Task.detached(priority: .userInitiated) {
+            defer { sharedObscurerContext.clearCaches() }
+            do {
+                return try store.putUndecided(original: original, render: sealable.render, faces: sealable.faces)
+            } catch {
+                Self.log.error("Mode B: failed to write imported photo to the pocket — dropping it (still fail-closed; no unobscured original written)")
+                return nil
+            }
+        }.value
+        guard let id = writtenID else { return false }
+        session.appendPersisted(id: id, render: sealable.render, faces: sealable.faces)   // back on the main actor
+        return true
     }
 }

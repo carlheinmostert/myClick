@@ -1480,9 +1480,10 @@ struct LightTableView: View {
                 ProgressView()
                     .progressViewStyle(.circular)
                     .tint(.white)
-                // Clamp `done` to at least 1 once underway so the label reads "Importing 1 of M…" from the
-                // first frame rather than a momentary "0 of M".
-                Text("Importing \(max(done, 1)) of \(total)…")
+                // Until the first image finishes (the gate / roster-resolve phase, done == 0) show a neutral
+                // "Preparing…"; switch to the honest "Importing N of M…" once underway. Avoids flashing a bogus
+                // "Importing 1 of N…" during a resolve that ends up blocked.
+                Text(done == 0 ? "Preparing…" : "Importing \(done) of \(total)…")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white)
                     .monospacedDigit()
