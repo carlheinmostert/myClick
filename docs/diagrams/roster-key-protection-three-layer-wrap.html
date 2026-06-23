@@ -1,0 +1,823 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myClick — roster key protection: the three-layer wrap</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --accent:#e6b34d; --leave:#d98a5b;
+    --node:#1b212b; --node-stroke:#3a4452;
+    --flow:#5b6675; --flowhead:#8a93a1;
+    /* ===== instructive colour layer: WHERE THE DATA LIVES / ITS PROTECTION STATE ===== */
+    --ram:#5fbf8f;       /* green — IN-MEMORY plaintext (safe, never persists) */
+    --disk:#d9654f;      /* terracotta — ON-DISK ciphertext (persists) */
+    --se:#e6b34d;        /* gold — the Secure Enclave hardware boundary + key derivation (the crux) */
+    --fallback:#b78a5b;  /* warm/dim — the weaker no-Enclave branch */
+    --access:#b08ad9;    /* violet — dashed access / persistence edges */
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px;-webkit-font-smoothing:antialiased}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  h1{font-size:22px;margin:0 0 2px;font-weight:650}
+  .sub{color:var(--dim);margin:0 0 16px;max-width:1000px}
+  .sub b{color:var(--ink)} .sub .gold{color:var(--accent);font-weight:600}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .stage{position:relative}
+  svg{display:block;width:100%;height:auto}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:22px;align-items:start;margin-top:18px}
+  @media(max-width:1080px){.row{grid-template-columns:1fr}}
+  h2.h{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  td{padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  td:first-child{color:var(--dim);white-space:nowrap;padding-right:10px}
+  code{color:#cdd5e0;background:#12161c;padding:1px 4px;border-radius:4px;font-size:11px}
+  .legend li{margin:7px 0;color:var(--dim);font-size:13px}
+  .legend b{color:var(--ink)} .legend .key{color:var(--accent);font-weight:700}
+  .foot{color:var(--dim);font-size:12px;margin-top:16px;max-width:1000px}
+  .foot b{color:var(--ink)} .foot code{color:#cdd5e0;background:#12161c;padding:1px 4px;border-radius:4px;font-size:11px}
+
+  /* ===== pan/zoom control cluster ===== */
+  .zoomctl{
+    position:absolute;top:14px;right:14px;z-index:30;
+    display:flex;flex-direction:column;gap:6px;align-items:stretch;
+    background:rgba(12,14,18,.82);border:1px solid var(--node-stroke);
+    border-radius:11px;padding:6px;backdrop-filter:blur(6px);
+    box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .zoomctl button{
+    appearance:none;cursor:pointer;font:600 15px -apple-system,Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:#1b212b;border:1px solid var(--node-stroke);
+    border-radius:8px;width:34px;height:30px;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    transition:background .12s ease,border-color .12s ease}
+  .zoomctl button:hover{background:#232c39;border-color:var(--accent)}
+  .zoomctl button:active{background:#2a3543}
+  .zoomctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .zoomctl .reset{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+    width:34px;height:26px;color:var(--dim)}
+  .zoomctl .reset:hover{color:var(--ink)}
+  .zoomlevel{font:600 10px ui-monospace,Menlo,monospace;color:var(--dim);
+    text-align:center;padding:1px 0 2px;user-select:none}
+
+  /* drag affordance on the diagram surface */
+  #diagram{touch-action:none}
+  #diagram.grab{cursor:grab}
+  #diagram.grabbing{cursor:grabbing}
+
+  /* tooltip */
+  #tip{
+    position:fixed;z-index:50;max-width:360px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-title .num{display:inline-block;min-width:18px;height:18px;line-height:18px;
+    text-align:center;border-radius:50%;background:var(--accent);color:#0f1115;
+    font-weight:800;font-size:11px;margin-right:7px}
+  #tip .tt-title .num.edge{border-radius:4px}
+  #tip .tt-body{color:#cfd6df}
+  #tip.kind-ram{border-left-color:var(--ram)}
+  #tip.kind-ram .tt-title .num{background:var(--ram)}
+  #tip.kind-disk{border-left-color:var(--disk)}
+  #tip.kind-disk .tt-title .num{background:var(--disk)}
+  #tip.kind-fallback{border-left-color:var(--fallback)}
+  #tip.kind-fallback .tt-title .num{background:var(--fallback)}
+
+  /* svg interactive affordance */
+  .hit{cursor:default}
+  g.node-g{cursor:default}
+  g.node-g:hover .node-bg{stroke:var(--accent)}
+</style>
+</head>
+<body>
+  <h2 class="sr-only">This diagram explains how myClick protects its on-disk face-recognition roster, the biometric, with three nested layers of encryption bound to the device's Secure Enclave. Layer one is the roster of face embeddings, whose plaintext exists in memory only and is sealed to disk with AES-256-GCM authenticated encryption under a roster key. Layer two is that roster key, a random 256-bit symmetric key, which is itself wrapped with AES-256-GCM under a wrapping key so its bare bytes never sit at rest. Layer three is the wrapping key, 32 bytes derived inside the Secure Enclave from a non-extractable P-256 key by self-ECDH key-agreement followed by HKDF-SHA256 with the salt camera dot myclick dot roster-key-wrap. The Secure Enclave private scalar never leaves the chip, so only this device's Enclave can reproduce the wrapping key. The wrapped blob is stored in the Keychain as a generic-password item accessible only while the device is unlocked and never riding out in a backup. Where no Secure Enclave is present, the simulator or pre-A14 hardware, an explicit loud branch stores the bare roster key behind the same device-only accessibility, weaker but never silent. Colour marks where data lives: green is in-memory plaintext that never persists, terracotta is on-disk ciphertext that persists, and gold marks the Secure Enclave boundary and the key derivation; numbering and shape carry the diagram with no colour at all. The diagram can be zoomed, panned by dragging, and reset; every step carries a round number, every solid flow edge a square F badge, and every dashed access edge a square A badge.</h2>
+
+  <h1>Roster key protection — the three-layer wrap</h1>
+  <p class="sub">How myClick protects the on-disk face-recognition roster (the biometric). Colour marks <b>where the data lives</b>: <b style="color:var(--ram)">green = in-memory plaintext</b> (safe, never persists), <b style="color:var(--disk)">terracotta = on-disk ciphertext</b> (persists), <b style="color:var(--se)">gold = the Secure Enclave boundary + the key derivation</b> (the crux), <b style="color:var(--fallback)">warm = the weaker no-Enclave fallback</b>. Three nested layers: the <b>roster (1–2)</b> is sealed under the <b>roster key (3–4)</b>, which is wrapped under the <b>wrapping key (5)</b>, which is <b>derived inside the chip (6–7)</b>. Numbers and the solid-vs-dashed lines carry the diagram on their own — colour just reinforces it. Hover any node or edge for the detail; zoom with the controls top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
+
+  <div class="card stage">
+    <!-- ===== floating zoom / pan controls ===== -->
+    <div class="zoomctl" role="group" aria-label="Diagram zoom and pan controls">
+      <button id="zoomIn"  type="button" aria-label="Zoom in"  title="Zoom in">+</button>
+      <div class="zoomlevel" id="zoomLevel" aria-hidden="true">100%</div>
+      <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
+    </div>
+
+    <svg id="diagram" viewBox="0 0 1200 1000" role="img"
+         aria-label="Numbered three-layer roster-key-protection diagram: the roster sealed under the roster key, wrapped under a wrapping key derived inside the Secure Enclave by self-ECDH and HKDF, persisted device-only in the Keychain, with an explicit no-Enclave fallback. Zoomable and pannable.">
+      <defs>
+        <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
+        <marker id="ramhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5fbf8f"/></marker>
+        <marker id="diskhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#d9654f"/></marker>
+        <marker id="sehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#e6b34d"/></marker>
+        <marker id="acchead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#b08ad9"/></marker>
+      </defs>
+      <style>
+        .node-bg{fill:#1b212b;stroke:#3a4452;stroke-width:1.4}
+        .t{fill:#e7ebf0;font:600 13.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .ts{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .tcode{fill:#cdd5e0;font:10.5px ui-monospace,Menlo,monospace}
+
+        /* ===== INSTRUCTIVE COLOUR LAYER — node tints =====
+           Colour REINFORCES the numbers/shape/labels; the diagram still
+           parses with zero colour (numbering + solid-vs-dashed carry it). */
+        .ram-bg{stroke:var(--ram);stroke-width:1.9}        /* in-memory plaintext (safe) */
+        .disk-bg{stroke:var(--disk);stroke-width:1.9}      /* on-disk ciphertext (persists) */
+        .se-bg{stroke:var(--se);stroke-width:2}            /* the Secure Enclave key + derivation */
+        .fallback-bg{fill:#241c12;stroke:var(--fallback);stroke-width:1.7;stroke-dasharray:6 4}
+        .callout-bg{fill:#241f12;stroke:var(--se);stroke-width:2}
+        /* keep node hover affordance meaningful regardless of base tint */
+        g.node-g:hover .ram-bg{stroke:var(--ram)}
+        g.node-g:hover .disk-bg{stroke:var(--disk)}
+        g.node-g:hover .se-bg,
+        g.node-g:hover .callout-bg{stroke:var(--se)}
+        g.node-g:hover .fallback-bg{stroke:var(--fallback)}
+
+        /* the Secure Enclave hardware boundary region (drawn behind the SE nodes) */
+        .se-zone{fill:rgba(230,179,77,.06);stroke:var(--se);stroke-width:1.6;stroke-dasharray:9 5;rx:14}
+        .se-zone-lbl{fill:#e6b34d;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.1em}
+
+        /* flow + access edge base styles */
+        .fl{stroke:#5b6675;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
+        .ac{stroke:#b08ad9;stroke-width:1.5;stroke-dasharray:5 4;fill:none;stroke-linejoin:round}
+        /* ===== INSTRUCTIVE COLOUR LAYER — edge tints (override the base .fl stroke) ===== */
+        .fl.ram{stroke:var(--ram);stroke-width:2}
+        .fl.disk{stroke:var(--disk);stroke-width:2}
+        .fl.se{stroke:var(--se);stroke-width:2}
+
+        .edgelbl{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .nd{fill:#c5a6e6;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .badge{fill:#e6b34d}
+        .badge-ram{fill:#5fbf8f}
+        .badge-disk{fill:#d9654f}
+        .badge-fallback{fill:#b78a5b}
+        .bt{fill:#0f1115;font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
+        .sectlbl{fill:#6f7886;font:700 10px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.12em}
+        /* connector reference badges (square, to read distinctly from round step badges) */
+        .ebadge-bg{fill:#0f1115;stroke-width:1.3}
+        .ebadge-flow{stroke:#8a93a1}
+        .ebadge-acc{stroke:#b08ad9}
+        .ebt{font:800 10px ui-monospace,Menlo,monospace}
+        .ebt-flow{fill:#c4ccd8}
+        .ebt-acc{fill:#d9c1ef}
+        g.edge-g{cursor:default}
+        g.edge-g:focus{outline:none}
+        g.edge-g:focus-visible .ebadge-bg{stroke:var(--accent);stroke-width:2}
+      </style>
+
+      <!-- ============================================================
+           VIEWPORT: every diagram element lives inside this single <g>.
+           Pan/zoom is applied as transform="translate(tx,ty) scale(s)"
+           on #viewport — the layout never changes, only the transform.
+           ============================================================ -->
+      <g id="viewport">
+
+      <!-- ================= section labels ================= -->
+      <text class="sectlbl" x="300" y="22" text-anchor="middle">THE THREE-LAYER WRAP</text>
+      <text class="sectlbl" x="900" y="22" text-anchor="middle">SECURE ENCLAVE · DERIVATION · PERSISTENCE</text>
+
+      <!-- ================= Secure Enclave hardware-boundary REGION (behind its nodes) ================= -->
+      <rect class="se-zone" x="690" y="300" width="430" height="320" rx="14"/>
+      <text class="se-zone-lbl" x="900" y="326" text-anchor="middle">SECURE ENCLAVE — tamper-resistant hardware · the private scalar NEVER leaves the chip</text>
+
+      <!-- ================= SOLID FLOW EDGES (orthogonal) ================= -->
+      <!-- L1 plaintext (1) -> L1 ciphertext on disk (2): the AES-GCM seal -->
+      <path class="fl disk flowedge" data-edge="F1" data-tip="F1" d="M300,150 L300,182" marker-end="url(#diskhead)"/>
+      <!-- roster key (3) seals layer 1: from key down-left into the seal step (1->2 boundary) -->
+      <path class="fl ram flowedge" data-edge="F2" data-tip="F2" d="M300,330 L300,300 L460,300 L460,212 L420,212" marker-end="url(#ramhead)"/>
+      <!-- roster key plaintext (3) -> wrapped roster-key blob (4): the AES-GCM wrap -->
+      <path class="fl disk flowedge" data-edge="F3" data-tip="F3" d="M300,400 L300,432" marker-end="url(#diskhead)"/>
+      <!-- wrapping key (5) wraps layer 2: from wrapping key up-left into the wrap step (3->4 boundary) -->
+      <path class="fl se flowedge" data-edge="F4" data-tip="F4" d="M300,560 L300,540 L470,540 L470,462 L420,462" marker-end="url(#sehead)"/>
+      <!-- derivation (6) -> wrapping key (5) -->
+      <path class="fl se flowedge" data-edge="F5" data-tip="F5" d="M620,640 L300,640 L300,608" marker-end="url(#sehead)"/>
+      <!-- SE P-256 key (7) -> derivation (6) -->
+      <path class="fl se flowedge" data-edge="F6" data-tip="F6" d="M820,470 L820,576" marker-end="url(#sehead)"/>
+
+      <!-- wrapped blob (4) -> Keychain persistence (9): routed down the clear left corridor, AROUND the wrapping key (5) -->
+      <path class="fl disk flowedge" data-edge="F7" data-tip="F7" d="M300,488 L90,488 L90,862 L120,862" marker-end="url(#diskhead)"/>
+
+      <!-- ================= NODES — left spine: the three layers ================= -->
+
+      <!-- 1 LAYER 1 (innermost): the roster plaintext (in-memory, GREEN) -->
+      <g class="node-g" data-tip="t1" data-kind="ram">
+        <rect class="node-bg ram-bg" x="120" y="84" width="360" height="66" rx="9"/>
+        <text class="t" x="312" y="110" text-anchor="middle">LAYER 1 · the roster = face embeddings</text>
+        <text class="ts" x="312" y="129" text-anchor="middle">the biometric · PLAINTEXT exists IN MEMORY ONLY</text>
+        <circle class="badge-ram" cx="138" cy="105" r="11"/><text class="bt" x="138" y="109" text-anchor="middle">1</text>
+      </g>
+
+      <!-- 2 LAYER 1 sealed: AES-256-GCM ciphertext on disk (RED) -->
+      <g class="node-g" data-tip="t2" data-kind="disk">
+        <rect class="node-bg disk-bg" x="120" y="182" width="360" height="66" rx="9"/>
+        <text class="t" x="312" y="208" text-anchor="middle">roster CIPHERTEXT on disk</text>
+        <text class="ts" x="312" y="227" text-anchor="middle">AES-256-GCM under the roster key · what touches disk</text>
+        <circle class="badge-disk" cx="138" cy="203" r="11"/><text class="bt" x="138" y="207" text-anchor="middle">2</text>
+      </g>
+
+      <!-- 3 LAYER 2: the roster key, random 256-bit (in-use, GREEN) -->
+      <g class="node-g" data-tip="t3" data-kind="ram">
+        <rect class="node-bg ram-bg" x="120" y="334" width="360" height="66" rx="9"/>
+        <text class="t" x="312" y="360" text-anchor="middle">LAYER 2 · roster key — random 256-bit</text>
+        <text class="ts" x="312" y="379" text-anchor="middle">seals layer 1 · the bare key never persists in the clear</text>
+        <circle class="badge-ram" cx="138" cy="355" r="11"/><text class="bt" x="138" y="359" text-anchor="middle">3</text>
+      </g>
+
+      <!-- 4 LAYER 2 wrapped: AES-256-GCM-wrapped roster-key blob on disk (RED) -->
+      <g class="node-g" data-tip="t4" data-kind="disk">
+        <rect class="node-bg disk-bg" x="120" y="432" width="360" height="56" rx="9"/>
+        <text class="t" x="312" y="456" text-anchor="middle">wrapped roster-key blob</text>
+        <text class="ts" x="312" y="475" text-anchor="middle">AES-256-GCM under the wrapping key · persists</text>
+        <circle class="badge-disk" cx="138" cy="453" r="11"/><text class="bt" x="138" y="457" text-anchor="middle">4</text>
+      </g>
+
+      <!-- 5 LAYER 3: the wrapping key, 32 bytes (derived, GOLD) -->
+      <g class="node-g" data-tip="t5" data-kind="se">
+        <rect class="node-bg se-bg" x="120" y="552" width="360" height="56" rx="9"/>
+        <text class="t" x="312" y="576" text-anchor="middle">LAYER 3 · wrapping key (32 bytes)</text>
+        <text class="ts" x="312" y="595" text-anchor="middle">wraps layer 2 · derived inside the Secure Enclave</text>
+        <circle class="badge" cx="138" cy="573" r="11"/><text class="bt" x="138" y="577" text-anchor="middle">5</text>
+      </g>
+
+      <!-- ================= SE-zone nodes: derivation + SE key ================= -->
+
+      <!-- 6 derivation: self-ECDH -> HKDF-SHA256 (GOLD, inside SE zone) -->
+      <g class="node-g" data-tip="t6" data-kind="se">
+        <rect class="node-bg se-bg" x="700" y="576" width="400" height="64" rx="9"/>
+        <text class="t" x="900" y="600" text-anchor="middle">derive: self-ECDH → HKDF-SHA256</text>
+        <text class="tcode" x="900" y="619" text-anchor="middle">salt = camera.myclick.roster-key-wrap · 32-byte out</text>
+        <circle class="badge" cx="718" cy="597" r="11"/><text class="bt" x="718" y="601" text-anchor="middle">6</text>
+      </g>
+
+      <!-- 7 SE P-256 key (GOLD, inside SE zone) -->
+      <g class="node-g" data-tip="t7" data-kind="se">
+        <rect class="node-bg se-bg" x="700" y="408" width="240" height="62" rx="9"/>
+        <text class="t" x="820" y="432" text-anchor="middle">SE P-256 key</text>
+        <text class="ts" x="820" y="451" text-anchor="middle">non-extractable private scalar</text>
+        <circle class="badge" cx="718" cy="429" r="11"/><text class="bt" x="718" y="433" text-anchor="middle">7</text>
+      </g>
+
+      <!-- 8 self-ECDH callout (prominent annotation, GOLD) -->
+      <g class="node-g" data-tip="t8" data-kind="se">
+        <rect class="callout-bg" x="960" y="360" width="200" height="118" rx="11"/>
+        <text class="t" x="1060" y="386" text-anchor="middle">self-ECDH</text>
+        <text class="ts" x="1060" y="405" text-anchor="middle">a handshake with</text>
+        <text class="ts" x="1060" y="421" text-anchor="middle">its OWN public key</text>
+        <text class="ts" x="1060" y="443" text-anchor="middle" fill="#e0c887">looks unusual —</text>
+        <text class="ts" x="1060" y="459" text-anchor="middle" fill="#e0c887">is SAFE (ADR-0013)</text>
+        <circle class="badge" cx="978" cy="381" r="11"/><text class="bt" x="978" y="385" text-anchor="middle">8</text>
+      </g>
+      <!-- dashed access tie from the SE key (7) to the callout (8) -->
+      <path class="ac accedge" data-edge="A1" data-tip="A1" d="M940,439 L1060,439 L1060,478" marker-end="url(#acchead)"/>
+
+      <!-- ================= persistence + fallback (bottom) ================= -->
+
+      <!-- 9 Keychain persistence (RED on disk, device-only) -->
+      <g class="node-g" data-tip="t9" data-kind="disk">
+        <rect class="node-bg disk-bg" x="120" y="820" width="440" height="84" rx="9"/>
+        <text class="t" x="340" y="845" text-anchor="middle">Keychain · generic-password item</text>
+        <text class="tcode" x="340" y="864" text-anchor="middle">kSecAttrAccessibleWhenUnlockedThisDeviceOnly</text>
+        <text class="ts" x="340" y="882" text-anchor="middle">blob = [SE key dataRepresentation][wrapped roster key]</text>
+        <text class="ts" x="340" y="898" text-anchor="middle">4-byte LE length prefix · idempotent (delete-then-add)</text>
+        <circle class="badge-disk" cx="138" cy="841" r="11"/><text class="bt" x="138" y="845" text-anchor="middle">9</text>
+      </g>
+
+      <!-- 10 fallback: no Enclave (warm/dim, explicit branch) -->
+      <g class="node-g" data-tip="t10" data-kind="fallback">
+        <rect class="fallback-bg" x="700" y="820" width="400" height="84" rx="9"/>
+        <text class="t" x="900" y="845" text-anchor="middle">FALLBACK · no Secure Enclave</text>
+        <text class="tcode" x="900" y="864" text-anchor="middle">SecureEnclave.isAvailable == false</text>
+        <text class="ts" x="900" y="882" text-anchor="middle">store the BARE roster key · same device-only accessibility</text>
+        <text class="ts" x="900" y="898" text-anchor="middle">weaker (no hardware binding) · explicit, NOT silent</text>
+        <circle class="badge-fallback" cx="718" cy="841" r="11"/><text class="bt" x="718" y="845" text-anchor="middle">10</text>
+      </g>
+
+      <!-- dashed access: Keychain (9) <- fallback branch (10): the OR-store relationship -->
+      <path class="ac accedge" data-edge="A2" data-tip="A2" d="M700,862 L560,862" marker-end="url(#acchead)"/>
+      <text class="nd" x="630" y="852" text-anchor="middle">either / or</text>
+
+      <!-- dashed access: roster key (3) re-derived only on this device — tie from derivation region label -->
+      <path class="ac accedge" data-edge="A3" data-tip="A3" d="M700,608 L600,608 L600,366 L480,366" marker-end="url(#acchead)"/>
+      <text class="nd" x="624" y="486" text-anchor="middle" transform="rotate(90 624 486)">re-derived on unlock (this device)</text>
+
+      <!-- edge labels -->
+      <text class="edgelbl" x="360" y="172" text-anchor="middle">seal (AES-GCM)</text>
+      <text class="edgelbl" x="360" y="422" text-anchor="middle">wrap (AES-GCM)</text>
+      <text class="edgelbl" x="240" y="660" text-anchor="middle">produces the wrapping key</text>
+      <text class="edgelbl" x="868" y="528" text-anchor="middle">feeds derivation</text>
+      <text class="edgelbl" x="232" y="660" text-anchor="end"></text>
+
+      <!-- connector reference badges are injected here by script, inside #viewport -->
+      <g id="edgeBadges"></g>
+
+      </g><!-- /#viewport -->
+    </svg>
+  </div>
+
+  <!-- ===================== READ + FACTS PANELS ===================== -->
+  <div class="row">
+    <div class="card legend">
+      <h2 class="h">What the colours mean</h2>
+      <ul style="padding-left:18px;margin:0 0 14px">
+        <li><b style="color:var(--ram)">Green = in-memory plaintext.</b> Nodes 1 (the roster of face embeddings) and 3 (the roster key in use). Safe: it exists in RAM only and NEVER persists in the clear.</li>
+        <li><b style="color:var(--disk)">Terracotta = on-disk ciphertext.</b> Nodes 2 (the AES-256-GCM-sealed roster), 4 (the wrapped roster-key blob) and 9 (the Keychain item). This is what actually touches disk — all of it encrypted.</li>
+        <li><b style="color:var(--se)">Gold = the Secure Enclave + the key derivation.</b> Nodes 5, 6, 7, 8 — the crux. The wrapping key is derived inside the chip from a non-extractable P-256 key, so only THIS device can reproduce it.</li>
+        <li><b style="color:var(--fallback)">Warm + dashed = the no-Enclave fallback.</b> Node 10: where there is no Secure Enclave, the bare roster key is stored device-only. Weaker, and an explicit branch — never a silent fallback.</li>
+        <li><b>Greyscale-safe:</b> colour only reinforces — the numbers (1–10) and the solid-vs-dashed lines carry the whole diagram with no colour at all.</li>
+      </ul>
+      <h2 class="h">How to read it</h2>
+      <ul style="padding-left:18px;margin:0">
+        <li><b>Three nested layers:</b> the roster (1–2) is sealed under the roster key (3–4), which is wrapped under the wrapping key (5), which is derived inside the Enclave (6–7). Work inward to outward.</li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge; <span style="color:var(--access);font-weight:700">A#</span> = a dashed access edge. Round number = a step; square <span class="key">F</span>/<span style="color:var(--access);font-weight:700">A</span> = an edge.</li>
+        <li><b>The dashed gold box</b> is the Secure Enclave hardware boundary — inside the chip vs outside.</li>
+        <li><b>self-ECDH (8)</b> is the unusual-but-safe bit: the Enclave key does Elliptic-Curve Diffie-Hellman with its own public key. Hover it for why that is sound.</li>
+        <li><b>Pan &amp; zoom:</b> use the +/− buttons or scroll / pinch to zoom; drag the background to pan; <b>Reset</b> restores the default view.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2 class="h">The facts (from RosterCryptoKey.swift)</h2>
+      <table>
+        <tr><td>Roster seal</td><td>AES-256-GCM under the roster key</td></tr>
+        <tr><td>Roster key</td><td>random 256-bit symmetric</td></tr>
+        <tr><td>Wrap</td><td>AES-256-GCM under the wrapping key</td></tr>
+        <tr><td>Wrapping key</td><td>self-ECDH → HKDF-SHA256, 32 bytes</td></tr>
+        <tr><td>HKDF salt</td><td><code>camera.myclick.roster-key-wrap</code></td></tr>
+        <tr><td>SE key</td><td>P-256, non-extractable scalar</td></tr>
+        <tr><td>Blob layout</td><td><code>[SE key dataRepresentation][wrapped roster key]</code>, 4-byte LE length prefix</td></tr>
+        <tr><td>Accessibility</td><td><code>…WhenUnlockedThisDeviceOnly</code></td></tr>
+        <tr><td>Write</td><td>idempotent (delete-then-add)</td></tr>
+        <tr><td>Fallback</td><td>bare key, device-only (no Enclave)</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <p class="foot"><b>Why self-ECDH is sound.</b> CryptoKit's Secure Enclave surface offers only KeyAgreement and Signing — there is no "encrypt directly with the Secure Enclave key" primitive, because the private scalar never leaves the chip. So the code derives a symmetric wrapping key by having the non-extractable Enclave P-256 key do an Elliptic-Curve Diffie-Hellman key-agreement with its <b>own</b> public key (self-ECDH), then runs the raw shared secret — an elliptic-curve point coordinate — through <b>HKDF-SHA256</b> with the domain-separated salt <code>camera.myclick.roster-key-wrap</code> to a 32-byte key. It looks unusual but is safe: the security rests entirely on the <b>non-extractability of the private scalar</b> (an attacker holding the stored blob has the public key, not the private scalar, and ECDH needs the private scalar), and HKDF turns the raw shared secret into a proper uniformly-pseudorandom 256-bit key while domain-separating this use from any other. See <b>ADR-0013</b> and <b>PROTOCOL.md §7.4</b>.</p>
+
+  <div id="tip" role="tooltip" aria-hidden="true"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ============================================================
+     1) TOOLTIP CONTENT — every tooltip is self-contained:
+        each acronym is expanded inline the first time it appears
+        within that tooltip.
+     ============================================================ */
+  var TIPS = {
+    t1: { n:"1", title:"Layer 1 — the roster (the biometric)", kind:"ram", body:
+      "The roster is the recognition set: the face embeddings that ARE the biometric. This is the protected payload at the very centre of the wrap. Its PLAINTEXT exists IN MEMORY ONLY — it is never written to disk in the clear. What actually touches disk is the ciphertext in step 2. Colour: GREEN marks in-memory plaintext that is safe because it never persists." },
+
+    t2: { n:"2", title:"Layer 1 sealed — roster ciphertext on disk", kind:"disk", body:
+      "The roster is sealed at rest with AES-256-GCM (Advanced Encryption Standard, 256-bit, Galois/Counter Mode — authenticated encryption, so tampering is detected) under the roster key (step 3). THIS ciphertext is what touches disk — never the plaintext. Colour: TERRACOTTA marks on-disk ciphertext that persists. To read the roster you must first have the roster key, which is itself protected by the next two layers." },
+
+    t3: { n:"3", title:"Layer 2 — the roster key (random 256-bit)", kind:"ram", body:
+      "A random 256-bit symmetric key, generated on first use. It SEALS layer 1 (it is the key for the AES-256-GCM — Advanced Encryption Standard, 256-bit, Galois/Counter Mode — seal in step 2). In use, the key lives in memory (GREEN). The bare roster key NEVER persists in the clear: before it is stored it is itself wrapped — see step 4. On every unlock it is re-derived/unwrapped on THIS device only." },
+
+    t4: { n:"4", title:"Layer 2 wrapped — the roster-key blob on disk", kind:"disk", body:
+      "The roster key is itself WRAPPED with AES-256-GCM (Advanced Encryption Standard, 256-bit, Galois/Counter Mode — authenticated encryption) under the wrapping key (step 5). This wrapped blob is what persists (TERRACOTTA, on disk) — the bare roster key is never at rest. So an attacker holding this blob cannot get the roster key without first reproducing the wrapping key, which needs this device's Secure Enclave (Secure Enclave — a tamper-resistant hardware key store on Apple chips)." },
+
+    t5: { n:"5", title:"Layer 3 — the wrapping key (32 bytes)", kind:"se", body:
+      "The outermost layer: a 32-byte symmetric key that WRAPS layer 2 (it is the key for the AES-256-GCM — Advanced Encryption Standard, 256-bit, Galois/Counter Mode — wrap in step 4). It is not stored anywhere — it is DERIVED inside the Secure Enclave (Secure Enclave — a tamper-resistant hardware key store on Apple chips) from a non-extractable P-256 (a 256-bit elliptic curve) key via self-ECDH then HKDF (steps 6–7), and re-derived on every unlock. Because the derivation needs the Enclave's private scalar, only THIS device can reproduce it." },
+
+    t6: { n:"6", title:"Derive: self-ECDH → HKDF-SHA256", kind:"se", body:
+      "How the wrapping key is produced, inside the chip. The Secure Enclave (Secure Enclave — a tamper-resistant hardware key store on Apple chips) P-256 (a 256-bit elliptic curve) key does ECDH (Elliptic-Curve Diffie-Hellman key-agreement) with its OWN public key (self-ECDH), producing a raw shared secret. That secret — an elliptic-curve point coordinate, not yet a proper key — is run through HKDF-SHA256 (HMAC-based Key Derivation Function over SHA-256) with the fixed salt camera.myclick.roster-key-wrap to a 32-byte output: the wrapping key. The salt domain-separates this use. See ADR-0013 and PROTOCOL.md §7.4." },
+
+    t7: { n:"7", title:"Secure Enclave P-256 key", kind:"se", body:
+      "A non-extractable P-256 (a 256-bit elliptic curve) key generated inside the Secure Enclave (Secure Enclave — a tamper-resistant hardware key store on Apple chips). Its PRIVATE SCALAR NEVER LEAVES THE CHIP — there is no API that yields its bytes, by hardware design. The ECDH (Elliptic-Curve Diffie-Hellman key-agreement) runs inside the Enclave. This is the hardware binding: because reproducing the wrapping key needs this scalar, only THIS device's Enclave can unwrap the roster key. Its public dataRepresentation is stored alongside the wrapped blob so the key can be reconstructed for the next agreement." },
+
+    t8: { n:"8", title:"self-ECDH — a handshake with itself (safe)", kind:"se", body:
+      "The unusual-but-safe bit. The Enclave key does ECDH (Elliptic-Curve Diffie-Hellman key-agreement) with its OWN public key — a key shaking hands with itself. WHY: CryptoKit's Secure Enclave (Secure Enclave — a tamper-resistant hardware key store on Apple chips) API offers only KeyAgreement and Signing — there is NO direct 'encrypt with the Secure Enclave key' primitive, because the private scalar never leaves the chip. self-ECDH is the accepted workaround to derive a symmetric key from a non-extractable Enclave key. It LOOKS unusual but is SAFE: security rests on the non-extractable private scalar (an attacker has only the public key, and ECDH needs the private scalar); HKDF-SHA256 (HMAC-based Key Derivation Function over SHA-256) with a domain-separated salt turns the raw ECDH shared secret — an elliptic-curve point coordinate — into a proper pseudorandom 256-bit key. See ADR-0013 and PROTOCOL.md §7.4." },
+
+    t9: { n:"9", title:"Keychain — generic-password item (device-only)", kind:"disk", body:
+      "Where the wrapped key persists, on disk (TERRACOTTA). The blob is stored in the Keychain (Keychain — Apple's secure on-device credential store) as a generic-password item with kSecAttrAccessibleWhenUnlockedThisDeviceOnly: readable ONLY while the device is unlocked, and it NEVER rides out in an iCloud/iTunes backup. Stored blob layout = [SE key dataRepresentation][AES-GCM-wrapped roster key], with a 4-byte little-endian length prefix delimiting the two halves. The write is idempotent (delete-then-add) — no exception-driven control flow." },
+
+    t10:{ n:"10", title:"Fallback — no Secure Enclave (explicit branch)", kind:"fallback", body:
+      "An EXPLICIT branch, not a silent fallback. Where the Secure Enclave (Secure Enclave — a tamper-resistant hardware key store on Apple chips) is absent — the iOS simulator or pre-A14 hardware, SecureEnclave.isAvailable == false — the BARE roster key is stored behind the SAME device-only accessibility (kSecAttrAccessibleWhenUnlockedThisDeviceOnly). This is WEAKER: it loses the hardware binding, so a Keychain compromise yields the roster key directly. It is used only as the fallback, and is loud, not silent — consistent with myClick's 'no silent fallbacks' rule." },
+
+    /* ---- connector reference edges: solid flow F#, dashed access A# ---- */
+    F1: { n:"F1", edge:true, title:"flow F1 · seal layer 1", body:
+      "Solid flow edge. The roster plaintext is sealed to disk with AES-256-GCM (Advanced Encryption Standard, 256-bit, Galois/Counter Mode — authenticated encryption) under the roster key — producing the on-disk ciphertext (step 2)." },
+    F2: { n:"F2", edge:true, title:"flow F2 · roster key seals layer 1", body:
+      "Solid flow edge. The roster key (step 3) is the key used for the AES-256-GCM (Advanced Encryption Standard, 256-bit, Galois/Counter Mode) seal of layer 1." },
+    F3: { n:"F3", edge:true, title:"flow F3 · wrap the roster key", body:
+      "Solid flow edge. The roster key is itself wrapped with AES-256-GCM (Advanced Encryption Standard, 256-bit, Galois/Counter Mode) under the wrapping key — producing the wrapped blob (step 4) that actually persists." },
+    F4: { n:"F4", edge:true, title:"flow F4 · wrapping key wraps layer 2", body:
+      "Solid flow edge. The wrapping key (step 5) is the key used for the AES-256-GCM (Advanced Encryption Standard, 256-bit, Galois/Counter Mode) wrap of the roster key." },
+    F5: { n:"F5", edge:true, title:"flow F5 · derivation produces the wrapping key", body:
+      "Solid flow edge. The self-ECDH (Elliptic-Curve Diffie-Hellman key-agreement) → HKDF-SHA256 (HMAC-based Key Derivation Function over SHA-256) derivation (step 6) outputs the 32-byte wrapping key (step 5)." },
+    F6: { n:"F6", edge:true, title:"flow F6 · SE key feeds the derivation", body:
+      "Solid flow edge. The non-extractable Secure Enclave (Secure Enclave — a tamper-resistant hardware key store on Apple chips) P-256 (a 256-bit elliptic curve) key (step 7) is the input to the self-ECDH (Elliptic-Curve Diffie-Hellman key-agreement) derivation." },
+    F7: { n:"F7", edge:true, title:"flow F7 · wrapped blob → Keychain", body:
+      "Solid flow edge. The wrapped roster-key blob (step 4) is persisted into the Keychain (Keychain — Apple's secure on-device credential store) item (step 9), device-only." },
+
+    A1: { n:"A1", edge:true, title:"access A1 · self-ECDH annotates the SE key", body:
+      "Dashed access edge. The self-ECDH (Elliptic-Curve Diffie-Hellman key-agreement) callout (step 8) describes how the Secure Enclave (Secure Enclave — a tamper-resistant hardware key store on Apple chips) key (step 7) agrees with its own public key." },
+    A2: { n:"A2", edge:true, title:"access A2 · either / or store", body:
+      "Dashed access edge. The fallback (step 10) and the wrapped-key store (step 9) are the two mutually-exclusive branches: the wrapped blob on Secure-Enclave hardware, OR the bare key where there is no Enclave. Same Keychain (Keychain — Apple's secure on-device credential store) item, same device-only accessibility." },
+    A3: { n:"A3", edge:true, title:"access A3 · re-derived on this device only", body:
+      "Dashed access edge. The wrapping key — and therefore the unwrapped roster key (step 3) — is re-derived on every unlock, and only THIS device's Secure Enclave (Secure Enclave — a tamper-resistant hardware key store on Apple chips) can reproduce it, because ECDH (Elliptic-Curve Diffie-Hellman key-agreement) needs the non-extractable private scalar." }
+  };
+
+  /* ============================================================
+     2) HOVER TOOLTIP SYSTEM — positioned HTML div (not SVG <title>)
+        The tooltip reads screen-space cursor coordinates
+        (evt.clientX/Y) and getBoundingClientRect(), which already
+        reflect the viewport transform — so hover detection and
+        placement stay correct at any zoom or pan.
+     ============================================================ */
+  var tip = document.getElementById('tip');
+  var current = null;
+
+  function showTip(key, evt){
+    var data = TIPS[key];
+    if(!data){ return; }
+    var numClass = 'num' + (data.edge ? ' edge' : '');
+    var numHtml = data.n ? '<span class="'+numClass+'">'+escapeHtml(data.n)+'</span>' : '';
+    var kindCls = data.kind === 'ram' ? ' kind-ram' : (data.kind === 'disk' ? ' kind-disk' : (data.kind === 'fallback' ? ' kind-fallback' : ''));
+    tip.className = 'show' + kindCls;
+    tip.innerHTML =
+      '<div class="tt-title">'+numHtml+escapeHtml(data.title)+'</div>'+
+      '<div class="tt-body">'+escapeHtml(data.body)+'</div>';
+    tip.setAttribute('aria-hidden','false');
+    positionTip(evt);
+  }
+  function hideTip(){
+    tip.className = '';
+    tip.setAttribute('aria-hidden','true');
+    current = null;
+  }
+  function positionTip(evt){
+    var pad = 16;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = evt.clientX + 18;
+    var y = evt.clientY + 18;
+    if(x + tw + pad > window.innerWidth){ x = evt.clientX - tw - 18; }
+    if(x < pad){ x = pad; }
+    if(y + th + pad > window.innerHeight){ y = evt.clientY - th - 18; }
+    if(y < pad){ y = pad; }
+    tip.style.left = x + 'px';
+    tip.style.top  = y + 'px';
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+
+  // Shared wiring for any element that carries a data-tip key (nodes + edges + badges).
+  function wireTip(el, key, role){
+    el.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
+    el.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
+    el.addEventListener('mouseleave', hideTip);
+    el.setAttribute('tabindex','0');
+    el.setAttribute('role', role || 'img');
+    var d = TIPS[key];
+    if(d){ el.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
+    el.addEventListener('focus', function(){
+      var r = el.getBoundingClientRect();
+      showTip(key, { clientX:r.left + r.width/2, clientY:r.top + r.height/2 });
+    });
+    el.addEventListener('blur', hideTip);
+  }
+
+  var groups = document.querySelectorAll('#diagram g.node-g');
+  Array.prototype.forEach.call(groups, function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
+  });
+
+  /* ============================================================
+     3) CONNECTOR REFERENCE BADGES
+        Every routed connector (solid flow F#, dashed access A#)
+        gets a small SQUARE badge at a clear point on the path so it
+        reads distinctly from the ROUND step badges 1–10.
+        Computed from the ORIGINAL path geometry, BEFORE the
+        line-jump pass rebuilds the "d" — and injected inside
+        #viewport so badges pan/zoom with everything else.
+     ============================================================ */
+  var svg = document.getElementById('diagram');
+  var badgeLayer = document.getElementById('edgeBadges');
+
+  // Parse a path "d" made only of M/L commands into a list of points.
+  function parsePts(d){
+    var pts = [];
+    var re = /([ML])\s*(-?\d+(?:\.\d+)?)[ ,]+(-?\d+(?:\.\d+)?)/g, m;
+    while((m = re.exec(d))){ pts.push({x:parseFloat(m[2]), y:parseFloat(m[3])}); }
+    return pts;
+  }
+  // Build axis-aligned segments from a point list.
+  function segsOf(pts){
+    var segs = [];
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      if(Math.abs(a.x-b.x) < 0.01 || Math.abs(a.y-b.y) < 0.01){
+        segs.push({a:a, b:b,
+          horiz: Math.abs(a.y-b.y) < 0.01,
+          vert:  Math.abs(a.x-b.x) < 0.01});
+      }
+    }
+    return segs;
+  }
+
+  // Choose a badge anchor: the midpoint of the LONGEST segment of the path,
+  // nudged off the exact centre when that midpoint risks a line-jump arc.
+  function badgeAnchor(pts){
+    var segs = segsOf(pts);
+    if(!segs.length){
+      // fall back to the geometric midpoint of the first→last point
+      var a0 = pts[0], b0 = pts[pts.length-1];
+      return { x:(a0.x+b0.x)/2, y:(a0.y+b0.y)/2 };
+    }
+    // longest segment
+    var best = segs[0], bestLen = -1;
+    segs.forEach(function(s){
+      var len = s.horiz ? Math.abs(s.b.x-s.a.x) : Math.abs(s.b.y-s.a.y);
+      if(len > bestLen){ bestLen = len; best = s; }
+    });
+    return { x:(best.a.x+best.b.x)/2, y:(best.a.y+best.b.y)/2 };
+  }
+
+  var EDGE_W = 19, EDGE_H = 15; // square-ish badge (clearly not a round step badge)
+
+  function makeEdgeBadge(p, label, isFlow, tipKey){
+    var g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','edge-g');
+    g.setAttribute('data-tip', tipKey);
+    var rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x', (p.x - EDGE_W/2).toFixed(1));
+    rect.setAttribute('y', (p.y - EDGE_H/2).toFixed(1));
+    rect.setAttribute('width', EDGE_W);
+    rect.setAttribute('height', EDGE_H);
+    rect.setAttribute('rx', 3);
+    rect.setAttribute('class', 'ebadge-bg ' + (isFlow ? 'ebadge-flow' : 'ebadge-acc'));
+    var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + 3.5).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('class', 'ebt ' + (isFlow ? 'ebt-flow' : 'ebt-acc'));
+    txt.textContent = label;
+    g.appendChild(rect);
+    g.appendChild(txt);
+    return g;
+  }
+
+  // Build badges from original geometry BEFORE the line-jump rebuild.
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p){
+      var label = p.getAttribute('data-edge');
+      var tipKey = p.getAttribute('data-tip');
+      if(!label){ return; }
+      var isFlow = p.classList.contains('flowedge');
+      var pts = parsePts(p.getAttribute('d'));
+      var anchor = badgeAnchor(pts);
+      var badge = makeEdgeBadge(anchor, label, isFlow, tipKey);
+      badgeLayer.appendChild(badge);
+      wireTip(badge, tipKey, 'img');
+    });
+
+  /* ============================================================
+     4) LINE-JUMPS — post-process every orthogonal connector.
+        (must run AFTER badges are computed, since it mutates
+        each path's "d".)
+     ============================================================ */
+  // Find the crossing point of a horizontal seg and a vertical seg ONLY when it is
+  // a true X-crossing: the point must lie STRICTLY INTERIOR to BOTH segments.
+  function crossHV(h, v){
+    var hx1 = Math.min(h.a.x, h.b.x), hx2 = Math.max(h.a.x, h.b.x);
+    var hy  = h.a.y;
+    var vy1 = Math.min(v.a.y, v.b.y), vy2 = Math.max(v.a.y, v.b.y);
+    var vx  = v.a.x;
+    var eps = 2;
+    var insideH = vx > hx1 + eps && vx < hx2 - eps;
+    var insideV = hy > vy1 + eps && hy < vy2 - eps;
+    if(insideH && insideV){ return {x:vx, y:hy}; }
+    return null;
+  }
+
+  var edges = [];
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p, idx){
+      var d = p.getAttribute('d');
+      var pts = parsePts(d);
+      edges.push({ el:p, idx:idx, pts:pts, segs:segsOf(pts) });
+    });
+
+  var R = 7;
+
+  edges.forEach(function(later){
+    var hops = [];
+    later.segs.forEach(function(ls, si){
+      edges.forEach(function(earlier){
+        if(earlier.idx >= later.idx){ return; }
+        earlier.segs.forEach(function(es){
+          var cp = null;
+          if(ls.horiz && es.vert){ cp = crossHV(ls, es); }
+          else if(ls.vert && es.horiz){ cp = crossHV(es, ls); }
+          if(cp){
+            var onH = ls.horiz && Math.abs(cp.y - ls.a.y) < 0.5 &&
+                      cp.x > Math.min(ls.a.x,ls.b.x)+0.5 && cp.x < Math.max(ls.a.x,ls.b.x)-0.5;
+            var onV = ls.vert && Math.abs(cp.x - ls.a.x) < 0.5 &&
+                      cp.y > Math.min(ls.a.y,ls.b.y)+0.5 && cp.y < Math.max(ls.a.y,ls.b.y)-0.5;
+            if(onH || onV){ hops.push({segIndex:si, point:cp, horiz:ls.horiz}); }
+          }
+        });
+      });
+    });
+    if(hops.length){ rebuildWithHops(later, hops); }
+  });
+
+  function rebuildWithHops(edge, hops){
+    var pts = edge.pts;
+    var bySeg = {};
+    hops.forEach(function(h){
+      (bySeg[h.segIndex] = bySeg[h.segIndex] || []).push(h);
+    });
+
+    var d = 'M' + fmt(pts[0]);
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      var segHops = bySeg[i];
+      if(!segHops || !segHops.length){
+        d += ' L' + fmt(b);
+        continue;
+      }
+      var horiz = Math.abs(a.y-b.y) < 0.01;
+      var dir = horiz ? Math.sign(b.x-a.x) : Math.sign(b.y-a.y);
+      var seen = {};
+      segHops = segHops.filter(function(h){
+        var k = Math.round(h.point.x)+','+Math.round(h.point.y);
+        if(seen[k]) return false; seen[k]=1; return true;
+      }).sort(function(p,q){
+        return horiz ? (p.point.x-q.point.x)*dir : (p.point.y-q.point.y)*dir;
+      });
+      segHops.forEach(function(h){
+        if(horiz){
+          var preX = h.point.x - dir*R;
+          var postX = h.point.x + dir*R;
+          d += ' L' + fmt({x:preX, y:a.y});
+          var sweep = dir > 0 ? 1 : 0;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + fmt({x:postX, y:a.y});
+        } else {
+          var preY = h.point.y - dir*R;
+          var postY = h.point.y + dir*R;
+          d += ' L' + fmt({x:a.x, y:preY});
+          var sweepV = dir > 0 ? 0 : 1;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweepV + ' ' + fmt({x:a.x, y:postY});
+        }
+      });
+      d += ' L' + fmt(b);
+    }
+    edge.el.setAttribute('d', d);
+  }
+  function fmt(p){ return (Math.round(p.x*100)/100) + ',' + (Math.round(p.y*100)/100); }
+
+  /* ============================================================
+     5) PAN + ZOOM
+        Implemented purely as a transform on #viewport:
+            translate(tx,ty) scale(s)
+        Nothing is re-laid-out. The SVG user-space size is fixed by
+        the viewBox (1200 x 1000); we keep our own tx/ty/s state and
+        re-apply the transform on every change.
+     ============================================================ */
+  var viewport = document.getElementById('viewport');
+  var zoomLevelEl = document.getElementById('zoomLevel');
+
+  var VB_W = 1200, VB_H = 1000;     // viewBox user units
+  var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
+  var state = { s:1, tx:0, ty:0 };
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function applyTransform(){
+    viewport.setAttribute('transform',
+      'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
+    zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
+    svg.setAttribute('aria-label',
+      'Numbered three-layer roster-key-protection diagram. Zoom ' + Math.round(state.s*100) + ' percent.');
+  }
+  function r2(n){ return Math.round(n*100)/100; }
+  function r4(n){ return Math.round(n*10000)/10000; }
+
+  // Convert a clientX/clientY (screen px) into SVG user-space coordinates,
+  // accounting for the viewBox→viewport scaling and our current transform.
+  function clientToUser(clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    var ux = (clientX - rect.left) / rect.width  * VB_W;
+    var uy = (clientY - rect.top)  / rect.height * VB_H;
+    return { x:(ux - state.tx) / state.s, y:(uy - state.ty) / state.s };
+  }
+
+  // Zoom by `factor`, keeping the content point under (clientX,clientY) fixed.
+  function zoomBy(factor, clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    if(clientX == null){ clientX = rect.left + rect.width/2; }
+    if(clientY == null){ clientY = rect.top  + rect.height/2; }
+    var fx = (clientX - rect.left) / rect.width  * VB_W;
+    var fy = (clientY - rect.top)  / rect.height * VB_H;
+    var newS = clamp(state.s * factor, MIN_S, MAX_S);
+    if(newS === state.s){ return; }
+    var cx = (fx - state.tx) / state.s;
+    var cy = (fy - state.ty) / state.s;
+    state.tx = fx - cx * newS;
+    state.ty = fy - cy * newS;
+    state.s  = newS;
+    applyTransform();
+  }
+
+  function resetView(){
+    state.s = 1; state.tx = 0; state.ty = 0;
+    applyTransform();
+  }
+
+  document.getElementById('zoomIn').addEventListener('click', function(){ zoomBy(STEP); });
+  document.getElementById('zoomOut').addEventListener('click', function(){ zoomBy(1/STEP); });
+  document.getElementById('zoomReset').addEventListener('click', resetView);
+
+  // ---- wheel / trackpad-pinch zoom, centred on the cursor ----
+  svg.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? STEP : 1/STEP;
+    factor = Math.pow(factor, Math.min(1, Math.abs(e.deltaY)/100 + 0.25));
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive:false });
+
+  /* ============================================================
+     6) DRAG-TO-PAN
+     ============================================================ */
+  var panning = false, panStart = null, moved = false;
+
+  svg.classList.add('grab');
+
+  function isInteractive(target){
+    return !!(target.closest && (target.closest('g.node-g') || target.closest('g.edge-g')));
+  }
+
+  svg.addEventListener('pointerdown', function(e){
+    if(e.button !== 0) return;
+    if(isInteractive(e.target)) return;
+    panning = true; moved = false;
+    panStart = { x:e.clientX, y:e.clientY, tx:state.tx, ty:state.ty };
+    svg.classList.add('grabbing');
+    svg.classList.remove('grab');
+    hideTip();
+    try { svg.setPointerCapture(e.pointerId); } catch(_){}
+  });
+
+  svg.addEventListener('pointermove', function(e){
+    if(!panning) return;
+    var rect = svg.getBoundingClientRect();
+    var dx = (e.clientX - panStart.x) / rect.width  * VB_W;
+    var dy = (e.clientY - panStart.y) / rect.height * VB_H;
+    if(Math.abs(e.clientX-panStart.x) + Math.abs(e.clientY-panStart.y) > 3){ moved = true; }
+    state.tx = panStart.tx + dx;
+    state.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  function endPan(e){
+    if(!panning) return;
+    panning = false;
+    svg.classList.remove('grabbing');
+    svg.classList.add('grab');
+    try { svg.releasePointerCapture(e.pointerId); } catch(_){}
+  }
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+  svg.addEventListener('pointerleave', function(e){ if(panning) endPan(e); });
+
+  // ---- keyboard: zoom controls reachable; arrow-pan when SVG focused ----
+  svg.setAttribute('tabindex','0');
+  svg.addEventListener('keydown', function(e){
+    var pan = 40;
+    if(e.key === '+' || e.key === '='){ zoomBy(STEP); e.preventDefault(); }
+    else if(e.key === '-' || e.key === '_'){ zoomBy(1/STEP); e.preventDefault(); }
+    else if(e.key === '0'){ resetView(); e.preventDefault(); }
+    else if(e.key === 'ArrowLeft'){ state.tx += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowRight'){ state.tx -= pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowUp'){ state.ty += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowDown'){ state.ty -= pan; applyTransform(); e.preventDefault(); }
+  });
+
+  applyTransform();
+
+})();
+</script>
+</body>
+</html>
