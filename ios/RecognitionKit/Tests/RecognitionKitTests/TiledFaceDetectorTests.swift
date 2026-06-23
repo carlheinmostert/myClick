@@ -4,14 +4,7 @@ import CoreGraphics
 @testable import RecognitionKit
 
 final class TiledFaceDetectorTests: XCTestCase {
-    private func loadFixture(_ base: String) throws -> CGImage {
-        let exts = ["jpg", "jpeg", "JPG", "JPEG", "heic", "HEIC", "png", "PNG"]
-        var url: URL?
-        for e in exts { if let u = Bundle.module.url(forResource: base, withExtension: e) { url = u; break } }
-        guard let found = url else { throw XCTSkip("fixture \(base) not present") }
-        let ci = try XCTUnwrap(CIImage(contentsOf: found, options: [.applyOrientationProperty: true]))
-        return try XCTUnwrap(CIContext().createCGImage(ci, from: ci.extent))
-    }
+    // `loadFixture` lives in TestHelpers.swift, shared across the suite (Refs #187).
 
     func test_findsTheSingleFace_withoutDuplicates() throws {
         // personA_1 has exactly one face. Tiling sees it in the full pass and in overlapping
