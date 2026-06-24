@@ -25,6 +25,11 @@ final class AuthSessionModel: ObservableObject {
     /// signed out. The single piece of session state the UI binds to.
     @Published private(set) var accountID: UUID?
 
+    /// The signed-in account's email address (the GoTrue identity), or `nil` when signed out
+    /// or when the session carries no email. The account screen shows this as the human-readable
+    /// identity instead of the raw account UUID. Kept in step with `accountID` by `refresh()`.
+    @Published private(set) var email: String?
+
     /// The on-screen provisioning state for the signed-in account (Slice 0). Drives the
     /// "Account provisioned · identity key published" line in the signed-in section so the
     /// sign-in → RPC → Secure Enclave → RPC round-trip is visibly confirmed. Reset on
@@ -75,6 +80,7 @@ final class AuthSessionModel: ObservableObject {
     /// account's success/failure line can't linger.
     func refresh() async {
         accountID = await auth.currentAccountID()
+        email = await auth.currentSession()?.user.email
         if accountID == nil { provisioning = .idle }
     }
 
