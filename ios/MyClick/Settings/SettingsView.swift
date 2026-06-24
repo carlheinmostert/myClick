@@ -47,6 +47,11 @@ struct SettingsView: View {
     /// don't loiter on screen for an end user who happens to be on an internal build.
     @State private var devToolsRevealed = false
 
+    /// The current LIVE-PREVIEW orientation probe label (item 5 harness) — "off (device orientation)" or the
+    /// pinned candidate enum name. Shown next to the "Cycle preview orientation" button so the dev can read
+    /// which candidate is live without checking the log. Transient (not persisted): the probe always starts off.
+    @State private var orientationProbeLabel = "off (device orientation)"
+
     #if DEBUG
     /// The session peak-memory readout (wave-suspend-detect — the measurement instrument). Bumped on the
     /// Reset tap so the `Peak memory` row re-reads the watchdog; the watchdog is the source of truth, this
@@ -217,6 +222,31 @@ struct SettingsView: View {
                 devCaption("Shows the per-capture quality breakdown and set summary during enrolment.")
                 Toggle("Camera diagnostic", isOn: $settings.showCameraDiagnostic)
                 devCaption("Shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result.")
+
+                // Camera orientation diagnosis (item 5 — instrument, not blind-fix). The live-preview landscape
+                // mapping is unverifiable in the simulator (no camera), so this harness collects the evidence on
+                // device: ON logs the live RotationCoordinator preview angle alongside the orientation actually
+                // applied (os_log, subsystem "camera.myclick", category "session"), continuously as the phone
+                // rotates; the Cycle button below pins the preview to each of the four candidate orientations in
+                // turn so the correct landscape value can be read off in ONE build. The toggle drives the camera
+                // diagnostics directly; nothing about the default preview changes until the probe is used.
+                Toggle("Camera orientation diagnosis", isOn: $settings.showOrientationDiagnostics)
+                    .onChange(of: settings.showOrientationDiagnostics) { _, on in
+                        viewfinder.camera.setOrientationDiagnosticsEnabled(on)
+                        if !on { orientationProbeLabel = viewfinder.camera.setPreviewOrientationOverride(candidateIndex: nil) }
+                    }
+                devCaption("Logs the live camera rotation angle and the preview orientation actually applied, as the phone rotates, so the landscape mapping can be fixed from device evidence. Device-only (the simulator has no camera).")
+                if settings.showOrientationDiagnostics {
+                    Button("Cycle preview orientation") {
+                        orientationProbeLabel = viewfinder.camera.cyclePreviewOrientationOverride()
+                    }
+                    .font(.footnote)
+                    LabeledContent("Preview pinned to") {
+                        Text(orientationProbeLabel).foregroundStyle(.secondary)
+                    }
+                    devCaption("Pins the LIVE preview to one of the four candidate orientations and cycles through them (off -> right -> up -> down -> left -> off). Whichever reads upright in landscape is the correct mapping for orientation(for:position:).")
+                }
+
                 Toggle("Shutter latency", isOn: $settings.showShutterLatency)
                 devCaption("Appends the capture time to the build readout.")
 
