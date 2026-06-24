@@ -10,7 +10,10 @@
 > stream-browsing model. A further revision (2026-06-24) reworked the publish model — the bottom of the
 > Light Table **is the stream**; sharing is a deliberate per-Click dispatch via destination chips that
 > clears the work queue; delivery is **instant**; and recall is **retraction across the whole retention
-> window** (the developing/fixed cool-off was dropped). It depends on the v1.0 social-Click foundations — per-Click
+> window** (the developing/fixed cool-off was dropped). The same revision settled the **Stream-screen
+> browsing model**: a top-level surface, peer to the camera, reached by an edge handle; one merged
+> chronological timeline across all subscribed Clicks with per-Click filter pills; and receive-scope as a
+> parameter of the Click subscription, not a browse filter. It depends on the v1.0 social-Click foundations — per-Click
 > group keys, recognition rosters, the obscuring pipeline — already working. The conceptual model
 > below is agreed between Carl and the design sessions; the normative cryptographic and data-flow
 > detail will follow in the protocol spec (protocol-spec-first rule), and a few product decisions
@@ -412,6 +415,13 @@ all-photos view. "Everything" means every *photo*, never every *face*.
 The money is one global subscription (see [section 10](#10-money)) — turning a Click's stream on, and
 choosing its scope, are free settings layered on top. You do not pay per Click.
 
+**Scope is a property of your subscription to the Click, not of the browser.** Off / Just-mine /
+Everything is set where you manage that Click — durable state that decides what even *enters* your
+stream. It is deliberately separate from the transient filter pills you use while browsing
+([section 15](#15-browsing-the-stream-the-seen-map)): the subscription decides *what you receive at all*;
+the pills only decide *what you are looking at right now*. A Click set to Off contributes nothing to your
+stream and shows no pill.
+
 This is also why the consent copy must be honest about reach (see
 [section 11](#11-what-this-changes-in-our-promises-and-copy)): because any subscribing member can choose
 "Everything," a child whose distribution is on can appear in any subscribing member's stream of that
@@ -422,10 +432,35 @@ blast-radius number we show at consent time is "this Click's subscribing members
 
 Infinite feeds are designed never to end. You scroll, you lose track of what you have already seen, and
 you never feel finished — that is the point of them, and it is the opposite of what a parent looking
-through their child's day wants. myClick's stream is **bounded**: it is the Click's photos within the
-retention window, a finite set. Because it is finite, it can be *completed*. Designing for completion
-rather than for endless engagement is the philosophical heart of this feature, and a genuine
-differentiator a feed-driven competitor cannot copy without abandoning their own business model.
+through their child's day wants. myClick's stream is **bounded**: it is the photos from the Clicks you
+subscribe to, within their retention windows — a finite set. Because it is finite, it can be *completed*.
+Designing for completion rather than for endless engagement is the philosophical heart of this feature,
+and a genuine differentiator a feed-driven competitor cannot copy without abandoning their own business
+model.
+
+### 15.1 Where the Stream lives, and getting to it
+
+The Stream is a **top-level surface, a peer to the camera** — not a screen buried inside it — because the
+people it serves most (a parent who only receives, a grandparent, a coach) may never take a photo. The
+two surfaces are fixed neighbours: **the Stream on the left, the camera on the right.** You cross between
+them with an **edge handle** — a small handle at the screen edge nearest the other room, dragged across
+with a slide animation (a left-edge handle in the camera opens the Stream; a right-edge handle in the
+Stream returns to the camera). An edge handle, not a full-screen swipe, because the Light Table already
+uses horizontal drag to page the strip — the edge handle keeps "leave for the other room" from colliding
+with "page this strip." A **second door** into the Stream is the published collage at the bottom of the
+Light Table ([section 13](#13-publishing-and-saving-from-the-light-table)): tapping it opens the Stream too.
+
+### 15.2 One merged timeline, filtered by pills
+
+By default the Stream is **one merged timeline** — every photo from every Click you subscribe to,
+interleaved in the order things actually happened, not split Click-by-Click. Across the top sits a row of
+**filter pills, one per subscribed Click.** Tapping a pill shows or hides that Click's photos; this is a
+**pure display filter** — it changes only what you are looking at, never what you receive (that is the
+subscription's job — [section 14](#14-what-you-receive-when-you-subscribe-to-a-click)). The pill set is
+exactly the Clicks you are subscribed to. A photo shared into several Clicks appears **once** and stays
+visible while any of its Clicks' pills is on. With many Clicks the row overflows into a "+N" affordance.
+
+### 15.3 The seen-map
 
 To make a stream completable, the app keeps a quiet, private record of what you have actually looked at:
 
@@ -437,7 +472,8 @@ To make a stream completable, the app keeps a quiet, private record of what you 
   sense of how much is in each cluster; when there are few it shows one cell per photo. The fill is a
   single, calm accent (not a rainbow heat-map — the app's look is one accent on a neutral ground): faint
   means "not yet seen," filled means "seen." You scrub to the faint gaps. When the whole strip is
-  filled, you are caught up.
+  filled, you are caught up. The map spans the **merged** timeline and honours the active filter pills,
+  so "caught up" means caught up across everything you are currently looking at.
 - **Stable position.** New photos never shove your place in the scroll. They collect in a clearly
   marked "new since you last looked" band that you choose to visit, so you are never disoriented by the
   ground moving under you.
@@ -504,6 +540,7 @@ each protects a promise the feature makes.
 | Share routing | A photo is Shared into a **chosen** Click — one, some, or all of its **contributing** Clicks — never auto-fanned to every Click its subjects appear in. The target Click need not contain everyone: non-members are blurred (the photo rule). One blob per Click. |
 | Delivery & recall | **Instant landing** — a shared photo is downloadable the moment it is published; no developing/fixed, no cool-off. **Retraction** works the **whole retention window** (a deliberate tap-in): it pulls back every copy not yet Downloaded; Downloaded copies are forward-only. |
 | Seen-map | A bounded, completable stream with an on-device-only per-photo attention record and a single-accent timeline scrubber. The attention record never leaves the device and is never a read-receipt to anyone. Gamify closure ("you're all caught up"), never engagement (no streaks, no daily nudges). |
+| Stream screen (navigation + browsing) | The Stream is a **top-level surface, a peer to the camera** — Stream on the left, camera on the right — crossed by an **edge handle** (not a full-screen swipe, to avoid colliding with the strip's paging); the Light Table's published collage is a second door in. Browsing is **one merged chronological timeline** across all subscribed Clicks, with **per-Click filter pills** that are a pure display filter (tap to show/hide; the pill set = your subscribed Clicks; a multi-Click photo shows once). Receive-scope (Off / Just-mine / Everything) is a durable parameter of the **Click subscription**, set on the Click's surface — explicitly **not** the browse pills. Per photo: Download for anyone, Retract only for your own shares. |
 | Group-key rotation | On rotation, every unshredded stream photo is re-locked for the remaining members (Decision A) — a membership change never silently empties a waiting gallery. The leaver loses access immediately; new members get no pre-join backlog. |
 | Withdrawal | Withdrawing distribution re-blurs the child on the withdrawing guardian's own device and re-publishes a corrected version; the old version is crypto-shredded (Decision B). Never pull-the-whole-photo; never per-recipient versions. Already-saved copies are forward-only. |
 | School-sponsored streaming | Kept open via a source-agnostic entitlement (a school can be the payer for a parent's receive entitlement). Source-agnosticism is baked in now; the school-facing billing/admin UX is deferred until a school asks. Not "never," not a roadmap commitment. |
