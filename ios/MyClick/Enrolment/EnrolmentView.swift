@@ -76,6 +76,11 @@ struct EnrolmentView: View {
     /// App settings, injected at the app root. Read only by the gated developer readout (compiled out of
     /// release via MYCLICK_DEVELOPER), so the dependency is inert in a public build.
     @EnvironmentObject private var settings: AppSettings
+    /// Dismisses the enrolment screen. Backs the leading "Done" toolbar button, which is exactly the
+    /// same exit as the back chevron / interactive-swipe — leaving auto-saves the current person via the
+    /// `commit()` path, so "Done" just needs to pop. Added because the bare back chevron was the only way
+    /// to FINISH, which read as ambiguous next to the trailing "Next person" action.
+    @Environment(\.dismiss) private var dismiss
 
     /// Which set the REVIEW grid is showing (the set selector, feedback item 4), as a set token:
     /// nil = follow the ACTIVE pass (the default whenever review is entered), otherwise the token of an
@@ -201,12 +206,19 @@ struct EnrolmentView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) { nameField }
-            // "Next": save the current person and begin a fresh one, keeping capture armed. Shown only for
-            // a NEW enrolment (never recapture) and only once at least one slot is filled — there must be
-            // something to save before we move on. Compact app-bar action; no bottom buttons.
+            // "Done": finish enrolment and leave the screen. The same exit as the back chevron / swipe-back
+            // (leaving auto-saves the current person via `commit()`), surfaced as an explicit, obvious word so
+            // FINISHING no longer hides behind the bare back arrow. Always available — there is always a way out.
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button("Done") { dismiss() }
+            }
+            // "Next person": save the current person and begin a fresh one, keeping capture armed. Shown only
+            // for a NEW enrolment (never recapture) and only once at least one slot is filled — there must be
+            // something to save before we move on. Labelled "Next person" (not bare "Next") so it reads as
+            // "enrol another", not a wizard step. Compact app-bar action; no bottom buttons.
             if !model.isRecapture && model.thumbnails.count >= 1 {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Next") { startNextPerson() }
+                    Button("Next person") { startNextPerson() }
                 }
             }
         }
