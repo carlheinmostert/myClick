@@ -136,6 +136,28 @@
   .head .title { color: var(--ink); font-size:15px; font-weight:600; letter-spacing:-0.01em; }
   .head .title .sub { color: var(--ink-faint); font-weight:400; font-size:11px; display:block; margin-top:1px; }
 
+  /* ---- top-level direction toggle: Outbound | Inbound (segmented) ---- */
+  .dirtoggle {
+    position:absolute; top:70px; left:14px; right:14px; z-index:7;
+    display:flex; gap:0; padding:3px; border-radius:12px;
+    background: rgba(8,9,10,0.55); border:1px solid var(--hairline-2);
+  }
+  .dirtoggle .seg {
+    flex:1; text-align:center; padding:6px 0; border-radius:9px;
+    font-size:12px; font-weight:600; letter-spacing:0.01em;
+    color: var(--ink-faint); cursor:pointer; user-select:none;
+    transition: all .12s ease;
+    display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  }
+  .dirtoggle .seg.on {
+    background: var(--on-fill); color:#fff;
+    border:1px solid var(--on-edge);
+    box-shadow: inset 0 0 12px rgba(255,255,255,0.06);
+  }
+  .dirtoggle .seg svg { width:13px; height:13px; opacity:0.85; }
+  /* when the toggle is present, the pill row drops below it */
+  .pillrow.below-toggle { top:112px; }
+
   .pillrow {
     position:absolute; top:78px; left:0; right:0; z-index:7;
     display:flex; gap:7px; padding:0 14px; flex-wrap:wrap; align-items:center;
@@ -201,6 +223,7 @@
     background: rgba(8,9,10,0.55); padding:1px 4px; border-radius:6px;
   }
   .cell.hidden { opacity:0; transform: scale(.9); pointer-events:none; height:0; }
+  .newdiv.hidden { display:none; }
 
   /* "new since you last looked" divider inside the collage */
   .newdiv {
@@ -377,9 +400,11 @@
     (post-v1.0 conceptual design). This is a UI mockup — not production SwiftUI, not a Library diagram.
     It is the receive-side peer to the publish surface in
     <code>streaming-lighttable-publish.html</code>. The Stream is a <b>merged, chronological timeline</b>
-    of photos across every Click you subscribe to; filter pills toggle a Click's photos in or out; a
-    single-accent <b>seen-map</b> runs along the bottom; and it sits as a fixed neighbour to the
-    Camera, reached by an edge handle.
+    of photos across every Click you subscribe to. A top-level <b>Outbound | Inbound</b> toggle picks the
+    direction; the per-Click filter pills then filter <b>within</b> the selected side (pills and the
+    direction toggle are orthogonal). Your own published photos appear <b>once, under Outbound</b> — never
+    shown back to you as inbound. A single-accent <b>seen-map</b> runs along the bottom; the screen sits as
+    a fixed neighbour to the Camera, reached by an edge handle.
   </p>
   <p class="meta">
     Model source: <code>docs/myclick-streaming.md</code> §14 (receive model) and §15 (seen-map).
@@ -391,7 +416,7 @@
 </header>
 
 <div class="legend-strip">
-  <span class="item"><span class="sw on"></span> Pill ON (bright outline — not colour)</span>
+  <span class="item"><span class="sw on"></span> Direction ON / Pill ON (bright outline — not colour)</span>
   <span class="item"><span class="sw off"></span> Pill OFF (dashed)</span>
   <span class="item"><span class="sw seen"></span> Seen (filled)</span>
   <span class="item"><span class="sw unseen"></span> Unseen (faint)</span>
@@ -405,40 +430,57 @@
   <section class="frame wide">
     <div class="cap">
       <div class="n">Frame 1</div>
-      <h2>The Stream screen — merged chronological timeline</h2>
-      <p>One stream across <b>all</b> subscribed Clicks, interleaved newest-first (top-left) to oldest. Filter pills across the top; the seen-map scrubber along the bottom; edge handles to the Camera. <span class="tap-cue">Tap pills to filter; click/drag the seen-map to scrub.</span></p>
+      <h2>The Stream screen — direction toggle + merged timeline</h2>
+      <p>A top-level <b>Outbound | Inbound</b> toggle picks the direction; per-Click filter pills filter <b>within</b> the selected side. Inbound = photos others shared into your Clicks; Outbound = photos you published. The seen-map runs along the bottom; edge handles to the Camera. <span class="tap-cue">Tap the toggle to switch sides; tap pills to filter within it; click/drag the seen-map to scrub.</span></p>
     </div>
     <div class="phone">
       <div class="notch"></div>
 
       <!-- title -->
       <div class="head">
-        <div class="title">Stream<span class="sub">across your Clicks &middot; newest first</span></div>
+        <div class="title">Stream<span class="sub" id="dirsub1">inbound &middot; across your Clicks &middot; newest first</span></div>
       </div>
 
-      <!-- filter pills, one per subscribed Click + overflow -->
-      <div class="pillrow" id="pills1">
+      <!-- top-level direction toggle (orthogonal to the pills) -->
+      <div class="dirtoggle" id="dir1">
+        <div class="seg" data-dir="out" onclick="setDir('1','out')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>Outbound
+        </div>
+        <div class="seg on" data-dir="in" onclick="setDir('1','in')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12l7 7 7-7"/></svg>Inbound
+        </div>
+      </div>
+
+      <!-- filter pills, one per subscribed Click + overflow; filter WITHIN the selected direction -->
+      <div class="pillrow below-toggle" id="pills1">
         <div class="pill on" data-click="family"  onclick="togglePill(this,'family')"><span class="dot"></span>Family</div>
         <div class="pill on" data-click="class3b" onclick="togglePill(this,'class3b')"><span class="dot"></span>Class 3B</div>
         <div class="pill on" data-click="soccer"  onclick="togglePill(this,'soccer')"><span class="dot"></span>Soccer</div>
         <div class="pill more" title="More subscribed Clicks">+2</div>
       </div>
 
-      <!-- the merged timeline collage -->
-      <div class="collage" id="collage1">
-        <!-- newest block -->
-        <div class="cell mine unseen" data-click="family"  onclick="openTapIn(true)"><span class="src">Family</span><div class="face" style="width:30px;height:30px;left:24px;top:34px;"></div></div>
-        <div class="cell unseen"      data-click="class3b" onclick="openTapIn(false)"><span class="src">3B</span><div class="face" style="width:26px;height:26px;left:34px;top:24px;"></div><div class="face blur" style="width:18px;height:18px;left:10px;top:52px;"></div></div>
-        <div class="cell unseen"      data-click="soccer"  onclick="openTapIn(false)"><span class="src">Soccer</span><div class="face" style="width:28px;height:28px;left:30px;top:30px;"></div></div>
+      <!-- the merged timeline collage; cells tagged by direction. "mine" cells are OUTBOUND only. -->
+      <div class="collage" style="top:152px;" id="collage1">
+        <!-- ===== INBOUND set (photos others shared into your Clicks) ===== -->
+        <div class="cell unseen" data-dir="in" data-click="class3b" onclick="openTapIn(false)"><span class="src">3B</span><div class="face" style="width:26px;height:26px;left:34px;top:24px;"></div><div class="face blur" style="width:18px;height:18px;left:10px;top:52px;"></div></div>
+        <div class="cell unseen" data-dir="in" data-click="soccer"  onclick="openTapIn(false)"><span class="src">Soccer</span><div class="face" style="width:28px;height:28px;left:30px;top:30px;"></div></div>
+        <div class="cell unseen" data-dir="in" data-click="family"  onclick="openTapIn(false)"><span class="src">Family</span><div class="face" style="width:30px;height:30px;left:24px;top:34px;"></div></div>
 
-        <div class="newdiv"><span class="ln"></span> new since you last looked <span class="ln"></span></div>
+        <div class="newdiv" data-dir="in"><span class="ln"></span> new since you last looked <span class="ln"></span></div>
 
-        <div class="cell"      data-click="class3b" onclick="openTapIn(false)"><span class="src">3B</span><div class="face" style="width:24px;height:24px;left:38px;top:36px;"></div></div>
-        <div class="cell mine" data-click="family"  onclick="openTapIn(true)"><span class="src">Family</span><div class="face" style="width:32px;height:32px;left:22px;top:28px;"></div></div>
-        <div class="cell"      data-click="soccer"  onclick="openTapIn(false)"><span class="src">Soccer</span><div class="face" style="width:26px;height:26px;left:30px;top:22px;"></div><div class="face" style="width:20px;height:20px;left:8px;top:50px;"></div></div>
-        <div class="cell"      data-click="family"  onclick="openTapIn(false)"><span class="src">Family</span><div class="face" style="width:30px;height:30px;left:26px;top:30px;"></div></div>
-        <div class="cell"      data-click="class3b" onclick="openTapIn(false)"><span class="src">3B</span><div class="face" style="width:22px;height:22px;left:20px;top:24px;"></div><div class="face blur" style="width:18px;height:18px;left:42px;top:46px;"></div></div>
-        <div class="cell"      data-click="soccer"  onclick="openTapIn(false)"><span class="src">Soccer</span><div class="face" style="width:28px;height:28px;left:28px;top:34px;"></div></div>
+        <div class="cell" data-dir="in" data-click="class3b" onclick="openTapIn(false)"><span class="src">3B</span><div class="face" style="width:24px;height:24px;left:38px;top:36px;"></div></div>
+        <div class="cell" data-dir="in" data-click="soccer"  onclick="openTapIn(false)"><span class="src">Soccer</span><div class="face" style="width:26px;height:26px;left:30px;top:22px;"></div><div class="face" style="width:20px;height:20px;left:8px;top:50px;"></div></div>
+        <div class="cell" data-dir="in" data-click="class3b" onclick="openTapIn(false)"><span class="src">3B</span><div class="face" style="width:22px;height:22px;left:20px;top:24px;"></div><div class="face blur" style="width:18px;height:18px;left:42px;top:46px;"></div></div>
+        <div class="cell" data-dir="in" data-click="soccer"  onclick="openTapIn(false)"><span class="src">Soccer</span><div class="face" style="width:28px;height:28px;left:28px;top:34px;"></div></div>
+
+        <!-- ===== OUTBOUND set (photos YOU published — all tagged "mine", absent from Inbound) ===== -->
+        <div class="cell mine unseen" data-dir="out" data-click="family"  onclick="openTapIn(true)"><span class="src">Family</span><div class="face" style="width:30px;height:30px;left:24px;top:34px;"></div></div>
+        <div class="cell mine"        data-dir="out" data-click="class3b" onclick="openTapIn(true)"><span class="src">3B</span><div class="face" style="width:32px;height:32px;left:22px;top:28px;"></div></div>
+
+        <div class="newdiv" data-dir="out"><span class="ln"></span> earlier shares <span class="ln"></span></div>
+
+        <div class="cell mine" data-dir="out" data-click="family"  onclick="openTapIn(true)"><span class="src">Family</span><div class="face" style="width:30px;height:30px;left:26px;top:30px;"></div></div>
+        <div class="cell mine" data-dir="out" data-click="soccer"  onclick="openTapIn(true)"><span class="src">Soccer</span><div class="face" style="width:26px;height:26px;left:30px;top:22px;"></div></div>
       </div>
 
       <!-- right-edge camera handle (Camera sits to the RIGHT) -->
@@ -460,14 +502,17 @@
       </div>
     </div>
     <div class="ann">
-      The whole screen at rest. The timeline is <b>one merged stream</b> across all subscribed Clicks,
-      interleaved newest-first; a small per-cell tag names the source Click (a mockup aid — the app shows
-      it on tap-in). A faint top-left dot marks an <b>unseen</b> photo. A <b>"new since you last looked"</b>
-      divider holds the fresh arrivals so your scroll position is never shoved (§15, stable position).
+      The whole screen at rest. A top-level <b>Outbound | Inbound</b> toggle sits above the pills and picks
+      which direction the timeline shows. Within the chosen side it is <b>one merged stream</b> across all
+      subscribed Clicks, interleaved newest-first; a small per-cell tag names the source Click (a mockup aid).
+      A faint top-left dot marks an <b>unseen</b> photo; a <b>"new since you last looked"</b> divider holds
+      fresh arrivals so your scroll position is never shoved (§15, stable position).
       <ul>
-        <li><b>Pills</b> across the top are pure display filters — one per subscribed Click, all on by default, with a <b>+2</b> overflow for many Clicks. They carry <b>no settings</b>.</li>
-        <li>The <b>seen-map</b> spans the merged timeline: faint = unseen, filled = seen, with a band marking "new since you last looked". Scrub it to find the gaps.</li>
-        <li>The <b>right-edge handle</b> slides back to the Camera (Stream is LEFT, Camera is RIGHT — fixed neighbours). Your own looking feeds the seen-map quietly — never a read-receipt.</li>
+        <li>The <b>direction toggle and the pills are orthogonal</b>: the toggle picks Outbound vs Inbound; the pills then filter <b>within</b> whichever side is selected. Pills are pure display filters — one per subscribed Click, all on by default, with a <b>+2</b> overflow. They carry <b>no settings</b>.</li>
+        <li><b>Your own published photos appear once, under Outbound only</b> — you are the publisher, so they are never shown back to you as inbound. The "mine" tag marks them; they are absent from the Inbound set entirely.</li>
+        <li><b>Per-photo actions follow direction</b>: Download on either side; <b>Retract only on Outbound</b> (your own shares). An Inbound photo offers Download only (Frame 5).</li>
+        <li><b>Default landing side</b> (tunable): the Stream opens on <b>Inbound</b> when reached cold or via the Camera's edge handle, and on <b>Outbound</b> when opened from the Light Table's bottom collage (which is outbound-only). Shown here on Inbound, the cold default.</li>
+        <li>The <b>seen-map</b> spans the selected side: faint = unseen, filled = seen, with a band marking "new since you last looked". The <b>right-edge handle</b> slides back to the Camera (Stream LEFT, Camera RIGHT). Your own looking feeds the seen-map quietly — never a read-receipt.</li>
       </ul>
     </div>
   </section>
@@ -476,21 +521,31 @@
   <section class="frame">
     <div class="cap">
       <div class="n">Frame 2</div>
-      <h2>Filter pills — display only</h2>
-      <p>Tap a pill off to hide that Click's photos. A photo shared into several Clicks stays visible if ANY of its pills are on. <span class="tap-cue">Tap "Class 3B" off.</span></p>
+      <h2>Filter pills — display only, within the selected direction</h2>
+      <p>The pills filter <b>within</b> whichever direction the toggle shows (here: Inbound). Tap a pill off to hide that Click's photos. A photo shared into several Clicks stays visible if ANY of its pills are on. <span class="tap-cue">Tap "Class 3B" off.</span></p>
     </div>
     <div class="phone">
       <div class="notch"></div>
-      <div class="head"><div class="title">Stream<span class="sub" id="filtstat2">showing all 3 Clicks</span></div></div>
+      <div class="head"><div class="title">Stream<span class="sub" id="filtstat2">inbound &middot; showing all 3 Clicks</span></div></div>
 
-      <div class="pillrow" id="pills2">
+      <!-- the same top-level toggle; pills filter WITHIN the selected side -->
+      <div class="dirtoggle">
+        <div class="seg" data-dir="out">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>Outbound
+        </div>
+        <div class="seg on" data-dir="in">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12l7 7 7-7"/></svg>Inbound
+        </div>
+      </div>
+
+      <div class="pillrow below-toggle" id="pills2">
         <div class="pill on" data-click="family"  onclick="togglePill2(this,'family')"><span class="dot"></span>Family</div>
         <div class="pill on" data-click="class3b" onclick="togglePill2(this,'class3b')"><span class="dot"></span>Class 3B</div>
         <div class="pill on" data-click="soccer"  onclick="togglePill2(this,'soccer')"><span class="dot"></span>Soccer</div>
         <div class="pill more" title="More subscribed Clicks">+2</div>
       </div>
 
-      <div class="collage" id="collage2">
+      <div class="collage" style="top:152px;" id="collage2">
         <div class="cell"      data-clicks="family"          onclick=""><span class="src">Family</span><div class="face" style="width:30px;height:30px;left:24px;top:30px;"></div></div>
         <div class="cell"      data-clicks="class3b"         onclick=""><span class="src">3B</span><div class="face" style="width:26px;height:26px;left:34px;top:24px;"></div></div>
         <div class="cell"      data-clicks="soccer"          onclick=""><span class="src">Soccer</span><div class="face" style="width:28px;height:28px;left:30px;top:30px;"></div></div>
@@ -506,11 +561,13 @@
       <div class="edge right" title="To the Camera"><span class="lbl">Camera</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l6 6-6 6"/><path d="M9 6l6 6-6 6" opacity="0.5"/></svg></div>
     </div>
     <div class="ann">
-      Pills are a <b>pure display filter</b> — tapping one off just hides that Click's photos; nothing is
-      unsubscribed and no setting changes. The <b>F + 3B</b> cell is shared into both Family and Class 3B:
-      it appears <b>once</b> and stays visible while <b>either</b> pill is on, so turning off Class 3B does
-      not remove it. Default: all on. A <b>+2</b> overflow stands in for many subscribed Clicks. Receive
-      <b>scope</b> lives elsewhere (Frame 6) — the pills carry no settings.
+      Pills are a <b>pure display filter that acts within the selected direction</b> — the toggle picks
+      Outbound vs Inbound (here Inbound), and the pills then filter inside that side. Tapping one off just
+      hides that Click's photos on the current side; nothing is unsubscribed and no setting changes. The
+      <b>F + 3B</b> cell is shared into both Family and Class 3B: it appears <b>once</b> and stays visible
+      while <b>either</b> pill is on, so turning off Class 3B does not remove it. Default: all on. A
+      <b>+2</b> overflow stands in for many subscribed Clicks. Receive <b>scope</b> lives elsewhere
+      (Frame 6) — the pills carry no settings.
     </div>
   </section>
 
@@ -619,7 +676,8 @@
       <b>right</b>. Drag the <b>right-edge handle</b> to slide across to the Camera. Reciprocally, the
       Camera carries a <b>left-edge handle</b> to open the Stream (shown on the slid-in panel). A
       <b>third door</b> into this screen: tapping the Light Table's published collage opens the Stream
-      here too.
+      here too. <b>Default landing side</b> (tunable): cold-open and the Camera edge handle land on
+      <b>Inbound</b>; the Light Table's outbound-only bottom collage lands on <b>Outbound</b>.
     </div>
   </section>
 
@@ -627,12 +685,12 @@
   <section class="frame">
     <div class="cap">
       <div class="n">Frame 5</div>
-      <h2>Per-photo tap-in — Download &amp; Retract</h2>
-      <p>Download is on any photo; Retract appears only on photos you shared yourself. Two states shown. <span class="tap-cue">Tap a thumb in Frame 1, or read both states here.</span></p>
+      <h2>Per-photo tap-in — actions follow direction</h2>
+      <p>Download on either side; <b>Retract only on Outbound</b> (your own shares). An Inbound photo shows Download only. Two states shown. <span class="tap-cue">Tap a thumb in Frame 1, or read both states here.</span></p>
     </div>
     <div class="phone">
       <div class="notch"></div>
-      <div class="status">tap-in on a received photo</div>
+      <div class="status">top: inbound photo &middot; bottom: outbound (yours)</div>
 
       <!-- a dimmed timeline behind -->
       <div class="collage" style="top:70px; bottom:280px; opacity:0.25;">
@@ -641,21 +699,21 @@
         <div class="cell"><div class="face" style="width:24px;height:24px;left:26px;top:28px;"></div></div>
       </div>
 
-      <!-- sheet A: a photo from SOMEONE ELSE -> Download only -->
+      <!-- sheet A: an INBOUND photo (from someone else) -> Download only -->
       <div class="sheet" style="bottom:312px;">
         <div class="ph"><div class="face" style="width:46px;height:46px;left:60px;top:48px;"></div><div class="face blur" style="width:34px;height:34px;left:150px;top:84px;"></div></div>
-        <p class="meta">Class 3B &middot; <b>2 kept, 1 obscured</b> &middot; shared by another member &middot; 4 days left</p>
+        <p class="meta"><b>Inbound</b> &middot; Class 3B &middot; <b>2 kept, 1 obscured</b> &middot; shared by another member &middot; 4 days left</p>
         <div class="row">
           <div class="btn primary" onclick="this.textContent='Downloaded to Photos';">Download</div>
-          <div class="btn disabled" title="Retract is only for photos you shared">Retract</div>
+          <div class="btn disabled" title="Retract is only for your own outbound shares">Retract</div>
         </div>
-        <p class="note-inline">Retract is greyed — this photo is not yours to pull back. Your looking already fed the seen-map.</p>
+        <p class="note-inline">Retract is greyed — this is an inbound photo, not yours to pull back. Your looking already fed the seen-map.</p>
       </div>
 
-      <!-- sheet B: a photo YOU shared -> Download + Retract -->
+      <!-- sheet B: an OUTBOUND photo (you published) -> Download + Retract -->
       <div class="sheet" style="bottom:14px;">
         <div class="ph"><div class="face" style="width:46px;height:46px;left:70px;top:54px;"></div></div>
-        <p class="meta">Family &middot; <b>shared by you</b> &middot; 12 days left in the window</p>
+        <p class="meta"><b>Outbound</b> &middot; Family &middot; <b>shared by you</b> &middot; 12 days left in the window</p>
         <div class="row">
           <div class="btn primary" onclick="this.textContent='Downloaded';">Download</div>
           <div class="btn ghost" onclick="this.textContent='Retracted';" style="border-color:rgba(255,255,255,0.30);color:#fff;">Retract</div>
@@ -664,11 +722,12 @@
       </div>
     </div>
     <div class="ann">
-      Tap-in on a photo. <b>Download</b> (into Apple Photos) is available on <b>any</b> photo.
-      <b>Retract</b> is shown <b>only</b> on photos you shared yourself — greyed on everyone else's
-      (top sheet), active on your own (bottom sheet). Retraction stops serving the photo and pulls it
-      back from anyone who hasn't Downloaded yet; a saved copy is forward-only, stated plainly. Your own
-      looking quietly feeds the seen-map and is <b>never</b> a read-receipt to anyone.
+      Tap-in on a photo — <b>actions follow direction</b>. <b>Download</b> (into Apple Photos) is available
+      on <b>either</b> side. <b>Retract</b> is shown <b>only on Outbound</b> (photos you published yourself)
+      — greyed on the Inbound sheet (top), active on the Outbound sheet (bottom). Retraction stops serving
+      the photo and pulls it back from anyone who hasn't Downloaded yet; a saved copy is forward-only,
+      stated plainly. Your own looking quietly feeds the seen-map and is <b>never</b> a read-receipt to
+      anyone.
     </div>
   </section>
 
@@ -755,7 +814,27 @@
 </footer>
 
 <script>
-  // ---------- Frame 1: pills filter the collage; seen-map scrubs ----------
+  // ---------- Frame 1: direction toggle + pills (orthogonal) filter the collage ----------
+  // The direction toggle (Outbound | Inbound) picks the side; the pills filter WITHIN it.
+  // Your own published photos (data-dir="out") only ever appear on the Outbound side.
+  let dir1 = 'in';   // default landing side: Inbound when cold / via the camera edge handle (tunable)
+
+  function setDir(n, dir){
+    if(n==='1') dir1 = dir;
+    const toggle = document.getElementById('dir'+n);
+    if(toggle){
+      toggle.querySelectorAll('.seg').forEach(s=>s.classList.toggle('on', s.dataset.dir===dir));
+    }
+    const sub = document.getElementById('dirsub'+n);
+    if(sub){
+      sub.textContent = (dir==='out')
+        ? 'outbound · photos you published · newest first'
+        : 'inbound · across your Clicks · newest first';
+    }
+    applyFilter('collage'+n);
+    rebuildMap('track'+n, 'cu'+n);
+  }
+
   function togglePill(el, click){
     const on = el.classList.toggle('on');
     el.classList.toggle('off', !on);
@@ -765,9 +844,14 @@
   function applyFilter(collageId){
     const phone = document.getElementById(collageId).closest('.phone');
     const onClicks = [...phone.querySelectorAll('.pill.on')].map(p=>p.dataset.click).filter(Boolean);
-    document.querySelectorAll('#'+collageId+' .cell').forEach(cell=>{
+    const dir = (collageId==='collage1') ? dir1 : null;
+    document.querySelectorAll('#'+collageId+' .cell, #'+collageId+' .newdiv').forEach(cell=>{
+      // direction first: hide anything not on the selected side
+      const dok = !dir || !cell.dataset.dir || cell.dataset.dir===dir;
+      // then per-Click pill filter (cells only)
       const c = cell.dataset.click;
-      const show = !c || onClicks.includes(c);
+      const cok = !c || onClicks.includes(c);
+      const show = dok && cok;
       cell.classList.toggle('hidden', !show);
     });
   }
@@ -786,8 +870,8 @@
       if(show) shown++;
     });
     document.getElementById('filtstat2').textContent =
-      onClicks.length===3 ? 'showing all 3 Clicks'
-                          : 'showing '+onClicks.length+' of 3 Clicks · '+shown+' photos';
+      onClicks.length===3 ? 'inbound · showing all 3 Clicks'
+                          : 'inbound · showing '+onClicks.length+' of 3 Clicks · '+shown+' photos';
   }
 
   // ---------- the seen-map (DryingLine fit-to-width feel) ----------
