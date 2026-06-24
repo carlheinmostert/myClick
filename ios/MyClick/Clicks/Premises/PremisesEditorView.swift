@@ -72,6 +72,11 @@ struct PremisesEditorView: View {
     /// action deserves a tap of friction).
     @State private var confirmDelete = false
 
+    /// Debounces the existing-event end-time commit (#427 / item 15): scrubbing the "Ends" DatePicker
+    /// fires many `endAt` changes, but we only want ONE `extend_event` once the admin settles. Each
+    /// change cancels the previous pending commit and schedules a fresh one a beat later.
+    @State private var endCommitTask: Task<Void, Never>?
+
     /// The persisted map layer choice (item 13): satellite by default (pre-authorised: HYBRID default).
     @AppStorage("premises.mapLayer") private var mapLayerRaw: String = MapLayer.hybrid.rawValue
     private var mapLayer: MapLayer { MapLayer(rawValue: mapLayerRaw) ?? .hybrid }
@@ -108,8 +113,10 @@ struct PremisesEditorView: View {
         _notifyCopy = State(initialValue: notifyCopy ?? PremisesEventControls.defaultNotifyCopy(clickName: clickName))
     }
 
-    /// Event-window state (set-at-mint; the editor offers Extend for the end time — `update_premises`
-    /// carries only label/polygon, so a full window edit beyond Extend is out of scope this slice).
+    /// Event-window state. The start is authored at create time (the event-window sheet) and is then
+    /// read-only here (the backend forbids changing it post-create); the END is editable in the event
+    /// controls, routed through `extend_event` (#427 / item 15). `update_premises` still carries only
+    /// label/polygon — the window never goes through it.
     @State private var startAt: Date
     @State private var endAt: Date
     @State private var notifyCopy: String
@@ -120,12 +127,12 @@ struct PremisesEditorView: View {
             searchSection
             mapSection
             if kind == .event {
+                // #427 / item 15: the existing event's window is editable here — the END via an inline
+                // DatePicker committed through extend_event (any end after the start), the START read-only
+                // (the backend forbids changing it; we never show a control that would silently fail). The
+                // end change is observed + DEBOUNCED below so scrubbing the picker doesn't spam the RPC.
                 PremisesEventControls(startAt: $startAt, endAt: $endAt, notifyCopy: $notifyCopy,
-                                      isExisting: true,
-                                      onExtend: { newEnd in
-                    endAt = newEnd
-                    Task { await model.extend(premisesID: premisesID, newEndAt: newEnd) }
-                })
+                                      isExisting: true)
             }
             hintSection
             dangerZone
@@ -142,6 +149,19 @@ struct PremisesEditorView: View {
             pollTicks += 1
             centreOnFixIfReady()
             if didCentreOnFix || pollTicks > 12 { fixPoll.upstream.connect().cancel() }
+        }
+        // #427 / item 15: commit an EVENT's edited end time through extend_event, debounced so scrubbing
+        // the picker fires one RPC once it settles (not one per tick). Only valid windows (end > start)
+        // are committed; the picker already clamps the end to `startAt...`, so this is the safety net.
+        .onChange(of: endAt) { _, newEnd in
+            guard kind == .event,
+                  PremisesEventControls.isWindowValid(start: startAt, end: newEnd) else { return }
+            endCommitTask?.cancel()
+            endCommitTask = Task {
+                try? await Task.sleep(nanoseconds: 600_000_000)   // settle ~0.6s
+                if Task.isCancelled { return }
+                await model.extend(premisesID: premisesID, newEndAt: newEnd)
+            }
         }
         // The last-premises / general delete confirmation.
         .confirmationDialog(deleteConfirmTitle,
@@ -260,12 +280,23 @@ struct PremisesEditorView: View {
                         }
                     }
                     .mapStyle(mapLayer.style)
+                    // Item 13: SwiftUI's `Map` doesn't always re-apply `.mapStyle` when the selected
+                    // layer changes, so switching Satellite/Standard/Hybrid did nothing. Tying the Map's
+                    // identity to the layer forces a rebuild so the new tiles actually take effect.
+                    .id(mapLayer)
+                    // Item 16: capture the LIVE camera on every continuous pan/zoom tick. This is what
+                    // makes the handles overlay re-evaluate and re-project against the current camera so
+                    // the handles track zoom and pan instead of detaching from the polygon.
+                    .onMapCameraChange(frequency: .continuous) { context in
+                        cameraTick = context.camera
+                    }
                     // Item 16(b): tapping EMPTY map does nothing to the polygon — it only clears any
                     // corner selection. (Pan/zoom still work; this gesture sees only taps that the map's
                     // own pan/zoom didn't consume.) No accidental points are ever added.
                     .onTapGesture { selectedCorner = nil }
                     // The handles: edge "+", corner, and centre, layered over the map and pinned to each
-                    // one's current screen point. (Live drag-tracking is DEVICE-truth — the sim's
+                    // one's current screen point. The overlay reads `cameraTick` so it re-projects on
+                    // every camera move (item 16). (Live drag-tracking is DEVICE-truth — the sim's
                     // synthetic drag emits no intermediate moves.)
                     .overlay { handlesOverlay(proxy: proxy) }
                     .frame(height: 320)
@@ -295,7 +326,13 @@ struct PremisesEditorView: View {
 
     /// All the handles, drawn in z-order: edge "+" (behind), corners (with the selected one's x), and
     /// the centre move-handle on top. Each is positioned at its live screen point via the map proxy.
+    ///
+    /// Item 16: reading `cameraTick` here makes this overlay a DEPENDENT of the live camera, so every
+    /// pan/zoom tick re-runs `screenPoint(for:)` against the current camera and the handles stay pinned
+    /// to their vertices. The value is observed (not used arithmetically) — `proxy.convert` already
+    /// reads the current camera; the dependency is what forces the re-projection to actually re-run.
     @ViewBuilder private func handlesOverlay(proxy: MapProxy) -> some View {
+        let _ = cameraTick   // observe the live camera so the handles re-project on every move.
         ZStack {
             edgeAddHandles(proxy: proxy)
             cornerHandles(proxy: proxy)
@@ -398,6 +435,16 @@ struct PremisesEditorView: View {
     /// The vertex snapshot a whole-boundary drag translates from (captured on first move so each frame
     /// applies the FULL delta-from-start, not an accumulating per-frame delta).
     @State private var dragBaseVertices: [GeoCoordinate]?
+
+    /// Item 16 (critical): the LIVE map camera, captured on every pan/zoom via `onMapCameraChange`. The
+    /// handles project polygon vertices to screen points with `proxy.convert`, which is only correct
+    /// against the CURRENT camera — but SwiftUI does not re-evaluate the overlay when the user pans or
+    /// zooms (an interactive camera move never flows back into `$camera`). Without a state dependency on
+    /// the camera the handles freeze at their open-time screen points and detach from the polygon. We
+    /// bump this on every continuous camera tick so the overlay re-runs `screenPoint(for:)` against the
+    /// live camera and the handles stay glued to their vertices through zoom and pan. (Device-truth: the
+    /// sim's synthetic gestures emit no intermediate camera moves, so this is verified on a real device.)
+    @State private var cameraTick: MapCamera?
 
     private func screenPoint(for coord: GeoCoordinate, proxy: MapProxy) -> CGPoint? {
         proxy.convert(CLLocationCoordinate2D(latitude: coord.latitude, longitude: coord.longitude),
