@@ -41,6 +41,12 @@ struct SettingsView: View {
     /// failure reason. No silent fallback; the dev always sees what happened.
     @State private var importResult: String?
 
+    /// Whether the developer section's tools are revealed. Default false: only the "Build" row shows.
+    /// A triple-tap on the Build row flips this true, exposing the rest. Reset to false on the
+    /// Section's `onAppear` so the section re-collapses every time Settings is reopened — the tools
+    /// don't loiter on screen for an end user who happens to be on an internal build.
+    @State private var devToolsRevealed = false
+
     #if DEBUG
     /// The session peak-memory readout (wave-suspend-detect — the measurement instrument). Bumped on the
     /// Reset tap so the `Peak memory` row re-reads the watchdog; the watchdog is the source of truth, this
@@ -118,6 +124,13 @@ struct SettingsView: View {
                     Text("\(BuildInfo.number) · \(SupabaseConfig.environmentName)")
                         .foregroundStyle(.secondary)
                 }
+                // Triple-tap the Build row to reveal the rest of the developer tools. They stay
+                // hidden by default (and re-hide on every reopen via the Section's onAppear), so the
+                // section reads as just a build stamp until you deliberately open it.
+                .contentShape(Rectangle())
+                .onTapGesture(count: 3) { devToolsRevealed = true }
+
+                if devToolsRevealed {
 
                 // Multi-account switcher (dev only). Lets this one phone hold several signed-in
                 // accounts and switch the live one, so the two-user Clicks flow (admit / opt-in /
@@ -126,6 +139,7 @@ struct SettingsView: View {
                 NavigationLink("Accounts (dev)") {
                     DevAccountSwitcherView(viewfinder: viewfinder)
                 }
+                devCaption("Hold several signed-in accounts on this one phone and switch the live one, so the two-user Clicks flow (admit / opt-in / approve) can be tested on a single device. Each account keeps its own Secure-Enclave identity key.")
 
                 #if DEBUG
                 // Session peak memory (wave-suspend-detect — the measurement instrument). The highest
@@ -144,6 +158,7 @@ struct SettingsView: View {
                     peakMemoryRefresh &+= 1
                 }
                 .font(.footnote)
+                devCaption("Peak memory is the highest process footprint seen this session — the metric the system uses to decide a memory kill — and it survives a kill, so the value is still there after a crash. Reset clears it to the current footprint.")
 
                 // VM-category breakdown (wave-membreakdown — the leak-locator). Splits the resident footprint
                 // by the kernel's VM user-tag (the same breakdown Instruments' VM Tracker shows) so the leak's
@@ -189,16 +204,21 @@ struct SettingsView: View {
                 .onAppear {
                     if breakdownLines.isEmpty { showPeakBreakdown() }
                 }
+                devCaption("Memory breakdown splits the footprint by category (IOSurface, malloc heap, CoreImage, CGImage, and so on) the same way Instruments' VM Tracker does, so you can see WHICH kind of memory is stuck after a burst without a profiler. At peak explains the peak number above; Current (live) walks the present moment. The breakdown is also written to files in the app's Documents so it can be pulled off the device.")
 
                 // Live peak-memory HUD on the viewfinder (wave-lazy-render). When ON, a small "peak NNN MB"
                 // readout rides the bottom-LEFT of the viewfinder and updates ~twice a second, so a rapid-fire
                 // burst's footprint can be watched live on device. DEBUG-only (the watchdog is). Default OFF.
                 Toggle("Peak memory HUD", isOn: $settings.showPeakMemory)
+                devCaption("Rides a small \u{201C}peak NNN MB\u{201D} readout on the bottom-left of the viewfinder, updating ~twice a second, so a rapid-fire burst's footprint can be watched live on device.")
                 #endif
 
                 Toggle("Capture quality readout", isOn: $settings.showCaptureDebug)
+                devCaption("Shows the per-capture quality breakdown and set summary during enrolment.")
                 Toggle("Camera diagnostic", isOn: $settings.showCameraDiagnostic)
+                devCaption("Shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result.")
                 Toggle("Shutter latency", isOn: $settings.showShutterLatency)
+                devCaption("Appends the capture time to the build readout.")
 
                 // Pause live detection during a burst (wave-suspend-detect — the rapid-fire MEMORY lever).
                 // ON (the default) skips the LIVE PREVIEW overlay detection while a capture burst is being
@@ -207,6 +227,7 @@ struct SettingsView: View {
                 // obscuring is untouched (every captured photo is still fully obscured). OFF restores the
                 // old every-burst-runs-detection behaviour — the A/B baseline. Applies live.
                 Toggle("Pause detection during burst", isOn: $settings.pauseDetectionDuringBurst)
+                devCaption("Skips the live preview face overlay while a capture burst is being obscured, freeing memory for the obscure pass (captured photos are still fully obscured). Turn it off to A/B against the old behaviour.")
 
                 // Match threshold override (dev-only). Live value label + slider over the calibrated
                 // working band, plus a one-tap reset to the 0.40 default. Re-sourced by the camera on its
@@ -219,6 +240,7 @@ struct SettingsView: View {
                     }
                     .font(.footnote)
                 }
+                devCaption("The recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open.")
 
                 // Min face-in-tile floor (dev-only, issue #130 / closing #51). The smallest a detected
                 // face may be relative to its tile before the still path's tiled detector rejects it.
@@ -232,6 +254,7 @@ struct SettingsView: View {
                     }
                     .font(.footnote)
                 }
+                devCaption("The smallest a detected face may be relative to its tile before the still path's tiled detector rejects it. Lower = recovers smaller frontal faces (and risks edge-crop false positives). Applies on next camera open.")
 
                 // Capture threshold (dev-only). The composite quality bar the enrolment harvest loop uses
                 // to decide whether a frame fills a slot. Unlike the match threshold, this is read LIVE on
@@ -244,12 +267,14 @@ struct SettingsView: View {
                     }
                     .font(.footnote)
                 }
+                devCaption("The quality bar a frame must clear to fill an enrolment slot. Lower = fills faster (and accepts softer shots); higher = stricter. Applies live while enrolling.")
 
                 // Export the current decrypted roster as plaintext `[EnrolledPerson]` JSON so it can be
                 // dropped into the test bench at `ios/testbench/fixtures/roster.json`. The file is written
                 // to the temporary directory ONLY (never the persistent app container) — no plaintext
                 // biometric lands in durable storage. Two-step: build the file, then share it.
                 Button("Export roster (JSON)") { exportRoster() }
+                devCaption("Writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json.")
 
                 if let exportURL {
                     ShareLink(item: exportURL) {
@@ -267,6 +292,7 @@ struct SettingsView: View {
                 // Export writes) is decoded and each person is added via RosterStore.add, so they are
                 // encrypted at rest. Generic importer only — no roster/biometric data is bundled or committed.
                 Button("Import roster (JSON)") { showImporter = true }
+                devCaption("Decodes a plaintext [EnrolledPerson] JSON file (the exact shape Export writes) and adds each person via the encrypting RosterStore.add, so they land encrypted at rest. Duplicates are merged by id.")
 
                 if let importResult {
                     Text(importResult)
@@ -284,6 +310,7 @@ struct SettingsView: View {
                             ?? String(id.uuidString.prefix(8))
                     })
                 }
+                devCaption("Reads the in-file provenance stamp back from developed photos and folds a batch aggregate. Click ids resolve to names locally — the file stamp stays name-free.")
 
                 // Encrypted face-crop sidecar readout (ADR-0007). Sidecars are default-on with NO user
                 // toggle (Carl's call: the gallery IS the transparency story), so the only surface here
@@ -291,11 +318,20 @@ struct SettingsView: View {
                 Text(sidecarReadout)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                devCaption("A passive count/size line for the encrypted face-crop sidecars (ADR-0007). Reads the journal, decrypts nothing.")
+
+                }   // end if devToolsRevealed
             } header: {
                 Text("Developer")
             } footer: {
-                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment. Camera diagnostic shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result. Shutter latency appends the capture time to the build readout. Pause detection during burst skips the live preview face overlay while a capture burst is being obscured, freeing memory for the obscure pass (captured photos are still fully obscured); turn it off to A/B against the old behaviour. Peak memory is the highest process footprint seen this session — the metric the system uses to decide a memory kill — and it survives a kill so the value is still there after a crash; Reset clears it to the current footprint. Memory breakdown splits the current footprint by category (IOSurface, malloc heap, CoreImage, CGImage, and so on) the same way Instruments' VM Tracker does, so you can see WHICH kind of memory is stuck after a burst without a profiler; Refresh re-walks it. The breakdown is also written to files in the app's Documents (at the peak and periodically) so it can be pulled off the device. Match threshold is the recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open. Capture threshold is the quality bar a frame must clear to fill an enrolment slot. Lower = fills faster (and accepts softer shots); higher = stricter. Applies live while enrolling. Export roster writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json. Internal builds only.")
+                // The per-control explanations now live as inline captions under each control
+                // (above), so this section has no monolithic footer. "Internal builds only" is the
+                // one section-level note worth keeping.
+                Text("Internal builds only. Triple-tap the Build row to reveal the tools.")
             }
+            // Re-collapse the tools every time Settings is reopened: the section reads as just a
+            // build stamp until a deliberate triple-tap reveals the rest again.
+            .onAppear { devToolsRevealed = false }
             #endif
         }
         .navigationTitle("Settings")
@@ -313,6 +349,15 @@ struct SettingsView: View {
     }
 
     #if MYCLICK_DEVELOPER
+    /// A small, secondary inline caption rendered directly under a developer control — the
+    /// per-control replacement for the old monolithic section footer. One sentence each, so the
+    /// explanation sits beside the thing it explains rather than in a wall of text at the bottom.
+    @ViewBuilder private func devCaption(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
     /// The face-crop sidecar count/size line, e.g. "Face-crop sidecars: 20 crops, 96 KB on disk
     /// (encrypted)". Counts journal records and ciphertext bytes only — nothing is decrypted to render
     /// this. "none wired" appears only if a store was constructed without the sidecar integration.
@@ -412,16 +457,21 @@ private struct YourNameRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             LabeledContent("Your name") {
-                TextField("Your name", text: $model.name)
-                    .multilineTextAlignment(.trailing)
-                    .focused($focused)
-                    .submitLabel(.done)
-                    .onSubmit { Task { await model.commit() } }
-                    .foregroundStyle(.secondary)
+                // The dashed-underline affordance is scoped to the VALUE column only (not the whole
+                // row under the "Your name" label) — it signals "tap to edit" on the editable value,
+                // which is the field, nowhere else. Field + underline stacked, trailing-aligned.
+                VStack(alignment: .trailing, spacing: 2) {
+                    TextField("Your name", text: $model.name)
+                        .multilineTextAlignment(.trailing)
+                        .focused($focused)
+                        .submitLabel(.done)
+                        .onSubmit { Task { await model.commit() } }
+                        .foregroundStyle(.secondary)
+                    // Dashed-underline affordance (the house inline-editable signal), sized to sit
+                    // under the field. Subtle — it signals "tap to edit" without colour.
+                    DashedUnderline().frame(height: 1)
+                }
             }
-            // Dashed-underline affordance (the house inline-editable signal), trailing-aligned to sit
-            // under the field. Subtle — it signals "tap to edit" without colour.
-            DashedUnderline().frame(height: 1)
             if let saveFailure = model.saveFailure {
                 Text(saveFailure)
                     .font(.caption)

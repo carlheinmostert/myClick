@@ -1,5 +1,6 @@
 import Foundation
 import os
+import Supabase
 
 /// Auth/provisioning diagnostics: one shared logger and the single mapping from a raw
 /// thrown error to a short, public-facing message.
@@ -80,5 +81,16 @@ enum AuthDiagnostics {
             return "Network problem — check your connection and try again."
         }
         return context.failureMessage
+    }
+
+    /// True iff this error is GoTrue's `same_password` rejection — the 422 you get when you save
+    /// a new password identical to the current one ("New password should be different from the old
+    /// password"). The set-password screen treats this as a no-op success rather than a failure:
+    /// the user asked for a password they already have, so they are, in fact, all set. Matched on
+    /// the structured `AuthError.errorCode == .samePassword` rather than the message string, so a
+    /// wording change on the backend can't silently break the match.
+    static func isSamePassword(_ error: Error) -> Bool {
+        guard let authError = error as? AuthError else { return false }
+        return authError.errorCode == .samePassword
     }
 }

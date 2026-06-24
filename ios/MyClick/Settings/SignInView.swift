@@ -142,19 +142,36 @@ struct SignInView: View {
 
     @ViewBuilder private var signedInSection: some View {
         Section {
+            // The human-readable identity: the signed-in email. The raw account UUID is a
+            // developer detail — it moves behind MYCLICK_DEVELOPER below rather than greeting the
+            // user on their own account screen.
             LabeledContent("Account") {
+                Text(session.email ?? "—")
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .multilineTextAlignment(.trailing)
+            }
+
+            #if MYCLICK_DEVELOPER
+            // The raw account id (the JWT `sub` / `auth.uid()` every backend call resolves to) —
+            // a developer readout, compiled out of the public build.
+            LabeledContent("Account id") {
                 Text(session.accountID?.uuidString ?? "—")
                     .font(.footnote.monospaced())
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .multilineTextAlignment(.trailing)
             }
+            #endif
 
-            // Slice 0 + Slice 1: the visible proof of the sign-in → RPC → Secure Enclave → RPC
-            // round-trip, then the first-Click + group-key-v1 step. Shows in-flight / success /
-            // fail-loud state, and — once the family Click is ready — the readiness line.
-            provisioningRow
+            // The end-to-end-encryption setup status (Slice 0 + Slice 1 under the hood). Calm in a
+            // release build — a spinner while it's in flight, a plain "set up" line on success — and
+            // fail-loud in red if it doesn't complete. The technical Slice-0/Slice-1 breakdown is
+            // developer-only (see encryptionRow / clickReadyRow).
+            encryptionRow
+            #if MYCLICK_DEVELOPER
             clickReadyRow
+            #endif
 
             Button(role: .destructive) {
                 Task { await signOut() }
@@ -165,37 +182,39 @@ struct SignInView: View {
         } header: {
             Text("Signed in")
         } footer: {
-            Text("This is your account id — the same id every backend call resolves to. Signing out clears the session on this device.")
+            Text("Signing out clears the session on this device.")
         }
     }
 
-    /// The Slice-0 provisioning status row. Renders the account-provisioning outcome the
-    /// shared session model publishes: in-flight, the success line
-    /// ("Account provisioned · identity key published"), or a fail-loud error in red. The
-    /// success line stays shown once provisioning has happened, including after Slice 1's
-    /// first-Click step advances the state to `.clickReady`.
-    @ViewBuilder private var provisioningRow: some View {
+    /// The end-to-end-encryption status row (Slice-0 provisioning under the hood). Calm,
+    /// user-facing copy: a spinner while the identity key is being set up, a plain
+    /// "End-to-end encryption is set up" once it has, and a fail-loud error in red if it
+    /// doesn't complete (failures stay visible — nothing is swallowed). The success line stays
+    /// shown once provisioning has happened, including after Slice 1's first-Click step advances
+    /// the state to `.clickReady`. The engineering wording ("identity key published") is now a
+    /// developer-only detail (see `clickReadyRow`, MYCLICK_DEVELOPER).
+    @ViewBuilder private var encryptionRow: some View {
         switch session.provisioning {
         case .idle:
             EmptyView()
         case .provisioning:
-            LabeledContent("Provisioning") {
+            LabeledContent("Encryption") {
                 HStack(spacing: 6) {
                     ProgressView()
-                    Text("Publishing identity key…")
+                    Text("Setting up…")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
         case .provisioned, .clickReady:
-            LabeledContent("Provisioning") {
-                Text("Account provisioned · identity key published")
+            LabeledContent("Encryption") {
+                Text("End-to-end encryption is set up")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.trailing)
             }
         case .failed(let message):
-            LabeledContent("Provisioning") {
+            LabeledContent("Encryption") {
                 Text(message)
                     .font(.footnote)
                     .foregroundStyle(.red)
@@ -204,10 +223,12 @@ struct SignInView: View {
         }
     }
 
-    /// The Slice-1 first-Click status row. Sits under the Slice-0 line. Shows the family-Click
-    /// step in flight after provisioning, then the visible "Your family Click is ready" line
-    /// once the Click exists with its group-key v1 held by self. Hidden until provisioning has
-    /// at least reached `.provisioned`; failures surface in the provisioning row above.
+    #if MYCLICK_DEVELOPER
+    /// The Slice-1 first-Click status row (developer-only). Sits under the encryption line. Shows
+    /// the family-Click step in flight after provisioning, then the "Your family Click is ready"
+    /// line once the Click exists with its group-key v1 held by self. Hidden until provisioning has
+    /// at least reached `.provisioned`; failures surface in the encryption row above. This is an
+    /// engineering readout; the user-facing screen shows only the calm encryption line.
     @ViewBuilder private var clickReadyRow: some View {
         switch session.provisioning {
         case .provisioned:
@@ -230,6 +251,7 @@ struct SignInView: View {
             EmptyView()
         }
     }
+    #endif
 
     /// Set or change the password for the signed-in account. This is the path a magic-link
     /// user takes to gain a password they can sign in with next time.
@@ -370,6 +392,12 @@ struct SignInView: View {
             try await Backend.auth.setPassword(newPassword)
             newPassword = ""
             accountStatus = StatusLine(text: "Password saved. You can use it to sign in next time.", isError: false)
+        } catch where AuthDiagnostics.isSamePassword(error) {
+            // Re-saving the same password is GoTrue's `same_password` 422 — not a failure. The user
+            // asked for a password they already have, so treat it as a calm success: clear the field
+            // and reassure, rather than dead-ending on a red error.
+            newPassword = ""
+            accountStatus = StatusLine(text: "That's already your password — you're all set.", isError: false)
         } catch {
             accountStatus = StatusLine(
                 text: AuthDiagnostics.userFacingMessage(for: error, context: .setPassword),
