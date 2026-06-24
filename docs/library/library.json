@@ -504,6 +504,11 @@
           "title": "Slice 6 — Mode B (school import) kickoff handover (2026-06-22)",
           "desc": "Fresh-session starting point for Slice 6. The Clicks social foundation (Slices 2-4 + UX wave) is LIVE in production, privacy-gated. What Mode B is (import a batch, pick a Click, obscure non-matches, export; original never retained), what to reuse (recognition/obscure pipeline + E2EE roster decrypt) vs new (batch import, explicit Click-context picker, review-by-grid, export + audit log, school asymmetric ACL), the design surface to brainstorm, the rails (code->staging/docs->main, ask-before-coding, protocol-spec-first, device-truth, privacy gate before prod), and the first move (brainstorm -> writing-plans -> build).",
           "badge": "live"
+        },
+        {
+          "file": "docs/handovers/2026-06-24-test-session-handover.md",
+          "title": "Handover — test session (validate the 2026-06-23/24 wave)",
+          "desc": "Deploy the dev app, build the device test list (this wave's deliverables + the To-test board items), then stack feedback."
         }
       ]
     }
