@@ -97,6 +97,14 @@ struct PremisesPlacesSection: View {
                         if let row = model.rows[safe: index] { requestDelete(row) }
                     }
                 }
+                // The add actions are visually separated from the places above them (item 11): a thin
+                // divider and their own grouped block, so "the places" and "add" never read as one tap
+                // target. Each button carries `.borderless` so the List gives it its OWN hit region
+                // (item 15) — without it, multiple Buttons in one row/section share a single tap target
+                // and tapping "Add an event" would fire "Add a place".
+                if !model.rows.isEmpty {
+                    Divider().listRowSeparator(.hidden)
+                }
                 addPlaceButton
                 addEventButton
             }
@@ -107,6 +115,12 @@ struct PremisesPlacesSection: View {
                 .font(.caption)
         }
         .task { await model.load() }
+        // Item 12: start location AS SOON AS the Places section appears (not only when the editor opens),
+        // so a fix is ready at mint time and a new place defaults to the user's current location. The
+        // admin is authoring a premises-gated Click — exactly the case the provider prompts for. Stopped
+        // on disappear so location isn't held once the section is gone.
+        .onAppear { location.requestWhenInUse() }
+        .onDisappear { location.stopUpdating() }
         // Open the map editor on the selected / just-minted premises. We re-resolve the live row from
         // the model so the editor always opens on the freshest label/polygon (not a stale captured copy).
         .navigationDestination(item: $editing) { selection in
@@ -146,21 +160,32 @@ struct PremisesPlacesSection: View {
         }
     }
 
-    /// One premises row: its label (tap to open the editor) + a kind/window subtitle. Delete is the
-    /// section's `.onDelete` swipe (canonical List delete); the row itself is a plain tappable HStack
-    /// (a `Button` wrapper would swallow the swipe). A trailing chevron signals it opens the editor.
+    /// One premises row: its label (tap to open the editor) + a kind/window subtitle. Delete has TWO
+    /// paths: the canonical List `.onDelete` swipe on the `ForEach` (a secondary shortcut Carl wants
+    /// kept) AND the explicit "Delete this place" danger-zone button inside the editor (the reliable
+    /// primary). The row is a plain `Button` (`.borderless`), NOT a raw `.onTapGesture` — item 14: a raw
+    /// tap gesture on the row's content shape STARVED the List's swipe (the swipe pan and the tap fought
+    /// over the same touch). A real List Button gives the row its own hit region and leaves the system
+    /// swipe untouched. A trailing chevron signals it opens the editor.
     @ViewBuilder private func placeRow(_ row: PremisesRow) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(row.label.isEmpty ? "Unnamed place" : row.label).font(.body)
-                Text(subtitle(for: row)).font(.caption).foregroundStyle(.secondary)
+        Button {
+            editing = EditingPremises(id: row.premisesID)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(row.label.isEmpty ? "Unnamed place" : row.label).font(.body)
+                        .foregroundStyle(.primary)
+                    Text(subtitle(for: row)).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
             }
-            Spacer(minLength: 8)
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Item 11: breathe — extra vertical padding so the rows aren't cramped against each other.
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .onTapGesture { editing = EditingPremises(id: row.premisesID) }
+        .buttonStyle(.borderless)
     }
 
     /// A plain, monochrome subtitle: the kind, and for an event its window in the device's locale.
@@ -184,6 +209,11 @@ struct PremisesPlacesSection: View {
             Label("Add a place", systemImage: "mappin.and.ellipse")
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // `.borderless` gives this button its OWN tap target (item 15) so it can't share a hit region
+        // with the "Add an event" button below it. Without it, the List treats co-located Buttons as
+        // one — tapping "Add an event" minted a place.
+        .buttonStyle(.borderless)
+        .padding(.vertical, 4)
         .disabled(isMinting)
     }
 
@@ -194,6 +224,8 @@ struct PremisesPlacesSection: View {
             Label("Add an event", systemImage: "calendar.badge.clock")
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .buttonStyle(.borderless)   // its own hit region (item 15) — see addPlaceButton.
+        .padding(.vertical, 4)
         .disabled(isMinting)
     }
 
