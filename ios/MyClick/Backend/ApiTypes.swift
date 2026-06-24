@@ -1038,6 +1038,36 @@ struct ExtendEventParams: Encodable, Sendable {
     }
 }
 
+/// Params for `update_event_window` (#438): rewrites BOTH ends of an event window. Unlike
+/// `extend_event` (end-only), this carries the new start AND end — the backend re-validates
+/// `endsAt > startsAt` and that the premises is event-kind.
+struct UpdateEventWindowParams: Encodable, Sendable {
+    var eventID: UUID
+    var startsAt: Date
+    var endsAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case eventID = "p_event_id"
+        case startsAt = "p_starts_at"
+        case endsAt = "p_ends_at"
+    }
+}
+
+/// Params for `set_premises_window` (#438): the UI unification mutator that flips one place between
+/// PERMANENT (both dates `nil` ⇒ always-on) and TIME-LIMITED (both dates set ⇒ an event window). Sending
+/// exactly one date is rejected server-side; the client always sends both-or-neither.
+struct SetPremisesWindowParams: Encodable, Sendable {
+    var premisesID: UUID
+    var startsAt: Date?
+    var endsAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case premisesID = "p_premises_id"
+        case startsAt = "p_starts_at"
+        case endsAt = "p_ends_at"
+    }
+}
+
 struct UpdatePremisesParams: Encodable, Sendable {
     var premisesID: UUID
     /// New label. `nil` leaves it unchanged.

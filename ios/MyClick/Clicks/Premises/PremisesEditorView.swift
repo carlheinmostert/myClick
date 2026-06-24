@@ -115,34 +115,40 @@ struct PremisesEditorView: View {
         _startAt = State(initialValue: startAt)
         _endAt = State(initialValue: endAt)
         _notifyCopy = State(initialValue: notifyCopy ?? PremisesEventControls.defaultNotifyCopy(clickName: clickName))
+        _isTimeLimited = State(initialValue: kind == .event)
     }
 
-    /// Event-window state. The start is authored at create time (the event-window sheet) and is then
-    /// read-only here (the backend forbids changing it post-create); the END is editable in the event
-    /// controls, routed through `extend_event` (#427 / item 15). `update_premises` still carries only
-    /// label/polygon — the window never goes through it.
+    /// Window state. #438: a time-limited place's window is FULLY editable here — both the start AND the
+    /// end — committed (debounced) through `update_event_window`. `update_premises` still carries only
+    /// label/polygon; the window goes through its own RPC, and the permanent⟷time-limited flip through
+    /// `set_premises_window`.
     @State private var startAt: Date
     @State private var endAt: Date
     @State private var notifyCopy: String
+
+    /// #438 — whether this place is TIME-LIMITED (an event window) vs PERMANENT (always on). Seeded from
+    /// the row's kind; the toggle flips it and routes the kind change through the model. While `true`, the
+    /// schedule pickers show and the debounced window-commit is live.
+    @State private var isTimeLimited: Bool
+    /// Guards the toggle while a permanent⟷time-limited flip is in flight (so a double-tap can't race two
+    /// RPCs). The toggle reflects the in-flight intent immediately (optimistic) and reverts on failure.
+    @State private var flippingKind = false
 
     var body: some View {
         List {
             labelSection
             searchSection
             mapSection
-            if kind == .event {
-                // #427 / item 15: the existing event's window is editable here — the END via an inline
-                // DatePicker committed through extend_event (any end after the start), the START read-only
-                // (the backend forbids changing it; we never show a control that would silently fail). The
-                // end change is observed + DEBOUNCED below so scrubbing the picker doesn't spam the RPC.
-                PremisesEventControls(startAt: $startAt, endAt: $endAt, notifyCopy: $notifyCopy,
-                                      isExisting: true)
-            }
+            // #438 — UNIFIED place/event: a place is one thing the admin makes PERMANENT (always on) or
+            // TIME-LIMITED (an event window). The toggle flips the kind via `set_premises_window`; when
+            // on, BOTH the start AND the end are editable (the new `update_event_window` RPC), so the
+            // window can be moved, not just extended. No separate "event" entity in the UI.
+            scheduleSection
             hintSection
             dangerZone
         }
         .translucentCardList()
-        .navigationTitle(kind == .event ? "Edit event" : "Edit place")
+        .navigationTitle("Edit place")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { location.requestWhenInUse() }
         .onDisappear { location.stopUpdating() }
@@ -154,19 +160,11 @@ struct PremisesEditorView: View {
             centreOnFixIfReady()
             if didCentreOnFix || pollTicks > 12 { fixPoll.upstream.connect().cancel() }
         }
-        // #427 / item 15: commit an EVENT's edited end time through extend_event, debounced so scrubbing
-        // the picker fires one RPC once it settles (not one per tick). Only valid windows (end > start)
-        // are committed; the picker already clamps the end to `startAt...`, so this is the safety net.
-        .onChange(of: endAt) { _, newEnd in
-            guard kind == .event,
-                  PremisesEventControls.isWindowValid(start: startAt, end: newEnd) else { return }
-            endCommitTask?.cancel()
-            endCommitTask = Task {
-                try? await Task.sleep(nanoseconds: 600_000_000)   // settle ~0.6s
-                if Task.isCancelled { return }
-                await model.extend(premisesID: premisesID, newEndAt: newEnd)
-            }
-        }
+        // #438: commit an edited window (BOTH ends) through update_event_window, debounced so scrubbing a
+        // picker fires one RPC once it settles. Only valid windows (end > start) and only while the place
+        // is time-limited are committed; the end picker already clamps to `startAt...`, this is the net.
+        .onChange(of: startAt) { _, _ in scheduleWindowCommit() }
+        .onChange(of: endAt) { _, _ in scheduleWindowCommit() }
         // The last-premises / general delete confirmation.
         .confirmationDialog(deleteConfirmTitle,
                             isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -272,12 +270,18 @@ struct PremisesEditorView: View {
         labelFocused = false
     }
 
-    // MARK: - Map (satellite tiles + monochrome polygon overlay + draggable handles)
+    // MARK: - Map (satellite tiles + monochrome polygon overlay + NATIVE-ANNOTATION handles)
 
     @ViewBuilder private var mapSection: some View {
         Section {
             VStack(spacing: 8) {
                 layerPicker
+                // Bug 1 fix (#438): the vertex handles are NATIVE map annotations placed at each vertex's
+                // real-world COORDINATE, INSIDE the Map — so MapKit positions them itself and they track
+                // zoom/pan exactly like the polygon does. The previous approach projected handles to screen
+                // points in an .overlay and re-ran `proxy.convert` on every `.onMapCameraChange`; that
+                // FAILED on device (the overlay detached from the polygon after a zoom). As annotations
+                // there is no screen-space projection to keep in sync — the map owns their placement.
                 MapReader { proxy in
                     Map(position: $camera, interactionModes: [.pan, .zoom]) {
                         if vertices.count >= 3 {
@@ -289,27 +293,50 @@ struct PremisesEditorView: View {
                             .foregroundStyle(.primary.opacity(0.12))
                             .stroke(.primary, lineWidth: 2)
                         }
+
+                        // Edge "+" handles (behind the corners), one per edge midpoint. Annotated at the
+                        // midpoint coordinate; dragging births a corner there and drags it into place.
+                        ForEach(PremisesGeometry.edgeMidpoints(of: vertices), id: \.edgeStart) { edge in
+                            Annotation("", coordinate: CLLocationCoordinate2D(latitude: edge.point.latitude,
+                                                                             longitude: edge.point.longitude)) {
+                                EdgeAddHandle()
+                                    .highPriorityGesture(edgeDrag(edge: edge, proxy: proxy))
+                            }
+                            .annotationTitles(.hidden)
+                        }
+
+                        // Corner handles, one per vertex. Tap selects (reveals its "x"); drag moves it.
+                        ForEach(Array(vertices.enumerated()), id: \.offset) { index, vertex in
+                            Annotation("", coordinate: CLLocationCoordinate2D(latitude: vertex.latitude,
+                                                                             longitude: vertex.longitude)) {
+                                CornerHandle(isSelected: selectedCorner == index,
+                                             canDelete: vertices.count > 3,
+                                             onTap: { selectedCorner = (selectedCorner == index ? nil : index) },
+                                             onDelete: { removeVertex(at: index) })
+                                    .highPriorityGesture(cornerDrag(index: index, proxy: proxy))
+                            }
+                            .annotationTitles(.hidden)
+                        }
+
+                        // Centre move-handle at the centroid: drag translates the whole boundary.
+                        if let centre = PremisesGeometry.centroid(of: vertices) {
+                            Annotation("", coordinate: CLLocationCoordinate2D(latitude: centre.latitude,
+                                                                             longitude: centre.longitude)) {
+                                CentreMoveHandle()
+                                    .highPriorityGesture(centreDrag(proxy: proxy))
+                            }
+                            .annotationTitles(.hidden)
+                        }
                     }
                     .mapStyle(mapLayer.style)
-                    // Item 13: SwiftUI's `Map` doesn't always re-apply `.mapStyle` when the selected
-                    // layer changes, so switching Satellite/Standard/Hybrid did nothing. Tying the Map's
-                    // identity to the layer forces a rebuild so the new tiles actually take effect.
+                    // Bug 3 fix (#438): tie the Map's identity to the selected layer so switching
+                    // Standard/Hybrid/Satellite forces a rebuild and the new `.mapStyle` actually takes
+                    // effect. The picker's `set:` writes `mapLayerRaw`, `.mapStyle` reads the same state,
+                    // and `.id(mapLayer)` guarantees the swap is applied even when SwiftUI would otherwise
+                    // skip re-reading `.mapStyle`. Sim-verifiable (MapKit renders + switches styles).
                     .id(mapLayer)
-                    // Item 16: capture the LIVE camera on every continuous pan/zoom tick. This is what
-                    // makes the handles overlay re-evaluate and re-project against the current camera so
-                    // the handles track zoom and pan instead of detaching from the polygon.
-                    .onMapCameraChange(frequency: .continuous) { context in
-                        cameraTick = context.camera
-                    }
-                    // Item 16(b): tapping EMPTY map does nothing to the polygon — it only clears any
-                    // corner selection. (Pan/zoom still work; this gesture sees only taps that the map's
-                    // own pan/zoom didn't consume.) No accidental points are ever added.
+                    // Tapping EMPTY map clears any corner selection; it never adds a point.
                     .onTapGesture { selectedCorner = nil }
-                    // The handles: edge "+", corner, and centre, layered over the map and pinned to each
-                    // one's current screen point. The overlay reads `cameraTick` so it re-projects on
-                    // every camera move (item 16). (Live drag-tracking is DEVICE-truth — the sim's
-                    // synthetic drag emits no intermediate moves.)
-                    .overlay { handlesOverlay(proxy: proxy) }
                     .frame(height: 320)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
@@ -320,6 +347,64 @@ struct PremisesEditorView: View {
             Text("Drag a corner to move it; drag a + on an edge to add a corner; drag the centre dot to move the whole shape. Tap a corner to delete it. Recognition fires only inside this shape.")
                 .font(.caption)
         }
+    }
+
+    // MARK: - Handle drags (annotation-hosted; the gesture converts the touch point to a coordinate)
+    //
+    // Each handle is a native annotation, so MapKit positions it at its vertex coordinate and it tracks
+    // zoom/pan for free. The DRAG still needs the map proxy to turn the gesture's local touch point into a
+    // coordinate (`proxy.convert(_:from:.local)`). The live drag FEEL is DEVICE-truth — the simulator's
+    // synthetic drag emits no intermediate moves, so the tracking is verified on a real device.
+
+    private func edgeDrag(edge: (edgeStart: Int, point: GeoCoordinate), proxy: MapProxy) -> some Gesture {
+        DragGesture(coordinateSpace: .global)
+            .onChanged { value in
+                if newlyBornCorner == nil {
+                    let updated = PremisesGeometry.inserting(edge.point, after: edge.edgeStart, into: vertices)
+                    vertices = updated
+                    newlyBornCorner = min(edge.edgeStart + 1, vertices.count - 1)
+                    selectedCorner = newlyBornCorner
+                    Haptics.tap()
+                }
+                if let idx = newlyBornCorner,
+                   let moved = proxy.convert(value.location, from: .global) {
+                    vertices[idx] = GeoCoordinate(longitude: moved.longitude, latitude: moved.latitude)
+                    polygonEdited = true
+                }
+            }
+            .onEnded { _ in
+                newlyBornCorner = nil
+                commitPolygon()
+            }
+    }
+
+    private func cornerDrag(index: Int, proxy: MapProxy) -> some Gesture {
+        DragGesture(coordinateSpace: .global)
+            .onChanged { value in
+                guard vertices.indices.contains(index),
+                      let moved = proxy.convert(value.location, from: .global) else { return }
+                vertices[index] = GeoCoordinate(longitude: moved.longitude, latitude: moved.latitude)
+                polygonEdited = true
+            }
+            .onEnded { _ in commitPolygon() }
+    }
+
+    private func centreDrag(proxy: MapProxy) -> some Gesture {
+        DragGesture(coordinateSpace: .global)
+            .onChanged { value in
+                guard let from = proxy.convert(value.startLocation, from: .global),
+                      let to = proxy.convert(value.location, from: .global) else { return }
+                let dLon = to.longitude - from.longitude
+                let dLat = to.latitude - from.latitude
+                vertices = PremisesGeometry.translating(dragBaseVertices ?? vertices,
+                                                        byLongitude: dLon, byLatitude: dLat)
+                if dragBaseVertices == nil { dragBaseVertices = vertices }
+                polygonEdited = true
+            }
+            .onEnded { _ in
+                dragBaseVertices = nil
+                commitPolygon()
+            }
     }
 
     /// The map layer toggle (item 13): Satellite / Hybrid / Standard, persisted via `@AppStorage`.
@@ -335,131 +420,99 @@ struct PremisesEditorView: View {
         .pickerStyle(.segmented)
     }
 
-    /// All the handles, drawn in z-order: edge "+" (behind), corners (with the selected one's x), and
-    /// the centre move-handle on top. Each is positioned at its live screen point via the map proxy.
-    ///
-    /// Item 16: reading `cameraTick` here makes this overlay a DEPENDENT of the live camera, so every
-    /// pan/zoom tick re-runs `screenPoint(for:)` against the current camera and the handles stay pinned
-    /// to their vertices. The value is observed (not used arithmetically) — `proxy.convert` already
-    /// reads the current camera; the dependency is what forces the re-projection to actually re-run.
-    @ViewBuilder private func handlesOverlay(proxy: MapProxy) -> some View {
-        let _ = cameraTick   // observe the live camera so the handles re-project on every move.
-        ZStack {
-            edgeAddHandles(proxy: proxy)
-            cornerHandles(proxy: proxy)
-            centreHandle(proxy: proxy)
-        }
-        // The overlay must not eat pan/zoom on empty space — only the handles themselves take gestures.
-        .allowsHitTesting(true)
-    }
-
-    /// Item 16(d): one "+" handle per edge midpoint. Dragging it inserts a new corner at the midpoint
-    /// and drags that freshly-born corner with the gesture, in one motion.
-    @ViewBuilder private func edgeAddHandles(proxy: MapProxy) -> some View {
-        ForEach(PremisesGeometry.edgeMidpoints(of: vertices), id: \.edgeStart) { edge in
-            if let point = screenPoint(for: edge.point, proxy: proxy) {
-                EdgeAddHandle()
-                    .position(point)
-                    .highPriorityGesture(
-                        DragGesture(coordinateSpace: .local)
-                            .onChanged { value in
-                                if newlyBornCorner == nil {
-                                    // Birth the corner at the midpoint, remember WHERE it now lives.
-                                    let updated = PremisesGeometry.inserting(edge.point,
-                                                                             after: edge.edgeStart,
-                                                                             into: vertices)
-                                    vertices = updated
-                                    newlyBornCorner = min(edge.edgeStart + 1, vertices.count - 1)
-                                    selectedCorner = newlyBornCorner
-                                    Haptics.tap()
-                                }
-                                if let idx = newlyBornCorner,
-                                   let moved = proxy.convert(value.location, from: .local) {
-                                    vertices[idx] = GeoCoordinate(longitude: moved.longitude,
-                                                                  latitude: moved.latitude)
-                                    polygonEdited = true
-                                }
-                            }
-                            .onEnded { _ in
-                                newlyBornCorner = nil
-                                commitPolygon()
-                            }
-                    )
-            }
-        }
-    }
     /// Tracks the corner an edge "+" drag is currently birthing/moving (so onChanged stays on one index).
     @State private var newlyBornCorner: Int?
 
-    /// Item 16(c)+(f): one draggable handle per corner. Tap selects it (revealing its "x" delete);
-    /// drag moves it. The selected corner draws an "x" delete control beside it (tap to remove,
-    /// floored at 3 corners).
-    @ViewBuilder private func cornerHandles(proxy: MapProxy) -> some View {
-        ForEach(Array(vertices.enumerated()), id: \.offset) { index, vertex in
-            if let point = screenPoint(for: vertex, proxy: proxy) {
-                CornerHandle(isSelected: selectedCorner == index,
-                             canDelete: vertices.count > 3,
-                             onTap: { selectedCorner = (selectedCorner == index ? nil : index) },
-                             onDelete: { removeVertex(at: index) })
-                    .position(point)
-                    .highPriorityGesture(
-                        DragGesture(coordinateSpace: .local)
-                            .onChanged { value in
-                                if let moved = proxy.convert(value.location, from: .local) {
-                                    vertices[index] = GeoCoordinate(longitude: moved.longitude,
-                                                                    latitude: moved.latitude)
-                                    polygonEdited = true
-                                }
-                            }
-                            .onEnded { _ in commitPolygon() }
-                    )
-            }
-        }
-    }
-
-    /// Item 16(e): the centre move-handle at the polygon centroid. Dragging it translates EVERY vertex
-    /// by the same coordinate delta, sliding the whole boundary across the map.
-    @ViewBuilder private func centreHandle(proxy: MapProxy) -> some View {
-        if let centre = PremisesGeometry.centroid(of: vertices),
-           let point = screenPoint(for: centre, proxy: proxy) {
-            CentreMoveHandle()
-                .position(point)
-                .highPriorityGesture(
-                    DragGesture(coordinateSpace: .local)
-                        .onChanged { value in
-                            guard let from = proxy.convert(value.startLocation, from: .local),
-                                  let to = proxy.convert(value.location, from: .local) else { return }
-                            let dLon = to.longitude - from.longitude
-                            let dLat = to.latitude - from.latitude
-                            vertices = PremisesGeometry.translating(dragBaseVertices ?? vertices,
-                                                                    byLongitude: dLon, byLatitude: dLat)
-                            if dragBaseVertices == nil { dragBaseVertices = vertices }
-                            polygonEdited = true
-                        }
-                        .onEnded { _ in
-                            dragBaseVertices = nil
-                            commitPolygon()
-                        }
-                )
-        }
-    }
     /// The vertex snapshot a whole-boundary drag translates from (captured on first move so each frame
     /// applies the FULL delta-from-start, not an accumulating per-frame delta).
     @State private var dragBaseVertices: [GeoCoordinate]?
 
-    /// Item 16 (critical): the LIVE map camera, captured on every pan/zoom via `onMapCameraChange`. The
-    /// handles project polygon vertices to screen points with `proxy.convert`, which is only correct
-    /// against the CURRENT camera — but SwiftUI does not re-evaluate the overlay when the user pans or
-    /// zooms (an interactive camera move never flows back into `$camera`). Without a state dependency on
-    /// the camera the handles freeze at their open-time screen points and detach from the polygon. We
-    /// bump this on every continuous camera tick so the overlay re-runs `screenPoint(for:)` against the
-    /// live camera and the handles stay glued to their vertices through zoom and pan. (Device-truth: the
-    /// sim's synthetic gestures emit no intermediate camera moves, so this is verified on a real device.)
-    @State private var cameraTick: MapCamera?
+    // MARK: - Schedule (#438 — permanent vs time-limited, the unified place/event control)
 
-    private func screenPoint(for coord: GeoCoordinate, proxy: MapProxy) -> CGPoint? {
-        proxy.convert(CLLocationCoordinate2D(latitude: coord.latitude, longitude: coord.longitude),
-                      to: .local)
+    /// The one schedule control: a "Time-limited" toggle (PERMANENT ⟷ event), and — when on — the start
+    /// and end DatePickers (BOTH editable) plus the parent note. Permanent shows just the toggle and an
+    /// "always on" line; turning it on reveals the window. The toggle drives `set_premises_window`; the
+    /// pickers drive the debounced `update_event_window`. No "start is fixed" copy any more.
+    @ViewBuilder private var scheduleSection: some View {
+        Section {
+            Toggle("Time-limited", isOn: Binding(
+                get: { isTimeLimited },
+                set: { toggleTimeLimited(to: $0) }))
+                .disabled(flippingKind)
+            if isTimeLimited {
+                DatePicker("Starts", selection: $startAt)
+                // The end is clamped at/after the start so the window can never invert.
+                DatePicker("Ends", selection: $endAt, in: startAt...)
+                if !PremisesEventControls.isWindowValid(start: startAt, end: endAt) {
+                    Text("The end needs to be after the start.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("This place is always on — it recognises here whenever someone captures under this Click.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("When")
+        } footer: {
+            Text(isTimeLimited
+                 ? "Recognition only fires inside this place, and only during this window. You can move both the start and the end. After it ends, the place stops recognising automatically."
+                 : "Turn this on to limit the place to a set window — a sports day, an open evening — instead of being on all the time.")
+                .font(.caption)
+        }
+
+        if isTimeLimited {
+            Section {
+                TextField("What parents see", text: $notifyCopy, axis: .vertical)
+                    .lineLimit(2...5)
+            } header: {
+                Text("Note for parents")
+            } footer: {
+                Text("We'll show parents this note when the event's notifications go out. Sending isn't switched on yet — for now this is saved with the event, ready for when it is.")
+                    .font(.caption)
+            }
+        }
+    }
+
+    /// Flip the place between permanent and time-limited (#438). Turning ON sets a sensible default
+    /// window (if the current one isn't valid) and calls `makeTimeLimited`; turning OFF clears the window
+    /// via `makePermanent`. Optimistic: the toggle reflects the intent immediately and reverts on failure
+    /// (fail-loud via the model's `mutationFailure` alert).
+    private func toggleTimeLimited(to on: Bool) {
+        guard !flippingKind, on != isTimeLimited else { return }
+        flippingKind = true
+        isTimeLimited = on
+        Haptics.tap()
+        Task {
+            defer { flippingKind = false }
+            if on {
+                // Seed a tidy default window when the current one isn't a valid future window.
+                if !PremisesEventControls.isWindowValid(start: startAt, end: endAt) {
+                    let start = EventWindowAuthoringSheet.defaultStart()
+                    startAt = start
+                    endAt = start.addingTimeInterval(3600)
+                }
+                await model.makeTimeLimited(premisesID: premisesID, startsAt: startAt, endsAt: endAt)
+            } else {
+                await model.makePermanent(premisesID: premisesID)
+            }
+            // Revert the optimistic toggle if the flip failed (the model already surfaced the error).
+            if model.mutationFailure != nil { isTimeLimited = !on }
+        }
+    }
+
+    /// Commit an edited window (BOTH ends) through `update_event_window`, debounced. Only fires while the
+    /// place is time-limited, not mid-flip, and only for a valid window — so a kind flip and a window edit
+    /// never race, and an invalid window is never sent.
+    private func scheduleWindowCommit() {
+        guard isTimeLimited, !flippingKind,
+              PremisesEventControls.isWindowValid(start: startAt, end: endAt) else { return }
+        let start = startAt, end = endAt
+        endCommitTask?.cancel()
+        endCommitTask = Task {
+            try? await Task.sleep(nanoseconds: 600_000_000)   // settle ~0.6s
+            if Task.isCancelled { return }
+            await model.updateWindow(premisesID: premisesID, startsAt: start, endsAt: end)
+        }
     }
 
     @ViewBuilder private var hintSection: some View {
@@ -475,7 +528,7 @@ struct PremisesEditorView: View {
 
     @ViewBuilder private var dangerZone: some View {
         Section {
-            Button(kind == .event ? "Delete this event" : "Delete this place", role: .destructive) {
+            Button("Delete this place", role: .destructive) {
                 confirmDelete = true
             }
         } header: {
@@ -491,12 +544,12 @@ struct PremisesEditorView: View {
     private var deleteConfirmTitle: String {
         model.deleteNeedsUnrestrictedConfirmation(premisesID)
             ? PremisesSectionModel.deleteLastConfirmTitle
-            : (kind == .event ? "Delete this event?" : "Delete this place?")
+            : "Delete this place?"
     }
     private var deleteConfirmButton: String {
         model.deleteNeedsUnrestrictedConfirmation(premisesID)
             ? "Remove the last place"
-            : (kind == .event ? "Delete the event" : "Delete the place")
+            : "Delete the place"
     }
     private var deleteConfirmMessage: String {
         model.deleteNeedsUnrestrictedConfirmation(premisesID)

@@ -21,6 +21,8 @@ final class PremisesUnrestrictedScopeGateTests: XCTestCase {
         func addPremises(clickID: UUID, label: String, polygon: GeoJSONPolygon) async throws -> UUID { UUID() }
         func addEventPremises(clickID: UUID, label: String, polygon: GeoJSONPolygon, startAt: Date, endAt: Date, notifyCopy: String?) async throws -> UUID { UUID() }
         func extendEvent(premisesID: UUID, newEndAt: Date) async throws {}
+        func updateEventWindow(premisesID: UUID, startsAt: Date, endsAt: Date) async throws {}
+        func setPremisesWindow(premisesID: UUID, startsAt: Date?, endsAt: Date?) async throws {}
         func updatePremises(premisesID: UUID, label: String?, polygon: GeoJSONPolygon?) async throws {}
         func deletePremises(premisesID: UUID) async throws {}
     }
