@@ -2,25 +2,41 @@ import XCTest
 @testable import MyClick
 
 final class InviteLinksTests: XCTestCase {
+    /// The app's own registered URL scheme, the same one `InviteLinks` builds + parses against.
+    /// Resolved from the running (test-host) bundle so these tests pass under whichever flavour
+    /// hosts them — `myclickdev` for the Debug/.dev host, `myclick` for a Release host.
+    private let scheme = Bundle.appURLScheme
+
     func test_joinURL_roundTripsTheToken() {
         let token = "11111111-1111-1111-1111-111111111111"
         let url = InviteLinks.joinURL(token: token)
-        XCTAssertEqual(url.scheme, "myclick")
+        XCTAssertEqual(url.scheme, scheme)
         XCTAssertEqual(url.host, "join")
         XCTAssertEqual(InviteLinks.token(from: url), token)
     }
 
+    /// The generated invite link uses the app's REGISTERED scheme, not a hardcoded `myclick`.
+    /// This is the flavour-isolation guarantee: a .dev build mints `myclickdev://join?…`, a prod
+    /// build `myclick://join?…`, so a tester's invite re-opens the same flavour they shared from.
+    func test_joinURL_usesRegisteredScheme() {
+        let url = InviteLinks.joinURL(token: "tok")
+        XCTAssertEqual(url.scheme, Bundle.appURLScheme)
+        XCTAssertTrue(url.absoluteString.hasPrefix("\(Bundle.appURLScheme)://join"))
+        // And the parser round-trips a link the app itself minted.
+        XCTAssertEqual(InviteLinks.token(from: url), "tok")
+    }
+
     func test_token_rejectsWrongHostAndScheme() {
-        XCTAssertNil(InviteLinks.token(from: URL(string: "myclick://login-callback?code=abc")!))
+        XCTAssertNil(InviteLinks.token(from: URL(string: "\(scheme)://login-callback?code=abc")!))
         XCTAssertNil(InviteLinks.token(from: URL(string: "https://join?code=abc")!))
-        XCTAssertNil(InviteLinks.token(from: URL(string: "myclick://join")!)) // no code
+        XCTAssertNil(InviteLinks.token(from: URL(string: "\(scheme)://join")!)) // no code
     }
 
     func test_shareMessage_containsBothLinks() {
         let token = "22222222-2222-2222-2222-222222222222"
         let msg = InviteLinks.shareMessage(token: token, clickName: "Greenfield 3B")
         XCTAssertTrue(msg.contains("Greenfield 3B"))
-        XCTAssertTrue(msg.contains("myclick://join?code=\(token)"))
+        XCTAssertTrue(msg.contains("\(scheme)://join?code=\(token)"))
         XCTAssertTrue(msg.contains(InviteLinks.installURL.absoluteString))
     }
 
@@ -51,7 +67,7 @@ final class InviteLinksTests: XCTestCase {
 
     /// An old token-only link still parses; the names come back nil (the fallback path).
     func test_context_missingNameParams_fallsBackToNil() {
-        let url = URL(string: "myclick://join?code=abc")!
+        let url = URL(string: "\(scheme)://join?code=abc")!
         let ctx = InviteLinks.context(from: url)
         XCTAssertEqual(ctx?.token, "abc")
         XCTAssertNil(ctx?.clickName)
@@ -69,17 +85,22 @@ final class InviteLinksTests: XCTestCase {
     /// A malformed (non-base64url) name param decodes to nil rather than surfacing garbage — fail-soft,
     /// the preview then shows its name-free copy. The token still parses.
     func test_context_malformedNameParam_decodesToNil() {
-        let url = URL(string: "myclick://join?code=abc&c=%%%not-base64%%%")!
+        let url = URL(string: "\(scheme)://join?code=abc&c=%%%not-base64%%%")!
         let ctx = InviteLinks.context(from: url)
         XCTAssertEqual(ctx?.token, "abc")
         XCTAssertNil(ctx?.clickName)
     }
 
-    /// `context(from:)` rejects non-join URLs exactly as `token(from:)` does.
+    /// `context(from:)` rejects non-join URLs exactly as `token(from:)` does — including a
+    /// FOREIGN scheme (`https`) and a foreign custom scheme (the OTHER flavour's), since each
+    /// flavour parses only links carrying its own registered scheme.
     func test_context_rejectsWrongHostAndScheme() {
-        XCTAssertNil(InviteLinks.context(from: URL(string: "myclick://login-callback?code=abc")!))
+        XCTAssertNil(InviteLinks.context(from: URL(string: "\(scheme)://login-callback?code=abc")!))
         XCTAssertNil(InviteLinks.context(from: URL(string: "https://join?code=abc")!))
-        XCTAssertNil(InviteLinks.context(from: URL(string: "myclick://join")!))
+        XCTAssertNil(InviteLinks.context(from: URL(string: "\(scheme)://join")!))
+        // The opposite flavour's scheme is rejected (a prod-host bundle rejects a dev link and vice-versa).
+        let otherScheme = scheme == "myclick" ? "myclickdev" : "myclick"
+        XCTAssertNil(InviteLinks.context(from: URL(string: "\(otherScheme)://join?code=abc")!))
     }
 
     /// The shared message embeds the Click name + inviter name in the link, and the link parses back

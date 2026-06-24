@@ -35,14 +35,17 @@ enum InviteLinks {
 
     /// The app-link an invitee taps once installed.
     ///
-    /// `myclick://join?code=<token>` always; plus `&c=<clickName>` / `&i=<inviterName>` when the
+    /// `<scheme>://join?code=<token>` always; plus `&c=<clickName>` / `&i=<inviterName>` when the
     /// inviter chooses to name the Click and themselves (the default — the share path supplies both).
-    /// Names are base64url-encoded UTF-8 so spaces, punctuation, and unicode survive the round-trip
-    /// without percent-encoding ambiguity. Passing `nil` for a name omits its param (keeps old-link
-    /// shape for tests / callers that don't have a name).
+    /// The scheme is the app's OWN registered scheme (`Bundle.appURLScheme`): the production build
+    /// mints `myclick://join?…`, the Debug/.dev build `myclickdev://join?…`. So a link a tester
+    /// shares from the .dev app re-opens the .dev app, not production — the same flavour-isolation the
+    /// per-config URL scheme buys us. Names are base64url-encoded UTF-8 so spaces, punctuation, and
+    /// unicode survive the round-trip without percent-encoding ambiguity. Passing `nil` for a name
+    /// omits its param (keeps old-link shape for tests / callers that don't have a name).
     static func joinURL(token: String, clickName: String? = nil, inviterName: String? = nil) -> URL {
         var c = URLComponents()
-        c.scheme = "myclick"
+        c.scheme = Bundle.appURLScheme
         c.host = "join"
         var items = [URLQueryItem(name: "code", value: token)]
         if let clickName, let enc = base64urlEncode(clickName) {
@@ -62,11 +65,17 @@ enum InviteLinks {
     }
 
     /// Parse a join link into its token + (optional) link-carried Click name and inviter name.
-    /// Returns nil if the URL isn't a `myclick://join?code=…` link at all. A malformed or absent
+    /// Returns nil if the URL isn't a `<scheme>://join?code=…` link at all. A malformed or absent
     /// name param decodes to `nil` (fail-soft — never throws, never surfaces a half-decoded string):
     /// the preview then falls back to its name-free copy rather than showing garbage.
+    ///
+    /// The scheme must be the app's OWN registered scheme (`Bundle.appURLScheme`) — `myclick` for the
+    /// production build, `myclickdev` for the .dev build. Each flavour parses only the links it would
+    /// itself mint; an `https://` (or foreign-scheme) URL is rejected just as before. The OS only ever
+    /// hands the app links for a scheme it registered, so in practice the inbound scheme always matches;
+    /// checking it keeps the parser honest and total.
     static func context(from url: URL) -> Context? {
-        guard url.scheme == "myclick", url.host == "join",
+        guard url.scheme == Bundle.appURLScheme, url.host == "join",
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let token = items.first(where: { $0.name == "code" })?.value, !token.isEmpty
         else { return nil }
