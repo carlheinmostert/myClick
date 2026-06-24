@@ -93,6 +93,13 @@ struct ViewfinderView: View {
     /// guarantees `onAppear` → `playActivation()` re-warms it every time.
     @State private var lightTableOpenCount = 0
 
+    #if MYCLICK_DEVELOPER
+    /// The label of the orientation PROBE currently pinned by the on-viewfinder "Cycle preview orientation"
+    /// control (item 5). Mirrors the same probe Settings exposes; both drive `camera.cyclePreviewOrientationOverride()`,
+    /// so cycling from either surface advances the SAME override. Dev builds only.
+    @State private var orientationProbeLabel = "off (device orientation)"
+    #endif
+
     /// THE DEVICE-TRUE SAFE-AREA INSETS, captured at the viewfinder ROOT where they are still real (issue #153
     /// items 12 + 14 — the loupe-chrome-invisible / handle-misplaced device bug). The Light Table is presented
     /// as a `.overlay` on this view, and that overlay RESPECTS the safe area; a GeometryReader nested INSIDE the
@@ -644,6 +651,37 @@ struct ViewfinderView: View {
                     .allowsHitTesting(false)
             }
         }
+        // ORIENTATION DIAGNOSIS HARNESS (item 5). The Settings toggle alone did nothing on the viewfinder — the
+        // body never mounted any UI for it (the only consumer was the `onAppear` call that toggles the camera's
+        // os_log). This overlay is the on-screen surface: it is gated on the `@ObservedObject settings`
+        // `showOrientationDiagnostics` flag, so flipping the toggle in Settings and returning to the viewfinder
+        // mounts/unmounts it LIVE (reactive, no relaunch). It shows the live readout the camera streams into
+        // `model.orientationDiagnostic` (angle · device · position · applied orientation · probe override),
+        // refreshed ~4x/sec on a pairing change, AND a "Cycle preview orientation" control that pins the LIVE
+        // preview through the four candidate orientations — the same probe Settings exposes, on the camera screen
+        // where the result is visible. Hit-testing is ENABLED (unlike the read-only cam line) so the button works;
+        // it rides below the cam line so the two never collide. Text is not counter-rotated (project rule).
+        .overlay(alignment: .topLeading) {
+            if settings.showOrientationDiagnostics {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(model.orientationDiagnostic.isEmpty ? "orient: waiting for frame…" : model.orientationDiagnostic)
+                        .font(.system(size: 11, weight: .regular, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(.black.opacity(0.4), in: Capsule())
+                    Button {
+                        orientationProbeLabel = model.camera.cyclePreviewOrientationOverride()
+                    } label: {
+                        Text("Cycle preview → \(orientationProbeLabel)")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(.black.opacity(0.55), in: Capsule())
+                    }
+                }
+                .padding(.leading, 14).padding(.top, 36)
+            }
+        }
         #endif
         // Async pipeline (issue #40): the immediate shutter BLINK. A full-bleed white flash that snaps
         // in and eases out the instant the shutter is pressed (`model.shutterFlash` bumps), so the press
@@ -883,22 +921,39 @@ struct ViewfinderView: View {
             }
             #endif
         }
-        .onDisappear { model.stop() }
+        // CAMERA LIFECYCLE IS SCENE-DRIVEN, NOT DISAPPEAR-DRIVEN (item 6 — keep the card-screen backdrop live).
+        // We deliberately do NOT `model.stop()` here. `onDisappear` fires whenever a card screen is PUSHED onto
+        // the NavigationStack (Settings, People, Clicks, premises) — the viewfinder root disappears under the
+        // push — so stopping the camera here froze the shared `liveFrameStore` on its last frame, which is what
+        // the frosted `FrostedViewfinderBackdrop` behind those cards reads (the "live for a sub-second then
+        // freezes" Settings bug). Leaving the session running keeps frames flowing into the store so the backdrop
+        // stays live behind every pushed card. The camera is instead torn down when the SCENE leaves `.active`
+        // (the onChange below), so a genuine background/teardown still releases the camera and GPS — a navigation
+        // push does not. `camera.start()`/`camera.stop()` are idempotent (guarded by `session.isRunning`).
+        .onDisappear { model.stopLocationUpdates() }
         // Slice 3 refresh trigger (foreground): re-decrypt the backend roster whenever the app returns to
         // the foreground. A backgrounded app may have signed in / switched Click / had its session
         // refreshed; coming back re-fetches fail-closed so the recognition roster is current. Never reads
         // the local plaintext roster — a failure simply yields the empty (everyone-obscured) snapshot.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
+                // Camera lifecycle (item 6): re-start the session on return to the foreground. Idempotent
+                // (a no-op if it is already running because we never stopped it across a navigation push),
+                // so this only does real work after a true background teardown. This is the start side of
+                // the scene-driven lifecycle that replaced the disappear-driven `model.stop()`.
+                model.start()
                 Task { await model.refreshRoster() }
                 // Freshness §8 moment 1: refresh the owed-approval counts on foreground so the button
                 // badge is current when the user returns. Fail-soft (last-known on a failed fetch).
                 Task { await actionableCounts.load() }
             } else {
                 // Leaving the foreground (background / inactive): the camera is no longer the active
-                // recognition surface, so stop sampling GPS immediately (spec §5.2). Returning to
-                // `.active` re-runs refreshRoster, which re-arms location when a Click is premises-gated.
-                model.stopLocationUpdates()
+                // recognition surface. Tear the session down here (item 6) — this is now the ONLY place the
+                // camera stops, so a navigation push keeps it live (and the card backdrop with it) while a
+                // real background still releases the camera and GPS. `model.stop()` also stops GPS sampling
+                // immediately (spec §5.2). Returning to `.active` re-runs `start()` + `refreshRoster`, which
+                // re-arms location when a Click is premises-gated.
+                model.stop()
             }
         }
         // Apply a live flip of the mic toggle to the running camera's audio session immediately, so

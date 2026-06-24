@@ -96,4 +96,23 @@ enum PremisesGeometry {
                             byLongitude dLon: Double, byLatitude dLat: Double) -> [GeoCoordinate] {
         vertices.map { GeoCoordinate(longitude: $0.longitude + dLon, latitude: $0.latitude + dLat) }
     }
+
+    /// The axis-aligned bounding box of the vertices as a `(centre, spanLongitude, spanLatitude)`
+    /// tuple — the pure inputs the reset-zoom button turns into a map region that FRAMES the whole
+    /// polygon with a little breathing room. Empty in ⇒ `nil`. A degenerate (zero-extent) box gets a
+    /// small floor span so the camera never zooms to an infinite point. Pure: no MapKit here.
+    static func boundingBox(of vertices: [GeoCoordinate])
+        -> (centre: GeoCoordinate, spanLongitude: Double, spanLatitude: Double)? {
+        guard !vertices.isEmpty else { return nil }
+        let lons = vertices.map(\.longitude)
+        let lats = vertices.map(\.latitude)
+        let minLon = lons.min()!, maxLon = lons.max()!
+        let minLat = lats.min()!, maxLat = lats.max()!
+        let centre = GeoCoordinate(longitude: (minLon + maxLon) / 2,
+                                   latitude: (minLat + maxLat) / 2)
+        // Pad by 60% so the polygon doesn't touch the map edges; floor a degenerate box.
+        let spanLon = max((maxLon - minLon) * 1.6, 0.002)
+        let spanLat = max((maxLat - minLat) * 1.6, 0.002)
+        return (centre, spanLon, spanLat)
+    }
 }

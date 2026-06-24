@@ -268,6 +268,12 @@ final class CameraSession: NSObject {
     private var lastDiagLogTime: CFTimeInterval = 0
     private var lastDiagLoggedOrientation: CGImagePropertyOrientation?
     private var lastDiagLoggedAngle: CGFloat?
+    /// Notified (on the MAIN thread) with a short human-readable readout of the live orientation diagnosis —
+    /// the coordinator preview angle, the device orientation, the `CGImagePropertyOrientation` actually applied,
+    /// and the probe override — so the owning `ObservableObject` can mirror it into a `@Published` for the
+    /// VIEWFINDER overlay (item 5). Fed from the same throttled change path that writes the `os_log` line, so it
+    /// updates ~4x/sec at most and only when the pairing changes. Set by the owner; nil unless diagnostics are on.
+    var onOrientationDiagnostic: ((String) -> Void)?
     /// The four candidate LIVE-PREVIEW orientations the probe cycles through, in a fixed order so the dev can
     /// step deterministically: the proven portrait value first, then the two landscapes, then upside-down. The
     /// front camera's mirror is applied on top in `uprightOrientation()`, so these are the REAR (un-mirrored)
@@ -1049,6 +1055,10 @@ final class CameraSession: NSObject {
         let angleStr = angle.map { String(format: "%.0f", Double($0)) } ?? "nil"
         let overrideStr = previewOrientationOverrideDescription()
         log.info("orient-diag: angle=\(angleStr, privacy: .public)deg device=\(device, privacy: .public) pos=\(pos, privacy: .public) applied=\(String(describing: applied), privacy: .public) override=\(overrideStr, privacy: .public)")
+        // VIEWFINDER READOUT (item 5): same throttled pairing, surfaced on-screen. The owner mirrors this into a
+        // `@Published` the dev overlay renders, so the evidence is visible without a tethered console. Main thread.
+        let readout = "angle \(angleStr)deg · \(device) · \(pos) · applied \(String(describing: applied)) · override \(overrideStr)"
+        DispatchQueue.main.async { [weak self] in self?.onOrientationDiagnostic?(readout) }
     }
 
     /// A short description of the current probe override for the diagnostic log line ("none" or the enum name).
@@ -1066,6 +1076,9 @@ final class CameraSession: NSObject {
     /// Call on the main thread (from the dev toggle).
     func setOrientationDiagnosticsEnabled(_ enabled: Bool) {
         orientationLock.lock(); orientationDiagnosticsEnabled = enabled; orientationLock.unlock()
+        // Clear the viewfinder readout the moment diagnostics are switched OFF so the overlay never lingers on a
+        // stale line (item 5). When switched ON it stays empty until the first frame logs a pairing.
+        if !enabled { DispatchQueue.main.async { [weak self] in self?.onOrientationDiagnostic?("") } }
         // Build/tear the diagnostic coordinator on the camera queue, where `videoInput` mutates, so the device
         // read is race-free with a concurrent flip.
         queue.async { [weak self] in

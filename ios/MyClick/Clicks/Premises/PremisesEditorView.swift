@@ -16,10 +16,18 @@ import Combine
 ///   * **Corner handle** (one per vertex): drag to move that corner. Tapping it SELECTS it and reveals a
 ///     small "x" delete control beside it; tap the x to remove the corner. A floor of 3 corners is
 ///     enforced — you cannot delete below a triangle (the x is hidden / inert at 3).
-///   * **Edge "+" handle** (one at each edge midpoint): dragging it BIRTHS a new corner at that midpoint
-///     and drags the freshly-born corner into place in one gesture.
+///   * **Edge "+" handle** (one at each edge midpoint): TAP it to birth a new corner at that midpoint, or
+///     DRAG from it to birth the corner and pull it into place in one gesture.
 ///   * **Centre move-handle** (one, at the polygon's centroid): drag to move the WHOLE boundary across
 ///     the map (every vertex translates by the same delta).
+///
+/// The drag is hit-tested at the MAP level, not per-handle (see `PremisesMapEditorCanvas`): one
+/// `DragGesture` on the Map grabs the nearest handle within a screen-radius on drag-begin, so MapKit's own
+/// pan can't swallow it (the prior per-annotation gestures failed on device). Two view controls sit under
+/// the map: **Full screen** (presents the same canvas full-screen for precise work, with a Done button
+/// back) and **Reset zoom** (re-frames the camera on the whole polygon). The camera is a persistent
+/// binding kept in lock-step with the live map (`.onMapCameraChange`), so a vertex edit never rebuilds the
+/// Map or resets the zoom.
 ///
 /// Every geometry change auto-commits through the model (`updatePolygon`) — no Save button. The label is
 /// an inline dashed-underline field (mirrors `ClickDetailView`'s Name section) auto-committing on submit
@@ -134,6 +142,12 @@ struct PremisesEditorView: View {
     /// RPCs). The toggle reflects the in-flight intent immediately (optimistic) and reverts on failure.
     @State private var flippingKind = false
 
+    /// Item 17 (#438): the small embedded map is a tight square — precise corner work wants room. This
+    /// presents the SAME canvas full-screen (same vertices/camera/selection bindings), so an edit made
+    /// full-screen is already committed when you come back, and the camera (bound persistently) survives
+    /// the dismiss without resetting.
+    @State private var showFullScreenMap = false
+
     var body: some View {
         List {
             labelSection
@@ -180,6 +194,18 @@ struct PremisesEditorView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.mutationFailure ?? "")
+        }
+        // Item 17: the full-screen editor. Same bindings, so it edits the live polygon directly and the
+        // persistent camera carries over both ways (no rebuild / no zoom reset on enter or exit).
+        .fullScreenCover(isPresented: $showFullScreenMap) {
+            PremisesFullScreenMapEditor(
+                vertices: $vertices,
+                camera: $camera,
+                selectedCorner: $selectedCorner,
+                mapLayerRaw: $mapLayerRaw,
+                polygonEdited: $polygonEdited,
+                onCommit: commitPolygon,
+                onResetZoom: resetZoomToPolygon)
         }
     }
 
@@ -270,141 +296,55 @@ struct PremisesEditorView: View {
         labelFocused = false
     }
 
-    // MARK: - Map (satellite tiles + monochrome polygon overlay + NATIVE-ANNOTATION handles)
+    // MARK: - Map (satellite tiles + monochrome polygon overlay + MAP-LEVEL hit-test drag)
 
     @ViewBuilder private var mapSection: some View {
         Section {
             VStack(spacing: 8) {
                 layerPicker
-                // Bug 1 fix (#438): the vertex handles are NATIVE map annotations placed at each vertex's
-                // real-world COORDINATE, INSIDE the Map — so MapKit positions them itself and they track
-                // zoom/pan exactly like the polygon does. The previous approach projected handles to screen
-                // points in an .overlay and re-ran `proxy.convert` on every `.onMapCameraChange`; that
-                // FAILED on device (the overlay detached from the polygon after a zoom). As annotations
-                // there is no screen-space projection to keep in sync — the map owns their placement.
-                MapReader { proxy in
-                    Map(position: $camera, interactionModes: [.pan, .zoom]) {
-                        if vertices.count >= 3 {
-                            // The polygon itself — MONOCHROME: a translucent primary fill + a primary
-                            // stroke. Never colour; the satellite tiles stay underneath.
-                            MapPolygon(coordinates: vertices.map {
-                                CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
-                            })
-                            .foregroundStyle(.primary.opacity(0.12))
-                            .stroke(.primary, lineWidth: 2)
-                        }
-
-                        // Edge "+" handles (behind the corners), one per edge midpoint. Annotated at the
-                        // midpoint coordinate; dragging births a corner there and drags it into place.
-                        ForEach(PremisesGeometry.edgeMidpoints(of: vertices), id: \.edgeStart) { edge in
-                            Annotation("", coordinate: CLLocationCoordinate2D(latitude: edge.point.latitude,
-                                                                             longitude: edge.point.longitude)) {
-                                EdgeAddHandle()
-                                    .highPriorityGesture(edgeDrag(edge: edge, proxy: proxy))
-                            }
-                            .annotationTitles(.hidden)
-                        }
-
-                        // Corner handles, one per vertex. Tap selects (reveals its "x"); drag moves it.
-                        ForEach(Array(vertices.enumerated()), id: \.offset) { index, vertex in
-                            Annotation("", coordinate: CLLocationCoordinate2D(latitude: vertex.latitude,
-                                                                             longitude: vertex.longitude)) {
-                                CornerHandle(isSelected: selectedCorner == index,
-                                             canDelete: vertices.count > 3,
-                                             onTap: { selectedCorner = (selectedCorner == index ? nil : index) },
-                                             onDelete: { removeVertex(at: index) })
-                                    .highPriorityGesture(cornerDrag(index: index, proxy: proxy))
-                            }
-                            .annotationTitles(.hidden)
-                        }
-
-                        // Centre move-handle at the centroid: drag translates the whole boundary.
-                        if let centre = PremisesGeometry.centroid(of: vertices) {
-                            Annotation("", coordinate: CLLocationCoordinate2D(latitude: centre.latitude,
-                                                                             longitude: centre.longitude)) {
-                                CentreMoveHandle()
-                                    .highPriorityGesture(centreDrag(proxy: proxy))
-                            }
-                            .annotationTitles(.hidden)
-                        }
-                    }
-                    .mapStyle(mapLayer.style)
-                    // Bug 3 fix (#438): tie the Map's identity to the selected layer so switching
-                    // Standard/Hybrid/Satellite forces a rebuild and the new `.mapStyle` actually takes
-                    // effect. The picker's `set:` writes `mapLayerRaw`, `.mapStyle` reads the same state,
-                    // and `.id(mapLayer)` guarantees the swap is applied even when SwiftUI would otherwise
-                    // skip re-reading `.mapStyle`. Sim-verifiable (MapKit renders + switches styles).
-                    .id(mapLayer)
-                    // Tapping EMPTY map clears any corner selection; it never adds a point.
-                    .onTapGesture { selectedCorner = nil }
+                // The canvas is a single shared subview (used inline here AND full-screen). Bug 1/3 fix:
+                // it no longer relies on per-annotation drag gestures (MapKit's own pan swallowed those on
+                // device). Instead ONE map-level DragGesture hit-tests the nearest handle on drag-begin and
+                // drives it — empty-space drags fall through to a normal pan. Handles stay rendered as
+                // annotations so MapKit owns their POSITION and they track zoom/pan exactly.
+                PremisesMapEditorCanvas(
+                    vertices: $vertices,
+                    camera: $camera,
+                    selectedCorner: $selectedCorner,
+                    mapLayer: mapLayer,
+                    polygonEdited: $polygonEdited,
+                    onCommit: commitPolygon)
                     .frame(height: 320)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
+                // Item 17 + reset-zoom (item 18): expand to full screen, and re-frame the polygon. Both
+                // are plain monochrome controls under the map. Reset-zoom is sim-verifiable; full-screen
+                // layout is sim-verifiable; the in-canvas drag feel is device-truth.
+                HStack(spacing: 12) {
+                    Button {
+                        showFullScreenMap = true
+                    } label: {
+                        Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                            .font(.callout)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        resetZoomToPolygon()
+                    } label: {
+                        Label("Reset zoom", systemImage: "scope")
+                            .font(.callout)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
                 }
             }
         } header: {
             Text("The place")
         } footer: {
-            Text("Drag a corner to move it; drag a + on an edge to add a corner; drag the centre dot to move the whole shape. Tap a corner to delete it. Recognition fires only inside this shape.")
+            Text("Drag a corner to move it; drag a + on an edge to add a corner; drag the centre dot to move the whole shape. Tap a corner to delete it. Tap Full screen for room, or Reset zoom to re-centre on the shape. Recognition fires only inside this shape.")
                 .font(.caption)
         }
-    }
-
-    // MARK: - Handle drags (annotation-hosted; the gesture converts the touch point to a coordinate)
-    //
-    // Each handle is a native annotation, so MapKit positions it at its vertex coordinate and it tracks
-    // zoom/pan for free. The DRAG still needs the map proxy to turn the gesture's local touch point into a
-    // coordinate (`proxy.convert(_:from:.local)`). The live drag FEEL is DEVICE-truth — the simulator's
-    // synthetic drag emits no intermediate moves, so the tracking is verified on a real device.
-
-    private func edgeDrag(edge: (edgeStart: Int, point: GeoCoordinate), proxy: MapProxy) -> some Gesture {
-        DragGesture(coordinateSpace: .global)
-            .onChanged { value in
-                if newlyBornCorner == nil {
-                    let updated = PremisesGeometry.inserting(edge.point, after: edge.edgeStart, into: vertices)
-                    vertices = updated
-                    newlyBornCorner = min(edge.edgeStart + 1, vertices.count - 1)
-                    selectedCorner = newlyBornCorner
-                    Haptics.tap()
-                }
-                if let idx = newlyBornCorner,
-                   let moved = proxy.convert(value.location, from: .global) {
-                    vertices[idx] = GeoCoordinate(longitude: moved.longitude, latitude: moved.latitude)
-                    polygonEdited = true
-                }
-            }
-            .onEnded { _ in
-                newlyBornCorner = nil
-                commitPolygon()
-            }
-    }
-
-    private func cornerDrag(index: Int, proxy: MapProxy) -> some Gesture {
-        DragGesture(coordinateSpace: .global)
-            .onChanged { value in
-                guard vertices.indices.contains(index),
-                      let moved = proxy.convert(value.location, from: .global) else { return }
-                vertices[index] = GeoCoordinate(longitude: moved.longitude, latitude: moved.latitude)
-                polygonEdited = true
-            }
-            .onEnded { _ in commitPolygon() }
-    }
-
-    private func centreDrag(proxy: MapProxy) -> some Gesture {
-        DragGesture(coordinateSpace: .global)
-            .onChanged { value in
-                guard let from = proxy.convert(value.startLocation, from: .global),
-                      let to = proxy.convert(value.location, from: .global) else { return }
-                let dLon = to.longitude - from.longitude
-                let dLat = to.latitude - from.latitude
-                vertices = PremisesGeometry.translating(dragBaseVertices ?? vertices,
-                                                        byLongitude: dLon, byLatitude: dLat)
-                if dragBaseVertices == nil { dragBaseVertices = vertices }
-                polygonEdited = true
-            }
-            .onEnded { _ in
-                dragBaseVertices = nil
-                commitPolygon()
-            }
     }
 
     /// The map layer toggle (item 13): Satellite / Hybrid / Standard, persisted via `@AppStorage`.
@@ -420,12 +360,20 @@ struct PremisesEditorView: View {
         .pickerStyle(.segmented)
     }
 
-    /// Tracks the corner an edge "+" drag is currently birthing/moving (so onChanged stays on one index).
-    @State private var newlyBornCorner: Int?
+    // MARK: - Reset zoom (item 18 — frame the polygon)
 
-    /// The vertex snapshot a whole-boundary drag translates from (captured on first move so each frame
-    /// applies the FULL delta-from-start, not an accumulating per-frame delta).
-    @State private var dragBaseVertices: [GeoCoordinate]?
+    /// Recentre + rescale the camera so the WHOLE polygon is framed with a little breathing room. Pure
+    /// geometry (`PremisesGeometry.boundingBox`) → an `MKCoordinateRegion`. Sim-verifiable (no drag, no
+    /// device GPS). Bound camera, so this never rebuilds the Map — it just animates the existing camera.
+    private func resetZoomToPolygon() {
+        guard let box = PremisesGeometry.boundingBox(of: vertices) else { return }
+        withAnimation {
+            camera = .region(MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: box.centre.latitude,
+                                               longitude: box.centre.longitude),
+                span: MKCoordinateSpan(latitudeDelta: box.spanLatitude, longitudeDelta: box.spanLongitude)))
+        }
+    }
 
     // MARK: - Schedule (#438 — permanent vs time-limited, the unified place/event control)
 
@@ -587,21 +535,320 @@ struct PremisesEditorView: View {
 
     // MARK: - Geometry edits (auto-commit through the model)
 
+    /// Convert the working vertices to a closed GeoJSON polygon and auto-commit. Fire-and-forget; a
+    /// failure fails loud via `model.mutationFailure` (surfaced by the alert above). The actual vertex
+    /// add/move/delete now happens inside `PremisesMapEditorCanvas`, which calls this back to commit.
+    private func commitPolygon() {
+        guard vertices.count >= 3 else { return }
+        let polygon = PremisesGeometry.polygon(from: vertices)
+        Task { await model.updatePolygon(premisesID: premisesID, polygon: polygon) }
+    }
+}
+
+// MARK: - The shared editor canvas (inline + full-screen) — map-level hit-test drag
+
+/// The polygon-editing map, used BOTH inline (a 320pt square) and full-screen (item 17). One subview so
+/// the two surfaces are identical and an edit made in either is the same `vertices`/`camera` state.
+///
+/// ## Why a map-level hit-test drag (Bug 1 + Bug 3 fix)
+///
+/// The earlier build hung a `DragGesture` off each handle annotation. On device, MapKit's own pan
+/// gesture won the competition and the handle drags almost never fired (Bug 1), and the edge "+" never
+/// did either (Bug 3). The fix: attach ONE `DragGesture(minimumDistance:)` to the Map itself (inside a
+/// `MapReader`). On drag-begin we convert the touch's screen point to a coordinate and hit-test the
+/// NEAREST handle within a small screen-radius (corner, edge-"+", or centre). If we grabbed a handle, the
+/// drag drives it (converting the live touch point to a coordinate each move); if nothing is near, we do
+/// nothing and let the map's own pan run. Handles stay rendered as annotations purely for POSITION, so
+/// they still track zoom/pan exactly.
+///
+/// ## Why the camera never resets on a commit (Bug 2 fix)
+///
+/// The camera is a persistent binding owned by the editor. `.onMapCameraChange` writes every pan/zoom the
+/// user makes BACK into that binding, so the stored camera always equals what's on screen. A vertex edit
+/// only mutates `vertices` — it never touches `camera` — so SwiftUI re-rendering after a commit re-reads
+/// the SAME camera and the map holds its zoom/centre. The only `.id` on the Map depends on the layer
+/// alone (never the vertices), so a vertex edit can't force a teardown / white flash / zoom reset.
+private struct PremisesMapEditorCanvas: View {
+    @Binding var vertices: [GeoCoordinate]
+    @Binding var camera: MapCameraPosition
+    @Binding var selectedCorner: Int?
+    let mapLayer: MapLayer
+    @Binding var polygonEdited: Bool
+    let onCommit: () -> Void
+
+    /// The active hit-test drag target, decided once on drag-begin and held for the whole gesture.
+    private enum DragTarget: Equatable {
+        case corner(Int)
+        case centre
+    }
+    @State private var dragTarget: DragTarget?
+    /// The vertex snapshot a whole-boundary (centre) drag translates from, captured on grab so each frame
+    /// applies the FULL delta-from-start rather than an accumulating per-frame delta.
+    @State private var dragBaseVertices: [GeoCoordinate]?
+    /// The coordinate under the finger when a centre drag was grabbed. The boundary translates by
+    /// (current touch coordinate − this), so the shape follows the finger 1:1 without snapping its
+    /// centroid to the grab point (the finger may grab slightly off the centroid).
+    @State private var dragStartCoordinate: GeoCoordinate?
+
+    /// How near (in points) a touch must land to a handle to grab it instead of panning the map.
+    private static let grabRadius: CGFloat = 32
+
+    var body: some View {
+        MapReader { proxy in
+            Map(position: $camera, interactionModes: mapInteractionModes) {
+                if vertices.count >= 3 {
+                    // The polygon — MONOCHROME: a translucent primary fill + a primary stroke. Never
+                    // colour; the satellite tiles stay underneath.
+                    MapPolygon(coordinates: vertices.map {
+                        CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
+                    })
+                    .foregroundStyle(.primary.opacity(0.12))
+                    .stroke(.primary, lineWidth: 2)
+                }
+
+                // Edge "+" handles (behind the corners), one per edge midpoint, for POSITION only — the
+                // map-level drag births + drives the corner. Tapping a "+" also births a corner.
+                ForEach(PremisesGeometry.edgeMidpoints(of: vertices), id: \.edgeStart) { edge in
+                    Annotation("", coordinate: CLLocationCoordinate2D(latitude: edge.point.latitude,
+                                                                     longitude: edge.point.longitude)) {
+                        EdgeAddHandle()
+                            .onTapGesture { birthCorner(at: edge) }
+                    }
+                    .annotationTitles(.hidden)
+                }
+
+                // Corner handles, one per vertex, for POSITION. Tap selects (reveals its "x"); the
+                // map-level drag moves the nearest one.
+                ForEach(Array(vertices.enumerated()), id: \.offset) { index, vertex in
+                    Annotation("", coordinate: CLLocationCoordinate2D(latitude: vertex.latitude,
+                                                                     longitude: vertex.longitude)) {
+                        CornerHandle(isSelected: selectedCorner == index,
+                                     canDelete: vertices.count > 3,
+                                     onTap: { selectedCorner = (selectedCorner == index ? nil : index) },
+                                     onDelete: { removeVertex(at: index) })
+                    }
+                    .annotationTitles(.hidden)
+                }
+
+                // Centre move-handle at the centroid (position only; the map-level drag translates).
+                if let centre = PremisesGeometry.centroid(of: vertices) {
+                    Annotation("", coordinate: CLLocationCoordinate2D(latitude: centre.latitude,
+                                                                     longitude: centre.longitude)) {
+                        CentreMoveHandle()
+                    }
+                    .annotationTitles(.hidden)
+                }
+            }
+            .mapStyle(mapLayer.style)
+            // Bug 3-era fix kept: tie the Map's identity to the LAYER ONLY so switching tiles applies the
+            // new `.mapStyle`. It must NOT depend on the vertices/polygon — that would rebuild the Map on
+            // every vertex edit and reset the camera (the Bug 2 white-flash). Layer-only is the guard.
+            .id(mapLayer)
+            // Keep the persistent camera binding in lock-step with what's actually on screen. This is the
+            // heart of the Bug 2 fix: after any user pan/zoom the stored camera == the live camera, so a
+            // later vertex commit (which never touches `camera`) re-renders with the same camera and holds.
+            .onMapCameraChange(frequency: .continuous) { context in
+                camera = .region(context.region)
+            }
+            // ONE map-level hit-test drag. Grabs the nearest handle on begin; otherwise no-op (the map's
+            // own pan, enabled only when nothing is grabbed, runs instead). DEVICE-truth: the sim's
+            // synthetic drag emits no intermediate moves, so the live tracking is a real-device check.
+            .highPriorityGesture(handleDrag(proxy: proxy))
+            // Tapping EMPTY map clears any corner selection; it never adds a point.
+            .onTapGesture { selectedCorner = nil }
+        }
+    }
+
+    /// The map pans/zooms normally UNLESS we're mid-grab of a handle — while a handle is grabbed we drop
+    /// `.pan` so the gesture can't fight the drag. Zoom stays available throughout.
+    private var mapInteractionModes: MapInteractionModes {
+        dragTarget == nil ? [.pan, .zoom] : [.zoom]
+    }
+
+    // MARK: - The single hit-test drag
+
+    private func handleDrag(proxy: MapProxy) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .local)
+            .onChanged { value in
+                if dragTarget == nil {
+                    // Decide the target ONCE, on the first move. If nothing is near, leave `dragTarget`
+                    // nil so this gesture is inert and the map pans normally.
+                    guard let target = hitTest(value.startLocation, proxy: proxy) else { return }
+                    dragTarget = target
+                    if target == .centre {
+                        dragBaseVertices = vertices
+                        if let start = proxy.convert(value.startLocation, from: .local) {
+                            dragStartCoordinate = GeoCoordinate(longitude: start.longitude,
+                                                                latitude: start.latitude)
+                        }
+                    }
+                    Haptics.tap()
+                }
+                drive(dragTarget, to: value.location, proxy: proxy)
+            }
+            .onEnded { value in
+                if dragTarget != nil {
+                    drive(dragTarget, to: value.location, proxy: proxy)
+                    onCommit()
+                }
+                dragTarget = nil
+                dragBaseVertices = nil
+                dragStartCoordinate = nil
+            }
+    }
+
+    /// Find the nearest grabbable handle to a screen point, within `grabRadius`, and return what the drag
+    /// should drive. Order of preference by distance: an existing CORNER, an edge "+" (which births a new
+    /// corner at the midpoint right here and grabs it — that is what makes drag-from-a-"+" work, Bug 3),
+    /// else the CENTRE move-handle. Returns `nil` when nothing is within reach, so the drag stays inert and
+    /// the map pans normally.
+    private func hitTest(_ point: CGPoint, proxy: MapProxy) -> DragTarget? {
+        var best: (target: DragTarget, dist: CGFloat)?
+
+        for index in vertices.indices {
+            let v = vertices[index]
+            if let screen = proxy.convert(CLLocationCoordinate2D(latitude: v.latitude, longitude: v.longitude),
+                                          to: .local) {
+                let d = distance(point, screen)
+                if d <= Self.grabRadius, best == nil || d < best!.dist {
+                    best = (.corner(index), d)
+                }
+            }
+        }
+
+        // The "+" edge handles: if the nearest thing is an edge midpoint, birth a corner there and grab
+        // it. This makes drag-from-a-"+" work too (Bug 3) even without a separate tap.
+        for edge in PremisesGeometry.edgeMidpoints(of: vertices) {
+            if let screen = proxy.convert(CLLocationCoordinate2D(latitude: edge.point.latitude,
+                                                                 longitude: edge.point.longitude),
+                                          to: .local) {
+                let d = distance(point, screen)
+                if d <= Self.grabRadius, best == nil || d < best!.dist {
+                    // Birth the corner now and grab the freshly-born one.
+                    let updated = PremisesGeometry.inserting(edge.point, after: edge.edgeStart, into: vertices)
+                    let newIndex = min(edge.edgeStart + 1, updated.count - 1)
+                    vertices = updated
+                    selectedCorner = newIndex
+                    polygonEdited = true
+                    best = (.corner(newIndex), d)
+                }
+            }
+        }
+
+        if best == nil, let centre = PremisesGeometry.centroid(of: vertices),
+           let screen = proxy.convert(CLLocationCoordinate2D(latitude: centre.latitude, longitude: centre.longitude),
+                                      to: .local) {
+            let d = distance(point, screen)
+            if d <= Self.grabRadius { best = (.centre, d) }
+        }
+
+        return best?.target
+    }
+
+    /// Apply the live touch point to whatever handle the drag grabbed.
+    private func drive(_ target: DragTarget?, to point: CGPoint, proxy: MapProxy) {
+        guard let target else { return }
+        switch target {
+        case .corner(let index):
+            guard vertices.indices.contains(index),
+                  let moved = proxy.convert(point, from: .local) else { return }
+            vertices[index] = GeoCoordinate(longitude: moved.longitude, latitude: moved.latitude)
+            polygonEdited = true
+        case .centre:
+            guard let base = dragBaseVertices,
+                  let from = dragStartCoordinate,
+                  let to = proxy.convert(point, from: .local) else { return }
+            // Translate the whole boundary by the touch's coordinate delta from where it was grabbed, so
+            // the shape follows the finger 1:1 (no centroid-snap if the grab was slightly off-centre).
+            let dLon = to.longitude - from.longitude
+            let dLat = to.latitude - from.latitude
+            vertices = PremisesGeometry.translating(base, byLongitude: dLon, byLatitude: dLat)
+            polygonEdited = true
+        }
+    }
+
+    private func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = a.x - b.x, dy = a.y - b.y
+        return (dx * dx + dy * dy).squareRoot()
+    }
+
+    // MARK: - Tap-driven corner birth + delete
+
+    /// Birth a corner at an edge midpoint (the "+" tap). The corner appears at the midpoint and is
+    /// selected; the admin then drags it (or the whole shape) to shape it. Commits immediately.
+    private func birthCorner(at edge: (edgeStart: Int, point: GeoCoordinate)) {
+        let updated = PremisesGeometry.inserting(edge.point, after: edge.edgeStart, into: vertices)
+        vertices = updated
+        selectedCorner = min(edge.edgeStart + 1, updated.count - 1)
+        polygonEdited = true
+        Haptics.tap()
+        onCommit()
+    }
+
     private func removeVertex(at index: Int) {
         guard vertices.count > 3, vertices.indices.contains(index) else { return }
         vertices.remove(at: index)
         if selectedCorner == index { selectedCorner = nil }
         polygonEdited = true
         Haptics.tap()
-        commitPolygon()
+        onCommit()
     }
+}
 
-    /// Convert the working vertices to a closed GeoJSON polygon and auto-commit. Fire-and-forget; a
-    /// failure fails loud via `model.mutationFailure` (surfaced by the alert above).
-    private func commitPolygon() {
-        guard vertices.count >= 3 else { return }
-        let polygon = PremisesGeometry.polygon(from: vertices)
-        Task { await model.updatePolygon(premisesID: premisesID, polygon: polygon) }
+/// The full-screen presentation of the editor canvas (item 17). It wraps the SAME `PremisesMapEditorCanvas`
+/// with the same bindings, so an edit here is the live polygon, and the persistent camera carries over on
+/// enter AND exit (no rebuild, no zoom reset). A "Done" button is the clear way back; "Reset zoom" re-frames
+/// the polygon; the layer picker is repeated so the admin can switch tiles full-screen too.
+private struct PremisesFullScreenMapEditor: View {
+    @Binding var vertices: [GeoCoordinate]
+    @Binding var camera: MapCameraPosition
+    @Binding var selectedCorner: Int?
+    @Binding var mapLayerRaw: String
+    @Binding var polygonEdited: Bool
+    let onCommit: () -> Void
+    let onResetZoom: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    private var mapLayer: MapLayer { MapLayer(rawValue: mapLayerRaw) ?? .hybrid }
+
+    var body: some View {
+        NavigationStack {
+            PremisesMapEditorCanvas(
+                vertices: $vertices,
+                camera: $camera,
+                selectedCorner: $selectedCorner,
+                mapLayer: mapLayer,
+                polygonEdited: $polygonEdited,
+                onCommit: onCommit)
+                .ignoresSafeArea(edges: .bottom)
+                .safeAreaInset(edge: .bottom) {
+                    Picker("Map layer", selection: Binding(
+                        get: { mapLayer },
+                        set: { mapLayerRaw = $0.rawValue })) {
+                        ForEach(MapLayer.allCases) { layer in
+                            Text(layer.label).tag(layer)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding()
+                    .background(.ultraThinMaterial)
+                }
+                .navigationTitle("Edit place")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            onResetZoom()
+                        } label: {
+                            Label("Reset zoom", systemImage: "scope")
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { dismiss() }
+                    }
+                }
+        }
     }
 }
 
