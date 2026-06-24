@@ -1510,23 +1510,16 @@ struct LightTableView: View {
             // frame hydrates while on screen the plate swaps to the full render with no layout change.
             //
             // AH27 — the FACE MARKERS + identity-name CAPTIONS ride the strip thumbnail too, not just the loupe.
-            // The plate's photo is drawn `.scaledToFill()` (aspect-FILL, centre-cropped) inside this content area;
-            // `StripMarkerLayer` projects each face's image-pixel rect through that same fill into the picture
-            // space and draws a compact outline + the recognised person's name, so the strip shows who is who at a
-            // glance. Gated on `session.showMarkers` (the Face Markers toggle), exactly like the loupe's
-            // `markerLayer`; it is a pure SwiftUI overlay (never written into the saved photo). An overlay on the
-            // SAME view as the photo so it shares the picture-area geometry by construction.
-            Image(decorative: frame.displayRender, scale: 1, orientation: .up)
-                .resizable()
-                .scaledToFill()
-                .overlay {
-                    if session.showMarkers {
-                        StripMarkerLayer(faces: frame.faces,
-                                         imagePixelSize: CGSize(width: frame.displayRender.width,
-                                                                height: frame.displayRender.height))
-                            .allowsHitTesting(false)   // markers are purely visual on the strip
-                    }
-                }
+            // `StripPicture` draws the frame's display image inside this content area — fit-or-fill by aspect
+            // (item 9: portrait-ish FILLED/centre-cropped UNCHANGED; landscape FITTED/letterboxed so it cannot
+            // overflow into the neighbouring frame) and CLIPPED to the aperture — and rides the face-marker layer
+            // on the SAME aperture-sized container. `StripMarkerLayer` projects each face's image-pixel rect
+            // through the identical fit-or-fill into picture space and draws a compact outline + the recognised
+            // person's name. Gated on `session.showMarkers` (the Face Markers toggle), exactly like the loupe's
+            // `markerLayer`; purely visual (never written into the saved photo).
+            StripPicture(image: frame.displayRender,
+                         faces: frame.faces,
+                         showMarkers: session.showMarkers)
         }
         // While THIS frame is shredding, hide the WHOLE plate — the rebate bands, the perforations, AND the
         // photo — because the shred snapshot (`wholePlateRender`) tears the entire negative and its strips
@@ -1557,9 +1550,9 @@ struct LightTableView: View {
         // image is ALWAYS intact here (no shred opacity gate): the snapshot is the source the strips replace.
         let plateView = NegativeTrimFrame(frameNumber: positionTop(at: index),
                                           positionLabel: positionBottom(at: index)) {
-            Image(decorative: source, scale: 1, orientation: .up)
-                .resizable()
-                .scaledToFill()
+            // Same fit-or-fill + clip as the resting plate (item 9) so the torn snapshot is pixel-identical to
+            // what sat on the table — a landscape negative tears letterboxed, never spilling past the plate.
+            StripPicture(image: source)
         }
         .frame(width: plateSize.width, height: plateSize.height)
         let renderer = ImageRenderer(content: plateView)
@@ -1628,9 +1621,9 @@ struct LightTableView: View {
             let carryX = TakeBackCarry.overlayX(carryX: takeBackCarryX, pageStep: pageStep, maxStep: carryMaxStep)
             NegativeTrimFrame(frameNumber: positionTop(at: slot),
                               positionLabel: positionBottom(at: slot)) {
-                Image(decorative: render, scale: 1, orientation: .up)
-                    .resizable()
-                    .scaledToFill()
+                // Same fit-or-fill + clip as the resting plate (item 9) so the returning print is pixel-identical
+                // to the real plate revealed at the swap — a landscape print rises letterboxed, never overflowing.
+                StripPicture(image: render)
             }
             .frame(width: plateSize.width, height: plateSize.height)
             // Grow from the line thumb's footprint to a full plate as it rises.
@@ -3013,11 +3006,11 @@ struct LightTableView: View {
 /// thumbnail so the strip shows the face outlines and who is who at a glance, including on the peeking
 /// neighbours. Mounted as an `.overlay` on the plate's photo `Image`, so its bounds ARE the picture area.
 ///
-/// THE PHOTO ON THE STRIP IS ASPECT-FILL, NOT FIT. The plate draws the image with `.scaledToFill()` (centre-
-/// cropped to the picture area), unlike the loupe's aspect-FIT. So the projection here is a fill: scale by the
-/// LARGER of the two axis ratios, then centre the over-scaled image and subtract the crop offset. A face rect
-/// that lands outside the cropped window is clipped by the plate (the overlay is clipped to the photo bounds),
-/// which is correct — that part of the photo isn't visible on the strip either.
+/// THE PHOTO ON THE STRIP IS FIT-OR-FILL BY ASPECT (wave-lighttable item 9). A portrait / near-square image is
+/// aspect-FILLED (centre-cropped to the picture area); a LANDSCAPE image is aspect-FITTED (letterboxed) so it
+/// stays inside its own cell instead of spilling into the neighbour. `StripFaceProjection.projectedRect` makes
+/// that SAME decision, so a marker always lands where the photo is actually drawn. A face rect that lands outside
+/// the visible window (cropped under fill) is clipped by the plate, which is correct — it isn't on the strip.
 ///
 /// Gated by the caller on `session.showMarkers`; purely visual (`.allowsHitTesting(false)` at the call site) and
 /// never written into the saved photo. The marker colour follows the obscured/kept STATE (white when obscured,
@@ -3031,9 +3024,9 @@ private struct StripMarkerLayer: View {
         GeometryReader { geo in
             let picture = geo.size
             ForEach(Array(faces.enumerated()), id: \.offset) { _, face in
-                let r = StripFaceProjection.fillRect(imageRect: face.rect,
-                                                     imageSize: imagePixelSize,
-                                                     picture: picture)
+                let r = StripFaceProjection.projectedRect(imageRect: face.rect,
+                                                          imageSize: imagePixelSize,
+                                                          picture: picture)
                 marker(for: face, at: r)
             }
         }
@@ -3074,13 +3067,98 @@ private struct StripMarkerLayer: View {
     }
 }
 
-/// Pure aspect-FILL projection of an image-pixel rect onto the strip plate's picture area (AH27). Factored out
-/// of the view so the fill math (scale by the larger axis ratio, then subtract the centre-crop offset) is one
-/// regression-checkable function shared by the strip marker layer. A degenerate image/picture size returns
-/// `.zero` (nothing to draw).
+/// The photo as it sits inside ONE strip plate's picture aperture (wave-lighttable item 9). It owns the
+/// fit-or-fill choice AND the CLIP that keeps the picture inside its own cell.
+///
+/// THE OVERFLOW BUG IT FIXES. The plate previously drew the bare image with `.scaledToFill()` and NO clip.
+/// `NegativeTrimFrame` insets the content to the aperture via padding, but `.scaledToFill()` over-scales to
+/// COVER that aperture and, with nothing clipping it, a LANDSCAPE (wide) image spilled horizontally past the
+/// plate and overlapped the neighbouring frame. `StripPicture` reads its own laid-out size (the aperture the
+/// padding hands it) via a `GeometryReader`, picks fill for portrait-ish content (UNCHANGED) or fit for
+/// landscape content (letterboxed with black top/bottom bands), and `.clipped()`s to the aperture so nothing
+/// ever crosses into the neighbour. The black letterbox bands come from the plate's own film black showing
+/// through — the picture simply doesn't paint there.
+///
+/// The marker overlay rides the SAME aperture-sized container, so `StripMarkerLayer`'s `geo.size` is the true
+/// picture aperture (not the over-scaled image extent) and `StripFaceProjection.projectedRect` — which makes the
+/// identical fit-or-fill decision — lands every marker exactly on the drawn photo.
+private struct StripPicture: View {
+    let image: CGImage
+    var faces: [FaceRecord] = []
+    var showMarkers: Bool = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let picture = geo.size
+            let imageSize = CGSize(width: image.width, height: image.height)
+            // ONE decision, shared with the marker projection: landscape (wider than the portrait-ish aperture)
+            // letterboxes via aspect-fit; everything else keeps the prior aspect-fill centre-crop.
+            let fit = StripFaceProjection.usesFit(imageSize: imageSize, picture: picture)
+            ZStack {
+                Group {
+                    if fit {
+                        Image(decorative: image, scale: 1, orientation: .up)
+                            .resizable()
+                            .scaledToFit()
+                    } else {
+                        Image(decorative: image, scale: 1, orientation: .up)
+                            .resizable()
+                            .scaledToFill()
+                    }
+                }
+                .frame(width: picture.width, height: picture.height)
+                .clipped()   // the picture never crosses its cell — the overflow/overlap fix (item 9)
+                if showMarkers {
+                    StripMarkerLayer(faces: faces, imagePixelSize: imageSize)
+                        .frame(width: picture.width, height: picture.height)
+                        .allowsHitTesting(false)   // markers are purely visual on the strip
+                }
+            }
+            .frame(width: picture.width, height: picture.height)
+        }
+    }
+}
+
+/// Projection of an image-pixel rect onto the strip plate's picture area (AH27). Factored out of the view so the
+/// math is one regression-checkable function shared by the strip marker layer, the strip-tap inverse, AND the
+/// plate image rendering (`StripPicture`). A degenerate image/picture size returns `.zero` (nothing to draw).
+///
+/// FIT-OR-FILL BY ASPECT (wave-lighttable item 9). The strip aperture is PORTRAIT-ish (the plate is taller than
+/// wide). A portrait or near-square image is aspect-FILLED (centre-cropped) exactly as before — unchanged. A
+/// LANDSCAPE image (wider, relative to the aperture) would, under aspect-fill, over-scale horizontally and spill
+/// past the plate into the neighbouring frame; instead it is aspect-FITTED (letterboxed with black top/bottom
+/// bands) so it is contained within its own cell. `usesFit` is the SINGLE source of that decision — the renderer
+/// and BOTH projection directions consult it, so markers and the strip-tap inverse always match what is drawn.
 enum StripFaceProjection {
-    static func fillRect(imageRect: CGRect, imageSize: CGSize, picture: CGSize) -> CGRect {
+    /// True when the image should be aspect-FITTED (letterboxed) rather than aspect-FILLED: when the image is
+    /// WIDER (more landscape) than the portrait-ish picture aperture, so a fill would overflow horizontally.
+    /// Portrait / near-square / taller-than-the-cell images return false (unchanged aspect-fill behaviour).
+    static func usesFit(imageSize: CGSize, picture: CGSize) -> Bool {
+        guard imageSize.width > 0, imageSize.height > 0, picture.width > 0, picture.height > 0 else { return false }
+        let imageAspect = imageSize.width / imageSize.height
+        let pictureAspect = picture.width / picture.height
+        return imageAspect > pictureAspect
+    }
+
+    /// Project an image-pixel rect into the strip plate's PICTURE space, honouring `usesFit`. For fill: scale by
+    /// the larger axis ratio, then subtract the centre-crop offset. For fit: scale by the SMALLER axis ratio, then
+    /// ADD the centre letterbox offset (the image is centred inside the larger aperture). Replaces the old
+    /// fill-only `fillRect`.
+    static func projectedRect(imageRect: CGRect, imageSize: CGSize, picture: CGSize) -> CGRect {
         guard imageSize.width > 0, imageSize.height > 0, picture.width > 0, picture.height > 0 else { return .zero }
+        if usesFit(imageSize: imageSize, picture: picture) {
+            // Aspect-FIT: the smaller ratio scales the image to be contained; the slack on the other axis is the
+            // centred letterbox. (`.scaledToFit()` centres the under-scaled image in its frame.)
+            let scale = min(picture.width / imageSize.width, picture.height / imageSize.height)
+            let scaledW = imageSize.width * scale
+            let scaledH = imageSize.height * scale
+            let padX = (picture.width - scaledW) / 2      // letterbox bars added each horizontal side
+            let padY = (picture.height - scaledH) / 2     // (for a landscape image in a portrait cell: top/bottom)
+            return CGRect(x: imageRect.minX * scale + padX,
+                          y: imageRect.minY * scale + padY,
+                          width: imageRect.width * scale,
+                          height: imageRect.height * scale)
+        }
         // Aspect-FILL: the larger ratio scales the image to cover the picture; the excess on the other axis is
         // cropped, centred. (`.scaledToFill()` centres the over-scaled image in its frame.)
         let scale = max(picture.width / imageSize.width, picture.height / imageSize.height)
@@ -3094,13 +3172,22 @@ enum StripFaceProjection {
                       height: imageRect.height * scale)
     }
 
-    /// The EXACT INVERSE of `fillRect`'s origin transform: un-project a point in the strip plate's PICTURE space
-    /// back to an image-pixel point (AH32 — a strip single-tap places the mask WHERE you tapped, not at the image
-    /// centre). The picture is aspect-FILL (centre-cropped), so a tap only ever lands inside the visible cropped
-    /// region; the result is clamped to the image bounds so a tap right on the picture edge maps to a valid pixel.
+    /// The EXACT INVERSE of `projectedRect`'s origin transform: un-project a point in the strip plate's PICTURE
+    /// space back to an image-pixel point (AH32 — a strip single-tap places the mask WHERE you tapped). Honours the
+    /// same `usesFit` decision so the inverse matches the forward projection exactly. The result is clamped to the
+    /// image bounds so a tap on the picture edge — or in a fit-mode letterbox band — maps to a valid pixel.
     /// A degenerate image/picture size returns `.zero`.
     static func imagePoint(fromPicturePoint p: CGPoint, imageSize: CGSize, picture: CGSize) -> CGPoint {
         guard imageSize.width > 0, imageSize.height > 0, picture.width > 0, picture.height > 0 else { return .zero }
+        if usesFit(imageSize: imageSize, picture: picture) {
+            let scale = min(picture.width / imageSize.width, picture.height / imageSize.height)
+            let padX = (picture.width - imageSize.width * scale) / 2
+            let padY = (picture.height - imageSize.height * scale) / 2
+            let x = (p.x - padX) / scale
+            let y = (p.y - padY) / scale
+            return CGPoint(x: min(max(x, 0), imageSize.width),
+                           y: min(max(y, 0), imageSize.height))
+        }
         let scale = max(picture.width / imageSize.width, picture.height / imageSize.height)
         let cropX = (imageSize.width * scale - picture.width) / 2
         let cropY = (imageSize.height * scale - picture.height) / 2

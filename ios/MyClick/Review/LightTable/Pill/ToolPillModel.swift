@@ -174,12 +174,12 @@ enum PillFloat {
     }
 }
 
-/// The resting identity of the whole pill: a SLIDERS / adjustments glyph (monochrome, single-accent — no
+/// The resting identity of the whole pill: a TOOLS glyph (wrench + screwdriver — monochrome, single-accent — no
 /// multi-colour, the app UI is monochrome). Stable across surfaces; the per-tool glyphs only appear inside
 /// the TOOL CARD the pill now opens. The pill telegraphs "opens a panel" with a subtle chevron-up badge
 /// (`chevronGlyph`) layered over the identity — see `FloatingToolPill`.
 enum PillIdentity {
-    static let glyph = "slider.horizontal.3"
+    static let glyph = "wrench.and.screwdriver"
     /// The chevron badge telegraphing "tapping me opens the card". It points DOWN (AH2, Carl): the card rises
     /// from the BOTTOM of the screen, so the arrow points toward where the card lives, not away from it. A small
     /// SF Symbol on the tool button — monochrome, like everything else.
