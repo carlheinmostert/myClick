@@ -30,9 +30,11 @@ import Foundation
 /// `sb_publishable_…`, not the legacy JWT anon key) so the two environments are
 /// consistent.
 enum SupabaseConfig {
-    #if DEBUG
-    // Debug → STAGING branch. Carries the in-progress Clicks migrations (0016/0017)
-    // ahead of the staging→main promotion gate.
+    #if DEBUG || MYCLICK_STAGING
+    // Dev flavour (any Debug build, OR a Release dev build that defines MYCLICK_STAGING — e.g. the
+    // beta_dev dev-TestFlight lane) → STAGING branch, so a dev QA build never touches production data and
+    // always has the in-progress (staging-only) RPCs. Was `#if DEBUG`, which sent a Release-built dev
+    // TestFlight at production — wrong on both counts.
     static let url = URL(string: "https://gjwsgizrruxhviuffhqj.supabase.co")!
     static let publishableKey = "sb_publishable_UBTV0PYsxviCGeo0kWJKEg_JE6Gb3YD"
     #else
@@ -44,7 +46,7 @@ enum SupabaseConfig {
     /// Human-readable name of the backend this build talks to. "staging" in Debug,
     /// "production" otherwise. Surfaced next to the build number (Settings > Developer)
     /// so a staging build is never mistaken for production during testing.
-    #if DEBUG
+    #if DEBUG || MYCLICK_STAGING
     static let environmentName = "staging"
     #else
     static let environmentName = "production"

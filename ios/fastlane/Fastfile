@@ -150,8 +150,15 @@ platform :ios do
       # and the Info.plist `$(...)` substitution. Without the URL_SCHEME override the
       # Release config would bake `myclick` into the .dev app, re-introducing the very
       # deep-link collision the .dev scheme exists to prevent.
+      # MYCLICK_STAGING points the dev build at the STAGING Supabase (SupabaseConfig is #if DEBUG ||
+      # MYCLICK_STAGING) — a dev QA build must never touch production data and needs the staging-only RPCs.
+      # We re-state MYCLICK_DEVELOPER (the Release config carries it) because a command-line override
+      # REPLACES the setting, so omitting it would strip the dev tools from the dev build. APP_DISPLAY_NAME
+      # makes the dev app read "myClick dev" on the home screen (Release otherwise sets "myClick").
       xcargs: "PRODUCT_BUNDLE_IDENTIFIER=#{APP_ID_DEV} " \
               "URL_SCHEME=#{URL_SCHEME_DEV} " \
+              "SWIFT_ACTIVE_COMPILATION_CONDITIONS='MYCLICK_DEVELOPER MYCLICK_STAGING' " \
+              "APP_DISPLAY_NAME='myClick dev' " \
               "-allowProvisioningUpdates " \
               "-authenticationKeyID #{ENV.fetch('ASC_KEY_ID')} " \
               "-authenticationKeyIssuerID #{ENV.fetch('ASC_ISSUER_ID')} " \
