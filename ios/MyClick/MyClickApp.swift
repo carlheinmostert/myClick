@@ -212,7 +212,13 @@ struct MyClickApp: App {
     @ViewBuilder
     private var rootView: some View {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-LoupeShapeRepro") {
+            if StreamingPrototypeRig.isActive {
+                // THROWAWAY UI PROTOTYPE — the post-v1.0 "Streaming" surfaces (Publish bands + Stream feed),
+                // dev-gated and mock-data only (no crypto/relay/Supabase). Reached on the camera-less sim via
+                // `-StreamingPrototype` (lands on a chooser), or jump straight in with `-StreamingPublish` /
+                // `-StreamingStream`. Additive: nothing here touches the real Light Table, camera, or pipeline.
+                StreamingPrototypeRig()
+            } else if ProcessInfo.processInfo.arguments.contains("-LoupeShapeRepro") {
                 LoupeShapeReproHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-LoupeChromeRepro") {
                 LoupeChromeReproHarness()
