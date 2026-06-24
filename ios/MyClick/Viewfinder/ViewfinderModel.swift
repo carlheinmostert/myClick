@@ -12,6 +12,14 @@ import Combine
 /// publish @Published changes on the main queue. The roster is snapshotted under a lock.
 final class ViewfinderModel: NSObject, ObservableObject {
     @Published var displayImage: CGImage?
+    /// The shared frame store the CARD SCREENS' frosted backdrop reads (Settings, Clicks, roster, premises,
+    /// the hub, …). It mirrors `displayImage` — the obscured DISPLAY frame, never a raw unconsented face —
+    /// so those screens float their glass plates over the same `FrostedViewfinderBackdrop` the Light Table
+    /// uses, fed the live/last camera feed. Injected into the navigation stack + hub sheet in MyClickApp /
+    /// ViewfinderView (see `liveFrameStore(_:)`); kept current by `publishDisplay(_:)`. Held by the model
+    /// (one shared `ViewfinderModel` for the app) so every card screen, however deeply pushed, reads one
+    /// source without threading a `CGImage` through every init.
+    let liveFrameStore = LiveFrameStore()
     /// Recognised faces for the current displayed frame, for the live coral outline + name overlay.
     /// These are the TEMPORALLY SMOOTHED boxes (see `stabilizer`), not the raw per-frame detections,
     /// so a still face's outline doesn't buzz. LIVE PREVIEW ONLY — never baked into the saved photo.
@@ -1310,6 +1318,7 @@ extension ViewfinderModel: CameraSessionDelegate {
             let obscured = processor.obscureOnly(frame, blurring: cachedLiveBlurBoxes)
             DispatchQueue.main.async {
                 self.displayImage = obscured
+                self.liveFrameStore.frame = obscured   // mirror to the card-screen frosted backdrop
                 self.debugCamera = camState
             }
             return
@@ -1339,6 +1348,7 @@ extension ViewfinderModel: CameraSessionDelegate {
             }
             DispatchQueue.main.async {
                 self.displayImage = result?.image
+                self.liveFrameStore.frame = result?.image   // mirror to the card-screen frosted backdrop
                 self.debugCamera = camState
                 // Real frame delta for the One-Euro cutoffs (deterministic step still owns the math; we
                 // only supply `dt`). Measured from wall-clock arrival on the main thread. Now that
@@ -1379,6 +1389,7 @@ extension ViewfinderModel: CameraSessionDelegate {
             let obscured = processor.obscureOnly(frame, blurring: cachedLiveBlurBoxes)
             DispatchQueue.main.async {
                 self.displayImage = obscured
+                self.liveFrameStore.frame = obscured   // mirror to the card-screen frosted backdrop
                 self.debugCamera = camState
             }
         }

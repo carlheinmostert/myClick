@@ -33,72 +33,108 @@ let brandAccentUIColor = UIColor(red: 1.0, green: 107.0 / 255.0, blue: 53.0 / 25
 
 // MARK: - Dark-glass card surface (the Light Table aesthetic, app-wide)
 
-/// The soft DARK gradient backdrop the dark-glass cards float over. A multi-stop charcoal/slate ground with
-/// a barely-there warm-then-cool tint top-to-bottom — the same calm, always-dark ground the Light Table
-/// floats its photo film over, so Settings, Clicks, the roster, premises and the hub read as the same
-/// frosted glass. Deliberately low-contrast and hueless-feeling (the tint is a few points of warmth, not a
-/// colour): the glass and the hairlines carry the card shape, never a colour (house rule). Always dark,
-/// regardless of system light/dark appearance — the Light Table is always dark, and these match it.
-struct DarkGlassBackdrop: View {
-    /// The navigation-bar tint that matches the top of the backdrop gradient — a deep charcoal so the bar
-    /// blends into the dark plate rather than reading as a separate light strip. Used by
-    /// `translucentCardList`'s `.toolbarBackground`.
-    static let barTint = Color(red: 0.10, green: 0.10, blue: 0.12)
+/// The live camera frame the card screens float their glass plates over — the SAME frame the Light Table
+/// uses (`ViewfinderModel.displayImage`, the obscured display frame). There is one shared `ViewfinderModel`
+/// for the whole app (`MyClickApp.viewfinder`), but only 3 of the 12 card screens can reach it directly;
+/// the other 9 (Clicks list/detail, roster, premises, create-Click, sign in, …) are pushed/sheet-presented
+/// several hops away with no model in scope. Rather than thread a `CGImage` through every navigation hop and
+/// init, the model mirrors its current display frame into this tiny shared store, which is injected into the
+/// navigation stack (and the hub sheet) exactly like `AppSettings` / `AuthSessionModel` already are. Then
+/// `translucentCardList()` reads it from the environment, so EVERY card screen frosts the real last camera
+/// frame — the same `FrostedViewfinderBackdrop` the Light Table floats over.
+///
+/// It holds only the already-obscured DISPLAY frame (never a raw unconsented face): the exact bytes the
+/// viewfinder is showing, so nothing here weakens the capture posture.
+final class LiveFrameStore: ObservableObject {
+    /// The most recent obscured display frame. `nil` before the camera produces its first frame (and on the
+    /// simulator, which has no camera) — `FrostedViewfinderBackdrop` then falls back to plain black + sheen.
+    /// MUST be set on the main thread (it drives `@Published`), exactly like `ViewfinderModel.displayImage`,
+    /// which is the only writer and already publishes from `DispatchQueue.main.async`.
+    @Published var frame: CGImage?
+}
 
-    var body: some View {
-        ZStack {
-            // Base wash: deep charcoal top, slightly lifted slate at the bottom, so the surface reads as a
-            // softly-lit dark plate rather than flat black.
-            LinearGradient(
-                stops: [
-                    .init(color: Color(red: 0.07, green: 0.07, blue: 0.09), location: 0.0),
-                    .init(color: Color(red: 0.10, green: 0.10, blue: 0.13), location: 0.5),
-                    .init(color: Color(red: 0.15, green: 0.155, blue: 0.185), location: 1.0),
-                ],
-                startPoint: .top, endPoint: .bottom)
+private struct LiveFrameStoreKey: EnvironmentKey {
+    /// No store by default — a card screen mounted in a visual rig / SwiftUI preview that didn't inject one
+    /// simply renders the black + sheen fallback rather than trapping on a missing `@EnvironmentObject`.
+    static let defaultValue: LiveFrameStore? = nil
+}
 
-            // Two soft radial GLOWS — the bit that makes the frost read as glass. A frosted material only
-            // looks like glass when there's something luminous beneath it to scatter; on a flat dark ground
-            // `.ultraThinMaterial` vanishes. These low-opacity orbs (a warm one top-left, a cool one
-            // bottom-right) give the glass a gentle bloom to refract, so each card visibly frosts the
-            // backdrop. Kept faint + warm/cool, not saturated — depth, never "a colour" (house rule).
-            RadialGradient(
-                colors: [Color(red: 0.42, green: 0.36, blue: 0.30).opacity(0.34), .clear],
-                center: UnitPoint(x: 0.16, y: 0.10), startRadius: 4, endRadius: 360)
-            RadialGradient(
-                colors: [Color(red: 0.26, green: 0.32, blue: 0.42).opacity(0.32), .clear],
-                center: UnitPoint(x: 0.9, y: 0.92), startRadius: 4, endRadius: 420)
-        }
-        .ignoresSafeArea()
+extension EnvironmentValues {
+    /// The shared live-frame store the card backdrops read. Carried as an OPTIONAL environment value (not a
+    /// trapping `@EnvironmentObject`) so screens shown outside the main navigation stack stay crash-safe.
+    var liveFrameStore: LiveFrameStore? {
+        get { self[LiveFrameStoreKey.self] }
+        set { self[LiveFrameStoreKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// Inject the shared live-frame store so every `translucentCardList()` below this point frosts the real
+    /// camera feed. Applied once at the navigation-stack root (and on the hub sheet), mirroring how
+    /// `AppSettings` / `AuthSessionModel` are injected.
+    func liveFrameStore(_ store: LiveFrameStore) -> some View {
+        environment(\.liveFrameStore, store)
     }
 }
 
 extension View {
     /// The app's standard DARK-GLASS CARD surface for a `List` / `Form`, so Settings, Clicks, the roster,
     /// premises and the hub read as the same frosted glass the Light Table floats over its photo film —
-    /// "kind of pretty" (Carl). Four parts:
+    /// "kind of pretty" (Carl). Parts:
     ///
     ///   1. `.scrollContentBackground(.hidden)` drops the List's own OPAQUE system-grouped fill, so the
-    ///      material below can actually frost instead of being painted over.
-    ///   2. A soft DARK gradient backdrop (`DarkGlassBackdrop`, full-bleed) sits behind the whole list, so
-    ///      the glass has a dark ground to read against — the same calm dark plate the Light Table uses.
-    ///   3. Every row is backed by `.ultraThinMaterial` with a 1px light hairline, so the dark backdrop
-    ///      shows through as a FROSTED GLASS card with a clean glass edge.
+    ///      backdrop below can actually show through instead of being painted over.
+    ///   2. The REAL `FrostedViewfinderBackdrop` (the Light Table's own component) sits full-bleed behind
+    ///      the whole list, fed the live/last camera frame — the blurred viewfinder feed with the frost
+    ///      overlay and white top/bottom sheen, over black. The cards float over THAT, so a card screen
+    ///      reads as resting on the camera the photographer just shot from, identical to the Light Table.
+    ///      When there is no frame (cold launch, or the camera-less simulator) the backdrop is plain black
+    ///      + the sheen — the component's own correct fallback.
+    ///   3. Every row is backed by `.ultraThinMaterial` with a 1px light glass rim, so the dark frosted
+    ///      backdrop shows through as a FROSTED GLASS card with a clean glass edge.
     ///   4. `.environment(\.colorScheme, .dark)` forces these screens dark regardless of the system
     ///      appearance — so (a) the system materials frost to DARK glass and (b) every `.primary` /
     ///      `.secondary` label, toggle, menu and inline affordance (the eye, the share icon, the dashed
     ///      "Your name" underline, the owed-approvals badge) flips to a LIGHT foreground automatically,
-    ///      legible on the dark glass. The Light Table is always dark; these cards match it.
+    ///      legible on the dark frosted camera. The Light Table is always dark; these cards match it.
     ///
-    /// Why `.ultraThinMaterial`, like the Light Table: on a DARK ground ultra-thin reads as clean,
-    /// genuinely-translucent glass (the backdrop's gradient and tint show through), where thicker materials
-    /// creep toward opaque. The previous attempt used `.regularMaterial` on a PALE backdrop, which read as a
-    /// solid white card — the exact failure this replaces. Monochrome throughout: no hue, no colour-coding —
-    /// the translucency and the hairlines carry the card shape (house rule).
-    func translucentCardList() -> some View {
-        self
+    /// The frame source: pass an explicit `frame` (the 3 screens that hold the `ViewfinderModel` do — they
+    /// hand `model.displayImage`); otherwise it is read from the injected `LiveFrameStore` in the
+    /// environment, so the other 9 card screens get the same live frame without threading it through every
+    /// init. Either way the backdrop is the REAL `FrostedViewfinderBackdrop`, never an invented one.
+    ///
+    /// Why `.ultraThinMaterial`, like the Light Table: on the dark frosted-camera ground ultra-thin reads as
+    /// clean, genuinely-translucent glass (the camera feed shows through), where thicker materials creep
+    /// toward opaque. An earlier attempt used `.regularMaterial` on a PALE backdrop, which read as a solid
+    /// white card; a later attempt invented a charcoal-gradient-plus-coloured-glows backdrop that was NOT
+    /// the Light Table — both are the failures this replaces. Monochrome throughout: no hue, no
+    /// colour-coding — the translucency and the hairlines carry the card shape (house rule).
+    func translucentCardList(frame: CGImage? = nil) -> some View {
+        modifier(TranslucentCardListModifier(explicitFrame: frame))
+    }
+}
+
+/// Backs `translucentCardList(frame:)`. A `ViewModifier` (not a plain chained extension) so it can read the
+/// shared `LiveFrameStore` from the environment when no explicit frame was passed — a `View` extension
+/// method can't hold an `@EnvironmentObject`. The store is OPTIONAL (`@EnvironmentObject?`-style via a
+/// defaulted reader) so a screen mounted in a rig/preview with no store injected still renders (black +
+/// sheen fallback) rather than trapping on a missing environment object.
+private struct TranslucentCardListModifier: ViewModifier {
+    /// A frame handed in directly by a screen that holds the `ViewfinderModel` (`model.displayImage`).
+    /// Takes precedence over the environment store.
+    let explicitFrame: CGImage?
+
+    /// The injected shared frame store, OPTIONAL (custom environment key, default nil) so a screen mounted
+    /// in a rig/preview with no store injected still renders (black + sheen fallback) rather than trapping.
+    @Environment(\.liveFrameStore) private var liveFrames: LiveFrameStore?
+
+    func body(content: Content) -> some View {
+        content
             .scrollContentBackground(.hidden)
-            .background(DarkGlassBackdrop())
+            // The REAL Light Table backdrop — the live/last camera frame, blurred, with the white sheen,
+            // over black. Explicit frame wins; otherwise the shared store's current frame (observed live so
+            // the backdrop tracks the camera). `FrostedBackdropFromStore` does the conditional observation.
+            .background(FrostedBackdropFromStore(explicitFrame: explicitFrame, store: liveFrames))
             .listRowBackground(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(.ultraThinMaterial)
@@ -119,17 +155,44 @@ extension View {
                                     startPoint: .top, endPoint: .bottom),
                                 lineWidth: 1)
                     )
-                    // Soft elevation so the frosted card floats above the backdrop glows.
+                    // Soft elevation so the frosted card floats above the frosted-camera backdrop.
                     .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 4)
                     .padding(.vertical, 2)
                     .padding(.horizontal, 1)
             )
             .environment(\.colorScheme, .dark)
-            // Match the navigation bar to the dark plate: a translucent dark toolbar with light title +
-            // bar-button text, so the title doesn't read as a light strip floating over the dark glass.
-            // `.automatic` visibility keeps the bar's own blur, just re-schemed dark.
+            // Match the navigation bar to the dark frosted plate: a translucent dark toolbar with light
+            // title + bar-button text, so the title doesn't read as a light strip floating over the dark
+            // frosted camera. `.automatic` visibility keeps the bar's own blur, just re-schemed dark.
             .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbarBackground(DarkGlassBackdrop.barTint, for: .navigationBar)
+            .toolbarBackground(.black.opacity(0.45), for: .navigationBar)
+    }
+}
+
+/// Renders the REAL Light Table backdrop (`FrostedViewfinderBackdrop`) for a card screen, choosing the
+/// frame source. An explicit frame (handed in by a screen that holds the `ViewfinderModel`) wins; otherwise
+/// it OBSERVES the shared `LiveFrameStore` so the backdrop tracks the live camera. Split into its own view
+/// so the `@ObservedObject` only exists when a store is actually present — a `nil` store (rig/preview) takes
+/// the no-observation branch and falls back to black + sheen, never trapping.
+private struct FrostedBackdropFromStore: View {
+    let explicitFrame: CGImage?
+    let store: LiveFrameStore?
+
+    var body: some View {
+        if let explicitFrame {
+            FrostedViewfinderBackdrop(frame: explicitFrame)
+        } else if let store {
+            ObservedFrostedBackdrop(store: store)
+        } else {
+            // No explicit frame and no store (rig / preview): the component's own black + sheen fallback.
+            FrostedViewfinderBackdrop(frame: nil)
+        }
+    }
+
+    /// Observes the store so a new camera frame redraws the backdrop. Only instantiated when a store exists.
+    private struct ObservedFrostedBackdrop: View {
+        @ObservedObject var store: LiveFrameStore
+        var body: some View { FrostedViewfinderBackdrop(frame: store.frame) }
     }
 }
 

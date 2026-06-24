@@ -350,6 +350,10 @@ struct MyClickApp: App {
             // Inject the auth session so Settings -> Account (SignInView) binds to the same model the
             // onOpenURL magic-link handler refreshes — the view flips signed-in after the callback.
             .environmentObject(session)
+            // Inject the shared live-frame store so every card screen's `translucentCardList()` frosts the
+            // REAL camera feed (the same `FrostedViewfinderBackdrop` the Light Table uses). It mirrors the
+            // viewfinder's obscured display frame; screens that hold the model can still pass it explicitly.
+            .liveFrameStore(viewfinder.liveFrameStore)
             // DEBUG only: inject the multi-account switcher so Settings -> Developer -> Accounts (dev)
             // binds to the same store the onOpenURL add-account branch drives. Compiled out of the
             // public build along with the rest of the switcher, so the App Store binary is unaffected.

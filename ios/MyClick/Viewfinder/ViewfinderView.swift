@@ -815,6 +815,10 @@ struct ViewfinderView: View {
                 // even if the sheet doesn't inherit the presenter's environment on every iOS minor.
                 .environmentObject(session)
                 .environmentObject(settings)
+                // The sheet doesn't inherit the root's live-frame store on every iOS minor, so re-inject it
+                // here too — the hub and everything pushed from it (Clicks list/detail, roster, premises,
+                // create-Click) then frost the REAL camera feed like the rest of the card screens.
+                .liveFrameStore(model.liveFrameStore)
         }
         // THE FLOATING TOOL PILL on the viewfinder — a TAP opens the TOOL CARD (now with the Mic toggle on it;
         // see `viewfinderTools()`). The card is toggles-only on this surface (no actions yet). The pill is only

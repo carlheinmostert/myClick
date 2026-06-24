@@ -163,7 +163,10 @@ struct MyClicksHubView: View {
                     }
                 }
             }
-            .translucentCardList()
+            // The hub holds the live `@ObservedObject` model, so it hands its current display frame straight
+            // to the frosted backdrop — the same `ViewfinderModel.displayImage` the Light Table floats over.
+            // (The other card screens read the injected `LiveFrameStore`; both resolve to the same frame.)
+            .translucentCardList(frame: model.displayImage)
             .navigationTitle("My Clicks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
