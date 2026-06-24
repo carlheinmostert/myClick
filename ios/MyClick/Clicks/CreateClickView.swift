@@ -9,7 +9,7 @@ import SwiftUI
 /// (`AccountProvisioner.ensureFirstClick` mints "My family"); a second family-category Click is
 /// semantically broken — `create_click` has no family-uniqueness guard, and `ClickDetailView`
 /// hides Leave for any family Click, so a second one could be neither left nor meaningfully
-/// managed. So the picker offers only the circles a user legitimately creates more of.
+/// managed. So the picker offers only the Clicks a user legitimately creates more of.
 ///
 /// **The home (family) Click is untouched.** Creating a new (non-family) Click must NOT change which
 /// Click self-enrolment opts into, so this flow deliberately does not call
@@ -122,12 +122,12 @@ struct CreateClickView: View {
     /// A sensible starter name per category — the user renames it inline on the detail screen.
     /// The picker only ever offers School and Peer cohort (no Family preset — the family Click is
     /// established at onboarding), so `.family` is unreachable here; it falls through to the
-    /// generic "New circle" rather than ever minting a "family"-named Click from this flow.
+    /// generic "New Click" rather than ever minting a "family"-named Click from this flow.
     static func defaultName(for category: ClickCategory) -> String {
         switch category {
         case .school: return "New school Click"
-        case .peer:   return "New circle"
-        case .family: return "New circle"
+        case .peer:   return "New Click"
+        case .family: return "New Click"
         }
     }
 
