@@ -362,27 +362,12 @@ struct MyClicksHubView: View {
     }
 
     /// The owed-approvals badge for an admin Click (§6.1) — a small pill of the summed pending count,
-    /// independent of recognition status. Rendered greyed/hollow when the count is last-known-stale (§9);
-    /// absent when the total is zero (and not stale). Monochrome — weight/shape, never colour.
+    /// independent of recognition status. Absent when the total is zero (and not stale). Renders the shared
+    /// white-on-red `CountBadge` (#362b — count badges are the sanctioned exception to the monochrome rule);
+    /// it dims to a hollow red outline when the count is last-known-stale (§9) so the user reads it as
+    /// remembered, not fresh.
     @ViewBuilder private func owedBadge(forClick clickID: UUID) -> some View {
-        let total = counts.total(forClick: clickID)
-        if total > 0 {
-            Text("\(total)")
-                .font(.caption.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(counts.isStale ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
-                .padding(.horizontal, 7).padding(.vertical, 2)
-                .background(
-                    Capsule().fill(counts.isStale ? AnyShapeStyle(.clear) : AnyShapeStyle(Color(.tertiarySystemFill)))
-                )
-                .overlay(
-                    // A hollow stroke when stale (last-known, not fresh) so the user reads it as remembered.
-                    Capsule().stroke(.secondary, lineWidth: counts.isStale ? 1 : 0)
-                )
-                .accessibilityLabel(counts.isStale
-                    ? "\(total) waiting on you (last known)"
-                    : "^[\(total) action](inflect: true) waiting on you")
-        }
+        CountBadge(count: counts.total(forClick: clickID), isStale: counts.isStale)
     }
 
     /// The "Admin" marker — text/weight, not colour (matches the manage-screen house style).

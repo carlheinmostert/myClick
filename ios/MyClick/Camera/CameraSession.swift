@@ -234,6 +234,27 @@ final class CameraSession: NSObject {
     private let orientationLock = NSLock()
     private var cachedInterfaceOrientation: UIInterfaceOrientation = .portrait
 
+    /// LANDSCAPE PREVIEW FIX (item 17), the PRIMARY orientation source. The app's UI is portrait-LOCKED, so
+    /// `UIWindowScene.interfaceOrientation` is frozen at `.portrait`; the earlier `UIDevice.current.orientation`
+    /// arm helped the SAVED still but the LIVE preview still came out 90deg-wrong when the phone was held in
+    /// landscape, because device-orientation notifications can lag, report `.faceUp`/`.faceDown`, or be
+    /// suppressed while generation is off. `AVCaptureDevice.RotationCoordinator` (iOS 17+) reads the rotation
+    /// from the CAPTURE PIPELINE / horizon level itself — exactly the angle AVFoundation would apply to a
+    /// preview connection — and is the device-truth source the preview should track. We observe
+    /// `videoRotationAngleForHorizonLevelPreview` via KVO and stash the latest angle here (degrees, clockwise),
+    /// guarded by `orientationLock` since it is WRITTEN on the KVO callback (main) and READ on the camera queue.
+    /// `nil` until the first coordinator value lands (or when no input is attached); the orientation resolver
+    /// falls back to the device-orientation arm until then, so nothing regresses on a device where the
+    /// coordinator is unavailable.
+    private var coordinatorPreviewAngle: CGFloat?
+    /// The `RotationCoordinator` is recreated whenever the attached input device changes (cold-start + every
+    /// flip), because it is bound to a specific `AVCaptureDevice`. Held strongly so its KVO observation stays
+    /// alive; replaced (and its observation torn down) in `installRotationCoordinator`.
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    /// The KVO token for `videoRotationAngleForHorizonLevelPreview`. Invalidated before a new coordinator is
+    /// installed and on teardown, so we never leak an observation onto a discarded coordinator.
+    private var previewAngleObservation: NSKeyValueObservation?
+
     // Throttle detection to ~18fps regardless of camera frame rate.
     private var lastFrameTime: CFTimeInterval = 0
     private let minFrameInterval: CFTimeInterval = 1.0 / 18.0
@@ -308,6 +329,10 @@ final class CameraSession: NSObject {
         configureResponsiveCapture()
         pinConnectionMirroringOff()
         session.commitConfiguration()
+        // LANDSCAPE PREVIEW FIX (item 17): stand up the RotationCoordinator for the just-attached input so the
+        // preview tracks the physical orientation from the very first frame (the UI is portrait-locked, so the
+        // device's interface orientation never reports landscape — see `coordinatorPreviewAngle`).
+        installRotationCoordinator()
         // Seed the polite (muted) audio session so other audio keeps playing the moment the camera
         // appears. microphoneEnabled is false by default, so this lands on the ambient/mixing branch.
         applyAudioSession()
@@ -506,6 +531,69 @@ final class CameraSession: NSObject {
         }
     }
 
+    /// LANDSCAPE PREVIEW FIX (item 17): (re)build the `RotationCoordinator` for the CURRENTLY attached input
+    /// device and observe its preview rotation angle. Called from `configure()` (cold start) and after every
+    /// `swap`/recovery (the coordinator is bound to one `AVCaptureDevice`, so a flip needs a fresh one). The
+    /// coordinator reads the rotation from the capture pipeline / horizon level, so it tracks the PHYSICAL
+    /// orientation even though the app UI is portrait-locked. We pass `previewLayer: nil` — there is no
+    /// `AVCaptureVideoPreviewLayer` in this app (the preview is rendered from the rotated `CGImage`), and the
+    /// horizon-level-preview angle does not depend on a layer. The angle is observed via KVO and stashed under
+    /// `orientationLock`; `uprightOrientation()` prefers it over the device-orientation arm.
+    private func installRotationCoordinator() {
+        // Tear down any prior observation + coordinator before standing up a new one, so a flip never leaks an
+        // observation onto the discarded coordinator. Safe to call with nothing installed (both are optional).
+        previewAngleObservation?.invalidate()
+        previewAngleObservation = nil
+        guard let device = videoInput?.device else {
+            // No input attached (e.g. mid-recovery): drop the coordinator and clear the cached angle so the
+            // resolver falls back to the device-orientation arm until an input + coordinator return.
+            rotationCoordinator = nil
+            orientationLock.lock(); coordinatorPreviewAngle = nil; orientationLock.unlock()
+            return
+        }
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+        rotationCoordinator = coordinator
+        // Seed the current angle immediately so the very first frame after a flip is already correct, then keep
+        // it live via KVO (the angle changes as the phone physically rotates, with the UI frozen in portrait).
+        let seed = coordinator.videoRotationAngleForHorizonLevelPreview
+        orientationLock.lock(); coordinatorPreviewAngle = seed; orientationLock.unlock()
+        previewAngleObservation = coordinator.observe(
+            \.videoRotationAngleForHorizonLevelPreview, options: [.new]
+        ) { [weak self] _, change in
+            guard let self, let angle = change.newValue else { return }
+            // KVO delivers on the thread that mutated the property (main); store under the lock the camera
+            // queue reads through. Cheap (one CGFloat write) — never stalls anything.
+            self.orientationLock.lock(); self.coordinatorPreviewAngle = angle; self.orientationLock.unlock()
+        }
+    }
+
+    /// Map a `RotationCoordinator` preview angle (degrees clockwise, as AVFoundation reports it for
+    /// `videoRotationAngleForHorizonLevelPreview`) + camera position to the `CGImagePropertyOrientation` that
+    /// makes the LIVE PREVIEW frame upright (item 17). Pure (no device state) so it is unit-testable next to the
+    /// interface-orientation table. The angle is the clockwise rotation AVFoundation would apply to a preview
+    /// connection; the SAME upright values the proven `orientation(for:position:)` table uses are reproduced
+    /// here keyed off the angle instead of the (frozen) interface orientation:
+    ///   - 90deg  (portrait, the common case): back `.right`, front `.leftMirrored` — the proven portrait pair.
+    ///   - 0deg   (landscape): back `.up`, front `.upMirrored`.
+    ///   - 180deg (the other landscape): back `.down`, front `.downMirrored`.
+    ///   - 270deg (portrait upside-down): back `.left`, front `.rightMirrored`.
+    /// The front camera returns a MIRRORED value on purpose (a selfie preview must read like a mirror); the
+    /// CAPTURED/STORED frame strips the mirror via the capture lane, unchanged by this fix. Any unexpected angle
+    /// falls back to the proven portrait pair (`.right` / `.leftMirrored`), never an undefined turn.
+    static func previewOrientation(forPreviewAngle angle: CGFloat,
+                                   position: AVCaptureDevice.Position) -> CGImagePropertyOrientation {
+        let front = (position == .front)
+        // Snap to the nearest of the four right-angle buckets so a transient in-between value resolves cleanly.
+        let normalized = Int((angle.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360))
+        switch normalized {
+        case 90:  return front ? .leftMirrored  : .right   // portrait (proven pair)
+        case 0:   return front ? .upMirrored    : .up      // landscape
+        case 180: return front ? .downMirrored  : .down    // the other landscape
+        case 270: return front ? .rightMirrored : .left    // portrait upside-down
+        default:  return front ? .leftMirrored  : .right   // unexpected angle: safe portrait fallback
+        }
+    }
+
     /// Flip between the rear (photograph others) and front (selfie) cameras. Routes through the shared
     /// `swap(to:)` so the flip can never end with NO camera attached (camera-flip robustness, issue #4).
     func switchCamera() {
@@ -621,6 +709,10 @@ final class CameraSession: NSObject {
 
             self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
+            // LANDSCAPE PREVIEW FIX (item 17): the attached device may have changed (a flip), so rebuild the
+            // RotationCoordinator for whatever input is now live. A no-op-shaped call when input-less (it clears
+            // the coordinator + cached angle, and the recovery below will rebuild once an input returns).
+            self.installRotationCoordinator()
 
             // GUARANTEE: if we ended up without an input, schedule the self-heal so the session
             // re-acquires a camera within a fraction of a second — the flip can never stay stuck.
@@ -655,6 +747,10 @@ final class CameraSession: NSObject {
             }
             self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
+            // LANDSCAPE PREVIEW FIX (item 17): re-bind the RotationCoordinator to whatever input the self-heal
+            // just attached (it is bound to a specific device), so the preview orientation tracks correctly
+            // after a recovery too. If recovery still failed, this clears the coordinator until the next attempt.
+            self.installRotationCoordinator()
             // Keep trying up to the cap (or reset/return now that an input is attached).
             self.recoverInputIfNeeded()
         }
@@ -770,6 +866,10 @@ final class CameraSession: NSObject {
         // caller is never left hung. By the time `deinit` runs these closures cannot be retaining `self`
         // strongly (else we wouldn't reach `deinit`), so draining them is safe.
         flushPendingCaptures()
+        // LANDSCAPE PREVIEW FIX (item 17): tear down the RotationCoordinator's KVO observation so it never
+        // outlives the session. Invalidating a nil/already-invalid observation is safe.
+        previewAngleObservation?.invalidate()
+        previewAngleObservation = nil
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -849,14 +949,26 @@ final class CameraSession: NSObject {
     /// Safe to call on the camera `queue` (the sample-buffer delegate / photo callback both run there):
     /// the device read is a cheap cached property and the cache fallback is taken under the lock.
     private func uprightOrientation() -> CGImagePropertyOrientation {
-        let io = liveInterfaceOrientation()
         // Derive the front/back determination from the ACTUAL attached input device, not the cached
         // `self.position`. `videoInput?.device.position` is the camera actually producing the pixels, so
         // the mirror can never disagree with the live image even if the cached `self.position` drifts out
         // of sync during a session (the camera-flip/mirror regression, issue #4). When the two are in
         // sync this is identical behaviour — no regression risk. Fall back to the cached position only if
-        // no input is attached. Record the value actually applied for the diagnostic readout.
+        // no input is attached.
         let actualPosition = videoInput?.device.position ?? position
+        // LANDSCAPE PREVIEW FIX (item 17): prefer the `RotationCoordinator`'s preview angle — the device-truth
+        // source that tracks the PHYSICAL orientation even though the UI is portrait-locked (the interface
+        // orientation is frozen at `.portrait`, which is exactly why the prior device-orientation arm couldn't
+        // straighten the live preview reliably). Fall back to the device-orientation arm only until the first
+        // coordinator angle lands or when no input/coordinator is available, so nothing regresses on a device
+        // where the coordinator is unavailable.
+        orientationLock.lock()
+        let angle = coordinatorPreviewAngle
+        orientationLock.unlock()
+        if let angle {
+            return Self.previewOrientation(forPreviewAngle: angle, position: actualPosition)
+        }
+        let io = liveInterfaceOrientation()
         return Self.orientation(for: io, position: actualPosition)
     }
 

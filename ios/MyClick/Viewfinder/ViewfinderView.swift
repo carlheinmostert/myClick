@@ -307,22 +307,48 @@ struct ViewfinderView: View {
     /// stale (offline, §9) so the user reads it as remembered, not fresh. Absent when nothing is owed (and
     /// not stale). Counter-rotated so the number stays upright as the device turns.
     @ViewBuilder private var myClicksOwedBadge: some View {
-        let total = actionableCounts.grandTotal
+        // White-on-red via the SHARED CountBadge (#362b) — the platform "waiting on you" convention, the one
+        // sanctioned non-monochrome exception (actionable counts only). CountBadge self-guards at <= 0, so the
+        // `if total > 0` is gone. Counter-rotation stays: the rotation + corner offset wrap OUTSIDE the badge
+        // so the digits stay upright as the device turns (the badge itself draws upright on its own).
+        CountBadge(count: actionableCounts.grandTotal, isStale: actionableCounts.isStale)
+            .rotationEffect(model.glyphRotation)
+            .offset(x: 6, y: -6)
+    }
+
+    // MARK: - standalone "you owe N" indicator (drill-down notifications design, #362c)
+
+    /// The TOTAL actionable count the user owes — the SAME two families the app-icon badge sums (§4): the
+    /// server-blind SOCIAL count (pending admits + approvals across the Clicks the user admins, from
+    /// `actionableCounts.grandTotal`) PLUS the LOCAL Light Table count (captured photos sitting un-resolved
+    /// on the table, awaiting develop-or-shred, from `model.onTableCount` — the same number the drill-IN
+    /// handle shows). It is a plain "you owe N" tally, SEPARATE from the Clicks pill (which counts
+    /// contributing Clicks, a different thing). The badge below hides when this is 0.
+    private var oweTotal: Int {
+        actionableCounts.grandTotal + model.onTableCount
+    }
+
+    /// THE STANDALONE "you owe N" INDICATOR (#362c) — an Apple white-on-red badge that rides the viewfinder's
+    /// BOTTOM-LEFT, telling the user how many owed actions are waiting (social admits/approvals + un-resolved
+    /// Light Table captures). It GUIDES, it does not act: it is a count, not a button (the families are
+    /// resolved by drilling into the hub / the Light Table). Hidden when nothing is owed. The number is a text
+    /// label, so it does NOT counter-rotate (build-56 rule: text labels stay upright; only glyphs spin); the
+    /// overlay's bottom-LEADING anchor re-resolves against the current safe frame, so the badge stays in the
+    /// gravity-bottom-left corner in BOTH orientations. Positioned ABOVE the flip control (which also lives
+    /// bottom-left) via the hosting overlay's bottom padding, so the two never overlap.
+    @ViewBuilder private var oweIndicator: some View {
+        let total = oweTotal
         if total > 0 {
             Text("\(total)")
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 13, weight: .bold))
                 .monospacedDigit()
-                .foregroundStyle(actionableCounts.isStale ? .white : .black)
-                .padding(.horizontal, 5).padding(.vertical, 1)
-                .frame(minWidth: 18)
-                .background(
-                    Capsule().fill(actionableCounts.isStale ? Color.white.opacity(0.12) : .white)
-                )
-                .overlay(
-                    Capsule().stroke(.white.opacity(actionableCounts.isStale ? 0.6 : 0), lineWidth: 1)
-                )
-                .rotationEffect(model.glyphRotation)
-                .offset(x: 6, y: -6)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7).padding(.vertical, 3)
+                .frame(minWidth: 24)
+                // Apple white-on-red: a red capsule with white text, the platform's owed-count convention.
+                .background(Capsule().fill(Color.red))
+                .accessibilityLabel(total == 1 ? "1 thing waiting on you" : "\(total) things waiting on you")
+                .accessibilityHint("Owed actions: admits, approvals, and photos waiting on the Light Table.")
         }
     }
 
@@ -604,6 +630,21 @@ struct ViewfinderView: View {
                     .padding(.horizontal, 6).padding(.vertical, 3)
                     .background(.black.opacity(0.4), in: Capsule())
                     .padding(.trailing, 14).padding(.bottom, 52)
+            }
+        }
+        // THE STANDALONE "you owe N" INDICATOR (#362c) — bottom-LEFT, Apple white-on-red, the summed owed total
+        // (social admits/approvals + un-resolved Light Table captures). Hidden during the Light Table review
+        // (the table vends its own chrome), exactly like the other viewfinder chrome. CRITICAL: the flip control
+        // ALSO lives bottom-left (the bottom control bar's leading slot, 56pt tall, padded `.bottom, 40`), so
+        // the indicator is pushed ABOVE it (`.padding(.bottom, 104)` clears the flip button's ~96pt top edge
+        // with margin) and aligned to the flip button's leading edge (`.padding(.leading, 28)` matches the bar's
+        // `.padding(.horizontal, 28)`). Both orientations: the bottom-LEADING anchor re-resolves against the
+        // current safe frame, so it stays in the gravity-bottom-left corner whichever way the phone is held.
+        .overlay(alignment: .bottomLeading) {
+            if !model.showReview {
+                oweIndicator
+                    .padding(.leading, 28)
+                    .padding(.bottom, 104)
             }
         }
         // The old always-on status strip is GONE (item A) — its mic indicator now lives on the merged toolbar
