@@ -1417,7 +1417,7 @@ final class EnrolmentModelTests: XCTestCase {
 
         func capture(pose: String, variant: String?, isCorrection: Bool = false) -> QualityCapture {
             var v = [Float](repeating: 0, count: 512); v[0] = 1
-            return QualityCapture(pose: pose, embedding: Embedding(values: v), score: 0.9, yaw: 0, pitch: 0,
+            return QualityCapture(pose: pose, embedding: try! Embedding(values: v), score: 0.9, yaw: 0, pitch: 0,
                                   variant: variant, occludesEyes: false, isCorrection: isCorrection)
         }
         let existing = [
@@ -1448,7 +1448,7 @@ final class EnrolmentModelTests: XCTestCase {
     private func seededCapture(pose: String, variant: String?, isCorrection: Bool = false,
                                seed: Float, score: Double = 0.9) -> QualityCapture {
         var v = [Float](repeating: 0, count: 512); v[0] = seed
-        return QualityCapture(pose: pose, embedding: Embedding(values: v), score: score, yaw: 0, pitch: 0,
+        return QualityCapture(pose: pose, embedding: try! Embedding(values: v), score: score, yaw: 0, pitch: 0,
                               variant: variant, occludesEyes: false, isCorrection: isCorrection)
     }
 
@@ -2184,7 +2184,7 @@ final class EnrolmentModelTests: XCTestCase {
         func embed(face: CGImage) throws -> Embedding {
             embedCount += 1
             var v = [Float](repeating: 0, count: 512); v[0] = 1
-            return Embedding(values: v)
+            return try! Embedding(values: v)
         }
         func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
             MatchResult(person: nil, similarity: 0, isMatch: false)
@@ -2201,7 +2201,7 @@ final class EnrolmentModelTests: XCTestCase {
         func embed(face: CGImage) throws -> Embedding {
             embedCount += 1
             var v = [Float](repeating: 0, count: 512); v[0] = 1
-            return Embedding(values: v)
+            return try! Embedding(values: v)
         }
         func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
             MatchResult(person: nil, similarity: 0, isMatch: false)
@@ -2359,7 +2359,7 @@ final class EnrolmentModelTests: XCTestCase {
     /// A valid unit embedding for seeding existing captures in recapture tests.
     private func unitEmbedding() -> Embedding {
         var v = [Float](repeating: 0, count: 512); v[0] = 1
-        return Embedding(values: v)
+        return try! Embedding(values: v)
     }
 
     /// Open and COMMIT a best-of-window for `pose` in one go: push enough qualifying frames to clear the

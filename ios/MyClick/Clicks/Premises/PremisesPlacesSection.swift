@@ -1,0 +1,257 @@
+import SwiftUI
+
+/// The admin-only "Places" Section in `ClickDetailView`: the polygons that scope WHERE a Click
+/// recognises (premises management UI, Slice 5). It lists the Click's premises (permanent + event with
+/// their windows), mints a new one with a default label + a starter polygon and opens the map editor
+/// (never-blank-forms), edits a label inline (dashed underline, no Save), deletes (with the
+/// unrestricted-scope confirmation on the LAST one), and shows the "recognises everywhere" banner when
+/// the Click has no premises. Monochrome throughout; works in both orientations (a plain List section).
+///
+/// Owns its own `@StateObject` `PremisesSectionModel` (mirrors `PendingMembersSection`) so the rest of
+/// `ClickDetailView` stays untouched; it loads on appear and fails loud. The caller gates it
+/// `if !isFamily` / `if isAdmin`, exactly like the other governance sections — a family Click has no
+/// premises concept, and premises CRUD is admin-only.
+///
+/// Not `private` so a DEBUG rig can mount it with a seeded model; the production caller
+/// (`ClickDetailView`) is its only reference.
+struct PremisesPlacesSection: View {
+    let clickID: UUID
+    let isAdmin: Bool
+    /// The Click's decrypted name — used as the default label seed and the event-copy template.
+    var clickName: String
+
+    @StateObject private var model: PremisesSectionModel
+    private let location: PremisesLocationProviding
+
+    /// The premises the editor is currently open on (drives `navigationDestination`). Set when the admin
+    /// taps a row or right after a mint (so the editor opens on the just-created premises). A `Hashable`
+    /// id wrapper rather than the row itself — `PremisesRow` is a backend `Decodable` value type that
+    /// isn't `Hashable`, and we re-resolve the live row from the model on open anyway (so the editor sees
+    /// the freshest label/polygon, not a stale captured copy).
+    @State private var editing: EditingPremises?
+
+    /// A `Hashable`, `Identifiable` navigation selection — just the premises id. The destination looks
+    /// the live row up from the model.
+    private struct EditingPremises: Identifiable, Hashable {
+        let id: UUID
+    }
+    /// A pending last-premises delete awaiting the unrestricted-scope confirmation.
+    @State private var pendingDelete: PremisesRow?
+    /// Guards the mint affordances while a create is in flight (one at a time).
+    @State private var isMinting = false
+
+    /// A neutral starter centre when there is no live fix (the sim case): the editor opens here and the
+    /// admin searches / pans. Same value the editor uses, kept in sync.
+    private static let neutralCentre = GeoCoordinate(longitude: 18.42, latitude: -33.92)   // Cape Town-ish
+
+    init(clickID: UUID, isAdmin: Bool, clickName: String = "this Click",
+         location: PremisesLocationProviding = PremisesLocationProvider()) {
+        self.clickID = clickID
+        self.isAdmin = isAdmin
+        self.clickName = clickName
+        self.location = location
+        _model = StateObject(wrappedValue: PremisesSectionModel(clickID: clickID))
+    }
+
+    #if DEBUG
+    /// DEBUG seam: inject a model already seeded by a fake + a fixed location so a camera-less rig can
+    /// render the Places list (and the editor) without a live `SupabaseClient` or a device GPS fix.
+    init(clickID: UUID, isAdmin: Bool, clickName: String, model: PremisesSectionModel,
+         location: PremisesLocationProviding) {
+        self.clickID = clickID
+        self.isAdmin = isAdmin
+        self.clickName = clickName
+        self.location = location
+        _model = StateObject(wrappedValue: model)
+    }
+    #endif
+
+    var body: some View {
+        // The rows are DIRECT children of the Section (not nested inside a `switch` branch) so each
+        // premises is its own List row — that's what makes per-row swipe-to-delete target a single row
+        // rather than dragging the whole section as one cell.
+        Section {
+            if case .loading = model.state {
+                HStack { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
+            }
+            if case .failed(let message) = model.state {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(message).font(.callout).foregroundStyle(.secondary)
+                    Button("Try again") { Task { await model.load() } }
+                }
+            }
+            if case .loaded = model.state {
+                if model.isUnrestricted {
+                    // The stark, honest, NO-alarm-red banner: no premises ⇒ recognises everywhere.
+                    Text(PremisesSectionModel.unrestrictedBanner)
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                // First-class rows: one List row per premises. Delete uses the canonical List `.onDelete`
+                // swipe (reliable per-row, unlike `.swipeActions` on a nested section row), routed through
+                // `requestDelete` so the LAST premises still hits the unrestricted-scope confirmation.
+                ForEach(model.rows) { row in
+                    placeRow(row)
+                }
+                .onDelete { offsets in
+                    for index in offsets {
+                        if let row = model.rows[safe: index] { requestDelete(row) }
+                    }
+                }
+                addPlaceButton
+                addEventButton
+            }
+        } header: {
+            Text("Places")
+        } footer: {
+            Text("The places this Click recognises in. With no places, it recognises everywhere — add one to limit it to the grounds you choose.")
+                .font(.caption)
+        }
+        .task { await model.load() }
+        // Open the map editor on the selected / just-minted premises. We re-resolve the live row from
+        // the model so the editor always opens on the freshest label/polygon (not a stale captured copy).
+        .navigationDestination(item: $editing) { selection in
+            if let row = model.rows.first(where: { $0.premisesID == selection.id }) {
+                PremisesEditorView(
+                    model: model,
+                    premisesID: row.premisesID,
+                    kind: row.kind,
+                    clickName: clickName,
+                    label: row.label,
+                    seededVertices: PremisesGeometry.vertices(of: row.polygon),
+                    startAt: row.startAt ?? Date(),
+                    endAt: row.endAt ?? Date().addingTimeInterval(3600),
+                    location: location)
+            }
+        }
+        // The unrestricted-scope confirmation: only fires when deleting the LAST premises.
+        .confirmationDialog(PremisesSectionModel.deleteLastConfirmTitle,
+                            isPresented: Binding(get: { pendingDelete != nil },
+                                                 set: { if !$0 { pendingDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button("Remove the last place", role: .destructive) {
+                if let row = pendingDelete { Task { await model.delete(premisesID: row.premisesID) } }
+                pendingDelete = nil
+            }
+            Button("Keep it", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text(PremisesSectionModel.deleteLastConfirmMessage)
+        }
+        // A failed add / edit / delete fails loud; the list is unchanged so the admin can retry.
+        .alert("Couldn't do that",
+               isPresented: Binding(get: { model.mutationFailure != nil },
+                                    set: { if !$0 { model.mutationFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.mutationFailure ?? "")
+        }
+    }
+
+    /// One premises row: its label (tap to open the editor) + a kind/window subtitle. Delete is the
+    /// section's `.onDelete` swipe (canonical List delete); the row itself is a plain tappable HStack
+    /// (a `Button` wrapper would swallow the swipe). A trailing chevron signals it opens the editor.
+    @ViewBuilder private func placeRow(_ row: PremisesRow) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.label.isEmpty ? "Unnamed place" : row.label).font(.body)
+                Text(subtitle(for: row)).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture { editing = EditingPremises(id: row.premisesID) }
+    }
+
+    /// A plain, monochrome subtitle: the kind, and for an event its window in the device's locale.
+    private func subtitle(for row: PremisesRow) -> String {
+        switch row.kind {
+        case .permanent:
+            return "Always on"
+        case .event:
+            guard let start = row.startAt, let end = row.endAt else { return "Event" }
+            let f = DateFormatter()
+            f.dateStyle = .medium
+            f.timeStyle = .short
+            return "Event · \(f.string(from: start)) – \(f.string(from: end))"
+        }
+    }
+
+    @ViewBuilder private var addPlaceButton: some View {
+        Button {
+            mint(kind: .permanent)
+        } label: {
+            Label("Add a place", systemImage: "mappin.and.ellipse")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .disabled(isMinting)
+    }
+
+    @ViewBuilder private var addEventButton: some View {
+        Button {
+            mint(kind: .event)
+        } label: {
+            Label("Add an event", systemImage: "calendar.badge.clock")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .disabled(isMinting)
+    }
+
+    // MARK: - Actions
+
+    /// Mint-with-default (never-blank-forms): create the premises immediately with a sensible default
+    /// label + a starter polygon at the current location (or a neutral centre), then open the editor on
+    /// the freshly-created row so the admin refines it in place. We find the new row by diffing the ids
+    /// before/after the refresh (the model's add is void).
+    private func mint(kind: PremisesKind) {
+        guard !isMinting, isAdmin else { return }
+        isMinting = true
+        Haptics.tap()
+        let centre = location.currentCoordinate ?? Self.neutralCentre
+        let polygon = PremisesGeometry.starterPolygon(around: centre, metres: 150)
+        let label = Self.defaultLabel(for: kind)
+        let before = Set(model.rows.map(\.premisesID))
+        Task {
+            defer { isMinting = false }
+            switch kind {
+            case .permanent:
+                await model.add(label: label, polygon: polygon)
+            case .event:
+                let start = Date()
+                await model.addEvent(label: label, polygon: polygon,
+                                     startAt: start, endAt: start.addingTimeInterval(3600),
+                                     notifyCopy: PremisesEventControls.defaultNotifyCopy(clickName: clickName))
+            }
+            // Open the editor on the new row (the one id that wasn't there before). On a failure the
+            // model already surfaced it; there's no new row, so we just don't navigate.
+            if model.mutationFailure == nil,
+               let new = model.rows.first(where: { !before.contains($0.premisesID) }) {
+                editing = EditingPremises(id: new.premisesID)
+            }
+        }
+    }
+
+    /// A sensible starter label per kind — the admin renames it inline in the editor.
+    static func defaultLabel(for kind: PremisesKind) -> String {
+        switch kind {
+        case .permanent: return "New place"
+        case .event:     return "New event"
+        }
+    }
+
+    /// Route a delete: the LAST premises goes through the unrestricted-scope confirmation (it leaves the
+    /// Click recognising everywhere); one of several deletes directly.
+    private func requestDelete(_ row: PremisesRow) {
+        if model.deleteNeedsUnrestrictedConfirmation(row.premisesID) {
+            pendingDelete = row
+        } else {
+            Task { await model.delete(premisesID: row.premisesID) }
+        }
+    }
+}
+
+private extension Array {
+    /// Safe index access — `.onDelete` hands offsets against the live rows; a stale offset yields `nil`
+    /// rather than crashing.
+    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
+}

@@ -114,11 +114,8 @@ struct DuplicateChildDetector {
     /// Rebuild `Embedding`s from a roster person's decrypted template blobs — the same length-guarded
     /// reconstruction `BackendRosterProvider.reconstruct` does, but yielding bare embeddings (the
     /// detector only needs the math, never `QualityCapture` tiering). A blob that is not exactly 2048
-    /// bytes is dropped (fail-closed — `Embedding(blob:)` would trap on a wrong length).
+    /// bytes is dropped (fail-closed — `Embedding(blob:)` throws on a wrong length).
     private static func embeddings(from blobs: [Data]) -> [Embedding] {
-        blobs.compactMap { blob in
-            guard blob.count == Embedding.byteLength else { return nil }
-            return Embedding(blob: blob)
-        }
+        blobs.compactMap { try? Embedding(blob: $0) }
     }
 }

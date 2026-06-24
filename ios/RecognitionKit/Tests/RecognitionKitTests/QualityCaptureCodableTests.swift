@@ -43,7 +43,7 @@ final class QualityCaptureCodableTests: XCTestCase {
     func test_modernCapture_roundTripsIdAndCapturedAt() throws {
         var v = [Float](repeating: 0, count: Embedding.dimension); v[0] = 1
         let when = Date(timeIntervalSince1970: 1_780_000_000)
-        let original = QualityCapture(pose: "left", embedding: Embedding(values: v), score: 0.9,
+        let original = QualityCapture(pose: "left", embedding: try Embedding(values: v), score: 0.9,
                                       yaw: -0.4, pitch: 0, variant: "sunglasses", occludesEyes: true,
                                       isCorrection: true, capturedAt: when)
         let data = try JSONEncoder().encode(original)
@@ -87,7 +87,7 @@ final class QualityCaptureCodableTests: XCTestCase {
     func test_eyesAligned_roundTripsBothValues() throws {
         var v = [Float](repeating: 0, count: Embedding.dimension); v[0] = 1
         for value in [true, false] {
-            let original = QualityCapture(pose: "straight", embedding: Embedding(values: v), score: 0.8,
+            let original = QualityCapture(pose: "straight", embedding: try Embedding(values: v), score: 0.8,
                                           yaw: 0, pitch: 0, eyesAligned: value)
             let decoded = try JSONDecoder().decode(QualityCapture.self,
                                                    from: try JSONEncoder().encode(original))
@@ -99,7 +99,7 @@ final class QualityCaptureCodableTests: XCTestCase {
         // An unrecorded eyesAligned must NOT write the key, so a capture that never measured it stays
         // byte-identical to the pre-#282 shape (existing rosters unchanged).
         var v = [Float](repeating: 0, count: Embedding.dimension); v[0] = 1
-        let capture = QualityCapture(pose: "straight", embedding: Embedding(values: v), score: 0.8,
+        let capture = QualityCapture(pose: "straight", embedding: try Embedding(values: v), score: 0.8,
                                      yaw: 0, pitch: 0, eyesAligned: nil)
         let json = String(data: try JSONEncoder().encode(capture), encoding: .utf8)!
         XCTAssertFalse(json.contains("eyesAligned"), "nil eyesAligned writes no key")

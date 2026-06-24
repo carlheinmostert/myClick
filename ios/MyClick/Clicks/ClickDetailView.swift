@@ -208,6 +208,14 @@ struct ClickDetailView: View {
                     PendingApprovalsSection(clickID: clickID, onChanged: onChange)
                 }
 
+                // Admin-only: the Click's PLACES — the polygons that scope WHERE it recognises
+                // (premises management UI, Slice 5). A family Click has no premises concept (hence the
+                // !isFamily guard above); CRUD is admin-gated exactly like the sections above. The
+                // decrypted Click name seeds the default labels + the event's parent-note template.
+                if isAdmin {
+                    PremisesPlacesSection(clickID: clickID, isAdmin: isAdmin, clickName: committedName)
+                }
+
                 dangerZone
             }
         }

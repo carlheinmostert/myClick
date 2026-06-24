@@ -134,7 +134,7 @@ final class BackendRosterProviderTests: XCTestCase {
     /// reconstructed `Embedding` can be matched back exactly.
     private func blob(seed: Float) -> Data {
         let values = (0..<Embedding.dimension).map { Float($0 % 5) + seed }
-        return Embedding(values: values).blob
+        return try! Embedding(values: values).blob
     }
 
     /// A single-Click provider over one entitled Click (no premises ⇒ always applicable), the simplest
@@ -177,7 +177,7 @@ final class BackendRosterProviderTests: XCTestCase {
             XCTAssertNil(capture.variant)
         }
         func matchesSomeSource(_ recovered: Embedding, _ sources: [Data]) -> Bool {
-            sources.contains { recovered.cosineSimilarity(to: Embedding(blob: $0)) > 0.9999 }
+            sources.contains { recovered.cosineSimilarity(to: try! Embedding(blob: $0)) > 0.9999 }
         }
         for e in (byID[personA]?.embeddings ?? []) {
             XCTAssertTrue(matchesSomeSource(e, [a0, a1]))
@@ -202,7 +202,7 @@ final class BackendRosterProviderTests: XCTestCase {
             decrypt: .success([personA: [aBlob], personB: [bBlob]]),
             names: [personA: "Ada", personB: "Grace"]).currentRoster()
         let matcher = Matcher(threshold: Matcher.defaultThreshold)
-        let result = matcher.match(Embedding(blob: aBlob), against: snapshot.roster)
+        let result = matcher.match(try! Embedding(blob: aBlob), against: snapshot.roster)
         XCTAssertTrue(result.isMatch)
         XCTAssertEqual(result.person?.id, personA)
     }

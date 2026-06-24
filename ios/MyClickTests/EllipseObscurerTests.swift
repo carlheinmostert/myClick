@@ -6,7 +6,7 @@ import CoreGraphics
 ///
 /// These tests pin the observable pixel-level guarantee that matters for the privacy posture: a
 /// regression that produces an invisible or misaligned blur — i.e. strangers left visible — must
-/// fail here. The seam image and `pixel(_:_:_:)` helper mirror the style of `FaceObscurerTests`.
+/// fail here. The seam image and `pixel(_:_:_:)` helper are local to this file.
 final class EllipseObscurerTests: XCTestCase {
     /// A flat, single-colour image. Any change at a sampled pixel can only come from the obscurer's
     /// blur (a uniform field stays uniform under Gaussian blur except where the masked original is

@@ -112,9 +112,16 @@ actor AccountProvisioner {
     ///
     /// **Optional, by design.** A `nil` reader means "no server read wired" (a test double that only
     /// exercises the stamp path); production passes `ApiClient`. When the reader is present but the read
-    /// FAILS (offline), `ensureFirstClick` falls back to the local stamp rather than hard-failing —
-    /// behaviour stays correct with no network (the issue's offline requirement).
+    /// FAILS (offline, after retries), `ensureFirstClick` falls back to the local stamp rather than
+    /// hard-failing — behaviour stays correct with no network (the issue's offline requirement). A read
+    /// that SUCCEEDS but finds no family Click is a CONFIRMED-empty result (issue #396): the caller then
+    /// creates regardless of any stale stamp, so a stale stamp can never block a genuinely-missing Click.
     private let clicksRead: ClicksReadApi?
+
+    /// Base backoff between server-read retries (issue #396), doubled each attempt. Defaults to the
+    /// production constant; tests inject `0` so the read-failure paths exercise the retry loop without
+    /// the real ~0.9s of sleeping. Production never passes this — it stays at the real value.
+    private let serverReadRetryBaseDelayNanos: UInt64
 
     /// Backend-subsystem logger, following the `Logger(subsystem:category:)` convention used across
     /// the backend layer (`AuthDiagnostics`, `BackendRosterProvider`). Used for the fail-soft note when
@@ -156,12 +163,14 @@ actor AccountProvisioner {
          api: AccountProvisioningApi,
          clickApi: ClickProvisioningApi,
          homeClick: HomeClickStore = AppSettingsHomeClickStore(),
-         clicksRead: ClicksReadApi? = nil) {
+         clicksRead: ClicksReadApi? = nil,
+         serverReadRetryBaseDelayNanos: UInt64 = AccountProvisioner.serverReadRetryBaseDelayNanos) {
         self.crypto = crypto
         self.api = api
         self.clickApi = clickApi
         self.homeClick = homeClick
         self.clicksRead = clicksRead
+        self.serverReadRetryBaseDelayNanos = serverReadRetryBaseDelayNanos
     }
 
     /// The on-screen outcome of the last provisioning attempt, for the signed-in UI.
@@ -274,24 +283,38 @@ actor AccountProvisioner {
             return .alreadyPresent(clickID: existing)
         }
 
-        // Server-side idempotency (issue #320 — replaces the local-stamp bridge as the source of
-        // truth): ask `list_my_clicks` whether this account ALREADY owns a family Click. The server
-        // is durable across reinstall / second device, so this is what kills the duplicate-family-Click
-        // failure modes the local stamp could not see. If found, heal the local stamp (so the offline
-        // self-enrolment target + the per-launch fast-path keep working) and return without creating.
-        if let existingFamily = try await existingFamilyClickIDFromServer(accountID: accountID) {
+        // Server-side idempotency (issue #320; tri-state since issue #396 — the server is the source of
+        // truth): ask `list_my_clicks` whether this account ALREADY owns a family Click. The server is
+        // durable across reinstall / second device, so this kills the duplicate-family-Click failure
+        // modes the local stamp could not see. The tri-state result is what fixes #396 — a read FAILURE
+        // is no longer mistaken for a confirmed-empty result, so a stale local stamp can never block
+        // creation of a genuinely-missing family Click.
+        switch await existingFamilyClickIDFromServer(accountID: accountID) {
+        case .found(let existingFamily):
+            // The server confirms an own-admin family Click. Heal the local stamp (so the offline
+            // self-enrolment target + the per-launch fast-path keep working) and return without creating.
             homeClick.setHomeClickID(existingFamily, forAccount: accountID)
             firstClickEnsured.insert(accountID)
             return .alreadyPresent(clickID: existingFamily)
-        }
 
-        // Offline / no server reader fallback: a stored home-Click id means this account's family Click
-        // was already minted — skip creation (no second family Click on a later sign-in). This is the
-        // graceful degradation when the server read is unavailable; the server read above is preferred
-        // when reachable because the local stamp is per-device and absent on a fresh install.
-        if let existing = homeClick.homeClickID(forAccount: accountID) {
-            firstClickEnsured.insert(accountID)
-            return .alreadyPresent(clickID: existing)
+        case .confirmedNone:
+            // The server CONFIRMS the account owns no family Click. Create one — regardless of any local
+            // stamp, which (if present) is stale and must not block creation (the #396 bug). Fall through
+            // to the create path below; do NOT consult the stamp. We deliberately leave a stale stamp in
+            // place here — `performFirstClick` overwrites it with the freshly-created Click id on success.
+            break
+
+        case .readFailed:
+            // The read could not be completed even after retries — outcome UNKNOWN. This is the ONLY case
+            // in which the local stamp may be consulted: a stored home-Click id is taken as graceful proof
+            // the family Click was already minted, so we don't mint a duplicate during a transient outage
+            // (the offline behaviour #320 intended). When there is no stamp either, we fall through and
+            // create exactly one Click — better than blocking sign-in with no network — and the server's
+            // idempotency heals any duplicate on the next reachable sign-in.
+            if let existing = homeClick.homeClickID(forAccount: accountID) {
+                firstClickEnsured.insert(accountID)
+                return .alreadyPresent(clickID: existing)
+            }
         }
 
         // Coalesce concurrent calls: if a first-Click provision is already in flight for this
@@ -312,33 +335,81 @@ actor AccountProvisioner {
         return try await task.value
     }
 
+    /// The TRI-STATE outcome of the server idempotency read (issue #396). The old `UUID?` return
+    /// collapsed two structurally different facts into one `nil` — "the server confirmed I own NO family
+    /// Click" and "the read could not be completed (offline / transient)" — so the caller treated a read
+    /// FAILURE as proof of an empty result and consulted a possibly-STALE local stamp as authoritative.
+    /// When that stamp was stale (server-side deletion, account reset, the dev-rig staging wipe — see the
+    /// `gotcha_dev_rig_staging_reset` memory), the account was left with no family Click AND no path to
+    /// auto-create one. The three cases are now distinct so the stamp is consulted ONLY on `readFailed`.
+    private enum ServerFamilyClickReadResult: Equatable {
+        /// The read SUCCEEDED and the account already owns an own-admin family Click → adopt it.
+        case found(clickID: UUID)
+        /// The read SUCCEEDED and the account owns NO own-admin family Click → create one, regardless of
+        /// any (stale) local stamp. A confirmed-empty server fact must always lead to creation.
+        case confirmedNone
+        /// The read could NOT be completed (offline / transient, even after retries) — outcome unknown.
+        /// This is the ONLY case in which the local home-Click stamp may be consulted as a last resort.
+        case readFailed
+    }
+
+    /// How many extra attempts the server read makes after the first one fails, before giving up and
+    /// returning `.readFailed` (issue #396, approved option 1 "retry-then-create"). Three total attempts.
+    private static let serverReadRetryAttempts = 2
+    /// The production base backoff between server-read retries; doubles each attempt (0.3s, 0.6s). Short
+    /// enough not to stall onboarding, long enough to ride out a transient blip before falling back to the
+    /// stamp. The instance copy (`self.serverReadRetryBaseDelayNanos`) is what the loop uses; tests inject
+    /// `0` so they can exercise the retry loop without the real sleeping.
+    private static let serverReadRetryBaseDelayNanos: UInt64 = 300_000_000
+
     /// Ask the server whether this account ALREADY owns a family Click (issue #320 — the server-side
-    /// replacement for the local-stamp idempotency bridge). Reads `list_my_clicks` (migration 0016) and
-    /// returns the first `.family`-category Click the account administers, or `nil` if it owns none.
+    /// replacement for the local-stamp idempotency bridge; tri-state since issue #396). Reads
+    /// `list_my_clicks` (migration 0016) and returns the first `.family`-category Click the account
+    /// ADMINISTERS, distinguishing a confirmed-empty result from a read failure.
     ///
     /// **Family-only + admin-only on purpose.** `ensureFirstClick` only ever mints a `.family` Click the
     /// account creates (hence administers); a non-family Click, or a family Click the account merely
     /// joined, must NOT count as "already provisioned my own family Click". So the match is narrowed to
     /// `category == .family && isAdmin` — the exact shape `performFirstClick` would create.
     ///
-    /// **Offline-graceful (the issue's requirement).** A `nil` reader (no server read wired — e.g. a test
-    /// double) or a read that THROWS (offline / transient) both return `nil`, so the caller falls back to
-    /// the local home-Click stamp instead of hard-failing. Returning `nil` never *causes* a duplicate on
-    /// its own: the caller only mints when the local stamp is ALSO absent, which is the same v1 behaviour
-    /// the bridge had — the server read only ADDS the ability to find a Click the stamp could not see.
-    private func existingFamilyClickIDFromServer(accountID: UUID) async -> UUID? {
-        guard let clicksRead else { return nil }
-        do {
-            let myClicks = try await clicksRead.listMyClicks()
-            return myClicks.first { $0.category == .family && $0.isAdmin }?.clickID
-        } catch {
-            // Fail-soft to the local stamp (do NOT propagate): with no network the app must still
-            // resolve the self-enrolment target from the local stamp rather than block sign-in
-            // (CLAUDE.md "keep behaviour correct offline"). A genuine create-failure still fails loud
-            // later in `performFirstClick`; this read is purely an idempotency *check*.
-            Self.log.error(
-                "list_my_clicks idempotency read failed; falling back to local home-Click stamp: \(String(describing: error), privacy: .public)")
-            return nil
+    /// **Retry-then-fail (issue #396, approved option 1).** A `nil` reader (no server read wired — e.g. a
+    /// test double) returns `.readFailed` so the caller degrades to the stamp exactly as before. A read
+    /// that THROWS is RETRIED a couple of times with backoff; if a retry succeeds we act on the real
+    /// answer, and only after the retries are exhausted do we return `.readFailed`. The crucial change
+    /// over the old code is that a SUCCESSFUL read now reports `.confirmedNone` (not `nil`) when the
+    /// account owns no family Click — so the caller creates one regardless of any stale local stamp,
+    /// instead of trusting the stamp as proof a server Click exists.
+    private func existingFamilyClickIDFromServer(accountID: UUID) async -> ServerFamilyClickReadResult {
+        guard let clicksRead else { return .readFailed }
+        var attempt = 0
+        while true {
+            do {
+                let myClicks = try await clicksRead.listMyClicks()
+                if let clickID = myClicks.first(where: { $0.category == .family && $0.isAdmin })?.clickID {
+                    return .found(clickID: clickID)
+                }
+                // The read SUCCEEDED and there is no own-admin family Click: this is a CONFIRMED empty
+                // result, not an unknown one. The caller must create — never consult a stale stamp.
+                return .confirmedNone
+            } catch {
+                if attempt < Self.serverReadRetryAttempts {
+                    // Transient — back off and retry rather than immediately giving up. Each retry doubles
+                    // the delay (0.3s, 0.6s). A retry that succeeds yields the real answer above.
+                    let delay = serverReadRetryBaseDelayNanos << attempt
+                    Self.log.error(
+                        "list_my_clicks idempotency read failed (attempt \(attempt + 1, privacy: .public)/\(Self.serverReadRetryAttempts + 1, privacy: .public)); retrying after backoff: \(String(describing: error), privacy: .public)")
+                    try? await Task.sleep(nanoseconds: delay)
+                    attempt += 1
+                    continue
+                }
+                // Retries exhausted — the outcome is genuinely UNKNOWN. Return `.readFailed` so the caller
+                // may consult the local stamp as a last resort (the only case in which it is consulted).
+                // This is fail-SOFT for an idempotency *check*; a genuine create-failure still fails loud
+                // later in `performFirstClick`.
+                Self.log.error(
+                    "list_my_clicks idempotency read failed after \(Self.serverReadRetryAttempts + 1, privacy: .public) attempts; falling back to local home-Click stamp: \(String(describing: error), privacy: .public)")
+                return .readFailed
+            }
         }
     }
 
