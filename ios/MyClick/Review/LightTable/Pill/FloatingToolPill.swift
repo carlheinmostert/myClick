@@ -580,15 +580,16 @@ private struct InHandleView: View {
 
                 // THE INLINE COUNT (part 2) — baked into the disc, NOT the corner-offset badge the corner pill
                 // wore. White-on-red via the SHARED CountBadge (#362b): the platform "waiting on you"
-                // convention, the one sanctioned non-monochrome exception (actionable counts only). Nudged to the
-                // BOTTOM-LEFT corner (item 7) so it rides mostly OUTSIDE the Light Table glyph instead of sitting
-                // over its centre — the earlier `.offset(y: size * 0.32)` parked it dead-bottom-centre and
-                // obscured the negatives-stack icon. The leading + downward offset lands the badge at the
-                // gravity-bottom-left of the disc, clear of the glyph. It stays UPRIGHT (OUTSIDE the
-                // `glyphRotation` group; build-56 rule: count labels don't counter-rotate, only glyphs spin), and
-                // CountBadge self-guards at <= 0 so it is hidden when there is nothing waiting.
+                // convention, the one sanctioned non-monochrome exception (actionable counts only). Pushed
+                // FURTHER SOUTH-WEST (item 4) so it rides mostly OUTSIDE the Light Table glyph instead of
+                // overlapping it — the earlier `.offset(y: size * 0.32)` parked it dead-bottom-centre over the
+                // negatives-stack icon, and `0.36` still grazed it. The bigger leading + downward offset lands
+                // the badge at the bottom-left corner of the disc, clear of the glyph, still inside the pill
+                // bounds. It stays UPRIGHT (OUTSIDE the `glyphRotation` group; build-56 rule: count labels don't
+                // counter-rotate, only glyphs spin), and CountBadge self-guards at <= 0 so it is hidden when
+                // there is nothing waiting.
                 CountBadge(count: handle.count)
-                    .offset(x: -size * 0.36, y: size * 0.36)
+                    .offset(x: -size * 0.5, y: size * 0.5)
             }
             .frame(width: size, height: size)
         }
