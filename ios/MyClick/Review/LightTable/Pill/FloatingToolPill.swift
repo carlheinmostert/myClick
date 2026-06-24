@@ -579,13 +579,16 @@ private struct InHandleView: View {
                 }
 
                 // THE INLINE COUNT (part 2) — baked into the disc, NOT the corner-offset badge the corner pill
-                // wore. Now white-on-red via the SHARED CountBadge (#362b): the platform "waiting on you"
-                // convention, the one sanctioned non-monochrome exception (actionable counts only). It hugs the
-                // disc's bottom edge exactly as before (`.offset(y: size * 0.32)`) and stays UPRIGHT — it is
-                // OUTSIDE the `glyphRotation` group above (build-56 rule: count labels don't counter-rotate;
-                // only glyphs spin). CountBadge self-guards at <= 0, so the `count > 0` gate is gone.
+                // wore. White-on-red via the SHARED CountBadge (#362b): the platform "waiting on you"
+                // convention, the one sanctioned non-monochrome exception (actionable counts only). Nudged to the
+                // BOTTOM-LEFT corner (item 7) so it rides mostly OUTSIDE the Light Table glyph instead of sitting
+                // over its centre — the earlier `.offset(y: size * 0.32)` parked it dead-bottom-centre and
+                // obscured the negatives-stack icon. The leading + downward offset lands the badge at the
+                // gravity-bottom-left of the disc, clear of the glyph. It stays UPRIGHT (OUTSIDE the
+                // `glyphRotation` group; build-56 rule: count labels don't counter-rotate, only glyphs spin), and
+                // CountBadge self-guards at <= 0 so it is hidden when there is nothing waiting.
                 CountBadge(count: handle.count)
-                    .offset(y: size * 0.32)
+                    .offset(x: -size * 0.36, y: size * 0.36)
             }
             .frame(width: size, height: size)
         }
