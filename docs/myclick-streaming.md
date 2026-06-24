@@ -271,8 +271,10 @@ private, encrypted holding place on your phone, *not* in Apple Photos and *not* 
 it up, blur what needs blurring, and make it good — and a **to-do list** you clear. Every photo on the
 table is something you have not dealt with yet; dealing with it takes it *off* the list, so the pile
 empties as you work and you feel yourself making progress. The bottom of the table is no longer a private
-"drying line" — it **is the stream**, shown as a collage, continuous with the full Stream screen
-([section 15](#15-browsing-the-stream-the-seen-map) is that same surface, expanded).
+"drying line" — it shows your **outbound** stream: the photos you have published, as a **capped** collage
+(only as many as the strip comfortably holds), in the same visual language as the full Stream screen and a
+door into it ([section 15](#15-browsing-the-stream-the-seen-map)). It shows *outbound only* — your own
+sent photos — never the inbound photos other people shared; those live in the Stream proper.
 
 A photo has three fates, and they are independent — every combination is natural:
 
@@ -460,6 +462,15 @@ subscription's job — [section 14](#14-what-you-receive-when-you-subscribe-to-a
 exactly the Clicks you are subscribed to. A photo shared into several Clicks appears **once** and stays
 visible while any of its Clicks' pills is on. With many Clicks the row overflows into a "+N" affordance.
 
+The Stream holds **both directions** — the photos you have **published** (outbound) and the photos
+others shared that you **receive** (inbound) — and a top-level **Outbound | Inbound** toggle switches
+between them (the per-Click pills filter *within* whichever side you are viewing). Your own sent photos
+appear **once, under Outbound** — you are the publisher, so they are never shown back to you as incoming.
+This makes the per-photo actions fall out cleanly: an **outbound** photo offers **Retract** (and
+Download); an **inbound** photo offers **Download** only. Opening the Stream from the Light Table's
+outbound collage lands you on **Outbound**; opening it cold or from the camera's edge handle lands on
+**Inbound**, the receiving view (the default landing side is tunable).
+
 ### 15.3 The seen-map
 
 To make a stream completable, the app keeps a quiet, private record of what you have actually looked at:
@@ -540,7 +551,7 @@ each protects a promise the feature makes.
 | Share routing | A photo is Shared into a **chosen** Click — one, some, or all of its **contributing** Clicks — never auto-fanned to every Click its subjects appear in. The target Click need not contain everyone: non-members are blurred (the photo rule). One blob per Click. |
 | Delivery & recall | **Instant landing** — a shared photo is downloadable the moment it is published; no developing/fixed, no cool-off. **Retraction** works the **whole retention window** (a deliberate tap-in): it pulls back every copy not yet Downloaded; Downloaded copies are forward-only. |
 | Seen-map | A bounded, completable stream with an on-device-only per-photo attention record and a single-accent timeline scrubber. The attention record never leaves the device and is never a read-receipt to anyone. Gamify closure ("you're all caught up"), never engagement (no streaks, no daily nudges). |
-| Stream screen (navigation + browsing) | The Stream is a **top-level surface, a peer to the camera** — Stream on the left, camera on the right — crossed by an **edge handle** (not a full-screen swipe, to avoid colliding with the strip's paging); the Light Table's published collage is a second door in. Browsing is **one merged chronological timeline** across all subscribed Clicks, with **per-Click filter pills** that are a pure display filter (tap to show/hide; the pill set = your subscribed Clicks; a multi-Click photo shows once). Receive-scope (Off / Just-mine / Everything) is a durable parameter of the **Click subscription**, set on the Click's surface — explicitly **not** the browse pills. Per photo: Download for anyone, Retract only for your own shares. |
+| Stream screen (navigation + browsing) | The Stream is a **top-level surface, a peer to the camera** — Stream on the left, camera on the right — crossed by an **edge handle** (not a full-screen swipe, to avoid colliding with the strip's paging); the Light Table's published collage is a second door in. Browsing is **one merged chronological timeline** across all subscribed Clicks, with **per-Click filter pills** that are a pure display filter (tap to show/hide; the pill set = your subscribed Clicks; a multi-Click photo shows once). The Stream holds **both directions** with a top-level **Outbound \| Inbound** toggle (pills filter within the chosen side); your own published photos appear **once under Outbound**, never as inbound. The **Light Table's bottom strip shows outbound only**, capped to the screen real estate. Receive-scope (Off / Just-mine / Everything) is a durable parameter of the **Click subscription**, set on the Click's surface — explicitly **not** the browse pills. Per photo: Download for anyone, Retract only on outbound (your own shares). |
 | Group-key rotation | On rotation, every unshredded stream photo is re-locked for the remaining members (Decision A) — a membership change never silently empties a waiting gallery. The leaver loses access immediately; new members get no pre-join backlog. |
 | Withdrawal | Withdrawing distribution re-blurs the child on the withdrawing guardian's own device and re-publishes a corrected version; the old version is crypto-shredded (Decision B). Never pull-the-whole-photo; never per-recipient versions. Already-saved copies are forward-only. |
 | School-sponsored streaming | Kept open via a source-agnostic entitlement (a school can be the payer for a parent's receive entitlement). Source-agnosticism is baked in now; the school-facing billing/admin UX is deferred until a school asks. Not "never," not a roadmap commitment. |
