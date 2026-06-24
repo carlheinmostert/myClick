@@ -84,6 +84,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// can be watched toggle front<->back cleanly. Dev builds only; empty until the first frame.
     @Published private(set) var debugCamera: String = ""
 
+    /// LIVE ORIENTATION DIAGNOSIS readout for the gated developer overlay (item 5): the coordinator preview
+    /// angle, device orientation, the `CGImagePropertyOrientation` actually applied, and the probe override —
+    /// mirrored from `camera.onOrientationDiagnostic` (which fires on main, throttled to ~4x/sec on a pairing
+    /// change). The VIEWFINDER renders this when the "Camera orientation diagnosis" toggle is on, so the
+    /// evidence is readable on-screen without a tethered console. Dev builds only; empty until diagnostics are
+    /// on and a frame has logged (and cleared the moment diagnostics are switched off).
+    @Published private(set) var orientationDiagnostic: String = ""
+
     let store: RosterStore
     let camera = CameraSession()
     /// THE single source of the shutter's TACTILE press cue (issue #153 item 55 revert). Fired SYNCHRONOUSLY
@@ -417,6 +425,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Mirror the camera's switching flag into our @Published so the flip button can disable while a
         // switch is in flight (issue #4). The callback is delivered on the main thread by CameraSession.
         camera.onSwitchingChanged = { [weak self] value in self?.isSwitching = value }
+        // Mirror the camera's live orientation-diagnosis readout into our @Published so the gated viewfinder
+        // overlay can render it (item 5). Delivered on the main thread by CameraSession, throttled to a pairing
+        // change; empty unless diagnostics are on.
+        camera.onOrientationDiagnostic = { [weak self] readout in self?.orientationDiagnostic = readout }
         // Seed the recognition roster from the decrypted backend roster (Slice 3) off the init path. On a
         // cold launch the auth session + crypto are bootstrapped asynchronously (MyClickApp's launch task),
         // so this first fetch may land fail-closed (empty + banner) until that completes and a foreground /
