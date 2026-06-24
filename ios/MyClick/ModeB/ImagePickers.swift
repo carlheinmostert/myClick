@@ -3,12 +3,54 @@ import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
 import ImageIO
+import CoreImage
+import os
 
 /// Pure decode used by both pickers and unit-tested directly.
 enum ImageDecoding {
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "myClick", category: "ModeB.decode")
+
+    /// A shared CoreImage context for baking EXIF orientation into the pixels. No GPU surprises in a tight batch:
+    /// `useSoftwareRenderer` is left default (Metal/GPU when available); the context is reused so each decode does
+    /// not allocate one.
+    private static let orientContext = CIContext(options: nil)
+
+    /// Decode picked image bytes into an UPRIGHT, full-resolution `CGImage` with EXIF orientation BAKED IN.
+    ///
+    /// PRIVACY-LOAD-BEARING (wave-lighttable item 10). `CGImageSourceCreateImageAtIndex` returns the SENSOR-NATIVE
+    /// pixels and ignores the file's `kCGImagePropertyOrientation` tag — a photo shot in portrait (or any non-`.up`
+    /// orientation) decodes ROTATED 90deg. Mode B then runs face detection + obscuring on those mis-oriented pixels,
+    /// so a face the photographer saw upright is searched for sideways and can be MISSED — i.e. left UNobscured. We
+    /// therefore read the orientation tag and apply it so the pixels are upright BEFORE the image is handed to
+    /// `ModeBImporter.importImages` (detection/obscuring/display all run on the correctly-oriented frame).
+    ///
+    /// FAIL LOUD (no silent fallbacks): every failure path logs at error level rather than returning a quiet nil, so
+    /// a dropped photo in a school batch leaves a trace. A nil result means the photo is SKIPPED — never imported
+    /// mis-oriented, never imported unobscured.
     static func decode(_ data: Data) -> CGImage? {
-        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(src, 0, nil)
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else {
+            log.error("Mode B decode failed: CGImageSourceCreateWithData returned nil (corrupt/empty representation, \(data.count, privacy: .public) bytes) — skipping this photo")
+            return nil
+        }
+        guard let base = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+            log.error("Mode B decode failed: CGImageSourceCreateImageAtIndex(0) returned nil (no decodable image, \(data.count, privacy: .public) bytes) — skipping this photo")
+            return nil
+        }
+        // Read the file's EXIF orientation tag (1 == up). Absent / un-typed defaults to `.up`, in which case the
+        // base pixels are already upright and we return them unchanged (no needless CoreImage round-trip).
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        let rawOrientation = (props?[kCGImagePropertyOrientation] as? UInt32) ?? 1
+        guard rawOrientation != 1, let cgOrientation = CGImagePropertyOrientation(rawValue: rawOrientation) else {
+            return base
+        }
+        // BAKE the orientation into the pixels: rotate/flip so the frame is upright, then materialise a fresh
+        // CGImage. Mirrors the capture path's `CIImage(...).oriented(...)` (CapturedFrame.decode).
+        let oriented = CIImage(cgImage: base).oriented(cgOrientation)
+        guard let upright = orientContext.createCGImage(oriented, from: oriented.extent) else {
+            log.error("Mode B decode failed: could not render the orientation-corrected frame (orientation \(rawOrientation, privacy: .public)) — skipping this photo rather than importing it mis-oriented")
+            return nil
+        }
+        return upright
     }
 }
 

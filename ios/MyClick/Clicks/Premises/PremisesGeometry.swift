@@ -47,4 +47,53 @@ enum PremisesGeometry {
         ]
         return polygon(from: corners)
     }
+
+    // MARK: - Handle-based editing helpers (pure, unit-testable)
+    //
+    // The handle-based editor (item 16) needs three derived points that are pure geometry and so live
+    // here, not in the view: the centroid (the whole-boundary move handle), each edge midpoint (the "+"
+    // birth-a-corner handle), and a uniform translation of every vertex (dragging the centre handle
+    // moves the whole boundary across the map). Keeping them here lets a unit test assert them against
+    // the evaluator's coordinates without MapKit.
+
+    /// The simple average of the vertices — the centre move-handle's coordinate. Empty in ⇒ `nil`.
+    /// (A vertex average, not a true area centroid: a school-sized convex-ish polygon's average sits
+    /// inside it, and it is cheap and stable while corners drag.)
+    static func centroid(of vertices: [GeoCoordinate]) -> GeoCoordinate? {
+        guard !vertices.isEmpty else { return nil }
+        let lon = vertices.reduce(0.0) { $0 + $1.longitude } / Double(vertices.count)
+        let lat = vertices.reduce(0.0) { $0 + $1.latitude } / Double(vertices.count)
+        return GeoCoordinate(longitude: lon, latitude: lat)
+    }
+
+    /// The midpoint of each EDGE (vertex i → vertex i+1, wrapping the last back to the first), paired
+    /// with the index of the edge's FIRST vertex. Dragging the midpoint at index `i` inserts a new
+    /// corner AFTER vertex `i` (see `inserting(after:)`). Fewer than 2 vertices ⇒ no edges.
+    static func edgeMidpoints(of vertices: [GeoCoordinate]) -> [(edgeStart: Int, point: GeoCoordinate)] {
+        guard vertices.count >= 2 else { return [] }
+        return vertices.indices.map { i in
+            let next = vertices[(i + 1) % vertices.count]
+            let here = vertices[i]
+            let mid = GeoCoordinate(longitude: (here.longitude + next.longitude) / 2,
+                                    latitude: (here.latitude + next.latitude) / 2)
+            return (edgeStart: i, point: mid)
+        }
+    }
+
+    /// Insert `vertex` immediately AFTER index `edgeStart`, returning the new vertex list. Used when an
+    /// edge "+" handle births a corner. An out-of-range index appends (fail-soft, never crash).
+    static func inserting(_ vertex: GeoCoordinate, after edgeStart: Int,
+                          into vertices: [GeoCoordinate]) -> [GeoCoordinate] {
+        var out = vertices
+        let at = min(max(edgeStart + 1, 0), out.count)
+        out.insert(vertex, at: at)
+        return out
+    }
+
+    /// Translate every vertex by a (longitude, latitude) delta — the whole-boundary move. Pure; the
+    /// caller computes the delta from the centre handle's drag.
+    static func translating(_ vertices: [GeoCoordinate],
+                            byLongitude dLon: Double, byLatitude dLat: Double) -> [GeoCoordinate] {
+        vertices.map { GeoCoordinate(longitude: $0.longitude + dLon, latitude: $0.latitude + dLat) }
+    }
 }

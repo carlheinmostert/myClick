@@ -459,6 +459,31 @@ final class CameraSession: NSObject {
         }
     }
 
+    /// Resolve the interface orientation to drive a frame's upright transform RIGHT NOW, sourced from the
+    /// PHYSICAL device orientation (issue #167, live-preview arm). Reads `UIDevice.current.orientation`
+    /// directly — the same source `refreshInterfaceOrientation()` uses for the cache — and maps it through
+    /// `interfaceOrientation(forDevice:)`. When the device is flat/unknown/upside-down (no meaningful
+    /// upright) it returns the last-good `cachedInterfaceOrientation` instead of an undefined turn.
+    ///
+    /// WHY READ DEVICE-LIVE HERE, NOT JUST THE CACHE: the cache is only refreshed when
+    /// `UIDevice.orientationDidChangeNotification` fires (and that handler hops to main). #167 fixed the
+    /// SAVED still by sourcing the cache from the device, but the LIVE viewfinder renders a frame on the
+    /// camera `queue` every ~18fps and could read the cache before the notification had settled — so a
+    /// frame shown in physical landscape was still rotated by the frozen-portrait value while the saved
+    /// output (computed later) came out correct. Resolving the live device orientation per frame here
+    /// feeds the preview the SAME device-orientation correction the save path uses, so the viewfinder
+    /// matches what gets saved. `UIDevice.current.orientation` is a cheap cached property (safe off-main).
+    /// PORTRAIT IS UNCHANGED: a portrait device maps to `.portrait`, the proven value.
+    private func liveInterfaceOrientation() -> UIInterfaceOrientation {
+        if let mapped = Self.interfaceOrientation(forDevice: UIDevice.current.orientation) {
+            return mapped
+        }
+        orientationLock.lock()
+        let cached = cachedInterfaceOrientation
+        orientationLock.unlock()
+        return cached
+    }
+
     /// Map the PHYSICAL device orientation to the `UIInterfaceOrientation` that makes a capture upright
     /// (issue #167). Pure (no device state) so it is unit-testable alongside the orientation table.
     ///
@@ -816,15 +841,15 @@ final class CameraSession: NSObject {
         }
     }
 
-    /// Orientation that makes the captured frame upright for the CURRENT interface orientation.
+    /// Orientation that makes the LIVE PREVIEW frame upright for the CURRENT device orientation.
     /// Setting rotation on the connection proved unreliable for the video-data output, so we rotate
     /// the IMAGE deterministically via `.oriented(...)` and only let the CHOSEN orientation depend on
-    /// the cached window-scene interface orientation. Reads the cache under the lock so it is safe to
-    /// call on the camera `queue` (the sample-buffer delegate / photo callback both run there).
+    /// the physical device orientation, resolved fresh per frame via `liveInterfaceOrientation()` so the
+    /// viewfinder tracks the device the same way the saved still does (issue #167, live-preview arm).
+    /// Safe to call on the camera `queue` (the sample-buffer delegate / photo callback both run there):
+    /// the device read is a cheap cached property and the cache fallback is taken under the lock.
     private func uprightOrientation() -> CGImagePropertyOrientation {
-        orientationLock.lock()
-        let io = cachedInterfaceOrientation
-        orientationLock.unlock()
+        let io = liveInterfaceOrientation()
         // Derive the front/back determination from the ACTUAL attached input device, not the cached
         // `self.position`. `videoInput?.device.position` is the camera actually producing the pixels, so
         // the mirror can never disagree with the live image even if the cached `self.position` drifts out
@@ -902,13 +927,14 @@ final class CameraSession: NSObject {
         }
     }
 
-    /// The TRUE (un-mirrored) upright orientation for the CURRENT interface orientation + attached camera —
-    /// the capture-lane sibling of `uprightOrientation()` (issue #287). Same race-free read of the cached
-    /// interface orientation + the actual attached input device; only the front-camera mirror differs.
+    /// The TRUE (un-mirrored) upright orientation for the CURRENT device orientation + attached camera —
+    /// the capture-lane sibling of `uprightOrientation()` (issue #287). Resolves the SAME live device
+    /// orientation the preview uses (`liveInterfaceOrientation()`), so the saved still and the viewfinder
+    /// can never disagree on which way is up; only the front-camera mirror differs (stripped here, kept in
+    /// the preview). Sourcing both lanes from one resolver is the whole point of the live-preview fix
+    /// (issue #167) — the preview is fed the same device-orientation correction the save path uses.
     private func captureUprightOrientation() -> CGImagePropertyOrientation {
-        orientationLock.lock()
-        let io = cachedInterfaceOrientation
-        orientationLock.unlock()
+        let io = liveInterfaceOrientation()
         let actualPosition = videoInput?.device.position ?? position
         return Self.captureOrientation(for: io, position: actualPosition)
     }

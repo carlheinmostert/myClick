@@ -172,7 +172,7 @@ struct ClickDetailView: View {
             }
 
             // The family Click is implicit plumbing (Clicks UX pass item 2): it's just the account's
-            // crypto recognition home, not a shared circle to govern. So a family Click shows ONLY its
+            // crypto recognition home, not a shared Click to govern. So a family Click shows ONLY its
             // name + the read-only About — NONE of the management actions below (invite, bring someone
             // in, member admission, approvals, leave, archive). Those are meaningless or harmful for the
             // family Click and the list already filters it out; this guard is the belt-and-braces for

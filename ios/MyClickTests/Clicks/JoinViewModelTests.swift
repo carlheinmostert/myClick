@@ -117,7 +117,7 @@ final class JoinViewPreviewTitleTests: XCTestCase {
     /// No link name -> falls back to the honest, name-free, kind-framed copy.
     func test_previewTitle_noName_fallsBackToKind() {
         let t = JoinView.previewTitle(clickName: nil, inviterName: nil, category: .peer)
-        XCTAssertEqual(t, "You've been invited to a peer cohort. You'll see its name once you're in.")
+        XCTAssertEqual(t, "You've been invited to a peer Click. You'll see its name once you're in.")
     }
 
     /// A blank/whitespace link value fails closed to the name-free form — never "join ." or "by .".
