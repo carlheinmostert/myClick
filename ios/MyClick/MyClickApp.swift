@@ -1,10 +1,22 @@
 import SwiftUI
 import RecognitionKit
+import UserNotifications
 
 @main
 struct MyClickApp: App {
     @StateObject private var viewfinder = ViewfinderModel()
     @StateObject private var settings = AppSettings()
+    /// App lifecycle, watched so the app-icon badge is set when myClick goes to the BACKGROUND and refreshed
+    /// when it comes back (#362a). The badge is the one cue a backgrounded app can still show; here it is a
+    /// purely LOCAL set — no push, no server (push is v2). The viewfinder watches scenePhase separately for
+    /// its own roster refresh; this is an independent observation on the App scene.
+    @Environment(\.scenePhase) private var scenePhase
+    /// The app-level mirror of the server-blind owed-approval counts, used ONLY to compute the app-icon
+    /// badge total on background (#362a). It is loaded just before each badge write so the number is current.
+    /// The viewfinder holds its OWN `ActionableCountsModel` for the in-app My Clicks badges; this separate
+    /// instance keeps the background-badge path self-contained at the App scene and never reaches into the
+    /// view's copy. Social-only here; the Light Table count is read live from `viewfinder.onTableCount`.
+    @StateObject private var badgeCounts = ActionableCountsModel()
     // The view-facing mirror of the auth session. Injected into the nav stack so the
     // Settings -> Account view binds to it, and poked by `onOpenURL` (below) after the
     // magic-link callback so that view flips to signed-in once the round-trip lands.
@@ -155,6 +167,22 @@ struct MyClickApp: App {
                     }
                     catch {
                         AuthDiagnostics.log.error("launch provisioning failed: \(error.localizedDescription, privacy: .private)")
+                    }
+                }
+                // App-icon badge (#362a) — set on BACKGROUND, refreshed on FOREGROUND. The badge total is the
+                // actionable count the user owes: social (admits + approvals across admin Clicks) PLUS the
+                // Light Table's unresolved-capture count. Local only — no push (push is v2); we just write the
+                // app's own icon badge. On entering the background we load the latest social counts then set the
+                // badge; on returning to active we re-fetch and refresh it (so it tracks anything that changed).
+                .onChange(of: scenePhase) { _, phase in
+                    switch phase {
+                    case .background:
+                        Task { await refreshAppIconBadge() }
+                    case .active:
+                        // Coming back: recompute so the badge reflects what the user has since resolved.
+                        Task { await refreshAppIconBadge() }
+                    default:
+                        break
                     }
                 }
                 // Plan 3 — present the Click-invite join sheet when a `myclick://join?code=…` link
@@ -368,5 +396,33 @@ struct MyClickApp: App {
         #else
         nil
         #endif
+    }
+
+    /// Recompute and write the app-icon badge (#362a). The total is the social owed count (admits +
+    /// approvals across admin Clicks, from a fresh `badgeCounts.load()`) PLUS the Light Table's unresolved-
+    /// capture count read live from the viewfinder. Local only — NO push (push is v2); this just sets the
+    /// app's own icon badge so a backgrounded app still surfaces what the user owes.
+    ///
+    /// We request LOCAL badge authorization (badge only — no alert, no sound) before the first write; if the
+    /// user declines, `setBadgeCount` simply has no visible effect, so this stays fail-soft (no crash, no
+    /// fallback). A thrown error from the badge set is logged and swallowed — the badge is a convenience cue,
+    /// never load-bearing.
+    @MainActor
+    private func refreshAppIconBadge() async {
+        // Refresh the social counts first so the badge reflects the latest owed total (fail-soft: a failed
+        // load keeps last-known, per the model's §9 contract).
+        await badgeCounts.load()
+        let total = badgeCounts.totalActionable(lightTableCount: viewfinder.onTableCount)
+
+        let center = UNUserNotificationCenter.current()
+        // Badge-only authorization. Requested every time is fine — once granted the OS returns immediately
+        // without re-prompting; if the user declined, the set below is a silent no-op.
+        _ = try? await center.requestAuthorization(options: [.badge])
+        do {
+            try await center.setBadgeCount(total)
+        } catch {
+            // The badge is a convenience cue, not load-bearing — log and carry on, never crash.
+            AuthDiagnostics.log.error("app-icon badge set failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 }
