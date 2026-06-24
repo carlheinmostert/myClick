@@ -1,13 +1,13 @@
 #if DEBUG
 import SwiftUI
 
-/// THE PREMISES "PLACES" VISUAL RIG. Mounts the REAL `PremisesPlacesSection` (the admin-only places
+/// THE PREMISES "PLACES" VISUAL RIG. Mounts the REAL `PlacesSubpageView` (the admin-only places
 /// list + the map editor it opens) for a school Click, seeded by a fake `PremisesApi` + a fixed
-/// location, so the Places list, the mint-with-default → editor open, the address search, tap-to-add,
-/// and the unrestricted-scope delete confirmation render camera-less — without the live premises RPCs
-/// (migration 0021 lives on the Supabase staging branch; production lacks it) and without a device GPS
-/// fix. The fake holds mutable rows so add / delete actually refresh the list, exactly like the
-/// backend would.
+/// location, so the Places list, the mint-with-default → editor open, the address search, the
+/// permanent/time-limited badge, and the unrestricted-scope delete confirmation render camera-less —
+/// without the live premises RPCs (migration 0021 lives on the Supabase staging branch; production lacks
+/// it) and without a device GPS fix. The fake holds mutable rows so add / delete actually refresh the
+/// list, exactly like the backend would.
 ///
 /// Two states:
 ///   * default — one permanent + one event premises seeded (the populated list + windows).
@@ -27,25 +27,19 @@ struct PremisesRig: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section("About") {
-                    LabeledContent("Type") { Text("School").font(.subheadline.weight(.medium)) }
-                    LabeledContent("Members") { Text("27 members").foregroundStyle(.secondary) }
-                }
-                PremisesPlacesSection(
+            // The Places subpage IS a full `List` page now (#438) — mount it directly so the rig shows the
+            // real subpage exactly as the drill-in from ClickDetailView would.
+            PlacesSubpageView(
+                clickID: Self.clickID,
+                isAdmin: true,
+                clickName: "Greenfield 3B",
+                model: PremisesSectionModel(
                     clickID: Self.clickID,
-                    isAdmin: true,
-                    clickName: "Greenfield 3B",
-                    model: PremisesSectionModel(
-                        clickID: Self.clickID,
-                        api: FakePremisesRigApi(clickID: Self.clickID, startEmpty: Self.startEmpty)),
-                    // No real GPS on the sim: a fixed Cape Town-ish fix so the starter polygon + the
-                    // editor's opening centre are deterministic for the proof shot.
-                    location: FixedPremisesLocation(
-                        currentCoordinate: GeoCoordinate(longitude: 18.4241, latitude: -33.9249)))
-            }
-            .navigationTitle("Greenfield 3B")
-            .navigationBarTitleDisplayMode(.inline)
+                    api: FakePremisesRigApi(clickID: Self.clickID, startEmpty: Self.startEmpty)),
+                // No real GPS on the sim: a fixed Cape Town-ish fix so the starter polygon + the editor's
+                // opening centre are deterministic for the proof shot.
+                location: FixedPremisesLocation(
+                    currentCoordinate: GeoCoordinate(longitude: 18.4241, latitude: -33.9249)))
         }
         .environmentObject(AuthSessionModel())
     }
@@ -100,6 +94,22 @@ private final class FakePremisesRigApi: PremisesApi, @unchecked Sendable {
         if let i = rows.firstIndex(where: { $0.premisesID == premisesID }), let r = rows[safe: i] {
             rows[i] = PremisesRow(premisesID: r.premisesID, clickID: r.clickID, kind: r.kind,
                                   label: r.label, polygon: r.polygon, startAt: r.startAt, endAt: newEndAt)
+        }
+    }
+
+    func updateEventWindow(premisesID: UUID, startsAt: Date, endsAt: Date) async throws {
+        if let i = rows.firstIndex(where: { $0.premisesID == premisesID }), let r = rows[safe: i] {
+            rows[i] = PremisesRow(premisesID: r.premisesID, clickID: r.clickID, kind: r.kind,
+                                  label: r.label, polygon: r.polygon, startAt: startsAt, endAt: endsAt)
+        }
+    }
+
+    func setPremisesWindow(premisesID: UUID, startsAt: Date?, endsAt: Date?) async throws {
+        if let i = rows.firstIndex(where: { $0.premisesID == premisesID }), let r = rows[safe: i] {
+            // Both dates set ⇒ event; neither ⇒ permanent (mirrors the RPC's kind flip).
+            let kind: PremisesKind = (startsAt != nil && endsAt != nil) ? .event : .permanent
+            rows[i] = PremisesRow(premisesID: r.premisesID, clickID: r.clickID, kind: kind,
+                                  label: r.label, polygon: r.polygon, startAt: startsAt, endAt: endsAt)
         }
     }
 

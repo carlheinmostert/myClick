@@ -22,6 +22,7 @@ final class AppSettings: ObservableObject {
     private static let acknowledgedResponsibilityVersionKey = "acknowledgedResponsibilityVersion"
     private static let pauseDetectionDuringBurstKey = "pauseDetectionDuringBurst"
     private static let showPeakMemoryKey = "showPeakMemory"
+    private static let orientationDiagnosticsKey = "orientationDiagnostics"
     private static let pillRestsKey = "pillRests"
     private static let spokenPosePromptsKey = "spokenPosePrompts"
     private static let micKey = "micEnabled"
@@ -120,6 +121,17 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(showPeakMemory, forKey: Self.showPeakMemoryKey) }
     }
 
+    /// Developer-only: the LIVE-PREVIEW orientation diagnosis harness (item 5). When ON, the camera stands up a
+    /// diagnostic-only `RotationCoordinator` and logs the live preview angle alongside the orientation actually
+    /// applied, continuously as the phone rotates (`os_log`, category "session"), so the correct landscape mapping
+    /// can be read from device evidence. It also reveals the "Cycle preview orientation" probe in Settings, which
+    /// pins the live preview to each of the four candidate orientations in turn. Drives NOTHING by default — the
+    /// preview orientation is unchanged until the probe is used. Gated on this toggle AND `#if MYCLICK_DEVELOPER`
+    /// (the UI is compiled out of release). Default OFF.
+    @Published var showOrientationDiagnostics: Bool {
+        didSet { defaults.set(showOrientationDiagnostics, forKey: Self.orientationDiagnosticsKey) }
+    }
+
     /// The FLOATING TOOL PILL's resting position PER SURFACE (the draggable, edge-snapping adjustments pill —
     /// see `FloatingToolPill`). Keyed by `PillSurface.rawValue`, each entry a normalized `PillRest` (anchor +
     /// snapped edge). One combined dictionary persisted under a single key (JSON-encoded), so adding a fourth
@@ -185,6 +197,7 @@ final class AppSettings: ObservableObject {
         self.showShutterLatency = defaults.bool(forKey: Self.shutterLatencyKey) // absent key -> false
         self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
         self.showPeakMemory = defaults.bool(forKey: Self.showPeakMemoryKey) // absent key -> false
+        self.showOrientationDiagnostics = defaults.bool(forKey: Self.orientationDiagnosticsKey) // absent key -> false
         // Absent / un-decodable key -> an empty map; `pillRest(for:)` then falls back to the per-surface
         // default, so a first run shows the pill at its sensible resting edge rather than at (0,0).
         if let data = defaults.data(forKey: Self.pillRestsKey),

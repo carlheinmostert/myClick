@@ -11,6 +11,8 @@ protocol PremisesApi: Sendable {
     func addEventPremises(clickID: UUID, label: String, polygon: GeoJSONPolygon,
                           startAt: Date, endAt: Date, notifyCopy: String?) async throws -> UUID
     func extendEvent(premisesID: UUID, newEndAt: Date) async throws
+    func updateEventWindow(premisesID: UUID, startsAt: Date, endsAt: Date) async throws
+    func setPremisesWindow(premisesID: UUID, startsAt: Date?, endsAt: Date?) async throws
     func updatePremises(premisesID: UUID, label: String?, polygon: GeoJSONPolygon?) async throws
     func deletePremises(premisesID: UUID) async throws
 }
@@ -106,6 +108,25 @@ final class PremisesSectionModel: ObservableObject {
 
     func extend(premisesID: UUID, newEndAt: Date) async {
         await mutate { try await self.api.extendEvent(premisesID: premisesID, newEndAt: newEndAt) }
+    }
+
+    /// Rewrite BOTH ends of an event's window (#438): the start AND the end. Backed by the new
+    /// `update_event_window` RPC (event-kind, end>start re-validated server-side). The editor calls this
+    /// when either picker settles, so an admin can move the whole window — not just push the end out.
+    func updateWindow(premisesID: UUID, startsAt: Date, endsAt: Date) async {
+        await mutate { try await self.api.updateEventWindow(premisesID: premisesID, startsAt: startsAt, endsAt: endsAt) }
+    }
+
+    /// Make a place TIME-LIMITED (#438 — the place/event unification): flip a permanent place to an event
+    /// with the given window. Backed by `set_premises_window`.
+    func makeTimeLimited(premisesID: UUID, startsAt: Date, endsAt: Date) async {
+        await mutate { try await self.api.setPremisesWindow(premisesID: premisesID, startsAt: startsAt, endsAt: endsAt) }
+    }
+
+    /// Make a place PERMANENT (#438): clear its window so it always recognises. Backed by
+    /// `set_premises_window` with no dates.
+    func makePermanent(premisesID: UUID) async {
+        await mutate { try await self.api.setPremisesWindow(premisesID: premisesID, startsAt: nil, endsAt: nil) }
     }
 
     func delete(premisesID: UUID) async {

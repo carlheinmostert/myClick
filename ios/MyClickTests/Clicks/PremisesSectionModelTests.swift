@@ -10,6 +10,7 @@ private final class FakePremisesApi: PremisesApi, @unchecked Sendable {
     private(set) var addEventCalls: [(clickID: UUID, label: String, startAt: Date, endAt: Date, notifyCopy: String?)] = []
     private(set) var updateCalls: [(premisesID: UUID, label: String?, polygon: GeoJSONPolygon?)] = []
     private(set) var extendCalls: [(premisesID: UUID, newEndAt: Date)] = []
+    private(set) var updateWindowCalls: [(premisesID: UUID, startsAt: Date, endsAt: Date)] = []
     private(set) var deleteCalls: [UUID] = []
     /// What the NEXT `listMyPremises()` returns after a mutator (so the model's refresh is observable).
     var listAfterMutation: [PremisesRow]?
@@ -27,6 +28,13 @@ private final class FakePremisesApi: PremisesApi, @unchecked Sendable {
     }
     func extendEvent(premisesID: UUID, newEndAt: Date) async throws {
         extendCalls.append((premisesID, newEndAt))
+    }
+    func updateEventWindow(premisesID: UUID, startsAt: Date, endsAt: Date) async throws {
+        updateWindowCalls.append((premisesID, startsAt, endsAt))
+    }
+    private(set) var setWindowCalls: [(premisesID: UUID, startsAt: Date?, endsAt: Date?)] = []
+    func setPremisesWindow(premisesID: UUID, startsAt: Date?, endsAt: Date?) async throws {
+        setWindowCalls.append((premisesID, startsAt, endsAt))
     }
     func updatePremises(premisesID: UUID, label: String?, polygon: GeoJSONPolygon?) async throws {
         updateCalls.append((premisesID, label, polygon))
@@ -96,6 +104,49 @@ final class PremisesSectionModelTests: XCTestCase {
         XCTAssertEqual(api.addEventCalls.count, 1)
         XCTAssertEqual(api.addEventCalls.first?.notifyCopy, "Photos today")
         XCTAssertEqual(api.addEventCalls.first?.startAt, start)
+    }
+
+    // MARK: - #438: editable window + permanent⟷time-limited flip
+
+    func test_updateWindow_callsUpdateEventWindow_withBothEnds() async {
+        let api = FakePremisesApi()
+        let m = PremisesSectionModel(clickID: clickA, api: api)
+        let id = UUID()
+        let start = Date(timeIntervalSince1970: 2_000_000)
+        let end = start.addingTimeInterval(7200)
+
+        await m.updateWindow(premisesID: id, startsAt: start, endsAt: end)
+
+        XCTAssertEqual(api.updateWindowCalls.count, 1, "the start+end edit routes through update_event_window")
+        XCTAssertEqual(api.updateWindowCalls.first?.premisesID, id)
+        XCTAssertEqual(api.updateWindowCalls.first?.startsAt, start, "the START is editable, not just the end")
+        XCTAssertEqual(api.updateWindowCalls.first?.endsAt, end)
+    }
+
+    func test_makeTimeLimited_callsSetPremisesWindow_withWindow() async {
+        let api = FakePremisesApi()
+        let m = PremisesSectionModel(clickID: clickA, api: api)
+        let id = UUID()
+        let start = Date(timeIntervalSince1970: 3_000_000)
+        let end = start.addingTimeInterval(3600)
+
+        await m.makeTimeLimited(premisesID: id, startsAt: start, endsAt: end)
+
+        XCTAssertEqual(api.setWindowCalls.count, 1)
+        XCTAssertEqual(api.setWindowCalls.first?.startsAt, start, "making it time-limited sends BOTH dates (⇒ event)")
+        XCTAssertEqual(api.setWindowCalls.first?.endsAt, end)
+    }
+
+    func test_makePermanent_callsSetPremisesWindow_withNoDates() async {
+        let api = FakePremisesApi()
+        let m = PremisesSectionModel(clickID: clickA, api: api)
+        let id = UUID()
+
+        await m.makePermanent(premisesID: id)
+
+        XCTAssertEqual(api.setWindowCalls.count, 1)
+        XCTAssertNil(api.setWindowCalls.first?.startsAt, "making it permanent clears the window (both nil ⇒ permanent)")
+        XCTAssertNil(api.setWindowCalls.first?.endsAt)
     }
 
     func test_updatePolygon_callsUpdatePremises_polygonOnly() async {

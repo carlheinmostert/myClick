@@ -221,11 +221,22 @@ struct ClickDetailView: View {
                 }
 
                 // Admin-only: the Click's PLACES — the polygons that scope WHERE it recognises
-                // (premises management UI, Slice 5). A family Click has no premises concept (hence the
-                // !isFamily guard above); CRUD is admin-gated exactly like the sections above. The
-                // decrypted Click name seeds the default labels + the event's parent-note template.
+                // (premises management UI, Slice 5). #438: Places is now its OWN subpage (a single
+                // "Places ›" drill-in row) rather than a cramped inline glass card — full space, native
+                // grouped-settings layout. A family Click has no premises concept (hence the !isFamily
+                // guard above); CRUD is admin-gated. The decrypted Click name seeds the default labels +
+                // the event's parent-note template.
                 if isAdmin {
-                    PremisesPlacesSection(clickID: clickID, isAdmin: isAdmin, clickName: committedName)
+                    Section {
+                        NavigationLink {
+                            PlacesSubpageView(clickID: clickID, isAdmin: isAdmin, clickName: committedName)
+                        } label: {
+                            Label("Places", systemImage: "mappin.and.ellipse")
+                        }
+                    } footer: {
+                        Text("Where this Click recognises — the grounds and event windows you set.")
+                            .font(.caption)
+                    }
                 }
 
                 dangerZone
