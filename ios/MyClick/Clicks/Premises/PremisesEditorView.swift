@@ -3,26 +3,36 @@ import MapKit
 import Combine
 
 /// The net-new premises map editor (premises management UI, Slice 5). It authors ONE premises'
-/// polygon — the geofence that scopes WHERE a Click recognises — over Apple's standard (coloured) map
-/// tiles, with OUR overlay, handles, and controls kept strictly MONOCHROME / single-accent (house rule:
-/// colour is never load-bearing in the app UI).
+/// polygon — the geofence that scopes WHERE a Click recognises — over a SATELLITE map (Apple's hybrid
+/// tiles: imagery + place labels), with OUR overlay, handles, and controls kept strictly MONOCHROME /
+/// single-accent (house rule: colour is never load-bearing in the app UI).
 ///
-/// ## What it does
-///   * Holds a working `[GeoCoordinate]` vertex list, seeded from the premises' saved polygon (re-open)
-///     or the just-minted starter polygon (new), converted via the pure `PremisesGeometry`.
-///   * An address search (`MKLocalSearchCompleter`) above the map: selecting a result recentres the map
-///     camera on it and does NOT touch the polygon (LOCATE-only — the admin then draws there).
-///   * The `Map` renders a `MapPolygon` stroked/filled in `.primary` with a draggable handle per vertex.
-///     Tapping the map appends a vertex; dragging a handle moves it; the per-vertex menu removes it
-///     (never below 3 — fewer isn't a polygon).
-///   * Every geometry change auto-commits through the model (`updatePolygon`) — no Save button. The label
-///     is an inline dashed-underline field (mirrors `ClickDetailView`'s Name section) auto-committing on
-///     submit / focus-loss. For an event premises it hosts `PremisesEventControls`.
+/// ## Handle-based polygon editing (the approved model — replaces tap-to-add-vertex entirely)
+///
+/// A polygon is edited by direct manipulation of HANDLES pinned to real-world coordinates — never by
+/// tapping empty map (tapping empty map does NOTHING; the map stays pannable: drag empty = pan, pinch =
+/// zoom). A new place opens as a default RECTANGLE on the device's current location.
+///
+///   * **Corner handle** (one per vertex): drag to move that corner. Tapping it SELECTS it and reveals a
+///     small "x" delete control beside it; tap the x to remove the corner. A floor of 3 corners is
+///     enforced — you cannot delete below a triangle (the x is hidden / inert at 3).
+///   * **Edge "+" handle** (one at each edge midpoint): dragging it BIRTHS a new corner at that midpoint
+///     and drags the freshly-born corner into place in one gesture.
+///   * **Centre move-handle** (one, at the polygon's centroid): drag to move the WHOLE boundary across
+///     the map (every vertex translates by the same delta).
+///
+/// Every geometry change auto-commits through the model (`updatePolygon`) — no Save button. The label is
+/// an inline dashed-underline field (mirrors `ClickDetailView`'s Name section) auto-committing on submit
+/// / focus-loss. For an event premises it hosts `PremisesEventControls`. A bottom "danger zone" offers an
+/// explicit "Delete this place / event" (mirrors `ClickDetailView`'s Leave/Archive block) — the LAST
+/// premises still hits the unrestricted-scope confirmation. The polygon↔GeoJSON conversion is the pure
+/// `PremisesGeometry`.
 ///
 /// ## What is DEVICE-truth (not sim)
-/// The drag-to-refine vertex feel and live-location centring are device-only: the simulator's synthetic
+/// The handle drag-tracking feel and live-location centring are device-only: the simulator's synthetic
 /// drag emits no intermediate moves and the sim has no real GPS fix. The sim verifies the surface
-/// (renders, search recentres, tap-to-add, save round-trip); the drag FEEL is Carl's device check.
+/// (renders, search recentres, satellite tiles, delete round-trip); the drag FEEL and live recentre are
+/// Carl's device check.
 struct PremisesEditorView: View {
     @ObservedObject var model: PremisesSectionModel
     /// The premises being edited — already minted (mint-with-default on open), so every edit here is an
@@ -31,6 +41,7 @@ struct PremisesEditorView: View {
     let kind: PremisesKind
     let clickName: String
 
+    @Environment(\.dismiss) private var dismiss
     private let location: PremisesLocationProviding
     @StateObject private var search = AddressSearchModel()
 
@@ -42,11 +53,28 @@ struct PremisesEditorView: View {
     @State private var committedLabel: String
     @FocusState private var labelFocused: Bool
 
-    /// Event-window state (set-at-mint; the editor offers Extend for the end time — `update_premises`
-    /// carries only label/polygon, so a full window edit beyond Extend is out of scope this slice).
-    @State private var startAt: Date
-    @State private var endAt: Date
-    @State private var notifyCopy: String
+    /// The currently SELECTED corner (tap-to-select), or `nil`. A selected corner shows its "x" delete
+    /// control; any other corner-tap moves the selection; tapping the map background clears it.
+    @State private var selectedCorner: Int?
+
+    /// Whether we have already recentred onto the first live fix. Item 12: the Places section starts
+    /// location early, but a fix can land a beat AFTER the editor opens; when it does we recentre the
+    /// camera once and slide the starter shape onto it (only while the shape is still the untouched
+    /// starter — never stomping an edit the admin has already made).
+    @State private var didCentreOnFix = false
+    @State private var polygonEdited = false
+    /// Drives the one-shot late-fix poll (the provider isn't observable; we poll a few times after open).
+    private let fixPoll = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+    @State private var pollTicks = 0
+
+    /// A pending delete awaiting confirmation. The LAST premises confirmation is starker (it leaves the
+    /// Click recognising everywhere); a non-last delete still confirms (a destructive, navigation-ending
+    /// action deserves a tap of friction).
+    @State private var confirmDelete = false
+
+    /// The persisted map layer choice (item 13): satellite by default (pre-authorised: HYBRID default).
+    @AppStorage("premises.mapLayer") private var mapLayerRaw: String = MapLayer.hybrid.rawValue
+    private var mapLayer: MapLayer { MapLayer(rawValue: mapLayerRaw) ?? .hybrid }
 
     /// A neutral opening centre when there is no live fix (mid-latitude land, not 0,0 ocean) so the map
     /// is never blank — the admin searches or pans from here.
@@ -71,7 +99,7 @@ struct PremisesEditorView: View {
         _committedLabel = State(initialValue: label)
         let verts = seededVertices
         _vertices = State(initialValue: verts)
-        let centre = verts.first ?? location.currentCoordinate ?? Self.neutralCentre
+        let centre = PremisesGeometry.centroid(of: verts) ?? location.currentCoordinate ?? Self.neutralCentre
         _camera = State(initialValue: .region(MKCoordinateRegion(
             center: CLLocationCoordinate2D(latitude: centre.latitude, longitude: centre.longitude),
             span: MKCoordinateSpan(latitudeDelta: 0.01, longitudeDelta: 0.01))))
@@ -79,6 +107,12 @@ struct PremisesEditorView: View {
         _endAt = State(initialValue: endAt)
         _notifyCopy = State(initialValue: notifyCopy ?? PremisesEventControls.defaultNotifyCopy(clickName: clickName))
     }
+
+    /// Event-window state (set-at-mint; the editor offers Extend for the end time — `update_premises`
+    /// carries only label/polygon, so a full window edit beyond Extend is out of scope this slice).
+    @State private var startAt: Date
+    @State private var endAt: Date
+    @State private var notifyCopy: String
 
     var body: some View {
         List {
@@ -94,11 +128,28 @@ struct PremisesEditorView: View {
                 })
             }
             hintSection
+            dangerZone
         }
-        .navigationTitle("Edit place")
+        .navigationTitle(kind == .event ? "Edit event" : "Edit place")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { location.requestWhenInUse() }
         .onDisappear { location.stopUpdating() }
+        // Item 12: the provider isn't observable, so poll a handful of times after open for a late fix.
+        // The instant one lands (and the admin hasn't started editing) recentre + slide the starter
+        // rectangle onto it. We stop polling after ~6s either way.
+        .onReceive(fixPoll) { _ in
+            pollTicks += 1
+            centreOnFixIfReady()
+            if didCentreOnFix || pollTicks > 12 { fixPoll.upstream.connect().cancel() }
+        }
+        // The last-premises / general delete confirmation.
+        .confirmationDialog(deleteConfirmTitle,
+                            isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button(deleteConfirmButton, role: .destructive) { performDelete() }
+            Button("Keep it", role: .cancel) {}
+        } message: {
+            Text(deleteConfirmMessage)
+        }
         // A failed auto-commit fails loud (no silent fallback): the model surfaces it here.
         .alert("Couldn't save that change",
                isPresented: Binding(get: { model.mutationFailure != nil },
@@ -170,15 +221,17 @@ struct PremisesEditorView: View {
         } header: {
             Text("Find a place")
         } footer: {
-            Text("Searching only moves the map there — it doesn't change the shape you've drawn. Draw the place by tapping the map.")
+            Text(locationDenied
+                 ? "Location is off, so the map can't centre on where you are. Search for the place here, then drag the corner handles to shape it."
+                 : "Searching only moves the map there — it doesn't change the shape you've drawn. Drag the corner handles to shape it.")
                 .font(.caption)
         }
     }
 
     /// Run the full search for a chosen completion and move the camera to it. LOCATE-only: the polygon
-    /// is untouched (the admin then taps to draw). Fail-soft — a search that returns nothing just leaves
-    /// the camera where it was (no crash, no fake recentre). The completions list collapses on selection
-    /// so the recentred map is immediately visible (the admin then taps the map to draw there).
+    /// is untouched (the admin then drags the handles). Fail-soft — a search that returns nothing just
+    /// leaves the camera where it was (no crash, no fake recentre). The completions list collapses on
+    /// selection so the recentred map is immediately visible.
     private func recentre(on completion: MKLocalSearchCompletion) {
         search.resolve(completion) { region in
             if let region { withAnimation { camera = .region(region) } }
@@ -187,82 +240,246 @@ struct PremisesEditorView: View {
         labelFocused = false
     }
 
-    // MARK: - Map (monochrome polygon overlay + draggable vertex handles over standard tiles)
+    // MARK: - Map (satellite tiles + monochrome polygon overlay + draggable handles)
 
     @ViewBuilder private var mapSection: some View {
         Section {
-            MapReader { proxy in
-                Map(position: $camera) {
-                    if vertices.count >= 3 {
-                        // The polygon itself — MONOCHROME: a translucent primary fill + a primary stroke.
-                        // Never colour; the standard (coloured) tiles stay underneath.
-                        MapPolygon(coordinates: vertices.map {
-                            CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
-                        })
-                        .foregroundStyle(.primary.opacity(0.12))
-                        .stroke(.primary, lineWidth: 2)
-                    }
-                }
-                .mapStyle(.standard(elevation: .flat))
-                // Tap-to-add: convert the tapped screen point to a coordinate and append a vertex.
-                .onTapGesture { screenPoint in
-                    guard let coord = proxy.convert(screenPoint, from: .local) else { return }
-                    appendVertex(GeoCoordinate(longitude: coord.longitude, latitude: coord.latitude))
-                }
-                // Draggable handles, one per vertex, positioned at the vertex's current screen point.
-                // (The live-drag tracking is DEVICE-truth — the sim's synthetic drag emits no moves.)
-                .overlay {
-                    ForEach(Array(vertices.enumerated()), id: \.offset) { index, vertex in
-                        if let point = proxy.convert(
-                            CLLocationCoordinate2D(latitude: vertex.latitude, longitude: vertex.longitude),
-                            to: .local) {
-                            VertexHandle(canRemove: vertices.count > 3,
-                                         onRemove: { removeVertex(at: index) })
-                                .position(point)
-                                .gesture(
-                                    DragGesture(coordinateSpace: .local)
-                                        .onChanged { value in
-                                            if let moved = proxy.convert(value.location, from: .local) {
-                                                vertices[index] = GeoCoordinate(longitude: moved.longitude,
-                                                                                latitude: moved.latitude)
-                                            }
-                                        }
-                                        .onEnded { _ in commitPolygon() }
-                                )
+            VStack(spacing: 8) {
+                layerPicker
+                MapReader { proxy in
+                    Map(position: $camera, interactionModes: [.pan, .zoom]) {
+                        if vertices.count >= 3 {
+                            // The polygon itself — MONOCHROME: a translucent primary fill + a primary
+                            // stroke. Never colour; the satellite tiles stay underneath.
+                            MapPolygon(coordinates: vertices.map {
+                                CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
+                            })
+                            .foregroundStyle(.primary.opacity(0.12))
+                            .stroke(.primary, lineWidth: 2)
                         }
                     }
+                    .mapStyle(mapLayer.style)
+                    // Item 16(b): tapping EMPTY map does nothing to the polygon — it only clears any
+                    // corner selection. (Pan/zoom still work; this gesture sees only taps that the map's
+                    // own pan/zoom didn't consume.) No accidental points are ever added.
+                    .onTapGesture { selectedCorner = nil }
+                    // The handles: edge "+", corner, and centre, layered over the map and pinned to each
+                    // one's current screen point. (Live drag-tracking is DEVICE-truth — the sim's
+                    // synthetic drag emits no intermediate moves.)
+                    .overlay { handlesOverlay(proxy: proxy) }
+                    .frame(height: 320)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
-                .frame(height: 320)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
             }
         } header: {
             Text("The place")
         } footer: {
-            Text("Tap the map to add a corner; drag a corner to move it. Recognition fires only inside this shape.")
+            Text("Drag a corner to move it; drag a + on an edge to add a corner; drag the centre dot to move the whole shape. Tap a corner to delete it. Recognition fires only inside this shape.")
                 .font(.caption)
         }
+    }
+
+    /// The map layer toggle (item 13): Satellite / Hybrid / Standard, persisted via `@AppStorage`.
+    /// A plain segmented picker; selecting just swaps the tiles — the overlay/handles are unaffected.
+    @ViewBuilder private var layerPicker: some View {
+        Picker("Map layer", selection: Binding(
+            get: { mapLayer },
+            set: { mapLayerRaw = $0.rawValue })) {
+            ForEach(MapLayer.allCases) { layer in
+                Text(layer.label).tag(layer)
+            }
+        }
+        .pickerStyle(.segmented)
+    }
+
+    /// All the handles, drawn in z-order: edge "+" (behind), corners (with the selected one's x), and
+    /// the centre move-handle on top. Each is positioned at its live screen point via the map proxy.
+    @ViewBuilder private func handlesOverlay(proxy: MapProxy) -> some View {
+        ZStack {
+            edgeAddHandles(proxy: proxy)
+            cornerHandles(proxy: proxy)
+            centreHandle(proxy: proxy)
+        }
+        // The overlay must not eat pan/zoom on empty space — only the handles themselves take gestures.
+        .allowsHitTesting(true)
+    }
+
+    /// Item 16(d): one "+" handle per edge midpoint. Dragging it inserts a new corner at the midpoint
+    /// and drags that freshly-born corner with the gesture, in one motion.
+    @ViewBuilder private func edgeAddHandles(proxy: MapProxy) -> some View {
+        ForEach(PremisesGeometry.edgeMidpoints(of: vertices), id: \.edgeStart) { edge in
+            if let point = screenPoint(for: edge.point, proxy: proxy) {
+                EdgeAddHandle()
+                    .position(point)
+                    .highPriorityGesture(
+                        DragGesture(coordinateSpace: .local)
+                            .onChanged { value in
+                                if newlyBornCorner == nil {
+                                    // Birth the corner at the midpoint, remember WHERE it now lives.
+                                    let updated = PremisesGeometry.inserting(edge.point,
+                                                                             after: edge.edgeStart,
+                                                                             into: vertices)
+                                    vertices = updated
+                                    newlyBornCorner = min(edge.edgeStart + 1, vertices.count - 1)
+                                    selectedCorner = newlyBornCorner
+                                    Haptics.tap()
+                                }
+                                if let idx = newlyBornCorner,
+                                   let moved = proxy.convert(value.location, from: .local) {
+                                    vertices[idx] = GeoCoordinate(longitude: moved.longitude,
+                                                                  latitude: moved.latitude)
+                                    polygonEdited = true
+                                }
+                            }
+                            .onEnded { _ in
+                                newlyBornCorner = nil
+                                commitPolygon()
+                            }
+                    )
+            }
+        }
+    }
+    /// Tracks the corner an edge "+" drag is currently birthing/moving (so onChanged stays on one index).
+    @State private var newlyBornCorner: Int?
+
+    /// Item 16(c)+(f): one draggable handle per corner. Tap selects it (revealing its "x" delete);
+    /// drag moves it. The selected corner draws an "x" delete control beside it (tap to remove,
+    /// floored at 3 corners).
+    @ViewBuilder private func cornerHandles(proxy: MapProxy) -> some View {
+        ForEach(Array(vertices.enumerated()), id: \.offset) { index, vertex in
+            if let point = screenPoint(for: vertex, proxy: proxy) {
+                CornerHandle(isSelected: selectedCorner == index,
+                             canDelete: vertices.count > 3,
+                             onTap: { selectedCorner = (selectedCorner == index ? nil : index) },
+                             onDelete: { removeVertex(at: index) })
+                    .position(point)
+                    .highPriorityGesture(
+                        DragGesture(coordinateSpace: .local)
+                            .onChanged { value in
+                                if let moved = proxy.convert(value.location, from: .local) {
+                                    vertices[index] = GeoCoordinate(longitude: moved.longitude,
+                                                                    latitude: moved.latitude)
+                                    polygonEdited = true
+                                }
+                            }
+                            .onEnded { _ in commitPolygon() }
+                    )
+            }
+        }
+    }
+
+    /// Item 16(e): the centre move-handle at the polygon centroid. Dragging it translates EVERY vertex
+    /// by the same coordinate delta, sliding the whole boundary across the map.
+    @ViewBuilder private func centreHandle(proxy: MapProxy) -> some View {
+        if let centre = PremisesGeometry.centroid(of: vertices),
+           let point = screenPoint(for: centre, proxy: proxy) {
+            CentreMoveHandle()
+                .position(point)
+                .highPriorityGesture(
+                    DragGesture(coordinateSpace: .local)
+                        .onChanged { value in
+                            guard let from = proxy.convert(value.startLocation, from: .local),
+                                  let to = proxy.convert(value.location, from: .local) else { return }
+                            let dLon = to.longitude - from.longitude
+                            let dLat = to.latitude - from.latitude
+                            vertices = PremisesGeometry.translating(dragBaseVertices ?? vertices,
+                                                                    byLongitude: dLon, byLatitude: dLat)
+                            if dragBaseVertices == nil { dragBaseVertices = vertices }
+                            polygonEdited = true
+                        }
+                        .onEnded { _ in
+                            dragBaseVertices = nil
+                            commitPolygon()
+                        }
+                )
+        }
+    }
+    /// The vertex snapshot a whole-boundary drag translates from (captured on first move so each frame
+    /// applies the FULL delta-from-start, not an accumulating per-frame delta).
+    @State private var dragBaseVertices: [GeoCoordinate]?
+
+    private func screenPoint(for coord: GeoCoordinate, proxy: MapProxy) -> CGPoint? {
+        proxy.convert(CLLocationCoordinate2D(latitude: coord.latitude, longitude: coord.longitude),
+                      to: .local)
     }
 
     @ViewBuilder private var hintSection: some View {
         if vertices.count < 3 {
             Section {
-                Text("Tap the map at least three times to make a shape.")
+                Text("A place needs at least three corners. Drag a + on an edge to add one.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
     }
 
-    // MARK: - Geometry edits (auto-commit through the model)
+    // MARK: - Danger zone (explicit delete — mirrors ClickDetailView's Leave/Archive block)
 
-    private func appendVertex(_ vertex: GeoCoordinate) {
-        vertices.append(vertex)
-        Haptics.tap()
-        if vertices.count >= 3 { commitPolygon() }
+    @ViewBuilder private var dangerZone: some View {
+        Section {
+            Button(kind == .event ? "Delete this event" : "Delete this place", role: .destructive) {
+                confirmDelete = true
+            }
+        } header: {
+            Text("Danger zone")
+        } footer: {
+            Text(model.deleteNeedsUnrestrictedConfirmation(premisesID)
+                 ? "This is the last place. Deleting it leaves this Click recognising everywhere, always."
+                 : "Deleting this place stops recognition inside it. You can add it again any time.")
+                .font(.caption)
+        }
     }
+
+    private var deleteConfirmTitle: String {
+        model.deleteNeedsUnrestrictedConfirmation(premisesID)
+            ? PremisesSectionModel.deleteLastConfirmTitle
+            : (kind == .event ? "Delete this event?" : "Delete this place?")
+    }
+    private var deleteConfirmButton: String {
+        model.deleteNeedsUnrestrictedConfirmation(premisesID)
+            ? "Remove the last place"
+            : (kind == .event ? "Delete the event" : "Delete the place")
+    }
+    private var deleteConfirmMessage: String {
+        model.deleteNeedsUnrestrictedConfirmation(premisesID)
+            ? PremisesSectionModel.deleteLastConfirmMessage
+            : "Recognition will stop inside this place. You can add it again any time."
+    }
+
+    /// Route the delete through the model (the same path the swipe uses), then dismiss back to the list.
+    private func performDelete() {
+        Task {
+            await model.delete(premisesID: premisesID)
+            if model.mutationFailure == nil { dismiss() }
+        }
+    }
+
+    // MARK: - Location centring (item 12 — recentre on a late fix)
+
+    private var locationDenied: Bool { location.currentCoordinate == nil && pollTicks > 6 }
+
+    /// Recentre the camera on the first live fix and slide the starter rectangle onto it — but only
+    /// while the shape is still the untouched starter (never stomp an edit). One-shot.
+    private func centreOnFixIfReady() {
+        guard !didCentreOnFix, !polygonEdited, let fix = location.currentCoordinate else { return }
+        didCentreOnFix = true
+        // Reposition the starter shape onto the fix (preserve its size by recomputing a fresh starter),
+        // and recentre the camera. If the admin had already edited, `polygonEdited` would have bailed us.
+        vertices = PremisesGeometry.vertices(of: PremisesGeometry.starterPolygon(around: fix, metres: 150))
+        withAnimation {
+            camera = .region(MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: fix.latitude, longitude: fix.longitude),
+                span: MKCoordinateSpan(latitudeDelta: 0.01, longitudeDelta: 0.01)))
+        }
+        commitPolygon()
+    }
+
+    // MARK: - Geometry edits (auto-commit through the model)
 
     private func removeVertex(at index: Int) {
         guard vertices.count > 3, vertices.indices.contains(index) else { return }
         vertices.remove(at: index)
+        if selectedCorner == index { selectedCorner = nil }
+        polygonEdited = true
         Haptics.tap()
         commitPolygon()
     }
@@ -276,26 +493,92 @@ struct PremisesEditorView: View {
     }
 }
 
-/// One monochrome draggable vertex handle: a small stroked primary dot (no colour). A long-press menu
-/// offers Remove (only when removing still leaves a valid polygon — at least 3 corners). The dot is
-/// counter-rotation-free (a circle reads the same in both orientations).
-private struct VertexHandle: View {
-    let canRemove: Bool
-    let onRemove: () -> Void
+/// The map layer choice for the editor (item 13). HYBRID is the default (pre-authorised: satellite +
+/// labels). `.standard` is the plain street map; `.imagery` is satellite without labels.
+enum MapLayer: String, CaseIterable, Identifiable {
+    case hybrid       // satellite imagery + place labels (default)
+    case satellite    // satellite imagery only
+    case standard     // plain street map
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .hybrid:    return "Hybrid"
+        case .satellite: return "Satellite"
+        case .standard:  return "Standard"
+        }
+    }
+
+    var style: MapStyle {
+        switch self {
+        case .hybrid:    return .hybrid(elevation: .flat)
+        case .satellite: return .imagery(elevation: .flat)
+        case .standard:  return .standard(elevation: .flat)
+        }
+    }
+}
+
+/// One monochrome draggable CORNER handle. A small stroked primary dot; when selected it grows a ring
+/// and shows an "x" delete control beside it (tap to remove, only when removing still leaves ≥3
+/// corners). The dot reads the same in both orientations (a circle is rotation-free).
+private struct CornerHandle: View {
+    let isSelected: Bool
+    let canDelete: Bool
+    let onTap: () -> Void
+    let onDelete: () -> Void
 
     var body: some View {
-        Circle()
-            .fill(Color(uiColor: .systemBackground))
-            .overlay(Circle().stroke(.primary, lineWidth: 2))
-            .frame(width: 20, height: 20)
-            .contentShape(Rectangle().size(width: 44, height: 44))   // generous touch target
-            .contextMenu {
-                if canRemove {
-                    Button("Remove this corner", role: .destructive) { onRemove() }
-                } else {
-                    Text("A place needs at least three corners")
+        ZStack {
+            Circle()
+                .fill(Color(uiColor: .systemBackground))
+                .overlay(Circle().stroke(.primary, lineWidth: isSelected ? 3 : 2))
+                .frame(width: isSelected ? 24 : 20, height: isSelected ? 24 : 20)
+                .contentShape(Rectangle().size(width: 44, height: 44))   // generous touch target
+                .onTapGesture { onTap() }
+            // The "x" delete control sits up-and-right of a selected corner; inert below the 3-corner
+            // floor (a place needs at least a triangle).
+            if isSelected && canDelete {
+                Button {
+                    onDelete()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(Color(uiColor: .systemBackground), .primary)
                 }
+                .buttonStyle(.plain)
+                .offset(x: 22, y: -22)
             }
+        }
+    }
+}
+
+/// The "+" handle at an edge midpoint (item 16d). Dragging it births a corner there. A small stroked
+/// primary circle with a plus glyph, dimmer than a corner so the corners read as the primary handles.
+private struct EdgeAddHandle: View {
+    var body: some View {
+        Image(systemName: "plus.circle.fill")
+            .font(.body)
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(.primary, Color(uiColor: .systemBackground))
+            .opacity(0.7)
+            .frame(width: 28, height: 28)
+            .contentShape(Rectangle().size(width: 44, height: 44))
+    }
+}
+
+/// The centre move-handle (item 16e): drag to move the whole boundary. A monochrome move glyph, set
+/// apart from the corner dots so it reads as "move everything", not "a corner".
+private struct CentreMoveHandle: View {
+    var body: some View {
+        Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.primary)
+            .padding(6)
+            .background(Circle().fill(Color(uiColor: .systemBackground)).opacity(0.9))
+            .overlay(Circle().stroke(.primary, lineWidth: 1.5))
+            .contentShape(Rectangle().size(width: 44, height: 44))
     }
 }
 
