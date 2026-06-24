@@ -644,6 +644,17 @@ final class ApiClient {
         try await callTable("get_pending_approvals", params: FetchClickParams(clickID: clickID))
     }
 
+    /// The SERVER-BLIND owed-approval counts per Click the caller ADMINS (drill-down notifications
+    /// design §5.2). No params: the caller is the authenticated session, and the RPC restricts rows to
+    /// Clicks where the caller `is_admin`. Returns ONE row per admin Click carrying its `pending_admits`
+    /// + `pending_approvals` counts — NUMBERS ONLY, never a name, person id, or biometric. The names
+    /// behind the counts are decrypted on-device later, during the drill-down (`list_pending_members` /
+    /// `get_pending_approvals`), not here. The client sums the rows for the My Clicks button's total badge
+    /// and keeps the per-Click breakdown to badge each admin Click. A no-parameter table-returning RPC.
+    func myActionableCounts() async throws -> [ActionableCountRow] {
+        try await callTableNoParams("my_actionable_counts")
+    }
+
     /// Approve many opt-ins in one batch (all must be in Clicks the caller admins; a
     /// foreign one aborts the whole batch). Returns the count approved.
     @discardableResult
@@ -773,6 +784,18 @@ protocol ClicksReadApi: Sendable {
 }
 
 extension ApiClient: ClicksReadApi {}
+
+// MARK: - ActionableCountsApi seam (drill-down notifications design §5.2)
+
+/// The narrow read surface the My Clicks hub depends on for the owed-approval badges — exactly the one
+/// server-blind family-8 read (`my_actionable_counts`) that returns per-admin-Click pending counts — so
+/// the hub model is unit-testable with a fake instead of a live `SupabaseClient` (mirrors
+/// `ClicksReadApi`). `ApiClient` already implements `myActionableCounts`, so the conformance adds nothing.
+protocol ActionableCountsApi: Sendable {
+    func myActionableCounts() async throws -> [ActionableCountRow]
+}
+
+extension ApiClient: ActionableCountsApi {}
 
 // MARK: - ClickNameWriteApi seam (migration 0024 — legacy Click-name member backfill)
 
