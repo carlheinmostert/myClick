@@ -25,6 +25,7 @@ export type Database = {
           auth_ref: string
           closed_at: string | null
           created_at: string
+          display_name_ciphertext: string | null
           id: string
           identity_public_key: string | null
           licence_state: string | null
@@ -34,7 +35,8 @@ export type Database = {
           auth_ref: string
           closed_at?: string | null
           created_at?: string
-          id?: string
+          display_name_ciphertext?: string | null
+          id: string
           identity_public_key?: string | null
           licence_state?: string | null
         }
@@ -43,6 +45,7 @@ export type Database = {
           auth_ref?: string
           closed_at?: string | null
           created_at?: string
+          display_name_ciphertext?: string | null
           id?: string
           identity_public_key?: string | null
           licence_state?: string | null
@@ -104,6 +107,8 @@ export type Database = {
           created_at: string
           id: string
           name: string
+          name_ciphertext: string | null
+          needs_rotation: boolean
         }
         Insert: {
           archived_at?: string | null
@@ -111,6 +116,8 @@ export type Database = {
           created_at?: string
           id?: string
           name: string
+          name_ciphertext?: string | null
+          needs_rotation?: boolean
         }
         Update: {
           archived_at?: string | null
@@ -118,6 +125,8 @@ export type Database = {
           created_at?: string
           id?: string
           name?: string
+          name_ciphertext?: string | null
+          needs_rotation?: boolean
         }
         Relationships: []
       }
@@ -302,6 +311,58 @@ export type Database = {
           },
         ]
       }
+      guardian_proposal: {
+        Row: {
+          created_at: string
+          id: string
+          person_id: string
+          proposed_account_id: string
+          proposed_by: string
+          resolved_at: string | null
+          state: Database["public"]["Enums"]["guardian_proposal_state"]
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          person_id: string
+          proposed_account_id: string
+          proposed_by: string
+          resolved_at?: string | null
+          state?: Database["public"]["Enums"]["guardian_proposal_state"]
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          person_id?: string
+          proposed_account_id?: string
+          proposed_by?: string
+          resolved_at?: string | null
+          state?: Database["public"]["Enums"]["guardian_proposal_state"]
+        }
+        Relationships: [
+          {
+            foreignKeyName: "guardian_proposal_person_id_fkey"
+            columns: ["person_id"]
+            isOneToOne: false
+            referencedRelation: "person"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "guardian_proposal_proposed_account_id_fkey"
+            columns: ["proposed_account_id"]
+            isOneToOne: false
+            referencedRelation: "account"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "guardian_proposal_proposed_by_fkey"
+            columns: ["proposed_by"]
+            isOneToOne: false
+            referencedRelation: "account"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       guardianship: {
         Row: {
           account_id: string
@@ -337,6 +398,119 @@ export type Database = {
             columns: ["person_id"]
             isOneToOne: false
             referencedRelation: "person"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      guardianship_request: {
+        Row: {
+          click_id: string
+          created_at: string
+          id: string
+          person_id: string
+          requester_account_id: string
+          resolved_at: string | null
+          resolved_by: string | null
+          state: Database["public"]["Enums"]["guardianship_request_state"]
+        }
+        Insert: {
+          click_id: string
+          created_at?: string
+          id?: string
+          person_id: string
+          requester_account_id: string
+          resolved_at?: string | null
+          resolved_by?: string | null
+          state?: Database["public"]["Enums"]["guardianship_request_state"]
+        }
+        Update: {
+          click_id?: string
+          created_at?: string
+          id?: string
+          person_id?: string
+          requester_account_id?: string
+          resolved_at?: string | null
+          resolved_by?: string | null
+          state?: Database["public"]["Enums"]["guardianship_request_state"]
+        }
+        Relationships: [
+          {
+            foreignKeyName: "guardianship_request_click_id_fkey"
+            columns: ["click_id"]
+            isOneToOne: false
+            referencedRelation: "click"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "guardianship_request_person_id_fkey"
+            columns: ["person_id"]
+            isOneToOne: false
+            referencedRelation: "person"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "guardianship_request_requester_account_id_fkey"
+            columns: ["requester_account_id"]
+            isOneToOne: false
+            referencedRelation: "account"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "guardianship_request_resolved_by_fkey"
+            columns: ["resolved_by"]
+            isOneToOne: false
+            referencedRelation: "account"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      invite: {
+        Row: {
+          click_id: string
+          created_at: string
+          created_by: string
+          expiry: string
+          id: string
+          inviter_name_ciphertext: string | null
+          max_uses: number | null
+          revoked_at: string | null
+          used_count: number
+        }
+        Insert: {
+          click_id: string
+          created_at?: string
+          created_by: string
+          expiry: string
+          id?: string
+          inviter_name_ciphertext?: string | null
+          max_uses?: number | null
+          revoked_at?: string | null
+          used_count?: number
+        }
+        Update: {
+          click_id?: string
+          created_at?: string
+          created_by?: string
+          expiry?: string
+          id?: string
+          inviter_name_ciphertext?: string | null
+          max_uses?: number | null
+          revoked_at?: string | null
+          used_count?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "invite_click_id_fkey"
+            columns: ["click_id"]
+            isOneToOne: false
+            referencedRelation: "click"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "invite_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "account"
             referencedColumns: ["id"]
           },
         ]
@@ -398,6 +572,9 @@ export type Database = {
           created_at: string
           id: string
           is_admin: boolean
+          member_name_ciphertext: string | null
+          member_name_version: number | null
+          pending_name_ciphertext: string | null
           state: Database["public"]["Enums"]["membership_state"]
         }
         Insert: {
@@ -407,6 +584,9 @@ export type Database = {
           created_at?: string
           id?: string
           is_admin?: boolean
+          member_name_ciphertext?: string | null
+          member_name_version?: number | null
+          pending_name_ciphertext?: string | null
           state?: Database["public"]["Enums"]["membership_state"]
         }
         Update: {
@@ -416,6 +596,9 @@ export type Database = {
           created_at?: string
           id?: string
           is_admin?: boolean
+          member_name_ciphertext?: string | null
+          member_name_version?: number | null
+          pending_name_ciphertext?: string | null
           state?: Database["public"]["Enums"]["membership_state"]
         }
         Relationships: [
@@ -483,22 +666,28 @@ export type Database = {
       person: {
         Row: {
           age_band: Database["public"]["Enums"]["age_band"]
+          age_band_ciphertext: string | null
           created_at: string
           display_name: string
+          display_name_ciphertext: string | null
           id: string
           is_self: boolean
         }
         Insert: {
           age_band?: Database["public"]["Enums"]["age_band"]
+          age_band_ciphertext?: string | null
           created_at?: string
           display_name: string
+          display_name_ciphertext?: string | null
           id?: string
           is_self?: boolean
         }
         Update: {
           age_band?: Database["public"]["Enums"]["age_band"]
+          age_band_ciphertext?: string | null
           created_at?: string
           display_name?: string
+          display_name_ciphertext?: string | null
           id?: string
           is_self?: boolean
         }
@@ -610,6 +799,10 @@ export type Database = {
       }
       accept_capture: { Args: { p_click_id: string }; Returns: undefined }
       accept_guardian: { Args: { p_person_id: string }; Returns: undefined }
+      accept_guardianship_request: {
+        Args: { p_request_id: string }
+        Returns: undefined
+      }
       accept_licence: { Args: { p_licence_id: string }; Returns: undefined }
       add_event_premises: {
         Args: {
@@ -625,6 +818,10 @@ export type Database = {
       add_premises: {
         Args: { p_click_id: string; p_label: string; p_polygon: Json }
         Returns: string
+      }
+      admit_member: {
+        Args: { p_account_id: string; p_click_id: string }
+        Returns: undefined
       }
       approve_optin: { Args: { p_optin_id: string }; Returns: undefined }
       archive_click: { Args: { p_click_id: string }; Returns: undefined }
@@ -645,23 +842,32 @@ export type Database = {
       create_click: {
         Args: {
           p_category: Database["public"]["Enums"]["click_category"]
-          p_name: string
+          p_name_ciphertext: string
         }
         Returns: string
       }
       create_invite: {
-        Args: { p_click_id: string; p_expiry?: string }
+        Args: {
+          p_click_id: string
+          p_expiry?: string
+          p_inviter_name_ciphertext?: string
+        }
         Returns: string
       }
       create_person: {
         Args: {
-          p_age_band?: Database["public"]["Enums"]["age_band"]
-          p_display_name: string
+          p_age_band_ciphertext?: string
+          p_display_name_ciphertext: string
+          p_id: string
           p_is_self?: boolean
         }
         Returns: string
       }
       current_account_id: { Args: never; Returns: string }
+      decline_guardianship_request: {
+        Args: { p_request_id: string }
+        Returns: undefined
+      }
       delete_click: { Args: { p_click_id: string }; Returns: undefined }
       delete_premises: { Args: { p_premises_id: string }; Returns: undefined }
       distribute_group_key: {
@@ -671,10 +877,6 @@ export type Database = {
       event_exclude_person: {
         Args: { p_person_id: string; p_premises_id: string }
         Returns: undefined
-      }
-      export_click_consent_csv: {
-        Args: { p_click_id: string }
-        Returns: string
       }
       export_my_data: { Args: never; Returns: Json }
       extend_event: {
@@ -702,6 +904,22 @@ export type Database = {
           wrapped_group_key: string
         }[]
       }
+      fetch_my_person_vault_wrap: {
+        Args: { p_person_id: string }
+        Returns: string
+      }
+      fetch_my_persons: {
+        Args: never
+        Returns: {
+          age_band_ciphertext: string
+          age_band_legacy: Database["public"]["Enums"]["age_band"]
+          age_band_needs_backfill: boolean
+          display_name_ciphertext: string
+          is_self: boolean
+          name_needs_backfill: boolean
+          person_id: string
+        }[]
+      }
       fetch_roster_ciphertext: {
         Args: { p_click_id: string }
         Returns: {
@@ -713,15 +931,28 @@ export type Database = {
           wrapped_content_key: string
         }[]
       }
+      fetch_rotation_reseal_inputs: {
+        Args: { p_click_id: string }
+        Returns: {
+          account_id: string
+          click_name_ciphertext: string
+          identity_public_key: string
+          member_name_ciphertext: string
+          member_name_version: number
+        }[]
+      }
       get_pending_approvals: {
         Args: { p_click_id: string }
         Returns: {
           consent_ref: string
-          display_name: string
+          display_name_ciphertext: string
+          group_key_version_id: string
+          name_needs_backfill: boolean
           opted_in_at: string
           optin_id: string
           outlier_flag: boolean
           person_id: string
+          wrapped_content_key: string
         }[]
       }
       handover_person: {
@@ -736,6 +967,86 @@ export type Database = {
       is_self: { Args: { p_account_id: string }; Returns: boolean }
       join_click: { Args: { p_invite_token: string }; Returns: string }
       leave_click: { Args: { p_click_id: string }; Returns: undefined }
+      list_click_members: {
+        Args: { p_click_id: string }
+        Returns: {
+          account_id: string
+          can_capture: boolean
+          is_admin: boolean
+          member_name_ciphertext: string
+          member_name_version: number
+        }[]
+      }
+      list_click_recognised_people: {
+        Args: { p_click_id: string }
+        Returns: {
+          display_name_ciphertext: string
+          group_key_version_id: string
+          name_needs_backfill: boolean
+          opted_in_at: string
+          person_id: string
+          wrapped_content_key: string
+        }[]
+      }
+      list_guardianship_requests_for_me: {
+        Args: never
+        Returns: {
+          click_id: string
+          created_at: string
+          person_id: string
+          request_id: string
+          requester_account_id: string
+        }[]
+      }
+      list_my_clicks: {
+        Args: never
+        Returns: {
+          can_capture: boolean
+          category: Database["public"]["Enums"]["click_category"]
+          click_id: string
+          is_admin: boolean
+          member_count: number
+          name_ciphertext: string
+          name_needs_backfill: boolean
+          name_plaintext_for_backfill: string
+          state: Database["public"]["Enums"]["membership_state"]
+        }[]
+      }
+      list_my_people_click_exposure: {
+        Args: never
+        Returns: {
+          click_category: Database["public"]["Enums"]["click_category"]
+          click_id: string
+          click_name_ciphertext: string
+          click_name_needs_backfill: boolean
+          click_name_placeholder: string
+          i_admin: boolean
+          name_needs_backfill: boolean
+          optin_state: Database["public"]["Enums"]["optin_state"]
+          person_id: string
+          person_name_ciphertext: string
+        }[]
+      }
+      list_my_premises: {
+        Args: never
+        Returns: {
+          click_id: string
+          end_at: string
+          id: string
+          kind: Database["public"]["Enums"]["premises_kind"]
+          label: string
+          polygon: Json
+          start_at: string
+        }[]
+      }
+      list_pending_members: {
+        Args: { p_click_id: string }
+        Returns: {
+          account_id: string
+          joined_at: string
+          pending_name_ciphertext: string
+        }[]
+      }
       opt_in_person: {
         Args: {
           p_click_id: string
@@ -748,6 +1059,17 @@ export type Database = {
         Args: { p_click_id: string; p_person_id: string }
         Returns: undefined
       }
+      peek_invite: {
+        Args: { p_invite_token: string }
+        Returns: {
+          click_category: Database["public"]["Enums"]["click_category"]
+          click_id: string
+          click_name_placeholder: string
+          inviter_identity_pubkey: string
+          inviter_name_ciphertext: string
+          member_count: number
+        }[]
+      }
       propose_capture: {
         Args: {
           p_account_id: string
@@ -757,7 +1079,7 @@ export type Database = {
         Returns: undefined
       }
       propose_guardian: {
-        Args: { p_account_id: string; p_person_id: string }
+        Args: { p_person_id: string; p_proposed_account_id: string }
         Returns: undefined
       }
       publish_identity_key: { Args: { p_pubkey: string }; Returns: undefined }
@@ -774,13 +1096,24 @@ export type Database = {
         Args: { p_account_id: string; p_click_id: string }
         Returns: undefined
       }
+      request_guardianship: {
+        Args: { p_click_id: string; p_person_id: string }
+        Returns: string
+      }
+      revoke_guardian_proposal: {
+        Args: { p_person_id: string; p_proposed_account_id: string }
+        Returns: undefined
+      }
+      revoke_invite: { Args: { p_invite_token: string }; Returns: undefined }
       revoke_licence: { Args: { p_licence_id: string }; Returns: undefined }
       rotate_group_key: {
         Args: {
           p_click_id: string
           p_expected_version: number
           p_member_wraps: Json
+          p_name_reseals?: Json
           p_new_version: number
+          p_removed_account_id?: string
           p_rewrapped_content_keys?: Json
         }
         Returns: string
@@ -791,6 +1124,18 @@ export type Database = {
       }
       set_biometric_pause: {
         Args: { p_person_id: string; p_reason?: string }
+        Returns: undefined
+      }
+      set_member_name: {
+        Args: { p_click_id: string; p_name_ciphertext_b64: string }
+        Returns: undefined
+      }
+      set_my_display_name: {
+        Args: { p_name_ciphertext_b64: string }
+        Returns: undefined
+      }
+      set_pending_name: {
+        Args: { p_invite_token: string; p_name_ciphertext_b64: string }
         Returns: undefined
       }
       store_embedding: {
@@ -821,14 +1166,14 @@ export type Database = {
         Args: {
           p_category?: Database["public"]["Enums"]["click_category"]
           p_click_id: string
-          p_name?: string
+          p_name_ciphertext?: string
         }
         Returns: undefined
       }
       update_person: {
         Args: {
-          p_age_band?: Database["public"]["Enums"]["age_band"]
-          p_display_name?: string
+          p_age_band_ciphertext?: string
+          p_display_name_ciphertext?: string
           p_person_id: string
         }
         Returns: undefined
@@ -842,6 +1187,8 @@ export type Database = {
       age_band: "unknown" | "infant" | "child" | "teen" | "adult"
       auth_provider: "email"
       click_category: "family" | "school" | "peer"
+      guardian_proposal_state: "pending" | "accepted" | "revoked"
+      guardianship_request_state: "pending" | "accepted" | "declined"
       guardianship_role: "primary" | "co"
       licence_kind: "free_personal" | "paid"
       membership_state: "pending" | "active" | "left" | "removed"
@@ -979,6 +1326,8 @@ export const Constants = {
       age_band: ["unknown", "infant", "child", "teen", "adult"],
       auth_provider: ["email"],
       click_category: ["family", "school", "peer"],
+      guardian_proposal_state: ["pending", "accepted", "revoked"],
+      guardianship_request_state: ["pending", "accepted", "declined"],
       guardianship_role: ["primary", "co"],
       licence_kind: ["free_personal", "paid"],
       membership_state: ["pending", "active", "left", "removed"],

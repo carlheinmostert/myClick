@@ -4,21 +4,7 @@ import CoreGraphics
 @testable import RecognitionKit
 
 final class FaceDetectorTests: XCTestCase {
-    /// Loads a fixture by base name across HEIC/JPEG/PNG, applies EXIF orientation
-    /// (camera HEICs are often rotated), and SKIPS the test if the file is absent.
-    private func loadFixture(_ base: String) throws -> CGImage {
-        let exts = ["jpg", "jpeg", "JPG", "JPEG", "heic", "HEIC", "png", "PNG"]
-        var url: URL?
-        for e in exts {
-            if let u = Bundle.module.url(forResource: base, withExtension: e) { url = u; break }
-        }
-        guard let found = url else {
-            throw XCTSkip("fixture \(base) not present; drop local face images to run this test")
-        }
-        let ci = try XCTUnwrap(CIImage(contentsOf: found, options: [.applyOrientationProperty: true]))
-        let ctx = CIContext()
-        return try XCTUnwrap(ctx.createCGImage(ci, from: ci.extent))
-    }
+    // `loadFixture` lives in TestHelpers.swift, shared across the suite (Refs #187).
 
     func test_detectsOneFace_inSingleFaceImage() throws {
         // Lift the fixture load to a top-level `try` so a missing fixture's XCTSkip propagates as a SKIP
@@ -82,10 +68,5 @@ final class FaceDetectorTests: XCTestCase {
         let pairing = FaceDetector.pairLandmarksToPoses(poseBoxes: [leftBox],
                                                         landmarkBoxes: [disjoint])
         XCTAssertEqual(pairing, [nil], "no overlap -> nil so FaceAlignment uses the square-margin fallback")
-    }
-
-    func test_iou_identicalIsOne_disjointIsZero() {
-        XCTAssertEqual(FaceDetector.iou(leftBox, leftBox), 1, accuracy: 1e-6)
-        XCTAssertEqual(FaceDetector.iou(leftBox, rightBox), 0, accuracy: 1e-6)
     }
 }

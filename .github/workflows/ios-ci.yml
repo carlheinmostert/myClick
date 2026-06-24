@@ -1,9 +1,20 @@
 name: iOS CI
 
+# NOTE: no workflow-level `paths:` filter. Branch protection requires the check
+# "Build & test (iOS simulator)" below, and a required check only satisfies the
+# gate when the workflow actually RUNS — a path-filtered workflow that never
+# triggers on a non-iOS PR leaves the check stuck "Expected", permanently
+# BLOCKING SQL/backend-only PRs (#419, which stranded #391 and PR #418). So this
+# workflow now triggers on EVERY pull_request, and a change-detection step inside
+# the single job decides whether to run the heavy build+test (iOS files changed)
+# or to complete green immediately (no iOS files changed). The check always
+# reports under the same name, so non-iOS PRs are unblocked natively with no
+# branch-protection change. The dedicated SQL/pgTAP gate for supabase/** is a
+# separate, future workflow blocked on Docker availability on the runner — see
+# #419 (this is its A-core half) and the follow-up #429.
 on:
   pull_request:
     branches: [staging, main]
-    paths: ['ios/**', '.github/workflows/ios-ci.yml']
   push:
     branches: [staging]
     paths: ['ios/**', '.github/workflows/ios-ci.yml']
@@ -14,6 +25,8 @@ concurrency:
 
 jobs:
   build-test:
+    # IMPORTANT: this exact name is the required status check in branch protection.
+    # Do NOT rename it — GitHub matches required checks by this string.
     name: Build & test (iOS simulator)
     # Self-hosted runner (chm-mac-mini): GitHub-hosted macOS minutes bill at 10x and
     # exhausted the account allowance (2026-06-11). The Mac mini runs the default
@@ -22,21 +35,60 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Need the base branch to diff against for change detection.
+          fetch-depth: 0
+
+      - name: Detect whether iOS files changed
+        id: detect
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+            head="${{ github.event.pull_request.head.sha }}"
+          else
+            # push event (already path-filtered to ios/** + this workflow, so this
+            # path only runs when iOS files changed); diff against the previous commit.
+            base="${{ github.event.before }}"
+            head="${{ github.sha }}"
+          fi
+          # If base is missing/empty (e.g. a brand-new branch with no merge base),
+          # fail safe by treating it as an iOS change so the full gate runs.
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "Base sha unavailable; running the full iOS gate to be safe."
+            echo "ios_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only "$base" "$head")"
+          echo "Changed files:"
+          echo "$changed"
+          if echo "$changed" | grep -qE '^(ios/|\.github/workflows/ios-ci\.yml$)'; then
+            echo "iOS-relevant files changed -> running the full build + test gate."
+            echo "ios_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No iOS-relevant files changed -> skipping the heavy build, reporting green."
+            echo "ios_changed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Show Xcode version
+        if: steps.detect.outputs.ios_changed == 'true'
         run: xcodebuild -version
 
       - name: Ensure XcodeGen
+        if: steps.detect.outputs.ios_changed == 'true'
         run: command -v xcodegen >/dev/null || brew install xcodegen
 
       - name: Generate Xcode project
+        if: steps.detect.outputs.ios_changed == 'true'
         working-directory: ios
         run: xcodegen generate
 
       - name: Show available simulators
+        if: steps.detect.outputs.ios_changed == 'true'
         run: xcrun simctl list devices available | grep -E 'iPhone' || true
 
       - name: Build and test
+        if: steps.detect.outputs.ios_changed == 'true'
         working-directory: ios
         run: |
           set -o pipefail
@@ -59,9 +111,15 @@ jobs:
             CODE_SIGN_ENTITLEMENTS="$PWD/CI/Tests.entitlements"
 
       - name: Upload result bundle
-        if: ${{ always() }}
+        if: ${{ always() && steps.detect.outputs.ios_changed == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: TestResults
           path: ios/TestResults.xcresult
           if-no-files-found: ignore
+
+      - name: No iOS changes — gate satisfied
+        if: steps.detect.outputs.ios_changed == 'false'
+        run: |
+          echo "No ios/** changes in this PR; the iOS build+test gate is not applicable."
+          echo "Reporting success so branch protection is satisfied (SQL/pgTAP gate tracked separately)."

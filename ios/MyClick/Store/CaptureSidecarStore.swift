@@ -33,9 +33,13 @@ protocol CaptureSidecarStoring {
     /// affordance without decrypting anything).
     func hasSidecar(forCaptureID id: UUID) -> Bool
     /// Crypto-shred the sidecars for these capture ids: destroy each wrapped content key (journal
-    /// removal), then delete the now-unrecoverable blob. Idempotent — unknown ids are skipped silently
-    /// (they have nothing to shred); real failures are logged loudly, never swallowed silently.
-    func shred(captureIDs: Set<UUID>)
+    /// removal), then delete the now-unrecoverable blob, then VERIFY the bytes are actually gone.
+    /// Idempotent — unknown ids are skipped silently (they have nothing to shred). FAILS LOUD: if the
+    /// journal save fails, a blob delete throws, or any doomed blob is still present after deletion,
+    /// this THROWS `StoreError.shredIncomplete` rather than returning success — so a face crop that was
+    /// not actually destroyed surfaces as a failed operation, never a silent success (ADR-0007 /
+    /// issue #267, fail closed). The caller treats a throw as a failed mutation.
+    func shred(captureIDs: Set<UUID>) throws
     /// Launch-time reconciliation (the ADR-0005/0006 journal pattern): shred every sidecar whose
     /// capture id is NOT in the live roster (orphans from an abandoned enrolment session or an
     /// interrupted shred), prune journal records whose blob vanished, and delete stray blob files with
@@ -195,13 +199,15 @@ final class CaptureSidecarStore: CaptureSidecarStoring {
         return ((try? loadJournal()) ?? []).contains { $0.id == id }
     }
 
-    func shred(captureIDs: Set<UUID>) {
+    func shred(captureIDs: Set<UUID>) throws {
         guard !captureIDs.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
         let records: [SidecarRecord]
         do { records = try loadJournal() } catch {
+            // The journal is the keystore: if we cannot read it we cannot confirm a single key was
+            // destroyed, so a shred we cannot prove must FAIL, not silently return success.
             Self.log.error("sidecar shred could not read the journal: \(error.localizedDescription, privacy: .public)")
-            return
+            throw error
         }
         let doomed = records.filter { captureIDs.contains($0.id) }
         guard !doomed.isEmpty else { return }   // nothing to shred for these ids (idempotent)
@@ -214,7 +220,18 @@ final class CaptureSidecarStore: CaptureSidecarStoring {
                 try blobs.delete(name: record.blob)
             }
         } catch {
+            // A throw here means the bytes may still be on disk WITH a recoverable record (if the
+            // journal save threw) — report it loudly as a failed shred rather than swallowing it.
             Self.log.error("sidecar shred failed for \(doomed.count, privacy: .public) capture(s): \(error.localizedDescription, privacy: .public)")
+            throw StoreError.shredIncomplete(doomed.map(\.id))
+        }
+        // VERIFY the bytes are actually gone — a non-throwing delete that nonetheless left the file
+        // present (the silent-failure mode #267 names) must still surface as a failed shred. Fail
+        // closed: any doomed blob still on disk is an unshredded face crop.
+        let stillPresent = doomed.filter { blobs.exists(name: $0.blob) }
+        guard stillPresent.isEmpty else {
+            Self.log.error("sidecar shred left \(stillPresent.count, privacy: .public) blob(s) on disk after delete; failing loud")
+            throw StoreError.shredIncomplete(stillPresent.map(\.id))
         }
     }
 

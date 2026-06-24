@@ -90,9 +90,12 @@ struct FloatingToolPill: View {
 
     /// THE DRILL-IN HANDLE state (viewfinder leading slot, part 2). nil on every Light Table surface (those
     /// drill OUT, not in). When present the bar's leading slot becomes the Light-Table entry handle — the
-    /// obscured last-shot thumbnail, an INLINE photo count, and a determinate processing ring — and a tap runs
-    /// `onOpen` (the same warm-up cross-dissolve the old corner reviewPill triggered). The handle PAINTS only
-    /// when there is something to review (`hasContent`); otherwise the leading slot is empty at the viewfinder.
+    /// obscured last-introduced thumbnail, an INLINE photo count, and a determinate processing ring — and a tap
+    /// runs `onOpen` (the same warm-up cross-dissolve the old corner reviewPill triggered). On the viewfinder
+    /// the handle is ALWAYS visible (#329): it sets `alwaysVisible`, so the Light Table icon is discoverable
+    /// even with an empty table (the default Light Table glyph, no count), and previews state at a glance once
+    /// photos arrive (count + last-photo thumbnail). A caller that does NOT opt into `alwaysVisible` keeps the
+    /// old behaviour — the slot is empty until there is something to review.
     var inHandle: InHandle? = nil
 
     /// THE DRILL-OUT HANDLE (Light Table surfaces, part 3). nil on the viewfinder (which drills in, above). When
@@ -126,9 +129,19 @@ struct FloatingToolPill: View {
         let isProcessing: Bool
         /// Open the Light Table (the warm-up cross-dissolve). Run on a tap of the handle.
         let onOpen: () -> Void
-        /// The handle paints only when there is SOMETHING to review — a worn thumbnail, an on-table count, or a
-        /// batch still processing. Otherwise the viewfinder's leading slot is empty (no stray entry handle).
-        var hasContent: Bool { thumbnail != nil || count > 0 || isProcessing }
+        /// ALWAYS PAINT the handle, even with an empty table (#329). The Light Table icon is a first-class,
+        /// always-discoverable affordance on the viewfinder: present before any photo exists so the entry point
+        /// (and the import / empty-state CTAs behind it) is always one tap away, and a glance reads the table's
+        /// state at a glance once photos arrive (count + last-photo thumbnail). When true the handle always
+        /// paints — empty it shows the neutral Light Table glyph (the `rectangle.stack` disc, no count badge);
+        /// non-empty it shows the last-introduced obscured thumbnail + the on-table count. Default false
+        /// preserves the old "no stray entry handle when there's nothing to review" behaviour for any caller
+        /// that doesn't opt in (e.g. a future surface that should hide the handle when idle).
+        var alwaysVisible: Bool = false
+        /// The handle paints when it is set ALWAYS-VISIBLE (#329 — the viewfinder case), OR when there is
+        /// SOMETHING to review (a worn thumbnail, an on-table count, or a batch still processing). Otherwise the
+        /// leading slot is empty (no stray entry handle).
+        var hasContent: Bool { alwaysVisible || thumbnail != nil || count > 0 || isProcessing }
     }
 
     /// THE DRILL-OUT HANDLE inputs (part 3) — the single consistent back button on the Light Table surfaces.
@@ -536,10 +549,13 @@ private struct InHandleView: View {
                             .resizable()
                             .scaledToFill()
                     } else {
+                        // EMPTY LIGHT TABLE (#329) — the default, always-visible Light Table glyph: a stack of
+                        // negatives on a neutral dark disc, so the affordance reads as "the Light Table" before
+                        // any photo exists. No count badge is drawn at 0 (see the `count > 0` gate below).
                         ZStack {
                             Color.black.opacity(0.55)
-                            Image(systemName: "photo.stack")
-                                .font(.system(size: size * 0.4, weight: .medium))
+                            Image(systemName: "rectangle.stack")
+                                .font(.system(size: size * 0.42, weight: .medium))
                                 .foregroundStyle(.white)
                         }
                     }

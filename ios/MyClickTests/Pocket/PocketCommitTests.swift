@@ -4,11 +4,13 @@ import CoreGraphics
 
 private final class SpySaver: PhotoSaving {
     var saved: [CGImage] = []
+    private(set) var lastStamp: ProvenanceStamp?
     var failAfter: Int? = nil      // throw once this many saves have succeeded
     struct Boom: Error {}
-    func save(_ image: CGImage) async throws {
+    func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws {
         if let n = failAfter, saved.count >= n { throw Boom() }
         saved.append(image)
+        lastStamp = stamp
     }
 }
 
@@ -46,6 +48,26 @@ final class PocketCommitTests: XCTestCase {
         let remaining = try s.loadAll()
         XCTAssertEqual(remaining.count, 1)                   // the undecided one stays
         XCTAssertEqual(remaining.first?.state, .undecided)
+    }
+
+    func test_commit_buildsStampFromRecord_andHandsItToTheSaver() async throws {
+        let s = try store()
+        // Seal an import record with one matched-kept face and one hidden face, under one Click.
+        let click = UUID()
+        let kept = ReviewFace(rect: CGRect(x: 0, y: 0, width: 2, height: 2), isMatch: true, isHidden: false)
+        let hidden = ReviewFace(rect: CGRect(x: 2, y: 2, width: 2, height: 2), isMatch: false, isHidden: true)
+        let id = try s.putUndecided(original: solid(1), render: solid(2),
+                                    faces: [kept, hidden].map(FaceBridge.record),
+                                    mode: "i", clickRefs: [click])
+        try s.stamp(id)
+
+        let saver = SpySaver()
+        try await s.commit(using: saver)
+        let stamp = try XCTUnwrap(saver.lastStamp, "commit must build a stamp and hand it to the saver")
+        XCTAssertEqual(stamp.mode, .import)
+        XCTAssertEqual(stamp.clickIDs, [click])
+        XCTAssertEqual(stamp.kept, 1)
+        XCTAssertEqual(stamp.obscured, 1)
     }
 
     func test_commit_isIdempotent_afterInterruption() async throws {

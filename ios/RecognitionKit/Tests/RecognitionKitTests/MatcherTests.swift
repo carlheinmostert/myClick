@@ -2,8 +2,10 @@ import XCTest
 @testable import RecognitionKit
 
 final class MatcherTests: XCTestCase {
+    // Test helpers build statically-correct 512-d arrays, so `try!` on the throwing
+    // init (#297) can never trip here; a mis-sized test array *should* crash loudly.
     private func emb(_ seed: Float) -> Embedding {
-        Embedding(values: (0..<512).map { sin(Float($0) * 0.01 + seed) })
+        try! Embedding(values: (0..<512).map { sin(Float($0) * 0.01 + seed) })
     }
 
     private func cap(_ seed: Float) -> QualityCapture {
@@ -55,7 +57,7 @@ final class MatcherTests: XCTestCase {
 
     private func probeE0() -> Embedding {
         var v = [Float](repeating: 0, count: 512); v[0] = 1
-        return Embedding(values: v)
+        return try! Embedding(values: v)
     }
 
     /// A template whose cosine similarity to `probeE0()` is exactly `c` (for 0 <= c <= 1).
@@ -63,7 +65,7 @@ final class MatcherTests: XCTestCase {
         var v = [Float](repeating: 0, count: 512)
         v[0] = c
         v[1] = (1 - c * c).squareRoot()
-        return Embedding(values: v)
+        return try! Embedding(values: v)
     }
 
     private func person(_ name: String, cosine c: Float) -> EnrolledPerson {

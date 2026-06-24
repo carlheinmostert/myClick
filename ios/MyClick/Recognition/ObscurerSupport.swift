@@ -2,8 +2,30 @@ import CoreImage
 import CoreGraphics
 import Foundation
 
-/// Shared infrastructure for the three obscurers (`FaceObscurer`, `EllipseObscurer`,
-/// `SegmentationObscurer`). Kept in one place so the resource and the duplicated math live together.
+/// Shared infrastructure for the two live obscurers (`EllipseObscurer` — the live viewfinder path —
+/// and `SegmentationObscurer` — the capture/save path). Kept in one place so the resource and the
+/// duplicated math live together.
+
+/// The obscure contract every obscurer conforms to: blur the given face regions (top-left pixel
+/// coords) and return a new image. Everything outside the boxes is preserved byte-for-byte. An empty
+/// box set returns the input unchanged. Fail-closed is the caller's responsibility (it passes every
+/// box it could not positively confirm as a match).
+protocol ImageObscuring {
+    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage?
+}
+
+/// Create an 8-bit premultiplied-last RGBA bitmap `CGContext` for `width`x`height` in the given
+/// colour space. This is the one CPU-bitmap-context recipe the obscure path uses in two places —
+/// `MaskCanvas.black` (opaque black mask base) and `cpuBackedCopy` (heap-backed render copy) — so the
+/// pixel format (`bitsPerComponent: 8`, `bytesPerRow: 0` auto-stride, `premultipliedLast`) lives here
+/// once. The colour space is the caller's choice and stays at the call site (mask base uses device
+/// RGB; the copy prefers the source image's space), so unifying the constructor changes no output bytes.
+/// Returns nil if the context can't be built — callers decide how to fail.
+func makeBitmapContext(width w: Int, height h: Int, space: CGColorSpace) -> CGContext? {
+    guard w > 0, h > 0 else { return nil }
+    return CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                     space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+}
 
 /// One `CIContext` reused by every obscurer. Apple recommends creating a `CIContext` once and
 /// reusing it — three separate instances (one per obscurer) miss GPU-resource sharing for no benefit.
@@ -51,13 +73,8 @@ func renderObscured(_ ci: CIImage, from rect: CGRect) -> CGImage? {
 func cpuBackedCopy(_ image: CGImage) -> CGImage {
     let w = image.width, h = image.height
     let space = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
-    guard w > 0, h > 0,
-          let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                              space: space,
-                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-            ?? CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                         space: CGColorSpaceCreateDeviceRGB(),
-                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    guard let ctx = makeBitmapContext(width: w, height: h, space: space)
+            ?? makeBitmapContext(width: w, height: h, space: CGColorSpaceCreateDeviceRGB())
     else { return image }
     ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
     return ctx.makeImage() ?? image

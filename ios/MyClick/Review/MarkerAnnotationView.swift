@@ -113,7 +113,7 @@ final class MarkerAnnotationView: UIView {
         clipsToBounds = false
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    required init?(coder: NSCoder) { assertionFailure("init(coder:) is not supported"); return nil }
 
     // MARK: data in (from SwiftUI)
 
@@ -482,7 +482,7 @@ final class CaptionPill: UIView {
         addSubview(label)
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    required init?(coder: NSCoder) { assertionFailure("init(coder:) is not supported"); return nil }
 
     func setText(_ text: String) {
         guard label.text != text else { return }

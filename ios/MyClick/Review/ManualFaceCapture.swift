@@ -111,7 +111,7 @@ struct ManualFaceCapture {
             return ManualFaceCapture.clamp(hit, into: imageSize)
         }
         let near = mapped
-            .map { (rect: $0, d: distance(from: imagePoint, to: CGPoint(x: $0.midX, y: $0.midY))) }
+            .map { (rect: $0, d: imagePoint.distance(to: CGPoint(x: $0.midX, y: $0.midY))) }
             .filter { $0.d <= max($0.rect.width, $0.rect.height) }   // within a box-size of the tap
             .min(by: { $0.d < $1.d })?.rect
         return near.map { ManualFaceCapture.clamp($0, into: imageSize) }
@@ -126,10 +126,5 @@ struct ManualFaceCapture {
         // behaviour for a missed face.
         if let hit = heads.first(where: { $0.contains(imagePoint) }) { return hit }
         return nil
-    }
-
-    private func distance(from a: CGPoint, to b: CGPoint) -> CGFloat {
-        let dx = a.x - b.x, dy = a.y - b.y
-        return (dx * dx + dy * dy).squareRoot()
     }
 }

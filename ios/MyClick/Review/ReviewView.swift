@@ -18,45 +18,34 @@ enum ReviewActionTiming {
     static let total: Double = 0.2
 }
 
-/// Captures the on-screen centre of the folder ("Save") glyph so the save animation can fly the
-/// card to the real control rather than a guessed offset. The folder control tags itself with an
-/// .anchorPreference(bounds); the ZStack resolves it against its own coordinate space.
-private struct FolderCenterKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? = nil
+/// Captures the on-screen bounds of one triage control's glyph so its animation can resolve the
+/// real control rather than a guessed offset. The control tags itself with `.anchorPreference(bounds)`
+/// and the ZStack resolves the anchor against its own coordinate space.
+///
+/// All four triage controls (Save/folder, Discard/trash, Skip/clock, Undo) share the SAME anchor
+/// behaviour — keep the last non-nil anchor reported — and differed only by type. A single generic
+/// `PreferenceKey` parameterised by a phantom marker keeps each control's anchor on its own distinct
+/// preference channel (so `AnchorCenterKey<Folder>` and `AnchorCenterKey<Trash>` never collide)
+/// while sharing one implementation.
+///
+/// The markers below carry no payload; they exist only to make the generic specialisations distinct
+/// types. Mnemonics: Folder = Save, Trash = Discard, Skip = clock, Undo = restore.
+private enum FolderAnchor {}
+private enum TrashAnchor {}
+private enum SkipAnchor {}
+private enum UndoAnchor {}
+
+private struct AnchorCenterKey<Marker>: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
         value = nextValue() ?? value
     }
 }
 
-/// Captures the on-screen centre of the trash ("Discard") glyph so the discard pour can terminate
-/// exactly where the trash sits — top-centre, below the header (issue #38). The anchor rides the
-/// control, so the pour follows wherever the control is laid out.
-private struct TrashCenterKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
-/// Captures the on-screen centre of the Skip (clock) glyph so the skip animation can shrink the card
-/// INTO the real Skip control rather than lifting it to the back (CHANGE 2). Mirrors the
-/// folder/trash anchor pattern.
-private struct SkipCenterKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
-/// Captures the on-screen centre of the Undo glyph so the restored card can grow OUT of the real
-/// Undo control — the exact mirror of save folding INTO the folder (FIX 3). Mirrors the
-/// folder/trash/skip anchor pattern.
-private struct UndoCenterKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
+private typealias FolderCenterKey = AnchorCenterKey<FolderAnchor>
+private typealias TrashCenterKey = AnchorCenterKey<TrashAnchor>
+private typealias SkipCenterKey = AnchorCenterKey<SkipAnchor>
+private typealias UndoCenterKey = AnchorCenterKey<UndoAnchor>
 
 /// Identifies the inputs to the focus card's obscured render (FIX 4). The cache is rebuilt only when
 /// this changes: the item's identity OR its blur set (the rects that feed the SegmentationObscurer).
@@ -139,9 +128,9 @@ struct ReviewView: View {
     // refusal). PROTOCOL §4.7 — refusals are surfaced, never silently swallowed.
     @State private var whoIsThisFaceId: UUID?
     @State private var correctionNote: (title: String, message: String)?
-    @State private var cardSize: CGSize = UIScreen.main.bounds.size  // captured from the card's GeometryReader
+    @State private var cardSize: CGSize = .zero   // seeded empty; populated by the card's GeometryReader (onAppear / onChange of display) — no deprecated UIScreen.main (#185)
     @State private var reviewedCount = 0          // controls fade once the user is fluent
-    @State private var rootSize: CGSize = UIScreen.main.bounds.size  // ZStack size, for screen-centre math
+    @State private var rootSize: CGSize = .zero   // seeded empty; populated by the ZStack's backgroundPreferenceValue GeometryReader (onAppear / onChange of size) — no deprecated UIScreen.main (#185)
     @State private var folderCenter: CGPoint = .zero   // live on-screen centre of the Save dock (folder bump anchor)
     @State private var trashCenter: CGPoint = .zero    // live on-screen centre of the Discard dock (trash bump anchor)
     @State private var skipCenter: CGPoint = .zero     // live on-screen centre of the Skip glyph (CHANGE 2 absorb target)

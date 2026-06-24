@@ -17,6 +17,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// so a still face's outline doesn't buzz. LIVE PREVIEW ONLY — never baked into the saved photo.
     @Published var recognisedFaces: [RecognisedFace] = []
     @Published var lastError: String?
+    /// True when the camera failed to start specifically because access is denied/restricted (#299). The
+    /// view shows a distinct "camera access needed" alert with an Open-Settings button — a path the user
+    /// can actually act on — instead of the generic `lastError` "Capture failed" message, which is for
+    /// failures the user can't fix from Settings. Set on the camera background queue; @Published, so it is
+    /// flipped on main in the delegate callback.
+    @Published var cameraAccessDenied: Bool = false
     /// How many captures are currently being obscured in the background (issue #40). The shutter is
     /// decoupled from processing: a press bumps this immediately and the deferred obscure pass drops it
     /// when it lands, so it counts work IN FLIGHT (the "in the oven" shots) rather than gating the next
@@ -625,6 +631,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // stays the thin banner. The two never disagree — both derive from the SAME outcome.
             self.rosterOutcome = snapshot.outcome
             self.contributingClicks = contributing
+            // Mirror the live recognition context onto the review queue so the DEGRADED save path (pocket
+            // unavailable) can stamp with the same Click set the healthy path reads off the pocket record.
+            // Names never leave the device — only the opaque ids ride into the best-effort fallback stamp.
+            self.reviewQueue.contributingClickIDs = contributing.map(\.clickID)
         }
     }
 
@@ -661,8 +671,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// What the soft-gate surface should show for a fail-closed roster outcome — the PURE mapping the
     /// view renders (unit-tested across all five outcomes). Carl's locked choice: the DURABLE outcomes
     /// (signed out, empty roster, no active Click) become a restrained honest CARD low on screen with ONE
-    /// founder-voice line + ONE clear button; the TRANSIENT outcome (decrypt failed — also the permanent
-    /// simulator state) stays the thin auto-fading banner with no button; `.ready` shows nothing.
+    /// founder-voice line + ONE clear button. The decrypt-failed outcome (issue #325) is ALSO a card now —
+    /// it can persist, so it carries a `.retry` recovery affordance rather than a dead button-less banner.
+    /// The place-bound outcomes (out of premises, premises unavailable) stay thin banners with no button —
+    /// there's no in-app fix. `.ready` shows nothing.
     struct NudgeState: Equatable {
         /// How the nudge is surfaced. `.card` = the honest card with a CTA; `.banner` = the thin
         /// auto-fading capsule (no CTA); `.none` = nothing (the healthy `.ready` state).
@@ -733,12 +745,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 message: "Can't check your places right now — everyone's blurred to be safe.",
                 cta: nil)
         case .decryptFailed:
-            // The TRANSIENT outcome (also the permanent simulator state): the thin auto-fading banner,
-            // no button — there's nothing the user can DO about a momentary can't-reach-the-Click.
+            // A can't-reach-the-Click / key-fetch-or-decrypt fault (issue #325). It can PERSIST — a flaky
+            // network, a session whose keys haven't provisioned yet — and a button-less banner left the
+            // user stuck with no way out. So it's an honest CARD with ONE recovery action: `.retry`
+            // re-runs provisioning (re-establishes the keys) then re-fetches the roster (re-drives the
+            // very decrypt that failed). On success the card clears; while still degraded it stays. (The
+            // permanent simulator state simply shows the card with a retry that keeps failing — honest.)
             return NudgeState(
-                style: .banner,
+                style: .card,
                 message: "Can't reach your Clicks right now — everyone's blurred to be safe.",
-                cta: nil)
+                cta: .init(label: "Try again", action: .retry))
         }
     }
 
@@ -1087,6 +1103,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
         guard let session = lightTable, let store = pocketStore else { return }
         guard item.status == .ready, let original = item.original else { return }
         let faces = item.faces.map(FaceBridge.record)
+        // The opaque Click ids contributing to recognition right now — the provenance stamp's Click set
+        // for this capture (names never leave the device; only the ids ride into the sealed record).
+        // Captured by VALUE here, off the main-actor `self`, BEFORE the detached task: the closure must not
+        // touch main-actor state.
+        let clickIDs = contributingClicks.map(\.clickID)
         // CONCURRENT, OFF-MAIN write (burst-perf optimisation #4). The heavy AES-seal + four-file write runs in a
         // `Task.detached`, so it (a) does NOT run on the main actor — the press-synchronous shutter stays free —
         // and (b) is NOT serialized behind a single actor — the in-flight burst's writes (cap 3) OVERLAP. This is
@@ -1112,7 +1133,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
         let writtenID: UUID? = await Task.detached(priority: .userInitiated) {
             defer { sharedObscurerContext.clearCaches() }
             do {
-                return try store.putUndecided(original: original, render: render, faces: faces)
+                return try store.putUndecided(original: original, render: render, faces: faces,
+                                              mode: ProvenanceStamp.Mode.capture.rawValue, clickRefs: clickIDs)
             } catch {
                 os_log("failed to persist capture to the Light Table pocket: %{public}@",
                        log: .default, type: .error, String(describing: error))
@@ -1130,6 +1152,46 @@ final class ViewfinderModel: NSObject, ObservableObject {
         #if DEBUG
         RetentionProbe.log("released", liveOriginals: reviewQueue.liveOriginalCount, tray: reviewQueue.count)
         #endif
+    }
+
+    // MARK: Mode B — import processing (school photo batches)
+    //
+    /// Compose and run the Mode B importer on a picked batch (spec §6). This is the production assembly
+    /// point: it wires the SAME collaborators the camera uses — the backend roster resolver (so import
+    /// resolves its recognition context identically to a shutter press), the segmentation obscurer, the
+    /// encrypted pocket, and the Light Table session. Each imported original is recognised at STILL
+    /// fidelity (a `CaptureProcessor` at the live threshold + small-face floor, the same recipe
+    /// `buildPipelines` uses for the shutter path — NOT the fast single-pass live `FrameProcessor`),
+    /// obscured, sealed into the pocket, and appended to the open Light Table via `appendPersisted`.
+    ///
+    /// Fail-closed on readiness: if the pocket / Light Table aren't open (no Keychain key, etc.) we
+    /// return `.blocked` with a plain reason rather than silently dropping the batch.
+    @MainActor
+    func importImages(_ images: [CGImage],
+                      onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void = { _, _ in }) async -> ModeBImporter.Result {
+        guard let store = pocketStore, let session = lightTable else {
+            return .blocked(reason: "The Light Table isn't ready yet.")
+        }
+        // Still-fidelity recogniser built at the current threshold + small-face floor, exactly as the
+        // shutter path's `CapturePipeline` composes its `CaptureProcessor` (see `buildPipelines`).
+        let recognizer = CaptureProcessor(
+            detector: TiledFaceDetector(minFaceRatioInTile: Self.currentMinFaceRatio()),
+            pipeline: DefaultRecognitionPipeline(threshold: Self.currentThreshold()))
+        let importer = ModeBImporter(context: BackendModeBContextProvider(provider: backendRoster),
+                                     recognizer: recognizer,
+                                     obscurer: captureObscurer,
+                                     store: store,
+                                     session: session)
+        let result = await importer.importImages(images, onProgress: onProgress)
+        // Reflect the LAST photo INTRODUCED onto the table on the viewfinder's Light Table icon (#329): a Mode B
+        // import "introduces" photos exactly as a capture does, so update `lastThumbnail` from the last
+        // successfully sealed render. It is the SAME obscured render written to the pocket — never the raw
+        // original, so the always-visible icon can never surface an unblurred face. Downscaled off no critical
+        // path (the importer already finished); nil (an empty / all-skipped batch) leaves the previous thumbnail.
+        if let render = importer.lastSealedRender, let thumb = Self.downscaled(render, maxDimension: 180) {
+            lastThumbnail = thumb
+        }
+        return result
     }
 
     /// Build the round light box button's background: a small, OBSCURED thumbnail of a finished capture.
@@ -1301,15 +1363,21 @@ extension ViewfinderModel: CameraSessionDelegate {
         }
     }
 
-    func cameraSessionDidFailInput(_ s: CameraSession) {
-        // The session came up with no usable video input (no camera for the requested position,
-        // access revoked mid-session, or the input couldn't be added). Without this, the viewfinder
-        // would sit on its "waiting for a safe frame" spinner forever with no explanation — a frozen
-        // black screen. Project rule: no silent fallbacks — surface it loudly so the user knows the
-        // camera isn't running. Reuses the existing `lastError` alert plumbing in ViewfinderView.
+    func cameraSession(_ s: CameraSession, didFailInputWith reason: CameraInputFailure) {
+        // The session came up with no usable video input. Without surfacing this, the viewfinder would
+        // sit on its "waiting for a safe frame" spinner forever with no explanation — a frozen black
+        // screen. Project rule: no silent fallbacks. We split the two causes (#299) so a denied user
+        // gets a path to fix it, not a dead-end "Capture failed" alert:
+        //   - permissionDenied -> a distinct alert with an Open-Settings button (the user CAN fix this);
+        //   - noInput          -> the generic lastError alert (no camera / busy hardware — no fix here).
         // Delivered on the camera background queue; hop to main where @Published lives.
         DispatchQueue.main.async {
-            self.lastError = "The camera isn't available right now. Check that myClick has camera access in Settings."
+            switch reason {
+            case .permissionDenied:
+                self.cameraAccessDenied = true
+            case .noInput:
+                self.lastError = "The camera isn't available right now. Check that myClick has camera access in Settings."
+            }
         }
     }
 }

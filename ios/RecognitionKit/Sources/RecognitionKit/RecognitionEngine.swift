@@ -1,6 +1,7 @@
 import CoreImage
 import CoreGraphics
 import Dispatch
+import os
 #if DEBUG
 import Foundation   // NSLock for the DEBUG-only disjoint-slot-write assertion below; not linked in release.
 #endif
@@ -87,6 +88,14 @@ public struct RecognitionEngine {
     private let mergeIoUThreshold: Double
     private let secondaryDetectors: [FaceDetecting]
 
+    /// Observability for the still path's recall passes. The rotation and secondary-detector passes
+    /// are fail-soft (`try?` + silent `return`): a throw there contributes no boxes but never fails the
+    /// capture, so a broken pass silently degrades recall with no trace. These log lines make such a
+    /// drop visible without changing behaviour (the passes stay fail-soft, the still stays fail-closed
+    /// on a tiled throw). `Logger` is `Sendable`/thread-safe, so it is safe to call from inside the
+    /// `concurrentPerform` fan-out. Refs #184.
+    private static let log = Logger(subsystem: "camera.myclick.recognitionkit", category: "engine")
+
     /// Mirrors `CaptureProcessor`'s init defaults so the bench and the app compose the engine
     /// identically.
     public init(pipeline: RecognitionPipeline,
@@ -165,17 +174,20 @@ public struct RecognitionEngine {
         let slotCount = secondaryBase + nSecondary
 
         var slots = Array<[FaceBox]>(repeating: [], count: slotCount)
-        // `tiledFailed` has exactly one writer (the tiled case, iteration i == tiledIndex == 0) and
-        // is read only AFTER the concurrentPerform barrier returns, which establishes happens-before
-        // for the write. A plain captured `var` is therefore correct here; no unsafe pointer wrapper
-        // is needed (and the previous `withUnsafeMutablePointer` wrapper added nothing).
-        var tiledFailed = false
+        // The tiled pass's failure flag is written into its OWN preallocated slot (`failedSlots[tiledIndex]`)
+        // rather than a shared `var`: the tiled case (iteration i == tiledIndex == 0) is the only writer,
+        // and a write to a disjoint array element is not a captured-mutable-`var` capture, so Swift 6 strict
+        // concurrency accepts it (a plain captured `var` is a compile error under
+        // SWIFT_STRICT_CONCURRENCY=complete). The flag is read out of the slot only AFTER the
+        // concurrentPerform barrier returns, which establishes happens-before for the write — so the
+        // fail-closed behaviour is byte-identical (#333).
+        var failedSlots = Array<Bool>(repeating: false, count: slotCount)
 
         #if DEBUG
         // DEBUG-ONLY instrumentation. Guards the SAFETY invariant below at runtime: it records every
         // slot index written and asserts none is written twice. Lock-guarded because the recording
         // itself runs concurrently; compiled out entirely in release (no lock, no Set, no overhead),
-        // and it never touches `slotBuf`/`tiledFailed`, so it cannot change detection results.
+        // and it never touches `slotBuf`/`failedSlots`, so it cannot change detection results.
         let writtenSlotsLock = NSLock()
         var writtenSlots = Set<Int>()
         func recordSlotWrite(_ index: Int) {
@@ -186,55 +198,73 @@ public struct RecognitionEngine {
         }
         #endif
 
-        // SAFETY: each iteration i writes ONLY to slots[i] (slotBuf[i]); the index ranges below are
-        // disjoint and together partition 0..<slotCount, so no two iterations ever touch the same slot
-        // and completion order is irrelevant. `tiledFailed` is written only by the i == tiledIndex
-        // iteration and read only after the barrier. Do NOT add a write to a shared slot (or to any
-        // captured state other than slotBuf[i] / the single-writer tiledFailed) without updating this
-        // invariant — the DEBUG assert above will catch a duplicate slot write, but only in DEBUG.
+        // SAFETY: each iteration i writes ONLY to slots[i] (slotBuf[i]) and, for the tiled case, to its own
+        // failedSlots[i] (failBuf[i]); the index ranges below are disjoint and together partition
+        // 0..<slotCount, so no two iterations ever touch the same slot and completion order is irrelevant.
+        // The failure flag is written only by the i == tiledIndex iteration (into its own slot) and read
+        // only after the barrier. Do NOT add a write to a shared slot (or to any captured state other than
+        // slotBuf[i] / failBuf[i]) without updating this invariant — the DEBUG assert above will catch a
+        // duplicate slot write, but only in DEBUG.
         slots.withUnsafeMutableBufferPointer { slotBuf in
-            DispatchQueue.concurrentPerform(iterations: slotCount) { i in
-                #if DEBUG
-                recordSlotWrite(i)
-                #endif
-                switch i {
-                case tiledIndex:
-                    // Tiled pass on the upright full-res frame.
-                    do { slotBuf[tiledIndex] = try tiledDetector.detectFaces(in: upright) }
-                    catch { tiledFailed = true }
-                case secondaryBase..<slotCount:
-                    // Second detector / dual engine. Runs on the upright full-res frame; fail-soft
-                    // (try?) so a bad model contributes nothing.
-                    let s = i - secondaryBase
-                    guard let boxes = try? secondaryDetectors[s].detectFaces(in: upright) else { return }
-                    var out: [FaceBox] = []
-                    for b in boxes {
-                        let r = b.rect.integral.intersection(CGRect(origin: .zero, size: originalSize))
-                        guard !r.isEmpty else { continue }
-                        out.append(FaceBox(rect: r, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
+            failedSlots.withUnsafeMutableBufferPointer { failBuf in
+                DispatchQueue.concurrentPerform(iterations: slotCount) { i in
+                    #if DEBUG
+                    recordSlotWrite(i)
+                    #endif
+                    switch i {
+                    case tiledIndex:
+                        // Tiled pass on the upright full-res frame.
+                        do { slotBuf[tiledIndex] = try tiledDetector.detectFaces(in: upright) }
+                        catch { failBuf[tiledIndex] = true }
+                    case secondaryBase..<slotCount:
+                        // Second detector / dual engine. Runs on the upright full-res frame; fail-soft
+                        // (try?) so a bad model contributes nothing.
+                        let s = i - secondaryBase
+                        guard let boxes = try? secondaryDetectors[s].detectFaces(in: upright) else {
+                            // Fail-soft (try?): this secondary detector threw and contributes no boxes.
+                            // Behaviour is unchanged (still fail-closed via the tiled pass); log so a broken
+                            // secondary pass is visible as a recall-degrading event rather than silent. Refs #184.
+                            Self.log.error("secondary detect pass failed (index \(s, privacy: .public)); contributing no boxes (recall degraded)")
+                            return
+                        }
+                        var out: [FaceBox] = []
+                        for b in boxes {
+                            let r = b.rect.integral.intersection(CGRect(origin: .zero, size: originalSize))
+                            guard !r.isEmpty else { continue }
+                            out.append(FaceBox(rect: r, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
+                        }
+                        slotBuf[i] = out
+                    default:
+                        // Rotation pass: detect on one in-plane rotation of the FULL frame, map back.
+                        let a = i - rotationBase
+                        let angle = rotationAngles[a]
+                        // Fail-soft: a rotation failure OR a detector throw on the rotated frame contributes
+                        // no boxes (recall degraded) but never fails the still. Split the guard so the cause
+                        // is distinguishable in logs; behaviour is unchanged. Refs #184.
+                        guard let rotated = ImageRotation.rotate(upright, degrees: angle, context: Self.rotationContext) else {
+                            Self.log.error("rotation pass failed: could not rotate frame by \(angle, privacy: .public)deg; contributing no boxes (recall degraded)")
+                            return
+                        }
+                        guard let boxes = try? baseDetector.detectFaces(in: rotated.image) else {
+                            Self.log.error("rotation pass failed: detect on \(angle, privacy: .public)deg-rotated frame threw; contributing no boxes (recall degraded)")
+                            return
+                        }
+                        var out: [FaceBox] = []
+                        for b in boxes {
+                            let mapped = RotatedBoxMapping.unmap(b.rect, degrees: angle,
+                                                                originalSize: originalSize,
+                                                                rotatedSize: rotated.size)
+                                .integral.intersection(CGRect(origin: .zero, size: originalSize))
+                            guard !mapped.isEmpty else { continue }
+                            out.append(FaceBox(rect: mapped, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
+                        }
+                        slotBuf[i] = out
                     }
-                    slotBuf[i] = out
-                default:
-                    // Rotation pass: detect on one in-plane rotation of the FULL frame, map back.
-                    let a = i - rotationBase
-                    let angle = rotationAngles[a]
-                    guard let rotated = ImageRotation.rotate(upright, degrees: angle, context: Self.rotationContext),
-                          let boxes = try? baseDetector.detectFaces(in: rotated.image) else { return }
-                    var out: [FaceBox] = []
-                    for b in boxes {
-                        let mapped = RotatedBoxMapping.unmap(b.rect, degrees: angle,
-                                                            originalSize: originalSize,
-                                                            rotatedSize: rotated.size)
-                            .integral.intersection(CGRect(origin: .zero, size: originalSize))
-                        guard !mapped.isEmpty else { continue }
-                        out.append(FaceBox(rect: mapped, yaw: b.yaw, pitch: b.pitch, roll: b.roll))
-                    }
-                    slotBuf[i] = out
                 }
             }
         }
 
-        if tiledFailed { return nil }   // detection failed -> fail closed
+        if failedSlots[tiledIndex] { return nil }   // detection failed -> fail closed
 
         // Deterministic reassembly: tiled, then rotations (rotationAngles order), then temporal
         // (gated), then secondaries (array order). Identical to the serial candidate list, so NMS
@@ -283,9 +313,15 @@ public struct RecognitionEngine {
             // No crop at all -> hide (stranger), embedFailed, alignment path unknown.
             return RecognizedFace(rect: box.rect, isMatch: false, personName: nil, similarity: 0, embedFailed: true)
         }
-        guard let embedding = try? pipeline.embed(face: aligned.crop) else {
+        let embedding: Embedding
+        do {
+            embedding = try pipeline.embed(face: aligned.crop)
+        } catch {
             // Crop produced (so the path IS known) but the embedder failed. Flag embedFailed so a
             // whole-capture embedder outage is distinguishable from a real stranger (issue #59).
+            // Log the swallowed CoreML inference failure so a silently-degraded recogniser (every
+            // face then fail-closed to no-match/obscured) is observable rather than invisible (#334).
+            Self.log.error("embed failed: CoreML inference threw \(String(describing: error), privacy: .public); face fail-closed to stranger (recognition degraded)")
             return RecognizedFace(rect: box.rect, isMatch: false, personName: nil, similarity: 0,
                                   embedFailed: true, eyesAligned: aligned.eyesAligned)
         }

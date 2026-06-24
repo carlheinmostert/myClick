@@ -54,10 +54,12 @@ protocol FaceCorrecting {
 /// decision for every confirmed-face outcome (identity is the user's assertion — §4.7: a human looked at a
 /// specific face and chose to act); on `.faceNotConfirmed` nothing is un-blurred either.
 struct CorrectionService: FaceCorrecting {
-    /// The shared recognition pipeline (detect + embed). Reused, not re-implemented — the SAME embedder the
-    /// live viewfinder and the shutter still run, so a corrected template lives in the identical embedding
-    /// space as every sweep template.
-    let pipeline: RecognitionPipeline
+    /// The embed seam (ISP, Refs #263). The teach path only embeds — it never matches, and it
+    /// re-detects through its own injected `faceDetector`, not through the pipeline — so it depends on
+    /// the narrow `FaceEmbedding` slice, not the full `RecognitionPipeline`. Reused, not re-implemented:
+    /// the SAME embedder the live viewfinder and the shutter still run, so a corrected template lives in
+    /// the identical embedding space as every sweep template.
+    let pipeline: any FaceEmbedding
     /// Image-derived capture-quality scorer (shared RecognitionKit type, so the app and the bench compute
     /// the identical composite). Scores the corrected crop's context exactly as enrolment scores a sweep frame.
     let scorer: CaptureQualityScorer
@@ -112,7 +114,7 @@ struct CorrectionService: FaceCorrecting {
     /// overlap at 0.3 IoU.
     static let proximityMinIoU: Double = 0.3
 
-    init(pipeline: RecognitionPipeline,
+    init(pipeline: any FaceEmbedding,
          faceDetector: FaceDetecting = FaceDetector(),
          scorer: CaptureQualityScorer = CaptureQualityScorer(),
          appendCorrection: @escaping (_ personID: UUID, _ capture: CorrectedCapture) throws -> UUID?,

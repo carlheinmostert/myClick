@@ -46,13 +46,31 @@ final class PhotoLibrarySaverTests: XCTestCase {
         }
     }
 
+    /// A fake that records the exact JPEG bytes the saver is about to add as a resource, via the
+    /// `recordResource` seam on `PhotoLibraryWriting` (the production library leaves it a no-op). This is
+    /// the only way to assert on the WRITTEN bytes without a real `PHAssetCreationRequest`, since
+    /// `performChanges`'s change block can't run outside the Photos framework. Always authorized so the
+    /// permission guard never short-circuits before the encode.
+    private final class RecordingPhotoLibrary: PhotoLibraryWriting {
+        let status: PHAuthorizationStatus
+        private(set) var savedData: Data?
+        init(status: PHAuthorizationStatus = .authorized) { self.status = status }
+        func addAuthorizationStatus() -> PHAuthorizationStatus { status }
+        // Deliberately do NOT run `changes()` — it calls `PHAssetCreationRequest.forAsset()`, which the
+        // Photos framework only permits inside a genuine `performChanges` block (otherwise it raises). The
+        // bytes under test are captured by `recordResource` BEFORE the change block, so the block never
+        // needs to run here.
+        func performChanges(_ changes: @escaping () -> Void) async throws {}
+        func recordResource(_ data: Data) { savedData = data }
+    }
+
     // MARK: - Permission denied
 
     func test_deniedAuthorization_throwsAndNeverWrites() async {
         let lib = FakePhotoLibrary(status: .denied)
         let saver = PhotoLibrarySaver(library: lib)
         do {
-            try await saver.save(image())
+            try await saver.save(image(), stamp: nil)
             XCTFail("save must throw when add-only access is denied")
         } catch {
             // The throw is the contract; the discriminated case is intentionally not asserted.
@@ -66,7 +84,7 @@ final class PhotoLibrarySaverTests: XCTestCase {
         let lib = FakePhotoLibrary(status: .restricted)
         let saver = PhotoLibrarySaver(library: lib)
         do {
-            try await saver.save(image())
+            try await saver.save(image(), stamp: nil)
             XCTFail("save must throw when add-only access is restricted")
         } catch { /* expected */ }
         XCTAssertFalse(lib.performChangesCalled, "a restricted status must not attempt a write")
@@ -80,7 +98,7 @@ final class PhotoLibrarySaverTests: XCTestCase {
         let lib = FakePhotoLibrary(status: .authorized, performChangesSucceeds: false)
         let saver = PhotoLibrarySaver(library: lib)
         do {
-            try await saver.save(image())
+            try await saver.save(image(), stamp: nil)
             XCTFail("save must throw when the underlying write fails")
         } catch { /* expected */ }
         XCTAssertTrue(lib.performChangesCalled, "an authorised save must reach the write before failing")
@@ -91,7 +109,7 @@ final class PhotoLibrarySaverTests: XCTestCase {
     func test_authorizedAndWriteSucceeds_doesNotThrow() async throws {
         let lib = FakePhotoLibrary(status: .authorized, performChangesSucceeds: true)
         let saver = PhotoLibrarySaver(library: lib)
-        try await saver.save(image())   // no throw
+        try await saver.save(image(), stamp: nil)   // no throw
         XCTAssertTrue(lib.performChangesCalled, "an authorised, successful save must reach the write")
     }
 
@@ -100,7 +118,34 @@ final class PhotoLibrarySaverTests: XCTestCase {
         // It must NOT be treated as a denial — the obscured photo still gets written.
         let lib = FakePhotoLibrary(status: .limited, performChangesSucceeds: true)
         let saver = PhotoLibrarySaver(library: lib)
-        try await saver.save(image())   // no throw
+        try await saver.save(image(), stamp: nil)   // no throw
         XCTAssertTrue(lib.performChangesCalled, "limited access still permits the add-only write")
+    }
+
+    // MARK: - Provenance stamp baked into the written bytes
+
+    func test_save_embedsTheProvenanceStampIntoTheWrittenBytes() async throws {
+        // The invariant: the bytes the saver hands to the library carry the stamp, readable back with
+        // `ProvenanceReader`. The stamp must be baked in BEFORE `addResource`, on the bytes themselves —
+        // `PHAssetCreationRequest` does not embed custom fields.
+        let lib = RecordingPhotoLibrary()
+        let saver = PhotoLibrarySaver(library: lib)
+        let stamp = ProvenanceStamp(mode: .capture, clickIDs: [UUID()], kept: 1, obscured: 0,
+                                    timestamp: Date(timeIntervalSince1970: 1), appVersion: "734 · staging")
+        try await saver.save(image(16, 16), stamp: stamp)
+        let data = try XCTUnwrap(lib.savedData, "the saver must hand JPEG bytes to the library")
+        let read = try XCTUnwrap(ProvenanceReader.read(from: data), "written bytes must carry the stamp")
+        XCTAssertEqual(read.mode, .capture)
+        XCTAssertEqual(read.kept, 1)
+    }
+
+    func test_save_withNilStamp_writesPlainJPEG_andReadsAsNoStamp() async throws {
+        // A nil stamp (a degraded edge that could not assemble one) writes the plain JPEG unchanged —
+        // fail-open on the STAMP, never on the photo. The bytes carry no stamp.
+        let lib = RecordingPhotoLibrary()
+        let saver = PhotoLibrarySaver(library: lib)
+        try await saver.save(image(16, 16), stamp: nil)
+        let data = try XCTUnwrap(lib.savedData)
+        XCTAssertNil(ProvenanceReader.read(from: data))
     }
 }

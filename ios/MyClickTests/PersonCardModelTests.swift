@@ -7,7 +7,7 @@ import RecognitionKit
 final class PersonCardModelTests: XCTestCase {
 
     private func embedding(_ seed: Float) -> Embedding {
-        Embedding(values: [seed] + [Float](repeating: 0, count: 511))
+        try! Embedding(values: [seed] + [Float](repeating: 0, count: 511))
     }
 
     private func sweep(pose: String, variant: String? = nil, score: Double = 0.7,

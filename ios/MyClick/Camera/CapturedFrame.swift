@@ -2,6 +2,7 @@
 import CoreGraphics
 import CoreImage
 import ImageIO
+import os
 import UIKit
 
 /// COMPRESSED-HOLD CAPTURE WRAPPER (rapid-fire burst MEMORY crash fix).
@@ -50,14 +51,27 @@ enum CapturedFrame {
         case let .seeded(cgImage):
             return cgImage
         case let .compressed(data, orientation):
-            guard let src = CGImageSourceCreateWithData(data as CFData, nil),
-                  let base = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+            guard let src = CGImageSourceCreateWithData(data as CFData, nil) else {
+                CapturedFrame.log.error(
+                    "decode failed: CGImageSourceCreateWithData returned nil (corrupt/empty representation, \(data.count, privacy: .public) bytes)")
+                return nil
+            }
+            guard let base = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+                CapturedFrame.log.error(
+                    "decode failed: CGImageSourceCreateImageAtIndex(0) returned nil (source had no decodable image, \(data.count, privacy: .public) bytes)")
+                return nil
+            }
             // Apply the upright orientation exactly as the old eager decode did via `.oriented(...)`. The
             // orientation was computed on the camera preview queue at capture time (where `videoInput`/
             // `position` are race-free) and frozen into this value, so the decode is deterministic and needs
             // no live camera state.
             let ci = CIImage(cgImage: base).oriented(orientation)
-            return CapturedFrame.decodeContext.createCGImage(ci, from: ci.extent)
+            guard let out = CapturedFrame.decodeContext.createCGImage(ci, from: ci.extent) else {
+                CapturedFrame.log.error(
+                    "decode failed: CIContext.createCGImage returned nil (could not render decoded frame, \(data.count, privacy: .public) bytes)")
+                return nil
+            }
+            return out
         }
     }
 
@@ -101,5 +115,10 @@ enum CapturedFrame {
     // stuck after a burst even with every photo deleted — the capture-path contexts caching renders. Disabling
     // the intermediate cache stops the pile-up at the source for one-shot decodes (nothing to reuse anyway).
     private static let decodeContext = CIContext(options: [.cacheIntermediates: false])
+
+    /// Diagnostic channel for decode failures. `decode()` stays fail-closed (returns nil on a corrupt/empty
+    /// representation, exactly as before); this only records WHY the nil happened so a silent decode miss in the
+    /// field is observable. No image bytes are logged — only the failure reason and the compressed byte count.
+    private static let log = Logger(subsystem: "camera.myclick", category: "CapturedFrame")
 
 }

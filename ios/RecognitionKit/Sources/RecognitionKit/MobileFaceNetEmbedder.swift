@@ -35,6 +35,7 @@ import CoreML
 import CoreImage
 import Vision
 import Accelerate
+import os
 
 public enum MobileFaceNetEmbedderError: Error {
     case modelNotBundled
@@ -111,12 +112,23 @@ public final class MobileFaceNetEmbedder {
         return try packEmbedding(outputArray)
     }
 
+    private static let log = Logger(subsystem: "camera.myclick.recognitionkit", category: "embedder")
+
     /// Cosine similarity between two L2-normalized embedding blobs.
     /// Returns dot product (== cosine because both are unit-norm).
+    ///
+    /// Fail-closed on a size mismatch: if the two blobs differ in length
+    /// (or aren't the expected embedding byte length) we cannot compute a
+    /// meaningful similarity, so we return the lowest possible value (-1.0)
+    /// rather than NaN. NaN compares `false` against any threshold, which
+    /// silently flips a keep/blur decision the wrong way — a privacy risk.
+    /// -1.0 cleanly fails the match threshold, so a mismatched pair is
+    /// treated as a non-match (obscure). (Refs #174)
     public static func cosineSimilarity(_ a: Data, _ b: Data) -> Double {
         guard a.count == embeddingByteLength,
               b.count == embeddingByteLength else {
-            return Double.nan
+            log.error("cosineSimilarity size mismatch: a=\(a.count, privacy: .public) b=\(b.count, privacy: .public) expected=\(embeddingByteLength, privacy: .public); failing closed (non-match)")
+            return -1.0
         }
         return a.withUnsafeBytes { aBuf -> Double in
             b.withUnsafeBytes { bBuf -> Double in

@@ -62,6 +62,20 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     var faces: [FaceRecord]
     var displayOrder: Double? = nil
 
+    /// The capture MODE this photo was sealed under — "c" (Mode A capture) or "i" (Mode B import) —
+    /// the source of the provenance stamp's `mode`. OPTIONAL (defaulted nil) so legacy sidecars written
+    /// before unified provenance decode cleanly: a nil `mode` is a pre-provenance record (its develop
+    /// still stamps, falling back to capture). Privacy-inert review-UX metadata riding inside the
+    /// already-encrypted per-item sidecar; it crosses no device boundary.
+    var mode: String? = nil
+
+    /// The FULL set of opaque Click ids that contributed to recognition for this photo (no names) — the
+    /// source of the stamp's `clicks`. OPTIONAL (defaulted nil) so legacy sidecars decode cleanly: a nil
+    /// `clickRefs` stamps with an empty Click set. The ids are opaque UUIDs already known on-device at
+    /// recognition time; no name, roster, or biometric is stored here, and nothing crosses a server
+    /// boundary (the stamp materialises only inside the JPEG the user chooses to develop).
+    var clickRefs: [UUID]? = nil
+
     /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
     /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
     /// (`PocketOrder`), keyed and unkeyed records sort in one consistent order with no misordering at the seam.

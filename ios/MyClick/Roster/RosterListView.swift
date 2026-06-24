@@ -54,6 +54,12 @@ struct RosterListView: View {
     // A FAILED backend dual-write, surfaced LOUDLY (never swallowed): a curated, public-facing
     // message via AuthDiagnostics; the full technical error is logged privately. nil = no failure.
     @State private var backendWriteFailure: String?
+    // A FAILED roster DELETE (the local store's disk write or sidecar shred threw), surfaced LOUDLY
+    // (never swallowed by a `try?`): leaving it silent would let the in-memory and on-disk roster
+    // diverge — the row looks gone but the person is still on disk (or vice-versa). nil = no failure.
+    // On a failure we also `reload()` so the list re-reads the store's truth and the row never stays
+    // visually removed when the person was not actually persisted as deleted.
+    @State private var deleteFailure: String?
 
     // MARK: - Slice 4: one-time local-roster import state
 
@@ -138,7 +144,18 @@ struct RosterListView: View {
                     }
                 }
                 .onDelete { offsets in
-                    for i in offsets { try? store.delete(people[i].id) }
+                    // Fail loud, never `try?`: a swiped delete that can't be persisted (a disk-write
+                    // or sidecar-shred error in the store) must NOT be swallowed — that would diverge
+                    // the in-memory and on-disk roster (the row looks gone but the person is still
+                    // saved). Delete each selected person; on the first failure stop, surface the
+                    // existing alert affordance, and `reload()` so the list re-reads the store's truth
+                    // (the row is restored if the person wasn't actually persisted as deleted). The
+                    // happy path is unchanged — every delete persists, then one `reload()`.
+                    do {
+                        for i in offsets { try store.delete(people[i].id) }
+                    } catch {
+                        deleteFailure = "We couldn't remove them from this device. Please try again."
+                    }
                     reload()
                 }
             }
@@ -283,6 +300,17 @@ struct RosterListView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(backendWriteFailure ?? "")
+        }
+        // Fail-loud for a roster DELETE that didn't persist (same alert machinery as the save path):
+        // we say plainly the person was NOT removed, so the user never believes a delete landed when
+        // it didn't. `reload()` (run in the .onDelete catch) has already re-synced the list to the
+        // store's truth, so the row reflects reality behind this alert.
+        .alert("Couldn't remove this person",
+               isPresented: Binding(get: { deleteFailure != nil },
+                                    set: { if !$0 { deleteFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(deleteFailure ?? "")
         }
         // Slice 4: the ONE-TIME import's honest confirm. Names plainly what it does and the encryption
         // promise; the primary action runs the import, Cancel does nothing. Founder voice, no colour.

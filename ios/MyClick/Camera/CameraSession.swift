@@ -6,16 +6,38 @@ import os
 import QuartzCore
 import UIKit
 
+/// Why a video-input attach failed, so the owner can surface the RIGHT loud state instead of one
+/// catch-all alert. A `permissionDenied` failure has a fix the user can take (grant access in
+/// Settings); a `noInput` failure (genuinely no usable camera for the requested position) does not.
+/// Collapsing both into one message left a denied user with no path forward — see #299.
+enum CameraInputFailure: Equatable {
+    /// Camera permission is denied or restricted: offer an Open-Settings affordance.
+    case permissionDenied
+    /// Permission is fine, but no usable video input could be attached (no camera / hardware busy).
+    case noInput
+}
+
 protocol CameraSessionDelegate: AnyObject {
     /// Throttled live frames for the viewfinder loop (delivered on a background queue).
     func cameraSession(_ s: CameraSession, didOutput frame: CGImage)
-    /// The session failed to attach a video input (no usable camera for the requested position). The
+    /// The session failed to attach a video input. `reason` distinguishes a permission denial (which the
+    /// user can fix in Settings) from a generic no-camera failure (which they cannot) — see #299. The
     /// owner should surface a loud error state rather than waiting on frames that will never arrive.
-    /// Delivered on a background queue. Default no-op so non-enrolment callers can ignore it.
+    /// Delivered on a background queue. Default bridges to the legacy `cameraSessionDidFailInput` so
+    /// non-overriding callers keep working; only callers that want the distinction implement this.
+    func cameraSession(_ s: CameraSession, didFailInputWith reason: CameraInputFailure)
+    /// Legacy fail-loud signal (no reason). Retained so probes / older callers compile unchanged. New
+    /// code should implement `cameraSession(_:didFailInputWith:)` instead. Default no-op.
     func cameraSessionDidFailInput(_ s: CameraSession)
 }
 
 extension CameraSessionDelegate {
+    func cameraSession(_ s: CameraSession, didFailInputWith reason: CameraInputFailure) {
+        // Default: fold the reason away and call the legacy hook, so a delegate that only implements
+        // the old method still gets notified. A delegate that wants the permission-denied distinction
+        // overrides THIS method (and typically leaves the legacy one to the no-op default).
+        cameraSessionDidFailInput(s)
+    }
     func cameraSessionDidFailInput(_ s: CameraSession) {}
 }
 
@@ -399,18 +421,63 @@ final class CameraSession: NSObject {
     /// Notification handler for device-orientation changes. Posted on the main thread.
     @objc private func interfaceOrientationDidChange() { refreshInterfaceOrientation() }
 
-    /// Reads the window-scene interface orientation and stores it under the lock. The scene read
-    /// touches `UIApplication`, which is main-thread-only — hop to main if we're not already there.
+    /// Resolves the orientation to drive the upright-capture transform and stores it under the lock.
+    /// The scene read touches `UIApplication`, which is main-thread-only — hop to main if we're not
+    /// already there.
+    ///
+    /// LANDSCAPE-CAPTURE FIX (issue #167). The app's UI is LOCKED to portrait
+    /// (`UISupportedInterfaceOrientations` in project.yml), so `UIWindowScene.interfaceOrientation`
+    /// is ALWAYS `.portrait` no matter how the phone is physically held — the chrome never rotates.
+    /// Sourcing the capture orientation from the window scene therefore always picked the portrait
+    /// branch of `captureOrientation(for:position:)`, so a photo shot in physical landscape was
+    /// `.right`-rotated into a PORTRAIT frame (saved 90deg-wrong) and the obscure boxes — computed in
+    /// that same wrongly-portrait upright space — followed the wrong axis (the leak Carl's screenshot
+    /// showed). The PHYSICAL device orientation is what we actually want, and the app already watches
+    /// it (for the glyph counter-rotation) precisely because the window scene is frozen. So prefer the
+    /// device orientation here, mapping it to the equivalent interface orientation, and fall back to
+    /// the window scene only when the device orientation is flat/unknown (face-up/-down on a table,
+    /// where there is no meaningful capture orientation and the last good value should stand).
     private func refreshInterfaceOrientation() {
         if Thread.isMainThread {
-            let io = UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .first?.interfaceOrientation ?? .portrait
+            let device = UIDevice.current.orientation
+            let io: UIInterfaceOrientation
+            if let mapped = Self.interfaceOrientation(forDevice: device) {
+                io = mapped
+            } else {
+                // Device orientation is flat/unknown (faceUp/faceDown/unknown) or upside-down (not an
+                // allowed UI orientation). Fall back to the window scene — itself portrait under the
+                // lock, which is the correct neutral default when the phone is laid flat.
+                io = UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .first?.interfaceOrientation ?? .portrait
+            }
             orientationLock.lock()
             cachedInterfaceOrientation = io
             orientationLock.unlock()
         } else {
             DispatchQueue.main.async { [weak self] in self?.refreshInterfaceOrientation() }
+        }
+    }
+
+    /// Map the PHYSICAL device orientation to the `UIInterfaceOrientation` that makes a capture upright
+    /// (issue #167). Pure (no device state) so it is unit-testable alongside the orientation table.
+    ///
+    /// THE DEVICE<->INTERFACE LANDSCAPE INVERSION (the trap): UIKit defines `landscapeLeft`/
+    /// `landscapeRight` on OPPOSITE conventions for device vs interface. When the device's HOME button /
+    /// bottom edge points to the user's right (`UIDeviceOrientation.landscapeLeft`), the UI is in
+    /// `UIInterfaceOrientation.landscapeRight`, and vice versa. Getting this backwards flips a landscape
+    /// capture 180deg (upside-down), so the cross-over here is deliberate and load-bearing — it is the
+    /// exact inverse Apple's own `UIInterfaceOrientation(deviceOrientation:)` used before deprecation.
+    ///
+    /// Returns nil for orientations that carry no meaningful capture upright (`faceUp`, `faceDown`,
+    /// `unknown`) and for `portraitUpsideDown` (not an allowed UI orientation under the portrait lock),
+    /// so the caller keeps the window-scene fallback rather than honouring an undefined turn.
+    static func interfaceOrientation(forDevice device: UIDeviceOrientation) -> UIInterfaceOrientation? {
+        switch device {
+        case .portrait:       return .portrait
+        case .landscapeLeft:  return .landscapeRight   // device left-edge-down == interface landscapeRight
+        case .landscapeRight: return .landscapeLeft    // device right-edge-down == interface landscapeLeft
+        default:              return nil               // faceUp/faceDown/unknown/portraitUpsideDown: caller falls back
         }
     }
 
@@ -594,7 +661,7 @@ final class CameraSession: NSObject {
                 if !isRunningUnderXCTest && !SimRig.active {
                     assertionFailure("CameraSession could not attach a video input for the requested position")
                 }
-                delegate?.cameraSessionDidFailInput(self)
+                delegate?.cameraSession(self, didFailInputWith: currentInputFailureReason())
             }
             return false
         }
@@ -615,7 +682,21 @@ final class CameraSession: NSObject {
         if !isRunningUnderXCTest && !SimRig.active {
             assertionFailure("CameraSession could not attach a video input for the requested position")
         }
-        delegate?.cameraSessionDidFailInput(self)
+        delegate?.cameraSession(self, didFailInputWith: currentInputFailureReason())
+    }
+
+    /// Classify why the input attach failed, so the owner can offer an Open-Settings path on a denial and
+    /// a plain "no camera" message otherwise (#299). A `.denied` / `.restricted` authorization status is
+    /// the cause when permission is the blocker — including access revoked mid-session, which drops the
+    /// live input and routes back through these failure paths. Any other status (authorized — the camera
+    /// is simply absent or busy — or notDetermined) reads as a generic `.noInput`.
+    private func currentInputFailureReason() -> CameraInputFailure {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .denied, .restricted:
+            return .permissionDenied
+        default:
+            return .noInput
+        }
     }
 
     func start() {
@@ -636,11 +717,34 @@ final class CameraSession: NSObject {
     }
     func stop()  {
         queue.async { if self.session.isRunning { self.session.stopRunning() } }
+        flushPendingCaptures()
         NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)
         UIDevice.current.endGeneratingDeviceOrientationNotifications()
     }
 
+    /// Cancel every in-flight capture on teardown (leaked-closure fix, issue #281). When `stop()` tears the
+    /// session down, any capture whose `AVCapturePhotoCaptureDelegate` completion has NOT yet fired will never
+    /// fire — AVFoundation won't deliver `didFinishProcessingPhoto` for a stopped session. Those entries would
+    /// otherwise sit in `photoCompletions` forever, leaking their closures (and whatever each closure captures)
+    /// and leaving the caller hung waiting on a result that can't arrive. We drain the map and call each pending
+    /// completion with `nil` — the established fail-closed "couldn't take the photo" signal (`capturedFrame`
+    /// already returns `nil` on a capture error), so callers resolve the same way they do for any failed grab.
+    /// Take the closures OUT under the lock, then invoke them OUTSIDE it so a slow caller never holds the lock
+    /// (mirrors the delegate's remove-then-call discipline). The happy-path capture flow is untouched.
+    private func flushPendingCaptures() {
+        photoCompletionsLock.lock()
+        let pending = photoCompletions
+        photoCompletions.removeAll()
+        photoCompletionsLock.unlock()
+        for completion in pending.values { completion(nil) }
+    }
+
     deinit {
+        // Belt-and-braces for the leaked-closure fix (issue #281): if the session is torn down without a
+        // preceding `stop()`, any still-pending capture completions are resolved fail-closed here too, so a
+        // caller is never left hung. By the time `deinit` runs these closures cannot be retaining `self`
+        // strongly (else we wouldn't reach `deinit`), so draining them is safe.
+        flushPendingCaptures()
         NotificationCenter.default.removeObserver(self)
     }
 

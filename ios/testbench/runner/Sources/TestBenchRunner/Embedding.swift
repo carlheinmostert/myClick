@@ -33,8 +33,9 @@ struct DevEmbedding {
             throw EmbeddingError.wrongDimension(t.count)
         }
         // Embedding's initialiser re-normalises defensively; a zero array stays
-        // zero (norm 0), which is the intended example behaviour.
-        self.embeddings = templates.map { Embedding(values: $0) }
+        // zero (norm 0), which is the intended example behaviour. The dimension
+        // is already validated above, so the throwing init never fails here.
+        self.embeddings = try templates.map { try Embedding(values: $0) }
     }
 
     enum EmbeddingError: Error {

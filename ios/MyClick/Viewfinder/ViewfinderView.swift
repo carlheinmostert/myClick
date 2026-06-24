@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import RecognitionKit
 
 /// Live white markers over the recognised faces in the viewfinder (the "trust display"). For each
@@ -63,6 +64,9 @@ struct ViewfinderView: View {
     /// two provisioning round-trips.
     @State private var retryingProvision = false
     @State private var showError = false
+    /// Mirrors `model.cameraAccessDenied` into a presentation flag for the distinct permission-denied
+    /// alert (#299), which offers an Open-Settings button the generic capture-failure alert lacks.
+    @State private var showCameraAccessDenied = false
     /// Whether the Clicks pill's dropdown panel is open (Clicks UX wave 2). The pill is a single tap that
     /// toggles this; the panel is an anchored overlay (not a system `.popover`, whose default chrome fights
     /// the dark camera UI) showing the contributing Clicks read-only + the entry to full management. Closed
@@ -556,10 +560,12 @@ struct ViewfinderView: View {
         withAnimation(.easeInOut(duration: 1.0)) { model.showReview = true }
     }
 
-    /// THE DRILL-IN HANDLE STATE (part 2) — everything the bar's leading Light-Table entry handle paints, plus
-    /// the open action. The progress FRACTION is the in-memory burst's done-fraction (ready out of ready +
+    /// THE DRILL-IN HANDLE STATE (part 2 / #329) — everything the bar's leading Light-Table entry handle paints,
+    /// plus the open action. The progress FRACTION is the in-memory burst's done-fraction (ready out of ready +
     /// processing), exactly as the old corner reviewPill computed it; the COUNT is the shared on-table total
-    /// (`model.onTableCount`), so the handle and the Light Table's own `/ total` always agree.
+    /// (`model.onTableCount`), so the handle and the Light Table's own `/ total` always agree; the THUMBNAIL is
+    /// the last photo introduced onto the table — the last finished capture OR the last imported photo, since
+    /// `model.lastThumbnail` is updated by both the shutter path and the Mode B importer (#329).
     private func inHandleState() -> FloatingToolPill.InHandle {
         let ready = queue.readyCount
         let processing = model.processingCount
@@ -570,7 +576,13 @@ struct ViewfinderView: View {
             count: reviewCount,
             processingFraction: fraction,
             isProcessing: processing > 0,
-            onOpen: { openLightTable() })
+            onOpen: { openLightTable() },
+            // ALWAYS VISIBLE on the viewfinder (#329): the Light Table icon is a first-class, discoverable
+            // affordance — present before any photo exists (so the empty table + its import / empty-state CTAs
+            // are one tap away), and previewing state at a glance once photos arrive (count + last-photo
+            // thumbnail). Empty it shows the default Light Table glyph with no count; non-empty it shows the
+            // last-introduced obscured thumbnail + the on-table count.
+            alwaysVisible: true)
     }
 
     var body: some View {
@@ -767,7 +779,12 @@ struct ViewfinderView: View {
                                        // does; the onChange(of: settings.micEnabled) below applies the audio session.
                                        onMicToggle: { settings.micEnabled.toggle() },
                                        glyphRotation: model.glyphRotation,
-                                       onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { model.showReview = false } })
+                                       onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { model.showReview = false } },
+                                       // MODE B — the import handler the Light Table's two entry points (the empty-table
+                                       // on-glass CTA + the card's Import action) call. Routes a picked batch through the
+                                       // model, which resolves context like the camera, recognises + obscures + seals each
+                                       // image, and appends it to this open Light Table session.
+                                       onImport: { images, onProgress in await model.importImages(images, onProgress: onProgress) })
                             // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new
                             // `LightTableView` with `activated == false` every reopen, so `onAppear` →
                             // `playActivation()` re-warms it instead of the view coming back powered-down.
@@ -821,12 +838,12 @@ struct ViewfinderView: View {
                     }
             }
         }
-        // THE TRANSIENT FAIL-CLOSED BANNER (Slice 3 → Slice 4). The thin top capsule now carries ONLY the
-        // TRANSIENT outcome (`.decryptFailed` — can't reach the Click right now; also the permanent
-        // simulator state): a loud, non-blocking, button-less capsule. The DURABLE outcomes (signed out /
-        // empty roster / no active Click) are surfaced by the honest soft-gate CARD below instead. It is
-        // `.allowsHitTesting(false)` so it never eats a shutter / pill touch, and hidden during the Light
-        // Table review. `nudge.style == .banner` is the only thing on this surface now.
+        // THE TRANSIENT FAIL-CLOSED BANNER (Slice 3 → Slice 4). The thin top capsule carries the PLACE-bound
+        // outcomes with no in-app fix (`.outOfPremises`, `.premisesUnavailable`): a loud, non-blocking,
+        // button-less capsule. The DURABLE outcomes (signed out / empty roster / no active Click) AND the
+        // recoverable `.decryptFailed` (issue #325) are surfaced by the honest soft-gate CARD below instead.
+        // It is `.allowsHitTesting(false)` so it never eats a shutter / pill touch, and hidden during the
+        // Light Table review. `nudge.style == .banner` is the only thing on this surface now.
         .overlay(alignment: .top) {
             if !model.showReview, nudge.style == .banner {
                 Text(nudge.message)
@@ -985,6 +1002,20 @@ struct ViewfinderView: View {
             Button("OK") { model.lastError = nil }
         } message: {
             Text(model.lastError ?? "")
+        }
+        // Distinct permission-denied path (#299): a denied camera gets an Open-Settings affordance — the
+        // user can actually act on this — instead of the dead-end "Capture failed" alert above.
+        .onChange(of: model.cameraAccessDenied) { _, denied in showCameraAccessDenied = denied }
+        .alert("Camera access needed", isPresented: $showCameraAccessDenied) {
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+                model.cameraAccessDenied = false
+            }
+            Button("Not now", role: .cancel) { model.cameraAccessDenied = false }
+        } message: {
+            Text("myClick needs the camera to take photos. Turn it on in Settings.")
         }
     }
 }

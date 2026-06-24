@@ -3,7 +3,7 @@ import CoreGraphics
 @testable import MyClick
 
 final class ImageCodecTests: XCTestCase {
-    // A small solid-colour CGImage fixture (mirrors the hand-crafted images in FaceObscurerTests).
+    // A small solid-colour CGImage fixture (mirrors the hand-crafted images in EllipseObscurerTests).
     private func solid(_ side: Int, _ gray: UInt8) -> CGImage {
         let cs = CGColorSpaceCreateDeviceGray()
         let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,

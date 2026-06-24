@@ -31,7 +31,7 @@ final class RosterStoreTests: XCTestCase {
     }
 
     private func capture(_ value: Float, pose: String = "straight") -> QualityCapture {
-        QualityCapture(pose: pose, embedding: Embedding(values: (0..<512).map { _ in value }),
+        QualityCapture(pose: pose, embedding: try! Embedding(values: (0..<512).map { _ in value }),
                        score: -1, yaw: 0, pitch: 0)
     }
 
@@ -83,7 +83,7 @@ final class RosterStoreTests: XCTestCase {
     // MARK: - renameVariant (the person card's inline look rename, item 53)
 
     private func variantCapture(_ value: Float, pose: String, variant: String?) -> QualityCapture {
-        QualityCapture(pose: pose, embedding: Embedding(values: (0..<512).map { _ in value }),
+        QualityCapture(pose: pose, embedding: try! Embedding(values: (0..<512).map { _ in value }),
                        score: 0.8, yaw: 0, pitch: 0, variant: variant)
     }
 
@@ -93,7 +93,7 @@ final class RosterStoreTests: XCTestCase {
         let p = EnrolledPerson(name: "A", captures: [
             variantCapture(0.1, pose: "straight", variant: nil),                       // bare
             QualityCapture(id: glassesID, pose: "straight",
-                           embedding: Embedding(values: (0..<512).map { _ in Float(0.2) }),
+                           embedding: try! Embedding(values: (0..<512).map { _ in Float(0.2) }),
                            score: 0.8, yaw: 0, pitch: 0, variant: "New look"),         // the look to rename
         ])
         try s.add(p)
@@ -246,7 +246,7 @@ final class RosterStoreTests: XCTestCase {
 
     /// A 512-d embedding seeded so distinct seeds give distinct vectors (mirrors the matcher tests' helper).
     private func embedding(_ seed: Float) -> Embedding {
-        Embedding(values: (0..<512).map { sin(Float($0) * 0.01 + seed) })
+        try! Embedding(values: (0..<512).map { sin(Float($0) * 0.01 + seed) })
     }
 
     func test_appendCorrection_appendsTaggedCorrectionToExistingPerson() throws {
@@ -837,7 +837,7 @@ final class RosterStoreTests: XCTestCase {
             let name: String
             let templates: [Embedding]
         }
-        let emb = Embedding(values: (0..<512).map { _ in Float(0.3) })
+        let emb = try! Embedding(values: (0..<512).map { _ in Float(0.3) })
         let legacy = [LegacyOnDiskPerson(name: "Fia", templates: [emb, emb]),
                       LegacyOnDiskPerson(name: "Gus", templates: [emb])]
         try JSONEncoder().encode(legacy).write(to: url, options: .atomic)
@@ -936,13 +936,19 @@ final class RosterStoreTests: XCTestCase {
     private final class FakeSidecarStore: CaptureSidecarStoring {
         private(set) var shredded: [Set<UUID>] = []
         private(set) var reconciledWith: [Set<UUID>] = []
+        /// When set, the next `shred` THROWS this instead of recording — exercises the #267 fail-loud
+        /// path: a shred that did not actually destroy the bytes must surface as a failed mutation.
+        var shredError: Error?
         var allShredded: Set<UUID> { shredded.reduce(into: Set<UUID>()) { $0.formUnion($1) } }
         func put(_ jpegData: Data, forCaptureID id: UUID, matcherRect: CGRect?) throws {}
         func loadSidecar(forCaptureID id: UUID) throws -> SidecarImage {
             throw StoreError.itemNotFound(id)
         }
         func hasSidecar(forCaptureID id: UUID) -> Bool { false }
-        func shred(captureIDs: Set<UUID>) { shredded.append(captureIDs) }
+        func shred(captureIDs: Set<UUID>) throws {
+            if let shredError { throw shredError }
+            shredded.append(captureIDs)
+        }
         func reconcile(liveCaptureIDs: Set<UUID>) { reconciledWith.append(liveCaptureIDs) }
         func loadForReEmbedding(forCaptureID id: UUID) throws -> SidecarImage {
             throw StoreError.itemNotFound(id)
@@ -993,17 +999,53 @@ final class RosterStoreTests: XCTestCase {
                        "a person delete shreds all of their sidecars")
     }
 
+    /// #267 (fail loud): when the sidecar shred fails (the bytes were not actually destroyed), the
+    /// roster mutation that triggered it must SURFACE that failure as a thrown error — never report
+    /// success on a silent shred failure (fail closed). The roster record is already saved (shred runs
+    /// after save), so the dropped capture's sidecar is left as a recoverable orphan for the launch
+    /// reconciliation to crypto-shred — exactly the safe ordering, with a loud signal at the call site.
+    func test_replaceTemplates_propagatesAFailedShred_asAFailedMutation() throws {
+        let fake = FakeSidecarStore()
+        let s = tempStore(sidecars: fake)
+        let olds = [capture(0.1, pose: "straight"), capture(0.2, pose: "left")]
+        let p = EnrolledPerson(name: "A", captures: olds)
+        try s.add(p)
+        fake.shredError = StoreError.shredIncomplete(olds.map(\.id))
+        XCTAssertThrowsError(try s.replaceTemplates(p.id, with: [capture(0.5, pose: "straight")]),
+                             "a failed shred must surface as a failed replace, not a silent success") { error in
+            guard case StoreError.shredIncomplete = error else {
+                return XCTFail("expected the shred failure to propagate, got \(error)")
+            }
+        }
+    }
+
+    /// The same fail-loud propagation on the person-delete path: a delete whose sidecar shred fails
+    /// throws rather than reporting the person's biometric fully gone.
+    func test_delete_propagatesAFailedShred_asAFailedMutation() throws {
+        let fake = FakeSidecarStore()
+        let s = tempStore(sidecars: fake)
+        let p = EnrolledPerson(name: "A", captures: [capture(0.1, pose: "straight")])
+        try s.add(p)
+        fake.shredError = StoreError.shredIncomplete([p.captures[0].id])
+        XCTAssertThrowsError(try s.delete(p.id),
+                             "a delete whose shred failed must fail loud, not report success") { error in
+            guard case StoreError.shredIncomplete = error else {
+                return XCTFail("expected the shred failure to propagate, got \(error)")
+            }
+        }
+    }
+
     func test_appendCorrection_budgetEviction_shredsTheEvictedId_andReturnsSurvivorId() throws {
         let fake = FakeSidecarStore()
         let s = tempStore(sidecars: fake)
         // An existing weaker capture in the same (pose, variant) cell as the incoming correction.
-        let weaker = QualityCapture(pose: "straight", embedding: Embedding(values: unit()),
+        let weaker = QualityCapture(pose: "straight", embedding: try! Embedding(values: unit()),
                                     score: 0.6, yaw: 0, pitch: 0, isCorrection: true)
         let p = EnrolledPerson(name: "A", captures: [weaker])
         try s.add(p)
 
         // A stronger correction of the same cell evicts the weaker one (per-cell best wins).
-        let survivor = try s.appendCorrection(toPersonID: p.id, embedding: Embedding(values: unit()),
+        let survivor = try s.appendCorrection(toPersonID: p.id, embedding: try! Embedding(values: unit()),
                                               pose: "straight", score: 0.9, yaw: 0, pitch: 0,
                                               variant: nil, occludesEyes: false)
         XCTAssertNotNil(survivor, "the stronger correction landed; its id comes back for the sidecar")
@@ -1018,12 +1060,12 @@ final class RosterStoreTests: XCTestCase {
         let s = tempStore(sidecars: fake)
         // An existing STRONGER capture in the cell: the incoming (weaker but gate-clearing) correction
         // is evicted on the way in by the per-cell-best rule.
-        let stronger = QualityCapture(pose: "straight", embedding: Embedding(values: unit()),
+        let stronger = QualityCapture(pose: "straight", embedding: try! Embedding(values: unit()),
                                       score: 0.95, yaw: 0, pitch: 0, isCorrection: true)
         let p = EnrolledPerson(name: "A", captures: [stronger])
         try s.add(p)
 
-        let survivor = try s.appendCorrection(toPersonID: p.id, embedding: Embedding(values: unit()),
+        let survivor = try s.appendCorrection(toPersonID: p.id, embedding: try! Embedding(values: unit()),
                                               pose: "straight", score: 0.7, yaw: 0, pitch: 0,
                                               variant: nil, occludesEyes: false)
         XCTAssertNil(survivor, "an immediately-evicted correction reports nil: nothing to sidecar")

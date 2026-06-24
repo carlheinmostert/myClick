@@ -290,7 +290,7 @@ final class ApiClient {
     /// Export the caller's full data subject record (POPIA/GDPR). Self-scoped; no params.
     /// Returns the opaque `jsonb` blob the RPC assembles — its shape is owned server-side.
     func exportMyData() async throws -> ExportedAccountData {
-        try await client.rpc("export_my_data").execute().value
+        try await callReturningNoParams("export_my_data")
     }
 
     // MARK: - Family 2 remainder: person + guardianship lifecycle (data-model.md §7.3)
@@ -338,6 +338,46 @@ final class ApiClient {
             "handover_person",
             params: HandoverPersonParams(personID: personID, newAccountID: newAccountID)
         )
+    }
+
+    // MARK: - Family 2 remainder: Click-scoped co-guardianship requests (#339, backend PR #391)
+
+    /// Ask to co-guardian an EXISTING child record (the second-guardian path for the duplicate-child
+    /// case, #339). Gated server-side: the caller must be a member of `clickID` AND the child must be
+    /// opted into that Click — so the request only ever fires off the on-device, Click-scoped duplicate
+    /// match, and the "already enrolled?" knowledge never crosses the Click boundary. Returns the
+    /// request id, or `nil` when the caller is ALREADY a guardian of the child (no request minted — the
+    /// server short-circuits the no-op). Idempotent: a repeated ask returns the existing pending request.
+    @discardableResult
+    func requestGuardianship(personID: UUID, clickID: UUID) async throws -> UUID? {
+        try await client.rpc(
+            "request_guardianship",
+            params: RequestGuardianshipParams(personID: personID, clickID: clickID)
+        ).execute().value
+    }
+
+    /// The canonical guardian's inbox: the pending co-guardianship requests for children they guard
+    /// (`list_guardianship_requests_for_me`). Guardianship-gated server-side — a caller who guards no
+    /// child with a pending request gets an empty list. A no-parameter table-returning RPC.
+    func listGuardianshipRequestsForMe() async throws -> [GuardianshipRequestRow] {
+        try await callTableNoParams("list_guardianship_requests_for_me")
+    }
+
+    /// Grant co-guardianship to the requester (`accept_guardianship_request`). The requester becomes a
+    /// co-guardian of the EXISTING record — same effect as `accept_guardian`, riding the existing key
+    /// distribution server-side, so no duplicate Person record is ever minted. Canonical-guardian-gated.
+    func acceptGuardianshipRequest(requestID: UUID) async throws {
+        try await callVoid(
+            "accept_guardianship_request",
+            params: AcceptGuardianshipRequestParams(requestID: requestID))
+    }
+
+    /// Decline a pending co-guardianship request (`decline_guardianship_request`). The requester is NOT
+    /// added; the request is closed. Canonical-guardian-gated.
+    func declineGuardianshipRequest(requestID: UUID) async throws {
+        try await callVoid(
+            "decline_guardianship_request",
+            params: DeclineGuardianshipRequestParams(requestID: requestID))
     }
 
     /// Pause (or record the reason for pausing) a person's biometric processing.
@@ -531,10 +571,10 @@ final class ApiClient {
     /// Fetch an account's identity public key (the wrap target; public by construction).
     /// Returns base64, or `nil` if the account has not published a key yet.
     func fetchAccountPubkey(accountID: UUID) async throws -> String? {
-        try await client.rpc(
+        try await callReturning(
             "fetch_account_pubkey",
             params: FetchAccountPubkeyParams(accountID: accountID)
-        ).execute().value
+        )
     }
 
     /// Fetch an OWNED person's `vault_key` content-key wrap (migration 0029) — the home-Click-
@@ -633,22 +673,50 @@ final class ApiClient {
 
     // MARK: - RPC plumbing
 
+    /// Run an RPC `body` and, on failure, rethrow the underlying error wrapped in an `RpcError`
+    /// that names the RPC. The success path is untouched — `body`'s value is returned byte-for-byte;
+    /// only the error case gains context, so a caller (and a crash report) can tell WHICH RPC failed
+    /// instead of seeing a bare, indistinguishable PostgREST/decoding error.
+    private func wrappingRpcErrors<R>(_ name: String, _ body: () async throws -> R) async throws -> R {
+        do {
+            return try await body()
+        } catch let error as RpcError {
+            // Already annotated (e.g. a nested helper) — don't double-wrap.
+            throw error
+        } catch {
+            throw RpcError(rpc: name, underlying: error)
+        }
+    }
+
     /// Call an RPC that returns a scalar value (uuid / text), decoding it.
     private func callReturning<P: Encodable & Sendable, R: Decodable & Sendable>(
         _ name: String,
         params: P
     ) async throws -> R {
-        try await client.rpc(name, params: params).execute().value
+        try await wrappingRpcErrors(name) {
+            try await client.rpc(name, params: params).execute().value
+        }
+    }
+
+    /// Call a no-parameter RPC that returns a decoded value (e.g. `export_my_data`).
+    private func callReturningNoParams<R: Decodable & Sendable>(_ name: String) async throws -> R {
+        try await wrappingRpcErrors(name) {
+            try await client.rpc(name).execute().value
+        }
     }
 
     /// Call an RPC that returns `void`. We `.execute()` and discard the (empty) result.
     private func callVoid<P: Encodable & Sendable>(_ name: String, params: P) async throws {
-        try await client.rpc(name, params: params).execute()
+        try await wrappingRpcErrors(name) {
+            try await client.rpc(name, params: params).execute()
+        }
     }
 
     /// Call a no-parameter RPC that returns `void`.
     private func callVoidNoParams(_ name: String) async throws {
-        try await client.rpc(name).execute()
+        try await wrappingRpcErrors(name) {
+            try await client.rpc(name).execute()
+        }
     }
 
     /// Call a table-returning RPC, decoding the rows into `[R]`.
@@ -656,12 +724,41 @@ final class ApiClient {
         _ name: String,
         params: P
     ) async throws -> [R] {
-        try await client.rpc(name, params: params).execute().value
+        try await wrappingRpcErrors(name) {
+            try await client.rpc(name, params: params).execute().value
+        }
     }
 
     /// Call a no-parameter table-returning RPC (e.g. `list_my_clicks`), decoding the rows.
     private func callTableNoParams<R: Decodable & Sendable>(_ name: String) async throws -> [R] {
-        try await client.rpc(name).execute().value
+        try await wrappingRpcErrors(name) {
+            try await client.rpc(name).execute().value
+        }
+    }
+}
+
+// MARK: - RpcError
+
+/// An error from a backend RPC call, annotated with the failing RPC's name.
+///
+/// `ApiClient`'s plumbing rethrows the raw Supabase/PostgREST/decoding error wrapped in this type so a
+/// caller — and an Apple-native crash report (CLAUDE.md: no third-party crash reporters) — can tell WHICH
+/// RPC failed. The original error is preserved in `underlying`, so a caller that needs the specific
+/// failure can still match on `error.underlying`.
+struct RpcError: Error {
+    /// The name of the `SECURITY DEFINER` RPC that failed (e.g. `"create_account"`).
+    let rpc: String
+    /// The raw error the Supabase client threw (a PostgREST error, a decoding error, a transport error…).
+    let underlying: Error
+}
+
+extension RpcError: CustomStringConvertible {
+    var description: String { "RPC \(rpc) failed: \(underlying)" }
+}
+
+extension RpcError: LocalizedError {
+    var errorDescription: String? {
+        (underlying as? LocalizedError)?.errorDescription ?? "RPC \(rpc) failed: \(underlying.localizedDescription)"
     }
 }
 

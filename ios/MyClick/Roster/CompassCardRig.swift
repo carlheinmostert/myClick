@@ -147,10 +147,12 @@ private final class CompassCardRigModel: ObservableObject {
 
     /// One seeded capture: a real 512-d embedding (a single non-zero so the L2 norm is well-defined), a
     /// passing score, and the given pose/variant. ids are minted so each carries its own sidecar.
+    /// `try!` is honest here — `values` is a statically-built 512-element array, so the dimension
+    /// check can never fail; this is a dev-only card-preview rig.
     private static func capture(pose: EnrolmentPose, variant: String?, seed: Float) -> QualityCapture {
         var values = [Float](repeating: 0, count: Embedding.dimension)
         values[0] = seed
-        return QualityCapture(pose: pose.name, embedding: Embedding(values: values), score: 0.8,
+        return QualityCapture(pose: pose.name, embedding: try! Embedding(values: values), score: 0.8,
                               yaw: 0, pitch: 0, variant: variant)
     }
 

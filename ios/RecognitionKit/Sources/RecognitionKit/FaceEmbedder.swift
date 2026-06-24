@@ -12,6 +12,6 @@ public struct FaceEmbedder {
     init(core: MobileFaceNetEmbedder) { self.core = core }
 
     public func embed(face: CGImage) throws -> Embedding {
-        Embedding(blob: try core.embed(face: face))
+        try Embedding(blob: try core.embed(face: face))
     }
 }

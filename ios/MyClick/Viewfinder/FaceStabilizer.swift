@@ -172,7 +172,7 @@ struct FaceStabilizer {
         var bestNamed: (index: Int, dist: CGFloat)?
         var bestAny: (index: Int, dist: CGFloat)?
         for (i, c) in candidates.enumerated() {
-            let d = squaredDistance(center(c.rect), target)
+            let d = center(c.rect).squaredDistance(to: target)
             if bestAny == nil || d < bestAny!.dist { bestAny = (i, d) }
             if c.name == detection.name, bestNamed == nil || d < bestNamed!.dist { bestNamed = (i, d) }
         }
@@ -180,9 +180,4 @@ struct FaceStabilizer {
     }
 
     private func center(_ r: CGRect) -> CGPoint { CGPoint(x: r.midX, y: r.midY) }
-
-    private func squaredDistance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
-        let dx = a.x - b.x, dy = a.y - b.y
-        return dx * dx + dy * dy
-    }
 }

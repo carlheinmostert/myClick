@@ -5,7 +5,10 @@ import ImageIO
 import UniformTypeIdentifiers
 
 protocol PhotoSaving {
-    func save(_ image: CGImage) async throws
+    /// Write the obscured image to Photos, baking the identity-free provenance `stamp` into the JPEG
+    /// bytes first. A nil stamp writes the plain JPEG unchanged — fail-OPEN on the stamp (a degraded edge
+    /// that could not assemble one still develops the photo), never fail-open on the photo's obscuring.
+    func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws
 }
 
 /// Narrow injection seam over the Photos framework so the saver's failure handling can be exercised
@@ -18,6 +21,14 @@ protocol PhotoLibraryWriting {
     func addAuthorizationStatus() -> PHAuthorizationStatus
     /// Apply the asset-creation changes; throws on any underlying failure.
     func performChanges(_ changes: @escaping () -> Void) async throws
+    /// Test seam: the saver reports the exact JPEG bytes it is about to add as a resource, so a fake can
+    /// assert what was written (e.g. that the provenance stamp is baked in) without a real
+    /// `PHAssetCreationRequest`. The production library ignores it (default no-op below).
+    func recordResource(_ data: Data)
+}
+
+extension PhotoLibraryWriting {
+    func recordResource(_ data: Data) {}   // default no-op; only the recording fake overrides it
 }
 
 /// The production conformer: the real shared Photos library, scoped to add-only access.
@@ -42,7 +53,7 @@ struct PhotoLibrarySaver: PhotoSaving {
         self.library = library
     }
 
-    func save(_ image: CGImage) async throws {
+    func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws {
         // Fail-closed on permission: if add-only access has been denied or restricted, there is no
         // safe way to write the obscured photo, so throw rather than silently dropping it. (Status
         // `.notDetermined` falls through; `performChanges` then prompts / fails loud as before.)
@@ -54,9 +65,22 @@ struct PhotoLibrarySaver: PhotoSaving {
             data, UTType.jpeg.identifier as CFString, 1, nil) else { throw SaveError() }
         CGImageDestinationAddImage(dest, image, nil)
         guard CGImageDestinationFinalize(dest) else { throw SaveError() }
+
+        // Bake the provenance stamp into the JPEG bytes BEFORE Apple Photos sees them. PHAssetCreationRequest
+        // does NOT embed custom fields into the file, so this must happen here, on the bytes. A nil stamp (a
+        // degraded edge that could not assemble one) writes the plain JPEG unchanged — fail-open on the
+        // stamp, never on the photo. An embed FAILURE likewise falls back to the unstamped (already-obscured)
+        // bytes: a provenance write must never block the obscured photo from reaching the user.
+        let finalData: Data
+        if let stamp {
+            finalData = (try? ProvenanceWriter.embed(stamp, into: data as Data)) ?? (data as Data)
+        } else {
+            finalData = data as Data
+        }
+        library.recordResource(finalData)   // test seam (production: no-op)
         try await library.performChanges {
             let req = PHAssetCreationRequest.forAsset()
-            req.addResource(with: .photo, data: data as Data, options: nil)
+            req.addResource(with: .photo, data: finalData, options: nil)
         }
     }
 }

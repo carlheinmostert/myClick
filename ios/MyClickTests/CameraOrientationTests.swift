@@ -97,4 +97,68 @@ final class CameraOrientationTests: XCTestCase {
             XCTAssertEqual(CameraSession.unmirrored(o), o, "an already-un-mirrored value is unchanged")
         }
     }
+
+    // MARK: Device -> interface orientation mapping (issue #167 — landscape saved as portrait).
+    //
+    // The app is portrait-LOCKED, so `UIWindowScene.interfaceOrientation` is frozen at .portrait and
+    // can never tell capture that the phone is held in landscape. Capture must instead read the PHYSICAL
+    // device orientation and map it here. The device<->interface landscape CROSS-OVER is the load-bearing
+    // part: getting it backwards flips a landscape capture 180deg (upside-down). These pin the canonical
+    // inversion (the exact inverse of Apple's pre-deprecation `UIInterfaceOrientation(deviceOrientation:)`).
+
+    func test_deviceToInterface_portrait_isPortrait() {
+        XCTAssertEqual(CameraSession.interfaceOrientation(forDevice: .portrait), .portrait)
+    }
+
+    func test_deviceToInterface_landscapeLeft_crossesTo_interfaceLandscapeRight() {
+        // Device left-edge-down (UIDeviceOrientation.landscapeLeft) == UI landscapeRight. The cross-over
+        // is deliberate; a same-named mapping would store every landscape capture upside-down.
+        XCTAssertEqual(CameraSession.interfaceOrientation(forDevice: .landscapeLeft), .landscapeRight)
+    }
+
+    func test_deviceToInterface_landscapeRight_crossesTo_interfaceLandscapeLeft() {
+        XCTAssertEqual(CameraSession.interfaceOrientation(forDevice: .landscapeRight), .landscapeLeft)
+    }
+
+    func test_deviceToInterface_flatAndUnknown_returnNilSoCallerFallsBack() {
+        // faceUp/faceDown/unknown carry no meaningful capture upright; portraitUpsideDown is not an
+        // allowed UI orientation under the lock. All return nil so the caller keeps the window-scene
+        // fallback (portrait) rather than honouring an undefined turn.
+        for d in [UIDeviceOrientation.faceUp, .faceDown, .unknown, .portraitUpsideDown] {
+            XCTAssertNil(CameraSession.interfaceOrientation(forDevice: d),
+                         "device orientation \(d.rawValue) must fall back, not map to an interface orientation")
+        }
+    }
+
+    // MARK: End-to-end capture orientation for each held position (issue #167).
+    //
+    // Composing the device->interface map with the (device-tuned) capture table is what actually lands a
+    // landscape photo upright. These assert the full chain a held phone runs, so a regression in EITHER
+    // the mapping or the table is caught. Front == rear (capture is un-mirrored, issue #287) throughout.
+
+    func test_capture_held_portrait_back_isRight() {
+        let io = CameraSession.interfaceOrientation(forDevice: .portrait)!
+        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .right)
+    }
+
+    func test_capture_held_landscapeLeft_back_isDown() {
+        // Device landscapeLeft -> interface landscapeRight -> capture .down.
+        let io = CameraSession.interfaceOrientation(forDevice: .landscapeLeft)!
+        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .down)
+    }
+
+    func test_capture_held_landscapeRight_back_isUp() {
+        // Device landscapeRight -> interface landscapeLeft -> capture .up.
+        let io = CameraSession.interfaceOrientation(forDevice: .landscapeRight)!
+        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .up)
+    }
+
+    func test_capture_held_front_equalsRear_inEveryHeldOrientation() {
+        for device in [UIDeviceOrientation.portrait, .landscapeLeft, .landscapeRight] {
+            let io = CameraSession.interfaceOrientation(forDevice: device)!
+            XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .front),
+                           CameraSession.captureOrientation(for: io, position: .back),
+                           "held capture must be un-mirrored (front == rear) for device \(device.rawValue)")
+        }
+    }
 }
