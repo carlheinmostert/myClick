@@ -246,7 +246,15 @@ struct BackendRosterProvider {
     /// per-Click decrypt error, drops only that Click), because the only safe handling of a
     /// recognition error is "obscure everyone." The local plaintext roster is NEVER read for
     /// templates on any path.
-    func currentRoster() async -> RosterSnapshot {
+    ///
+    /// `mutedClickIDs` is the SESSION-ONLY mute set the My Clicks hub's eye-off toggle drives: an
+    /// applicable Click whose id is in this set is dropped from the decrypt loop BEFORE the union, so
+    /// ITS people are genuinely not recognised this session (they fall to obscured, like any
+    /// non-recognised face) and it never appears in `.ready(contributing:)`. Non-destructive: the set
+    /// lives only in memory on the model and resets on relaunch; nothing here persists it. Muting every
+    /// applicable Click collapses to the honest `.outOfPremises`/empty-roster shape (no applicable Click
+    /// left to recognise), exactly as if none applied — never a crash, never a fallback to plaintext.
+    func currentRoster(mutedClickIDs: Set<UUID> = []) async -> RosterSnapshot {
         // (1) Signed in? No session -> nothing to decrypt -> obscure everyone.
         guard let accountID = await accountIDs.currentAccountID() else {
             return .empty(.signedOut)
@@ -302,12 +310,22 @@ struct BackendRosterProvider {
         let locationNeeded = premisesReadFailed
             || entitled.contains { !(premisesByClick[$0.clickID] ?? []).isEmpty }
 
-        let scope = Self.resolveScope(
+        let resolved = Self.resolveScope(
             entitled: entitled,
             premisesByClick: premisesByClick,
             premisesReadFailed: premisesReadFailed,
             coordinate: location.currentCoordinate(),
             now: now())
+
+        // SESSION-ONLY MUTE (My Clicks hub eye-off): drop every muted Click from the applicable set
+        // BEFORE the decrypt/union, so a muted Click contributes no people to the recognition roster —
+        // its people fall to obscured for the session, exactly as a non-applicable Click would. This is
+        // not a crypto change (the decrypt boundary is untouched); it is the same applicable-filter the
+        // premises gate uses, with one more predicate. Muting all applicable Clicks empties the set and
+        // reads as `.outOfPremises` below — the honest "nobody is recognised here right now" state.
+        let scope = mutedClickIDs.isEmpty
+            ? resolved
+            : ScopeResolution(applicable: resolved.applicable.filter { !mutedClickIDs.contains($0.clickID) })
 
         guard !scope.applicable.isEmpty else {
             // I have entitled Clicks, but none apply here. Two honest, distinct states:

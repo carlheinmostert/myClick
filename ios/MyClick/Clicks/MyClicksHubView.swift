@@ -1,0 +1,485 @@
+import SwiftUI
+import UIKit
+import RecognitionKit
+
+/// THE MY CLICKS HUB (item 19) — the single scrollable home for everything Clicks, presented as a sheet
+/// from the viewfinder's "My Clicks" button. It REPLACES the old contributing-Clicks dropdown, the
+/// standalone "Manage all your Clicks" screen (`ClicksListView`), and the separate "My Family" viewfinder
+/// button — folding all three into one list.
+///
+/// ## What it shows
+///
+/// A pinned title bar ("My Clicks" + a "+ Add a Click" button top-right that opens `CreateClickView`), then
+/// every Click the account is in, grouped by RECOGNITION STATUS:
+///   * **Recognising here** — the Clicks contributing to the live camera union right now (the same set the
+///     old dropdown listed), MINUS any the user has muted this session;
+///   * **Not currently recognised** — every other active Click (out of premises, no people, or muted),
+///     plus the dimmed "waiting to join" rows for Clicks the user only ASKED to join.
+///
+/// Each ACTIVE row carries: an eye toggle (eye = recognising; eye-off = a SESSION-ONLY mute that actually
+/// suppresses that Click's recognition — wired through `ViewfinderModel.toggleMute` → the union); the
+/// people count; an owed-approvals BADGE on Clicks the user ADMINS (pendingAdmits + pendingApprovals from
+/// `my_actionable_counts()`, independent of recognition status); Apple's share control to share an invite;
+/// and a tap that OPENS the Click (`ClickDetailView`).
+///
+/// **The family Click is a special row** (item 19): private (no share, no social badge), its count is the
+/// account's enrolled people, and tapping it opens the EXISTING My Family roster page (`RosterListView`, to
+/// enrol) — hardwired. **Waiting-to-join rows** are dimmed + action-free (no badge/eye/share) with a
+/// "waiting to join" note.
+///
+/// The hub stays in lockstep with the camera: the eye glyph reads `model.mutedClickIDs` + the live
+/// contributing set, and a toggle re-runs the union immediately. Monochrome throughout (state via
+/// words/weight/shape, never colour — house rule).
+struct MyClicksHubView: View {
+    /// The viewfinder model — the live recognition union (`contributingClicks`) + the session mute set
+    /// (`mutedClickIDs` / `toggleMute`) + the shared `RosterStore` the family row enrols into.
+    @ObservedObject var model: ViewfinderModel
+    /// The signed-in session — `ClickDetailView` and the invite-share path bind it.
+    @ObservedObject var session: AuthSessionModel
+
+    /// The Clicks list + on-device name resolution (reused from the retired manage screen).
+    @StateObject private var clicks = ClicksListModel()
+    /// The server-blind owed-approval counts behind the per-row + summed badges. OWNED BY THE VIEWFINDER
+    /// and passed in, so the "My Clicks" BUTTON badge (the summed total) and the hub's per-row badges read
+    /// ONE source — they can never disagree, and a decrement after acting updates both at once.
+    @ObservedObject private var counts: ActionableCountsModel
+
+    /// The enrolment-side match threshold the family row's `RosterListView` uses, threaded from the
+    /// viewfinder so enrolment matching tracks the camera (dev override in developer builds, the
+    /// calibrated constant otherwise). Passed in rather than recomputed so the hub holds no policy.
+    let rosterMatchThreshold: Double
+    /// The DEBUG account-switch stamp the family `RosterListView` + a reload observe (constant 0 in
+    /// production). Threaded so a switched-in account sees its own list promptly.
+    let accountGeneration: Int
+
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
+
+    /// Drives the "+ Add a Click" sheet/push target.
+    @State private var showCreate = false
+
+    /// The programmatic navigation target a row tap opens. Programmatic (not a `NavigationLink` row) on
+    /// purpose: each row also carries its own tappable controls (the eye toggle, the share button), and a
+    /// `NavigationLink` row in a `List` swallows those nested taps — so the row's NAME area drives this
+    /// state while the controls stay independent buttons with correct hit-testing.
+    private enum HubRoute: Hashable {
+        /// Open a Click's detail screen (keyed by Click id; the row is resolved from the loaded list).
+        case click(UUID)
+        /// Open the family / My Family roster (enrol) page.
+        case family
+    }
+    @State private var route: HubRoute?
+
+    @MainActor
+    init(model: ViewfinderModel,
+         session: AuthSessionModel,
+         counts: ActionableCountsModel,
+         rosterMatchThreshold: Double,
+         accountGeneration: Int = 0) {
+        self.model = model
+        self.session = session
+        self.counts = counts
+        self.rosterMatchThreshold = rosterMatchThreshold
+        self.accountGeneration = accountGeneration
+    }
+
+    // MARK: - Derived groupings
+
+    /// The set of Click ids contributing to recognition right now (the live union). A row is in
+    /// "Recognising here" iff its id is here. A muted Click is already absent from this set (the union
+    /// drops it), so muting moves a row to "Not currently recognised" with no extra bookkeeping.
+    private var recognisingIDs: Set<UUID> {
+        Set(model.contributingClicks.map(\.clickID))
+    }
+
+    /// The family Click row, if the account has one — surfaced as the special "My Family" row regardless
+    /// of recognition status (it's always the enrol home). `nil` before the list loads or if absent.
+    private var familyRow: MyClickRow? {
+        clicks.clicks.first { $0.category == .family }
+    }
+
+    /// Active, NON-family Clicks the camera is recognising here right now.
+    private var recognisingClicks: [MyClickRow] {
+        clicks.activeClicks.filter { recognisingIDs.contains($0.clickID) }
+    }
+
+    /// Active, NON-family Clicks NOT recognising here right now (out of premises, nobody opted in, or
+    /// muted this session). Still fully actionable rows — only their recognition state differs.
+    private var notRecognisingClicks: [MyClickRow] {
+        clicks.activeClicks.filter { !recognisingIDs.contains($0.clickID) }
+    }
+
+    /// Clicks the user only ASKED to join (state `pending`) — dimmed, action-free "waiting to join" rows.
+    private var waitingToJoinClicks: [MyClickRow] {
+        clicks.pendingClicks
+    }
+
+    /// The account's enrolled people count — the family row's "people count" (item 19).
+    private var enrolledPeopleCount: Int { model.store.all().count }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                // RECOGNISING HERE — the family row pins to the top of this group (it's the enrol home and
+                // is always present), then each Click contributing to the live union.
+                Section {
+                    if let family = familyRow {
+                        familyRowView(family)
+                    }
+                    ForEach(recognisingClicks) { row in
+                        clickRow(row, recognising: true)
+                    }
+                    if familyRow == nil && recognisingClicks.isEmpty {
+                        // Honest, calm empty line — never alarming (the everyone-blurred state).
+                        Text("No Clicks are recognising people here right now.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Recognising here")
+                } footer: {
+                    if let errorMessage = clicks.errorMessage {
+                        Text(errorMessage).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+
+                // NOT CURRENTLY RECOGNISED — every other active Click (out of premises / no people /
+                // muted), then the dimmed waiting-to-join rows. Omitted entirely when there's nothing here.
+                if !notRecognisingClicks.isEmpty || !waitingToJoinClicks.isEmpty {
+                    Section {
+                        ForEach(notRecognisingClicks) { row in
+                            clickRow(row, recognising: false)
+                        }
+                        ForEach(waitingToJoinClicks) { row in
+                            waitingToJoinRow(row)
+                        }
+                    } header: {
+                        Text("Not currently recognised")
+                    } footer: {
+                        if !waitingToJoinClicks.isEmpty {
+                            Text("You've asked to join the waiting ones. We'll open them once an admin lets you in.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("My Clicks")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                // The "+ Add a Click" labelled button, pinned to the title bar top-right (item 19).
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showCreate = true
+                    } label: {
+                        Label("Add a Click", systemImage: "plus")
+                    }
+                    .accessibilityIdentifier("hub-add-click")
+                    .accessibilityLabel("Add a Click")
+                }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .navigationDestination(isPresented: $showCreate) {
+                CreateClickView(onCreated: { Task { await reload() } })
+            }
+            // Programmatic row navigation (so per-row controls keep their taps, see `HubRoute`).
+            .navigationDestination(item: $route) { route in
+                switch route {
+                case .family:
+                    RosterListView(
+                        store: model.store,
+                        pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
+                        rosterGeneration: accountGeneration,
+                        onChange: { Task { await model.refreshRoster(); await reload() } })
+                case .click(let clickID):
+                    if let row = clicks.clicks.first(where: { $0.clickID == clickID }) {
+                        ClickDetailView(click: row,
+                                        decryptedName: clicks.displayName(forClick: clickID),
+                                        onChange: { Task { await reload() } },
+                                        enrolledChildren: { model.store.all() })
+                    }
+                }
+            }
+        }
+        .task { await reload() }
+        // Freshness (§8): recompute the social counts whenever the hub returns to the foreground.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await counts.load() } }
+        }
+        .onChange(of: accountGeneration) { _, _ in Task { await reload() } }
+    }
+
+    /// Load the Clicks list + the owed-approval counts together (independent reads, run concurrently).
+    /// Freshness §8 moment 2: the surface appearing refreshes both.
+    private func reload() async {
+        async let list: Void = clicks.load()
+        async let owed: Void = counts.load()
+        _ = await (list, owed)
+    }
+
+    // MARK: - Rows
+
+    /// One openable Click row: the eye toggle, a tappable name + category/member area (opens
+    /// `ClickDetailView`), the owed-approvals badge (admin Clicks only), and the share control (admin
+    /// Clicks only). Plain row, NOT a `NavigationLink`, so the eye + share buttons keep their own taps; the
+    /// name area drives the programmatic `route`. `recognising` drives the eye glyph (eye vs eye-off).
+    @ViewBuilder private func clickRow(_ row: MyClickRow, recognising: Bool) -> some View {
+        HStack(spacing: 12) {
+            // EYE TOGGLE — eye = recognising here; eye-off = session mute that actually suppresses this
+            // Click's recognition. An independent button (its own hit target).
+            eyeToggle(for: row, recognising: recognising)
+
+            // The tappable open area — name + caption. Only THIS region opens the Click, so the controls
+            // either side stay independently tappable. A trailing chevron signals the affordance.
+            Button {
+                route = .click(row.clickID)
+            } label: {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(clicks.displayName(forClick: row.clickID) ?? "")
+                                .font(.body)
+                            if row.isAdmin { adminMarker }
+                        }
+                        Text("\(ClickDetailView.categoryLabel(row.category)) · ^[\(row.memberCount) member](inflect: true)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            // OWED-APPROVALS BADGE — admin Clicks only, independent of recognition status (§6.1).
+            owedBadge(forClick: row.clickID)
+
+            // APPLE SHARE — admin Clicks only (sharing an invite is admin-gated). Mints a token on demand,
+            // then hands it to the system share sheet.
+            if row.isAdmin {
+                ShareInviteButton(clickID: row.clickID,
+                                  clickName: clicks.displayName(forClick: row.clickID) ?? "your Click",
+                                  session: session)
+            }
+        }
+        .accessibilityIdentifier("hub-click-\(row.clickID.uuidString)")
+    }
+
+    /// THE FAMILY ROW (item 19) — private: no share, no social badge. Its people count is the account's
+    /// enrolled people, and tapping the name area opens the EXISTING My Family roster page to enrol
+    /// (hardwired via `route == .family`). It keeps an eye toggle, since the family Click is part of the
+    /// recognition union like any other.
+    @ViewBuilder private func familyRowView(_ row: MyClickRow) -> some View {
+        HStack(spacing: 12) {
+            eyeToggle(for: row, recognising: recognisingIDs.contains(row.clickID))
+            Button {
+                route = .family
+            } label: {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(ClicksListModel.familyClickDisplayName)
+                            .font(.body)
+                        Text("Your family · ^[\(enrolledPeopleCount) person](inflect: true)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            // No badge, no share — the family Click is private plumbing (item 19).
+        }
+        .accessibilityIdentifier("hub-family")
+        .accessibilityLabel("My Family. \(enrolledPeopleCount) enrolled. Opens your family to enrol.")
+    }
+
+    /// A dimmed, ACTION-FREE "waiting to join" row (item 19): a Click the user asked to join but an admin
+    /// hasn't admitted. No eye, no badge, no share, no tap target — it holds no group key, so opening it
+    /// would error. The neutral id-stub name (the model serves it for a pending Click), a "Waiting to
+    /// join" marker, and a calm caption.
+    @ViewBuilder private func waitingToJoinRow(_ row: MyClickRow) -> some View {
+        HStack(spacing: 12) {
+            // A muted placeholder where the eye would be, so the rows align — but no control.
+            Image(systemName: "hourglass")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(clicks.displayName(forClick: row.clickID) ?? "")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                    Text("Waiting to join")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .overlay(Capsule().stroke(.secondary, lineWidth: 1))
+                }
+                Text("\(ClickDetailView.categoryLabel(row.category)) · waiting for an admin to let you in")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .opacity(0.6)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("hub-waiting-\(row.clickID.uuidString)")
+        .accessibilityHint("Waiting to join. You'll be able to open this Click once an admin lets you in.")
+    }
+
+    // MARK: - Row pieces
+
+    /// The eye toggle — eye when this Click is recognising here, eye-off when muted this session. A
+    /// tap flips `ViewfinderModel.toggleMute`, which re-runs the union so the change is live on the
+    /// camera at once. Session-only + non-destructive (the mute set is in-memory and resets on relaunch).
+    @ViewBuilder private func eyeToggle(for row: MyClickRow, recognising: Bool) -> some View {
+        let muted = model.mutedClickIDs.contains(row.clickID)
+        Button {
+            model.toggleMute(clickID: row.clickID)
+        } label: {
+            Image(systemName: muted ? "eye.slash" : "eye")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(muted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                .frame(width: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(muted ? "Muted for this session. Tap to recognise again."
+                                  : (recognising ? "Recognising here. Tap to mute for this session."
+                                                 : "Not recognising here. Tap to mute for this session."))
+    }
+
+    /// The owed-approvals badge for an admin Click (§6.1) — a small pill of the summed pending count,
+    /// independent of recognition status. Rendered greyed/hollow when the count is last-known-stale (§9);
+    /// absent when the total is zero (and not stale). Monochrome — weight/shape, never colour.
+    @ViewBuilder private func owedBadge(forClick clickID: UUID) -> some View {
+        let total = counts.total(forClick: clickID)
+        if total > 0 {
+            Text("\(total)")
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(counts.isStale ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(
+                    Capsule().fill(counts.isStale ? AnyShapeStyle(.clear) : AnyShapeStyle(Color(.tertiarySystemFill)))
+                )
+                .overlay(
+                    // A hollow stroke when stale (last-known, not fresh) so the user reads it as remembered.
+                    Capsule().stroke(.secondary, lineWidth: counts.isStale ? 1 : 0)
+                )
+                .accessibilityLabel(counts.isStale
+                    ? "\(total) waiting on you (last known)"
+                    : "^[\(total) action](inflect: true) waiting on you")
+        }
+    }
+
+    /// The "Admin" marker — text/weight, not colour (matches the manage-screen house style).
+    private var adminMarker: some View {
+        Text("Admin")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .overlay(Capsule().stroke(.secondary, lineWidth: 1))
+    }
+}
+
+/// The per-row Apple share control (item 19) — SF Symbol `square.and.arrow.up`. Sharing an invite is
+/// admin-gated and requires minting a token first (`create_invite`), so this control mints on demand on
+/// the first tap, then presents the system share sheet with the same two-link invite message the Click
+/// detail's "Share invite" uses. Fail-loud: a failed mint surfaces a brief message and leaves the control
+/// ready to retry. Reuses `InviteLinks.shareMessage` so the hub and the detail screen share one message.
+private struct ShareInviteButton: View {
+    let clickID: UUID
+    let clickName: String
+    @ObservedObject var session: AuthSessionModel
+
+    @State private var minting = false
+    @State private var shareMessage: String?
+    @State private var failure: String?
+
+    var body: some View {
+        Button {
+            mintAndShare()
+        } label: {
+            if minting {
+                ProgressView()
+            } else {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 16, weight: .medium))
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(minting)
+        .accessibilityLabel("Share an invite to \(clickName)")
+        // The system share sheet, presented once a token is minted and the message is ready.
+        .sheet(isPresented: Binding(get: { shareMessage != nil },
+                                    set: { if !$0 { shareMessage = nil } })) {
+            if let message = shareMessage {
+                ActivityShareSheet(items: [message])
+            }
+        }
+        .alert("Couldn't make an invite",
+               isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(failure ?? "")
+        }
+    }
+
+    /// Mint an invite token (admin-gated) then build the share message and present the share sheet. The
+    /// inviter name is sealed under the Click group key best-effort (server-blind, migration 0027); a
+    /// seal failure simply omits it. Fail-loud on the mint itself.
+    private func mintAndShare() {
+        guard !minting else { return }
+        minting = true
+        Task {
+            do {
+                let inviterCiphertext = await sealInviterNameBase64()
+                let token = try await Backend.api.createInvite(
+                    clickID: clickID, inviterNameCiphertextBase64: inviterCiphertext)
+                Haptics.tap()
+                await MainActor.run {
+                    shareMessage = InviteLinks.shareMessage(token: token, clickName: clickName,
+                                                            inviterName: myDisplayName)
+                    minting = false
+                }
+            } catch {
+                await MainActor.run {
+                    failure = "Couldn't make an invite right now. Try again in a moment."
+                    minting = false
+                }
+            }
+        }
+    }
+
+    private var myDisplayName: String? {
+        guard let accountID = session.accountID else { return nil }
+        return AppSettings.storedDisplayName(forAccount: accountID) ?? AccountProvisioner.defaultDisplayName
+    }
+
+    private func sealInviterNameBase64() async -> String? {
+        guard let accountID = session.accountID else { return nil }
+        let myName = AppSettings.storedDisplayName(forAccount: accountID) ?? AccountProvisioner.defaultDisplayName
+        guard let sealed = try? await Backend.crypto.sealInviterName(myName, forClick: clickID) else { return nil }
+        return sealed.base64EncodedString()
+    }
+}
+
+/// A thin `UIActivityViewController` bridge — the system share sheet for the invite message. `ShareLink`
+/// needs a build-time-known item; the hub's share is minted at tap time, so a UIKit activity sheet over
+/// the freshly-minted message is the clean fit.
+private struct ActivityShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}

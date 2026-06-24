@@ -183,6 +183,24 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// The chip REPORTS this set ("whose people will this camera recognise here?") — it never switches
     /// anything, because in the automatic-union model there is nothing to switch.
     @Published private(set) var contributingClicks: [BackendRosterProvider.ClickRef] = []
+
+    /// The SESSION-ONLY set of muted Click ids — the My Clicks hub's eye-off toggle (item 19). A muted
+    /// Click is dropped from the recognition union (`BackendRosterProvider.currentRoster(mutedClickIDs:)`)
+    /// so ITS people are blurred for the session, exactly like a non-recognised face. NON-DESTRUCTIVE and
+    /// EPHEMERAL by construction: it lives only here in memory, is never persisted, and resets when the
+    /// app is relaunched (a fresh model starts with it empty). `private(set)` so only `toggleMute` /
+    /// `setMuted` mutate it; the hub reads it to render eye vs eye-off.
+    @Published private(set) var mutedClickIDs: Set<UUID> = []
+
+    /// Flip the session mute for one Click and immediately re-run the recognition union so the change
+    /// takes effect on the live camera at once (mute = the Click's people blur; un-mute = they're
+    /// recognised again). Session-only — see `mutedClickIDs`. Fire-and-forget the refresh; it is the
+    /// same fail-closed path `refreshRoster()` runs.
+    @MainActor func toggleMute(clickID: UUID) {
+        if mutedClickIDs.contains(clickID) { mutedClickIDs.remove(clickID) }
+        else { mutedClickIDs.insert(clickID) }
+        Task { await refreshRoster() }
+    }
     #if MYCLICK_DEVELOPER
     /// A monotonically-increasing stamp bumped every time the LOCAL roster file is re-pointed by the
     /// DEBUG multi-account switcher (`repointLocalRoster`). The People / Family list (`RosterListView`)
@@ -609,7 +627,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// publish the banner and takes `rosterLock` for the snapshot write (the same lock the camera-queue
     /// reader takes), so it is safe to call alongside the frame callback.
     func refreshRoster() async {
-        let snapshot = await backendRoster.currentRoster()
+        // Snapshot the session mute set on the main actor (where it is mutated) before the async union,
+        // so the live camera respects the hub's eye-off toggles. Empty in the common case — no-op.
+        let muted = await MainActor.run { self.mutedClickIDs }
+        let snapshot = await backendRoster.currentRoster(mutedClickIDs: muted)
         rosterLock.lock(); rosterSnapshot = snapshot.roster; rosterLock.unlock()
         let banner = Self.banner(for: snapshot.outcome)
         // Drive the location lifecycle (recognition-union spec §5.2): request *When In Use* ONLY when
