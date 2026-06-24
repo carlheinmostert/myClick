@@ -52,6 +52,10 @@ struct PremisesEditorView: View {
     @State private var editedLabel: String
     @State private var committedLabel: String
     @FocusState private var labelFocused: Bool
+    /// Measured rendered width of the premises-name text, so its dashed underline HUGS the name (item 3)
+    /// rather than spanning a fixed width that overshoots a short name. Seeded small-but-non-zero so the
+    /// dash never collapses before the first measurement; tracks the live text after.
+    @State private var labelUnderlineWidth: CGFloat = 80
 
     /// The currently SELECTED corner (tap-to-select), or `nil`. A selected corner shows its "x" delete
     /// control; any other corner-tap moves the selection; tapping the map background clears it.
@@ -186,15 +190,22 @@ struct PremisesEditorView: View {
     @ViewBuilder private var labelSection: some View {
         Section("Name") {
             VStack(alignment: .leading, spacing: 4) {
+                // `.fixedSize()` renders the field at its intrinsic TEXT width (left-aligned, starting at
+                // the row's leading edge); `.measuresInlineNameWidth()` publishes it so the dash below
+                // HUGS the name (item 3) instead of a fixed 200pt that overshot a short premises name.
                 TextField("Name", text: $editedLabel)
                     .font(.title3)
+                    .fixedSize()
                     .focused($labelFocused)
                     .submitLabel(.done)
                     .onSubmit { commitLabel() }
-                DashedUnderline().frame(width: 200)
+                    .measuresInlineNameWidth()
+                DashedUnderline().frame(width: labelUnderlineWidth)
             }
             .contentShape(Rectangle())
             .onTapGesture { labelFocused = true }
+            // Track the rendered name width so the dash hugs it; floor it so the dash never vanishes.
+            .onPreferenceChange(InlineNameWidthKey.self) { labelUnderlineWidth = max($0, 24) }
         }
         .onChange(of: labelFocused) { _, focused in
             if !focused { commitLabel() }

@@ -579,15 +579,13 @@ private struct InHandleView: View {
                 }
 
                 // THE INLINE COUNT (part 2) — baked into the disc, NOT the corner-offset badge the corner pill
-                // wore. A small dark pill hugging the disc's bottom edge; text stays upright (labels don't rotate).
-                if handle.count > 0 {
-                    Text("\(handle.count)").monospacedDigit()
-                        .font(.system(size: size * 0.3, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 4).padding(.vertical, 1)
-                        .background(Color.black.opacity(0.72), in: Capsule())
-                        .offset(y: size * 0.32)
-                }
+                // wore. Now white-on-red via the SHARED CountBadge (#362b): the platform "waiting on you"
+                // convention, the one sanctioned non-monochrome exception (actionable counts only). It hugs the
+                // disc's bottom edge exactly as before (`.offset(y: size * 0.32)`) and stays UPRIGHT — it is
+                // OUTSIDE the `glyphRotation` group above (build-56 rule: count labels don't counter-rotate;
+                // only glyphs spin). CountBadge self-guards at <= 0, so the `count > 0` gate is gone.
+                CountBadge(count: handle.count)
+                    .offset(y: size * 0.32)
             }
             .frame(width: size, height: size)
         }

@@ -114,6 +114,10 @@ struct ClickDetailView: View {
     @State private var committedName: String
     @FocusState private var nameFocused: Bool
     @State private var renameFailure: String?
+    /// The measured rendered width of the editable Click-name text, so the dashed underline HUGS the name
+    /// (item 3) instead of spanning a fixed width that overshoots a short name. Seeded to a small non-zero
+    /// width so the dash never collapses before the first measurement lands; tracks the live text after.
+    @State private var nameUnderlineWidth: CGFloat = 80
 
     @State private var confirmLeave = false
     @State private var confirmArchive = false
@@ -136,12 +140,18 @@ struct ClickDetailView: View {
             // button, auto-persists when focus leaves. Mirrors RosterListView's name block.
             Section("Name") {
                 VStack(alignment: .leading, spacing: 4) {
+                    // `.fixedSize()` renders the field at its intrinsic TEXT width (left-aligned, so it
+                    // starts at the row's leading edge) and `.measuresInlineNameWidth()` publishes that
+                    // width up — the dash below then HUGS the name (item 3) instead of a fixed 200pt that
+                    // overshot a short Click name. Left-alignment is unchanged.
                     TextField("Name", text: $editedName)
                         .font(.title3)
+                        .fixedSize()
                         .focused($nameFocused)
                         .submitLabel(.done)
                         .onSubmit { commitName() }
-                    DashedUnderline().frame(width: 200)
+                        .measuresInlineNameWidth()
+                    DashedUnderline().frame(width: nameUnderlineWidth)
                     if let renameFailure {
                         Text(renameFailure)
                             .font(.caption).foregroundStyle(.secondary)
@@ -149,6 +159,8 @@ struct ClickDetailView: View {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { nameFocused = true }
+                // Track the rendered name width so the dash hugs it; floor it so the dash never vanishes.
+                .onPreferenceChange(InlineNameWidthKey.self) { nameUnderlineWidth = max($0, 24) }
             }
             // Commit when focus leaves the field (no explicit Save step).
             .onChange(of: nameFocused) { _, focused in

@@ -1444,3 +1444,31 @@ struct DashedUnderline: View {
         .frame(height: 1)
     }
 }
+
+// MARK: - Inline-name dash hug (item 3, shared)
+
+/// Carries the rendered width of an inline-editable name's TEXT up to its container, so the dashed
+/// underline below it can HUG the name (item 3) instead of spanning a hard-coded width that overshoots
+/// a short name. The SHARED key behind `EnrolmentView`'s own `NameWidthKey` pattern — the Click /
+/// Roster / Premises inline-rename fields all read it back the same way. `max` keeps the largest
+/// reported width when more than one reader is present.
+struct InlineNameWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+extension View {
+    /// Publish this view's rendered width up via `InlineNameWidthKey`. Apply to a name `TextField`
+    /// carrying `.fixedSize()` so the measured width is exactly the text's rendered width — then pin a
+    /// `DashedUnderline` to the value read back through `.onPreferenceChange(InlineNameWidthKey.self)`,
+    /// and the dash hugs the name. A transparent background, so it changes nothing the field draws.
+    func measuresInlineNameWidth() -> some View {
+        background(
+            GeometryReader { geo in
+                Color.clear.preference(key: InlineNameWidthKey.self, value: geo.size.width)
+            }
+        )
+    }
+}

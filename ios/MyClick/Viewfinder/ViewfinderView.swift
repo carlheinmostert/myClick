@@ -307,23 +307,13 @@ struct ViewfinderView: View {
     /// stale (offline, §9) so the user reads it as remembered, not fresh. Absent when nothing is owed (and
     /// not stale). Counter-rotated so the number stays upright as the device turns.
     @ViewBuilder private var myClicksOwedBadge: some View {
-        let total = actionableCounts.grandTotal
-        if total > 0 {
-            Text("\(total)")
-                .font(.system(size: 11, weight: .bold))
-                .monospacedDigit()
-                .foregroundStyle(actionableCounts.isStale ? .white : .black)
-                .padding(.horizontal, 5).padding(.vertical, 1)
-                .frame(minWidth: 18)
-                .background(
-                    Capsule().fill(actionableCounts.isStale ? Color.white.opacity(0.12) : .white)
-                )
-                .overlay(
-                    Capsule().stroke(.white.opacity(actionableCounts.isStale ? 0.6 : 0), lineWidth: 1)
-                )
-                .rotationEffect(model.glyphRotation)
-                .offset(x: 6, y: -6)
-        }
+        // White-on-red via the SHARED CountBadge (#362b) — the platform "waiting on you" convention, the one
+        // sanctioned non-monochrome exception (actionable counts only). CountBadge self-guards at <= 0, so the
+        // `if total > 0` is gone. Counter-rotation stays: the rotation + corner offset wrap OUTSIDE the badge
+        // so the digits stay upright as the device turns (the badge itself draws upright on its own).
+        CountBadge(count: actionableCounts.grandTotal, isStale: actionableCounts.isStale)
+            .rotationEffect(model.glyphRotation)
+            .offset(x: 6, y: -6)
     }
 
     // MARK: - standalone "you owe N" indicator (drill-down notifications design, #362c)
