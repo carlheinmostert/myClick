@@ -451,6 +451,12 @@ private struct YourNameRow: View {
     @StateObject private var model: ProfileNameModel
     @FocusState private var focused: Bool
 
+    /// The rendered width of the name text, so the dash HUGS the name instead of spanning the whole
+    /// value column and overshooting far to the LEFT of a short, trailing-aligned name. Seeded ~80 so
+    /// the dash shows from first paint; floored at 24 below so it never vanishes for a tiny name. Same
+    /// measure-and-hug the Click / Roster / Premises inline-rename fields use.
+    @State private var underlineWidth: CGFloat = 80
+
     init(accountID: UUID) {
         _model = StateObject(wrappedValue: ProfileNameModel(accountID: accountID))
     }
@@ -462,15 +468,20 @@ private struct YourNameRow: View {
                 // row under the "Your name" label) — it signals "tap to edit" on the editable value,
                 // which is the field, nowhere else. Field + underline stacked, trailing-aligned.
                 VStack(alignment: .trailing, spacing: 2) {
+                    // `.fixedSize()` renders the field at its intrinsic text width (staying trailing-
+                    // aligned in the trailing VStack), and `.measuresInlineNameWidth()` publishes that
+                    // width so the dash below hugs the name rather than overshooting to its left.
                     TextField("Your name", text: $model.name)
                         .multilineTextAlignment(.trailing)
+                        .fixedSize()
                         .focused($focused)
                         .submitLabel(.done)
                         .onSubmit { Task { await model.commit() } }
                         .foregroundStyle(.secondary)
-                    // Dashed-underline affordance (the house inline-editable signal), sized to sit
-                    // under the field. Subtle — it signals "tap to edit" without colour.
-                    DashedUnderline().frame(height: 1)
+                        .measuresInlineNameWidth()
+                    // Dashed-underline affordance (the house inline-editable signal), sized to hug the
+                    // name text. Subtle — it signals "tap to edit" without colour.
+                    DashedUnderline().frame(width: underlineWidth)
                 }
             }
             if let saveFailure = model.saveFailure {
@@ -480,6 +491,8 @@ private struct YourNameRow: View {
             }
         }
         .contentShape(Rectangle())
+        // Track the rendered name width so the dash hugs it; floor it so the dash never vanishes.
+        .onPreferenceChange(InlineNameWidthKey.self) { underlineWidth = max($0, 24) }
         // Auto-persist on focus-out (no Save button — the house rule).
         .onChange(of: focused) { _, isFocused in
             if !isFocused { Task { await model.commit() } }
