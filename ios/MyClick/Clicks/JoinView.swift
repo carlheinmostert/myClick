@@ -53,7 +53,7 @@ struct JoinView: View {
 
         case .needsSignIn:
             messageStack(
-                title: "You've been invited to a myClick circle.",
+                title: "You've been invited to join a Click on myClick.",
                 body: "Sign in to see what it is and join."
             ) {
                 primaryButton("Sign in") { showSignIn = true }
@@ -64,7 +64,7 @@ struct JoinView: View {
             // SERVER can't tell you what it is. But the invite LINK can carry the Click name + who
             // invited you (server-blind — the inviter chose to tell you out-of-band; see InviteLinks).
             // When the link carried them, name both in plain English; otherwise fall back to the
-            // honest, name-free, kind-framed copy ("a school Click", "a peer cohort").
+            // honest, name-free, kind-framed copy ("a school Click", "a peer Click").
             messageStack(
                 title: Self.previewTitle(clickName: model.linkClickName,
                                          inviterName: model.linkInviterName,
@@ -139,9 +139,9 @@ struct JoinView: View {
     /// the invite by category until an admin admits them.
     static func kindPhrase(_ category: ClickCategory) -> String {
         switch category {
-        case .family: return "a family circle"
+        case .family: return "a family Click"
         case .school: return "a school Click"
-        case .peer:   return "a peer cohort"
+        case .peer:   return "a peer Click"
         }
     }
 
