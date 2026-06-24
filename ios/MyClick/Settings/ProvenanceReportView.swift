@@ -88,6 +88,7 @@ struct ProvenanceReportView: View {
                 }
             }
         }
+        .translucentCardList()
         .navigationTitle("Provenance report")
         .sheet(isPresented: $showPhotosPicker) {
             PhotosDataPicker { datas in stamps = datas.map(ProvenanceReader.read(from:)) }

@@ -69,6 +69,7 @@ struct CreateClickView: View {
                     .font(.caption)
             }
         }
+        .translucentCardList()
         .navigationTitle("New Click")
         .navigationBarTitleDisplayMode(.inline)
         // On a successful create, push straight to the new Click's detail so the user renames inline.

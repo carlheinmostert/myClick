@@ -163,6 +163,7 @@ struct MyClicksHubView: View {
                     }
                 }
             }
+            .translucentCardList()
             .navigationTitle("My Clicks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

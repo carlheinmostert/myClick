@@ -75,6 +75,7 @@ struct SignInView: View {
                 signInSection
             }
         }
+        .translucentCardList()
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
         // Re-read the session whenever the view appears. Covers the case where the

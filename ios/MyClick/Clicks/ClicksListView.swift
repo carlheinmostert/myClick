@@ -133,6 +133,7 @@ struct ClicksListView: View {
                 }
             }
         }
+        .translucentCardList()
         .navigationTitle("Clicks")
         .task { await reload() }
         .refreshable { await reload() }

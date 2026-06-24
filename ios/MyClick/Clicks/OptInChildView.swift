@@ -114,6 +114,7 @@ struct OptInChildView: View {
                     .font(.caption)
             }
         }
+        .translucentCardList()
     }
 
     /// One honest consent line: a headline truth + a plain-English expansion. Monochrome — a small

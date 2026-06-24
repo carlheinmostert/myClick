@@ -334,6 +334,7 @@ struct SettingsView: View {
             .onAppear { devToolsRevealed = false }
             #endif
         }
+        .translucentCardList()
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         #if MYCLICK_DEVELOPER

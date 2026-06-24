@@ -737,6 +737,12 @@ struct ViewfinderView: View {
         .overlay(alignment: .topTrailing) {
             if !model.showReview {
                 navChips
+                    // The chrome glyphs are white (issue #135, no coral). This tint is scoped to the chip
+                    // cluster ONLY — it used to live on the NavigationStack root, where it leaked into every
+                    // pushed / presented card screen and drew their plain List buttons white-on-white (the
+                    // "Enroll a Person" empty-card regression). Keeping it here preserves the white chrome
+                    // without poisoning any destination.
+                    .tint(.white)
                     .padding(.trailing, 12)
                     .padding(.top, 8)
             }

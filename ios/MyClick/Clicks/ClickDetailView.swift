@@ -219,6 +219,7 @@ struct ClickDetailView: View {
                 dangerZone
             }
         }
+        .translucentCardList()
         .navigationTitle(navTitle)
         .navigationBarTitleDisplayMode(.inline)
         // LEAVE — self-scoped, for a non-family Click. Honest about the one-way consequence.

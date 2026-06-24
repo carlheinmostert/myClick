@@ -31,6 +31,34 @@ extension Color {
 /// the value. DO NOT reintroduce as a UI colour.
 let brandAccentUIColor = UIColor(red: 1.0, green: 107.0 / 255.0, blue: 53.0 / 255.0, alpha: 1.0)
 
+// MARK: - Translucent card surface (Light Table glass, on a pale backdrop)
+
+extension View {
+    /// The app's standard TRANSLUCENT CARD surface for a `List` / `Form`, so Settings, Clicks, the roster,
+    /// premises and the hub read as the same frosted glass the Light Table floats over its photo film —
+    /// "kind of pretty" (Carl). Three parts:
+    ///
+    ///   1. `.scrollContentBackground(.hidden)` drops the List's own OPAQUE system-grouped fill, so the
+    ///      material below can actually frost instead of being painted over.
+    ///   2. A pale neutral backdrop (`Color(.systemGroupedBackground)`, full-bleed) sits behind the whole
+    ///      list — the same calm ground the system uses, in both light and dark mode, so the glass has
+    ///      something to read against.
+    ///   3. `.listRowBackground(.regularMaterial)` frosts every row as a glass card.
+    ///
+    /// Why `.regularMaterial`, not the Light Table's `.ultraThinMaterial`: the Light Table glass floats over
+    /// a DARK photo, where ultra-thin reads as clean glass. These cards sit on a LIGHT neutral ground, where
+    /// ultra-thin nearly vanishes (a barely-there tint) and thick reads opaque. `.regularMaterial` is the
+    /// one that reads as translucent-but-legible glass on a pale backdrop — and it stays legible in dark
+    /// mode, where the system flips it to a dark frosted glass automatically. Monochrome throughout: no hue,
+    /// no colour-coding — the translucency and the system separators carry the card shape (house rule).
+    func translucentCardList() -> some View {
+        self
+            .scrollContentBackground(.hidden)
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .listRowBackground(Rectangle().fill(.regularMaterial))
+    }
+}
+
 /// Shared tactile feedback for the camera action buttons (issue #100). A single helper so the shutter,
 /// flip, and enrolment capture/rotate buttons all feel the same on tap across both screens, with no
 /// settings toggle (always on). These are `UIImpactFeedbackGenerator` "tap" cues — deliberately distinct
