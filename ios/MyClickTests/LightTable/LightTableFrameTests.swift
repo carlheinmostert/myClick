@@ -56,18 +56,27 @@ final class LightTableFrameTests: XCTestCase {
         XCTAssertNotEqual(face.id, again.id)
     }
 
-    // AH32 — the strip-tap inverse projection is the exact inverse of `fillRect`'s origin transform: a point
-    // un-projected from picture space maps back to the image point that `fillRect` would project there.
+    // AH32 / item 9 — the strip-tap inverse is the exact inverse of `projectedRect`'s origin transform: a point
+    // un-projected from picture space maps back to the image point that `projectedRect` would project there. Both
+    // directions consult the SAME `usesFit` decision, so the inverse holds whether the image fills or letterboxes.
     func test_stripFaceProjection_inverseIsExactInverseOfFill() {
         let imageSize = CGSize(width: 4000, height: 3000)
         let picture = CGSize(width: 308, height: 392)     // plateSize(320x444) - 2*gutter(6) - 2*rebate(26)
         // Forward-project a known image-pixel rect's origin, then invert that picture-space origin.
         let imageRect = CGRect(x: 1000, y: 800, width: 200, height: 200)
-        let projected = StripFaceProjection.fillRect(imageRect: imageRect, imageSize: imageSize, picture: picture)
+        let projected = StripFaceProjection.projectedRect(imageRect: imageRect, imageSize: imageSize, picture: picture)
         let back = StripFaceProjection.imagePoint(fromPicturePoint: CGPoint(x: projected.minX, y: projected.minY),
                                                   imageSize: imageSize, picture: picture)
         XCTAssertEqual(back.x, imageRect.minX, accuracy: 0.01)
         XCTAssertEqual(back.y, imageRect.minY, accuracy: 0.01)
+    }
+
+    // item 9 — a LANDSCAPE image (wider than the portrait-ish aperture) letterboxes (aspect-FIT); a PORTRAIT image
+    // (taller) centre-crops (aspect-FILL). `usesFit` is the single source of that decision.
+    func test_stripFaceProjection_usesFitForLandscapeOnly() {
+        let picture = CGSize(width: 308, height: 392)
+        XCTAssertTrue(StripFaceProjection.usesFit(imageSize: CGSize(width: 4000, height: 3000), picture: picture))
+        XCTAssertFalse(StripFaceProjection.usesFit(imageSize: CGSize(width: 3000, height: 4000), picture: picture))
     }
 
     // AH32 — the inverse clamps to the image bounds, so a tap on (or just past) the picture edge maps to a valid
@@ -85,7 +94,7 @@ final class LightTableFrameTests: XCTestCase {
         XCTAssertEqual(bottomRight.y, imageSize.height, accuracy: 0.001)
     }
 
-    // AH32 — a degenerate (zero) image or picture size returns .zero, the same guard `fillRect` uses.
+    // AH32 — a degenerate (zero) image or picture size returns .zero, the same guard `projectedRect` uses.
     func test_stripFaceProjection_inverseDegenerateReturnsZero() {
         XCTAssertEqual(StripFaceProjection.imagePoint(fromPicturePoint: CGPoint(x: 5, y: 5),
                                                       imageSize: .zero, picture: CGSize(width: 10, height: 10)),
