@@ -737,6 +737,12 @@ struct ViewfinderView: View {
         .overlay(alignment: .topTrailing) {
             if !model.showReview {
                 navChips
+                    // The chrome glyphs are white (issue #135, no coral). This tint is scoped to the chip
+                    // cluster ONLY — it used to live on the NavigationStack root, where it leaked into every
+                    // pushed / presented card screen and drew their plain List buttons white-on-white (the
+                    // "Enroll a Person" empty-card regression). Keeping it here preserves the white chrome
+                    // without poisoning any destination.
+                    .tint(.white)
                     .padding(.trailing, 12)
                     .padding(.top, 8)
             }
@@ -809,6 +815,10 @@ struct ViewfinderView: View {
                 // even if the sheet doesn't inherit the presenter's environment on every iOS minor.
                 .environmentObject(session)
                 .environmentObject(settings)
+                // The sheet doesn't inherit the root's live-frame store on every iOS minor, so re-inject it
+                // here too — the hub and everything pushed from it (Clicks list/detail, roster, premises,
+                // create-Click) then frost the REAL camera feed like the rest of the card screens.
+                .liveFrameStore(model.liveFrameStore)
         }
         // THE FLOATING TOOL PILL on the viewfinder — a TAP opens the TOOL CARD (now with the Mic toggle on it;
         // see `viewfinderTools()`). The card is toggles-only on this surface (no actions yet). The pill is only

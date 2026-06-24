@@ -197,6 +197,7 @@ struct RosterListView: View {
                 .listRowBackground(Color.clear)
             }
         }
+        .translucentCardList()
         .navigationTitle("My Family")
         .onAppear(perform: reload)
         // BUG 2: when the DEBUG switcher re-points the shared local roster to a different account, the
@@ -637,6 +638,7 @@ struct PersonDetailView: View {
                 }
             }
         }
+        .translucentCardList()
         .navigationTitle(person.name)
         .navigationBarTitleDisplayMode(.inline)
         // Decrypt the sidecar crops for display ONLY while the owner is on this screen: load on appear,

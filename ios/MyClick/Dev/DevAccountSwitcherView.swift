@@ -56,6 +56,7 @@ struct DevAccountSwitcherView: View {
                 }
             }
         }
+        .translucentCardList()
         .navigationTitle("Accounts (dev)")
         .navigationBarTitleDisplayMode(.inline)
         .task { await switcher.adoptCurrentIfNeeded(session: session, viewfinder: viewfinder) }

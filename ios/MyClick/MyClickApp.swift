@@ -325,10 +325,16 @@ struct MyClickApp: App {
             NavigationStack {
                 ViewfinderView(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
                     // No coral anywhere (issue #135). The viewfinder's People / Clicks / Settings glyphs are
-                    // tinted plain white to match the rest of the viewfinder chrome (flip button, shutter
-                    // stroke, build readout). White, not a new accent — the signature colour is still pending
-                    // the brand sprint and must never be coral.
-                    .tint(.white)
+                    // tinted plain white to match the rest of the viewfinder chrome — but that tint is scoped
+                    // INSIDE ViewfinderView (on the floating nav-chip cluster, see `navChips`), NOT applied here
+                    // on the NavigationStack root. A root `.tint(.white)` leaked down the environment into every
+                    // pushed / sheet-presented card screen (My Family, Settings, Clicks, premises), where a plain
+                    // List `Button`'s label is drawn in the tint colour — white-on-white, so the affordances
+                    // rendered as EMPTY white cards (the "Enroll a Person" label was invisible). The chrome still
+                    // reads white because each glyph sets its own colour AND `navChips` re-applies `.tint(.white)`
+                    // locally; nothing now poisons the destinations. White, not a new accent — the signature
+                    // colour is still pending the brand sprint and must never be coral.
+                    //
                     // Layer 1 (floating tool pill): the People / Clicks / Settings chrome no longer lives on a
                     // system nav bar. That full-width bar sat above the draggable FloatingToolPill and ATE the
                     // pill's touches when the pill was dragged into the top band — trapping it there across
@@ -344,6 +350,10 @@ struct MyClickApp: App {
             // Inject the auth session so Settings -> Account (SignInView) binds to the same model the
             // onOpenURL magic-link handler refreshes — the view flips signed-in after the callback.
             .environmentObject(session)
+            // Inject the shared live-frame store so every card screen's `translucentCardList()` frosts the
+            // REAL camera feed (the same `FrostedViewfinderBackdrop` the Light Table uses). It mirrors the
+            // viewfinder's obscured display frame; screens that hold the model can still pass it explicitly.
+            .liveFrameStore(viewfinder.liveFrameStore)
             // DEBUG only: inject the multi-account switcher so Settings -> Developer -> Accounts (dev)
             // binds to the same store the onOpenURL add-account branch drives. Compiled out of the
             // public build along with the rest of the switcher, so the App Store binary is unaffected.

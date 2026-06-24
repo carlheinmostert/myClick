@@ -39,7 +39,10 @@ struct RosterExposureRig: View {
                 }
                 .environmentObject(settings)
                 .environmentObject(session)
-                .tint(.white)
+                // NO root `.tint(.white)` here: it would draw RosterListView's plain List buttons (e.g.
+                // "Enroll a Person") white-on-white — the exact app-wide empty-card regression the
+                // production fix removed from the NavigationStack root. The rig mirrors production: the
+                // white chrome tint is scoped to the viewfinder chip cluster, which this rig doesn't mount.
             } else {
                 Color(.systemBackground).ignoresSafeArea()
                     .overlay(Text("seeding…").foregroundStyle(.secondary))

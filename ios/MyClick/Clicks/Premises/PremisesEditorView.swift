@@ -130,6 +130,7 @@ struct PremisesEditorView: View {
             hintSection
             dangerZone
         }
+        .translucentCardList()
         .navigationTitle(kind == .event ? "Edit event" : "Edit place")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { location.requestWhenInUse() }
