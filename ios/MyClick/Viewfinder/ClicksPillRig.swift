@@ -1,17 +1,16 @@
 #if DEBUG
 import SwiftUI
 
-/// THE CLICKS-PILL VISUAL RIG (Clicks UX wave 2). Mounts the REAL `ViewfinderView` on the camera-less
-/// Simulator with its `ViewfinderModel` seeded directly with a contributing-Clicks set — so the new
-/// Clicks PILL (glyph + count + divider + chevron) and its dropdown (header, per-Click rows, the
-/// "Manage all your Clicks" entry, the footer) are screenshot-able without a backend or a camera.
+/// THE CLICKS-PILL VISUAL RIG (Clicks UX wave 2; item 19 hub). Mounts the REAL `ViewfinderView` on the
+/// camera-less Simulator with its `ViewfinderModel` seeded directly with a contributing-Clicks set — so
+/// the My Clicks BUTTON (glyph + count + owed badge) is screenshot-able without a backend or a camera.
 ///
 /// Why a rig: the real contributing-Clicks union needs a signed-in account plus the Supabase staging
 /// branch, neither of which a plain sim has. The rig calls the DEBUG-only `debugSeedContributingClicks`
 /// seam to publish a `.ready` outcome with the seeded Clicks — exactly what `refreshRoster()` would
-/// publish on a real device — then mounts the real view, so what renders is the production pill, not a
-/// mock. Gated by `-ClicksPillRig`; pair with `-ClicksPillOpen` to auto-open the dropdown on launch, or
-/// `-ClicksPillEmpty` to seed ZERO contributing Clicks (the muted-count / empty-dropdown state).
+/// publish on a real device — then mounts the real view, so what renders is the production button, not a
+/// mock. Gated by `-ClicksPillRig`; pair with `-ClicksPillOpen` to auto-present the hub sheet on launch, or
+/// `-ClicksPillEmpty` to seed ZERO contributing Clicks (the everyone-blurred state).
 ///
 /// The camera-less path is automatic on a plain interactive Simulator (`SimRig.active`), so the real
 /// `CameraSession` the model builds takes the hardware-free seeded-still path and the view renders.

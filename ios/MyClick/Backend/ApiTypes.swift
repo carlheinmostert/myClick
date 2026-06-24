@@ -1439,6 +1439,36 @@ struct PendingApprovalRow: Decodable, Sendable, Equatable {
     }
 }
 
+/// One row of `my_actionable_counts()` (drill-down notifications design §5.2) — the owed-approval
+/// counts for ONE Click the caller ADMINS. SERVER-BLIND: numbers only, never a name, person id, or
+/// biometric — the server already structurally knows how many memberships/opt-ins sit `pending` in a
+/// Click (the same state columns it needs to run the admit/approve flow). The names behind these
+/// counts are decrypted on-device LATER, during the drill-down (`list_pending_members` /
+/// `get_pending_approvals`), never here. One row per admin Click; the client sums `pendingAdmits +
+/// pendingApprovals` for the per-Click badge and across rows for the My Clicks button's total.
+/// `Identifiable` via `clickID` so it drops into a keyed map; `Equatable` so a model state carrying it
+/// is `Equatable`.
+struct ActionableCountRow: Decodable, Sendable, Identifiable, Equatable {
+    /// A Click the caller admins. The RPC's authorisation predicate restricts rows to admin Clicks.
+    let clickID: UUID
+    /// Members in state `pending` awaiting this admin's admission (`admit_member` / decline).
+    let pendingAdmits: Int
+    /// Opt-ins in state `pending` awaiting this admin's approval (`approve_optin` / reject).
+    let pendingApprovals: Int
+
+    var id: UUID { clickID }
+
+    /// The total owed actions for this Click — the per-Click badge number. Both families summed, since
+    /// the row is already scoped to one Click the caller admins.
+    var total: Int { pendingAdmits + pendingApprovals }
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "click_id"
+        case pendingAdmits = "pending_admits"
+        case pendingApprovals = "pending_approvals"
+    }
+}
+
 /// One row of `list_click_recognised_people` (migration 0028) — an APPROVED recognised PERSON in a
 /// Click (the opted-in persons, DISTINCT from members/accounts). Member-gated. The display name is
 /// returned as BASE64 CIPHERTEXT (sealed under the person's content key, 0020) — never plaintext — plus
