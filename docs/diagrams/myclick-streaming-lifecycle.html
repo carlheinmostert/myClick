@@ -12,7 +12,7 @@
     --flow:#5b6675; --flowhead:#8a93a1;
     /* ===== instructive colour layer: WHERE the photo is / how readable it is ===== */
     --device:#5fbf8f;   /* green — a READABLE photo on a device (safe, on-device only) */
-    --line-c:#5aa9e6;   /* blue  — CIPHERTEXT on the blind relay / "the line" — server cannot read it */
+    --relay:#5aa9e6;    /* blue  — CIPHERTEXT on the blind relay — server holds bytes, never a key */
     --leave:#d98a5b;    /* warm  — a copy that LEFT into Apple Photos / iCloud (the one persistent keep) */
     --queue:#b08ad9;    /* violet — dashed membership-change ACCESS edges (rotation / withdrawal) */
     --gone:#6b7686;     /* grey  — crypto-shredded / gone */
@@ -67,7 +67,7 @@
 
   /* tooltip */
   #tip{
-    position:fixed;z-index:50;max-width:370px;pointer-events:none;opacity:0;
+    position:fixed;z-index:50;max-width:380px;pointer-events:none;opacity:0;
     transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
     background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
     border-left:3px solid var(--accent);border-radius:9px;
@@ -82,8 +82,8 @@
   #tip .tt-body{color:#cfd6df}
   #tip.kind-device{border-left-color:var(--device)}
   #tip.kind-device .tt-title .num{background:var(--device)}
-  #tip.kind-line{border-left-color:var(--line-c)}
-  #tip.kind-line .tt-title .num{background:var(--line-c)}
+  #tip.kind-relay{border-left-color:var(--relay)}
+  #tip.kind-relay .tt-title .num{background:var(--relay)}
   #tip.kind-leave{border-left-color:var(--leave)}
   #tip.kind-leave .tt-title .num{background:var(--leave)}
   #tip.kind-gone{border-left-color:var(--gone)}
@@ -95,10 +95,10 @@
 </style>
 </head>
 <body>
-  <h2 class="sr-only">This diagram traces the life of one photo streamed through myClick Streaming, colouring it by where it is and how readable it is. A photo is captured in Mode A as an unobscured frame that lives in memory only, then lands in the Light Table, the encrypted holding place on the photographer's own phone that is not in Apple Photos. From the Light Table the photographer can either download a copy into their own Apple Photos, which is the only place a readable copy persists and is forward-only, or shred it, which is the only delete and also revokes a still-developing share. To stream it, the photographer drags the photo onto the line, which builds a shared copy with strangers and sharing-off children blurred, seals that copy under a fresh per-blob key, and wraps the key under the Click group key, crossing from a readable green photo on the device to blue ciphertext on the line. On the blind relay the photo is a ciphertext blob plus metadata that the server can route by but never decrypt. It is first developing, view-only to recipients and fully recallable so that dragging it back is a total recall, then after a short cool-off it becomes fixed, so recipients may download it and recall becomes forward-only. The delivery gate serves the ciphertext only to a member with an active entitlement whose receive scope matches and only once the photo is fixed; a member without an entitlement gets a count only, never a teaser image. A guardian's device downloads the ciphertext, decrypts it with the Click group key, and views it in the private in-app gallery, where it is a readable green photo again; the guardian may then download it into their own Apple Photos, the forward-only keep. At the end of the time-to-live window the relay crypto-shreds the photo automatically, discarding the per-blob key and deleting the object, so it vanishes from any gallery that had not downloaded it. Two membership-change branches are drawn as dashed access edges: a group-key rotation on a member leaving re-seals every unshredded in-flight blob for the remaining members while excluding the leaver, and a withdrawal makes the relay stop serving while the withdrawing guardian's own device re-blurs the child against the known face region and re-publishes a corrected version, the old version crypto-shredded, the server never editing a pixel. Green marks a readable photo on a device, blue marks ciphertext on the relay that the server cannot read, and a warm tint marks a copy that has left into Apple Photos. The diagram can be zoomed, panned by dragging, and reset; every node carries a round number, every solid flow edge a square F badge, and every dashed access edge a square A badge.</h2>
+  <h2 class="sr-only">This diagram traces the life of one photo streamed through myClick Streaming under the 2026-06-24 publish model, colouring it by where it is and how readable it is. A photo is captured in Mode A as an unobscured frame that lives in memory only, then lands in the Light Table, which is both a work surface for fixing and blurring and a to-do list you clear; the bottom of the Light Table is the stream itself, a collage. Each photo on the table carries destination chips: its contributing Clicks plus a My Photos chip. The app arms the most-coverage contributing Click by default, arms nothing when there is no clear winner so the photographer is forced to choose, and leaves My Photos off by default. One downward flick dispatches the photo to every armed destination at once and removes it from the to-do list. The gestures are up equals Shred which laser-cuts the on-device copy, down equals dispatch, sideways equals browse, and a deliberate tap-in opens the loupe to fix the photo, arm chips, and later Retract. If My Photos is armed, the flick Downloads a copy into the photographer's own Apple Photos, the only readable copy that persists, forward-only. If a Click is armed, the device builds a shared copy with strangers and sharing-off children blurred, seals it under a fresh per-blob key wrapped under that Click's group key, and uploads one blob per Click to the blind relay, crossing from a readable green photo on the device to blue ciphertext on the relay. On the relay the photo is a ciphertext blob plus a metadata row the server can route by but never decrypt, and it lands instantly: a recipient can Download it the moment it is published, with no developing or fixed states and no cool-off. The delivery gate serves the ciphertext only to a member with an active entitlement whose receive scope matches, otherwise it returns a count only, never a teaser image. A guardian's device downloads the ciphertext, decrypts it with the Click group key, and views it in the private in-app gallery where it is a readable green photo again, then may Download it into their own Apple Photos, the forward-only keep. Retraction is a deliberate tap-in on a stream photo, available for the whole retention window: it stops serving and crypto-shreds the blob, pulling back every copy not yet Downloaded, while Downloaded copies are forward-only. At the time-to-live window the relay crypto-shreds the blob automatically. Two membership-change branches are drawn as dashed access edges: a group-key rotation on a member leaving re-seals every unshredded in-flight blob for the remaining members while excluding the leaver, and a withdrawal makes the relay stop serving while the withdrawing guardian's own device re-blurs the child against the known face region and re-publishes a corrected version, the old version crypto-shredded, the server never editing a pixel. Green marks a readable photo on a device, blue marks ciphertext on the relay that the server cannot read, and a warm tint marks a copy that has left into Apple Photos. The diagram can be zoomed, panned by dragging, and reset; every node carries a round number, every solid flow edge a square F badge, and every dashed access edge a square A badge.</h2>
 
   <h1>myClick Streaming — the life of a streamed photo</h1>
-  <p class="sub">Colour marks the one axis that matters here: <b style="color:var(--device)">green = a readable photo on a device</b> (safe, on-device only), <b style="color:var(--line-c)">blue = ciphertext on the blind relay — "the line"</b> (the server holds the bytes but no key, and never decrypts), <b style="color:var(--leave)">warm = a copy that has left into Apple Photos</b> (the one place a readable copy persists — forward-only). The two green&nbsp;&rarr;&nbsp;blue&nbsp;&rarr;&nbsp;green crossings are the only moments the photo changes form. Dashed <b style="color:var(--queue)">A#</b> edges are the two membership-change branches (rotation re-seal, withdrawal re-publish). Numbers and the solid-vs-dashed lines carry the diagram on their own — colour just reinforces it. Hover any node or edge for the detail; zoom with the controls top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
+  <p class="sub">Colour marks the one axis that matters here: <b style="color:var(--device)">green = a readable photo on a device</b> (safe, on-device only), <b style="color:var(--relay)">blue = ciphertext on the blind relay</b> (the server holds the bytes but no key, and never decrypts), <b style="color:var(--leave)">warm = a copy that has left into Apple Photos</b> (the one place a readable copy persists — forward-only). The two green&nbsp;&rarr;&nbsp;blue&nbsp;&rarr;&nbsp;green crossings are the only moments the photo changes form. Sharing is <b>instant</b> — a shared photo is downloadable the moment it is published; there is no developing/fixed and no cool-off. Dashed <b style="color:var(--queue)">A#</b> edges are the two membership-change branches (rotation re-seal, withdrawal re-publish). Numbers and the solid-vs-dashed lines carry the diagram on their own — colour just reinforces it. Hover any node or edge for the detail; zoom with the controls top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
 
   <div class="card stage">
     <!-- ===== floating zoom / pan controls ===== -->
@@ -109,14 +109,14 @@
       <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
     </div>
 
-    <svg id="diagram" viewBox="0 0 1280 1520" role="img"
-         aria-label="The life of a streamed photo, coloured by where it is: green on a device, blue as ciphertext on the blind relay, warm once it leaves into Apple Photos. Zoomable and pannable.">
+    <svg id="diagram" viewBox="0 0 1360 1560" role="img"
+         aria-label="The life of a streamed photo under the instant-landing publish model, coloured by where it is: green on a device, blue as ciphertext on the blind relay, warm once it leaves into Apple Photos. Zoomable and pannable.">
       <defs>
         <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
           <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
         <marker id="devhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
           <path d="M0,0 L7.5,3 L0,6 Z" fill="#5fbf8f"/></marker>
-        <marker id="linehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+        <marker id="relayhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
           <path d="M0,0 L7.5,3 L0,6 Z" fill="#5aa9e6"/></marker>
         <marker id="lvhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
           <path d="M0,0 L7.5,3 L0,6 Z" fill="#d98a5b"/></marker>
@@ -134,14 +134,14 @@
            Colour REINFORCES the numbers/shape/labels; the diagram still
            parses with zero colour (numbering + solid-vs-dashed carry it). */
         .device-bg{fill:#15201b;stroke:var(--device);stroke-width:1.8}   /* readable on a device */
-        .line-bg{fill:#121d28;stroke:var(--line-c);stroke-width:1.7}      /* ciphertext on the relay */
-        .gate-bg{fill:#0f1a24;stroke:var(--line-c);stroke-width:2.4}      /* the delivery gate, emphasised */
+        .relay-bg{fill:#121d28;stroke:var(--relay);stroke-width:1.7}      /* ciphertext on the relay */
+        .gate-bg{fill:#0f1a24;stroke:var(--relay);stroke-width:2.4}       /* the delivery gate, emphasised */
         .leave-bg{fill:#241a14;stroke:var(--leave);stroke-width:1.8}      /* left into Apple Photos */
         .gone-bg{fill:#15171b;stroke:var(--gone);stroke-width:1.7;stroke-dasharray:6 4} /* crypto-shredded */
         /* keep hover affordance meaningful regardless of base tint */
         g.node-g:hover .device-bg{stroke:var(--device)}
-        g.node-g:hover .line-bg,
-        g.node-g:hover .gate-bg{stroke:var(--line-c)}
+        g.node-g:hover .relay-bg,
+        g.node-g:hover .gate-bg{stroke:var(--relay)}
         g.node-g:hover .leave-bg{stroke:var(--leave)}
         g.node-g:hover .gone-bg{stroke:var(--gone)}
 
@@ -153,20 +153,21 @@
         .ac{stroke:#b08ad9;stroke-width:1.6;stroke-dasharray:6 4;fill:none;stroke-linejoin:round}
         /* ===== INSTRUCTIVE COLOUR LAYER — edge tints (override the base .fl stroke) ===== */
         .fl.device{stroke:var(--device);stroke-width:2}   /* photo readable on a device */
-        .fl.line{stroke:var(--line-c);stroke-width:2}      /* ciphertext moving on / through the relay */
+        .fl.relay{stroke:var(--relay);stroke-width:2}      /* ciphertext moving on / through the relay */
         .fl.leave{stroke:var(--leave);stroke-width:2}      /* the copy that leaves into Apple Photos */
-        .fl.gone{stroke:var(--gone);stroke-width:1.8;stroke-dasharray:2 4}  /* dissolves at the TTL */
+        .fl.gone{stroke:var(--gone);stroke-width:1.8;stroke-dasharray:2 4}  /* dissolves at the TTL / Shred */
 
         .edgelbl{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
         .nd{fill:#c5a6e6;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
         .zonelbl{fill:#6f7886;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.12em}
         .zonesub{fill:#566070;font:10px -apple-system,Segoe UI,Roboto,sans-serif}
+        .gesturelbl{fill:#8b94a2;font:italic 11px -apple-system,Segoe UI,Roboto,sans-serif}
 
         /* zone bands — faint coloured backplates so the three places read at a glance */
         .zone-device{fill:#5fbf8f;opacity:.045}
-        .zone-line{fill:#5aa9e6;opacity:.05}
+        .zone-relay{fill:#5aa9e6;opacity:.05}
         .zone-stroke-device{fill:none;stroke:var(--device);stroke-width:1;stroke-dasharray:3 5;opacity:.5}
-        .zone-stroke-line{fill:none;stroke:var(--line-c);stroke-width:1;stroke-dasharray:3 5;opacity:.5}
+        .zone-stroke-relay{fill:none;stroke:var(--relay);stroke-width:1;stroke-dasharray:3 5;opacity:.5}
 
         .badge{fill:#e6b34d}
         .badge-leave{fill:#d98a5b}
@@ -193,201 +194,211 @@
       <g id="viewport">
 
       <!-- ================= ZONE BANDS (decorative backplates, behind everything) ================= -->
-      <rect class="zone-device" x="40" y="40" width="1200" height="370" rx="14"/>
-      <rect class="zone-stroke-device" x="40" y="40" width="1200" height="370" rx="14"/>
-      <text class="zonelbl" x="58" y="66">PHOTOGRAPHER'S DEVICE</text>
-      <text class="zonesub" x="58" y="82">readable photo · on-device only · the unobscured frame already died in memory</text>
+      <rect class="zone-device" x="40" y="40" width="1240" height="470" rx="14"/>
+      <rect class="zone-stroke-device" x="40" y="40" width="1240" height="470" rx="14"/>
+      <text class="zonelbl" x="58" y="66">PHOTOGRAPHER'S DEVICE · THE LIGHT TABLE</text>
+      <text class="zonesub" x="58" y="82">readable photo · on-device only · work surface AND a to-do list you clear · its bottom IS the stream</text>
 
-      <rect class="zone-line" x="40" y="430" width="1200" height="560" rx="14"/>
-      <rect class="zone-stroke-line" x="40" y="430" width="1200" height="560" rx="14"/>
-      <text class="zonelbl" x="58" y="456">THE BLIND RELAY · "THE LINE"</text>
-      <text class="zonesub" x="58" y="472">ciphertext only · the server holds the bytes and a wrapped key, never a usable key — it never decrypts</text>
+      <rect class="zone-relay" x="40" y="530" width="1240" height="490" rx="14"/>
+      <rect class="zone-stroke-relay" x="40" y="530" width="1240" height="490" rx="14"/>
+      <text class="zonelbl" x="58" y="556">THE BLIND RELAY</text>
+      <text class="zonesub" x="58" y="572">ciphertext only · the server holds the bytes and a wrapped key, never a usable key — it never decrypts · instant landing</text>
 
-      <rect class="zone-device" x="40" y="1010" width="1200" height="380" rx="14"/>
-      <rect class="zone-stroke-device" x="40" y="1010" width="1200" height="380" rx="14"/>
-      <text class="zonelbl" x="58" y="1036">GUARDIAN'S DEVICE</text>
-      <text class="zonesub" x="58" y="1052">readable again only after the Click group key decrypts it · private in-app gallery</text>
+      <rect class="zone-device" x="40" y="1040" width="1240" height="380" rx="14"/>
+      <rect class="zone-stroke-device" x="40" y="1040" width="1240" height="380" rx="14"/>
+      <text class="zonelbl" x="58" y="1066">GUARDIAN'S DEVICE</text>
+      <text class="zonesub" x="58" y="1082">readable again only after the Click group key decrypts it · private in-app gallery</text>
 
       <!-- ================= SOLID FLOW EDGES (orthogonal) ================= -->
       <!-- main spine, photographer device -->
-      <path class="fl device flowedge" data-edge="F1" data-tip="F1" d="M360,98 L360,126" marker-end="url(#devhead)"/>
-      <path class="fl device flowedge" data-edge="F2" data-tip="F2" d="M360,210 L360,250" marker-end="url(#devhead)"/>
-      <!-- Share -> the line: the green -> blue crossing -->
-      <path class="fl line flowedge" data-edge="F3" data-tip="F3" d="M360,326 L360,506" marker-end="url(#linehead)"/>
-      <!-- the line -> developing -->
-      <path class="fl line flowedge" data-edge="F4" data-tip="F4" d="M360,594 L360,624" marker-end="url(#linehead)"/>
-      <!-- developing -> fixed -->
-      <path class="fl line flowedge" data-edge="F5" data-tip="F5" d="M360,708 L360,738" marker-end="url(#linehead)"/>
-      <!-- fixed -> delivery gate -->
-      <path class="fl line flowedge" data-edge="F6" data-tip="F6" d="M360,822 L360,852" marker-end="url(#linehead)"/>
+      <path class="fl device flowedge" data-edge="F1" data-tip="F1" d="M380,98 L380,126" marker-end="url(#devhead)"/>
+      <path class="fl device flowedge" data-edge="F2" data-tip="F2" d="M380,218 L380,256" marker-end="url(#devhead)"/>
+      <!-- dispatch -> Share build (the green->blue is at F5/upload). Flick down to the dispatch node. -->
+      <path class="fl device flowedge" data-edge="F3" data-tip="F3" d="M380,340 L380,378" marker-end="url(#devhead)"/>
+      <!-- Share build -> upload onto the relay: the green -> blue crossing -->
+      <path class="fl relay flowedge" data-edge="F4" data-tip="F4" d="M380,462 L380,562" marker-end="url(#relayhead)"/>
+      <!-- stream blob -> delivery gate -->
+      <path class="fl relay flowedge" data-edge="F5" data-tip="F5" d="M380,660 L380,742" marker-end="url(#relayhead)"/>
       <!-- delivery gate (served) -> guardian's device: the blue -> green crossing -->
-      <path class="fl line flowedge" data-edge="F7" data-tip="F7" d="M360,944 L360,1086" marker-end="url(#devhead)"/>
+      <path class="fl relay flowedge" data-edge="F6" data-tip="F6" d="M380,866 L380,1116" marker-end="url(#devhead)"/>
       <!-- guardian device -> guardian's Apple Photos (the keep) -->
-      <path class="fl leave flowedge" data-edge="F8" data-tip="F8" d="M360,1176 L360,1216" marker-end="url(#lvhead)"/>
+      <path class="fl leave flowedge" data-edge="F7" data-tip="F7" d="M380,1206 L380,1246" marker-end="url(#lvhead)"/>
 
       <!-- gate -> count only (NO entitlement branch) -->
-      <path class="fl line flowedge" data-edge="F9" data-tip="F9" d="M444,898 L600,898" marker-end="url(#linehead)"/>
+      <path class="fl relay flowedge" data-edge="F8" data-tip="F8" d="M464,804 L640,804" marker-end="url(#relayhead)"/>
 
-      <!-- Light Table -> photographer's Apple Photos (Download) -->
-      <path class="fl leave flowedge" data-edge="F10" data-tip="F10" d="M560,168 L760,168" marker-end="url(#lvhead)"/>
-      <!-- Light Table -> Shred (on-device destroy) -->
-      <path class="fl gone flowedge" data-edge="F11" data-tip="F11" d="M560,196 L760,196" marker-end="url(#gonehead)"/>
+      <!-- dispatch -> My Photos (Download, if armed) — leaves the device (warm) -->
+      <path class="fl leave flowedge" data-edge="F9" data-tip="F9" d="M540,304 L780,304" marker-end="url(#lvhead)"/>
+      <!-- Light Table -> Shred (up = lasers = on-device destroy) -->
+      <path class="fl gone flowedge" data-edge="F10" data-tip="F10" d="M620,176 L780,176" marker-end="url(#gonehead)"/>
 
-      <!-- the line / fixed -> crypto-shred at TTL (off to the right corridor at x=940) -->
-      <path class="fl gone flowedge" data-edge="F12" data-tip="F12" d="M656,896 L940,896 L940,838" marker-end="url(#gonehead)"/>
+      <!-- stream blob -> crypto-shred at TTL: out the bottom into the clear corridor
+           at y=690 (below tRotate bottom 682, above Retract top 700), then into node 10's top. -->
+      <path class="fl gone flowedge" data-edge="F11" data-tip="F11" d="M520,660 L520,690 L1090,690" marker-end="url(#gonehead)"/>
+      <!-- Retraction -> crypto-shred (deliberate tap-in, whole window) -->
+      <path class="fl gone flowedge" data-edge="F12" data-tip="F12" d="M940,756 L1000,756" marker-end="url(#gonehead)"/>
 
       <!-- ================= NODES ================= -->
 
       <!-- 1 Capture (Mode A) — readable on device (green), pill -->
       <g class="node-g" data-tip="t1" data-kind="device">
-        <rect class="pill-bg device-bg" x="220" y="60" width="280" height="38" rx="19"/>
-        <text class="t" x="372" y="84" text-anchor="middle">Capture (Mode A)</text>
-        <circle class="badge" cx="238" cy="79" r="11"/><text class="bt" x="238" y="83" text-anchor="middle">1</text>
+        <rect class="pill-bg device-bg" x="240" y="60" width="280" height="38" rx="19"/>
+        <text class="t" x="392" y="84" text-anchor="middle">Capture (Mode A)</text>
+        <circle class="badge" cx="258" cy="79" r="11"/><text class="bt" x="258" y="83" text-anchor="middle">1</text>
       </g>
 
-      <!-- 2 Light Table — encrypted on-device holding place (green) -->
+      <!-- 2 Light Table — work surface + to-do list; bottom IS the stream (green) -->
       <g class="node-g" data-tip="t2" data-kind="device">
-        <rect class="node-bg device-bg" x="220" y="126" width="340" height="84" rx="9"/>
-        <text class="t" x="390" y="151" text-anchor="middle">Light Table</text>
-        <text class="ts" x="390" y="170" text-anchor="middle">encrypted on-device pocket · review</text>
-        <text class="ts" x="390" y="187" text-anchor="middle">NOT in Apple Photos · NOT in iCloud</text>
-        <text class="tcode" x="390" y="204" text-anchor="middle">Share · Download · Shred</text>
+        <rect class="node-bg device-bg" x="220" y="126" width="360" height="92" rx="9"/>
+        <text class="t" x="400" y="150" text-anchor="middle">Light Table — fix &amp; clear</text>
+        <text class="ts" x="400" y="168" text-anchor="middle">work surface (fix / blur) AND a to-do list you clear</text>
+        <text class="ts" x="400" y="185" text-anchor="middle">NOT in Apple Photos · NOT in iCloud · its bottom IS the stream</text>
+        <text class="tcode" x="400" y="202" text-anchor="middle">tap-in = fix · arm chips · Retract</text>
         <circle class="badge" cx="238" cy="147" r="11"/><text class="bt" x="238" y="151" text-anchor="middle">2</text>
       </g>
 
-      <!-- 3 Share (drag onto the line) — builds the shared copy, the green->blue boundary (still green: built on device) -->
+      <!-- 3 Destination chips + flick to dispatch — green (still on device) -->
       <g class="node-g" data-tip="t3" data-kind="device">
-        <rect class="node-bg device-bg" x="220" y="250" width="340" height="76" rx="9"/>
-        <text class="t" x="390" y="275" text-anchor="middle">Share — drag onto the line</text>
-        <text class="ts" x="390" y="293" text-anchor="middle">build shared copy: strangers + sharing-off children blurred</text>
-        <text class="ts" x="390" y="310" text-anchor="middle">seal under a fresh per-blob key · wrap under the group key</text>
-        <circle class="badge" cx="238" cy="271" r="11"/><text class="bt" x="238" y="275" text-anchor="middle">3</text>
+        <rect class="node-bg device-bg" x="220" y="256" width="360" height="84" rx="9"/>
+        <text class="t" x="400" y="281" text-anchor="middle">Arm chips, then flick down</text>
+        <text class="ts" x="400" y="299" text-anchor="middle">chips = contributing Clicks + My Photos · arm a subset</text>
+        <text class="ts" x="400" y="316" text-anchor="middle">most-coverage Click pre-armed · tie &rarr; arm nothing, force a choice</text>
+        <text class="ts" x="400" y="333" text-anchor="middle">one flick down dispatches to ALL armed &amp; clears the to-do list</text>
+        <circle class="badge" cx="238" cy="277" r="11"/><text class="bt" x="238" y="281" text-anchor="middle">3</text>
       </g>
 
-      <!-- 11/F10 photographer's Apple Photos (Download) — leaves the device (warm) -->
+      <!-- D My Photos (Download, if armed) — leaves the device (warm) -->
       <g class="node-g" data-tip="tDownPhoto" data-kind="leave">
-        <rect class="leave-bg" x="760" y="146" width="320" height="44" rx="9"/>
-        <text class="t" x="920" y="166" text-anchor="middle">Download → photographer's Apple Photos</text>
-        <text class="ts" x="920" y="183" text-anchor="middle" fill="#e0a987">the iCloud leak boundary · forward-only</text>
-        <circle class="badge-leave" cx="778" cy="160" r="11"/><text class="bt" x="778" y="164" text-anchor="middle">D</text>
+        <rect class="leave-bg" x="780" y="282" width="320" height="46" rx="9"/>
+        <text class="t" x="940" y="302" text-anchor="middle">My Photos &rarr; Download (if armed)</text>
+        <text class="ts" x="940" y="319" text-anchor="middle" fill="#e0a987">the iCloud leak boundary · off by default · forward-only</text>
+        <circle class="badge-leave" cx="798" cy="296" r="11"/><text class="bt" x="798" y="300" text-anchor="middle">D</text>
       </g>
 
-      <!-- Shred (on-device destroy) — gone (grey) -->
+      <!-- S Shred (up = lasers = on-device destroy) — gone (grey) -->
       <g class="node-g" data-tip="tShred" data-kind="gone">
-        <rect class="gone-bg" x="760" y="200" width="320" height="44" rx="9"/>
-        <text class="t" x="920" y="220" text-anchor="middle">Shred — destroyed on-device</text>
-        <text class="ts" x="920" y="237" text-anchor="middle">the only delete · also revokes a still-developing share</text>
-        <circle class="badge-gone" cx="778" cy="214" r="11"/><text class="bt" x="778" y="218" text-anchor="middle">S</text>
+        <rect class="gone-bg" x="780" y="154" width="320" height="44" rx="9"/>
+        <text class="t" x="940" y="174" text-anchor="middle">Shred — laser-cut on-device</text>
+        <text class="ts" x="940" y="191" text-anchor="middle">up = the lasers · the only delete · never touches anyone else</text>
+        <circle class="badge-gone" cx="798" cy="168" r="11"/><text class="bt" x="798" y="172" text-anchor="middle">S</text>
+      </g>
+      <text class="gesturelbl" x="700" y="168" text-anchor="middle">up = Shred</text>
+      <text class="gesturelbl" x="650" y="296" text-anchor="middle">arm My Photos</text>
+      <text class="gesturelbl" x="408" y="364" text-anchor="middle">down = dispatch</text>
+
+      <!-- 4 Share build — blur strangers + sharing-off, seal + wrap (green, the green->blue boundary) -->
+      <g class="node-g" data-tip="t4" data-kind="device">
+        <rect class="node-bg device-bg" x="220" y="378" width="360" height="84" rx="9"/>
+        <text class="t" x="400" y="403" text-anchor="middle">Build shared copy (per armed Click)</text>
+        <text class="ts" x="400" y="421" text-anchor="middle">strangers + sharing-off children blurred · one blob per Click</text>
+        <text class="ts" x="400" y="438" text-anchor="middle">seal under a fresh per-blob key</text>
+        <text class="ts" x="400" y="455" text-anchor="middle">wrap that key under the Click group key</text>
+        <circle class="badge" cx="238" cy="399" r="11"/><text class="bt" x="238" y="403" text-anchor="middle">4</text>
       </g>
 
-      <!-- 4 the blind relay / the line — ciphertext blob + metadata (blue) -->
-      <g class="node-g" data-tip="t4" data-kind="line">
-        <rect class="node-bg line-bg" x="200" y="506" width="380" height="88" rx="9"/>
-        <text class="t" x="390" y="531" text-anchor="middle">The blind relay — "the line"</text>
-        <text class="ts" x="390" y="549" text-anchor="middle">ciphertext blob in Storage + a metadata row</text>
-        <text class="ts" x="390" y="566" text-anchor="middle">subject tags · encrypted face-region sidecar</text>
-        <text class="ts" x="390" y="583" text-anchor="middle" fill="#9fc8ec">server holds no key · never decrypts</text>
-        <circle class="badge" cx="218" cy="527" r="11"/><text class="bt" x="218" y="531" text-anchor="middle">4</text>
+      <!-- 5 the blind relay — stream blob, instant landing (blue) -->
+      <g class="node-g" data-tip="t5" data-kind="relay">
+        <rect class="node-bg relay-bg" x="200" y="562" width="400" height="98" rx="9"/>
+        <text class="t" x="400" y="587" text-anchor="middle">Stream blob on the blind relay</text>
+        <text class="ts" x="400" y="605" text-anchor="middle">ciphertext blob in Storage + a metadata row</text>
+        <text class="ts" x="400" y="622" text-anchor="middle">subject tags · encrypted face-region sidecar · NO state column</text>
+        <text class="ts" x="400" y="639" text-anchor="middle" fill="#9fc8ec">INSTANT landing — downloadable the moment it is published</text>
+        <text class="tcode" x="400" y="656" text-anchor="middle">server holds no key · never decrypts</text>
+        <circle class="badge" cx="218" cy="583" r="11"/><text class="bt" x="218" y="587" text-anchor="middle">5</text>
       </g>
 
-      <!-- 5 developing — live, view-only, fully recallable (blue) -->
-      <g class="node-g" data-tip="t5" data-kind="line">
-        <rect class="node-bg line-bg" x="200" y="624" width="380" height="84" rx="9"/>
-        <text class="t" x="390" y="649" text-anchor="middle">Developing</text>
-        <text class="ts" x="390" y="667" text-anchor="middle">live · recipients may VIEW, not yet Download</text>
-        <text class="ts" x="390" y="684" text-anchor="middle">fully recallable — drag back = Revoke = total recall</text>
-        <text class="ts" x="390" y="701" text-anchor="middle" fill="#9fc8ec">no one keeps it</text>
-        <circle class="badge" cx="218" cy="645" r="11"/><text class="bt" x="218" y="649" text-anchor="middle">5</text>
+      <!-- 6 delivery gate (diamond) — member + entitlement + scope (blue, emphasised) -->
+      <g class="node-g" data-tip="t6" data-kind="relay">
+        <polygon class="dia-bg gate-bg" points="380,742 464,804 380,866 296,804"/>
+        <text class="t" x="380" y="799" text-anchor="middle">deliver?</text>
+        <text class="ts" x="380" y="816" text-anchor="middle">member + entitlement</text>
+        <text class="ts" x="380" y="830" text-anchor="middle">+ receive-scope</text>
+        <circle class="badge" cx="380" cy="750" r="11"/><text class="bt" x="380" y="754" text-anchor="middle">6</text>
       </g>
-
-      <!-- 6 fixed — after a cool-off; recipients may Download; recall forward-only (blue) -->
-      <g class="node-g" data-tip="t6" data-kind="line">
-        <rect class="node-bg line-bg" x="200" y="738" width="380" height="84" rx="9"/>
-        <text class="t" x="390" y="763" text-anchor="middle">Fixed — after a short cool-off</text>
-        <text class="ts" x="390" y="781" text-anchor="middle">recipients may now Download</text>
-        <text class="ts" x="390" y="798" text-anchor="middle">recall becomes forward-only — a saved copy is out of reach</text>
-        <circle class="badge" cx="218" cy="759" r="11"/><text class="bt" x="218" y="763" text-anchor="middle">6</text>
-      </g>
-
-      <!-- 7 delivery gate (diamond) — member + entitlement + scope + fixed (blue, emphasised) -->
-      <g class="node-g" data-tip="t7" data-kind="line">
-        <polygon class="dia-bg gate-bg" points="360,852 444,898 360,944 276,898"/>
-        <text class="t" x="360" y="893" text-anchor="middle">deliver?</text>
-        <text class="ts" x="360" y="910" text-anchor="middle">member + entitlement</text>
-        <text class="ts" x="360" y="924" text-anchor="middle">+ scope + fixed</text>
-        <circle class="badge" cx="360" cy="860" r="11"/><text class="bt" x="360" y="864" text-anchor="middle">7</text>
-      </g>
-      <text class="edgelbl" x="392" y="982" text-anchor="middle">serve ciphertext</text>
-      <text class="edgelbl" x="522" y="888" text-anchor="middle">no entitlement</text>
+      <text class="edgelbl" x="414" y="902" text-anchor="middle">serve ciphertext</text>
+      <text class="edgelbl" x="552" y="794" text-anchor="middle">no entitlement</text>
 
       <!-- count-only destination (no entitlement) -->
-      <g class="node-g" data-tip="tCount" data-kind="line">
-        <rect class="node-bg line-bg" x="600" y="872" width="280" height="52" rx="9"/>
-        <text class="t" x="740" y="895" text-anchor="middle">a COUNT only</text>
-        <text class="ts" x="740" y="912" text-anchor="middle">"N photos waiting" · never a teaser image</text>
-        <circle class="badge" cx="618" cy="888" r="11"/><text class="bt" x="618" y="892" text-anchor="middle">7b</text>
+      <g class="node-g" data-tip="tCount" data-kind="relay">
+        <rect class="node-bg relay-bg" x="640" y="778" width="280" height="52" rx="9"/>
+        <text class="t" x="780" y="801" text-anchor="middle">a COUNT only</text>
+        <text class="ts" x="780" y="818" text-anchor="middle">"N photos waiting" · never a teaser image</text>
+        <circle class="badge" cx="658" cy="794" r="11"/><text class="bt" x="658" y="798" text-anchor="middle">6b</text>
       </g>
 
-      <!-- 8 guardian's device — download ciphertext, decrypt with group key, private gallery (green) -->
-      <g class="node-g" data-tip="t8" data-kind="device">
-        <rect class="node-bg device-bg" x="200" y="1086" width="380" height="90" rx="9"/>
-        <text class="t" x="390" y="1112" text-anchor="middle">Guardian's device</text>
-        <text class="ts" x="390" y="1130" text-anchor="middle">download ciphertext · decrypt with the Click group key</text>
-        <text class="ts" x="390" y="1147" text-anchor="middle">view in the private in-app gallery</text>
-        <text class="ts" x="390" y="1164" text-anchor="middle" fill="#86d4ab">readable again — on this device only</text>
-        <circle class="badge" cx="218" cy="1107" r="11"/><text class="bt" x="218" y="1111" text-anchor="middle">8</text>
+      <!-- 7 guardian's device — download ciphertext, decrypt with group key, private gallery (green) -->
+      <g class="node-g" data-tip="t7" data-kind="device">
+        <rect class="node-bg device-bg" x="200" y="1116" width="400" height="90" rx="9"/>
+        <text class="t" x="400" y="1142" text-anchor="middle">Guardian's device</text>
+        <text class="ts" x="400" y="1160" text-anchor="middle">download ciphertext · decrypt with the Click group key</text>
+        <text class="ts" x="400" y="1177" text-anchor="middle">view in the private in-app gallery</text>
+        <text class="ts" x="400" y="1194" text-anchor="middle" fill="#86d4ab">readable again — on this device only</text>
+        <circle class="badge" cx="218" cy="1137" r="11"/><text class="bt" x="218" y="1141" text-anchor="middle">7</text>
       </g>
 
-      <!-- 9 guardian's Apple Photos — the keep, forward-only (warm) -->
-      <g class="node-g" data-tip="t9" data-kind="leave">
-        <rect class="leave-bg" x="220" y="1216" width="340" height="76" rx="9"/>
-        <text class="t" x="390" y="1241" text-anchor="middle">Download → guardian's Apple Photos</text>
-        <text class="ts" x="390" y="1259" text-anchor="middle" fill="#e0a987">the keep · the only readable copy that persists</text>
-        <text class="ts" x="390" y="1276" text-anchor="middle" fill="#e0a987">forward-only — survives the TTL crypto-shred</text>
-        <circle class="badge-leave" cx="238" cy="1237" r="11"/><text class="bt" x="238" y="1241" text-anchor="middle">9</text>
+      <!-- 8 guardian's Apple Photos — the keep, forward-only (warm) -->
+      <g class="node-g" data-tip="t8" data-kind="leave">
+        <rect class="leave-bg" x="220" y="1246" width="360" height="76" rx="9"/>
+        <text class="t" x="400" y="1271" text-anchor="middle">Download &rarr; guardian's Apple Photos</text>
+        <text class="ts" x="400" y="1289" text-anchor="middle" fill="#e0a987">the keep · the only readable copy that persists</text>
+        <text class="ts" x="400" y="1306" text-anchor="middle" fill="#e0a987">forward-only — survives the TTL crypto-shred and any Retract</text>
+        <circle class="badge-leave" cx="238" cy="1267" r="11"/><text class="bt" x="238" y="1271" text-anchor="middle">8</text>
+      </g>
+
+      <!-- 9 Retraction — deliberate tap-in, whole window (blue -> gone) -->
+      <g class="node-g" data-tip="t9" data-kind="relay">
+        <rect class="node-bg relay-bg" x="640" y="700" width="300" height="84" rx="9"/>
+        <text class="t" x="790" y="725" text-anchor="middle">Retract — deliberate tap-in</text>
+        <text class="ts" x="790" y="743" text-anchor="middle">available the WHOLE retention window</text>
+        <text class="ts" x="790" y="760" text-anchor="middle">stop serving + crypto-shred</text>
+        <text class="ts" x="790" y="777" text-anchor="middle">pulls back every copy NOT yet Downloaded</text>
+        <circle class="badge" cx="658" cy="721" r="11"/><text class="bt" x="658" y="725" text-anchor="middle">9</text>
       </g>
 
       <!-- 10 crypto-shred at the TTL window — relay discards the per-blob key + deletes the object (blue -> gone) -->
       <g class="node-g" data-tip="t10" data-kind="gone">
-        <rect class="gone-bg" x="760" y="752" width="380" height="86" rx="9"/>
-        <text class="t" x="950" y="777" text-anchor="middle">Crypto-shred at the TTL window</text>
-        <text class="ts" x="950" y="795" text-anchor="middle">automatic · discard the per-blob key + delete the object</text>
-        <text class="ts" x="950" y="812" text-anchor="middle">vanishes from any gallery that hadn't Downloaded it</text>
-        <text class="tcode" x="950" y="829" text-anchor="middle">default 30 days · Click-configurable 7-90</text>
-        <circle class="badge-gone" cx="778" cy="773" r="11"/><text class="bt" x="778" y="777" text-anchor="middle">10</text>
+        <rect class="gone-bg" x="940" y="690" width="290" height="100" rx="9"/>
+        <text class="t" x="1085" y="715" text-anchor="middle">Crypto-shred at the TTL window</text>
+        <text class="ts" x="1085" y="733" text-anchor="middle">automatic · discard the per-blob key + delete the object</text>
+        <text class="ts" x="1085" y="750" text-anchor="middle">vanishes from any gallery that hadn't Downloaded it</text>
+        <text class="ts" x="1085" y="767" text-anchor="middle">also the destination of a Retract</text>
+        <text class="tcode" x="1085" y="784" text-anchor="middle">default 30 days · Click-configurable 7-90</text>
+        <circle class="badge-gone" cx="958" cy="711" r="11"/><text class="bt" x="958" y="715" text-anchor="middle">10</text>
       </g>
 
       <!-- ================= DASHED ACCESS EDGES (membership-change branches) ================= -->
-      <!-- A1 rotation re-seal: a member-leave rotation re-locks every in-flight blob (the line, developing, fixed)
-           for the remaining members. Drops down the right corridor and steps left into the developing blob. -->
-      <path class="ac accedge" data-edge="A1" data-tip="A1" d="M760,690 L660,690 L660,666 L580,666" marker-end="url(#queuehead)"/>
-      <!-- A2 withdrawal — the relay stops serving: points back at the line (node 4). Up the far-right corridor. -->
-      <path class="ac accedge" data-edge="A2" data-tip="A2" d="M1100,1120 L1200,1120 L1200,524 L580,524" marker-end="url(#queuehead)"/>
-      <!-- A3 withdrawal — the guardian's own device re-publishes a corrected version back onto the line (node 4).
-           Routed one corridor further right so it crosses A2 in open space (the two arms of one withdrawal). -->
-      <path class="ac accedge" data-edge="A3" data-tip="A3" d="M1100,1160 L1240,1160 L1240,560 L580,560" marker-end="url(#queuehead)"/>
+      <!-- A1 rotation re-seal: a member-leave rotation re-locks every in-flight blob for the remaining members.
+           From tRotate's left edge, step into the gap between node 5 (right 600) and tRotate (left 780). -->
+      <path class="ac accedge" data-edge="A1" data-tip="A1" d="M780,628 L660,628 L660,610 L600,610" marker-end="url(#queuehead)"/>
+      <!-- A2 withdrawal — the relay stops serving: points back at the stream blob (node 5).
+           Up the far-right corridor (x=1256, clear of node 10 right edge 1230), across the TOP of the
+           relay zone at y=548 (above every relay node), then down into node 5's top edge. -->
+      <path class="ac accedge" data-edge="A2" data-tip="A2" d="M1120,1150 L1256,1150 L1256,548 L540,548 L540,562" marker-end="url(#queuehead)"/>
+      <!-- A3 withdrawal — the guardian's own device re-publishes a corrected version back onto the relay (node 5).
+           One corridor further right (x=1290) so it crosses A2 in open space (the two arms of one withdrawal). -->
+      <path class="ac accedge" data-edge="A3" data-tip="A3" d="M1120,1190 L1290,1190 L1290,536 L570,536 L570,562" marker-end="url(#queuehead)"/>
 
-      <!-- A1 source: member-leave / group-key rotation event (relocated above the in-flight band, right side) -->
-      <g class="node-g" data-tip="tRotate" data-kind="line">
-        <rect class="node-bg line-bg" x="760" y="624" width="300" height="120" rx="9"/>
-        <text class="t" x="910" y="654" text-anchor="middle">Member leaves → key rotation</text>
-        <text class="ts" x="910" y="675" text-anchor="middle">re-lock every unshredded in-flight blob</text>
-        <text class="ts" x="910" y="692" text-anchor="middle">for the members who REMAIN</text>
-        <text class="ts" x="910" y="713" text-anchor="middle">the leaver is excluded — loses access at once</text>
-        <text class="ts" x="910" y="730" text-anchor="middle">new members get no pre-join backlog</text>
+      <!-- A1 source: member-leave / group-key rotation event (right of the in-flight band) -->
+      <g class="node-g" data-tip="tRotate" data-kind="relay">
+        <rect class="node-bg relay-bg" x="780" y="562" width="320" height="120" rx="9"/>
+        <text class="t" x="940" y="592" text-anchor="middle">Member leaves &rarr; key rotation</text>
+        <text class="ts" x="940" y="613" text-anchor="middle">re-lock every unshredded in-flight blob</text>
+        <text class="ts" x="940" y="630" text-anchor="middle">for the members who REMAIN</text>
+        <text class="ts" x="940" y="651" text-anchor="middle">the leaver is excluded — loses access at once</text>
+        <text class="ts" x="940" y="668" text-anchor="middle">new members get no pre-join backlog</text>
       </g>
 
       <!-- A2/A3 source: withdrawal — guardian's own device re-blurs + re-publishes -->
       <g class="node-g" data-tip="tWithdraw" data-kind="device">
-        <rect class="node-bg device-bg" x="940" y="1086" width="160" height="160" rx="9"/>
-        <text class="t" x="1020" y="1114" text-anchor="middle">Withdrawal</text>
-        <text class="ts" x="1020" y="1134" text-anchor="middle">relay STOPS serving</text>
-        <text class="ts" x="1020" y="1156" text-anchor="middle">own device re-blurs</text>
-        <text class="ts" x="1020" y="1171" text-anchor="middle">the child against the</text>
-        <text class="ts" x="1020" y="1186" text-anchor="middle">known face region</text>
-        <text class="ts" x="1020" y="1208" text-anchor="middle">re-publish a new</text>
-        <text class="ts" x="1020" y="1223" text-anchor="middle">version · old shred</text>
-        <text class="ts" x="1020" y="1238" text-anchor="middle">server edits no pixel</text>
+        <rect class="node-bg device-bg" x="960" y="1116" width="160" height="160" rx="9"/>
+        <text class="t" x="1040" y="1144" text-anchor="middle">Withdrawal</text>
+        <text class="ts" x="1040" y="1164" text-anchor="middle">relay STOPS serving</text>
+        <text class="ts" x="1040" y="1186" text-anchor="middle">own device re-blurs</text>
+        <text class="ts" x="1040" y="1201" text-anchor="middle">the child against the</text>
+        <text class="ts" x="1040" y="1216" text-anchor="middle">known face region</text>
+        <text class="ts" x="1040" y="1238" text-anchor="middle">re-publish a new</text>
+        <text class="ts" x="1040" y="1253" text-anchor="middle">version · old shred</text>
+        <text class="ts" x="1040" y="1268" text-anchor="middle">server edits no pixel</text>
       </g>
 
       <!-- connector reference badges are injected here by script, inside #viewport -->
@@ -402,19 +413,20 @@
     <div class="card legend">
       <h2 class="h">What the colours mean</h2>
       <ul style="padding-left:18px;margin:0 0 14px">
-        <li><b style="color:var(--device)">Green = a readable photo on a device.</b> The Light Table (2), the Share build (3), the guardian's gallery (8) and the withdrawal re-blur all happen on a phone, where the photo is in the clear. The only readable copies live here and never leave the device on their own.</li>
-        <li><b style="color:var(--line-c)">Blue = ciphertext on the blind relay — "the line".</b> Steps 4–7: the shared copy is sealed under a fresh per-blob key, that key wrapped under the Click group key. The relay holds the bytes and the wrapped key but <b>never a usable key</b>, so it routes and gates, and never reads a photo.</li>
-        <li><b style="color:var(--leave)">Warm = a copy that has left into Apple Photos.</b> Download — by the photographer (D) or by the guardian (9). This is the one place a readable copy persists, and it is <b>forward-only</b>: once it is in a camera roll it is out of reach, and it survives the TTL crypto-shred.</li>
-        <li><b style="color:var(--gone)">Grey / dashed = gone.</b> Shred (S) destroys the on-device copy; the TTL crypto-shred (10) discards the per-blob key and deletes the object so the photo vanishes from any gallery that hadn't Downloaded it.</li>
+        <li><b style="color:var(--device)">Green = a readable photo on a device.</b> The Light Table (2), arming and the flick (3), the shared-copy build (4), the guardian's gallery (7) and the withdrawal re-blur all happen on a phone, where the photo is in the clear. The only readable copies live here and never leave the device on their own.</li>
+        <li><b style="color:var(--relay)">Blue = ciphertext on the blind relay.</b> Steps 5&ndash;6 and 9: the shared copy is sealed under a fresh per-blob key, that key wrapped under the Click group key. The relay holds the bytes and the wrapped key but <b>never a usable key</b>, so it routes and gates, and never reads a photo. It <b>lands instantly</b> — there is no developing/fixed, no cool-off.</li>
+        <li><b style="color:var(--leave)">Warm = a copy that has left into Apple Photos.</b> Download — by the photographer (D, via the My Photos chip) or by the guardian (8). This is the one place a readable copy persists, and it is <b>forward-only</b>: once it is in a camera roll it is out of reach, and it survives both the TTL crypto-shred and a Retract.</li>
+        <li><b style="color:var(--gone)">Grey / dashed = gone.</b> Shred (S, the up-flick lasers) destroys the on-device copy; Retract (9) and the TTL crypto-shred (10) discard the per-blob key and delete the object so the photo vanishes from any gallery that hadn't Downloaded it.</li>
         <li><b style="color:var(--queue)">Violet dashed (A#) = the two membership-change branches.</b> Rotation re-seal (A1) and withdrawal re-publish (A2/A3) — they re-lock or replace in-flight blobs without the server ever editing a pixel.</li>
         <li><b>Greyscale-safe:</b> colour only reinforces — the numbers and the solid-vs-dashed lines carry the whole diagram with no colour at all.</li>
       </ul>
       <h2 class="h">How to read it</h2>
       <ul style="padding-left:18px;margin:0">
-        <li><b>Numbered boxes</b> = the life of the photo, steps 1–10 (plus the photographer's Download D / Shred S, and the count-only 7b). Reference them by number.</li>
+        <li><b>Numbered boxes</b> = the life of the photo, steps 1&ndash;10 (plus the My Photos Download D / Shred S, and the count-only 6b). Reference them by number.</li>
         <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge; <span style="color:var(--queue);font-weight:700">A#</span> = a dashed access edge. Say "step 5 / flow F4 / access A1".</li>
-        <li><b>The two crossings</b> are the only moments the photo changes form: Share (3) seals green&nbsp;&rarr;&nbsp;blue onto the line; the guardian's device (8) decrypts blue&nbsp;&rarr;&nbsp;green again.</li>
-        <li><b>Developing vs fixed:</b> while developing (5) a recall is total — drag it back and nobody keeps it. Once fixed (6), recipients may Download and recall is forward-only.</li>
+        <li><b>The two crossings</b> are the only moments the photo changes form: the shared-copy build &amp; upload (4&rarr;5) seals green&nbsp;&rarr;&nbsp;blue onto the relay; the guardian's device (7) decrypts blue&nbsp;&rarr;&nbsp;green again.</li>
+        <li><b>One flick, four fates.</b> Arm chips on the photo, then a single downward flick dispatches to every armed destination (one/several Clicks, My Photos, both, or neither-then-Shred) and clears it from the to-do list. Gestures: <b>up = Shred</b>, <b>down = dispatch</b>, <b>sideways = browse</b>, <b>tap-in = fix + arm + Retract</b>.</li>
+        <li><b>Instant + window-long Retract:</b> a shared photo is downloadable the instant it lands (5). A deliberate tap-in Retract (9) works the <i>whole</i> retention window — it pulls back every copy nobody Downloaded; a Downloaded copy is forward-only.</li>
         <li><b>Line-jumps:</b> where a connector hops over another with a little arc, the two lines cross but do <i>not</i> connect.</li>
         <li><b>Pan &amp; zoom:</b> use the +/&minus; buttons or scroll / pinch to zoom; drag the background to pan; <b>Reset</b> restores the default view.</li>
       </ul>
@@ -425,11 +437,11 @@
       <h2 class="h" style="margin-top:14px">Two consents, two dials</h2>
       <p style="color:var(--dim);font-size:13px;margin:0 0 10px"><b style="color:var(--ink)">Recognition</b> keeps a child visible in a Click's photos. <b style="color:var(--ink)">Distribution</b> lets other families receive copies — set per child, per Click, and <b style="color:var(--ink)">mandatory to answer</b> (no silent default; fail-closed to off).</p>
       <h2 class="h" style="margin-top:14px">What the server can and cannot see</h2>
-      <p style="color:var(--dim);font-size:13px;margin:0">It can see <b style="color:var(--ink)">who may download which blob</b> (member + entitlement + scope + fixed) and the subject <b style="color:var(--ink)">person-id co-appearance tags</b> it routes by. It can <b style="color:var(--ink)">never</b> see a face, a name, or a photo — there is no key on the server, at any resolution.</p>
+      <p style="color:var(--dim);font-size:13px;margin:0">It can see <b style="color:var(--ink)">who may download which blob</b> (member + entitlement + receive-scope) and the subject <b style="color:var(--ink)">person-id co-appearance tags</b> it routes by. It can <b style="color:var(--ink)">never</b> see a face, a name, or a photo — there is no key on the server, at any resolution.</p>
     </div>
   </div>
 
-  <p class="foot"><b>The blind relay</b> stores a ciphertext blob plus a metadata row (<code>click_id</code>, <code>group_key_version</code>, <code>expires_at</code>, <code>state</code>, <code>wrapped_blob_key</code>, the subject <code>person_id</code> tags, and an encrypted <code>face_regions_ciphertext</code> sidecar). <b>Crypto-shred</b> = discard the wrap and delete the object, so the ciphertext is unrecoverable while the Click's group key lives on. <b>Decision A (rotation re-seal):</b> on a member leave/remove the group key rotates and every unshredded in-flight blob is re-wrapped for the remaining members — a routine membership change never silently empties a waiting gallery; the leaver loses access at once; new members get no pre-join backlog. <b>Decision B (withdrawal re-publish):</b> the relay stops serving, the withdrawing guardian's own device re-blurs just their child against the known face region (no re-detection), re-seals a new version, and the old one is crypto-shredded — the server never edits a pixel. See the <b>Streaming pipeline</b> and <b>Streaming storage &amp; delivery</b> diagrams for the crypto and the entities.</p>
+  <p class="foot"><b>The blind relay</b> stores a ciphertext blob plus a metadata row (<code>click_id</code>, <code>group_key_version</code>, <code>expires_at</code>, <code>wrapped_blob_key</code>, the subject <code>person_id</code> tags, and an encrypted <code>face_regions_ciphertext</code> sidecar) — and, in the new model, <b>no <code>state</code> column</b>: there is no developing/fixed, so the download gate has no <code>state = 'fixed'</code> clause and a blob is downloadable the instant it lands. <b>Crypto-shred</b> = discard the wrap and delete the object, so the ciphertext is unrecoverable while the Click's group key lives on; it is what both <b>Retract</b> (a deliberate tap-in, available the whole retention window) and the automatic <b>TTL</b> expiry do. <b>Decision A (rotation re-seal):</b> on a member leave/remove the group key rotates and every unshredded in-flight blob is re-wrapped for the remaining members — a routine membership change never silently empties a waiting gallery; the leaver loses access at once; new members get no pre-join backlog. <b>Decision B (withdrawal re-publish):</b> the relay stops serving, the withdrawing guardian's own device re-blurs just their child against the known face region (no re-detection), re-seals a new version, and the old one is crypto-shredded — the server never edits a pixel. See the <b>Streaming pipeline</b> and <b>Streaming storage &amp; delivery</b> diagrams for the crypto and the entities.</p>
 
   <div id="tip" role="tooltip" aria-hidden="true"></div>
 
@@ -446,47 +458,47 @@
     t1: { n:"1", title:"Capture (Mode A)", kind:"device", body:
       "The photographer takes the photo with the myClick camera (Mode A = in-app capture). The unobscured frame lives in MEMORY ONLY and is never written to disk — it dies the instant the obscured output is produced. Strangers (anyone not in the Click's recognition roster) are always blurred. GREEN here means: a readable photo, on this device only. This is the start of the photo's life." },
 
-    t2: { n:"2", title:"Light Table — the encrypted holding place", kind:"device", body:
-      "After the shutter, the obscured photo waits in the Light Table — the encrypted pocket on the photographer's OWN phone (ADR-0006). A photo here is NOT in Apple Photos and NOT in iCloud; nothing leaves until the photographer chooses. Three actions are possible: Share (put a copy on the line), Download (copy into Apple Photos), and Shred (destroy the on-device copy). Still GREEN — readable, on-device only." },
+    t2: { n:"2", title:"Light Table — fix and clear", kind:"device", body:
+      "After the shutter, the obscured photo waits in the Light Table — the encrypted pocket on the photographer's OWN phone (ADR-0006). It is two things at once: a WORK SURFACE where you fix and blur and get the photo right, and a TO-DO LIST you clear — dealing with a photo takes it off the list. A photo here is NOT in Apple Photos and NOT in iCloud; nothing leaves until you choose. The bottom of the table IS the stream — a collage, continuous with the full Stream screen. A deliberate TAP-IN opens the loupe to fix the photo, arm its destination chips, and (once it is shared) Retract it. Still GREEN — readable, on-device only." },
 
-    t3: { n:"3", title:"Share — drag onto the line", kind:"device", body:
-      "Dragging the photo onto 'the line' (a clothesline metaphor) builds the SHARED COPY — distinct from the photographer's own copy. The shared copy additionally blurs every sharing-off recognised child (a child whose family has not said yes to distribution), leaving only sharing-on children clear; strangers are already blurred. That shared copy is sealed under a FRESH per-blob content key (a one-photo AES-256-GCM key — Advanced Encryption Standard, 256-bit, Galois/Counter Mode authenticated encryption), and the per-blob key is then WRAPPED under the Click's current group key. This build happens on the device, so it is GREEN — but it seals the photo green to blue: the next thing to exist is ciphertext on the line." },
+    t3: { n:"3", title:"Arm chips, then flick down to dispatch", kind:"device", body:
+      "Where a photo goes is a property of the PHOTO, not of the gesture. Each photo carries small DESTINATION CHIPS — its contributing Clicks (the recognition-context Clicks the provenance stamp records, ADR-0014) plus a My Photos chip (the Download destination). You tap to arm the ones you want; one downward FLICK then dispatches the photo to EVERY armed destination at once and REMOVES it from the to-do list — no spring-back, no re-drag. Defaults: one contributing Click is pre-armed; with several, the app pre-arms the MOST-COVERAGE Click (the one keeping the most sharing-on members clear); on NO clear winner (a tie) it arms NOTHING and the flick will not fire until you tap a chip — a deliberate choice exactly where the choice is genuinely ambiguous. My Photos is OFF by default (tunable). GREEN — this all happens on the device." },
 
-    tDownPhoto: { n:"D", title:"Download → photographer's Apple Photos", kind:"leave", body:
-      "From the Light Table, the photographer can Download a copy into their own Apple Photos. This is the iCloud leak boundary — the one place a readable copy persists and can sync off-device — so it is the action guarded hardest on the private side (a bulk 'Download all' gets the loud confirm). WARM means it has left the device's safety; it is forward-only: once in a camera roll, it is out of myClick's reach. 'Download = into my Apple Photos' is the same verb everywhere in the app." },
+    tDownPhoto: { n:"D", title:"My Photos → Download (if armed)", kind:"leave", body:
+      "If the My Photos chip is armed, the flick also Downloads a copy into the photographer's own Apple Photos. This is the iCloud leak boundary — the one place a readable copy persists and can sync off-device — so it is the action guarded hardest on the private side (a bulk 'Download all' gets the loud confirm). My Photos is OFF by default, so a bare flick shares without also saving a personal copy. WARM means it has left the device's safety; it is forward-only: once in a camera roll, it is out of myClick's reach. 'Download = into my Apple Photos' is the same verb everywhere in the app." },
 
-    tShred: { n:"S", title:"Shred — destroyed on-device", kind:"gone", body:
-      "Shred is the ONLY action that removes a photo from the Light Table. It destroys the on-device copy and never touches Apple Photos or anyone else's copy. If the photo is still developing on the line, shredding it also REVOKES the share (a still-developing share is a total recall). GREY / dashed means: gone." },
+    tShred: { n:"S", title:"Shred — laser-cut on-device", kind:"gone", body:
+      "Shred is the UP gesture — the laser-curtain that cuts the photo — and the ONLY action that removes a photo from the Light Table. It destroys the on-device copy and never touches Apple Photos or anyone else's copy. (If the photo is already on a stream, the way to pull it back from recipients is Retract, not Shred.) GREY / dashed means: gone." },
 
-    t4: { n:"4", title:"The blind relay — 'the line'", kind:"line", body:
-      "The shared copy now exists as a CIPHERTEXT blob in object storage (Supabase Storage, fronted by a CDN — Content Delivery Network) plus a metadata row the server may route by: click id, group-key version, who uploaded it, an expires-at (= upload time + the Click's TTL — Time To Live), the state (developing/fixed), the subject person-id routing tags, and an encrypted face-region sidecar (subject face bounding boxes, sealed under the group key, used later for the withdrawal re-blur). The server holds the bytes and a WRAPPED key, never a usable key — it NEVER decrypts. BLUE = ciphertext on the relay." },
+    t4: { n:"4", title:"Build the shared copy (per armed Click)", kind:"device", body:
+      "For each armed Click, the device builds the SHARED COPY — distinct from the photographer's own copy — lazily at Share time. The shared copy additionally blurs every sharing-off recognised child (a child whose family has not said yes to distribution), leaving only sharing-on children clear; strangers are already blurred. ONE BLOB PER CLICK — never a different version per recipient. The Click you share into need not contain everyone in the photo: anyone who is not a sharing-on member of THAT Click is blurred in that copy, exactly as a stranger is. That shared copy is sealed under a FRESH per-blob content key (a one-photo AES-256-GCM key — Advanced Encryption Standard, 256-bit, Galois/Counter Mode authenticated encryption), and the per-blob key is then WRAPPED under that Click's current group key. This build happens on the device, so it is GREEN — but it seals the photo green to blue: the next thing to exist is ciphertext on the relay." },
 
-    t5: { n:"5", title:"Developing", kind:"line", body:
-      "The photo is live on the line, but recipients may only VIEW it, not yet Download it. It is FULLY RECALLABLE: if the photographer drags it back off the line, that is a Revoke and it is a TOTAL RECALL — the photo comes back and no one keeps a copy. ('View-only while developing' is app-enforced for honest clients; a hostile client that already decrypted a developing blob to show it could retain it — the same universal limit as a screenshot.) Still BLUE — ciphertext on the relay." },
+    t5: { n:"5", title:"Stream blob on the blind relay", kind:"relay", body:
+      "The shared copy now exists as a CIPHERTEXT blob in object storage (Supabase Storage, fronted by a CDN — Content Delivery Network) plus a metadata row the server may route by: click id, group-key version, who uploaded it, an expires-at (= upload time + the Click's TTL — Time To Live), the subject person-id routing tags, and an encrypted face-region sidecar (subject face bounding boxes, sealed under the group key, used later for the withdrawal re-blur). There is NO state column — INSTANT LANDING: the moment it is published a recipient can Download it. No developing/fixed, no cool-off. The server holds the bytes and a WRAPPED key, never a usable key — it NEVER decrypts. BLUE = ciphertext on the relay." },
 
-    t6: { n:"6", title:"Fixed — after a short cool-off", kind:"line", body:
-      "After a short cool-off the photo FIXES. Now recipients may Download it into their own Apple Photos. From this point a recall is FORWARD-ONLY: the relay can stop serving the photo and pull back any copy nobody has Downloaded yet, but a copy someone already saved is in their camera roll and out of reach — stated plainly. (The exact cool-off duration is still open.) Still BLUE — ciphertext on the relay." },
+    t6: { n:"6", title:"Delivery gate", kind:"relay", body:
+      "For each download request the blind relay checks three things it is ALLOWED to see: is the caller a member of the Click, do they hold an active entitlement (own subscription, trial, or school-sponsored), and does their receive-scope match (off / just-mine / everything). All yes -> it hands over the CIPHERTEXT (it still cannot read it). There is no 'is it fixed?' check any more — instant landing dropped it. The relay gates WHICH encrypted blob it hands out, never WHETHER it can read one. BLUE — ciphertext on the relay." },
 
-    t7: { n:"7", title:"Delivery gate", kind:"line", body:
-      "For each download request the blind relay checks four things it is ALLOWED to see: is the caller a member of the Click, do they hold an active entitlement (own subscription, trial, or school-sponsored), does their receive-scope match (off / just-mine / everything), and is the blob FIXED. All yes -> it hands over the CIPHERTEXT (it still cannot read it). The relay gates WHICH encrypted blob it hands out, never WHETHER it can read one. BLUE — ciphertext on the relay." },
-
-    tCount: { n:"7b", title:"a COUNT only", kind:"line", body:
+    tCount: { n:"6b", title:"a COUNT only", kind:"relay", body:
       "A member WITHOUT an active entitlement is never left blind and never teased: the relay returns only a COUNT of waiting photos ('N photos waiting') — never a blurred 'ransom' teaser image of their child. The honest nudge to subscribe, not a manipulation. BLUE — still just ciphertext and metadata on the relay." },
 
-    t8: { n:"8", title:"Guardian's device — decrypt + view", kind:"device", body:
+    t7: { n:"7", title:"Guardian's device — decrypt + view", kind:"device", body:
       "A guardian's device downloads the ciphertext blob and decrypts it with the Click GROUP KEY — which only members hold, never the server. The photo appears in the private in-app gallery, encrypted at rest on the device. This is the second crossing: blue ciphertext becomes a READABLE GREEN photo again, on this device only." },
 
-    t9: { n:"9", title:"Download → guardian's Apple Photos", kind:"leave", body:
-      "The guardian Downloads the photo into their own Apple Photos — the same Download verb the photographer uses. This is THE KEEP: the only readable copy that persists. WARM means it has left myClick's reach; it is forward-only and it SURVIVES the TTL crypto-shred (10). A photo the guardian never Downloads simply expires with the window." },
+    t8: { n:"8", title:"Download → guardian's Apple Photos", kind:"leave", body:
+      "The guardian Downloads the photo into their own Apple Photos — the same Download verb the photographer uses. This is THE KEEP: the only readable copy that persists. WARM means it has left myClick's reach; it is forward-only and it SURVIVES both the TTL crypto-shred and any Retract. A photo the guardian never Downloads simply expires with the window — or vanishes if it is Retracted first." },
+
+    t9: { n:"9", title:"Retract — deliberate tap-in, whole window", kind:"relay", body:
+      "Retraction is the photographer's safety margin and it works the ENTIRE retention window — not a brief cool-off. It is always a deliberate TAP-IN on the photo on the stream (never a casual swipe): it stops serving the blob and crypto-shreds it, so it is pulled back from every recipient who has NOT yet Downloaded it. A copy someone ALREADY Downloaded is in their Apple Photos and out of reach — forward-only, the same honest limit stated everywhere. An accidental share is therefore fully recoverable unless someone was very fast. BLUE turning to GREY — the blob is crypto-shredded." },
 
     t10:{ n:"10", title:"Crypto-shred at the TTL window", kind:"gone", body:
-      "At the end of the retention window (TTL = Time To Live; default 30 days, Click-configurable from ~7 up to a 3-month ceiling) the relay AUTOMATICALLY crypto-shreds the blob: it discards the per-blob key (the wrap) and deletes the object, so the ciphertext is unrecoverable while the Click's group key lives on. The photo vanishes from the line and from the gallery of anyone who looked but never Downloaded it. Nobody has to clean up. Copies already Downloaded survive, forward-only. BLUE turns to GREY — gone." },
+      "At the end of the retention window (TTL = Time To Live; default 30 days, Click-configurable from ~7 up to a 3-month ceiling) the relay AUTOMATICALLY crypto-shreds the blob: it discards the per-blob key (the wrap) and deletes the object, so the ciphertext is unrecoverable while the Click's group key lives on. The same crypto-shred is what a Retract (9) triggers on demand. The photo vanishes from the stream and from the gallery of anyone who looked but never Downloaded it. Nobody has to clean up. Copies already Downloaded survive, forward-only. BLUE turns to GREY — gone." },
 
-    tRotate: { title:"Member leaves -> group-key rotation", kind:"line", body:
+    tRotate: { title:"Member leaves -> group-key rotation", kind:"relay", body:
       "When a member leaves or is removed from the Click, the Click's group key ROTATES (changes to a new version). Source of the rotation re-seal branch (A1)." },
 
     tWithdraw: { title:"Withdrawal -> re-blur + re-publish", kind:"device", body:
-      "When a guardian switches a child's distribution OFF while photos that child is in are still on the line, the relay stops serving them and the guardian's OWN device redoes the work. Source of the withdrawal branch (A2/A3)." },
+      "When a guardian switches a child's distribution OFF while photos that child is in are still on the stream, the relay stops serving them and the guardian's OWN device redoes the work. Source of the withdrawal branch (A2/A3)." },
 
     /* ---- access edges A# ---- */
     A1: { n:"A1", edge:true, title:"access A1 · rotation re-seal", body:
@@ -496,33 +508,33 @@
       "Dashed access edge (Decision B), part 1. When a guardian withdraws a child's distribution, the relay immediately STOPS SERVING every in-flight blob that child is a subject of, and the withdrawing guardian's OWN device downloads each one and re-blurs JUST their child — using the exact known face region from the encrypted sidecar (ADR-0007), so no fresh face detection is needed. A guardian's device may always fetch its own child's blobs for this, subscription or not — a privacy operation, not a convenience." },
 
     A3: { n:"A3", edge:true, title:"access A3 · withdrawal re-publishes a corrected version", body:
-      "Dashed access edge (Decision B), part 2. The withdrawing guardian's device re-seals the re-blurred photo as a NEW blob version and uploads it back onto the line; the OLD version is crypto-shredded. Honest clients purge the old unsaved copies; anything already saved is forward-only. The SERVER NEVER EDITS A PIXEL — a device does, and the server stays blind throughout." },
+      "Dashed access edge (Decision B), part 2. The withdrawing guardian's device re-seals the re-blurred photo as a NEW blob version and uploads it back onto the relay; the OLD version is crypto-shredded. Honest clients purge the old unsaved copies; anything already saved is forward-only. The SERVER NEVER EDITS A PIXEL — a device does, and the server stays blind throughout." },
 
     /* ---- flow edges F# ---- */
     F1: { n:"F1", edge:true, title:"flow F1 · capture -> Light Table", body:
-      "Solid flow edge (green). The obscured photo lands in the encrypted on-device Light Table to wait." },
-    F2: { n:"F2", edge:true, title:"flow F2 · Light Table -> Share", body:
-      "Solid flow edge (green). The photographer chooses to Share — dragging the photo onto the line." },
-    F3: { n:"F3", edge:true, title:"flow F3 · Share -> the line (green to blue)", body:
-      "Solid flow edge — the first crossing. The sealed-and-wrapped shared copy is uploaded; what exists next is ciphertext on the blind relay." },
-    F4: { n:"F4", edge:true, title:"flow F4 · the line -> developing", body:
-      "Solid flow edge (blue). The freshly uploaded blob enters the developing state — live, view-only, fully recallable." },
-    F5: { n:"F5", edge:true, title:"flow F5 · developing -> fixed", body:
-      "Solid flow edge (blue). After the short cool-off the blob fixes; recipients may now Download it." },
-    F6: { n:"F6", edge:true, title:"flow F6 · fixed -> delivery gate", body:
-      "Solid flow edge (blue). A fixed blob is eligible for the delivery gate's checks." },
-    F7: { n:"F7", edge:true, title:"flow F7 · served -> guardian's device (blue to green)", body:
+      "Solid flow edge (green). The obscured photo lands in the encrypted on-device Light Table to wait — both a work surface and a to-do list." },
+    F2: { n:"F2", edge:true, title:"flow F2 · Light Table -> arm + flick", body:
+      "Solid flow edge (green). The photographer arms the destination chips on the photo, ready to dispatch with one downward flick." },
+    F3: { n:"F3", edge:true, title:"flow F3 · flick -> build the shared copy", body:
+      "Solid flow edge (green). A downward flick with a Click armed kicks off the lazy shared-copy build for that Click. (My Photos and Shred are the other branches of the same flick / gesture grammar.)" },
+    F4: { n:"F4", edge:true, title:"flow F4 · build -> upload (green to blue)", body:
+      "Solid flow edge — the first crossing. The sealed-and-wrapped shared copy is uploaded; what exists next is ciphertext on the blind relay — one blob per armed Click." },
+    F5: { n:"F5", edge:true, title:"flow F5 · stream blob -> delivery gate", body:
+      "Solid flow edge (blue). A landed blob is immediately eligible for the delivery gate's checks — there is no developing/fixed wait." },
+    F6: { n:"F6", edge:true, title:"flow F6 · served -> guardian's device (blue to green)", body:
       "Solid flow edge — the second crossing. The relay serves the ciphertext; the guardian's device decrypts it with the group key into a readable photo." },
-    F8: { n:"F8", edge:true, title:"flow F8 · guardian gallery -> Download", body:
+    F7: { n:"F7", edge:true, title:"flow F7 · guardian gallery -> Download", body:
       "Solid flow edge (warm). The guardian Downloads the photo into their own Apple Photos — the forward-only keep." },
-    F9: { n:"F9", edge:true, title:"flow F9 · no entitlement -> count only", body:
+    F8: { n:"F8", edge:true, title:"flow F8 · no entitlement -> count only", body:
       "Solid flow edge (blue). A member without an active entitlement gets only a count of waiting photos — never a teaser." },
-    F10:{ n:"F10", edge:true, title:"flow F10 · Light Table -> photographer's Apple Photos", body:
-      "Solid flow edge (warm). Download from the Light Table: a copy leaves into the photographer's own Apple Photos (the iCloud leak boundary)." },
-    F11:{ n:"F11", edge:true, title:"flow F11 · Light Table -> Shred", body:
-      "Solid flow edge (grey). Shred destroys the on-device copy — the only delete; it also revokes a still-developing share." },
-    F12:{ n:"F12", edge:true, title:"flow F12 · the line -> crypto-shred at TTL", body:
-      "Solid flow edge (grey). At the TTL window the in-flight blob is automatically crypto-shredded — key discarded, object deleted." }
+    F9: { n:"F9", edge:true, title:"flow F9 · flick -> My Photos (Download)", body:
+      "Solid flow edge (warm). With the My Photos chip armed, the same flick Downloads a copy into the photographer's own Apple Photos (the iCloud leak boundary). Off by default." },
+    F10:{ n:"F10", edge:true, title:"flow F10 · Light Table -> Shred", body:
+      "Solid flow edge (grey). The UP gesture — the lasers — Shreds: it destroys the on-device copy. The only delete on the table." },
+    F11:{ n:"F11", edge:true, title:"flow F11 · stream blob -> crypto-shred at TTL", body:
+      "Solid flow edge (grey). At the TTL window the in-flight blob is automatically crypto-shredded — key discarded, object deleted." },
+    F12:{ n:"F12", edge:true, title:"flow F12 · Retract -> crypto-shred", body:
+      "Solid flow edge (grey). A deliberate Retract tap-in stops serving and crypto-shreds the blob on demand — the same destroy the TTL does automatically, available the whole window." }
   };
 
   /* ============================================================
@@ -775,7 +787,7 @@
   var viewport = document.getElementById('viewport');
   var zoomLevelEl = document.getElementById('zoomLevel');
 
-  var VB_W = 1280, VB_H = 1520;
+  var VB_W = 1320, VB_H = 1560;
   var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
   var state = { s:1, tx:0, ty:0 };
 
