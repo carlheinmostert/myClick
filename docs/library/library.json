@@ -509,6 +509,11 @@
           "file": "docs/handovers/2026-06-24-test-session-handover.md",
           "title": "Handover — test session (validate the 2026-06-23/24 wave)",
           "desc": "Deploy the dev app, build the device test list (this wave's deliverables + the To-test board items), then stack feedback."
+        },
+        {
+          "file": "docs/handovers/2026-06-24-round2-test-handover.md",
+          "title": "Round-2 device-test handover — build 796 (2026-06-24)",
+          "desc": "Fresh-session resume point: drive out the remaining round-2 test verdicts on build 796 (items 2 account-page email identity, 8 tools icon, 12 add-place-to-current-location, 18 circle->Click copy), then build the round-2 fix stack in a background wave, redeploy, and re-verify. Carries the full 19-item 2026-06-24 device-feedback wave (PR #432/#433 + the card-glass fix #435 that reuses FrostedViewfinderBackdrop). Lists what PASSED, what is stacked as issues (3 name-dash, 13 map layers, 14 delete-swipe, 15/#427 event window, 16 polygon handles dont track zoom [critical], 17 viewfinder still rotates landscape, #362 notifications), the agreed fixes for each, the two open decisions for Carl (premises-editor cluster hotfix vs round-close, #427 event-window authoring), and the rails (code->staging CI-gated / docs->main, agent-worktree-isolation, device-truth, white-on-red badges as the one monochrome exception)."
         }
       ]
     }
