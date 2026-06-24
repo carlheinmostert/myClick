@@ -496,6 +496,25 @@ final class ApiClient {
         )
     }
 
+    /// Rewrite BOTH ends of an event premises' window (#438). Admin-gated; event-kind only; the backend
+    /// re-validates `endsAt > startsAt`. Unlike `extendEvent` (end-only), this makes the start editable too.
+    func updateEventWindow(premisesID: UUID, startsAt: Date, endsAt: Date) async throws {
+        try await callVoid(
+            "update_event_window",
+            params: UpdateEventWindowParams(eventID: premisesID, startsAt: startsAt, endsAt: endsAt)
+        )
+    }
+
+    /// Flip one premises between PERMANENT and TIME-LIMITED (#438 — the place/event UI unification). Pass
+    /// both dates to make it an event (window set), or both `nil` to make it permanent (window cleared);
+    /// the backend rejects exactly one. Admin-gated; `endsAt > startsAt` re-validated when set.
+    func setPremisesWindow(premisesID: UUID, startsAt: Date?, endsAt: Date?) async throws {
+        try await callVoid(
+            "set_premises_window",
+            params: SetPremisesWindowParams(premisesID: premisesID, startsAt: startsAt, endsAt: endsAt)
+        )
+    }
+
     /// Edit a premises' label and/or polygon. Admin-gated. `nil` args leave fields unchanged.
     func updatePremises(premisesID: UUID, label: String? = nil, polygon: GeoJSONPolygon? = nil) async throws {
         try await callVoid(
