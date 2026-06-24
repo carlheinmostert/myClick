@@ -1058,6 +1058,13 @@ struct EnrolmentView: View {
 
     // MARK: - Shared pieces
 
+    /// The measured rendered width of the editable name text, so the dashed underline below it HUGS the name
+    /// (item 3) instead of spanning a fixed 150pt that overshoots a short name. Seeded to a small non-zero
+    /// width so the dash never collapses to nothing on the first frame before the measurement lands; it then
+    /// tracks the live text width as the name is typed. Both the inline-name fields write into this via a
+    /// width-reading background (`NameWidthKey`); the underline reads it back.
+    @State private var nameUnderlineWidth: CGFloat = 80
+
     private var nameField: some View {
         VStack(spacing: 1) {
             if addingNewLook {
@@ -1074,7 +1081,11 @@ struct EnrolmentView: View {
                     .submitLabel(.done)
                     .onSubmit { commitLookName() }
                     .accessibilityIdentifier("look-name-field")
-                DashedUnderline().frame(width: 150)
+                    .background(nameWidthReader)
+                // The dash hugs the name TEXT's width (item 3): pinned to the measured name width and, sitting in
+                // the centre-aligned VStack with the centred text above it, left-aligns to the name's first
+                // character. Only the dash WIDTH changes — the layout column is untouched.
+                DashedUnderline().frame(width: nameUnderlineWidth)
             } else if model.isRecapture {
                 Text(model.name).font(.headline)
             } else {
@@ -1083,8 +1094,22 @@ struct EnrolmentView: View {
                     .font(.headline)
                     .textFieldStyle(.plain)
                     .fixedSize()
-                DashedUnderline().frame(width: 150)
+                    .background(nameWidthReader)
+                DashedUnderline().frame(width: nameUnderlineWidth)
             }
+        }
+        .onPreferenceChange(NameWidthKey.self) { width in
+            // Track the live text width as the name is typed; clamp to a small floor so the dash never vanishes.
+            nameUnderlineWidth = max(width, 24)
+        }
+    }
+
+    /// A transparent overlay that publishes the rendered name text's width up to `nameField` via `NameWidthKey`,
+    /// so the dashed underline can match it. Because the `TextField` carries `.fixedSize()`, this background is
+    /// exactly the text's rendered width — measuring it gives the dash the same hug-the-text width.
+    private var nameWidthReader: some View {
+        GeometryReader { geo in
+            Color.clear.preference(key: NameWidthKey.self, value: geo.size.width)
         }
     }
 
@@ -1392,6 +1417,16 @@ private struct ReviewThumb: View {
     private static func score100(_ s: Double) -> String {
         guard s >= 0 else { return "--" }
         return String(Int((s * 100).rounded()))
+    }
+}
+
+/// Carries the rendered name-text width up from the name field's width-reading background to `nameField`, so
+/// the dashed underline can be sized to HUG the name (item 3) rather than spanning a fixed width. `max` keeps
+/// the largest reported width when more than one reader is present.
+private struct NameWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
