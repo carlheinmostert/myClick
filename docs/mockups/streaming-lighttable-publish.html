@@ -12,8 +12,9 @@
 
      Palette matches the APP, not the Library-diagram palette:
      monochrome / film-neutral, dark, frosted-glass darkroom.
-     The single red accent is reserved EXCLUSIVELY for the
-     laser-cut (Shred). Everything else is neutral.
+     The single red accent is reserved EXCLUSIVELY for Shred.
+     Everything else is neutral; "armed" is shown by a bright
+     WHITE outline, never by colour.
      ============================================================ */
 
   :root {
@@ -28,12 +29,10 @@
     --ink-faint:     #6a6d72;       /* tertiary */
     --hairline:      rgba(255,255,255,0.14);
     --hairline-2:    rgba(255,255,255,0.07);
-    --peg:           #0c0d0e;       /* black pegs / cable */
-    --peg-edge:      rgba(255,255,255,0.18);
-    --armed-edge:    rgba(255,255,255,0.92);  /* armed chip = bright white outline, NOT colour */
-    --armed-fill:    rgba(255,255,255,0.14);
+    --armed-edge:    rgba(255,255,255,0.92);  /* armed band = bright white outline, NOT colour */
+    --armed-fill:    rgba(255,255,255,0.10);
     --unarmed-edge:  rgba(255,255,255,0.22);
-    /* the ONE red — laser only */
+    /* the ONE red — Shred only */
     --laser:         #ff2d2d;
     --laser-glow:    rgba(255,45,45,0.55);
     /* annotation chrome (mockup scaffolding, not the app) */
@@ -69,8 +68,10 @@
   .legend-strip .item { display:flex; align-items:center; gap:8px; }
   .sw { width:22px; height:14px; border-radius:3px; display:inline-block; }
   .sw.armed   { border:1.5px solid var(--armed-edge); background: var(--armed-fill); }
-  .sw.unarmed { border:1.5px dashed var(--unarmed-edge); background: transparent; }
+  .sw.unarmed { border:1.5px solid var(--unarmed-edge); background: transparent; }
+  .sw.invalid { border:1.5px dashed var(--unarmed-edge); background: transparent; opacity:0.4; }
   .sw.mine    { border:1.5px solid var(--unarmed-edge); background: transparent; }
+  .sw.placeholder { border:1.5px dashed var(--unarmed-edge); background: transparent; opacity:0.4; }
   .sw.laser   { background: var(--laser); box-shadow: 0 0 8px var(--laser-glow); }
   .sw.note    { background: transparent; border:1.5px solid var(--note-line); }
 
@@ -124,45 +125,35 @@
     width:96px; height:22px; border-radius:14px; background:#000; z-index:6;
   }
 
-  /* top corners: power switch (left) + undo disc (right) */
-  .corner {
-    position:absolute; top:42px; z-index:7;
-    width:42px; height:42px; border-radius:50%;
-    background: rgba(8,9,10,0.66);
-    border: 1px solid var(--hairline);
-    display:flex; align-items:center; justify-content:center;
-    color: var(--ink-dim);
+  /* day-window header (replaces the old corner power switch) */
+  .daybar {
+    position:absolute; top:40px; left:14px; right:14px; z-index:7;
+    display:flex; align-items:center; justify-content:space-between;
+    color: var(--ink-faint); font-size:11px; letter-spacing:0.03em;
   }
-  .corner.power { left:14px; }
-  .corner.undo  { right:14px; }
-  .corner svg { width:20px; height:20px; }
-  /* draining ring on the undo disc (only when a shred is armed / share in flight) */
-  .undo-ring {
-    position:absolute; inset:-4px; border-radius:50%;
-    border: 3px solid var(--hairline);
-    border-top-color: var(--ink-dim);
-    display:none;
-  }
-  .undo.armed .undo-ring { display:block; }
+  .daybar .ttl { color: var(--ink-dim); font-weight:600; }
 
-  .status {
-    position:absolute; top:48px; left:50%; transform:translateX(-50%);
-    z-index:6; color: var(--ink-faint); font-size:11px; letter-spacing:0.04em;
+  /* page dots: where you are along the day */
+  .pagedots {
+    position:absolute; top:64px; left:50%; transform:translateX(-50%);
+    z-index:7; display:flex; gap:6px;
   }
+  .pagedots i { width:5px; height:5px; border-radius:50%; background: var(--ink-faint); opacity:0.5; }
+  .pagedots i.on { opacity:1; background: var(--ink); width:14px; border-radius:3px; }
 
-  /* the negatives strip: centre plate + neighbours peeking */
-  .strip {
-    position:absolute; top:96px; left:0; right:0; height:330px; z-index:4;
+  /* ================= the loupe (one large photo, page sideways) ================= */
+  .loupe {
+    position:absolute; top:86px; left:0; right:0; height:300px; z-index:4;
     display:flex; align-items:center; justify-content:center;
   }
   .plate {
     position:relative; flex:0 0 auto;
-    width: 196px; height: 274px;
+    width: 206px; height: 284px;
     background: var(--plate-black);
-    border-radius: 4px;
-    box-shadow: 0 14px 34px rgba(0,0,0,0.6);
+    border-radius: 5px;
+    box-shadow: 0 16px 40px rgba(0,0,0,0.65);
   }
-  /* sprocket bands top + bottom */
+  /* sprocket bands top + bottom (film rebate) */
   .plate .sprockets {
     position:absolute; left:0; right:0; height:18px;
     display:flex; gap:7px; align-items:center; padding:0 8px;
@@ -189,136 +180,175 @@
   }
   .face.kept  { box-shadow: 0 0 0 1px rgba(255,255,255,0.22); }
   .face.blur  { filter: blur(3px); opacity:0.8; }
-  /* neighbour plates peeking at the edges */
-  .plate.peek { width:120px; height:230px; opacity:0.45; transform: scale(0.92); }
-  .plate.peek.left  { margin-right:-46px; }
-  .plate.peek.right { margin-left:-46px; }
+  /* neighbour plates peeking at the edges (page sideways through the day) */
+  .plate.peek { width:120px; height:236px; opacity:0.42; transform: scale(0.92); }
+  .plate.peek.left  { margin-right:-50px; }
+  .plate.peek.right { margin-left:-50px; }
 
-  /* destination chips ON / NEAR the photo */
-  .chips {
-    position:absolute; left:50%; transform:translateX(-50%);
-    bottom: 150px; z-index:8;
-    display:flex; gap:7px; flex-wrap:wrap; justify-content:center;
-    width: 240px;
+  /* zoomed-out strip (filmstrip thumbnails) */
+  .filmstrip {
+    position:absolute; top:120px; left:0; right:0; height:150px; z-index:4;
+    display:flex; align-items:center; gap:8px; padding:0 14px;
+    overflow:hidden;
   }
-  .chip {
-    font-size:11.5px; padding:5px 11px; border-radius:14px;
-    color: var(--ink); background: transparent; cursor:pointer; user-select:none;
-    border:1.5px dashed var(--unarmed-edge);
-    display:inline-flex; align-items:center; gap:6px;
-    transition: all .12s ease;
-    white-space:nowrap;
+  .filmstrip .thumb {
+    flex:0 0 auto; width:74px; height:100px; border-radius:4px;
+    background: var(--plate-black); border:1px solid rgba(255,255,255,0.08);
+    position:relative; overflow:hidden;
   }
-  .chip .dot { width:6px; height:6px; border-radius:50%; background: var(--ink-faint); }
-  .chip.armed {
-    border:1.5px solid var(--armed-edge); background: var(--armed-fill); color:#fff;
-    box-shadow: 0 0 0 1px rgba(255,255,255,0.06), inset 0 0 12px rgba(255,255,255,0.06);
-  }
-  .chip.armed .dot { background:#fff; }
-  .chip.mine { border-style:solid; }
-  .chip .tag { color: var(--ink-faint); font-size:10px; }
-  .chip.armed .tag { color: rgba(255,255,255,0.7); }
-
-  /* the stream collage along the bottom: overlapping pegged thumbnails on a black cable */
-  .line {
-    position:absolute; left:0; right:0; bottom:14px; height:108px; z-index:5;
-  }
-  /* the outbound-only label that rides above the bottom collage */
-  .collage-label {
-    position:absolute; left:14px; right:14px; top:-2px; z-index:6;
-    font-size:9px; line-height:1.3; letter-spacing:0.02em; color: var(--ink-faint);
-    text-align:center;
-  }
-  .cable {
-    position:absolute; left:14px; right:14px; top:18px; height:3px;
-    background: var(--peg); border-radius:2px; opacity:0.85;
-    box-shadow: 0 1px 0 rgba(255,255,255,0.04);
-  }
-  .pegs { position:absolute; left:0; right:0; top:0; height:100%; }
-  .hung {
-    position:absolute; top:14px;
-    width:54px; height:72px; border-radius:3px;
-    background: var(--plate-black);
-    border:1px solid rgba(255,255,255,0.10);
-    box-shadow: 0 6px 16px rgba(0,0,0,0.55);
-  }
-  .hung .mini {
-    position:absolute; inset:5px 4px; border-radius:2px;
+  .filmstrip .thumb .mini {
+    position:absolute; inset:4px; border-radius:2px;
     background: linear-gradient(160deg, #20242a, #14171b);
   }
-  .hung::before { /* the peg */
-    content:""; position:absolute; top:-9px; left:50%; transform:translateX(-50%);
-    width:10px; height:14px; border-radius:2px;
-    background: var(--peg); border:1px solid var(--peg-edge);
-  }
-  /* labelled bays (one per contributing Click), used in the dispatch frame */
-  .bays { position:absolute; left:0; right:0; bottom:14px; height:118px; z-index:5; display:flex; }
-  .bay {
-    flex:1; position:relative; border-right:1px dashed var(--hairline-2);
-    display:flex; flex-direction:column; align-items:center; justify-content:flex-end;
-    padding-bottom:6px;
-  }
-  .bay:last-child { border-right:none; }
-  .bay .baylabel {
-    position:absolute; top:4px; left:50%; transform:translateX(-50%);
-    font-size:10px; letter-spacing:0.03em; color: var(--ink-faint); white-space:nowrap;
-  }
-  .bay.armed .baylabel { color: var(--ink); }
-  .bay .slot {
-    width:52px; height:66px; border-radius:3px; margin-bottom:6px;
-    border:1.5px dashed var(--hairline);
-    display:flex; align-items:center; justify-content:center;
-    color: var(--ink-faint); font-size:18px;
-  }
-  .bay.armed .slot {
-    border:1px solid rgba(255,255,255,0.18);
-    background: var(--plate-black);
-    box-shadow: 0 6px 16px rgba(0,0,0,0.55);
-  }
-  .bay .arm {
-    font-size:10px; letter-spacing:0.04em; text-transform:uppercase;
-    color: var(--ink-faint);
-  }
-  .bay.armed .arm { color: var(--ink); }
-  .bay.armed::before { /* peg over an armed bay */
-    content:""; position:absolute; top:14px; left:50%; transform:translateX(-50%);
-    width:10px; height:14px; border-radius:2px;
-    background: var(--peg); border:1px solid var(--peg-edge); z-index:2;
-  }
+  .filmstrip .thumb.center { width:96px; height:128px; border-color: var(--armed-edge); box-shadow: 0 0 0 1px rgba(255,255,255,0.18); }
 
-  /* the down-flick dispatch button + arrow */
+  /* pixel-peek (full-zoom) overlay */
+  .peek-frame {
+    position:absolute; top:86px; left:14px; right:14px; height:300px; z-index:4;
+    border-radius:6px; overflow:hidden;
+    background: var(--plate-black); border:1px solid rgba(255,255,255,0.08);
+  }
+  .peek-frame .img {
+    position:absolute; left:-40%; top:-30%; width:200%; height:180%;
+    background:
+      radial-gradient(160px 160px at 45% 40%, #333941, #181c20 75%),
+      linear-gradient(160deg, #262b31, #15181c);
+  }
+  .peek-frame .pan-cue {
+    position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+    color: rgba(255,255,255,0.5); font-size:11px; letter-spacing:0.04em;
+    display:flex; align-items:center; gap:7px;
+  }
+  .peek-frame .pan-cue svg { width:18px; height:18px; }
+
+  /* ================= the destination bands (streams) ================= */
+  .bands {
+    position:absolute; left:0; right:0; bottom:0; z-index:6;
+    background: rgba(0,0,0,0.30);
+    border-top: 1px solid var(--hairline);
+    padding: 8px 10px 12px;
+    display:flex; flex-direction:column; gap:6px;
+  }
+  .bands .hdr {
+    display:flex; justify-content:space-between; align-items:center;
+    font-size:9.5px; letter-spacing:0.06em; text-transform:uppercase; color: var(--ink-faint);
+    padding: 0 2px 1px;
+  }
+  .band {
+    position:relative; height:44px; border-radius:11px; padding:0 9px;
+    display:flex; align-items:center; gap:9px;
+    background: var(--panel-bg); border:1px solid var(--hairline-2);
+    transition: all .13s ease; overflow:hidden;
+  }
+  .band .name { width:74px; flex:0 0 auto; font-size:11.5px; color: var(--ink-dim); font-weight:600; }
+  .band .name small { display:block; font-size:9px; color: var(--ink-faint); font-weight:400; }
+  .band .deposits { flex:1; display:flex; gap:5px; align-items:center; overflow:hidden; }
+  .band .deposits .empty { color: var(--ink-faint); font-size:10.5px; font-style:italic; }
+  .band .glyph {
+    width:30px; height:30px; border-radius:6px; flex:0 0 auto; position:relative;
+    border:1px solid var(--hairline); cursor:grab;
+    background: linear-gradient(155deg, #2b3038, #15181c);
+  }
+  .band .glyph::after {
+    content:"\21BA"; position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    font-size:13px; color:#fff; opacity:0; background: rgba(0,0,0,0.5); border-radius:6px; transition:.12s;
+  }
+  .band .glyph:hover::after { opacity:1; }     /* hover = "drag me out to Retract" */
+  .band .dot {
+    position:absolute; right:9px; top:9px; width:8px; height:8px; border-radius:50%;
+    border:1.5px solid var(--ink-faint); background:transparent;
+  }
+  /* band states */
+  .band.invalid { opacity:0.30; }              /* not a destination for this photo — can't publish */
+  .band.valid   { border-color: var(--hairline); }
+  .band.armed {
+    border-color: var(--armed-edge);
+    box-shadow: inset 0 0 0 1px var(--armed-edge), 0 0 16px rgba(255,255,255,0.05);
+    background: #15181c;
+  }
+  .band.armed .name { color: var(--ink); }
+  .band.armed .dot  { background: var(--armed-edge); border-color: var(--armed-edge); }
+  /* inert "No Click to publish into" placeholder — dashed, reduced-weight, no colour, cannot be armed */
+  .band.placeholder {
+    border-style: dashed; border-color: var(--unarmed-edge);
+    opacity:0.45; cursor: default;
+  }
+  .band.placeholder .name { color: var(--ink-faint); }
+  .band.placeholder .dot  { display:none; }
+
+  /* tie / no-op flick rejection: short bounce + pulse (loud, never silent) */
+  @keyframes rejectBounce {
+    0%   { transform: translateY(0); }
+    30%  { transform: translateY(26px); }
+    60%  { transform: translateY(-6px); }
+    100% { transform: translateY(0); }
+  }
+  .plate.reject { animation: rejectBounce .42s cubic-bezier(.34,1.56,.64,1); }
+  @keyframes tiePulse {
+    0%,100% { box-shadow: inset 0 0 0 1px var(--unarmed-edge); }
+    50%     { box-shadow: inset 0 0 0 1.5px var(--armed-edge), 0 0 14px rgba(255,255,255,0.08); }
+  }
+  .band.tie-pulse { animation: tiePulse .42s ease; }
+
+  /* the down-flick dispatch button (drives the demo) */
   .flick {
     position:absolute; left:50%; transform:translateX(-50%);
-    bottom: 128px; z-index:9;
-    padding:9px 18px; border-radius:22px;
+    z-index:9; bottom: 224px;
+    padding:8px 16px; border-radius:20px;
     background: rgba(255,255,255,0.10); border:1px solid var(--armed-edge);
-    color:#fff; font-size:12.5px; font-weight:600; cursor:pointer; user-select:none;
-    display:inline-flex; align-items:center; gap:8px;
+    color:#fff; font-size:12px; font-weight:600; cursor:pointer; user-select:none;
+    display:inline-flex; align-items:center; gap:7px;
     transition: transform .12s ease, opacity .12s ease;
   }
-  .flick svg { width:14px; height:14px; }
+  .flick svg { width:13px; height:13px; }
   .flick.disabled {
     opacity:0.4; border:1px dashed var(--unarmed-edge); background:transparent; cursor:not-allowed; color: var(--ink-dim);
   }
   .flick.dispatching { transform: translate(-50%, 240px); opacity:0; }
 
-  /* laser curtain (the ONE red), shown faint at idle, in the legend + shred row */
-  .laser-row {
-    position:absolute; left:14px; right:14px; top:90px; z-index:6;
-    display:flex; justify-content:space-between; align-items:center;
-  }
-  .laser-row i {
-    width:5px; height:5px; border-radius:50%;
-    background: var(--laser); box-shadow: 0 0 6px var(--laser-glow);
-    opacity:0.35;
-  }
-
   .hint {
     position:absolute; left:50%; transform:translateX(-50%);
-    z-index:8; color: var(--ink-dim); font-size:12px; text-align:center;
+    z-index:8; color: var(--ink-dim); font-size:11.5px; text-align:center;
     background: rgba(8,9,10,0.55); padding:5px 12px; border-radius:12px;
     border:1px solid var(--hairline-2);
   }
+
+  /* the Shred edge (the ONE red) — a faint top band that brightens on up-flick */
+  .shred-edge {
+    position:absolute; left:0; right:0; top:0; height:56px; z-index:5;
+    display:flex; align-items:center; justify-content:center; gap:8px;
+    font-size:11px; letter-spacing:0.04em; color: var(--laser);
+    background: linear-gradient(180deg, rgba(255,45,45,0.18), rgba(255,45,45,0));
+    opacity:0; transition: opacity .12s; pointer-events:none;
+  }
+  .shred-edge.show { opacity:1; }
+  .shred-edge svg { width:14px; height:14px; }
+
+  /* the floating Action toolbar (FloatingToolPill) */
+  .toolpill {
+    position:absolute; z-index:9;
+    display:inline-flex; align-items:center; gap:4px;
+    background: rgba(10,11,12,0.82); border:1px solid var(--hairline);
+    border-radius:16px; padding:5px 6px 5px 4px;
+    box-shadow: 0 8px 26px rgba(0,0,0,0.5);
+    backdrop-filter: blur(10px);
+  }
+  .toolpill .grip {
+    width:14px; height:26px; border-radius:7px;
+    display:flex; align-items:center; justify-content:center; cursor:grab; color: var(--ink-faint);
+    margin-right:2px;
+  }
+  .toolpill .grip svg { width:11px; height:11px; }
+  .toolpill .tool {
+    display:inline-flex; align-items:center; gap:5px; cursor:pointer; user-select:none;
+    padding:5px 9px; border-radius:11px; font-size:11px; color: var(--ink-dim);
+    border:1px solid transparent;
+  }
+  .toolpill .tool svg { width:14px; height:14px; }
+  .toolpill .tool.armed { color:#fff; border-color: var(--armed-edge); background: var(--armed-fill); }
+  .toolpill .tool.danger { color: var(--laser); }
+  .toolpill.top-right { top:88px; right:22px; }
+  .toolpill.mid       { left:50%; transform:translateX(-50%); bottom: 220px; }
 
   /* in-frame annotation callouts (the warm "note" ink — clearly mockup scaffolding) */
   .ann {
@@ -332,7 +362,7 @@
 
   /* blast-radius confirm sheet */
   .sheet {
-    position:absolute; left:14px; right:14px; bottom:14px; z-index:10;
+    position:absolute; left:14px; right:14px; bottom:14px; z-index:11;
     background: var(--glass-2); border:1px solid var(--hairline);
     border-radius:18px; padding:18px 16px 16px;
     backdrop-filter: blur(14px);
@@ -349,39 +379,13 @@
   .sheet .btn.ghost { background:transparent; border:1px solid var(--hairline); color: var(--ink-dim); }
   .sheet .once { color: var(--ink-faint); font-size:11px; margin-top:10px; }
 
-  /* loupe (fix surface) */
-  .loupe-photo {
-    position:absolute; top:78px; left:16px; right:16px; height:300px; z-index:4;
-    background: var(--plate-black); border-radius:6px;
-    border:1px solid rgba(255,255,255,0.08);
-    overflow:hidden;
-  }
-  .loupe-photo .img {
-    position:absolute; inset:10px; border-radius:3px;
-    background: radial-gradient(120px 120px at 45% 40%, #2b2f34, #15181c 75%);
-  }
-  .loupe-toolrow {
-    position:absolute; left:14px; right:14px; bottom:74px; z-index:8;
-    display:flex; gap:7px; align-items:center; flex-wrap:wrap; justify-content:center;
-  }
-  .loupe-actions {
-    position:absolute; left:14px; right:14px; bottom:18px; z-index:8;
-    display:flex; gap:8px;
-  }
-  .act {
-    flex:1; text-align:center; padding:9px; border-radius:12px; font-size:12px; cursor:pointer; user-select:none;
-    border:1px solid var(--hairline); color: var(--ink-dim); background: rgba(255,255,255,0.03);
-  }
-  .act.retract { border-color: rgba(255,255,255,0.30); color:#fff; }
-  .act.fix { }
-
   /* gesture legend frame */
-  .gestures { padding: 8px 4px 20px; }
+  .gestures { padding: 8px 4px 20px; display:grid; grid-template-columns: 1fr 1fr; }
+  @media (max-width: 720px){ .gestures { grid-template-columns: 1fr; } }
   .gesture {
     display:flex; gap:16px; align-items:flex-start; padding:14px 18px;
     border-bottom:1px solid var(--hairline-2);
   }
-  .gesture:last-child { border-bottom:none; }
   .gesture .ic {
     flex:0 0 56px; height:56px; border-radius:12px;
     background: var(--glass); border:1px solid var(--hairline);
@@ -410,186 +414,183 @@
 <header class="doc">
   <h1>Light Table — streaming publish surface</h1>
   <p class="sub">
-    A clickable visual wireframe for design discussion of the <b>decided</b> parts of the myClick
+    A clickable visual wireframe for design discussion of the <b>finalized</b> myClick
     streaming publish flow (post-v1.0 conceptual design). This is a UI mockup — not production SwiftUI,
-    not a Library diagram. It depicts the Light Table publish-and-save model: Share onto the line,
-    Download to My Photos, Shred to destroy.
+    not a Library diagram. The publish surface is the existing <b>Light Table</b>, worked
+    <b>loupe-centric</b>: one large photo you page sideways through your captures. The Light Table is where
+    you <b>deal with</b> each capture — you publish it down into one or more bands, or shred it up. Destinations
+    are horizontal <b>bands</b> along the bottom: this photo's contributing <b>Click(s)</b> plus a <b>My Photos</b>
+    band (saving to Apple Photos — there is no separate Download action here). One downward flick of the photo
+    publishes it to every armed band at once, instantly into the recipients' Stream. Verbs:
+    <b>Publish / Retract / Shred</b> (Download is the verb on the receive side).
   </p>
   <p class="meta">
     Model source: <code>docs/myclick-streaming.md</code> §13 and
     <code>docs/adr/0016-streaming-relay-distribution-and-light-table-publish.md</code> §2.3.
-    Visual vocabulary mirrors <code>ios/MyClick/Review/LightTable/LightTableView.swift</code> and
-    <code>DryingLine.swift</code>: dark frosted darkroom, film-neutral monochrome, black pegs and cable,
-    the single red reserved for the laser-cut only.
+    Visual vocabulary mirrors <code>ios/MyClick/Review/LightTable/LightTableView.swift</code> and the
+    <code>FloatingToolPill</code> Action toolbar: dark frosted darkroom, film-neutral monochrome,
+    the single red reserved for Shred only.
   </p>
 </header>
 
 <div class="legend-strip">
-  <span class="item"><span class="sw armed"></span> Armed destination (bright outline — not colour)</span>
-  <span class="item"><span class="sw unarmed"></span> Unarmed (dashed)</span>
-  <span class="item"><span class="sw mine"></span> My Photos (download)</span>
-  <span class="item"><span class="sw laser"></span> Laser = Shred (the only red)</span>
+  <span class="item"><span class="sw armed"></span> Armed band (bright white outline — not colour)</span>
+  <span class="item"><span class="sw valid"></span> Valid, unarmed</span>
+  <span class="item"><span class="sw invalid"></span> Invalid (not a destination for this photo)</span>
+  <span class="item"><span class="sw mine"></span> My Photos (save to Apple Photos)</span>
+  <span class="item"><span class="sw placeholder"></span> No Click to publish into (inert)</span>
+  <span class="item"><span class="sw laser"></span> Red = Shred (the only red)</span>
   <span class="item"><span class="sw note"></span> <span style="color:var(--note)">Mockup annotation</span></span>
 </div>
 
 <div class="frames">
 
-  <!-- ============ FRAME 1: Resting table ============ -->
+  <!-- ============ FRAME 1: Resting table (loupe + bands) ============ -->
   <section class="frame">
     <div class="cap">
       <div class="n">Frame 1</div>
-      <h2>Resting table</h2>
-      <p>Negatives strip with neighbours peeking; stream collage along the bottom; power switch and undo disc in the corners.</p>
+      <h2>Resting table — loupe-centric</h2>
+      <p>One large photo at fit; neighbours peek at the edges (page sideways). Destination bands sit along the bottom. Each band shows a rolling last-24-hours view of what you recently published to that stream.</p>
     </div>
     <div class="phone">
       <div class="notch"></div>
-      <div class="status">3 of 7 on the table</div>
-      <!-- power switch (top-left) -->
-      <div class="corner power" title="Power off — develop the line, power down">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <path d="M12 3v9"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/>
-        </svg>
-      </div>
-      <!-- undo disc (top-right) -->
-      <div class="corner undo" title="Undo / retract">
-        <span class="undo-ring"></span>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M3 8h11a6 6 0 0 1 0 12H8"/><path d="M3 8l4-4M3 8l4 4"/>
-        </svg>
-      </div>
-      <!-- idle laser comb (the one red, faint) -->
-      <div class="laser-row">
-        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
-      </div>
+      <div class="daybar"><span class="ttl">Light Table</span><span>deal with each capture</span></div>
+      <div class="pagedots"><i></i><i></i><i class="on"></i><i></i><i></i><i></i><i></i></div>
 
-      <div class="strip">
-        <div class="plate peek left">
-          <div class="img"></div>
-        </div>
-        <div class="plate">
-          <div class="sprockets top"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-          <div class="img">
-            <div class="face kept"  style="width:38px;height:38px;left:42px;top:60px;"></div>
-            <div class="face kept"  style="width:30px;height:30px;left:104px;top:96px;"></div>
-          </div>
-          <div class="sprockets bot"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-        </div>
-        <div class="plate peek right">
-          <div class="img"></div>
-        </div>
-      </div>
-
-      <!-- outbound-only stream collage along the bottom (overlapping pegged thumbnails) -->
-      <div class="line">
-        <div class="collage-label">Outbound only &middot; your published photos, capped to fit &middot; tap &rarr; opens the Stream on Outbound</div>
-        <div class="cable"></div>
-        <div class="pegs">
-          <div class="hung" style="left:30px;"><div class="mini"></div></div>
-          <div class="hung" style="left:70px;"><div class="mini"></div></div>
-          <div class="hung" style="left:110px;"><div class="mini"></div></div>
-          <div class="hung" style="left:150px;"><div class="mini"></div></div>
-          <div class="hung" style="left:200px;"><div class="mini"></div></div>
-        </div>
-      </div>
-    </div>
-    <div class="ann">
-      The resting state. The <b>negatives strip</b> holds undecided photos; neighbours peek at the edges
-      (swipe sideways to browse). The <b>bottom strip is outbound-only</b> — <b>your published photos</b>,
-      overlapping and pegged, fit-to-width (reusing <b>DryingLine</b>'s scrub-peek feel) and <b>capped to a
-      sensible number</b> for the screen real estate. It is a <b>door into the full Stream</b>: tapping it
-      opens the Stream <b>on the Outbound side</b>. It never shows inbound / received content — that lives
-      on the Stream's Inbound side. Power switch top-left develops the line and powers down; the undo disc
-      top-right retracts the last action.
-    </div>
-  </section>
-
-  <!-- ============ FRAME 2: Photo with destination chips ============ -->
-  <section class="frame">
-    <div class="cap">
-      <div class="n">Frame 2</div>
-      <h2>A photo with destination chips</h2>
-      <p>The photo's contributing Clicks as chips, plus a My Photos chip. Armed vs unarmed shown clearly. <span class="tap-cue">Tap a chip to toggle.</span></p>
-    </div>
-    <div class="phone">
-      <div class="notch"></div>
-      <div class="status">tap a chip to arm</div>
-      <div class="corner power"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/></svg></div>
-      <div class="corner undo"><span class="undo-ring"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h11a6 6 0 0 1 0 12H8"/><path d="M3 8l4-4M3 8l4 4"/></svg></div>
-      <div class="laser-row"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-
-      <div class="strip">
+      <div class="loupe">
         <div class="plate peek left"><div class="img"></div></div>
         <div class="plate">
           <div class="sprockets top"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
           <div class="img">
-            <div class="face kept" style="width:40px;height:40px;left:44px;top:54px;"></div>
-            <div class="face kept" style="width:32px;height:32px;left:108px;top:100px;"></div>
-            <div class="face blur" style="width:26px;height:26px;left:20px;top:130px;"></div>
+            <div class="face kept" style="width:38px;height:38px;left:48px;top:64px;"></div>
+            <div class="face kept" style="width:30px;height:30px;left:114px;top:100px;"></div>
           </div>
           <div class="sprockets bot"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
         </div>
         <div class="plate peek right"><div class="img"></div></div>
       </div>
 
-      <!-- destination chips -->
-      <div class="chips" id="chips2">
-        <div class="chip armed" data-chip onclick="toggleChip(this)">
-          <span class="dot"></span> Family <span class="tag">most coverage</span>
+      <!-- destination bands: this photo's contributing Clicks + My Photos -->
+      <div class="bands">
+        <div class="hdr"><span>Streams</span><span>tap to arm · flick to publish</span></div>
+        <div class="band armed">
+          <div class="name">Family <small>most coverage</small></div>
+          <div class="deposits">
+            <div class="glyph"></div><div class="glyph"></div><div class="glyph"></div>
+          </div>
+          <div class="dot"></div>
         </div>
-        <div class="chip" data-chip onclick="toggleChip(this)">
-          <span class="dot"></span> Class 3B
+        <div class="band valid">
+          <div class="name">Class 3B <small>2 shared</small></div>
+          <div class="deposits"><div class="glyph"></div><div class="glyph"></div></div>
+          <div class="dot"></div>
         </div>
-        <div class="chip mine" data-chip onclick="toggleChip(this)">
-          <span class="dot"></span> My Photos <span class="tag">off</span>
-        </div>
-      </div>
-
-      <button class="flick" onclick="dispatch2(this)">
-        Share to armed
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12l7 7 7-7"/></svg>
-      </button>
-
-      <div class="line">
-        <div class="cable"></div>
-        <div class="pegs">
-          <div class="hung" style="left:60px;"><div class="mini"></div></div>
-          <div class="hung" style="left:100px;"><div class="mini"></div></div>
-          <div class="hung" style="left:160px;"><div class="mini"></div></div>
+        <div class="band valid">
+          <div class="name">My Photos <small>save to Photos</small></div>
+          <div class="deposits"><span class="empty">—</span></div>
+          <div class="dot"></div>
         </div>
       </div>
     </div>
     <div class="ann">
-      Chips sit on the photo: its <b>contributing Clicks</b>. <b>Family</b> is pre-armed (bright outline) as the
-      most-coverage default; <b>Class 3B</b> is unarmed (dashed). The <b>My Photos</b> chip (solid outline, "off"
-      by default) is the Download dial — sharing and saving are independent verbs.
-      <ul>
-        <li>Armed = bright solid outline + filled dot. Unarmed = dashed.</li>
-        <li>The flick button only acts on currently-armed destinations.</li>
-      </ul>
+      The resting state. You mostly work in the <b>one-large-photo</b> view and page <b>sideways</b> through
+      your captures; neighbours peek at the edges. The Light Table is where you <b>deal with</b> each capture:
+      you deal with a photo by <b>publishing</b> it down into one or more bands, or <b>shredding</b> it up.
+      Un-published captures simply sit here on the normal pocket leash until you deal with them — they are
+      <b>not</b> on a 24-hour clock. Publishing does <b>not</b> remove a photo; only <b>Shred</b> removes the
+      local copy. The <b>bands</b> along the bottom are the destinations: this photo's <b>contributing Clicks</b>
+      (the recognition-context Clicks in its provenance stamp) plus a <b>My Photos</b> band (which saves to
+      Apple Photos — that is what "download" means on this surface; there is no separate Download action here).
+      The small <b>glyphs</b> inside each band are a <b>rolling last-24-hours view</b> of the photos you
+      recently published to that stream — a recent-outbound preview. A photo dropping out of that 24h band-view
+      <b>never</b> leaves the Stream until its retention ends; the 24h is purely the band's display window.
     </div>
   </section>
 
-  <!-- ============ FRAME 3: Down-flick dispatch (bays) ============ -->
-  <section class="frame wide">
+  <!-- ============ FRAME 2: Contextual bands + arming ============ -->
+  <section class="frame">
     <div class="cap">
-      <div class="n">Frame 3</div>
-      <h2>The down-flick dispatch</h2>
-      <p>Flick down to dispatch to armed destinations; the photo leaves the to-do strip. For the multi-Click case the bottom divides into labelled <b>bays</b> — one per contributing Click — and armed bays receive the photo. <span class="tap-cue">Press the flick button to animate.</span></p>
+      <div class="n">Frame 2</div>
+      <h2>Bands are contextual; arming lives on the bands</h2>
+      <p>Only this photo's valid destinations are active; the most-coverage Click is pre-armed. <span class="tap-cue">Tap a band to arm/disarm it.</span></p>
     </div>
     <div class="phone">
       <div class="notch"></div>
-      <div class="status" id="status3">2 of 6 on the table</div>
-      <div class="corner power"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/></svg></div>
-      <div class="corner undo" id="undo3"><span class="undo-ring"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h11a6 6 0 0 1 0 12H8"/><path d="M3 8l4-4M3 8l4 4"/></svg></div>
-      <div class="laser-row"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="daybar"><span class="ttl" id="armttl">1 armed</span><span>tap a band to arm</span></div>
 
-      <div class="strip">
+      <div class="loupe">
+        <div class="plate peek left"><div class="img"></div></div>
+        <div class="plate">
+          <div class="sprockets top"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="img">
+            <div class="face kept" style="width:40px;height:40px;left:48px;top:58px;"></div>
+            <div class="face kept" style="width:32px;height:32px;left:116px;top:104px;"></div>
+            <div class="face blur" style="width:26px;height:26px;left:22px;top:140px;"></div>
+          </div>
+          <div class="sprockets bot"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="plate peek right"><div class="img"></div></div>
+      </div>
+
+      <div class="bands" id="bands2">
+        <div class="band valid armed" data-band onclick="toggleBand(this)">
+          <div class="name">Family <small>most coverage</small></div>
+          <div class="deposits"><div class="glyph"></div></div>
+          <div class="dot"></div>
+        </div>
+        <div class="band valid" data-band onclick="toggleBand(this)">
+          <div class="name">Class 3B <small>contributing</small></div>
+          <div class="deposits"><span class="empty">—</span></div>
+          <div class="dot"></div>
+        </div>
+        <div class="band invalid" title="Not a destination for this photo">
+          <div class="name">Swim Squad <small>no context</small></div>
+          <div class="deposits"><span class="empty">can't publish</span></div>
+          <div class="dot"></div>
+        </div>
+        <div class="band valid" data-band onclick="toggleBand(this)">
+          <div class="name">My Photos <small>save to Photos · off</small></div>
+          <div class="deposits"><span class="empty">—</span></div>
+          <div class="dot"></div>
+        </div>
+      </div>
+    </div>
+    <div class="ann">
+      Bands are <b>contextual</b>: only this photo's <b>contributing Clicks</b> are active. <b>Swim Squad</b> is
+      dimmed — the photo has no recognition context for it, so you <b>physically cannot publish</b> there
+      (one blob per Click; publish only to contributing Clicks; never auto-fan). <b>Arming lives on the bands</b>,
+      not on the photo. <b>Family</b> is <b>pre-armed</b> as the single strictly-highest-<b>coverage</b> Click —
+      coverage means how many of <i>this photo's</i> recognised subjects are sharing-on in that Click (the faces
+      that stay clear in its published copy; an unanswered consent counts as not-sharing-on, fail-closed). The
+      armed set is <b>per-photo</b> and does not carry across — paging to another photo re-pre-arms from that
+      photo's own coverage. <b>My Photos</b> is off by default. Tap any valid band to arm or disarm it.
+    </div>
+  </section>
+
+  <!-- ============ FRAME 3: One downward flick → all armed bands ============ -->
+  <section class="frame wide">
+    <div class="cap">
+      <div class="n">Frame 3</div>
+      <h2>One downward flick publishes to all armed bands</h2>
+      <p>The common case (a single pre-armed default) is one flick, no fiddling. Multi-Click: arm extra bands, then one flick. The photo <b>stays</b> on the table; published glyphs land in each armed band. <span class="tap-cue">Press the flick button to animate.</span></p>
+    </div>
+    <div class="phone">
+      <div class="notch"></div>
+      <div class="daybar"><span class="ttl" id="status3">Family + My Photos armed</span><span>deal with each capture</span></div>
+      <div class="pagedots"><i></i><i></i><i class="on"></i><i></i><i></i></div>
+
+      <div class="shred-edge" id="shred3">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+        up = Shred
+      </div>
+
+      <div class="loupe">
         <div class="plate peek left"><div class="img"></div></div>
         <div class="plate" id="plate3">
           <div class="sprockets top"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
           <div class="img">
-            <div class="face kept" style="width:38px;height:38px;left:44px;top:58px;"></div>
-            <div class="face kept" style="width:30px;height:30px;left:110px;top:98px;"></div>
+            <div class="face kept" style="width:38px;height:38px;left:48px;top:62px;"></div>
+            <div class="face kept" style="width:30px;height:30px;left:118px;top:100px;"></div>
           </div>
           <div class="sprockets bot"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
         </div>
@@ -597,108 +598,204 @@
       </div>
 
       <button class="flick" id="flick3" onclick="dispatch3(this)">
-        Flick down to dispatch
+        Flick down to publish
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12l7 7 7-7"/></svg>
       </button>
 
-      <!-- labelled bays, one per contributing Click + My Photos -->
-      <div class="bays">
-        <div class="bay armed" id="bayFamily">
-          <div class="baylabel">Family</div>
-          <div class="slot">+</div>
-          <div class="arm">armed</div>
+      <div class="bands">
+        <div class="hdr"><span>Streams</span><span>flick publishes to the armed ones</span></div>
+        <div class="band valid armed" id="b3Family">
+          <div class="name">Family</div>
+          <div class="deposits" id="dFamily"><div class="glyph"></div></div>
+          <div class="dot"></div>
         </div>
-        <div class="bay" id="bayClass">
-          <div class="baylabel">Class 3B</div>
-          <div class="slot"></div>
-          <div class="arm">off</div>
+        <div class="band valid" id="b3Class">
+          <div class="name">Class 3B</div>
+          <div class="deposits"><span class="empty">—</span></div>
+          <div class="dot"></div>
         </div>
-        <div class="bay armed" id="bayMine">
-          <div class="baylabel">My Photos</div>
-          <div class="slot">+</div>
-          <div class="arm">armed</div>
+        <div class="band valid armed" id="b3Mine">
+          <div class="name">My Photos <small>save to Photos</small></div>
+          <div class="deposits" id="dMine"><span class="empty">—</span></div>
+          <div class="dot"></div>
         </div>
       </div>
     </div>
     <div class="ann">
-      On a flick down, the centre photo shrinks and travels into <b>each armed bay</b> (here Family + My Photos),
-      then clears from the to-do strip and the count ticks down (6 &rarr; 5). The unarmed <b>Class 3B</b> bay does
-      not receive it. The same gesture carries both verbs at once: <b>Share</b> into the armed Click bays and
-      <b>Download</b> into the My Photos bay. The undo disc arms its draining ring during the retract window.
+      On a downward flick the photo dips toward the bands and a copy lands in <b>each armed band</b>
+      (here Family + My Photos). It is one gesture: publishing into the armed <b>Click</b> bands and saving
+      into <b>My Photos</b> (Apple Photos) are the same flick into different bands — there is no separate
+      Download action on this surface. Publishing to a Click is <b>instant</b>: the photo is in the recipients'
+      Stream immediately, recallable for the retention window. The unarmed <b>Class 3B</b> band gets nothing.
+      Crucially the photo <b>persists</b> on the table afterward — dispatch is <b>non-destructive</b>, so you can
+      publish it again into another band, or page on. <b>Up</b> is reserved for <b>Shred</b> (the red edge,
+      shown above).
     </div>
   </section>
 
-  <!-- ============ FRAME 4: No-clear-winner ============ -->
+  <!-- ============ FRAME 4: No clear winner ============ -->
   <section class="frame">
     <div class="cap">
       <div class="n">Frame 4</div>
-      <h2>No clear winner</h2>
-      <p>Several contributing Clicks tied; nothing pre-armed; the flick is disabled until one is tapped. <span class="tap-cue">Tap a chip to enable the flick.</span></p>
+      <h2>No clear winner — arm nothing; a bare flick fails loud</h2>
+      <p>Several contributing Clicks tied for coverage; nothing is pre-armed. A flick with nothing armed does not silently no-op — the photo bounces back with a rejection buzz. <span class="tap-cue">Press the flick to see the loud bounce.</span></p>
     </div>
     <div class="phone">
       <div class="notch"></div>
-      <div class="status">no default — you choose</div>
-      <div class="corner power"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/></svg></div>
-      <div class="corner undo"><span class="undo-ring"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h11a6 6 0 0 1 0 12H8"/><path d="M3 8l4-4M3 8l4 4"/></svg></div>
-      <div class="laser-row"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="daybar"><span class="ttl">no default — you choose</span><span>deal with each capture</span></div>
 
-      <div class="strip">
+      <div class="loupe">
         <div class="plate peek left"><div class="img"></div></div>
-        <div class="plate">
+        <div class="plate" id="plate4">
           <div class="sprockets top"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
           <div class="img">
-            <div class="face kept" style="width:34px;height:34px;left:36px;top:64px;"></div>
-            <div class="face kept" style="width:34px;height:34px;left:96px;top:64px;"></div>
-            <div class="face kept" style="width:30px;height:30px;left:70px;top:130px;"></div>
+            <div class="face kept" style="width:34px;height:34px;left:40px;top:68px;"></div>
+            <div class="face kept" style="width:34px;height:34px;left:104px;top:68px;"></div>
+            <div class="face kept" style="width:30px;height:30px;left:76px;top:138px;"></div>
           </div>
           <div class="sprockets bot"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
         </div>
         <div class="plate peek right"><div class="img"></div></div>
       </div>
 
-      <div class="hint" style="bottom:188px;" id="hint4">tap a Click to choose</div>
+      <div class="hint" style="bottom:212px;" id="hint4">tied coverage — tap a band to choose</div>
 
-      <div class="chips" id="chips4">
-        <div class="chip" data-chip onclick="toggleChip4(this)"><span class="dot"></span> Class 3B</div>
-        <div class="chip" data-chip onclick="toggleChip4(this)"><span class="dot"></span> Swim Squad</div>
-        <div class="chip" data-chip onclick="toggleChip4(this)"><span class="dot"></span> Cousins</div>
-      </div>
-
-      <button class="flick disabled" id="flick4">
-        Flick disabled
+      <button class="flick" id="flick4" onclick="flick4click(this)">
+        Flick down to publish
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12l7 7 7-7"/></svg>
       </button>
 
-      <div class="line">
-        <div class="cable"></div>
-        <div class="pegs">
-          <div class="hung" style="left:90px;"><div class="mini"></div></div>
-          <div class="hung" style="left:130px;"><div class="mini"></div></div>
+      <div class="bands" id="bands4">
+        <div class="hdr"><span>Streams</span><span>nothing pre-armed</span></div>
+        <div class="band valid" data-band onclick="toggleBand4(this)">
+          <div class="name">Class 3B</div><div class="deposits"><span class="empty">—</span></div><div class="dot"></div>
+        </div>
+        <div class="band valid" data-band onclick="toggleBand4(this)">
+          <div class="name">Swim Squad</div><div class="deposits"><span class="empty">—</span></div><div class="dot"></div>
+        </div>
+        <div class="band valid" data-band onclick="toggleBand4(this)">
+          <div class="name">Cousins</div><div class="deposits"><span class="empty">—</span></div><div class="dot"></div>
         </div>
       </div>
     </div>
     <div class="ann">
-      When several contributing Clicks are <b>tied</b> there is no most-coverage winner, so nothing is pre-armed.
-      A quiet hint reads <b>"tap a Click to choose"</b> and the flick is <b>disabled</b> until at least one chip
-      is armed. No silent default — fail-closed, the user makes the call.
+      When contributing Clicks are <b>tied</b> for coverage there is no single highest-coverage winner, so
+      myClick <b>arms nothing</b> and forces a choice. A flick with nothing armed <b>fails loud, not silent</b>:
+      the photo springs back with a short bounce, a single rejection haptic, and a one-line caption —
+      <b>"Pick a stream to publish to"</b> — while the tied top bands pulse once. Monochrome only; no silent
+      default — fail-closed, the user makes the call.
     </div>
   </section>
 
-  <!-- ============ FRAME 5: First-share blast-radius confirm ============ -->
+  <!-- ============ FRAME 5: Zero-contributing-Click photo ============ -->
   <section class="frame">
     <div class="cap">
       <div class="n">Frame 5</div>
-      <h2>First-share blast-radius confirm</h2>
-      <p>A one-time confirm, the first time you share into a given Click: who actually receives.</p>
+      <h2>No Click to publish into — solo / sharing-off photo</h2>
+      <p>A solo or Normal-Mode shot (or one where every recognised subject is sharing-off) has no contributing Click. The rack shows only My Photos plus an inert placeholder; a bare flick does nothing.</p>
     </div>
     <div class="phone">
       <div class="notch"></div>
-      <div class="status">first share to Class 3B</div>
-      <div class="corner power"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/></svg></div>
-      <div class="corner undo"><span class="undo-ring"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h11a6 6 0 0 1 0 12H8"/><path d="M3 8l4-4M3 8l4 4"/></svg></div>
+      <div class="daybar"><span class="ttl">nothing to publish into</span><span>deal with each capture</span></div>
 
-      <div class="strip" style="top:70px; height:240px;">
-        <div class="plate" style="width:150px;height:210px;opacity:0.5;">
+      <div class="loupe">
+        <div class="plate peek left"><div class="img"></div></div>
+        <div class="plate">
+          <div class="sprockets top"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="img">
+            <div class="face kept" style="width:44px;height:44px;left:78px;top:96px;"></div>
+          </div>
+          <div class="sprockets bot"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="plate peek right"><div class="img"></div></div>
+      </div>
+
+      <div class="bands">
+        <div class="hdr"><span>Streams</span><span>no contributing Click</span></div>
+        <div class="band valid" data-band onclick="toggleBand(this)">
+          <div class="name">My Photos <small>save to Photos · off</small></div>
+          <div class="deposits"><span class="empty">—</span></div>
+          <div class="dot"></div>
+        </div>
+        <div class="band placeholder" title="No contributing Click — un-publishable by construction">
+          <div class="name">No Click <small>to publish into</small></div>
+          <div class="deposits"><span class="empty">can't publish</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="ann">
+      A <b>zero-contributing-Click</b> photo — a solo or Normal-Mode shot, or one where every recognised subject
+      is sharing-off — is <b>un-publishable to a Click by construction</b>. The rack shows only the
+      <b>My Photos</b> band (save to Apple Photos) plus an inert <b>"No Click to publish into"</b> placeholder:
+      reduced-weight, dashed, no colour, and it <b>cannot be tapped to arm</b>. A bare flick does nothing here —
+      fail-closed. You can still save it to My Photos.
+    </div>
+  </section>
+
+  <!-- ============ FRAME 6: Retract — pull a glyph out of its band ============ -->
+  <section class="frame">
+    <div class="cap">
+      <div class="n">Frame 6</div>
+      <h2>Retract — pull a glyph back out of its band</h2>
+      <p>The glyph sitting in a band <b>is</b> the published copy. Drag it out of the band to retract that publish. <span class="tap-cue">Tap a glyph to retract it.</span></p>
+    </div>
+    <div class="phone">
+      <div class="notch"></div>
+      <div class="daybar"><span class="ttl">already in two streams</span><span>deal with each capture</span></div>
+
+      <div class="loupe" style="height:240px;">
+        <div class="plate" style="width:160px;height:218px;opacity:0.85;">
+          <div class="sprockets top"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="img"><div class="face kept" style="width:32px;height:32px;left:34px;top:56px;"></div></div>
+          <div class="sprockets bot"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+      </div>
+
+      <div class="bands" id="bands5">
+        <div class="hdr"><span>Streams</span><span>drag a glyph out = Retract</span></div>
+        <div class="band valid armed">
+          <div class="name">Family</div>
+          <div class="deposits"><div class="glyph" onclick="retractGlyph(this)"></div></div>
+          <div class="dot"></div>
+        </div>
+        <div class="band valid armed">
+          <div class="name">Class 3B</div>
+          <div class="deposits"><div class="glyph" onclick="retractGlyph(this)"></div></div>
+          <div class="dot"></div>
+        </div>
+        <div class="band valid armed">
+          <div class="name">My Photos <small>saved · forward-only</small></div>
+          <div class="deposits"><div class="glyph" style="opacity:0.5" title="forward-only once saved to Apple Photos"></div></div>
+          <div class="dot"></div>
+        </div>
+      </div>
+    </div>
+    <div class="ann">
+      <b>Retract = pull a glyph back out of its band.</b> The glyph in the band <b>is</b> the published copy;
+      dragging it out retracts that publish. Retract is the <b>safe</b> direction — it removes access — so it
+      needs no heavy two-tap arm-confirm; a deliberate grab of the small glyph suffices, kept distinct from
+      the whole-photo publish flick. Retract reaches every copy still on the stream within seconds, but it is
+      <b>forward-only once a copy has been saved to Apple Photos</b> (the faint My Photos glyph is already out
+      of reach — said plainly: we stop serving and pull back un-saved copies, but a copy someone already saved
+      we can't reach). <b>Retract is distinct from Shred:</b> Shred deletes <b>only the local pocket copy</b>
+      and does <b>not</b> recall published copies — Retract is what recalls. Shredding your last local copy does
+      not orphan your publishes; you can still Retract them from the Stream's Outbound side.
+    </div>
+  </section>
+
+  <!-- ============ FRAME 7: First-publish blast-radius confirm ============ -->
+  <section class="frame">
+    <div class="cap">
+      <div class="n">Frame 7</div>
+      <h2>First-publish blast-radius confirm</h2>
+      <p>A one-time confirm, the first time you Publish into a given Click: who actually receives.</p>
+    </div>
+    <div class="phone">
+      <div class="notch"></div>
+      <div class="daybar"><span class="ttl">first publish to Class 3B</span><span>deal with each capture</span></div>
+
+      <div class="loupe" style="top:70px; height:230px;">
+        <div class="plate" style="width:150px;height:206px;opacity:0.5;">
           <div class="sprockets top"><i></i><i></i><i></i><i></i><i></i><i></i></div>
           <div class="img"><div class="face kept" style="width:30px;height:30px;left:30px;top:50px;"></div></div>
           <div class="sprockets bot"><i></i><i></i><i></i><i></i><i></i><i></i></div>
@@ -706,71 +803,70 @@
       </div>
 
       <div class="sheet">
-        <h3>Share to Class 3B?</h3>
+        <h3>Publish to Class 3B?</h3>
         <p>This goes to the <span class="n">26 subscribing members</span> of Class 3B.</p>
         <p>It is the Click's subscribers who can receive — not only the families of children in this photo.</p>
         <div class="row">
           <div class="btn ghost" onclick="this.closest('.sheet').style.opacity=0.4;">Not now</div>
-          <div class="btn primary" onclick="this.textContent='Shared';">Share</div>
+          <div class="btn primary" onclick="this.textContent='Published';">Publish</div>
         </div>
         <p class="once">Shown once per Click. You can change distribution any time.</p>
       </div>
     </div>
     <div class="ann">
-      The honest blast-radius line, shown <b>once</b> the first time you share into a Click:
+      The honest blast-radius line, shown <b>once</b> the first time you Publish into a Click:
       <b>"This goes to the N subscribing members of &lt;Click&gt;."</b> The wording is deliberately
       "this Click's subscribing members" — not "the other parents in the photo" — so it never quietly
       overstates the protection (streaming doc §11 / ADR-0016 §2.4).
     </div>
   </section>
 
-  <!-- ============ FRAME 6: Tap-in loupe ============ -->
+  <!-- ============ FRAME 8: Full zoom = pan (Action toolbar only) ============ -->
   <section class="frame">
     <div class="cap">
-      <div class="n">Frame 6</div>
-      <h2>Tap-in loupe</h2>
-      <p>The fix / blur surface, with the chip-arming row and — for an already-shared photo — a Retract action.</p>
+      <div class="n">Frame 8</div>
+      <h2>Full zoom = pan; publish via the Action toolbar</h2>
+      <p>At pixel-peek (loupe zoomed) a drag <b>pans</b> the image, so flick-to-publish and flick-to-shred are suppressed. You publish from the Action toolbar (FloatingToolPill), or zoom out first.</p>
     </div>
     <div class="phone">
       <div class="notch"></div>
-      <div class="status">already shared &middot; developing</div>
-      <div class="corner power"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/></svg></div>
-      <div class="corner undo armed"><span class="undo-ring"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h11a6 6 0 0 1 0 12H8"/><path d="M3 8l4-4M3 8l4 4"/></svg></div>
+      <div class="daybar"><span class="ttl">pixel-peek · panning</span><span>drag = pan</span></div>
 
-      <div class="loupe-photo">
+      <div class="peek-frame">
         <div class="img">
-          <div class="face kept" style="width:54px;height:54px;left:60px;top:80px;"></div>
-          <div class="face blur" style="width:44px;height:44px;left:150px;top:120px;"></div>
+          <div class="face kept" style="width:88px;height:88px;left:120px;top:90px;"></div>
+          <div class="face blur" style="width:60px;height:60px;left:250px;top:160px;"></div>
+        </div>
+        <div class="pan-cue">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l-7 7 7 7M12 5l7 7-7 7" opacity="0.5"/><circle cx="12" cy="12" r="2.4"/></svg>
+          drag pans · flick suppressed
         </div>
       </div>
 
-      <!-- chip-arming row inside the loupe -->
-      <div class="loupe-toolrow" id="chips6">
-        <div class="chip armed" data-chip onclick="toggleChip(this)"><span class="dot"></span> Family</div>
-        <div class="chip armed" data-chip onclick="toggleChip(this)"><span class="dot"></span> Class 3B</div>
-        <div class="chip mine" data-chip onclick="toggleChip(this)"><span class="dot"></span> My Photos</div>
-      </div>
-
-      <div class="loupe-actions">
-        <div class="act fix">Add / move blur</div>
-        <div class="act retract" onclick="this.textContent='Retracted';">Retract</div>
+      <!-- the FloatingToolPill registered for the loupeZoomed level -->
+      <div class="toolpill mid">
+        <span class="grip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/></svg></span>
+        <span class="tool"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg> Blur</span>
+        <span class="tool armed"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12l7 7 7-7"/></svg> Publish</span>
+        <span class="tool"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h11a6 6 0 0 1 0 12H8"/><path d="M3 8l4-4M3 8l4 4"/></svg> Retract</span>
+        <span class="tool danger"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg> Shred</span>
       </div>
     </div>
     <div class="ann">
-      Tapping a photo opens the <b>loupe</b> — the manual face-fix surface (add / move / delete a blur,
-      reverse-detect on tap). The <b>chip-arming row</b> sits with it so destinations can be changed in place.
-      For an <b>already-shared</b> photo a <b>Retract</b> action appears: while developing this is a total
-      recall; once fixed it is forward-only (we stop serving and pull back un-downloaded copies, but a copy
-      someone already saved is out of reach — said plainly).
+      At full zoom (loupe zoomed / pixel-peek) a drag <b>pans</b> the image — so the directional
+      flick-to-publish and flick-to-shred are <b>suppressed</b> here. At this level you publish from the
+      <b>Action toolbar</b> (the FloatingToolPill: free-floating, draggable by its grip, clamped on-screen),
+      or you zoom out first. The toolbar is the per-photo tool surface and <b>registers its tools per zoom
+      level</b> (table / loupeAtFit / loupeZoomed) — same toolbar object, different tools as you zoom.
     </div>
   </section>
 
-  <!-- ============ FRAME 7: Gesture legend ============ -->
+  <!-- ============ FRAME 9: Gesture grammar ============ -->
   <section class="frame wide">
     <div class="cap">
-      <div class="n">Frame 7</div>
-      <h2>Gesture legend</h2>
-      <p>The four directions of the Light Table publish surface.</p>
+      <div class="n">Frame 9</div>
+      <h2>Gesture grammar</h2>
+      <p>The directions of the Light Table publish surface, and where they are suppressed.</p>
     </div>
     <div class="gestures">
       <div class="gesture">
@@ -778,8 +874,8 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
         </div>
         <div class="tx">
-          <h4>Up &mdash; Shred <span class="verb">(the lasers)</span></h4>
-          <p>Feed the photo up through the laser curtain to destroy the on-device copy. The only red on the surface. Shredding a still-developing photo also pulls its share back.</p>
+          <h4>Up &mdash; Shred <span class="verb">(destroy the local copy)</span></h4>
+          <p>Flick the photo up off the top edge to destroy the local pocket copy. The only red on the surface. Shred does <b>not</b> recall published copies — Retract does that; shredding your last local copy never orphans a publish.</p>
         </div>
       </div>
       <div class="gesture">
@@ -787,8 +883,8 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12l7 7 7-7"/></svg>
         </div>
         <div class="tx">
-          <h4>Down &mdash; Dispatch <span class="verb">(Share and/or Download, then clear)</span></h4>
-          <p>Flick the photo down to its armed destinations: <b>Share</b> to armed Clicks and/or <b>Download</b> to My Photos. The photo then clears from the to-do list. Independent verbs, one gesture.</p>
+          <h4>Down (flick) &mdash; Publish <span class="verb">(into all armed bands)</span></h4>
+          <p>Flick the photo down to publish to <b>all armed bands at once</b>: into the armed Click streams and/or into My Photos (save to Apple Photos). Instant into recipients' Stream; the photo persists on the table afterward (non-destructive).</p>
         </div>
       </div>
       <div class="gesture">
@@ -796,8 +892,8 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5l7 7-7 7"/><path d="M12 5l-7 7 7 7" opacity="0.5"/></svg>
         </div>
         <div class="tx">
-          <h4>Sideways &mdash; Browse</h4>
-          <p>Page through the undecided negatives; neighbours peek at the edges. No verdict — pure navigation.</p>
+          <h4>Sideways &mdash; Page through your captures</h4>
+          <p>Page through your captures, one large photo at a time; neighbours peek at the edges. No verdict — pure navigation. Each photo re-pre-arms from its own coverage; armed bands never carry across.</p>
         </div>
       </div>
       <div class="gesture">
@@ -805,8 +901,26 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg>
         </div>
         <div class="tx">
-          <h4>Tap-in &mdash; Fix + arm chips + Retract</h4>
-          <p>Open the loupe to fix blurs, arm or disarm destination chips, and (for an already-shared photo) Retract.</p>
+          <h4>Tap-in &mdash; Loupe / zoom</h4>
+          <p>Strip (zoomed out) &rarr; one large photo (loupe at fit) &rarr; pixel-peek (loupe zoomed). At full zoom a drag <b>pans</b> the image and the publish/shred flicks are suppressed — use the Action toolbar there.</p>
+        </div>
+      </div>
+      <div class="gesture">
+        <div class="ic">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="14" width="16" height="6" rx="2"/><path d="M9 14V8M15 14V8"/><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/></svg>
+        </div>
+        <div class="tx">
+          <h4>Tap a band &mdash; Arm / disarm</h4>
+          <p>Arming lives on the bands. Tap a valid band to arm or disarm a destination before the flick. Invalid bands (no recognition context) can't be armed.</p>
+        </div>
+      </div>
+      <div class="gesture">
+        <div class="ic">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h11a6 6 0 0 1 0 12H8"/><path d="M3 8l4-4M3 8l4 4"/></svg>
+        </div>
+        <div class="tx">
+          <h4>Drag a glyph out &mdash; Retract</h4>
+          <p>The glyph in a band is the published copy; drag it out to retract that publish. Reaches every copy still on the stream within seconds; forward-only once saved to Apple Photos. The safe direction — no heavy confirm. Distinct from Shred (which only deletes the local copy).</p>
         </div>
       </div>
     </div>
@@ -814,91 +928,108 @@
 
   <!-- ============ cross-reference note ============ -->
   <div class="placeholder-note">
-    <b>Full Stream screen &mdash; see the sibling mockup.</b> The standalone Stream screen is mocked in
-    <code>streaming-stream-screen.html</code>. The Stream carries <b>both directions</b> behind a top-level
-    <b>Outbound | Inbound</b> toggle; this Light Table's <b>bottom strip is outbound-only</b> and is a door
-    that opens the Stream on the <b>Outbound</b> side.
+    <b>Receive surface (the Stream) &mdash; see the sibling mockup.</b> The Stream is a vertical scrolling
+    feed of received and published photos, mocked in <code>streaming-stream-screen.html</code>. It carries
+    <b>both directions</b> behind a top-level <b>Outbound | Inbound</b> toggle, and <b>Download</b> (save a
+    received photo to Apple Photos) is the verb there. Here on the publish surface, the <b>bands</b> are the
+    rolling outbound preview; the Stream is where you read what others have published to you.
   </div>
 
 </div>
 
 <footer class="doc">
   Self-contained offline mockup. All CSS and JS inline; no external assets.
-  Depicts decided model items only (<code>docs/myclick-streaming.md</code> §13,
-  <code>docs/adr/0016-…</code> §2.3). The chip-arming, bay, and down-flick interaction patterns
-  shown are a UI proposal for design discussion, not yet committed in the spec.
+  Depicts the finalized model (<code>docs/myclick-streaming.md</code> §13,
+  <code>docs/adr/0016-…</code> §2.3). Publish-surface verbs: Publish / Retract / Shred
+  (Download is the verb on the receive side). The destination-bands (Variant A) interaction is the pattern
+  approved in the <code>streaming-bands-PROTOTYPE</code> design session.
 </footer>
 
 <script>
-  // Light interactivity: chip arming + the down-flick dispatch animation.
-  function toggleChip(el){ el.classList.toggle('armed'); }
+  // Light interactivity: band arming (Variant A) + the down-flick publish animation.
 
-  // Frame 2 dispatch: flick the plate down, clear it from the strip.
-  function dispatch2(btn){
-    const phone = btn.closest('.phone');
-    const plate = phone.querySelector('.strip > .plate:not(.peek)');
-    btn.classList.add('dispatching');
-    if(plate){
-      plate.style.transition = 'transform .5s cubic-bezier(.4,.1,.2,1), opacity .5s ease';
-      plate.style.transform = 'translateY(260px) scale(.3)';
-      plate.style.opacity = '0';
+  // Frame 2 / general: toggle a band's armed state (invalid bands are not clickable).
+  function toggleBand(el){
+    if(el.classList.contains('invalid')) return;
+    el.classList.toggle('armed');
+    const phone = el.closest('.phone');
+    const ttl = phone.querySelector('#armttl');
+    if(ttl){
+      const n = phone.querySelectorAll('.band.armed').length;
+      ttl.textContent = n === 0 ? 'nothing armed' : (n + (n===1?' armed':' armed'));
     }
-    phone.querySelector('.status').textContent = 'shared to armed';
-    setTimeout(()=>{
-      btn.classList.remove('dispatching');
-      btn.textContent = 'Done';
-      btn.appendChild(arrowSvg());
-    }, 560);
   }
 
-  // Frame 3 dispatch: travel into each armed bay, tick the count, arm the undo ring.
+  // Frame 3 publish: dip the photo, drop a glyph into each armed band; photo PERSISTS.
   function dispatch3(btn){
     const phone = btn.closest('.phone');
     const plate = document.getElementById('plate3');
     btn.classList.add('disabled');
-    btn.firstChild.textContent && (btn.childNodes[0].nodeValue = 'Dispatching… ');
-    plate.style.transition = 'transform .5s cubic-bezier(.4,.1,.2,1), opacity .5s ease';
-    plate.style.transform = 'translateY(300px) scale(.25)';
-    plate.style.opacity = '0';
-    document.getElementById('undo3').classList.add('armed');
+    btn.childNodes[0].nodeValue = 'Publishing… ';
+    // the photo dips toward the bands, then springs back (it persists — dispatch is non-destructive)
+    plate.style.transition = 'transform .42s cubic-bezier(.4,.1,.2,1)';
+    plate.style.transform = 'translateY(120px) scale(.82)';
+    setTimeout(()=>{ plate.style.transform = ''; }, 440);
     setTimeout(()=>{
-      document.getElementById('status3').textContent = '1 of 5 on the table';
-      // drop a print into each armed bay
-      ['bayFamily','bayMine'].forEach(id=>{
-        const slot = document.getElementById(id).querySelector('.slot');
-        slot.textContent = '';
-        slot.style.background = 'var(--plate-black)';
-      });
-      btn.childNodes[0].nodeValue = 'Dispatched to armed bays ';
-    }, 540);
+      // a fresh copy lands in each armed band (Family already had one; My Photos was empty)
+      const mine = document.getElementById('dMine');
+      if(mine){ mine.innerHTML = '<div class="glyph"></div>'; }
+      const fam = document.getElementById('dFamily');
+      if(fam){ const g=document.createElement('div'); g.className='glyph'; fam.appendChild(g); }
+      document.getElementById('status3').textContent = 'Published to Family · saved to My Photos';
+      btn.classList.remove('disabled');
+      btn.childNodes[0].nodeValue = 'Published — photo stays on the table ';
+    }, 460);
   }
 
-  // Frame 4: enabling the flick once a tied Click is chosen.
-  function toggleChip4(el){
+  // Frame 4: arming a tied band clears the loud-rejection state; the flick stays live (no disabled state).
+  function toggleBand4(el){
     el.classList.toggle('armed');
-    const anyArmed = document.querySelectorAll('#chips4 .chip.armed').length > 0;
-    const flick = document.getElementById('flick4');
+    const anyArmed = document.querySelectorAll('#bands4 .band.armed').length > 0;
     const hint = document.getElementById('hint4');
     if(anyArmed){
-      flick.classList.remove('disabled');
-      flick.childNodes[0].nodeValue = 'Flick down to dispatch ';
-      hint.style.opacity = '0';
+      hint.textContent = 'armed — flick to publish';
+      hint.style.opacity = '0.6';
     } else {
-      flick.classList.add('disabled');
-      flick.childNodes[0].nodeValue = 'Flick disabled ';
+      hint.textContent = 'tied coverage — tap a band to choose';
       hint.style.opacity = '1';
     }
   }
 
-  function arrowSvg(){
-    const ns='http://www.w3.org/2000/svg';
-    const svg=document.createElementNS(ns,'svg');
-    svg.setAttribute('viewBox','0 0 24 24'); svg.setAttribute('fill','none');
-    svg.setAttribute('stroke','currentColor'); svg.setAttribute('stroke-width','2.2');
-    svg.setAttribute('stroke-linecap','round'); svg.setAttribute('stroke-linejoin','round');
-    const p1=document.createElementNS(ns,'path'); p1.setAttribute('d','M12 5v14');
-    const p2=document.createElementNS(ns,'path'); p2.setAttribute('d','M5 12l7 7 7-7');
-    svg.appendChild(p1); svg.appendChild(p2); return svg;
+  // Frame 4: a bare flick with nothing armed FAILS LOUD — bounce + (haptic) + caption + tie-pulse.
+  function flick4click(btn){
+    const phone = btn.closest('.phone');
+    const armed = phone.querySelectorAll('#bands4 .band.armed');
+    if(armed.length === 0){
+      // loud rejection: photo bounces back, tied top bands pulse once, caption flips
+      const plate = document.getElementById('plate4');
+      plate.classList.remove('reject'); void plate.offsetWidth; plate.classList.add('reject');
+      if(navigator.vibrate) navigator.vibrate(40); // single rejection haptic (on supporting hardware)
+      const hint = document.getElementById('hint4');
+      hint.textContent = 'Pick a stream to publish to';
+      hint.style.opacity = '1';
+      const bands = phone.querySelectorAll('#bands4 .band');
+      bands.forEach(b=>{ b.classList.remove('tie-pulse'); void b.offsetWidth; b.classList.add('tie-pulse'); });
+      return;
+    }
+    // at least one armed: a normal publish (just confirm in the caption for the mockup)
+    document.getElementById('hint4').textContent = 'Published';
+  }
+
+  // Frame 6: retract = the glyph leaves its band (a deliberate grab, no heavy confirm).
+  function retractGlyph(glyph){
+    glyph.style.transition = 'transform .3s ease, opacity .3s ease';
+    glyph.style.transform = 'translateY(60px) scale(.4)';
+    glyph.style.opacity = '0';
+    const deposits = glyph.parentElement;
+    setTimeout(()=>{
+      glyph.remove();
+      if(!deposits.querySelector('.glyph')){
+        deposits.innerHTML = '<span class="empty">retracted</span>';
+        const band = deposits.closest('.band');
+        if(band) band.classList.remove('armed');
+      }
+    }, 320);
   }
 </script>
 </body>

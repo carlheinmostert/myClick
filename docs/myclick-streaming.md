@@ -7,18 +7,28 @@
 > **Status: DRAFT, conceptual. Post-v1.0.** This captures a feature concept worked through in a
 > design session on 2026-06-07 and sharpened in a follow-up design session that resolved most of the
 > open product questions and settled the Light Table publish model, the receive model, and the
-> stream-browsing model. A further revision (2026-06-24) reworked the publish model — the bottom of the
-> Light Table **is the stream**; sharing is a deliberate per-Click dispatch via destination chips that
-> clears the work queue; delivery is **instant**; and recall is **retraction across the whole retention
-> window** (the developing/fixed cool-off was dropped). The same revision settled the **Stream-screen
-> browsing model**: a top-level surface, peer to the camera, reached by an edge handle; one merged
-> chronological timeline across all subscribed Clicks with per-Click filter pills; and receive-scope as a
-> parameter of the Click subscription, not a browse filter. It depends on the v1.0 social-Click foundations — per-Click
-> group keys, recognition rosters, the obscuring pipeline — already working. The conceptual model
-> below is agreed between Carl and the design sessions; the normative cryptographic and data-flow
-> detail will follow in the protocol spec (protocol-spec-first rule), and a few product decisions
-> remain open and are flagged for input. Sections marked "open" invite shaping rather than presenting a
-> finished decision.
+> stream-browsing model. A later revision (2026-06-24) reworked both surfaces and is what is captured
+> below. **Publish surface — the Light Table:** it is **loupe-centric**, not a grid and not a drying
+> line — a strip that opens into one large photo you page sideways through. It is where you **deal with**
+> each capture: you **Publish** it down into one or more **bands** (each band a contributing Click, plus
+> a **My Photos** band whose flick simply saves the photo to Apple Photos), or you **Shred** it. Arming
+> lives on the bands, and **one downward flick** publishes to every armed band; publishing to a Click is
+> **instant** — the photo is in the recipients' Stream immediately, recallable (Retract) for the whole
+> stream retention window. Each Click band shows a **rolling last-24-hours view of the photos you have
+> published to it** (a recent-outbound preview — not a clock on your captures); un-published captures sit
+> on the table per the normal pocket leash (ADR-0006) until you deal with them. Recall is **Retract**,
+> done by pulling a published glyph back out of its band; **Shred** is distinct — it deletes only the
+> local copy and does not recall published copies.
+> **Receive surface — the Stream:** a **vertical scrolling feed** of the actual photos (newest at the
+> top, scroll down to go back in time) with a **left-edge vertical timeline spine** carrying a coverage
+> heatmap that is a projection of per-photo read-state; pinch zooms out through a time-bucket
+> aggregation ladder; **Download** is the verb for saving a received photo into Apple Photos; receive-scope
+> stays a parameter of the Click subscription, not a browse filter. It
+> depends on the v1.0 social-Click foundations — per-Click group keys, recognition rosters, the
+> obscuring pipeline — already working. The conceptual model below is agreed between Carl and the design
+> sessions; the normative cryptographic and data-flow detail will follow in the protocol spec
+> (protocol-spec-first rule), and a few product decisions remain open and are flagged for input.
+> Sections marked "open" invite shaping rather than presenting a finished decision.
 
 ## Table of Contents
 
@@ -35,9 +45,16 @@
 11. [What this changes in our promises and copy](#11-what-this-changes-in-our-promises-and-copy)
 12. [Legal and DPIA notes](#12-legal-and-dpia-notes)
 13. [Publishing and saving from the Light Table](#13-publishing-and-saving-from-the-light-table)
+    - 13.1 [Publishing goes into a Click — one, several, or all](#131-publishing-goes-into-a-click--one-several-or-all)
+    - 13.2 [The publish gesture: arm the bands, then one flick](#132-the-publish-gesture-arm-the-bands-then-one-flick)
+    - 13.3 [Instant landing, and retraction for the whole window](#133-instant-landing-and-retraction-for-the-whole-window)
+    - 13.4 [The names, settled](#134-the-names-settled)
 14. [What you receive when you subscribe to a Click](#14-what-you-receive-when-you-subscribe-to-a-click)
 15. [Browsing the stream: the seen-map](#15-browsing-the-stream-the-seen-map)
-16. [Two refinements to delivery and withdrawal](#16-two-refinements-to-delivery-and-withdrawal)
+    - 15.1 [Where the Stream lives, and getting to it](#151-where-the-stream-lives-and-getting-to-it)
+    - 15.2 [A vertical feed, both directions, filtered by pills](#152-a-vertical-feed-both-directions-filtered-by-pills)
+    - 15.3 [The seen-map: a left-edge timeline spine and coverage heatmap](#153-the-seen-map-a-left-edge-timeline-spine-and-coverage-heatmap)
+16. [Refinements to delivery and withdrawal](#16-refinements-to-delivery-and-withdrawal)
 17. [Decisions locked](#17-decisions-locked)
 18. [Open decisions](#18-open-decisions)
 19. [Sequence](#19-sequence)
@@ -125,14 +142,14 @@ already blurred (strangers). Among the recognised children who remain clear, the
 - **Sharing-off children** — recognised, but their families have not said yes to distribution.
 
 The rule: the photo streams, and any sharing-off child is blurred in the copy other families receive —
-exactly as a stranger would be. Only sharing-on children are clear in the shared copy. The photo is
+exactly as a stranger would be. Only sharing-on children are clear in the published copy. The photo is
 not withheld; one family's "no" simply hides their own child in everyone else's copies and takes
 nothing away from anyone else's stream.
 
 Two properties hold, and they are what keep this both simple and safe:
 
 - At most two versions of any photo exist: the photographer's own copy (strangers blurred) and the
-  shared copy (strangers and sharing-off children blurred). Never a different version per recipient —
+  published copy (strangers and sharing-off children blurred). Never a different version per recipient —
   that way lies madness.
 - This is the direct answer to the obvious worry — "what about a child who must not appear in
   unofficial photos?" That child is blurred in every copy that leaves for other families, while still
@@ -144,15 +161,27 @@ explain without sounding like a penalty. Blur-and-deliver is kinder, delivers mo
 say out loud.
 
 *Which* Click a photo streams into — one, several, or all of its contributing Clicks, chosen deliberately
-and never auto-fanned — is covered in [section 13.1](#131-sharing-goes-into-a-click--one-several-or-all).
-The Click you share into need not contain everyone in the photo: anyone who is not a sharing-on member of
+and never auto-fanned — is covered in [section 13.1](#131-publishing-goes-into-a-click--one-several-or-all).
+The Click you publish into need not contain everyone in the photo: anyone who is not a sharing-on member of
 that Click is blurred in that copy, exactly as a stranger is.
+
+**Provenance on the published copy.** Every photo myClick develops carries an identity-free provenance
+stamp ([ADR-0014](adr/0014-unified-photo-provenance.md)), and the published copy is no exception — but it
+is stamped honestly for *that* copy. The provenance "clicks" field on a published copy is **exactly the
+single target Click UUID this copy is published to** — not the photographer's full set of contributing
+Clicks — and the kept/obscured face counts are recomputed against the published copy's own face set, so a
+sharing-off child now counts as obscured. The stamp is written into the JPEG bytes only at **Download**
+(when the photo lands in someone's Apple Photos), never onto the relay ciphertext. The photographer's own
+Download keeps the existing behaviour (the full contributing set). To a fellow Click member that target
+UUID is no new identifier — it is the relay's `click_id`, the group-key handle they already hold. To an
+outsider downstream it is a name-free per-Click **correlator**: it can tell two files came from the same
+Click, but resolves to no identity without the group key. We state that trade plainly.
 
 ## 7. Delivery without ever reading a photo
 
 The mechanics reuse what the Click model already does for face data:
 
-- The photographer's device encrypts the shared copy under the Click's group key and uploads the
+- The photographer's device encrypts the published copy under the Click's group key and uploads the
   ciphertext.
 - A guardian's device downloads it and decrypts it with the same group key, which only members
   hold.
@@ -163,6 +192,22 @@ The mechanics reuse what the Click model already does for face data:
 
 That last point is what makes a paywall possible without a privacy compromise: we gate which
 encrypted files we hand out, not whether we can read them. We can't read them either way.
+
+**What counts as the first delivery (the trial trigger).** The trial clock starts on the **first
+successful, server-authorized ciphertext handover** — the first fetch that passes the gate and returns a
+blob URL, i.e. the first photo the app actually fetches **to show you** in the feed. (Because delivery
+lands instantly, that fetch-to-view *is* the trigger.) It is **not** a glance at a list or a waiting
+count, and it is **not** the client decrypting or rendering — the blind relay cannot observe those. It is
+explicitly the first *delivery* fetch, not a separate "download."
+
+**Bootstrap — "trial never started" is itself a deliverable state.** The gate admits a fetch when you are
+a member, your receive-scope matches, **and** any of: an active own subscription, an active
+Family-Sharing subscription, an active trial, or a **latent trial** (status `none` with `trial_started_at
+IS NULL`). The first fetch through the latent-trial arm — in the **same** SECURITY DEFINER transaction,
+under a row lock (idempotent upsert on the account) — stamps `trial_started_at = now()`, sets
+`trial_expires_at = now() + 30d`, flips status `none → trial`, and returns the URL. It is state-stamped
+and idempotent: a non-null `trial_started_at` never re-bootstraps. After expiry with no subscription, the
+account goes `lapsed`, the fetch is denied, and the list returns count-only.
 
 ## 8. Holding and forgetting
 
@@ -183,9 +228,10 @@ Being plain about this is part of the brand.
 - While a photo is still in the in-app gallery, unsaved, it can genuinely be pulled back. If consent is
   withdrawn before a parent saves a photo, it disappears. This gives us something we have never been
   able to offer before: real, retroactive removal for the window before a photo is saved.
-- Once a photo is saved into Apple Photos, the long-standing limit returns: revocation is forward-only.
-  We cannot reach into someone's camera roll. Stated plainly, as always — "revocation applies to
-  future photos, and to anything not yet saved."
+- Once a photo is saved into Apple Photos (Downloaded), the long-standing limit returns: revocation is
+  forward-only. We cannot reach into someone's camera roll. Stated plainly, as always — "revocation
+  applies to future photos, and to anything not yet saved" — and stated **up front**, at the Download
+  arm-confirm and on the "what we store" page, not chased after the fact.
 - The per-Click distribution dial keeps the blast radius small by design: parents stream only inside the
   Clicks they trust, so a withdrawal touches a handful of phones, not hundreds.
 
@@ -200,7 +246,11 @@ This is the parent-side business model the current plan is missing. Its shape:
   no per-photo metering, no deliberately-degraded "low-res teasers." We considered and rejected all
   three: charging by the photo for access to your own child, or sending a blurred version to pressure a
   purchase, is exactly the kind of thing this brand must not do.
-- **One subscription covers the household via Apple Family Sharing** — both co-parents receive.
+- **One subscription covers the household via Apple Family Sharing** — up to six (one organiser plus up to
+  five others), so both co-parents receive. Entitlement is **per account**: a subscription shared via
+  Family Sharing resolves each covered account to active and **outranks** that account's personal trial,
+  so "my trial expired, my partner bought" just works (each member runs an independent trial until a
+  purchase lands).
 - **A non-subscriber is never left blind.** They see that photos exist — a count and a reminder — which
   is the honest nudge to subscribe, not a blurred ransom image of their child.
 - **Demonstrate value first.** A parent's first event streams in full, free; then it asks for the
@@ -238,12 +288,17 @@ For the brand sprint — these are copy and positioning decisions, owned with Ca
     quiet overstatement of the protection. (See [section 14](#14-what-you-receive-when-you-subscribe-to-a-click)
     for why the receiving audience is wider than the photographed group.)
 - Rename today's "Develop" save action to **Download** everywhere in the app — the action that copies a
-  photo into your Apple Photos. With the developing/fixed stream state dropped
+  photo into your Apple Photos. With no developing/fixed stream state anywhere in the model
   ([section 13.3](#133-instant-landing-and-retraction-for-the-whole-window)), the word "develop" is
   **retired from the product entirely** — it no longer names any action or state. This is a copy-guide
-  change: do not call the save action "develop" any more, and introduce **Share** (publish to a Click's
-  stream) and **Retract** (pull a shared photo back) as the new verbs.
-- Develop the positioning line — **Responsible Convenience: protect and receive.** It is a true claim
+  change: do not call the save action "develop" any more, and introduce **Publish** (put a photo into a
+  Click's stream) and **Retract** (pull a published photo back) as the new verbs. The four locked verbs
+  are **Publish / Download / Retract / Shred** (the exact button text is tunable in the brand sprint;
+  Publish is the model word). On the Light Table the only outbound gesture is **Publish** (the downward
+  flick into armed bands); there is no separate Download action on the table — saving to Apple Photos is
+  simply the **My Photos band** of the same Publish gesture. **Download** is the verb on the receive
+  (Stream) side, for saving a received photo into Apple Photos. **Publish** pairs with **Retract**.
+- Lock the positioning line — **Responsible Convenience: protect and receive.** It is a true claim
   and a saleable one, which is rare.
 
 ## 12. Legal and DPIA notes
@@ -262,122 +317,200 @@ For the brand sprint — these are copy and positioning decisions, owned with Ca
   recognised children co-appear in a photo within a Click — by person id, never by face or name. That is
   a small increment of co-appearance information on top of the social graph the server already concedes
   it can see. We name it in the DPIA and put it in scope for the v2 metadata-hiding work, rather than
-  letting it pass unstated.
+  letting it pass unstated. The "Just mine" receive scope adds **no new** server-visible linkage: it is a
+  server-side join over the co-appearance tags already conceded above and the social graph the server
+  already sees — one clarifying DPIA sentence, not a new declaration.
 
 ## 13. Publishing and saving from the Light Table
 
-The Light Table is two things at once: the **work surface** where a photo waits after the shutter — the
-private, encrypted holding place on your phone, *not* in Apple Photos and *not* in iCloud, where you fix
-it up, blur what needs blurring, and make it good — and a **to-do list** you clear. Every photo on the
-table is something you have not dealt with yet; dealing with it takes it *off* the list, so the pile
-empties as you work and you feel yourself making progress. The bottom of the table is no longer a private
-"drying line" — it shows your **outbound** stream: the photos you have published, as a **capped** collage
-(only as many as the strip comfortably holds), in the same visual language as the full Stream screen and a
-door into it ([section 15](#15-browsing-the-stream-the-seen-map)). It shows *outbound only* — your own
-sent photos — never the inbound photos other people shared; those live in the Stream proper.
+The Light Table is the **work surface** where your photos wait after the shutter — the private, encrypted
+holding place on your phone, *not* in Apple Photos and *not* in iCloud, where you fix them up, blur what
+needs blurring, and make them good. It is **loupe-centric**: not a grid, not a drying line, but a strip
+(zoomed-out filmstrip) that opens into **one large photo** — the loupe at fit — which you page **sideways**
+through, then **pixel-peek** (the loupe zoomed in) when you want a closer look. You mostly work in the
+one-large-photo view, paging through your captures a photo at a time.
 
-A photo has three fates, and they are independent — every combination is natural:
+The Light Table is where you **deal with** each capture. You deal with a photo by **Publishing** it down
+into one or more **bands** — a Click (or several), and/or the **My Photos** band, which saves the photo to
+Apple Photos — or by **Shredding** it (flick up to delete the local copy). Dragging it down means you have
+dealt with it. An **un-published** capture simply sits on the table per the normal pocket leash
+([ADR-0006](adr/0006-on-device-encrypted-store-lanes-and-persistence.md)) until you deal with it; it is
+**not** on any 24-hour clock.
 
-- **Share** — send a copy into a Click's stream (the photo's people who are members of that Click and
-  sharing-on stay clear; everyone else is blurred). Sharing is a *publish*, not a move.
-- **Download** — copy the photo into your own Apple Photos. This is the moment a photo can reach iCloud,
-  so it is guarded hardest on your private side: a bulk "Download everything" gets the loud "are you
-  sure". It is the **same** verb you use to save a photo out of a stream you *receive* — "Download means:
-  into my Apple Photos" reads one way across the whole app, whether the photo is one you took or one that
-  arrived for you. (This renames today's "Develop"-to-Photos action; see [section 13.4](#134-the-names-settled).)
-- **Shred** — destroy the on-device copy. The only action that removes a photo from the table; it never
-  touches Apple Photos or anyone else's copy.
+Publishing to a Click is **instant**: the moment you flick a photo into a Click's band, it is in the
+recipients' Stream (your Outbound) — recallable (Retract) for the whole stream retention window. Nothing
+waits; nothing "graduates" after a delay. Each Click band shows a **rolling last-24-hours view of the
+photos you have published to it** — a recent-outbound preview. A photo drops out of that 24-hour view *on
+the table* but **never** leaves the Stream until its retention ends; the 24-hour window is purely the
+Light Table's display window for recently-published photos, **not** a clock on your captures and **not** a
+staging or graduation period.
 
-And once a photo is on a stream, a fourth, deliberate action governs it: **Retract** — pull it back off
-the stream ([section 13.3](#133-instant-landing-and-retraction-for-the-whole-window)).
+A photo has these fates, and they are independent — every combination is natural:
 
-### 13.1 Sharing goes into a Click — one, several, or all
+- **Publish** — put a copy into a Click's stream (the photo's people who are members of that Click and
+  sharing-on stay clear; everyone else is blurred). Publishing is instant and recallable; it does not
+  remove the photo from the table.
+- **My Photos** (a band, not a separate verb) — flick into the My Photos band and the photo is saved into
+  your own Apple Photos. This is the moment a photo can reach iCloud, so it is guarded hardest on your
+  private side: a bulk "save everything" gets the loud "are you sure". On the table this *is* what
+  "download" means — there is no separate Download action here. (**Download** is the verb on the receive
+  side; see [section 13.4](#134-the-names-settled).)
+- **Shred** — destroy the **on-device** copy (flick up). Shred deletes only your local copy; it does
+  **not** recall photos you have published — those you recall with **Retract**. Shredding your last local
+  copy never orphans your publishes: you can still Retract them from the Stream's Outbound side. The table
+  shows whether a photo still has live publishes (read from your Outbound Stream — no new signal).
 
-A photo is **not** broadcast to every Click it could touch. You Share it into a Click you *choose* — a
+And once a photo is on a stream, a deliberate action governs it: **Retract** — pull it back off the stream
+([section 13.3](#133-instant-landing-and-retraction-for-the-whole-window)).
+
+### 13.1 Publishing goes into a Click — one, several, or all
+
+A photo is **not** broadcast to every Click it could touch. You Publish it into a Click you *choose* — a
 single, bounded audience. A captured photo carries the set of **contributing Clicks** that gave it its
 recognition context (the same opaque Click ids the provenance stamp records — [ADR-0014](adr/0014-unified-photo-provenance.md)),
-and those are the Clicks the app offers as Share targets. Usually that is exactly one. When several
-contributed, you may Share into one, some, or all of them — each is its own copy on its own Click's
-stream, sealed under that Click's key.
+and those are the Clicks the app offers as Publish targets. Usually that is exactly one. When several
+contributed, you may Publish into one, some, or all of them — each is its own copy on its own Click's
+stream, sealed under that Click's key, and each carries the provenance stamp naming **only its own**
+target Click ([section 6](#6-the-photo-rule)).
 
-The Click you Share into **need not contain everyone in the photo.** Anyone in it who is not a sharing-on
+The Click you Publish into **need not contain everyone in the photo.** Anyone in it who is not a sharing-on
 member of *that* Click is simply blurred in that copy — exactly as a stranger is (the photo rule,
 [section 6](#6-the-photo-rule)). So there is no "do these people share a common Click?" puzzle to solve:
-share into the Click you mean, and whoever is not in it is blurred. To get the same photo to a *second*
-Click is a second Share, with that Click's people clear and everyone else blurred.
+publish into the Click you mean, and whoever is not in it is blurred. To get the same photo to a *second*
+Click is a second Publish, with that Click's people clear and everyone else blurred.
 
 We deliberately rejected **auto-routing** — pushing a photo into every Click where its subjects appear.
 It explodes the blast radius silently, defeats the per-Click consent and the per-Click confirmation, and
-contradicts the "be sure when you share" posture. Sharing is always a deliberate choice of audience.
+contradicts the "be sure when you publish" posture. Publishing is always a deliberate choice of audience.
 
-### 13.2 The publish gesture: arm where it goes, then one flick sends it and clears it
+### 13.2 The publish gesture: arm the bands, then one flick
 
-The mistake to avoid is tying *which Clicks* to the *gesture*. They are split:
+The mistake to avoid is tying *which Clicks* to the *gesture*. They are split — and the destinations do
+**not** live on the photo as chips or pull-tabs. They are horizontal **bands** (streams) running along
+the bottom of the table, one band per destination:
 
-- **Where it goes** is a property you set on the photo. Each photo carries small **destination chips** —
-  its contributing Clicks, plus a **My Photos** chip (the Download destination). You tap to arm the ones
-  you want.
-- **Sending** is one downward flick that dispatches the photo to *every* armed destination at once and
-  **removes it from the to-do list.** One decision, off the list, progress made — never a re-drag, never
-  a photo that springs back and clutters the pile.
+- **The bands are the destinations.** Each band is one of the photo's **contributing Clicks** (the
+  recognition-context Clicks recorded in the provenance stamp — [ADR-0014](adr/0014-unified-photo-provenance.md)),
+  plus a **My Photos** band (flick a photo there and it saves to Apple Photos).
+- **The bands are contextual.** Only *this* photo's valid destinations are active — its contributing
+  Clicks. You physically cannot publish to a Click the photo has no recognition context for; there is no
+  band for it. This is what enforces "publish only into a contributing Click, never auto-fan, one blob per
+  Click" at the level of the gesture itself.
+- **Zero contributing Clicks** (a solo / Normal-Mode shot, or one where every recognised subject is
+  sharing-off) → the band rack shows **only** the My Photos band plus an inert, non-arming **"No Click to
+  publish into"** placeholder (reduced-weight, dashed, no colour; it cannot be tapped to arm). Such a
+  photo is un-publishable to a Click by construction — a bare flick does nothing (fail-closed). You can
+  still save it to My Photos.
+- **Arming lives on the bands, not the photo.** Tap a band to arm or disarm it. The default band is
+  **pre-armed** (lit). **Publishing** is one **downward flick** of the large photo that dispatches it to
+  *every* armed band at once.
+- **The armed set is per-photo and never carries across.** Paging to another photo re-pre-arms from
+  *that* photo's own coverage — one photo's armed bands are never inherited onto the next (a
+  cross-contamination guard).
 
-This rides the gestures the Light Table already has: **up = the lasers = Shred** (delete); **down =
-dispatch** (send to the armed destinations and clear); **sideways = browse**; and a **tap-in** opens the
-loupe to fix the photo, *and* is where you arm chips and, later, Retract.
+The bands also double as a **live preview of what is recently in each stream**: a glyph for each photo
+you have published sits in its band, the band showing a rolling last-24-hours view of recent publishes.
+This subsumes the old "bottom strip is an outbound-only collage" idea — the bands *are* that
+recent-outbound view, broken out per destination.
 
-Defaults keep the common case to a single flick and the ambiguous case deliberate:
+This rides the gestures the Light Table already has: **up = Shred** (destroy the on-device copy); **a
+downward flick = Publish** (dispatch to every armed band); **sideways = page through your captures**;
+**tap-in = the loupe** (fix the photo, look closer).
 
-- **One contributing Click** → it is pre-armed; a bare flick down sends it there and clears it.
-- **Several contributing Clicks** → the app pre-arms the Click with the **most coverage** (the one that
-  would keep the most people clear — most members who are also sharing-on). If there is **no clear
-  winner** (a tie at the top), it arms **nothing**, and the flick will not fire until you tap at least one
-  chip — a deliberate choice exactly where the choice is genuinely ambiguous.
-- **My Photos is off by default** (tunable). So a bare flick *shares* to the most-coverage Click and does
-  **not** also save a personal copy; arm My Photos when you want one. Every combination is one flick: a
-  Click only, My Photos only (keep, don't share), both, or several Clicks plus My Photos.
+Arming is driven by **coverage**. Coverage of a Click C, for *this* photo, is the count of the photo's
+recognised subjects who are **sharing-on** in C (approved distribution consent, `OptIn.distribute = true`)
+— the faces that would stay **clear** in C's published copy. It is computed per-photo on-device; the relay
+is never consulted. An **unanswered** mandatory distribution consent counts as **not** sharing-on
+(fail-closed). Defaults keep the common case to a single flick and the ambiguous case deliberate:
 
-Two safety rails sit on the easy gesture. The **first time you Share into a given Click**, a one-time
+- **One contributing Click** → its band is pre-armed; a bare flick down publishes there. (My Photos stays
+  off, so the photo also stays on your table, not yet in Apple Photos.)
+- **Several contributing Clicks** → the app pre-arms the band with the **strictly highest coverage** (the
+  Click that would keep the most people clear). If there is an **exact tie** at the top, it arms
+  **nothing**, and the flick will not fire until you tap at least one band — a deliberate choice exactly
+  where the choice is genuinely ambiguous.
+- **My Photos is off by default** (tunable). So a bare flick *publishes* to the highest-coverage Click and
+  does **not** also save a personal copy; arm the My Photos band when you want one. Every combination is
+  one flick: a Click only, My Photos only (keep, don't publish), both, or several Clicks plus My Photos.
+
+So the common case — a single pre-armed default band — is **one flick, no fiddling**. A multi-Click case
+is **arm the extra bands, then one flick**.
+
+Two safety rails sit on the easy gesture. The **first time you Publish into a given Click**, a one-time
 confirm shows that Click's blast-radius number ("this goes to the N subscribing members of <Click>");
-after that, sharing into it is the silent flick, with the collage always visibly labelled as that Click's
+after that, publishing into it is the silent flick, with the band always visibly labelled as that Click's
 stream so you never forget it is communal. An **"all"** dispatch shows the *combined* reach before it
 commits.
 
-**If nobody does anything**, a shared photo stays on the stream for the Click's full retention window and
-then deletes itself — crypto-shredded (the key thrown away, not merely the file), so it vanishes from the
-stream and from the gallery of anyone who saw it but never Downloaded it. Nobody has to clean up. Copies
-someone Downloaded before the window closed survive, forward-only.
+**A tie or no-op flick fails loud — never a silent no-op.** Flick down with nothing armed (an exact
+top-coverage tie, or a zero-Click photo) and the photo **springs back** with a short bounce, a single
+rejection haptic, and a one-line caption — **"Pick a stream to publish to."** The tied top bands pulse
+once. Monochrome only; no colour.
+
+**Full-zoom rule.** At full zoom — the loupe zoomed in, pixel-peek — a drag **pans the image**, so
+flick-to-publish and flick-to-shred are **suppressed** there: you cannot accidentally fling a photo away
+while inspecting a detail. At full zoom you publish via the **Action toolbar** (the FloatingToolPill — the
+per-photo tool surface that registers its tools per zoom level: table, loupe-at-fit, loupe-zoomed), or
+zoom out first and use the flick.
+
+**If nobody does anything**, a published photo stays on the stream for the Click's full retention window
+and then deletes itself — crypto-shredded (the key thrown away, not merely the file), so it vanishes from
+the stream and from the gallery of anyone who saw it but never Downloaded it. Nobody has to clean up.
+Copies someone Downloaded before the window closed survive, forward-only.
 
 ### 13.3 Instant landing, and retraction for the whole window
 
-There is **no developing-then-fixed two-step and no cool-off.** The moment you Share, the photo is live
+There is **no developing-then-fixed two-step and no cool-off.** The moment you Publish, the photo is live
 and a recipient can Download it. We considered a darkroom "developing" grace state, and a stronger
 variant that *defers delivery to the end of the retention window*, and rejected both ([section 18](#18-open-decisions),
 ADR-0016 §3): the deferred model would have inverted the whole "see your child's day as it happens"
 promise, and the screenshot reality makes a "guaranteed total recall" leaky anyway. What we keep instead
 is simpler and just as honest:
 
-- A shared photo lands immediately and can be Downloaded immediately.
-- **Retraction works for the entire retention window.** Tap into a photo on the stream and Retract it —
-  always a deliberate tap-in, never a casual swipe. Retraction stops serving the photo and crypto-shreds
-  it, so it is pulled back from every recipient who has **not** yet Downloaded it.
+- A published photo lands immediately and can be Downloaded immediately.
+- **Retraction works for the entire retention window**, and it is the literal inverse of the publish: the
+  glyph that dropped into a band when you published *is* the published copy, and you **pull that glyph
+  back out of its band** to retract it. Retraction stops serving the photo and crypto-shreds it, so it is
+  pulled back from every recipient who has **not** yet Downloaded it. Because retracting only ever
+  *removes* access, it is the **safe** direction — so it does **not** need the heavy two-tap arm-confirm
+  that Download needs on the receive side. A deliberate grab of the small glyph is enough; the only
+  requirement is that it stay clearly distinct from the dispatch flick, so neither is ever mistaken for
+  the other.
+- **Shred is distinct from Retract.** Shred deletes only your **local** pocket copy; it does **not** recall
+  copies you have published. To recall a published copy you Retract it. Shredding your last local copy
+  never orphans your publishes — you can still Retract them from the Stream's Outbound side, and the table
+  reads your Outbound to show whether a photo still has live publishes.
 - A copy someone **already Downloaded** is in their Apple Photos and out of our reach — forward-only, the
   same honest limit we state everywhere. The window simply gives a long, real chance to change your mind
   before that happens.
 
-Sharing is the only *easy* gesture; everything consequential — Download, Retract, Shred — takes a
-deliberate tap-in. An accidental share is therefore fully recoverable: tap in, Retract, and unless
+An accidental publish is therefore fully recoverable: grab the glyph back out of its band, and unless
 someone was very fast, nobody has it.
 
 ### 13.4 The names, settled
 
-The action names are settled (exact button words are final-tunable in the brand sprint; the model is
-fixed): **Share** publishes a copy to a Click's stream; **Download** saves into Apple Photos (this
-**renames** today's "Develop"-to-Photos action — we do **not** call the save action "develop" any more,
-and with the developing state gone, "develop" is retired from the product entirely); **Retract** pulls a
-shared photo back off the stream; **Shred** deletes the on-device copy. The photographer's own Light
-Table copy is *not* governed by the stream's retention window — it keeps its own much longer local
-"bounded-with-a-nudge" leash (the pocket retention of ADR-0006). Only what you put on the stream lives on
-the relay's clock.
+The four action names are settled — **Publish / Download / Retract / Shred** (exact button words are
+final-tunable in the brand sprint; the model is fixed):
+
+- **Publish** puts a copy into a Click's stream (the downward flick into a Click's armed band). On the
+  Light Table this is the **only** outbound gesture. **Publish** pairs with **Retract**.
+- **Download** saves into Apple Photos. On the Light Table there is **no separate Download action** —
+  saving to Apple Photos is simply the **My Photos band** of the same Publish gesture. **Download** is the
+  verb on the **receive (Stream) side**, for saving a *received* photo into Apple Photos. This **renames**
+  today's "Develop"-to-Photos action — we do **not** call the save action "develop" any more, and with no
+  developing state anywhere in the model, **"develop" is retired from the product entirely**, naming no
+  action and no state.
+- **Retract** pulls a published photo back off the stream (glyph out of its band).
+- **Shred** deletes the **on-device** copy (flick up); it does not recall published copies.
+
+The 24-hour window on the Light Table is a **display** window for **recently-published** photos, **not** a
+clock on your captures. Each Click band shows a rolling last-24-hours view of the photos you have
+published to that Click; a published glyph drops out of that band-view after 24 hours but the photo
+**stays on the Stream** until its retention ends. An **un-published** capture is **not** on the 24-hour
+clock at all — it sits on the table per its own pocket leash
+([ADR-0006](adr/0006-on-device-encrypted-store-lanes-and-persistence.md)) until you deal with it. Only
+**Shred** removes a local copy early; only what you publish additionally lives on the relay's separate,
+shorter clock (the stream retention window).
 
 ## 14. What you receive when you subscribe to a Click
 
@@ -388,10 +521,17 @@ Receiving is decoupled from enrolment.
 
 Inside each Click you turn the stream on or off, and choose a scope:
 
-- **Off** — you receive nothing from this Click (you still see the count nudge if photos are waiting).
+- **Off** — you receive nothing from this Click, and there is no waiting-count pill for it (a Click set to
+  Off contributes nothing and shows 0).
 - **Just mine** — you receive only photos one of your own opted-in children appears in. This is the
-  default for a parent who has children in the Click.
+  default for a parent who has children in the Click. "Just mine" routing adds **no new** server-visible
+  linkage — it is a server-side join over the co-appearance tags already conceded ([section 12](#12-legal-and-dpia-notes))
+  and the social graph the server already sees.
 - **Everything** — you receive every photo in the Click (subject to the rule below).
+
+The **waiting count** a non-entitled member sees is the honest "photos that would reach you" number — it
+is computed **after** your receive-scope and the sharing-off blur are applied, never the Click's gross
+total. A scope of Off shows 0 and no pill.
 
 The scope choices that make sense depend on the Click:
 
@@ -447,75 +587,158 @@ people it serves most (a parent who only receives, a grandparent, a coach) may n
 two surfaces are fixed neighbours: **the Stream on the left, the camera on the right.** You cross between
 them with an **edge handle** — a small handle at the screen edge nearest the other room, dragged across
 with a slide animation (a left-edge handle in the camera opens the Stream; a right-edge handle in the
-Stream returns to the camera). An edge handle, not a full-screen swipe, because the Light Table already
-uses horizontal drag to page the strip — the edge handle keeps "leave for the other room" from colliding
-with "page this strip." A **second door** into the Stream is the published collage at the bottom of the
-Light Table ([section 13](#13-publishing-and-saving-from-the-light-table)): tapping it opens the Stream too.
+Stream returns to the camera).
 
-### 15.2 One merged timeline, filtered by pills
+The Stream is a **vertical scrolling feed**, and that vertical axis is what makes the edge handle safe:
+because scrolling the feed is a **vertical** gesture, **horizontal** drag is free to mean "cross to the
+other room." The earlier worry about an edge handle colliding with a full-swipe is resolved — the two
+gestures run on different axes. (On the Light Table, paging the day is also horizontal; the Stream's feed
+is the vertical one.)
 
-By default the Stream is **one merged timeline** — every photo from every Click you subscribe to,
-interleaved in the order things actually happened, not split Click-by-Click. Across the top sits a row of
-**filter pills, one per subscribed Click.** Tapping a pill shows or hides that Click's photos; this is a
-**pure display filter** — it changes only what you are looking at, never what you receive (that is the
-subscription's job — [section 14](#14-what-you-receive-when-you-subscribe-to-a-click)). The pill set is
-exactly the Clicks you are subscribed to. A photo shared into several Clicks appears **once** and stays
-visible while any of its Clicks' pills is on. With many Clicks the row overflows into a "+N" affordance.
+### 15.2 A vertical feed, both directions, filtered by pills
+
+The Stream is a **vertical scrolling feed of the actual photos** — not a grid of small thumbnails by
+default — laid out like a news feed: **newest at the top, scroll down to go back in time.** You see real
+photos at a real size, one moment at a time, with light day/time dividers between them.
+
+It is **one merged feed** — every photo from every Click you subscribe to, interleaved in the order
+things actually happened, not split Click-by-Click. A row of **filter pills, one per subscribed Click**,
+lets you show or hide each Click's photos; this is a **pure display filter** — it changes only what you
+are looking at, never what you receive (that is the subscription's job —
+[section 14](#14-what-you-receive-when-you-subscribe-to-a-click)). The pill set is exactly the Clicks you
+are subscribed to. A photo published into several Clicks appears **once** and stays visible while any of
+its Clicks' pills is on. With many Clicks the row overflows into a "+N" affordance.
 
 The Stream holds **both directions** — the photos you have **published** (outbound) and the photos
-others shared that you **receive** (inbound) — and a top-level **Outbound | Inbound** toggle switches
-between them (the per-Click pills filter *within* whichever side you are viewing). Your own sent photos
-appear **once, under Outbound** — you are the publisher, so they are never shown back to you as incoming.
-This makes the per-photo actions fall out cleanly: an **outbound** photo offers **Retract** (and
-Download); an **inbound** photo offers **Download** only. Opening the Stream from the Light Table's
-outbound collage lands you on **Outbound**; opening it cold or from the camera's edge handle lands on
-**Inbound**, the receiving view (the default landing side is tunable).
+others published that you **receive** (inbound) — and a top-level **Outbound | Inbound** toggle switches
+between them (the per-Click pills filter *within* whichever side you are viewing). Your own published
+photos appear **once, under Outbound** — you are the publisher, so they are never echoed back to you as
+incoming. This makes the per-photo actions fall out cleanly (see below): an **outbound** photo offers
+**Retract** (and Download); an **inbound** photo offers **Download** only. Opening the Stream cold or from
+the camera's edge handle lands on **Inbound**, the receiving view (the default landing side is tunable).
 
-### 15.3 The seen-map
+**New arrivals never move the ground under you.** A new photo adds a fresh row and a fresh bright band at
+the **top** of the feed, but the **viewport never moves** — insertion is anchor-preserving at every zoom
+level. You scroll up to the new arrivals when you choose; they never push your place down.
 
-To make a stream completable, the app keeps a quiet, private record of what you have actually looked at:
+**Per-photo actions are the Action toolbar, on screen.** Acting on a photo is done through the same
+**FloatingToolPill** the camera and Light Table use — free-floating, draggable by its grip, clamped
+on-screen, registering its tools per zoom level and acting on the selected photo. It is
+shown **on screen with its tools visible** — explicitly **not** a tucked-away dots/ellipsis menu and
+**not** a bespoke tap-in sheet. A **single tap selects** a photo — binding the pill to it **without
+opening it**; the loupe is a separate press / pinch-in. Its tools here are **Download** (a two-tap
+arm-confirm, because Download crosses the iCloud-leak boundary) and, on outbound photos only, **Retract**
+(also a two-tap arm-confirm; Retract is outbound-only — you can only pull back your own publishes). A
+**long-press** enters **multi-select**, and a **bulk Download** fires the **same loud confirm** as the
+Light Table's "save everything" — the receive side must never be a softer path to the iCloud-leak
+boundary. There is **no bulk Retract**.
 
-- **A per-photo attention record, on your device only.** For each photo it notes whether — and roughly
-  how long — you looked at it, bucketed into plain meanings (did not register / glanced / properly
-  looked) with a cap, so the reward is for attention, not for staring at one photo.
-- **A timeline scrubber.** Across the bottom runs time: earlier on the left, now on the right. The
-  scrubber zooms to fit the content — when there are many photos it clusters them by event or day with a
-  sense of how much is in each cluster; when there are few it shows one cell per photo. The fill is a
-  single, calm accent (not a rainbow heat-map — the app's look is one accent on a neutral ground): faint
-  means "not yet seen," filled means "seen." You scrub to the faint gaps. When the whole strip is
-  filled, you are caught up. The map spans the **merged** timeline and honours the active filter pills,
-  so "caught up" means caught up across everything you are currently looking at.
-- **Stable position.** New photos never shove your place in the scroll. They collect in a clearly
-  marked "new since you last looked" band that you choose to visit, so you are never disoriented by the
-  ground moving under you.
+**A Downloaded photo is marked** in the stream with a durable, **local** "Downloaded" glyph — on-device
+only, never a server signal and never a receipt to the publisher.
+
+### 15.3 The seen-map: a left-edge timeline spine and coverage heatmap
+
+To make a stream completable, the app shows a quiet, private picture of what you have actually looked at —
+not by filling a region, but by projecting each photo's own read-state onto a time axis.
+
+- **A left-edge vertical timeline spine.** Running down the left edge of the feed — matching the feed's
+  own vertical scroll axis — is a time spine: **newest at the top, older toward the bottom**, with
+  time and day markers and a **draggable scrubber** you grab to jump across hours and days. Alongside it,
+  on the **Inbound** side, runs a **coverage heatmap**: **bright/hot = not-yet-seen, dim/cool = seen** — a
+  *monochrome* heat read as brightness, never colour (the app's look is one accent on a neutral ground).
+  As you scroll photos into view they are marked seen and the spine **cools in behind you**; fresh
+  arrivals add **bright bands at the top**. You scrub to the bright stretches; when the whole spine has
+  cooled, you are caught up. (The **Outbound** spine measures something different — see below.)
+- **What "seen" means.** A photo is marked seen when it is **at least 50% inside the viewport for a
+  continuous dwell** (about 400 ms) — not on any single pixel entering the screen, and not only on a
+  scroll-stop. Opening the **single-photo loupe** counts as seen **immediately**. "Seen" is per-photo and
+  travels with the photo across every zoom level. (The 50% and 400 ms are tunable dials — [section 18](#18-open-decisions).)
+- **A per-photo read flag — and the seen-map is a projection of it, never a region fill.** This is the
+  load-bearing principle. "Read" is a property of the **photo**, not of a place on the bar. The flag is
+  **per-photo, per-recipient, durable, and local** to the recipient. When photos move — a new arrival
+  appears at the top, a pinch re-buckets them, a filter pill hides some — each photo's read-state
+  **travels with it**, and the spine is **recomputed** from each photo's current position plus its own
+  flag. We never paint a positional "fill" that a moved photo would leave stranded.
+- **The read flag carries across a corrected re-publish.** When a guardian tightens distribution and a
+  photo is silently re-published as a corrected version ([section 16](#16-refinements-to-delivery-and-withdrawal)),
+  the corrected version is **the same photo** to the recipient — so its "seen" state **must** carry across.
+  A privacy-tightening correction must never re-open a cleared gap or nudge the recipient back at the
+  child. We carry it **without any new server-visible field**: the predecessor's identity rides **inside**
+  the group-key-sealed payload (there is no public "lineage" column on the relay blob), so the on-device
+  read store resolves "seen" across versions locally and the corrected version drops **silently into the
+  same feed slot**, not as a fresh bright band.
+- **The Outbound spine measures time-to-expiry, not seen.** Everything you published is trivially "seen"
+  by you, so on the **Outbound** side the same monochrome scrubber is redefined: **bright = soonest to its
+  relay TTL**, dim = furthest out. The label is honest — "soonest to expire" — so you can find what is
+  about to drop off the stream.
+- **Stable position.** New photos never shove your place in the scroll. They arrive as fresh bright bands
+  at the top of the spine for you to scroll up to when you choose, so you are never disoriented by the
+  ground moving under you (anchor-preserving insertion — [section 15.2](#152-a-vertical-feed-both-directions-filtered-by-pills)).
+
+**Pinch to zoom out — the time-bucket aggregation ladder.** A pinch changes the zoom *level*, and zooming
+out **aggregates by time bucket**, the bucket widening with depth — a multi-step ladder, not a single
+jump to a grid:
+
+- **Default feed** — big photos, roughly a moment at a time, light day/time dividers.
+- **~5-minute "moments"** — photos from the same short window sit side by side, **earliest-left to
+  latest-right**, with a **"+N"** overflow; each cluster is labelled with its time-range and count.
+- **~30-minute "sessions"** — smaller thumbnails, more per row.
+- **By-day** — tiny thumbnails, a day at a glance.
+
+(The bucket sizes — 5 minutes, 30 minutes, a day — are tunable dials, not hard-locked; see
+[section 18](#18-open-decisions).) **Zooming in past the feed** goes the other way: tap a feed photo to
+open a **single-photo loupe** and inspect it before you Download — parity with the Light Table's loupe.
+As the thumbnails shrink down the ladder, the **left spine takes over navigation**: it carries the time
+labels per cluster and you scrub it to jump across days, so the smaller the photos get, the more the
+timeline does the steering.
 
 Two rules are load-bearing and non-negotiable:
 
-- **The attention record never leaves your device.** It is never sent to the server, and it is never
-  turned into a read-receipt for anyone. There is no "Carl viewed your photo." That kind of read-receipt
-  is precisely the surveillance pattern this product defines itself against, and we do not build it. (In
-  the data model this record is on-device-only review metadata, like the order you arrange photos in on
-  the Light Table — it never enters the cryptographic protocol or the server at all.)
+- **The read flag never leaves your device, and is never a read-receipt.** It is per-recipient and local;
+  it is never sent to the server, and it is never turned into "Carl viewed your photo" for anyone else.
+  The heatmap is a **private local projection** of your own flags, nothing more. That kind of
+  read-receipt is precisely the surveillance pattern this product defines itself against, and we do not
+  build it. (In the data model this is on-device-only review metadata — it never enters the cryptographic
+  protocol or the server at all.)
 - **We gamify closure, never engagement.** The reward is the calm of "you are all caught up" — the
   feeling of an empty inbox or closing a ring once. There are no streaks, no daily nudges, no points for
   coming back. Streaks and daily targets would rebuild the very FOMO machine we are rejecting. The only
-  thing the map ever pushes you toward is *finishing*, not *returning*.
+  thing the spine ever pushes you toward is *finishing*, not *returning*.
 
-The map also does a concrete job: it helps you grab the keepers before they expire. Scrub to the unseen
-gaps, Download the ones you want before the window closes. A faint stretch whose photos are about to
-expire can earn one gentle, honest nudge — "you have not looked at these and they go soon" — which is a
-reminder to finish, not a hook to keep you scrolling.
+The spine also does a concrete job: it helps you grab the keepers before they expire. Scrub to the bright
+(unseen) stretches and Download the ones you want before the window closes. A bright stretch whose photos
+are about to expire can earn one gentle, honest nudge — "you have not looked at these and they go soon" —
+a reminder to finish, not a hook to keep you scrolling.
 
-(The exact axis spacing — proportional clock-time in the zoomed-out overview so the day's rhythm shows,
-even spacing with time labels when zoomed in so each photo is easy to tap — is a recommendation, not
-hard-locked. See [section 18](#18-open-decisions). The axis is always "time," just at the right
-resolution for what is on screen.)
+**"Caught up" is honest about what is hidden.** Caught-up is computed over the photos **currently
+visible** — the active side (Outbound or Inbound) intersected with the Clicks whose pills are **on**. If
+you are caught up in that view while unseen photos still wait under an **off** pill or on the other side,
+we say so plainly: **"All caught up here — N more under hidden Clicks."** No streak, no nudge to return —
+just an honest count.
 
-## 16. Two refinements to delivery and withdrawal
+**Recall while you are looking.** If a publisher **Retracts** a photo (or a guardian withdraws a child)
+while you have it open, your next fetch fails closed and the open photo **blanks** to a neutral "this
+photo was pulled back" placeholder — fail-loud, never a silent stale clear copy — and the feed row
+collapses. Recall **discovery is pull-only**: your client learns of it on its next re-fetch, when the
+relay denies the blob; we never send a targeted "it was pulled" push. The honest limit, stated plainly:
+**Retract reaches every copy still on the stream within seconds; it cannot reach a copy you already
+Downloaded, nor un-see bytes already on a screen** — the universal screenshot limit.
 
-Two cryptographic decisions were settled this session. They are technical, and the normative detail
-lives in PROTOCOL.md and the data model — but each has a plain consequence worth stating here, because
-each protects a promise the feature makes.
+**No notification chases a prior downloader.** If a child's distribution is withdrawn *after* someone has
+already Downloaded a photo, we send that downloader **no** notification. Tracking who-downloaded-what to
+notify them would require a server-visible download ledger we refuse to build, and it would be a guilt-trip
+with no remedy. We state the forward-only limit **up front** — at the Download arm-confirm and on the
+"what we store" page — rather than chasing it after the fact.
+
+**Gesture grammar on the Stream:** **vertical drag = scroll the feed**; **pinch = zoom level** (out
+through the bucket ladder, in to the single-photo loupe); **horizontal = cross to the camera** (the edge
+handle). Per-photo actions are the Action toolbar described in [section 15.2](#152-a-vertical-feed-both-directions-filtered-by-pills).
+
+## 16. Refinements to delivery and withdrawal
+
+A small cluster of consent and delivery decisions were settled this session. They are technical, and the
+normative detail lives in PROTOCOL.md and the data model — but each has a plain consequence worth stating
+here, because each protects a promise the feature makes.
 
 - **A membership change must not silently empty a parent's waiting gallery.** When someone leaves or is
   removed from a Click, the Click's group key rotates. As part of that rotation, every photo still
@@ -532,6 +755,14 @@ each protects a promise the feature makes.
   anything already saved is forward-only, as always. The server never edits a pixel — a phone does, and
   the server stays blind. A guardian's phone may always fetch its own child's photos for this purpose,
   subscription or not, because this is a privacy operation, not a convenience.
+- **Turning distribution back on is forward-only — it does not reach back to un-blur in-flight copies.**
+  Switching a child's distribution from off to on is a **pure consent-state write**. It does **not** reach
+  into copies already on the stream to un-blur them: the relay is blind and holds no clear pixels, and the
+  clear pixels live only briefly on the photographer's device — depending on reaching back would be a
+  forbidden silent conditional. **Future** Publishes simply build that child clear (the existing lazy
+  build at Publish already reads current consent state, so there is no new flow and no new RPC). If the
+  photographer still has the photo on their Light Table, they may simply Publish it again — that is the
+  normal path, not a special one, and we do not auto-prompt for it.
 
 ## 17. Decisions locked
 
@@ -540,34 +771,47 @@ each protects a promise the feature makes.
 | Brand | Free for consent and protection; paid for streaming. "Free for parents" repositioned to "free to enrol and protect." |
 | Pricing shape | One small monthly subscription per parent + a discounted annual option, unlimited photos within the retention window. No credits, no per-photo metering, no deliberately-degraded low-res teasers. |
 | Price anchor | "Music-subscription" tier (working anchor R35-R49/month), positioned against the WhatsApp scroll, not against iCloud storage. ZAR primary; Apple tiers map to other markets. The exact number is set with Cat at launch (see [section 18](#18-open-decisions)). |
-| Household | One subscription covers the household via Apple Family Sharing (up to five members). |
-| Free trial | A 30-day window whose clock starts when the *first photo is delivered* to the parent — not at sign-up, not at purchase. One trial per account (not per Click). Full viewing and saving during the 30 days; after expiry it reverts to the count-only nudge until they subscribe. This is an app-managed entitlement window, deliberately *not* StoreKit's built-in intro trial (which would start at purchase). |
+| Household | One subscription covers the household via Apple Family Sharing — **up to six** (one organiser plus up to five others). Entitlement is **per account**: a Family-Shared subscription resolves each covered account to active and **outranks** that account's personal trial. |
+| Free trial | A 30-day window whose clock starts on **first delivery** — the first server-authorized ciphertext handover (the first photo the app fetches to *show* the parent), **not** a list/count glance and **not** client decrypt/render, **not** sign-up, **not** purchase. One trial per account (not per Click). **Bootstrap:** "trial never started" is a deliverable state — the gate admits a latent trial (status `none`, `trial_started_at IS NULL`) and the first such fetch, in the same row-locked SECURITY DEFINER transaction, stamps `trial_started_at`/`trial_expires_at` and flips `none → trial`; idempotent (a non-null `trial_started_at` never re-bootstraps). After expiry with no sub: `lapsed`, fetch denied, list returns count-only. App-managed entitlement, deliberately *not* StoreKit's built-in intro trial. |
 | Two consents | Recognition and distribution are separate. Distribution is per child, per Click, parent-controlled, and **mandatory to answer** at the moment a child joins a Click — no silent default in either direction; the stored fallback in the absence of an answer is off (fail-closed), but the screen never lets it sit silently. |
-| Photo rule | Blur sharing-off children in the shared copy and deliver; never withhold the whole photo; never a per-recipient version. |
+| Photo rule | Blur sharing-off children in the published copy and deliver; never withhold the whole photo; never a per-recipient version. |
 | Delivery | End-to-end encrypted relay; the server gates download by entitlement and never decrypts. |
 | Receive model | Receiving is decoupled from enrolment — any member with the sub or trial may receive. Per-Click scope: Off / Just-mine (default for parents with children in the Click) / Everything. "Everything" is gated by Click shape — any member in a symmetric Click; staff/admins only in an asymmetric (school) Click. Every sharing-off child stays blurred even in the "Everything" view. The money is one global subscription; scope is a free setting on top. |
 | Retention / TTL | One window governs both the relay and the parents' in-app gallery. Default 30 days, Click-configurable from ~7 days up to a 3-month ceiling; crypto-shred at the window; opt-out reminders. The photographer's own Light Table copy is *not* governed by this window (separate, longer local pocket leash, ADR-0006). |
-| Light Table publish model | The bottom of the Light Table **is the stream** (a collage), and the table is a **to-do list you clear**. Destinations are **chips on the photo** — its contributing Clicks plus a **My Photos** chip — and **one downward flick dispatches** to every armed destination and **removes the photo from the to-do list**. Gestures: **up = Shred**, **down = dispatch (Share / Download)**, **sideways = browse**, **tap-in = fix + arm chips + Retract**. Default arm = the **most-coverage** contributing Click; **no clear winner → arm nothing, force a choice**; **My Photos off by default** (tunable). Share / Download / Shred independent; **Retract** pulls a shared photo back. **"Develop" retired entirely**; the save action is **Download**. |
-| Share routing | A photo is Shared into a **chosen** Click — one, some, or all of its **contributing** Clicks — never auto-fanned to every Click its subjects appear in. The target Click need not contain everyone: non-members are blurred (the photo rule). One blob per Click. |
-| Delivery & recall | **Instant landing** — a shared photo is downloadable the moment it is published; no developing/fixed, no cool-off. **Retraction** works the **whole retention window** (a deliberate tap-in): it pulls back every copy not yet Downloaded; Downloaded copies are forward-only. |
-| Seen-map | A bounded, completable stream with an on-device-only per-photo attention record and a single-accent timeline scrubber. The attention record never leaves the device and is never a read-receipt to anyone. Gamify closure ("you're all caught up"), never engagement (no streaks, no daily nudges). |
-| Stream screen (navigation + browsing) | The Stream is a **top-level surface, a peer to the camera** — Stream on the left, camera on the right — crossed by an **edge handle** (not a full-screen swipe, to avoid colliding with the strip's paging); the Light Table's published collage is a second door in. Browsing is **one merged chronological timeline** across all subscribed Clicks, with **per-Click filter pills** that are a pure display filter (tap to show/hide; the pill set = your subscribed Clicks; a multi-Click photo shows once). The Stream holds **both directions** with a top-level **Outbound \| Inbound** toggle (pills filter within the chosen side); your own published photos appear **once under Outbound**, never as inbound. The **Light Table's bottom strip shows outbound only**, capped to the screen real estate. Receive-scope (Off / Just-mine / Everything) is a durable parameter of the **Click subscription**, set on the Click's surface — explicitly **not** the browse pills. Per photo: Download for anyone, Retract only on outbound (your own shares). |
+| Light Table publish model | The Light Table is **loupe-centric** — a strip that opens into one large photo you page **sideways** through, then pixel-peek — and is where you **deal with** each capture: **Publish** it down into one or more bands, or **Shred** it. Publishing to a Click is **instant** (in the recipients' Stream immediately, recallable for the retention window) — nothing "graduates." Each Click band shows a **rolling last-24h view of the photos you've published to it** (a recent-outbound preview), **not** a clock on your captures; **un-published** captures sit on the pocket leash (ADR-0006) until dealt with. Destinations are horizontal **bands** — each band a **contributing Click**, plus a **My Photos** band (flick = save to Apple Photos; there is **no separate Download verb on the table**). Bands are **contextual** (only this photo's contributing Clicks); a **zero-Click** photo shows only My Photos + an inert, non-arming "No Click to publish into" placeholder (un-publishable by construction). **Arming lives on the bands**, is **per-photo** and **never carries across** (paging re-pre-arms from that photo's own coverage); **one downward flick publishes** to every armed band. **Coverage(C)** = count of this photo's recognised subjects who are sharing-on in C (computed on-device; relay never consulted; an **unanswered** consent counts as not-sharing-on, fail-closed). Pre-arm the **strictly-highest-coverage** Click; **exact tie → arm nothing**; **My Photos off by default** (tunable). A **tie/no-op flick fails loud** — spring-back + bounce + single rejection haptic + "Pick a stream to publish to" (tied bands pulse once; monochrome). Gestures: **up = Shred**, **downward flick = Publish**, **sideways = page**, **tap-in = loupe**. **At full zoom a drag pans**, so Publish/Shred flicks are **suppressed** — publish via the **Action toolbar (FloatingToolPill)** or zoom out. **Shred ≠ Retract**: Shred deletes only the **local** copy and does **not** recall publishes (Retract does); the table reads Outbound to show live publishes; shredding the last local copy never orphans publishes. **"Develop" retired entirely.** Locked verbs: **Publish / Download / Retract / Shred**. |
+| Publish routing | A photo is Published into a **chosen** Click — one, some, or all of its **contributing** Clicks — never auto-fanned to every Click its subjects appear in. The target Click need not contain everyone: non-members are blurred (the photo rule). One blob per Click; each published copy's provenance stamp names **only its own** target Click UUID. |
+| Delivery & recall | **Instant landing** — a published photo is downloadable the moment it is published; no developing/fixed, no cool-off. **Retraction** works the **whole retention window** by **pulling the published glyph back out of its band** (the glyph in the band is the published copy): it stops serving the photo and crypto-shreds it, pulling back every copy not yet Downloaded. Retract is the **safe** direction (removes access), so it needs **no two-tap arm-confirm** on the Light Table — a deliberate grab of the glyph, kept distinct from the dispatch flick, suffices. **Recall while viewing**: an open photo that is retracted/withdrawn **blanks** to a "pulled back" placeholder on next fetch (fail-loud); discovery is **pull-only** (no targeted push). Downloaded copies are forward-only; no notification chases a prior downloader. |
+| Seen-map | A bounded, completable stream with a **left-edge vertical timeline spine** (newest top, older bottom; time/day markers, draggable scrubber). **Inbound** spine carries a **monochrome coverage heatmap** — **bright = not-yet-seen, dim = seen**; **Outbound** spine is redefined as **time-to-expiry** (bright = soonest to relay TTL). **"Seen"** is set at **≥50% in viewport for ~400ms continuous dwell** (not any-pixel, not scroll-stop-only); opening the single-photo loupe counts as seen immediately; per-photo, travels across zoom (thresholds tunable). The heatmap is a **projection of per-photo read-state**, never a positional/region fill: "read" is a property of the **photo** (per-photo, per-recipient, durable, **local**), so read-state **travels with the photo** when it moves and the spine is recomputed. **Read flag carries across a Decision-B re-publish** — the corrected version is the same photo, delivering **silently into the same feed slot**; predecessor identity rides **inside the group-key-sealed payload** (no new server-visible/"lineage" field), resolved on-device. The read flag never leaves the device and is never a read-receipt. **Caught-up** is computed over the **visible** set (active side ∩ on-pills); when caught-up-in-view with unseen under hidden Clicks/the other side, show honest "All caught up here — N more under hidden Clicks." Gamify closure, never engagement (no streaks, no daily nudges). |
+| Stream screen (navigation + browsing) | The Stream is a **top-level surface, a peer to the camera** — Stream on the left, camera on the right — crossed by an **edge handle**. It is a **vertical scrolling feed of the actual photos** (not a grid of small thumbnails by default): **newest at top, scroll down = older**, like a news feed. Gestures: **vertical drag = scroll**, **pinch = zoom level**, **horizontal = cross to the camera** (the vertical scroll axis frees horizontal for crossing — resolves the old edge-handle/full-swipe collision). **Pinch out** climbs a **time-bucket aggregation ladder**: feed → ~5-min "moments" (side by side earliest-left→latest-right, "+N" overflow, time-range+count label) → ~30-min "sessions" (smaller thumbs) → by-day (tiny thumbs); bucket sizes are tunable. **Pinch/tap in** opens a **single-photo loupe** (inspect before Download, parity with the Light Table). As thumbs shrink the **left spine takes over navigation** (time labels, scrub across days). **New arrivals are anchor-preserving** — a fresh row + bright band at the top, viewport never moves, at every zoom. Browsing is **one merged feed** across all subscribed Clicks with **per-Click filter pills** as a pure display filter (tap to show/hide; pill set = your subscribed Clicks; a multi-Click photo shows once; "+N" overflow). The Stream holds **both directions** with a top-level **Outbound \| Inbound** toggle (pills filter within the chosen side); your own published photos appear **once under Outbound**, never echoed as inbound. Per-photo actions are the **on-screen Action toolbar (FloatingToolPill)** with tools visible — **not** a dots/ellipsis menu, **not** a tap-in sheet: a **single tap selects** (binds the pill, does **not** open; loupe is a separate press/pinch-in); **Download** (two-tap arm-confirm; crosses the iCloud-leak boundary) for anyone, **Retract** (two-tap arm-confirm) **outbound-only**; **long-press → multi-select** with a **bulk Download** firing the **same loud confirm** as the table's save-all (no bulk Retract). A **Downloaded photo carries a durable local "Downloaded" glyph** (on-device only, never a server signal/receipt). Receive-scope (Off / Just-mine / Everything) is a durable parameter of the **Click subscription**, set on the Click's surface — explicitly **not** the browse pills; the non-entitled **waiting count** is computed **after** receive-scope + sharing-off blur (the honest "would reach you" number; Off shows 0/no pill). |
 | Group-key rotation | On rotation, every unshredded stream photo is re-locked for the remaining members (Decision A) — a membership change never silently empties a waiting gallery. The leaver loses access immediately; new members get no pre-join backlog. |
-| Withdrawal | Withdrawing distribution re-blurs the child on the withdrawing guardian's own device and re-publishes a corrected version; the old version is crypto-shredded (Decision B). Never pull-the-whole-photo; never per-recipient versions. Already-saved copies are forward-only. |
+| Withdrawal | Withdrawing distribution re-blurs the child on the withdrawing guardian's own device and re-publishes a corrected version; the old version is crypto-shredded (Decision B). Never pull-the-whole-photo; never per-recipient versions. Already-saved copies are forward-only. **Off → on is forward-only too**: turning distribution back on is a pure consent-state write that does **not** reach back to un-blur in-flight copies (the relay is blind, the clear pixels live only briefly on the photographer's device); **future** Publishes build the child clear (existing lazy build at Publish reads current state — no new flow, no new RPC). |
 | School-sponsored streaming | Kept open via a source-agnostic entitlement (a school can be the payer for a parent's receive entitlement). Source-agnosticism is baked in now; the school-facing billing/admin UX is deferred until a school asks. Not "never," not a roadmap commitment. |
-| Apple App Store policy | Verified, no blocker. Auto-renewable subscriptions are allowed regardless of category; gating *receiving* (new value) behind a paywall is allowed; the 30-days-from-first-photo window is an app-managed entitlement, not a StoreKit intro trial; Family Sharing covers up to five; the transparent count-nudge (no blurred ransom teaser) clears the anti-bait-and-switch rules. |
+| Apple App Store policy | Verified, no blocker. Auto-renewable subscriptions are allowed regardless of category; gating *receiving* (new value) behind a paywall is allowed; the 30-days-from-first-photo window is an app-managed entitlement, not a StoreKit intro trial; Family Sharing covers up to six (one organiser plus up to five others); the transparent count-nudge (no blurred ransom teaser) clears the anti-bait-and-switch rules. |
 | Positioning | Responsible Convenience. |
 
 ## 18. Open decisions
 
-A short list now — most of what was open is settled above.
+Most of what was open on the product side is settled above. What remains splits into a **hard pre-code
+gate** (the relay-and-distribution cryptography and two consent-correctness blockers, which must be
+resolved in PROTOCOL.md *before* any streaming code — protocol-spec-first) and a set of **tunable dials**.
+
+**Pre-code gate — must be settled in PROTOCOL.md before any streaming code:**
+
+| Open question | Notes |
+| --- | --- |
+| Relay-and-distribution cryptography (owed in PROTOCOL.md) | The normative relay/distribution crypto, before any streaming code: per-blob atomicity/ordering (compare-and-set); who re-seals on group-key rotation and the **orphaned-publisher** case; the honest bound of forward-immediate revocation under **cached** keys; the concurrency of withdrawal / rotation / expiry **races**; school-scale re-seal bounds; and the atomicity/idempotency of **one Publish to many Clicks**. |
+| Cross-photographer withdrawal authorization | Consent-correctness blocker: does a guardian's distribution withdrawal reach **other** photographers' copies of *their* child, and by what authorization rule? Must be specified before code. |
+| Distribution-consent freshness at Publish | Consent-correctness blocker: a **re-read rule** at Publish time so a stale local cache can never publish a clear copy of a **just-withdrawn** child. Must be specified before code. |
+
+**Tunable dials (set in build, no model change):**
 
 | Open question | Notes |
 | --- | --- |
 | Exact price number | The structure is locked; the exact monthly price (working anchor R35-R49) is set with Cat at launch, ideally A/B tested. |
-| Seen-map axis spacing | Recommendation, not hard-locked: proportional clock-time in the overview (the day's rhythm), even spacing with time labels when zoomed in (each photo tappable). |
-| In-product feature name | The marketing/surface label of the feature is parked for the brand sprint (Cat owns naming). Working term: "the Stream." The Light Table action names are settled (Share / Download / Retract / Shred — see [section 13](#13-publishing-and-saving-from-the-light-table)). |
-| My Photos default | "My Photos" (Download) is **off by default** on the destination chips, so a bare flick shares without also saving a personal copy. Recorded as tunable — flipping it to on-by-default needs no model change. |
+| Time-bucket sizes | The aggregation-ladder bucket sizes — ~5-min "moments", ~30-min "sessions", by-day — are tunable dials, not hard-locked. The ladder *shape* (feed → moments → sessions → day, with pinch-in to a single-photo loupe) is settled; the exact thresholds are tuned in build. |
+| Seen dwell threshold | "Seen" fires at **≥50% in viewport for ~400 ms continuous dwell** (loupe-open counts immediately). The 50% and 400 ms are tunable dials, not hard-locked. |
+| In-product feature name | The marketing/surface label of the feature is parked for the brand sprint (Cat owns naming). Working term: "the Stream." The action names are settled (**Publish / Download / Retract / Shred** — see [section 13](#13-publishing-and-saving-from-the-light-table)). |
+| My Photos default | The **My Photos band** is **off by default**, so a bare flick publishes without also saving a personal copy to Apple Photos. Recorded as tunable — flipping it to on-by-default needs no model change. |
 
 ## 19. Sequence
 
@@ -575,12 +819,18 @@ Protocol-spec-first, as always. Nothing here ships in v1.0; this is the first ma
 for the version after, and it is the parent monetisation the current model lacks.
 
 1. Add a relay-and-distribution section to PROTOCOL.md — the normative cryptography and data-flow,
-   including the group-key-rotation re-seal of in-flight blobs and the withdrawal re-publish flow —
-   before any code is written.
+   including the group-key-rotation re-seal of in-flight blobs and the withdrawal re-publish flow,
+   the per-blob atomicity/ordering and one-Publish-to-many-Clicks idempotency, the orphaned-publisher
+   re-seal case, the honest revocation bound under cached keys, and the withdrawal/rotation/expiry
+   race concurrency — and settle the two consent-correctness blockers (cross-photographer withdrawal
+   authorization, and the distribution-consent freshness re-read at Publish). All of this lands
+   **before any code is written** (the pre-code gate — [section 18](#18-open-decisions)).
 2. Extend the data model: the distribution-consent flag, the streaming entitlement, the receive-scope,
-   the retention and TTL fields, and the relay storage. (The billing model is already provider-agnostic,
-   which helps.) Recorded in [data-model.md](data-model.md) and [ADR-0016](adr/0016-streaming-relay-distribution-and-light-table-publish.md).
-3. Write the UX spec for the two-consent screens, the Light Table publish-and-save model, the receive
-   scope, the in-app gallery, and the seen-map — including the destination-chip dispatch, retract,
-   download, and expire states.
+   the retention and TTL fields, the relay storage, and the **per-photo, per-recipient read flag** that
+   powers the Stream's coverage heatmap (local-only, never a read-receipt). (The billing model is already
+   provider-agnostic, which helps.) Recorded in [data-model.md](data-model.md) and [ADR-0016](adr/0016-streaming-relay-distribution-and-light-table-publish.md).
+3. Write the UX spec for the two-consent screens, the loupe-centric Light Table publish-and-save model,
+   the receive scope, the in-app gallery, and the seen-map — including the **destination-band dispatch**,
+   the **glyph-out-of-band retract**, the vertical-feed Stream with its **left-edge timeline spine and
+   coverage heatmap** and **pinch time-bucket ladder**, and the download and expire states.
 4. Then implementation — gated on the v1.0 social-Click foundations being solid.

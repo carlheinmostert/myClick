@@ -6,13 +6,14 @@
 2. [Context](#context)
 3. [Decision](#decision)
 4. [The stamp](#the-stamp)
-5. [Where it is written — EXIF + XMP, baked before Apple Photos](#where-it-is-written--exif--xmp-baked-before-apple-photos)
-6. [Survival profile and honest limits](#survival-profile-and-honest-limits)
-7. [Marker, not court-proof — the optional signature is a no-migration extension](#marker-not-court-proof--the-optional-signature-is-a-no-migration-extension)
-8. [No infrastructure, no new server data-flow](#no-infrastructure-no-new-server-data-flow)
-9. [Consequences](#consequences)
-10. [Alternatives considered](#alternatives-considered)
-11. [Relationship to other records](#relationship-to-other-records)
+5. [The published (streamed) copy](#the-published-streamed-copy)
+6. [Where it is written — EXIF + XMP, baked before Apple Photos](#where-it-is-written--exif--xmp-baked-before-apple-photos)
+7. [Survival profile and honest limits](#survival-profile-and-honest-limits)
+8. [Marker, not court-proof — the optional signature is a no-migration extension](#marker-not-court-proof--the-optional-signature-is-a-no-migration-extension)
+9. [No infrastructure, no new server data-flow](#no-infrastructure-no-new-server-data-flow)
+10. [Consequences](#consequences)
+11. [Alternatives considered](#alternatives-considered)
+12. [Relationship to other records](#relationship-to-other-records)
 
 ## Status
 
@@ -57,6 +58,17 @@ A compact, self-contained token (tens of bytes), schema-version-first so any rea
 | `app` | build number + environment |
 
 The token carries no biometric, no name, no location. The report resolves opaque Click ids to names **locally** for readability; the file stamp itself stays name-free.
+
+## The published (streamed) copy
+
+myClick Streaming (post-v1.0) publishes a photo into one Click's stream as one encrypted blob per Click. The published copy is a developed photo too, so it is stamped — at the same develop seam — but with two differences from the photographer's own copy:
+
+- **Stamped at the same seam.** The published copy carries the same identity-free token in the same two containers (EXIF `UserComment` + XMP), assembled at the shared develop seam. Provenance is not a Mode-A-only or photographer-only feature; every photo myClick develops carries it, including a streamed one.
+- **The `clicks` field is the single target Click.** On the published copy, `clicks` is **replaced** with exactly the one target Click UUID this copy was published to — not the photographer's full contributing-Clicks set. One blob per Click means one stamp per Click, each naming only its own destination. The photographer's own Download keeps the existing behaviour above (the full contributing set).
+- **Counts recomputed against the published copy's face set.** Kept / obscured counts are derived at develop against the faces actually clear in *this* published copy. A child who is sharing-off in the target Click is obscured in that copy, so they count as obscured in its stamp — the stamp reflects the photo as the recipient will see it.
+- **Mode stays `c` / `i`.** Publish is a distribution act, not a develop mode. A captured photo published into a stream is still `mode = c`; an imported one is still `mode = i`. There is no third mode for streaming.
+- **Written into JPEG bytes only at Download, never onto the relay ciphertext.** The relay only ever holds group-key-sealed ciphertext; the stamp is never written onto that ciphertext. The provenance bytes are baked into the JPEG only when a recipient (or the photographer) Downloads the decrypted copy to Apple Photos — the same bake-before-Photos seam as every other developed photo.
+- **Honesty note on the target UUID.** To a fellow Click member, the single target Click UUID is **no new identifier** — it is the relay's `click_id`, the same group-key handle they already hold for that Click. To an outsider downstream who comes across the file with metadata intact, it is a **name-free per-Click correlator**: it can tell that two files came from the same Click, but it resolves to no person, child, or Click name without the group key. Carl has OK'd this trade; it is stated plainly rather than hidden.
 
 ## Where it is written — EXIF + XMP, baked before Apple Photos
 
@@ -109,6 +121,7 @@ This keeps the in-file provenance stamp inside the same on-device-only posture a
 3. **Caption / `ImageDescription` as the container.** Rejected: Photos surfaces it as a user-editable caption that a user or CMS clobbers; EXIF `UserComment` + XMP survive better and are not user-facing.
 4. **A signed certificate in v1.** Deferred, not rejected: the schema-version-first token + XMP namespace make the signature a no-migration extension, so we ship the marker now and add the signature when the threat model warrants it.
 5. **IPTC-IIM as a third container.** Rejected: EXIF + XMP already cover legacy and modern readers; IPTC adds maintenance for marginal gain.
+6. **Copy the photographer's full contributing-Clicks set onto the published copy.** Rejected: the published copy goes to exactly one Click, so its stamp should name only that destination; carrying the photographer's whole contributing set would leak the other Clicks a recipient was never part of and turn a name-free per-Click correlator into a wider cross-Click linkage on a file we can no longer control once Downloaded.
 
 ## Relationship to other records
 

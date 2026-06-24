@@ -9,16 +9,78 @@
      myClick — the STREAM screen (the receive / browse surface)
      A clickable visual wireframe for design discussion.
      NOT production SwiftUI. NOT a Library diagram.
+     Post-v1.0 conceptual design.
 
      Sibling: docs/mockups/streaming-lighttable-publish.html
-     (the publish surface). This is its receive-side peer.
-     CSS vocabulary deliberately mirrors the sibling:
-     monochrome / film-neutral, dark, frosted-glass darkroom.
-     The single red accent is reserved EXCLUSIVELY for the
-     laser-cut (Shred) — which lives on the Light Table, NOT on
-     this screen — so there is essentially NO red here.
-     Everything is neutral white/grey; the seen-map's "fill" is
-     bright white-on-faint, not a colour.
+     (the publish surface — destination bands, Variant A). This
+     is its receive-side peer. Both share the same chrome and
+     visual vocabulary: monochrome / film-neutral, dark,
+     frosted-glass darkroom. The single red accent is reserved
+     EXCLUSIVELY for the laser-cut (Shred) — which lives on the
+     Light Table, NOT on this screen — so there is NO red here.
+     Everything is neutral white/grey; the coverage heatmap's
+     "fill" is brightness, never a colour.
+
+     The decided model this finalises:
+       - a VERTICAL SCROLLING FEED of the actual photos, newest
+         at the top; scroll DOWN to go back in time (a news feed).
+       - a LEFT-EDGE VERTICAL TIMELINE SPINE rendered as a
+         COVERAGE HEATMAP. On the INBOUND side: bright = unseen,
+         dim = seen. On the OUTBOUND side everything is trivially
+         seen, so the spine instead reads TIME-TO-EXPIRY: bright =
+         soonest to its relay TTL, dim = furthest off. Either way
+         it is a PROJECTION of per-photo state — NOT a positional /
+         region fill. The state travels WITH the photo: when photos
+         move (a new arrival at the top, a zoom, a filter) the bar
+         is recomputed from each photo's current position + its own
+         flag. The read flag is per-photo, per-recipient, durable,
+         and LOCAL — never a shared read-receipt.
+       - "SEEN" is set when a photo sits >=50% in the viewport for
+         a continuous ~400ms dwell (NOT any-pixel, NOT scroll-stop
+         alone); opening the single-photo loupe counts as seen
+         immediately. Per-photo, travels across zoom. The dwell
+         fraction / duration are tunable dials (see streaming §18).
+       - A NEW ARRIVAL adds a fresh bright band at the top and a
+         new photo at the top, but NEVER moves the viewport
+         (ANCHOR-PRESERVING insertion) — at every zoom level.
+       - "CAUGHT UP" is computed over the currently VISIBLE set
+         (active side intersected with the on pills). When caught
+         up in view while unseen photos wait under an off pill or
+         the other side, the honest line is "All caught up here —
+         N more under hidden Clicks." No streak, no nudge.
+       - PINCH zooms the level. Zooming OUT aggregates by TIME
+         BUCKET, widening with depth: feed -> ~5-min moments ->
+         ~30-min sessions -> by-day. Zooming IN past the feed
+         opens a single-photo loupe (parity with the Light Table).
+       - per-photo actions live on the on-screen ACTION TOOLBAR
+         (the FloatingToolPill): a single tap SELECTS a photo
+         (binds the pill) WITHOUT opening it; the loupe is a
+         separate press / pinch-in. DOWNLOAD (two-tap arm-confirm,
+         crosses the iCloud-leak boundary; either side) + RETRACT
+         (two-tap arm-confirm, OUTBOUND-ONLY). Long-press enters
+         multi-select; a BULK Download fires the SAME loud confirm
+         as the Light Table's Download-all (the receive side is
+         never a softer path to the iCloud leak). No bulk Retract.
+         Free-floating, draggable by a grip, clamped on-screen,
+         registers per zoom level. NOT a dots/ellipsis menu, NOT a
+         bespoke tap-in sheet.
+       - DOWNLOAD stays the RECEIVE-side verb (saving a received
+         photo to Apple Photos). It is NOT renamed to Publish —
+         Publish is the publish-surface (Light Table) verb. A
+         Downloaded photo carries a durable LOCAL "Downloaded"
+         glyph on its row (on-device only, never a server signal,
+         never a receipt to the publisher).
+       - RECALL-WHILE-VIEWING: if the publisher Retracts (or a
+         guardian withdraws) while you have the photo open, the
+         next fetch fails closed and the open photo BLANKS to a
+         neutral "this photo was pulled back" placeholder (fail
+         loud, never a silent stale clear copy); the row collapses.
+         Recall DISCOVERY is PULL-ONLY — the client learns on its
+         next re-fetch when the relay denies; never a targeted push.
+       - an Outbound | Inbound toggle; per-Click filter pills
+         filter WITHIN the chosen side.
+       - HORIZONTAL = cross to the Camera (edge handle). The
+         vertical feed frees the horizontal axis for crossing.
      ============================================================ */
 
   :root {
@@ -33,16 +95,14 @@
     --ink-faint:     #6a6d72;       /* tertiary */
     --hairline:      rgba(255,255,255,0.14);
     --hairline-2:    rgba(255,255,255,0.07);
-    --peg:           #0c0d0e;       /* black pegs / cable */
-    --peg-edge:      rgba(255,255,255,0.18);
-    /* pill / chip states — bright outline = ON, NOT colour */
+    /* pill / toolbar states — bright outline = ON / armed, NOT colour */
     --on-edge:       rgba(255,255,255,0.92);
     --on-fill:       rgba(255,255,255,0.14);
     --off-edge:      rgba(255,255,255,0.22);
-    /* seen-map: single calm accent = bright white-on-faint (NOT a colour) */
-    --seen-fill:     rgba(255,255,255,0.82);
-    --seen-faint:    rgba(255,255,255,0.13);
-    --seen-new:      rgba(255,255,255,0.40);   /* "new since you last looked" band marker */
+    /* coverage heatmap: brightness only (NOT a colour) */
+    --hot:           rgba(255,255,255,0.92);   /* bright: inbound unseen / outbound soonest-to-expire */
+    --cool:          rgba(255,255,255,0.15);   /* dim: inbound seen / outbound furthest off */
+    --hot-glow:      rgba(255,255,255,0.45);
     /* the ONE red — laser only; not used on this screen (annotated) */
     --laser:         #ff2d2d;
     --laser-glow:    rgba(255,45,45,0.55);
@@ -65,7 +125,7 @@
 
   header.doc { max-width: 1180px; margin: 0 auto; padding: 40px 28px 8px; }
   header.doc h1 { font-size: 24px; font-weight: 650; margin: 0 0 6px; letter-spacing: -0.01em; }
-  header.doc .sub { color: var(--ink-dim); max-width: 74ch; }
+  header.doc .sub { color: var(--ink-dim); max-width: 78ch; }
   header.doc .meta { color: var(--ink-faint); font-size: 13px; margin-top: 14px; }
   header.doc .meta code { color: var(--ink-dim); }
 
@@ -78,9 +138,9 @@
   .sw { width:22px; height:14px; border-radius:3px; display:inline-block; }
   .sw.on      { border:1.5px solid var(--on-edge); background: var(--on-fill); }
   .sw.off     { border:1.5px dashed var(--off-edge); background: transparent; }
-  .sw.seen    { background: var(--seen-fill); }
-  .sw.unseen  { background: var(--seen-faint); }
-  .sw.newband { background: var(--seen-new); }
+  .sw.hot     { background: var(--hot); box-shadow:0 0 7px var(--hot-glow); }
+  .sw.cool    { background: var(--cool); }
+  .sw.armed   { border:1.5px solid var(--on-edge); background: var(--on-fill); }
   .sw.note    { background: transparent; border:1.5px solid var(--note-line); }
 
   .frames {
@@ -129,14 +189,11 @@
     width:96px; height:22px; border-radius:14px; background:#000; z-index:8;
   }
 
-  /* ---- top: title + filter pills ---- */
-  .head {
-    position:absolute; top:40px; left:0; right:0; z-index:7; padding:0 14px;
-  }
+  /* ---- top: title + direction toggle + filter pills ---- */
+  .head { position:absolute; top:40px; left:0; right:0; z-index:7; padding:0 14px; }
   .head .title { color: var(--ink); font-size:15px; font-weight:600; letter-spacing:-0.01em; }
   .head .title .sub { color: var(--ink-faint); font-weight:400; font-size:11px; display:block; margin-top:1px; }
 
-  /* ---- top-level direction toggle: Outbound | Inbound (segmented) ---- */
   .dirtoggle {
     position:absolute; top:70px; left:14px; right:14px; z-index:7;
     display:flex; gap:0; padding:3px; border-radius:12px;
@@ -155,11 +212,9 @@
     box-shadow: inset 0 0 12px rgba(255,255,255,0.06);
   }
   .dirtoggle .seg svg { width:13px; height:13px; opacity:0.85; }
-  /* when the toggle is present, the pill row drops below it */
-  .pillrow.below-toggle { top:112px; }
 
   .pillrow {
-    position:absolute; top:78px; left:0; right:0; z-index:7;
+    position:absolute; top:112px; left:0; right:0; z-index:7;
     display:flex; gap:7px; padding:0 14px; flex-wrap:wrap; align-items:center;
   }
   .pill {
@@ -170,221 +225,258 @@
     transition: all .12s ease; white-space:nowrap;
   }
   .pill .dot { width:6px; height:6px; border-radius:50%; background:#fff; }
-  .pill.on {
-    background: var(--on-fill); color:#fff;
-    box-shadow: inset 0 0 12px rgba(255,255,255,0.06);
-  }
-  .pill.off {
-    border:1.5px dashed var(--off-edge); color: var(--ink-faint);
-  }
+  .pill.on { background: var(--on-fill); color:#fff; box-shadow: inset 0 0 12px rgba(255,255,255,0.06); }
+  .pill.off { border:1.5px dashed var(--off-edge); color: var(--ink-faint); }
   .pill.off .dot { background: var(--ink-faint); }
-  .pill.more {
-    border:1.5px solid var(--off-edge); color: var(--ink-dim); cursor:default;
+  .pill.more { border:1.5px solid var(--off-edge); color: var(--ink-dim); cursor:default; }
+
+  /* ====================================================================
+     THE BODY: left-edge vertical timeline spine + the vertical feed
+     ==================================================================== */
+  .body {
+    position:absolute; top:150px; left:0; right:0; bottom:0; z-index:5;
+    display:flex; align-items:stretch;
   }
 
-  /* ---- the merged timeline collage (grid of thumbs) ---- */
-  .collage {
-    position:absolute; top:118px; left:14px; right:14px; bottom:118px; z-index:5;
-    display:grid; grid-template-columns: repeat(3, 1fr); gap:6px;
-    align-content:start; overflow:hidden;
+  /* ---- the vertical timeline spine (a coverage heatmap, left edge) ---- */
+  .spine {
+    width:34px; flex:0 0 auto; position:relative;
+    border-right:1px solid var(--hairline-2);
+    background:linear-gradient(90deg, rgba(255,255,255,0.03), transparent);
   }
-  .cell {
-    position:relative; border-radius:4px; overflow:hidden;
+  .spine .track { position:absolute; left:0; right:0; top:10px; bottom:10px; }
+  /* one band per photo — tiled so the bar fills. inbound: cool=seen, hot=unseen;
+     outbound: cool=furthest off, hot=soonest-to-expire (time-to-expiry). */
+  .spine .seg { position:absolute; left:6px; right:6px; border-radius:2px; }
+  .spine .seg.cool { background: var(--cool); }
+  .spine .seg.hot  { background: var(--hot); box-shadow:0 0 7px var(--hot-glow); }
+  /* day / time tick + label */
+  .spine .tick { position:absolute; left:4px; right:4px; height:1px; background: var(--hairline); }
+  .spine .lbl {
+    position:absolute; left:4px; font-size:8px; letter-spacing:0.02em; font-weight:700;
+    color: var(--ink); transform:translateY(-50%); white-space:nowrap;
+    text-shadow:0 0 4px rgba(0,0,0,0.9);
+  }
+  /* draggable scrubber = the current viewport on the spine */
+  .spine .handle {
+    position:absolute; left:2px; right:2px; border-radius:6px;
+    background: rgba(255,255,255,0.10); border:1px solid var(--on-edge);
+    box-shadow:0 0 12px rgba(255,255,255,0.12); cursor:grab;
+  }
+  .spine .handle::after {
+    content:""; position:absolute; left:50%; top:50%; width:12px; height:2px;
+    transform:translate(-50%,-3px); background: var(--ink-faint);
+    box-shadow:0 3px 0 var(--ink-faint), 0 6px 0 var(--ink-faint);
+  }
+
+  /* ---- the feed (vertical, newest at top) ---- */
+  .feed { flex:1; position:relative; overflow-y:auto; overflow-x:hidden; padding:8px 10px 80px; }
+  .feed::-webkit-scrollbar { width:0; }
+
+  /* "caught up" footer — computed over the VISIBLE set; honest about hidden Clicks */
+  .caughtup {
+    margin:14px 4px 4px; padding:12px 12px; border-radius:11px;
+    border:1px dashed var(--hairline); background:rgba(255,255,255,0.02);
+    text-align:center; color: var(--ink-dim); font-size:11.5px;
+  }
+  .caughtup .ttl { color: var(--ink); font-weight:600; display:block; margin-bottom:2px; }
+  .caughtup .more { color: var(--ink-faint); font-size:10.5px; }
+
+  /* sticky day divider inside the feed */
+  .daydiv {
+    position:sticky; top:0; z-index:2;
+    font-size:11px; color: var(--ink-faint); font-weight:600; letter-spacing:0.03em;
+    padding:3px 2px 6px; background:linear-gradient(180deg,#111315,rgba(17,19,21,0));
+  }
+
+  /* a single feed photo */
+  .ph {
+    position:relative; border-radius:10px; overflow:hidden;
+    border:1px solid var(--hairline-2); cursor:pointer; flex:0 0 auto;
     background:
-      radial-gradient(50px 50px at 40% 38%, #2b2f34, #15181c 72%),
+      radial-gradient(60px 60px at 42% 38%, #2b2f34, #15181c 72%),
       linear-gradient(160deg, #20242a, #14171b);
-    border:1px solid rgba(255,255,255,0.08);
-    aspect-ratio: 1 / 1;
-    transition: opacity .14s ease, transform .14s ease;
+    transition: box-shadow .12s ease;
   }
-  .cell .face {
+  .ph.sel { box-shadow:0 0 0 2px var(--on-edge); }
+  .ph .face {
     position:absolute; border-radius:50%;
     background: radial-gradient(circle at 40% 35%, #4a5158, #2a2e33);
     border:1px solid rgba(255,255,255,0.10);
   }
-  .cell .face.blur { filter: blur(2.5px); opacity:0.78; }
-  /* unseen photos carry a faint top-left tick; seen carry none (mirrors the seen-map) */
-  .cell.unseen::after {
-    content:""; position:absolute; top:5px; left:5px;
-    width:6px; height:6px; border-radius:50%;
-    background: var(--seen-fill); box-shadow:0 0 0 2px rgba(0,0,0,0.4);
+  .ph .face.blur { filter: blur(2.5px); opacity:0.78; }
+  /* the per-photo UNSEEN marker — travels with the photo, not the bar */
+  .ph .unseen {
+    position:absolute; top:6px; right:7px; width:8px; height:8px; border-radius:50%;
+    background: var(--hot); box-shadow:0 0 6px var(--hot-glow), 0 0 0 2px rgba(0,0,0,0.4);
   }
-  /* "mine" badge — a small corner mark; only mine can be Retracted */
-  .cell.mine::before {
-    content:"mine"; position:absolute; bottom:4px; right:4px; z-index:3;
-    font-size:8px; letter-spacing:0.04em; color: var(--ink-dim);
-    background: rgba(8,9,10,0.7); padding:1px 4px; border-radius:6px;
-    border:1px solid var(--hairline-2);
+  .ph .meta {
+    position:absolute; left:0; right:0; bottom:0; padding:5px 8px;
+    display:flex; justify-content:space-between; align-items:flex-end;
+    font-size:10px; color:rgba(255,255,255,0.92); text-shadow:0 1px 3px rgba(0,0,0,0.85);
+    background:linear-gradient(0deg, rgba(0,0,0,0.5), transparent);
   }
-  /* a thin label noting which Click a cell came from (mockup aid; the app shows this on tap-in) */
-  .cell .src {
-    position:absolute; top:4px; right:5px; z-index:3;
-    font-size:8px; color: var(--ink-faint);
-    background: rgba(8,9,10,0.55); padding:1px 4px; border-radius:6px;
+  .ph .clk { background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.22); border-radius:9px; padding:1px 6px; }
+  .ph .yours {
+    position:absolute; top:6px; left:7px; font-size:8px; letter-spacing:0.04em; font-weight:700;
+    color:#0c0d0e; background: var(--on-edge); border-radius:5px; padding:1px 5px;
   }
-  .cell.hidden { opacity:0; transform: scale(.9); pointer-events:none; height:0; }
-  .newdiv.hidden { display:none; }
+  /* durable LOCAL "Downloaded" mark — on-device only, never a server signal/receipt */
+  .ph .dlmark {
+    position:absolute; left:7px; bottom:24px; display:flex; align-items:center; gap:3px;
+    font-size:7.5px; letter-spacing:0.03em; font-weight:700; color: var(--ink);
+    background:rgba(0,0,0,0.5); border:1px solid rgba(255,255,255,0.28);
+    border-radius:6px; padding:1px 5px 1px 4px; text-shadow:0 1px 2px rgba(0,0,0,0.9);
+  }
+  .ph .dlmark svg { width:8px; height:8px; stroke:currentColor; fill:none; stroke-width:2.4; }
+  .feed.lvl-5min .ph .dlmark, .feed.lvl-30min .ph .dlmark,
+  .feed.lvl-day .ph .dlmark { display:none; }
+  /* recall-while-viewing: a pulled-back photo blanks to a neutral placeholder */
+  .ph.pulled { background:linear-gradient(160deg,#16181b,#101214) !important; }
+  .ph.pulled .img, .ph.pulled .meta, .ph.pulled .unseen, .ph.pulled .dlmark, .ph.pulled .yours { display:none; }
+  .ph .pulledmsg {
+    position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:6px; text-align:center; padding:0 14px; color: var(--ink-dim); font-size:11px;
+  }
+  .ph .pulledmsg svg { width:22px; height:22px; stroke: var(--ink-faint); fill:none; stroke-width:1.8; }
 
-  /* "new since you last looked" divider inside the collage */
-  .newdiv {
-    grid-column:1 / -1; display:flex; align-items:center; gap:10px;
-    color: var(--ink-dim); font-size:11px; letter-spacing:0.03em;
-    margin:4px 0 2px;
+  /* a time-bucket cluster (zoomed-out levels) */
+  .cluster { margin:0 0 12px; }
+  .cluster .clabel {
+    display:flex; justify-content:space-between; align-items:baseline;
+    font-size:10px; color: var(--ink-faint); margin:0 2px 5px;
   }
-  .newdiv .ln { flex:1; height:1px; background: var(--hairline-2); }
-
-  /* ---- bottom: the seen-map scrubber (reuses the DryingLine fit-to-width feel) ---- */
-  .seenmap {
-    position:absolute; left:0; right:0; bottom:14px; height:92px; z-index:6;
-    padding:0 14px;
-  }
-  .seenmap .axis {
-    display:flex; justify-content:space-between; color: var(--ink-faint);
-    font-size:9.5px; letter-spacing:0.03em; margin-bottom:4px;
-  }
-  /* the scrub track: overlapping cells across the measured width (DryingLine-style fit-to-width) */
-  .track {
-    position:relative; height:46px; cursor:pointer;
-  }
-  .track .cable {
-    position:absolute; left:0; right:0; top:50%; height:2.5px; transform:translateY(-50%);
-    background: var(--peg); opacity:0.85; border-radius:2px;
-    box-shadow: 0 1px 0 rgba(255,255,255,0.04);
-  }
-  .track .seg {
-    position:absolute; top:8px; width:18px; height:30px; border-radius:3px;
-    border:1px solid rgba(255,255,255,0.08);
-    background: var(--seen-faint);
-    transition: background .12s ease, transform .12s ease;
-  }
-  .track .seg.seen { background: var(--seen-fill); }
-  .track .seg.newband { box-shadow: 0 0 0 1.5px var(--seen-new); }
-  /* the floating highlight that follows the scrub (the DryingLine peek) */
-  .track .peek {
-    position:absolute; top:-22px; width:30px; height:40px; border-radius:4px;
-    background: linear-gradient(160deg, #2b3036, #15181c);
-    border:1px solid rgba(255,255,255,0.30);
-    box-shadow: 0 8px 20px rgba(0,0,0,0.6);
-    transform: translateX(-50%); pointer-events:none;
-    transition: left .06s linear;
-  }
-  .seenmap .caughtup {
-    text-align:center; color: var(--ink); font-size:12px; margin-top:6px; font-weight:600;
-    opacity:0; transition: opacity .2s ease;
-  }
-  .seenmap .caughtup.show { opacity:1; }
-  .seenmap .hint {
-    text-align:center; color: var(--ink-dim); font-size:11px; margin-top:6px;
+  .cluster .clabel b { color: var(--ink-dim); font-weight:600; }
+  .cluster .row { display:flex; gap:5px; align-items:flex-start; flex-wrap:nowrap; }
+  .ovf {
+    flex:0 0 auto; display:flex; align-items:center; justify-content:center;
+    color: var(--ink-dim); border:1px dashed var(--hairline); border-radius:9px;
+    font-size:11px; cursor:pointer;
   }
 
-  /* ---- edge handles (peer-surface navigation) ---- */
+  /* level-driven sizing of the photos in a feed */
+  .feed.lvl-feed  .ph { width:100%; aspect-ratio:4/3; margin:0 0 12px; border-radius:13px; }
+  .feed.lvl-5min  .ph { width:92px;  height:92px; }   .feed.lvl-5min  .ovf { width:92px; height:92px; }
+  .feed.lvl-30min .ph { width:52px;  height:52px; }   .feed.lvl-30min .ovf { width:52px; height:52px; }
+  .feed.lvl-5min  .meta, .feed.lvl-30min .meta,
+  .feed.lvl-day   .meta { display:none; }
+  .feed.lvl-day   .ph { width:30px;  height:30px; border-radius:6px; }
+  .feed.lvl-day   .ovf { width:30px; height:30px; font-size:10px; }
+  .feed.lvl-5min  .unseen, .feed.lvl-30min .unseen,
+  .feed.lvl-day   .unseen { width:5px; height:5px; top:3px; right:3px; }
+
+  /* ---- the on-screen Action toolbar (FloatingToolPill) ---- */
+  .actionbar {
+    position:absolute; left:50%; bottom:20px; transform:translateX(-50%); z-index:22;
+    display:flex; align-items:center; gap:2px; padding:5px 4px 5px 11px; border-radius:24px;
+    background: rgba(20,23,27,0.96); border:1px solid var(--hairline);
+    box-shadow:0 14px 36px rgba(0,0,0,0.55); backdrop-filter:blur(8px);
+  }
+  .actionbar .ctx {
+    font-size:10px; color: var(--ink-dim); max-width:96px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .actionbar .ctx.none { color: var(--ink-faint); font-style:italic; }
+  .actionbar .adiv { width:1px; align-self:stretch; margin:4px 5px; background: var(--hairline-2); }
+  .abtn {
+    position:relative; display:flex; flex-direction:column; align-items:center; gap:2px;
+    cursor:pointer; min-width:48px; padding:6px 7px; border-radius:16px;
+    background:transparent; border:1px solid transparent; color: var(--ink);
+  }
+  .abtn:hover { background: rgba(255,255,255,0.05); }
+  .abtn svg { width:19px; height:19px; stroke:currentColor; fill:none; stroke-width:2; }
+  .abtn .lbl { font-size:9px; letter-spacing:0.02em; color: var(--ink-dim); }
+  .abtn.dim { opacity:0.3; cursor:default; }
+  .abtn.armed { border-color: var(--on-edge); background: var(--on-fill); }
+  .abtn.armed .lbl { color:#fff; }
+  .agrip { display:flex; flex-direction:column; gap:3px; padding:0 8px 0 6px; cursor:grab; }
+  .agrip i { display:block; width:12px; height:2px; border-radius:2px; background: var(--ink-faint); }
+
+  /* small toast for narration */
+  .toast {
+    position:absolute; left:34px; right:0; bottom:0; z-index:20; text-align:center;
+    font-size:11px; padding:7px; color: var(--ink-dim);
+    background:linear-gradient(0deg, rgba(0,0,0,0.6), transparent);
+    pointer-events:none; opacity:0; transition: opacity .2s ease;
+  }
+  .toast.show { opacity:1; } .toast b { color:#fff; }
+
+  /* ---- edge handle (peer-surface navigation: HORIZONTAL = cross to Camera) ---- */
   .edge {
     position:absolute; top:50%; transform:translateY(-50%); z-index:9;
-    width:26px; height:120px; border-radius:14px;
+    width:24px; height:120px; border-radius:13px;
     background: rgba(8,9,10,0.55); border:1px solid var(--hairline);
     display:flex; align-items:center; justify-content:center;
     color: var(--ink-dim); cursor:grab; user-select:none;
   }
-  .edge.right { right:5px; }
+  .edge.right { right:5px; box-shadow:-8px 0 24px rgba(0,0,0,0.4); }
   .edge.left  { left:5px; }
-  .edge svg { width:16px; height:16px; }
+  .edge svg { width:15px; height:15px; }
   .edge .lbl {
     position:absolute; writing-mode: vertical-rl; text-orientation: mixed;
     font-size:9px; letter-spacing:0.06em; color: var(--ink-faint);
   }
   .edge.right .lbl { transform: rotate(180deg); }
-  /* the slide-affordance arrow track */
-  .edge.right { box-shadow: -8px 0 24px rgba(0,0,0,0.4); }
 
-  /* tap-in sheet (download / retract) */
-  .sheet {
-    position:absolute; left:14px; right:14px; bottom:14px; z-index:10;
-    background: var(--glass-2); border:1px solid var(--hairline);
-    border-radius:18px; padding:16px 16px 14px;
-    backdrop-filter: blur(14px);
-    box-shadow: 0 -8px 40px rgba(0,0,0,0.6);
+  /* loupe (single-photo) overlay — zoom IN past the feed */
+  .loupe {
+    position:absolute; inset:40px 0 0; z-index:14;
+    background:linear-gradient(180deg,#0c0e10,#070809);
+    display:flex; flex-direction:column; align-items:center;
+    transform: translateY(100%); transition: transform .45s cubic-bezier(.4,.1,.2,1);
   }
-  .sheet .ph {
-    width:100%; height:150px; border-radius:8px; margin-bottom:12px;
+  .loupe.show { transform: translateY(0); }
+  .loupe .lp-bar {
+    width:100%; display:flex; align-items:center; justify-content:space-between;
+    padding:10px 14px; color: var(--ink-dim); font-size:11px;
+  }
+  .loupe .lp-bar .x { cursor:pointer; color: var(--ink); font-size:15px; padding:0 6px; }
+  .loupe .lp-img {
+    flex:1; width:calc(100% - 28px); margin:0 14px 14px; border-radius:12px; position:relative;
     background:
-      radial-gradient(80px 80px at 42% 40%, #2b2f34, #15181c 75%),
+      radial-gradient(120px 120px at 44% 40%, #2b2f34, #15181c 75%),
       var(--plate-black);
-    border:1px solid rgba(255,255,255,0.08); position:relative; overflow:hidden;
+    border:1px solid rgba(255,255,255,0.08); overflow:hidden;
   }
-  .sheet .ph .face {
-    position:absolute; border-radius:50%;
-    background: radial-gradient(circle at 40% 35%, #4a5158, #2a2e33);
-    border:1px solid rgba(255,255,255,0.10);
-  }
-  .sheet .meta { color: var(--ink-faint); font-size:11px; margin:0 0 10px; }
-  .sheet .meta b { color: var(--ink-dim); font-weight:600; }
-  .sheet .row { display:flex; gap:10px; }
-  .sheet .btn {
-    flex:1; text-align:center; padding:11px; border-radius:12px; font-size:13px; cursor:pointer; user-select:none;
-  }
-  .sheet .btn.primary { background: rgba(255,255,255,0.12); border:1px solid var(--on-edge); color:#fff; font-weight:600; }
-  .sheet .btn.ghost { background:transparent; border:1px solid var(--hairline); color: var(--ink-dim); }
-  .sheet .btn.disabled { opacity:0.35; border:1px dashed var(--off-edge); background:transparent; color: var(--ink-faint); cursor:not-allowed; }
-  .sheet .note-inline { color: var(--ink-faint); font-size:10.5px; margin-top:10px; }
+  .loupe .lp-img .face { position:absolute; border-radius:50%;
+    background: radial-gradient(circle at 40% 35%, #4a5158, #2a2e33); border:1px solid rgba(255,255,255,0.10); }
 
   /* receive-scope settings panel (a separate surface, NOT a pill) */
-  .scope {
-    position:absolute; inset:40px 14px 14px; z-index:7;
-    display:flex; flex-direction:column; gap:0;
-  }
+  .scope { position:absolute; inset:40px 14px 14px; z-index:7; display:flex; flex-direction:column; gap:0; }
   .scope .crumb { color: var(--ink-faint); font-size:11px; margin-bottom:8px; }
   .scope .crumb b { color: var(--ink-dim); }
   .scope h3 { margin:0 0 2px; font-size:16px; font-weight:600; }
   .scope .clickname { color: var(--ink-dim); font-size:12px; margin:0 0 16px; }
   .opt {
     border:1px solid var(--hairline-2); border-radius:12px; padding:12px 14px; margin-bottom:9px;
-    cursor:pointer; user-select:none; transition: all .12s ease;
-    background: rgba(255,255,255,0.02);
+    cursor:pointer; user-select:none; transition: all .12s ease; background: rgba(255,255,255,0.02);
   }
   .opt.sel { border:1.5px solid var(--on-edge); background: var(--on-fill); }
   .opt .o-top { display:flex; align-items:center; justify-content:space-between; }
   .opt .o-name { font-size:14px; font-weight:600; }
-  .opt .o-radio {
-    width:18px; height:18px; border-radius:50%; border:1.5px solid var(--off-edge);
-    display:flex; align-items:center; justify-content:center;
-  }
+  .opt .o-radio { width:18px; height:18px; border-radius:50%; border:1.5px solid var(--off-edge); display:flex; align-items:center; justify-content:center; }
   .opt.sel .o-radio { border-color: var(--on-edge); }
   .opt.sel .o-radio::after { content:""; width:9px; height:9px; border-radius:50%; background:#fff; }
   .opt .o-desc { color: var(--ink-dim); font-size:11.5px; margin-top:4px; }
-  .opt.gated { opacity:0.55; }
   .opt .o-gate { color: var(--ink-faint); font-size:10px; margin-top:5px; font-style:italic; }
   .scope .scopenote { color: var(--ink-faint); font-size:10.5px; margin-top:auto; padding-top:10px; }
 
   /* non-entitled count nudge (honest, never a blurred teaser) */
-  .nudge {
-    position:absolute; inset:0; z-index:7; display:flex; flex-direction:column;
-    align-items:center; justify-content:center; text-align:center; padding:0 30px;
-  }
+  .nudge { position:absolute; inset:0; z-index:7; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:0 30px; }
   .nudge .big { font-size:40px; font-weight:680; letter-spacing:-0.02em; color:#fff; }
   .nudge .lead { color: var(--ink); font-size:15px; margin:6px 0 4px; }
   .nudge .sub { color: var(--ink-dim); font-size:12.5px; max-width:30ch; }
   .nudge .clicks { color: var(--ink-faint); font-size:11px; margin-top:14px; }
-  .nudge .cta {
-    margin-top:22px; padding:11px 22px; border-radius:14px;
-    background: rgba(255,255,255,0.12); border:1px solid var(--on-edge);
-    color:#fff; font-size:13px; font-weight:600; cursor:pointer; user-select:none;
-  }
+  .nudge .cta { margin-top:22px; padding:11px 22px; border-radius:14px; background: rgba(255,255,255,0.12); border:1px solid var(--on-edge); color:#fff; font-size:13px; font-weight:600; cursor:pointer; user-select:none; }
   .nudge .honest { color: var(--ink-faint); font-size:10.5px; margin-top:18px; max-width:32ch; }
 
   /* in-frame annotation callouts (the warm "note" ink — clearly mockup scaffolding) */
-  .ann {
-    margin: 0 18px 16px; padding-top: 8px;
-    border-top: 1px dashed var(--note-line);
-    color: var(--note); font-size: 12.5px;
-  }
+  .ann { margin: 0 18px 16px; padding-top: 8px; border-top: 1px dashed var(--note-line); color: var(--note); font-size: 12.5px; }
   .ann ul { margin:8px 0 0; padding-left: 18px; }
   .ann li { margin: 3px 0; }
   .ann b { color:#eccf8e; font-weight:600; }
 
-  .status {
-    position:absolute; top:46px; left:50%; transform:translateX(-50%);
-    z-index:8; color: var(--ink-faint); font-size:11px; letter-spacing:0.04em;
-  }
+  .status { position:absolute; top:46px; left:50%; transform:translateX(-50%); z-index:8; color: var(--ink-faint); font-size:11px; letter-spacing:0.04em; }
 
   footer.doc { max-width:1180px; margin:0 auto; padding: 10px 28px 60px; color:var(--ink-faint); font-size:12px; }
   footer.doc code { color: var(--ink-dim); }
@@ -396,52 +488,60 @@
 <header class="doc">
   <h1>The Stream screen — the receive / browse surface</h1>
   <p class="sub">
-    A clickable visual wireframe for design discussion of the <b>decided</b> Stream-screen model
+    A clickable visual wireframe for design discussion of the <b>decided</b> Stream model
     (post-v1.0 conceptual design). This is a UI mockup — not production SwiftUI, not a Library diagram.
     It is the receive-side peer to the publish surface in
-    <code>streaming-lighttable-publish.html</code>. The Stream is a <b>merged, chronological timeline</b>
-    of photos across every Click you subscribe to. A top-level <b>Outbound | Inbound</b> toggle picks the
-    direction; the per-Click filter pills then filter <b>within</b> the selected side (pills and the
-    direction toggle are orthogonal). Your own published photos appear <b>once, under Outbound</b> — never
-    shown back to you as inbound. A single-accent <b>seen-map</b> runs along the bottom; the screen sits as
-    a fixed neighbour to the Camera, reached by an edge handle.
+    <code>streaming-lighttable-publish.html</code> (the destination-bands Light Table). The Stream is a
+    <b>vertical scrolling feed</b> of the actual photos — <b>newest at the top, scroll down to go back in
+    time</b>, like a news feed. A <b>left-edge vertical timeline spine</b> runs beside it as a
+    <b>coverage heatmap</b>: on inbound, bright = unseen and dim = seen; on outbound (where everything is
+    trivially seen) it instead reads <b>time-to-expiry</b> — bright = soonest to its relay TTL. A new arrival
+    appears at the top but <b>never moves the viewport</b> (anchor-preserving). <b>Pinch</b> sets the zoom
+    level; zooming out aggregates by time bucket (feed -> ~5-min moments -> ~30-min sessions -> by-day),
+    zooming in past the feed opens a single-photo loupe. Per-photo actions live on an <b>on-screen Action
+    toolbar</b> (the FloatingToolPill): a single tap <b>selects without opening</b>; Download and Retract are
+    each a two-tap arm-confirm, and a long-press enters multi-select for a bulk Download (same loud confirm as
+    the Light Table). A top-level <b>Outbound | Inbound</b> toggle picks the side; per-Click filter pills
+    filter within it. <b>Horizontal</b> crosses to the Camera.
   </p>
   <p class="meta">
-    Model source: <code>docs/myclick-streaming.md</code> §14 (receive model) and §15 (seen-map).
-    Visual vocabulary mirrors the sibling publish mockup and
-    <code>ios/MyClick/Review/LightTable/DryingLine.swift</code> (the fit-to-width overlapping-thumbnail
-    scrubber — the seen-map reuses its feel). Monochrome / film-neutral; the single red is the laser-cut
-    only and lives on the Light Table, so there is essentially <b>no red on this screen</b>.
+    Model source: <code>docs/myclick-streaming.md</code> (receive model + coverage heatmap) and
+    <code>ADR-0016</code>. Read-state powers the inbound heatmap and is a <b>per-photo, per-recipient,
+    durable, LOCAL</b> flag (<code>seen</code>) — never a shared read-receipt. "Seen" is set on a
+    <b>continuous ~400ms dwell at >=50% in the viewport</b> (the loupe counts immediately); thresholds are
+    tunable dials. The outbound heatmap reads <b>soonest-to-expire</b> instead, since everything outbound is
+    trivially seen. The heatmap is a <b>projection of those per-photo flags</b>, recomputed from each photo's
+    current position — <b>not</b> a positional / region fill. Monochrome / film-neutral; the single red is
+    the laser-cut (Shred) on the Light Table, so there is <b>no red on this screen</b>.
   </p>
 </header>
 
 <div class="legend-strip">
   <span class="item"><span class="sw on"></span> Direction ON / Pill ON (bright outline — not colour)</span>
   <span class="item"><span class="sw off"></span> Pill OFF (dashed)</span>
-  <span class="item"><span class="sw seen"></span> Seen (filled)</span>
-  <span class="item"><span class="sw unseen"></span> Unseen (faint)</span>
-  <span class="item"><span class="sw newband"></span> "New since you last looked"</span>
+  <span class="item"><span class="sw hot"></span> Inbound: unseen &middot; Outbound: soonest-to-expire (bright)</span>
+  <span class="item"><span class="sw cool"></span> Inbound: seen &middot; Outbound: furthest off (dim)</span>
+  <span class="item"><span class="sw armed"></span> Toolbar action armed (first tap)</span>
   <span class="item"><span class="sw note"></span> <span style="color:var(--note)">Mockup annotation</span></span>
 </div>
 
 <div class="frames">
 
-  <!-- ============ FRAME 1: The Stream screen ============ -->
+  <!-- ============ FRAME 1: The Stream at rest ============ -->
   <section class="frame wide">
     <div class="cap">
       <div class="n">Frame 1</div>
-      <h2>The Stream screen — direction toggle + merged timeline</h2>
-      <p>A top-level <b>Outbound | Inbound</b> toggle picks the direction; per-Click filter pills filter <b>within</b> the selected side. Inbound = photos others shared into your Clicks; Outbound = photos you published. The seen-map runs along the bottom; edge handles to the Camera. <span class="tap-cue">Tap the toggle to switch sides; tap pills to filter within it; click/drag the seen-map to scrub.</span></p>
+      <h2>The Stream — vertical feed + left-edge coverage heatmap</h2>
+      <p>The whole surface at rest. A vertical feed of the actual photos, newest at the top; a left-edge spine renders the coverage heatmap; the on-screen Action toolbar floats over it. <span class="tap-cue">Scroll the feed and watch bright bands cool as photos dwell in view; tap a photo to select it (the pill binds without opening); drag the toolbar grip; drag the spine handle to scrub.</span></p>
     </div>
     <div class="phone">
       <div class="notch"></div>
 
-      <!-- title -->
       <div class="head">
         <div class="title">Stream<span class="sub" id="dirsub1">inbound &middot; across your Clicks &middot; newest first</span></div>
       </div>
 
-      <!-- top-level direction toggle (orthogonal to the pills) -->
+      <!-- top-level direction toggle -->
       <div class="dirtoggle" id="dir1">
         <div class="seg" data-dir="out" onclick="setDir('1','out')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>Outbound
@@ -451,283 +551,263 @@
         </div>
       </div>
 
-      <!-- filter pills, one per subscribed Click + overflow; filter WITHIN the selected direction -->
-      <div class="pillrow below-toggle" id="pills1">
-        <div class="pill on" data-click="family"  onclick="togglePill(this,'family')"><span class="dot"></span>Family</div>
-        <div class="pill on" data-click="class3b" onclick="togglePill(this,'class3b')"><span class="dot"></span>Class 3B</div>
-        <div class="pill on" data-click="soccer"  onclick="togglePill(this,'soccer')"><span class="dot"></span>Soccer</div>
+      <!-- per-Click filter pills (filter WITHIN the selected direction) -->
+      <div class="pillrow" id="pills1">
+        <div class="pill on" data-click="Family"   onclick="togglePill1(this)"><span class="dot"></span>Family</div>
+        <div class="pill on" data-click="Class 3B" onclick="togglePill1(this)"><span class="dot"></span>Class 3B</div>
+        <div class="pill on" data-click="Soccer"   onclick="togglePill1(this)"><span class="dot"></span>Soccer</div>
         <div class="pill more" title="More subscribed Clicks">+2</div>
       </div>
 
-      <!-- the merged timeline collage; cells tagged by direction. "mine" cells are OUTBOUND only. -->
-      <div class="collage" style="top:152px;" id="collage1">
-        <!-- ===== INBOUND set (photos others shared into your Clicks) ===== -->
-        <div class="cell unseen" data-dir="in" data-click="class3b" onclick="openTapIn(false)"><span class="src">3B</span><div class="face" style="width:26px;height:26px;left:34px;top:24px;"></div><div class="face blur" style="width:18px;height:18px;left:10px;top:52px;"></div></div>
-        <div class="cell unseen" data-dir="in" data-click="soccer"  onclick="openTapIn(false)"><span class="src">Soccer</span><div class="face" style="width:28px;height:28px;left:30px;top:30px;"></div></div>
-        <div class="cell unseen" data-dir="in" data-click="family"  onclick="openTapIn(false)"><span class="src">Family</span><div class="face" style="width:30px;height:30px;left:24px;top:34px;"></div></div>
-
-        <div class="newdiv" data-dir="in"><span class="ln"></span> new since you last looked <span class="ln"></span></div>
-
-        <div class="cell" data-dir="in" data-click="class3b" onclick="openTapIn(false)"><span class="src">3B</span><div class="face" style="width:24px;height:24px;left:38px;top:36px;"></div></div>
-        <div class="cell" data-dir="in" data-click="soccer"  onclick="openTapIn(false)"><span class="src">Soccer</span><div class="face" style="width:26px;height:26px;left:30px;top:22px;"></div><div class="face" style="width:20px;height:20px;left:8px;top:50px;"></div></div>
-        <div class="cell" data-dir="in" data-click="class3b" onclick="openTapIn(false)"><span class="src">3B</span><div class="face" style="width:22px;height:22px;left:20px;top:24px;"></div><div class="face blur" style="width:18px;height:18px;left:42px;top:46px;"></div></div>
-        <div class="cell" data-dir="in" data-click="soccer"  onclick="openTapIn(false)"><span class="src">Soccer</span><div class="face" style="width:28px;height:28px;left:28px;top:34px;"></div></div>
-
-        <!-- ===== OUTBOUND set (photos YOU published — all tagged "mine", absent from Inbound) ===== -->
-        <div class="cell mine unseen" data-dir="out" data-click="family"  onclick="openTapIn(true)"><span class="src">Family</span><div class="face" style="width:30px;height:30px;left:24px;top:34px;"></div></div>
-        <div class="cell mine"        data-dir="out" data-click="class3b" onclick="openTapIn(true)"><span class="src">3B</span><div class="face" style="width:32px;height:32px;left:22px;top:28px;"></div></div>
-
-        <div class="newdiv" data-dir="out"><span class="ln"></span> earlier shares <span class="ln"></span></div>
-
-        <div class="cell mine" data-dir="out" data-click="family"  onclick="openTapIn(true)"><span class="src">Family</span><div class="face" style="width:30px;height:30px;left:26px;top:30px;"></div></div>
-        <div class="cell mine" data-dir="out" data-click="soccer"  onclick="openTapIn(true)"><span class="src">Soccer</span><div class="face" style="width:26px;height:26px;left:30px;top:22px;"></div></div>
+      <!-- BODY: spine + feed -->
+      <div class="body">
+        <div class="spine"><div class="track" id="spine1"></div></div>
+        <div class="feed lvl-feed" id="feed1"></div>
       </div>
 
-      <!-- right-edge camera handle (Camera sits to the RIGHT) -->
-      <div class="edge right" title="Drag right-to-left edge to slide back to the Camera">
+      <!-- the on-screen Action toolbar (FloatingToolPill) -->
+      <div class="actionbar" id="abar1">
+        <span class="ctx none" id="ctx1">select a photo</span>
+        <span class="adiv"></span>
+        <button class="abtn dim" id="dl1" onclick="armBtn(event,'dl','1')">
+          <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M5 21h14"/></svg>
+          <span class="lbl">Download</span></button>
+        <button class="abtn dim" id="rt1" onclick="armBtn(event,'rt','1')">
+          <svg viewBox="0 0 24 24"><path d="M3 8h11a6 6 0 0 1 0 12H8"/><path d="M3 8l4-4M3 8l4 4"/></svg>
+          <span class="lbl">Retract</span></button>
+        <span class="agrip" id="grip1" title="drag to move the toolbar"><i></i><i></i></span>
+      </div>
+
+      <!-- right-edge handle: HORIZONTAL crosses to the Camera -->
+      <div class="edge right" title="Slide right-to-left edge to cross to the Camera">
         <span class="lbl">Camera</span>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l6 6-6 6"/><path d="M9 6l6 6-6 6" opacity="0.5"/></svg>
       </div>
 
-      <!-- the seen-map scrubber -->
-      <div class="seenmap">
-        <div class="axis"><span>earlier</span><span>now</span></div>
-        <div class="track" id="track1" onclick="scrubMap(event,'track1','cu1')" onmousemove="hoverPeek(event,'track1')">
-          <div class="cable"></div>
-          <div class="peek" id="peek1" style="display:none;"></div>
-          <!-- segs injected by JS so the fit-to-width feel is data-driven -->
-        </div>
-        <div class="hint">scrub to the faint gaps &middot; your looking quietly fills it</div>
-        <div class="caughtup" id="cu1">you're all caught up</div>
-      </div>
+      <div class="toast" id="toast1"></div>
     </div>
+
     <div class="ann">
-      The whole screen at rest. A top-level <b>Outbound | Inbound</b> toggle sits above the pills and picks
-      which direction the timeline shows. Within the chosen side it is <b>one merged stream</b> across all
-      subscribed Clicks, interleaved newest-first; a small per-cell tag names the source Click (a mockup aid).
-      A faint top-left dot marks an <b>unseen</b> photo; a <b>"new since you last looked"</b> divider holds
-      fresh arrivals so your scroll position is never shoved (§15, stable position).
+      The Stream is a <b>vertical scrolling feed of the actual photos</b> (not a grid of thumbnails) — newest
+      at the top, scroll <b>down</b> to go back in time. Across the selected side it is one merged stream over
+      every subscribed Click, interleaved newest-first; light day / time dividers punctuate it and a small
+      per-photo tag names the source Click (a mockup aid). A bright dot on a photo marks it <b>not yet seen</b>.
       <ul>
-        <li>The <b>direction toggle and the pills are orthogonal</b>: the toggle picks Outbound vs Inbound; the pills then filter <b>within</b> whichever side is selected. Pills are pure display filters — one per subscribed Click, all on by default, with a <b>+2</b> overflow. They carry <b>no settings</b>.</li>
-        <li><b>Your own published photos appear once, under Outbound only</b> — you are the publisher, so they are never shown back to you as inbound. The "mine" tag marks them; they are absent from the Inbound set entirely.</li>
-        <li><b>Per-photo actions follow direction</b>: Download on either side; <b>Retract only on Outbound</b> (your own shares). An Inbound photo offers Download only (Frame 5).</li>
-        <li><b>Default landing side</b> (tunable): the Stream opens on <b>Inbound</b> when reached cold or via the Camera's edge handle, and on <b>Outbound</b> when opened from the Light Table's bottom collage (which is outbound-only). Shown here on Inbound, the cold default.</li>
-        <li>The <b>seen-map</b> spans the selected side: faint = unseen, filled = seen, with a band marking "new since you last looked". The <b>right-edge handle</b> slides back to the Camera (Stream LEFT, Camera RIGHT). Your own looking feeds the seen-map quietly — never a read-receipt.</li>
+        <li>The <b>left-edge vertical timeline spine is a coverage heatmap</b>: one band per photo, on inbound <b>bright = unseen, dim = seen</b> (brightness, never a colour). It is a <b>projection of per-photo read-state</b>, recomputed from each photo's <b>current position</b> on the bar — <b>not</b> a positional / region fill. As photos dwell in view they are marked seen and their band <b>cools</b>; a new arrival adds a fresh bright band at the top and a new photo at the top but <b>never moves the viewport</b> (anchor-preserving insertion, at every zoom level), each band carrying its own read-state with it. Drag the handle to scrub across time.</li>
+        <li>On the <b>Outbound side the spine reads time-to-expiry</b> instead (everything outbound is trivially seen): <b>bright = soonest to its relay TTL</b>, dim = furthest off. Same monochrome scrubber, honestly relabelled.</li>
+        <li>A photo is marked <b>seen on a continuous ~400ms dwell at >=50% in the viewport</b> — not any-pixel, not scroll-stop alone; opening the loupe counts as seen immediately. The dwell fraction / duration are <b>tunable dials</b>. The <b>read flag is per-photo, per-recipient, durable, and LOCAL</b> — your looking quietly cools the bar and is <b>never</b> shared back as a read-receipt.</li>
+        <li><b>"Caught up" is computed over the visible set</b> (active side intersected with the on pills). When you are caught up in view while unseen photos wait under an off pill or the other side, the honest line is <b>"All caught up here — N more under hidden Clicks."</b> No streak, no nudge to come back.</li>
+        <li>Per-photo actions live on the <b>on-screen Action toolbar (FloatingToolPill)</b> — tools visible, free-floating, draggable by its grip, clamped on-screen, registering per zoom level. There is <b>no dots / ellipsis menu and no tap-in sheet</b>. A <b>single tap selects a photo (binds the pill) without opening it</b>; the loupe is a separate press / pinch-in. <b>Download</b> (into Apple Photos) on either side; <b>Retract</b> only on Outbound (Frame 4). A <b>long-press enters multi-select</b> for a bulk Download, which fires the <b>same loud confirm</b> as the Light Table's Download-all — the receive side is never a softer path to the iCloud leak. A Downloaded photo gets a durable <b>local "Downloaded" glyph</b> on its row.</li>
+        <li>The <b>direction toggle and the pills are orthogonal</b>: the toggle picks Outbound vs Inbound; the pills then filter <b>within</b> the chosen side. <b>Horizontal</b> crosses to the Camera (right-edge handle) — the vertical scroll axis leaves the horizontal free for crossing.</li>
       </ul>
     </div>
   </section>
 
-  <!-- ============ FRAME 2: Filter pills (a Click hidden) ============ -->
-  <section class="frame">
+  <!-- ============ FRAME 2: The pinch zoom-out aggregation ladder ============ -->
+  <section class="frame wide">
     <div class="cap">
       <div class="n">Frame 2</div>
-      <h2>Filter pills — display only, within the selected direction</h2>
-      <p>The pills filter <b>within</b> whichever direction the toggle shows (here: Inbound). Tap a pill off to hide that Click's photos. A photo shared into several Clicks stays visible if ANY of its pills are on. <span class="tap-cue">Tap "Class 3B" off.</span></p>
+      <h2>Pinch to zoom out — the time-bucket aggregation ladder</h2>
+      <p>Pinch sets the zoom level. Zooming out aggregates by time bucket, widening with depth: Feed -> ~5-min moments -> ~30-min sessions -> by-day. As photos shrink, the left spine takes over the navigating. <span class="tap-cue">Tap a level to step the same feed through all four rungs.</span></p>
     </div>
     <div class="phone">
       <div class="notch"></div>
-      <div class="head"><div class="title">Stream<span class="sub" id="filtstat2">inbound &middot; showing all 3 Clicks</span></div></div>
+      <div class="head"><div class="title">Stream<span class="sub" id="lvlsub2">feed &middot; the actual photos &middot; ~a moment at a time</span></div></div>
 
-      <!-- the same top-level toggle; pills filter WITHIN the selected side -->
-      <div class="dirtoggle">
-        <div class="seg" data-dir="out">
+      <!-- a compact zoom-level stepper standing in for the pinch (mockup aid) -->
+      <div class="dirtoggle" style="top:70px;" id="lvlrow2">
+        <div class="seg on" data-lvl="feed"  onclick="setLevel('feed')">Feed</div>
+        <div class="seg"    data-lvl="5min"  onclick="setLevel('5min')">5-min</div>
+        <div class="seg"    data-lvl="30min" onclick="setLevel('30min')">30-min</div>
+        <div class="seg"    data-lvl="day"   onclick="setLevel('day')">Day</div>
+      </div>
+
+      <div class="body" style="top:118px;">
+        <div class="spine"><div class="track" id="spine2"></div></div>
+        <div class="feed lvl-feed" id="feed2"></div>
+      </div>
+
+      <div class="toast" id="toast2"></div>
+    </div>
+    <div class="ann">
+      <b>Pinch = zoom level</b> (the stepper here stands in for the gesture). Each rung widens the time
+      bucket — a multi-step ladder, not a single grid:
+      <ul>
+        <li><b>Feed</b> — big photos, roughly a moment at a time, light day / time dividers. The default.</li>
+        <li><b>~5-min moments</b> — photos taken within the same window sit <b>side by side</b>, <b>earliest left to latest right</b>, with a <b>+N</b> overflow; each cluster is labelled with its time-range and count. The pool burst becomes one row.</li>
+        <li><b>~30-min sessions</b> — wider buckets (warm-up, the race...), smaller thumbs; the <b>left spine starts doing the navigating</b>.</li>
+        <li><b>By day</b> — tiny thumbnails; you steer by time on the spine, not by thumb. Tap <b>+N</b> or zoom back in to open a bucket.</li>
+      </ul>
+      Bucket sizes (~5-min, ~30-min) are <b>tunable dials</b>. Zooming <b>in</b> past the feed opens a
+      single-photo loupe (Frame 3). Throughout, the spine heatmap stays a <b>per-photo read-state
+      projection</b>: each band recomputes from its photo's current position at the new level, so read-state
+      <b>travels with the photo</b> across zooms.
+    </div>
+  </section>
+
+  <!-- ============ FRAME 3: Zoom IN — the single-photo loupe ============ -->
+  <section class="frame">
+    <div class="cap">
+      <div class="n">Frame 3</div>
+      <h2>Zoom in past the feed — the single-photo loupe</h2>
+      <p>Press a feed photo (or pinch in) to open it large — inspect before you Download, parity with the Light Table's loupe. Opening the loupe counts the photo as seen. The Action toolbar comes along, registered for the loupe level. <span class="tap-cue">Press a photo to open the loupe; tap "recall" to see a pulled-back photo blank; press the X to close.</span></p>
+    </div>
+    <div class="phone" id="phone3">
+      <div class="notch"></div>
+      <div class="head"><div class="title">Stream<span class="sub">tap a photo to inspect it large</span></div></div>
+
+      <div class="body" style="top:70px;">
+        <div class="spine"><div class="track" id="spine3"></div></div>
+        <div class="feed lvl-feed" id="feed3"></div>
+      </div>
+
+      <!-- the loupe overlay -->
+      <div class="loupe" id="loupe3">
+        <div class="lp-bar">
+          <span>Class 3B &middot; 2:14pm &middot; Today</span>
+          <span><span class="x" style="font-size:11px;letter-spacing:0.03em;color:var(--ink-dim);" onclick="simulateRecall()" title="simulate the publisher Retracting while you view">recall&nbsp;&#8635;</span> &nbsp; <span class="x" onclick="closeLoupe()">&times;</span></span>
+        </div>
+        <!-- normal view -->
+        <div class="lp-img" id="lp-img3">
+          <div class="face" style="width:62px;height:62px;left:70px;top:90px;"></div>
+          <div class="face blur" style="width:40px;height:40px;left:180px;top:150px;"></div>
+        </div>
+        <!-- recall-while-viewing: next fetch fails closed, photo blanks to a neutral placeholder -->
+        <div class="lp-img" id="lp-pulled3" style="display:none;align-items:center;justify-content:center;flex-direction:column;gap:10px;text-align:center;padding:0 26px;color:var(--ink-dim);">
+          <svg viewBox="0 0 24 24" style="width:30px;height:30px;stroke:var(--ink-faint);fill:none;stroke-width:1.7;"><path d="M3 8h11a6 6 0 0 1 0 12H8"/><path d="M3 8l4-4M3 8l4 4"/></svg>
+          <div style="font-size:13px;color:var(--ink);">This photo was pulled back</div>
+          <div style="font-size:11px;max-width:30ch;">The publisher retracted it. The next fetch failed closed, so it can no longer be shown here.</div>
+        </div>
+      </div>
+
+      <!-- the toolbar registers for the loupe too -->
+      <div class="actionbar" id="abar3">
+        <span class="ctx none" id="ctx3">select a photo</span>
+        <span class="adiv"></span>
+        <button class="abtn dim" id="dl3" onclick="armBtn(event,'dl','3')">
+          <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M5 21h14"/></svg>
+          <span class="lbl">Download</span></button>
+        <button class="abtn dim" id="rt3" onclick="armBtn(event,'rt','3')">
+          <svg viewBox="0 0 24 24"><path d="M3 8h11a6 6 0 0 1 0 12H8"/><path d="M3 8l4-4M3 8l4 4"/></svg>
+          <span class="lbl">Retract</span></button>
+        <span class="agrip" id="grip3"><i></i><i></i></span>
+      </div>
+
+      <div class="toast" id="toast3"></div>
+    </div>
+    <div class="ann">
+      The zoom ladder runs <b>both ways</b>. Zooming <b>in</b> past the feed opens a <b>single-photo loupe</b>
+      to inspect a photo full-size before you Download it — <b>parity with the Light Table</b>'s loupe.
+      Opening the loupe <b>counts the photo as seen immediately</b>. The Action toolbar registers a tool set
+      <b>per zoom level</b>, so it comes along into the loupe with the same Download / Retract verbs. Closing
+      returns you to your exact place in the feed.
+      <ul>
+        <li><b>Recall while viewing:</b> if the publisher Retracts (or a guardian withdraws) while you have
+        the photo open, the <b>next fetch fails closed</b> and the open photo <b>blanks to a neutral "this
+        photo was pulled back" placeholder</b> — never a silent stale clear copy — and the feed row collapses.
+        Recall <b>discovery is pull-only</b>: the client learns on its next re-fetch when the relay denies,
+        never via a targeted push. (Tap "recall" in the loupe bar to see it.)</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============ FRAME 4: The Action toolbar — two-tap arm-confirm ============ -->
+  <section class="frame">
+    <div class="cap">
+      <div class="n">Frame 4</div>
+      <h2>The Action toolbar — arm, then confirm</h2>
+      <p>A single tap <b>selects without opening</b>; both verbs are then a <b>two-tap arm-confirm</b>. Download crosses the iCloud-leak boundary; Retract is outbound-only. The toolbar is free-floating and draggable. <span class="tap-cue">Switch the side, tap a photo to select, then tap Download once (arms), then again (commits).</span></p>
+    </div>
+    <div class="phone">
+      <div class="notch"></div>
+      <div class="head"><div class="title">Stream<span class="sub" id="dirsub4">outbound &middot; photos you published</span></div></div>
+
+      <div class="dirtoggle" id="dir4">
+        <div class="seg on" data-dir="out" onclick="setDir('4','out')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>Outbound
         </div>
-        <div class="seg on" data-dir="in">
+        <div class="seg" data-dir="in" onclick="setDir('4','in')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12l7 7 7-7"/></svg>Inbound
         </div>
       </div>
 
-      <div class="pillrow below-toggle" id="pills2">
-        <div class="pill on" data-click="family"  onclick="togglePill2(this,'family')"><span class="dot"></span>Family</div>
-        <div class="pill on" data-click="class3b" onclick="togglePill2(this,'class3b')"><span class="dot"></span>Class 3B</div>
-        <div class="pill on" data-click="soccer"  onclick="togglePill2(this,'soccer')"><span class="dot"></span>Soccer</div>
-        <div class="pill more" title="More subscribed Clicks">+2</div>
+      <div class="body" style="top:118px;">
+        <div class="spine"><div class="track" id="spine4"></div></div>
+        <div class="feed lvl-feed" id="feed4"></div>
       </div>
 
-      <div class="collage" style="top:152px;" id="collage2">
-        <div class="cell"      data-clicks="family"          onclick=""><span class="src">Family</span><div class="face" style="width:30px;height:30px;left:24px;top:30px;"></div></div>
-        <div class="cell"      data-clicks="class3b"         onclick=""><span class="src">3B</span><div class="face" style="width:26px;height:26px;left:34px;top:24px;"></div></div>
-        <div class="cell"      data-clicks="soccer"          onclick=""><span class="src">Soccer</span><div class="face" style="width:28px;height:28px;left:30px;top:30px;"></div></div>
-        <!-- this one is shared into BOTH Family and Class 3B: stays if either pill is on -->
-        <div class="cell"      data-clicks="family,class3b"  onclick=""><span class="src">F + 3B</span><div class="face" style="width:24px;height:24px;left:20px;top:22px;"></div><div class="face" style="width:24px;height:24px;left:46px;top:42px;"></div></div>
-        <div class="cell"      data-clicks="class3b"         onclick=""><span class="src">3B</span><div class="face" style="width:22px;height:22px;left:38px;top:36px;"></div></div>
-        <div class="cell"      data-clicks="soccer"          onclick=""><span class="src">Soccer</span><div class="face" style="width:26px;height:26px;left:30px;top:22px;"></div></div>
-        <div class="cell"      data-clicks="family"          onclick=""><span class="src">Family</span><div class="face" style="width:30px;height:30px;left:26px;top:30px;"></div></div>
-        <div class="cell"      data-clicks="class3b"         onclick=""><span class="src">3B</span><div class="face" style="width:20px;height:20px;left:20px;top:24px;"></div></div>
-        <div class="cell"      data-clicks="soccer"          onclick=""><span class="src">Soccer</span><div class="face" style="width:28px;height:28px;left:28px;top:34px;"></div></div>
+      <div class="actionbar" id="abar4">
+        <span class="ctx none" id="ctx4">select a photo</span>
+        <span class="adiv"></span>
+        <button class="abtn dim" id="dl4" onclick="armBtn(event,'dl','4')">
+          <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M5 21h14"/></svg>
+          <span class="lbl">Download</span></button>
+        <button class="abtn dim" id="rt4" onclick="armBtn(event,'rt','4')">
+          <svg viewBox="0 0 24 24"><path d="M3 8h11a6 6 0 0 1 0 12H8"/><path d="M3 8l4-4M3 8l4 4"/></svg>
+          <span class="lbl">Retract</span></button>
+        <span class="agrip" id="grip4"><i></i><i></i></span>
       </div>
 
-      <div class="edge right" title="To the Camera"><span class="lbl">Camera</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l6 6-6 6"/><path d="M9 6l6 6-6 6" opacity="0.5"/></svg></div>
+      <div class="toast" id="toast4"></div>
     </div>
     <div class="ann">
-      Pills are a <b>pure display filter that acts within the selected direction</b> — the toggle picks
-      Outbound vs Inbound (here Inbound), and the pills then filter inside that side. Tapping one off just
-      hides that Click's photos on the current side; nothing is unsubscribed and no setting changes. The
-      <b>F + 3B</b> cell is shared into both Family and Class 3B: it appears <b>once</b> and stays visible
-      while <b>either</b> pill is on, so turning off Class 3B does not remove it. Default: all on. A
-      <b>+2</b> overflow stands in for many subscribed Clicks. Receive <b>scope</b> lives elsewhere
-      (Frame 6) — the pills carry no settings.
-    </div>
-  </section>
-
-  <!-- ============ FRAME 3: The seen-map scrubber ============ -->
-  <section class="frame">
-    <div class="cap">
-      <div class="n">Frame 3</div>
-      <h2>The seen-map scrubber</h2>
-      <p>Single-accent (faint = unseen, filled = seen), spanning the merged timeline and respecting the active pills. Shows the "new" band and the "all caught up" full-fill. <span class="tap-cue">Scrub it; press "mark caught up".</span></p>
-    </div>
-    <div class="phone">
-      <div class="notch"></div>
-      <div class="head"><div class="title">Stream<span class="sub">the seen-map &middot; §15</span></div></div>
-
-      <div class="pillrow">
-        <div class="pill on"><span class="dot"></span>Family</div>
-        <div class="pill on"><span class="dot"></span>Class 3B</div>
-        <div class="pill on"><span class="dot"></span>Soccer</div>
-        <div class="pill more">+2</div>
-      </div>
-
-      <!-- a slimmer collage so the seen-map states are the focus -->
-      <div class="collage" style="bottom:230px;">
-        <div class="cell unseen"><div class="face" style="width:28px;height:28px;left:26px;top:30px;"></div></div>
-        <div class="cell unseen"><div class="face" style="width:24px;height:24px;left:34px;top:24px;"></div></div>
-        <div class="cell unseen"><div class="face" style="width:26px;height:26px;left:30px;top:28px;"></div></div>
-        <div class="cell"><div class="face" style="width:24px;height:24px;left:24px;top:30px;"></div></div>
-        <div class="cell"><div class="face" style="width:22px;height:22px;left:34px;top:26px;"></div></div>
-        <div class="cell"><div class="face" style="width:26px;height:26px;left:28px;top:30px;"></div></div>
-      </div>
-
-      <!-- two seen-map states stacked -->
-      <div class="seenmap" style="bottom:120px;">
-        <div class="axis"><span>earlier</span><span>now</span></div>
-        <div class="track" id="track3" onclick="scrubMap(event,'track3','cu3')" onmousemove="hoverPeek(event,'track3')">
-          <div class="cable"></div>
-          <div class="peek" id="peek3" style="display:none;"></div>
-        </div>
-        <div class="hint">faint stretches on the right are unseen &middot; scrub to them</div>
-      </div>
-
-      <!-- caught-up state -->
-      <div class="seenmap" style="bottom:14px;">
-        <div class="axis"><span>earlier</span><span>now</span></div>
-        <div class="track" id="track3full">
-          <div class="cable"></div>
-        </div>
-        <div class="caughtup show">you're all caught up</div>
-      </div>
-    </div>
-    <div class="ann">
-      The seen-map reuses the <b>DryingLine fit-to-width</b> feel: overlapping cells across the measured
-      width, with a floating <b>peek</b> that lifts under the finger as you scrub (so any photo is findable
-      despite overlap). One calm accent — <b>filled = seen, faint = unseen</b> — never a colour heat-map.
+      Per-photo actions are on the <b>on-screen Action toolbar</b>, tools always visible — <b>not</b> a
+      tucked-away dots / ellipsis menu and <b>not</b> a bespoke tap-in sheet. A <b>single tap selects a photo
+      (binds the pill) without opening it</b>; the loupe is a separate press / pinch-in. It acts on the
+      selected photo and is <b>draggable by its grip, clamped on-screen</b>.
       <ul>
-        <li>The top map shows a mixed state with a faint <b>unseen</b> tail and a band outlined for "new since you last looked".</li>
-        <li>The bottom map is the <b>all-caught-up</b> full-fill — the reward is closure, not engagement (no streaks, no daily nudges).</li>
-        <li>It respects the active pills: turning a pill off drops that Click's photos from the map too.</li>
+        <li><b>Download</b> (into Apple Photos) is a <b>two-tap arm-confirm</b> — the first tap arms (the label reads "confirm?"), the second commits. It <b>crosses the iCloud-leak boundary</b>, so it earns the deliberate confirm. Available on <b>either</b> side. Download is the <b>receive-side verb</b> (it is not renamed to Publish — Publish is the Light Table verb). A Downloaded photo keeps a durable <b>local "Downloaded" glyph</b> on its row, on-device only — never a server signal, never a receipt to the publisher.</li>
+        <li><b>Long-press enters multi-select</b>; a <b>bulk Download</b> fires the <b>same loud confirm</b> as the Light Table's Download-all, so the receive side is never a softer path to the iCloud leak. There is <b>no bulk Retract</b>.</li>
+        <li><b>Retract</b> is <b>outbound-only</b> and also a <b>two-tap arm-confirm</b> — greyed on the Inbound side (an inbound photo is not yours to pull back). It reaches <b>every copy still on the stream within seconds</b>; it <b>cannot</b> reach a copy already Downloaded, nor un-see bytes already on someone's screen (the universal screenshot limit). A saved copy is <b>forward-only</b>, stated plainly — and there is <b>no notification to a prior downloader</b> if you later withdraw (that would need server-visible who-downloaded-what tracking, and is a guilt-trip with no remedy). The forward-only limit is stated up front at the Download arm-confirm and in "what we store".</li>
+        <li><b>Recall while viewing:</b> if the publisher Retracts (or a guardian withdraws) while you have the photo open, the next fetch <b>fails closed</b> and the open photo <b>blanks to a neutral "this photo was pulled back" placeholder</b> (fail loud, never a silent stale clear copy); the row collapses. Recall <b>discovery is pull-only</b> — the client learns on its next re-fetch when the relay denies, never via a targeted push.</li>
+        <li>The same toolbar registers per zoom level (table / loupe), so the verbs follow you as you zoom.</li>
       </ul>
     </div>
   </section>
 
-  <!-- ============ FRAME 4: Edge-handle navigation ============ -->
-  <section class="frame">
-    <div class="cap">
-      <div class="n">Frame 4</div>
-      <h2>Edge-handle navigation</h2>
-      <p>A peer surface to the Camera. Drag the right-edge handle to slide to the Camera. <span class="tap-cue">Press the handle to animate the slide.</span></p>
-    </div>
-    <div class="phone" id="phone4">
-      <div class="notch"></div>
-      <div class="head"><div class="title">Stream<span class="sub">peer to the Camera</span></div></div>
-
-      <div class="pillrow">
-        <div class="pill on"><span class="dot"></span>Family</div>
-        <div class="pill on"><span class="dot"></span>Class 3B</div>
-        <div class="pill on"><span class="dot"></span>Soccer</div>
-        <div class="pill more">+2</div>
-      </div>
-
-      <div class="collage" id="collage4">
-        <div class="cell"><div class="face" style="width:28px;height:28px;left:26px;top:30px;"></div></div>
-        <div class="cell"><div class="face" style="width:24px;height:24px;left:34px;top:24px;"></div></div>
-        <div class="cell"><div class="face" style="width:26px;height:26px;left:30px;top:28px;"></div></div>
-        <div class="cell"><div class="face" style="width:24px;height:24px;left:24px;top:30px;"></div></div>
-        <div class="cell"><div class="face" style="width:22px;height:22px;left:34px;top:26px;"></div></div>
-        <div class="cell"><div class="face" style="width:26px;height:26px;left:28px;top:30px;"></div></div>
-      </div>
-
-      <!-- right-edge: drag toward the Camera -->
-      <div class="edge right" id="edge4" onclick="slideToCamera()" title="Drag toward the Camera">
-        <span class="lbl">to Camera &rarr;</span>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l6 6-6 6"/><path d="M9 6l6 6-6 6" opacity="0.5"/></svg>
-      </div>
-
-      <!-- the Camera sliding in from the right (mockup of the destination) -->
-      <div id="cameraSlide" style="position:absolute; inset:0; z-index:11; transform:translateX(100%); transition:transform .5s cubic-bezier(.4,.1,.2,1); background:linear-gradient(180deg,#0d0f11,#070809); display:flex; flex-direction:column; align-items:center; justify-content:center;">
-        <div style="color:var(--ink-dim); font-size:13px; letter-spacing:0.04em;">CAMERA</div>
-        <div style="margin-top:16px; width:64px; height:64px; border-radius:50%; border:3px solid rgba(255,255,255,0.85);"></div>
-        <div style="margin-top:18px; color:var(--ink-faint); font-size:11px;">left-edge handle here opens the Stream</div>
-        <div class="edge left" style="cursor:pointer;" onclick="slideBackToStream()"><span class="lbl">&larr; Stream</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l-6 6 6 6"/><path d="M15 6l-6 6 6 6" opacity="0.5"/></svg></div>
-      </div>
-    </div>
-    <div class="ann">
-      The Stream is a <b>fixed neighbour</b> of the Camera: Stream on the <b>left</b>, Camera on the
-      <b>right</b>. Drag the <b>right-edge handle</b> to slide across to the Camera. Reciprocally, the
-      Camera carries a <b>left-edge handle</b> to open the Stream (shown on the slid-in panel). A
-      <b>third door</b> into this screen: tapping the Light Table's published collage opens the Stream
-      here too. <b>Default landing side</b> (tunable): cold-open and the Camera edge handle land on
-      <b>Inbound</b>; the Light Table's outbound-only bottom collage lands on <b>Outbound</b>.
-    </div>
-  </section>
-
-  <!-- ============ FRAME 5: Per-photo tap-in (download / retract) ============ -->
+  <!-- ============ FRAME 5: Outbound | Inbound + filter pills ============ -->
   <section class="frame">
     <div class="cap">
       <div class="n">Frame 5</div>
-      <h2>Per-photo tap-in — actions follow direction</h2>
-      <p>Download on either side; <b>Retract only on Outbound</b> (your own shares). An Inbound photo shows Download only. Two states shown. <span class="tap-cue">Tap a thumb in Frame 1, or read both states here.</span></p>
+      <h2>Outbound | Inbound + per-Click filter pills</h2>
+      <p>The Stream holds both sides. Your own sends appear <b>once under Outbound</b>, never echoed back as inbound. Pills filter within the chosen side; a multi-Click photo shows once. <span class="tap-cue">Toggle the side, tap a pill off.</span></p>
     </div>
     <div class="phone">
       <div class="notch"></div>
-      <div class="status">top: inbound photo &middot; bottom: outbound (yours)</div>
+      <div class="head"><div class="title">Stream<span class="sub" id="dirsub5">inbound &middot; showing all 3 Clicks</span></div></div>
 
-      <!-- a dimmed timeline behind -->
-      <div class="collage" style="top:70px; bottom:280px; opacity:0.25;">
-        <div class="cell"><div class="face" style="width:24px;height:24px;left:24px;top:26px;"></div></div>
-        <div class="cell"><div class="face" style="width:22px;height:22px;left:30px;top:24px;"></div></div>
-        <div class="cell"><div class="face" style="width:24px;height:24px;left:26px;top:28px;"></div></div>
-      </div>
-
-      <!-- sheet A: an INBOUND photo (from someone else) -> Download only -->
-      <div class="sheet" style="bottom:312px;">
-        <div class="ph"><div class="face" style="width:46px;height:46px;left:60px;top:48px;"></div><div class="face blur" style="width:34px;height:34px;left:150px;top:84px;"></div></div>
-        <p class="meta"><b>Inbound</b> &middot; Class 3B &middot; <b>2 kept, 1 obscured</b> &middot; shared by another member &middot; 4 days left</p>
-        <div class="row">
-          <div class="btn primary" onclick="this.textContent='Downloaded to Photos';">Download</div>
-          <div class="btn disabled" title="Retract is only for your own outbound shares">Retract</div>
+      <div class="dirtoggle" id="dir5">
+        <div class="seg" data-dir="out" onclick="setDir('5','out')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>Outbound
         </div>
-        <p class="note-inline">Retract is greyed — this is an inbound photo, not yours to pull back. Your looking already fed the seen-map.</p>
+        <div class="seg on" data-dir="in" onclick="setDir('5','in')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12l7 7 7-7"/></svg>Inbound
+        </div>
       </div>
 
-      <!-- sheet B: an OUTBOUND photo (you published) -> Download + Retract -->
-      <div class="sheet" style="bottom:14px;">
-        <div class="ph"><div class="face" style="width:46px;height:46px;left:70px;top:54px;"></div></div>
-        <p class="meta"><b>Outbound</b> &middot; Family &middot; <b>shared by you</b> &middot; 12 days left in the window</p>
-        <div class="row">
-          <div class="btn primary" onclick="this.textContent='Downloaded';">Download</div>
-          <div class="btn ghost" onclick="this.textContent='Retracted';" style="border-color:rgba(255,255,255,0.30);color:#fff;">Retract</div>
-        </div>
-        <p class="note-inline">Retract pulls it back from anyone who hasn't Downloaded it yet; saved copies are forward-only.</p>
+      <div class="pillrow" id="pills5">
+        <div class="pill on" data-click="Family"   onclick="togglePill5(this)"><span class="dot"></span>Family</div>
+        <div class="pill on" data-click="Class 3B" onclick="togglePill5(this)"><span class="dot"></span>Class 3B</div>
+        <div class="pill on" data-click="Soccer"   onclick="togglePill5(this)"><span class="dot"></span>Soccer</div>
+        <div class="pill more" title="More subscribed Clicks">+2</div>
       </div>
+
+      <div class="body">
+        <div class="spine"><div class="track" id="spine5"></div></div>
+        <div class="feed lvl-feed" id="feed5"></div>
+      </div>
+
+      <div class="toast" id="toast5"></div>
     </div>
     <div class="ann">
-      Tap-in on a photo — <b>actions follow direction</b>. <b>Download</b> (into Apple Photos) is available
-      on <b>either</b> side. <b>Retract</b> is shown <b>only on Outbound</b> (photos you published yourself)
-      — greyed on the Inbound sheet (top), active on the Outbound sheet (bottom). Retraction stops serving
-      the photo and pulls it back from anyone who hasn't Downloaded yet; a saved copy is forward-only,
-      stated plainly. Your own looking quietly feeds the seen-map and is <b>never</b> a read-receipt to
-      anyone.
+      The Stream holds <b>both your published (outbound) and received (inbound) photos</b>. The toggle picks
+      the side; your own sends appear <b>once, under Outbound, and are never echoed as inbound</b> (you are
+      the publisher). <b>Download is available on either side; Retract only on outbound.</b>
+      <ul>
+        <li>The <b>filter pills are a pure display filter that acts within the chosen side</b> — one per Click you subscribe to, all on by default, with a <b>+2</b> overflow. Tapping one off just hides that Click's photos on the current side; nothing is unsubscribed.</li>
+        <li>A <b>multi-Click photo shows once</b> and stays visible while <b>any</b> of its pills are on; a <b>+N</b> stands in for many Clicks.</li>
+        <li>Receive <b>scope</b> lives elsewhere (Frame 6) — the pills carry no settings.</li>
+      </ul>
     </div>
   </section>
 
@@ -736,7 +816,7 @@
     <div class="cap">
       <div class="n">Frame 6</div>
       <h2>Click subscription &amp; receive-scope</h2>
-      <p>A separate settings panel, reached from the Click's own surface — NOT from a pill. Off / Just-mine / Everything. <span class="tap-cue">Tap an option.</span></p>
+      <p>A separate settings panel, reached from the Click's own surface — NOT a browse pill. Off / Just-mine / Everything (unchanged). <span class="tap-cue">Tap an option.</span></p>
     </div>
     <div class="phone">
       <div class="notch"></div>
@@ -747,7 +827,7 @@
 
         <div class="opt" id="opt-off" onclick="pickScope('off')">
           <div class="o-top"><span class="o-name">Off</span><span class="o-radio"></span></div>
-          <div class="o-desc">Receive nothing. You still see the count nudge if photos are waiting.</div>
+          <div class="o-desc">Receive nothing from this Click — and no waiting-count, no pill. You turned it off; we stay quiet.</div>
         </div>
 
         <div class="opt sel" id="opt-mine" onclick="pickScope('mine')">
@@ -757,7 +837,7 @@
 
         <div class="opt" id="opt-all" onclick="pickScope('all')">
           <div class="o-top"><span class="o-name">Everything</span><span class="o-radio"></span></div>
-          <div class="o-desc">Every photo in the Click (sharing-off children stay blurred even here).</div>
+          <div class="o-desc">Every photo in the Click (sharing-off children stay obscured even here).</div>
           <div class="o-gate">Gated by Click shape: any member in a symmetric Click; staff / admins only in an asymmetric school Click.</div>
         </div>
 
@@ -770,9 +850,9 @@
     </div>
     <div class="ann">
       Receive-<b>scope</b> lives with the Click subscription, reached from the <b>Click's own surface</b>
-      — never from a pill. <b>Off / Just-mine / Everything</b>, with "Everything" gated by Click shape
-      (any member in a symmetric Click; staff/admins only in an asymmetric school Click — §14). This is
-      <b>durable subscription state</b>, deliberately distinct from the transient filter pills on the
+      — never from a browse pill. <b>Off / Just-mine / Everything</b> (unchanged), with "Everything" gated by
+      Click shape (any member in a symmetric Click; staff / admins only in an asymmetric school Click). This
+      is <b>durable subscription state</b>, deliberately distinct from the transient filter pills on the
       Stream: a pill hides photos from view; the scope decides which photos ever arrive.
     </div>
   </section>
@@ -792,14 +872,25 @@
         <div class="sub">Photos of your child have arrived in the Clicks you belong to.</div>
         <div class="clicks">Class 3B &middot; 11 &nbsp;&bull;&nbsp; Soccer &middot; 5 &nbsp;&bull;&nbsp; Family &middot; 2</div>
         <div class="cta" onclick="this.textContent='Start free 30 days';">Subscribe to receive</div>
-        <div class="honest">No blurred preview, no ransom image. Just an honest count — your free window starts when the first photo lands.</div>
+        <div class="honest">No blurred preview, no ransom image. Just an honest count of the photos that would actually reach you (after your receive-scope, with sharing-off children obscured) — your free 30 days starts the moment the first photo is delivered to your feed.</div>
       </div>
     </div>
     <div class="ann">
       For a user with <b>no active subscription or trial</b>, the Stream is replaced by an <b>honest count
       nudge</b> — "N photos waiting", broken down per Click — and <b>never</b> a blurred teaser of the
-      child (§10, the rejected "ransom image"). The free window is the 30-day-from-first-photo entitlement;
-      the wording stays plain and never overstates.
+      child (the rejected "ransom image").
+      <ul>
+        <li>The waiting count is computed <b>after receive-scope and the sharing-off blur</b> — the honest
+        count of photos that <b>would reach you</b>, never the Click's gross total. A Click set to
+        <b>scope = off</b> shows <b>0 / no pill</b>.</li>
+        <li>The free window is <b>30 days from FIRST DELIVERY</b> — the first photo the app actually fetches
+        to <b>show you</b> in the feed (the first server-authorized ciphertext handover), not a list glance
+        and not a separate "download". "Trial never started" is itself a deliverable state: the first such
+        fetch quietly starts the clock.</li>
+        <li>Entitlement is <b>per-account</b>; a subscription shared via <b>Apple Family Sharing</b> (up to
+        six — one organiser plus up to five others) resolves each covered account to active and outranks a
+        personal trial, so "my trial expired, my partner bought" just works.</li>
+      </ul>
     </div>
   </section>
 
@@ -807,155 +898,403 @@
 
 <footer class="doc">
   Self-contained offline mockup. All CSS and JS inline; no external assets.
-  Depicts decided model items only (<code>docs/myclick-streaming.md</code> §14 receive model,
-  §15 seen-map). The exact gesture physics, collage layout, and per-cell source tag are a UI proposal
-  for design discussion, not yet committed in the spec. Peer to the publish surface in
+  Depicts the decided model: a <b>vertical feed</b> (newest at top; new arrivals are anchor-preserving and
+  never move the viewport), a <b>left-edge coverage heatmap</b> that is a <b>per-photo state projection</b>
+  (inbound = unseen/seen; outbound = soonest-to-expire; the flag travels with the photo and is per-photo,
+  per-recipient, durable, local), <b>seen on a ~400ms / >=50%-in-view dwell</b> (loupe counts immediately),
+  a <b>pinch zoom-out aggregation ladder</b> (feed -> 5-min -> 30-min -> day), zoom-in to a single-photo
+  <b>loupe</b>, the on-screen <b>Action toolbar</b> (FloatingToolPill; single tap selects without opening;
+  Download + Retract, two-tap arm-confirm; Retract outbound-only; long-press multi-select with a bulk
+  Download behind the same loud confirm as the Light Table), a durable <b>local "Downloaded" glyph</b>,
+  <b>recall-while-viewing</b> that blanks the open photo to a "pulled back" placeholder (discovery pull-only),
+  the <b>Outbound | Inbound</b> toggle and per-Click filter pills, and <b>horizontal</b> crossing to the
+  Camera. The seen dwell fraction / duration, bucket sizes, and gesture physics are tunable dials, not yet
+  pinned in the spec. Peer to the publish surface in
   <code>docs/mockups/streaming-lighttable-publish.html</code>.
 </footer>
 
 <script>
-  // ---------- Frame 1: direction toggle + pills (orthogonal) filter the collage ----------
-  // The direction toggle (Outbound | Inbound) picks the side; the pills filter WITHIN it.
-  // Your own published photos (data-dir="out") only ever appear on the Outbound side.
-  let dir1 = 'in';   // default landing side: Inbound when cold / via the camera edge handle (tunable)
+  /* ===========================================================
+     Shared seed data: a day of photos (newest first).
+     t = minutes-since-yesterday-midnight. "today" 14:47 = now.
+     INBOUND photos carry a durable, local `seen` flag — the
+     inbound coverage heatmap is a projection of these, never a
+     region fill. OUTBOUND photos carry `ttl` (minutes left until
+     their relay TTL); the OUTBOUND spine is a time-to-expiry
+     projection (bright = soonest to expire) since everything
+     outbound is trivially seen. `downloaded` is a durable LOCAL
+     mark (on-device only, never a server signal / receipt).
+     =========================================================== */
+  const T = (day,h,m)=> (day==='today'?1440:0) + h*60 + m;
+  function seedPhotos(){
+    return [
+      // today — pool burst (Class 3B), unseen
+      {id:1,  c:'Class 3B', dir:'in',  t:T('today',14,14), seen:false, downloaded:false},
+      {id:2,  c:'Class 3B', dir:'in',  t:T('today',14,13), seen:false, downloaded:false},
+      {id:3,  c:'Class 3B', dir:'in',  t:T('today',14,11), seen:false, downloaded:false},
+      {id:4,  c:'Class 3B', dir:'in',  t:T('today',14,10), seen:false, downloaded:false},
+      {id:5,  c:'Family',   dir:'in',  t:T('today',13,30), seen:false, downloaded:false},
+      {id:6,  c:'Soccer',   dir:'in',  t:T('today',11,5),  seen:true,  downloaded:true},
+      // your own sends (outbound) mid-morning — ttl = minutes to relay expiry
+      {id:7,  c:'Family',   dir:'out', t:T('today',10,1),  seen:true,  ttl:180},
+      {id:8,  c:'Family',   dir:'out', t:T('today',10,0),  seen:true,  ttl:240},
+      // warm-up burst (Class 3B)
+      {id:9,  c:'Class 3B', dir:'in',  t:T('today',9,8),   seen:true,  downloaded:false},
+      {id:10, c:'Class 3B', dir:'in',  t:T('today',9,6),   seen:true,  downloaded:false},
+      {id:11, c:'Class 3B', dir:'in',  t:T('today',9,4),   seen:true,  downloaded:true},
+      {id:12, c:'Class 3B', dir:'in',  t:T('today',9,2),   seen:true,  downloaded:false},
+      {id:13, c:'Class 3B', dir:'in',  t:T('today',9,0),   seen:true,  downloaded:false},
+      // yesterday — party (Family + Class 3B)
+      {id:14, c:'Family',   dir:'in',  t:T('yest',17,10),  seen:true,  downloaded:false},
+      {id:15, c:'Class 3B', dir:'in',  t:T('yest',17,8),   seen:true,  downloaded:false},
+      {id:16, c:'Family',   dir:'in',  t:T('yest',16,55),  seen:true,  downloaded:false},
+      {id:17, c:'Soccer',   dir:'out', t:T('yest',16,42),  seen:true,  ttl:60},
+      {id:18, c:'Family',   dir:'in',  t:T('yest',16,30),  seen:true,  downloaded:true},
+      {id:19, c:'Soccer',   dir:'in',  t:T('yest',8,0),    seen:true,  downloaded:false},
+    ];
+  }
+  const GRADS=[['#2b3036','#15181c'],['#332b30','#1a1518'],['#2b332e','#161c19'],
+    ['#302e36','#181722'],['#33302b','#1a1815'],['#2b3036','#15181c']];
+
+  function fmt(t){ let mm=t%1440,h=Math.floor(mm/60),m=mm%60,ap=h>=12?'pm':'am',hh=((h+11)%12)+1; return hh+':'+String(m).padStart(2,'0')+ap; }
+  function dayOf(t){ return t>=1440?'Today':'Yesterday'; }
+
+  /* ---- per-frame controller (each phone has its own feed + spine + toolbar) ---- */
+  function Frame(n, opts){
+    const F = {
+      n, photos: seedPhotos(), dir: (opts&&opts.dir)||'in', level:'feed',
+      hidden:{}, sel:null, armed:null, armTimer:null,
+      feed: document.getElementById('feed'+n),
+      spine: document.getElementById('spine'+n),
+      ctx: document.getElementById('ctx'+n),
+      dl: document.getElementById('dl'+n),
+      rt: document.getElementById('rt'+n),
+    };
+    return F;
+  }
+
+  function visible(F){
+    return F.photos.filter(p=>p.dir===F.dir).filter(p=>!F.hidden[p.c]).sort((a,b)=>b.t-a.t);
+  }
+
+  const BUCKET = {feed:0, '5min':5, '30min':30, day:1440};
+
+  function photoEl(F, p, big){
+    const el=document.createElement('div'); el.className='ph'+(p.id===F.sel?' sel':''); el.dataset.id=p.id;
+    const [a,b]=GRADS[(p.id-1)%GRADS.length];
+    let faces='';
+    if(F.level==='feed'||F.level==='5min'){
+      const cnt=1+(p.id%3);
+      for(let f=0;f<cnt;f++){ const sz=(big?30:16)+f*4, l=18+f*22, t=28+(f%2)*12, bl=(f===cnt-1&&cnt>1)?' blur':'';
+        faces+=`<div class="face${bl}" style="width:${sz}px;height:${sz}px;left:${l}%;top:${t}%"></div>`; }
+    }
+    el.style.background='';
+    const dlGlyph = (p.dir==='in' && p.downloaded)
+      ? '<div class="dlmark"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M5 21h14"/></svg>Saved</div>' : '';
+    el.innerHTML=`
+      <div class="img" style="position:absolute;inset:0;background:linear-gradient(155deg,${a},${b})">${faces}</div>
+      ${(p.dir==='in' && !p.seen)?'<div class="unseen"></div>':''}
+      ${p.dir==='out'?'<div class="yours">YOURS</div>':''}
+      ${dlGlyph}
+      <div class="meta"><span class="clk">${p.c}</span><span>${fmt(p.t)} &middot; ${dayOf(p.t)}</span></div>`;
+    el.addEventListener('click',e=>{ e.stopPropagation(); selectPhoto(F, p.id); });
+    return el;
+  }
+
+  function render(F){
+    F.feed.className='feed lvl-'+F.level;
+    F.feed.innerHTML='';
+    const items=visible(F);
+    if(F.level==='feed'){
+      let lastDay=null;
+      items.forEach(p=>{
+        const d=dayOf(p.t);
+        if(d!==lastDay){ lastDay=d; const dd=document.createElement('div'); dd.className='daydiv'; dd.textContent=d; F.feed.appendChild(dd); }
+        F.feed.appendChild(photoEl(F,p,true));
+      });
+      maybeCaughtUp(F, items);
+    } else {
+      const size=BUCKET[F.level]; const groups=new Map();
+      items.forEach(p=>{ const k=Math.floor(p.t/size); if(!groups.has(k)) groups.set(k,[]); groups.get(k).push(p); });
+      [...groups.keys()].sort((a,b)=>b-a).forEach(k=>{
+        const arr=groups.get(k).sort((a,b)=>a.t-b.t);  // earliest left -> latest right
+        const cl=document.createElement('div'); cl.className='cluster';
+        const lab=document.createElement('div'); lab.className='clabel';
+        const span = F.level==='day' ? dayOf(arr[0].t)
+                   : (arr.length>1 ? fmt(arr[0].t)+'&ndash;'+fmt(arr[arr.length-1].t) : fmt(arr[0].t));
+        lab.innerHTML='<b>'+span+'</b><span>'+arr.length+(arr.length>1?' photos':' photo')+'</span>';
+        cl.appendChild(lab);
+        const row=document.createElement('div'); row.className='row';
+        const cap = F.level==='5min'?4 : F.level==='30min'?5 : 7;
+        arr.slice(0,cap).forEach(p=>row.appendChild(photoEl(F,p,false)));
+        if(arr.length>cap){ const o=document.createElement('div'); o.className='ovf'; o.textContent='+'+(arr.length-cap);
+          o.onclick=()=>{ const order=['feed','5min','30min','day']; setLvlOn(F, order[Math.max(0,order.indexOf(F.level)-1)]); }; row.appendChild(o); }
+        cl.appendChild(row); F.feed.appendChild(cl);
+      });
+    }
+    wireSeen(F);
+    renderSpine(F);
+    renderToolbar(F);
+  }
+
+  /* "Caught up" is computed over the currently VISIBLE set (active side
+     intersected with the on pills). When you are caught up in view while
+     unseen inbound photos wait under an OFF pill, say so honestly:
+     "All caught up here — N more under hidden Clicks." No streak, no nudge. */
+  function maybeCaughtUp(F, items){
+    F.feed.querySelector('.caughtup')?.remove();
+    if(F.dir!=='in') return;                                 // outbound is trivially seen
+    const unseenVisible = items.some(p=>!p.seen);
+    if(unseenVisible) return;                                // not caught up yet
+    // unseen inbound photos hidden under an OFF pill (NOT in the visible set)
+    const hidden = F.photos.filter(p=>p.dir==='in' && F.hidden[p.c] && !p.seen).length;
+    const el=document.createElement('div'); el.className='caughtup';
+    el.innerHTML = hidden>0
+      ? '<span class="ttl">All caught up here</span><span class="more">'+hidden+' more under hidden Clicks</span>'
+      : '<span class="ttl">All caught up</span>';
+    F.feed.appendChild(el);
+  }
+
+  /* the left-edge coverage heatmap = a PROJECTION of each visible photo's
+     flag at its CURRENT position on the bar (NOT a region fill).
+     INBOUND: bright = unseen, dim = seen.
+     OUTBOUND: bright = soonest to its relay TTL, dim = furthest off
+     (everything outbound is trivially seen, so "seen" carries no signal). */
+  function spineHot(F, p){
+    if(F.dir==='out'){
+      // soonest-to-expire is bright; threshold is a tunable display dial
+      return (p.ttl!=null) && p.ttl <= 120;
+    }
+    return !p.seen;                                          // inbound: unseen is bright
+  }
+  function renderSpine(F){
+    const track=F.spine; track.innerHTML='';
+    const H=track.clientHeight || 480;
+    const fr=F.feed.getBoundingClientRect();
+    const sh=F.feed.scrollHeight || 1;
+    const els=[...F.feed.querySelectorAll('.ph')];
+    const map=new Map(F.photos.map(p=>[p.id,p]));
+    const pts=els.map(el=>{
+      const off=el.getBoundingClientRect().top - fr.top + F.feed.scrollTop;
+      return {y:Math.max(0,Math.min(H,(off/sh)*H)), p:map.get(+el.dataset.id)};
+    }).filter(x=>x.p);
+    let lastDay=null;
+    pts.forEach((pt,i)=>{
+      const nextY = i+1<pts.length ? pts[i+1].y : H;
+      const seg=document.createElement('div');
+      seg.className='seg '+(spineHot(F,pt.p)?'hot':'cool');   // inbound: bright=unseen / outbound: bright=soonest-to-expire
+      seg.style.top=pt.y+'px'; seg.style.height=Math.max(3,(nextY-pt.y)-1)+'px';
+      track.appendChild(seg);
+      const d=dayOf(pt.p.t);
+      if(d!==lastDay){ lastDay=d;
+        const tk=document.createElement('div'); tk.className='tick'; tk.style.top=pt.y+'px'; track.appendChild(tk);
+        const lb=document.createElement('div'); lb.className='lbl'; lb.style.top=(pt.y+7)+'px'; lb.textContent=d; track.appendChild(lb);
+      }
+    });
+    // scrubber handle = current viewport on the spine
+    const view=F.feed.clientHeight || H;
+    const hH=Math.max(26,(view/sh)*H);
+    const maxScroll=Math.max(1, sh-view);
+    const handle=document.createElement('div'); handle.className='handle';
+    handle.style.height=hH+'px'; handle.style.top=((F.feed.scrollTop/maxScroll)*(H-hH))+'px';
+    wireHandle(F, handle, H, hH, maxScroll);
+    track.appendChild(handle);
+  }
+  function wireHandle(F, handle, H, hH, maxScroll){
+    handle.addEventListener('pointerdown',e=>{
+      e.preventDefault(); handle.setPointerCapture(e.pointerId);
+      const r=F.spine.getBoundingClientRect();
+      const move=ev=>{ let y=Math.max(0,Math.min(H-hH, ev.clientY-r.top-hH/2)); F.feed.scrollTop=(y/(H-hH))*maxScroll; };
+      const up=()=>{ window.removeEventListener('pointermove',move); window.removeEventListener('pointerup',up); };
+      window.addEventListener('pointermove',move); window.addEventListener('pointerup',up);
+    });
+  }
+
+  /* "Seen" rule (tunable dials, streaming §18):
+     a photo must sit >=50% in the viewport for a CONTINUOUS ~400ms
+     DWELL — not any-pixel, not scroll-stop alone. Opening the loupe
+     counts as seen immediately (handled at loupe-open). The flag is
+     per-photo and travels with the photo; the heatmap then cools
+     where that photo currently sits. Outbound photos are trivially
+     seen, so the dwell rule only matters on inbound. */
+  const SEEN_RATIO = 0.50;   // tunable dial
+  const SEEN_DWELL = 400;    // ms, tunable dial
+  function markSeen(F, p, el){
+    if(!p || p.seen || p.dir!=='in') return;
+    p.seen=true; el.querySelector('.unseen')?.remove(); renderSpine(F);
+    if(F.level==='feed') maybeCaughtUp(F, visible(F));       // re-evaluate the honest caught-up footer
+  }
+  function wireSeen(F){
+    if(F.io) F.io.disconnect();
+    F.dwell = F.dwell || {};
+    F.io=new IntersectionObserver(ents=>{
+      ents.forEach(en=>{
+        const id=+en.target.dataset.id;
+        const meets = en.isIntersecting && en.intersectionRatio>=SEEN_RATIO;
+        if(meets){
+          if(!F.dwell[id]) F.dwell[id]=setTimeout(()=>{        // continuous-dwell timer
+            const p=F.photos.find(x=>x.id===id); markSeen(F,p,en.target); delete F.dwell[id];
+          }, SEEN_DWELL);
+        } else if(F.dwell[id]){ clearTimeout(F.dwell[id]); delete F.dwell[id]; }  // left view before dwell elapsed
+      });
+    }, {root:F.feed, threshold:[0,SEEN_RATIO,1]});
+    F.feed.querySelectorAll('.ph').forEach(el=>F.io.observe(el));
+  }
+
+  /* ---- selection + the floating Action toolbar (two-tap arm-confirm) ---- */
+  function selectPhoto(F, id){ F.sel=id; clearArm(F); [...F.feed.querySelectorAll('.ph')].forEach(el=>el.classList.toggle('sel',+el.dataset.id===id));
+    const p=F.photos.find(x=>x.id===id); renderToolbar(F); toast(F,'Selected <b>'+p.c+'</b> &middot; '+fmt(p.t)); }
+  function renderToolbar(F){
+    const p=F.photos.find(x=>x.id===F.sel);
+    if(!p){ F.ctx.textContent='select a photo'; F.ctx.classList.add('none'); F.dl.classList.add('dim'); F.rt.classList.add('dim'); return; }
+    F.ctx.textContent=p.c+' &middot; '+fmt(p.t); F.ctx.classList.remove('none');
+    F.dl.classList.remove('dim');
+    F.rt.classList.toggle('dim', p.dir!=='out');   // Retract is outbound-only
+  }
+  function lblOf(id){ return id.startsWith('dl')?'Download':'Retract'; }
+  function clearArm(F){ F.armed=null; clearTimeout(F.armTimer);
+    [F.dl,F.rt].forEach(b=>{ b.classList.remove('armed'); b.querySelector('.lbl').textContent=lblOf(b.id); }); }
+  function armBtn(e, a, n){
+    e.stopPropagation(); const F=FRAMES[n];
+    const p=F.photos.find(x=>x.id===F.sel);
+    if(!p){ toast(F,'Tap a photo first'); return; }
+    const btn=e.currentTarget;
+    if(btn.classList.contains('dim')){ if(a==='rt') toast(F,'Retract is outbound-only'); return; }
+    if(F.armed!==a){ clearArm(F); F.armed=a; btn.classList.add('armed'); btn.querySelector('.lbl').textContent='confirm?'; F.armTimer=setTimeout(()=>clearArm(F),2600); return; }
+    clearArm(F);
+    if(a==='dl'){
+      // durable LOCAL "Downloaded" mark (on-device only; never a server signal/receipt)
+      if(p.dir==='in') p.downloaded=true;
+      toast(F,'Downloaded <b>'+p.c+'</b> to Photos &middot; saved-mark stays on the row');
+      render(F);
+    }
+    else { F.photos=F.photos.filter(x=>x.id!==p.id); F.sel=null; toast(F,'Retracted your <b>'+p.c+'</b> photo'); render(F); }
+  }
+
+  /* drag the grip to free-float the toolbar (clamped on-screen) */
+  function wireGrip(n){
+    const grip=document.getElementById('grip'+n), bar=document.getElementById('abar'+n);
+    if(!grip||!bar) return;
+    const scr=bar.closest('.phone');
+    grip.addEventListener('pointerdown',e=>{
+      e.preventDefault(); grip.setPointerCapture(e.pointerId);
+      const sr=scr.getBoundingClientRect(), br=bar.getBoundingClientRect();
+      const offX=e.clientX-br.left, offY=e.clientY-br.top; bar.style.transform='none';
+      const move=ev=>{ let x=Math.max(6,Math.min(sr.width-br.width-6, ev.clientX-sr.left-offX));
+        let y=Math.max(48,Math.min(sr.height-br.height-6, ev.clientY-sr.top-offY));
+        bar.style.left=x+'px'; bar.style.top=y+'px'; bar.style.bottom='auto'; };
+      const up=()=>{ window.removeEventListener('pointermove',move); window.removeEventListener('pointerup',up); };
+      window.addEventListener('pointermove',move); window.addEventListener('pointerup',up);
+    });
+  }
+
+  /* ---- toasts ---- */
+  function toast(F, html){ const el=document.getElementById('toast'+F.n); if(!el) return; el.innerHTML=html; el.classList.add('show');
+    clearTimeout(F.toastTimer); F.toastTimer=setTimeout(()=>el.classList.remove('show'),1700); }
+
+  /* ===========================================================
+     Wire the frames
+     =========================================================== */
+  const FRAMES={};
+
+  // Frame 1 — at rest (inbound)
+  FRAMES['1']=Frame('1',{dir:'in'});
+  // Frame 2 — zoom ladder (own controller, level stepper)
+  FRAMES['2']=Frame('2',{dir:'in'});
+  // Frame 3 — loupe
+  FRAMES['3']=Frame('3',{dir:'in'});
+  // Frame 4 — toolbar (outbound default to show Retract active)
+  FRAMES['4']=Frame('4',{dir:'out'});
+  // Frame 5 — toggle + pills (inbound)
+  FRAMES['5']=Frame('5',{dir:'in'});
 
   function setDir(n, dir){
-    if(n==='1') dir1 = dir;
-    const toggle = document.getElementById('dir'+n);
-    if(toggle){
-      toggle.querySelectorAll('.seg').forEach(s=>s.classList.toggle('on', s.dataset.dir===dir));
-    }
-    const sub = document.getElementById('dirsub'+n);
+    const F=FRAMES[n]; if(!F) return;
+    F.dir=dir; F.sel=null; clearArm(F);
+    const toggle=document.getElementById('dir'+n);
+    if(toggle) toggle.querySelectorAll('.seg').forEach(s=>s.classList.toggle('on', s.dataset.dir===dir));
+    const sub=document.getElementById('dirsub'+n);
     if(sub){
-      sub.textContent = (dir==='out')
-        ? 'outbound · photos you published · newest first'
-        : 'inbound · across your Clicks · newest first';
+      if(n==='5'){ sub.textContent = dir==='out'?'outbound &middot; photos you published':'inbound &middot; showing all 3 Clicks'; }
+      else sub.innerHTML = dir==='out' ? 'outbound &middot; photos you published &middot; newest first'
+                                       : 'inbound &middot; across your Clicks &middot; newest first';
     }
-    applyFilter('collage'+n);
-    rebuildMap('track'+n, 'cu'+n);
+    render(F);
   }
 
-  function togglePill(el, click){
-    const on = el.classList.toggle('on');
-    el.classList.toggle('off', !on);
-    applyFilter('collage1');
-    rebuildMap('track1','cu1');
-  }
-  function applyFilter(collageId){
-    const phone = document.getElementById(collageId).closest('.phone');
-    const onClicks = [...phone.querySelectorAll('.pill.on')].map(p=>p.dataset.click).filter(Boolean);
-    const dir = (collageId==='collage1') ? dir1 : null;
-    document.querySelectorAll('#'+collageId+' .cell, #'+collageId+' .newdiv').forEach(cell=>{
-      // direction first: hide anything not on the selected side
-      const dok = !dir || !cell.dataset.dir || cell.dataset.dir===dir;
-      // then per-Click pill filter (cells only)
-      const c = cell.dataset.click;
-      const cok = !c || onClicks.includes(c);
-      const show = dok && cok;
-      cell.classList.toggle('hidden', !show);
-    });
+  // Frame 2 zoom-level stepper
+  function setLevel(lvl){ setLvlOn(FRAMES['2'], lvl); }
+  function setLvlOn(F, lvl){
+    F.level=lvl;
+    const row=document.getElementById('lvlrow2');
+    if(row) row.querySelectorAll('.seg').forEach(s=>s.classList.toggle('on', s.dataset.lvl===lvl));
+    const sub=document.getElementById('lvlsub2');
+    if(sub){ sub.textContent = {feed:'feed &middot; the actual photos &middot; ~a moment at a time',
+      '5min':'5-min moments &middot; same-window photos side by side',
+      '30min':'30-min sessions &middot; the spine starts navigating',
+      day:'by day &middot; tiny thumbs &middot; steer by time'}[lvl]; sub.innerHTML=sub.textContent; }
+    render(F);
+    toast(F, lvl==='feed'?'Feed — the actual photos':'Zoomed out &middot; grouped by '+lvl);
   }
 
-  // ---------- Frame 2: a photo in MULTIPLE Clicks stays if ANY pill on ----------
-  function togglePill2(el, click){
-    const on = el.classList.toggle('on');
-    el.classList.toggle('off', !on);
-    const phone = el.closest('.phone');
-    const onClicks = [...phone.querySelectorAll('.pill.on')].map(p=>p.dataset.click).filter(Boolean);
-    let shown = 0;
-    document.querySelectorAll('#collage2 .cell').forEach(cell=>{
-      const clicks = (cell.dataset.clicks||'').split(',').filter(Boolean);
-      const show = clicks.length===0 || clicks.some(c=>onClicks.includes(c));
-      cell.classList.toggle('hidden', !show);
-      if(show) shown++;
-    });
-    document.getElementById('filtstat2').textContent =
-      onClicks.length===3 ? 'inbound · showing all 3 Clicks'
-                          : 'inbound · showing '+onClicks.length+' of 3 Clicks · '+shown+' photos';
+  // Frame 1/4 pills
+  function togglePill1(el){ togglePill(FRAMES['1'], el); }
+  function togglePill5(el){
+    const F=FRAMES['5']; togglePill(F, el);
+    const on=[...document.querySelectorAll('#pills5 .pill')].filter(p=>p.classList.contains('on')).length;
+    const sub=document.getElementById('dirsub5');
+    if(sub) sub.innerHTML = (F.dir==='out'?'outbound':'inbound')+' &middot; '+(on===3?'showing all 3 Clicks':'showing '+on+' of 3 Clicks');
+  }
+  function togglePill(F, el){
+    const on=el.classList.toggle('on'); el.classList.toggle('off', !on);
+    F.hidden[el.dataset.click]=!on;
+    F.sel=null; clearArm(F); render(F);
   }
 
-  // ---------- the seen-map (DryingLine fit-to-width feel) ----------
-  // Build a row of overlapping segs; "seen" toward the left, "unseen" tail on the right,
-  // and a "new since you last looked" band marked near the right.
-  function buildMap(trackId, seenCount, total, newFrom){
-    const track = document.getElementById(trackId);
-    [...track.querySelectorAll('.seg')].forEach(s=>s.remove());
-    const peek = track.querySelector('.peek');
-    const w = track.clientWidth || 250;
-    const inset = 14, segW = 18;
-    const span = w - inset*2;
-    const pitch = total>1 ? span/(total-1) : 0;   // centre-to-centre; overlaps as total grows (DryingLine)
-    for(let i=0;i<total;i++){
-      const seg = document.createElement('div');
-      seg.className = 'seg' + (i<seenCount?' seen':'') + (newFrom!=null && i>=newFrom?' newband':'');
-      const cx = inset + i*pitch;
-      seg.style.left = (cx - segW/2) + 'px';
-      seg.style.zIndex = i;
-      track.appendChild(seg);
-    }
-    if(peek) track.appendChild(peek);
+  // Frame 3 loupe
+  function closeLoupe(){
+    document.getElementById('loupe3').classList.remove('show');
+    // reset the recall demo state
+    document.getElementById('lp-img3').style.display='';
+    document.getElementById('lp-pulled3').style.display='none';
   }
-  function rebuildMap(trackId, cuId){
-    // recompute seen count from how much the user has "looked at" (we just keep a stored fraction)
-    const t = document.getElementById(trackId);
-    const seen = parseInt(t.dataset.seen||'7',10);
-    const total = parseInt(t.dataset.total||'14',10);
-    const newFrom = t.dataset.newfrom!=null ? parseInt(t.dataset.newfrom,10) : null;
-    buildMap(trackId, seen, total, newFrom);
-    if(cuId) document.getElementById(cuId).classList.toggle('show', seen>=total);
-  }
-  // scrubbing fills more of the map (your looking quietly feeds it) and floats the peek
-  function scrubMap(ev, trackId, cuId){
-    const t = document.getElementById(trackId);
-    const rect = t.getBoundingClientRect();
-    const frac = Math.max(0, Math.min(1, (ev.clientX-rect.left)/rect.width));
-    const total = parseInt(t.dataset.total||'14',10);
-    const idx = Math.round(frac*(total-1));
-    // looking at a photo marks everything up to it as seen
-    const cur = parseInt(t.dataset.seen||'7',10);
-    t.dataset.seen = Math.max(cur, idx+1);
-    rebuildMap(trackId, cuId);
-  }
-  function hoverPeek(ev, trackId){
-    const t = document.getElementById(trackId);
-    const peek = t.querySelector('.peek');
-    if(!peek) return;
-    const rect = t.getBoundingClientRect();
-    peek.style.display='block';
-    peek.style.left = (ev.clientX-rect.left)+'px';
+  // recall-while-viewing: discovery is PULL-ONLY — the open photo blanks on
+  // the next (failed-closed) fetch to a neutral "pulled back" placeholder,
+  // never a silent stale clear copy. (No targeted push.)
+  function simulateRecall(){
+    document.getElementById('lp-img3').style.display='none';
+    document.getElementById('lp-pulled3').style.display='flex';
+    toast(FRAMES['3'],'Publisher retracted &middot; next fetch failed closed');
   }
 
-  // ---------- Frame 4: slide to the Camera ----------
-  function slideToCamera(){ document.getElementById('cameraSlide').style.transform='translateX(0)'; }
-  function slideBackToStream(){ document.getElementById('cameraSlide').style.transform='translateX(100%)'; }
+  // receive-scope
+  function pickScope(which){ ['off','mine','all'].forEach(k=>document.getElementById('opt-'+k).classList.toggle('sel', k===which)); }
 
-  // ---------- Frame 6: receive-scope ----------
-  function pickScope(which){
-    ['off','mine','all'].forEach(k=>document.getElementById('opt-'+k).classList.toggle('sel', k===which));
-  }
+  /* ---- boot ---- */
+  ['1','2','3','4','5'].forEach(n=>{
+    const F=FRAMES[n];
+    render(F);
+    F.feed.addEventListener('scroll',()=>renderSpine(F), {passive:true});
+    wireGrip(n);
+    const scr=F.feed.closest('.phone');
+    if(scr) scr.addEventListener('click',e=>{ if(!e.target.closest('.actionbar,.ph,.spine')) clearArm(F); });
+  });
 
-  // ---------- placeholder tap-in (Frame 1 cells point here for narration) ----------
-  function openTapIn(mine){
-    // Light affordance only — the full tap-in is shown statically in Frame 5.
-    // (No modal here to keep Frame 1 readable; Frame 5 is the canonical tap-in.)
-  }
-
-  // ---------- init the maps with data ----------
-  (function init(){
-    const t1 = document.getElementById('track1');
-    t1.dataset.seen='6'; t1.dataset.total='15'; t1.dataset.newfrom='12';
-    rebuildMap('track1','cu1');
-
-    const t3 = document.getElementById('track3');
-    t3.dataset.seen='8'; t3.dataset.total='16'; t3.dataset.newfrom='13';
-    rebuildMap('track3', null);
-
-    const t3f = document.getElementById('track3full');
-    t3f.dataset.seen='16'; t3f.dataset.total='16';
-    buildMap('track3full', 16, 16, null);
-
-    applyFilter('collage1');
+  // Frame 3: this frame demonstrates the LOUPE — here a tap opens it (the
+  // loupe is the "press / pinch-in" gesture in the real model; the plain
+  // single-tap-selects-without-opening behaviour is shown in Frames 1/4/5).
+  // Opening the loupe counts the photo as SEEN immediately.
+  (function(){
+    const F=FRAMES['3'];
+    F.feed.addEventListener('click',e=>{ const ph=e.target.closest('.ph'); if(ph){
+      const p=F.photos.find(x=>x.id===+ph.dataset.id);
+      selectPhoto(F,+ph.dataset.id);
+      markSeen(F, p, ph);                                   // loupe-open = seen immediately
+      document.getElementById('loupe3').classList.add('show');
+    } });
   })();
+
+  window.addEventListener('resize',()=>['1','2','3','4','5'].forEach(n=>renderSpine(FRAMES[n])));
 </script>
 </body>
 </html>
