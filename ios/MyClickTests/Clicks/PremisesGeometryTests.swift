@@ -109,4 +109,28 @@ final class PremisesGeometryTests: XCTestCase {
         XCTAssertEqual(PremisesGeometry.centroid(of: moved), at(3, 0),
                        "the centre move-handle anchor follows the translated boundary")
     }
+
+    // MARK: - Bounding box (reset-zoom — frame the polygon)
+
+    func test_boundingBox_centresOnTheBox_andPadsTheSpan() {
+        let verts = [at(0, 0), at(4, 0), at(4, 2), at(0, 2)]
+        let box = PremisesGeometry.boundingBox(of: verts)!
+        // The centre is the box centre; the span is the extent padded by 60% so the shape doesn't touch
+        // the map edges (the reset-zoom framing).
+        XCTAssertEqual(box.centre, at(2, 1))
+        XCTAssertEqual(box.spanLongitude, 4 * 1.6, accuracy: 1e-9)
+        XCTAssertEqual(box.spanLatitude, 2 * 1.6, accuracy: 1e-9)
+    }
+
+    func test_boundingBox_degenerateBox_getsAFloorSpan_notZero() {
+        // A single repeated point has zero extent — the reset-zoom must not zoom to an infinite point.
+        let box = PremisesGeometry.boundingBox(of: [at(5, 5), at(5, 5)])!
+        XCTAssertEqual(box.centre, at(5, 5))
+        XCTAssertGreaterThan(box.spanLongitude, 0)
+        XCTAssertGreaterThan(box.spanLatitude, 0)
+    }
+
+    func test_boundingBox_emptyVertices_isNil() {
+        XCTAssertNil(PremisesGeometry.boundingBox(of: []))
+    }
 }
