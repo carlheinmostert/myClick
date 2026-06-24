@@ -31,31 +31,105 @@ extension Color {
 /// the value. DO NOT reintroduce as a UI colour.
 let brandAccentUIColor = UIColor(red: 1.0, green: 107.0 / 255.0, blue: 53.0 / 255.0, alpha: 1.0)
 
-// MARK: - Translucent card surface (Light Table glass, on a pale backdrop)
+// MARK: - Dark-glass card surface (the Light Table aesthetic, app-wide)
+
+/// The soft DARK gradient backdrop the dark-glass cards float over. A multi-stop charcoal/slate ground with
+/// a barely-there warm-then-cool tint top-to-bottom — the same calm, always-dark ground the Light Table
+/// floats its photo film over, so Settings, Clicks, the roster, premises and the hub read as the same
+/// frosted glass. Deliberately low-contrast and hueless-feeling (the tint is a few points of warmth, not a
+/// colour): the glass and the hairlines carry the card shape, never a colour (house rule). Always dark,
+/// regardless of system light/dark appearance — the Light Table is always dark, and these match it.
+struct DarkGlassBackdrop: View {
+    /// The navigation-bar tint that matches the top of the backdrop gradient — a deep charcoal so the bar
+    /// blends into the dark plate rather than reading as a separate light strip. Used by
+    /// `translucentCardList`'s `.toolbarBackground`.
+    static let barTint = Color(red: 0.10, green: 0.10, blue: 0.12)
+
+    var body: some View {
+        ZStack {
+            // Base wash: deep charcoal top, slightly lifted slate at the bottom, so the surface reads as a
+            // softly-lit dark plate rather than flat black.
+            LinearGradient(
+                stops: [
+                    .init(color: Color(red: 0.07, green: 0.07, blue: 0.09), location: 0.0),
+                    .init(color: Color(red: 0.10, green: 0.10, blue: 0.13), location: 0.5),
+                    .init(color: Color(red: 0.15, green: 0.155, blue: 0.185), location: 1.0),
+                ],
+                startPoint: .top, endPoint: .bottom)
+
+            // Two soft radial GLOWS — the bit that makes the frost read as glass. A frosted material only
+            // looks like glass when there's something luminous beneath it to scatter; on a flat dark ground
+            // `.ultraThinMaterial` vanishes. These low-opacity orbs (a warm one top-left, a cool one
+            // bottom-right) give the glass a gentle bloom to refract, so each card visibly frosts the
+            // backdrop. Kept faint + warm/cool, not saturated — depth, never "a colour" (house rule).
+            RadialGradient(
+                colors: [Color(red: 0.42, green: 0.36, blue: 0.30).opacity(0.34), .clear],
+                center: UnitPoint(x: 0.16, y: 0.10), startRadius: 4, endRadius: 360)
+            RadialGradient(
+                colors: [Color(red: 0.26, green: 0.32, blue: 0.42).opacity(0.32), .clear],
+                center: UnitPoint(x: 0.9, y: 0.92), startRadius: 4, endRadius: 420)
+        }
+        .ignoresSafeArea()
+    }
+}
 
 extension View {
-    /// The app's standard TRANSLUCENT CARD surface for a `List` / `Form`, so Settings, Clicks, the roster,
+    /// The app's standard DARK-GLASS CARD surface for a `List` / `Form`, so Settings, Clicks, the roster,
     /// premises and the hub read as the same frosted glass the Light Table floats over its photo film —
-    /// "kind of pretty" (Carl). Three parts:
+    /// "kind of pretty" (Carl). Four parts:
     ///
     ///   1. `.scrollContentBackground(.hidden)` drops the List's own OPAQUE system-grouped fill, so the
     ///      material below can actually frost instead of being painted over.
-    ///   2. A pale neutral backdrop (`Color(.systemGroupedBackground)`, full-bleed) sits behind the whole
-    ///      list — the same calm ground the system uses, in both light and dark mode, so the glass has
-    ///      something to read against.
-    ///   3. `.listRowBackground(.regularMaterial)` frosts every row as a glass card.
+    ///   2. A soft DARK gradient backdrop (`DarkGlassBackdrop`, full-bleed) sits behind the whole list, so
+    ///      the glass has a dark ground to read against — the same calm dark plate the Light Table uses.
+    ///   3. Every row is backed by `.ultraThinMaterial` with a 1px light hairline, so the dark backdrop
+    ///      shows through as a FROSTED GLASS card with a clean glass edge.
+    ///   4. `.environment(\.colorScheme, .dark)` forces these screens dark regardless of the system
+    ///      appearance — so (a) the system materials frost to DARK glass and (b) every `.primary` /
+    ///      `.secondary` label, toggle, menu and inline affordance (the eye, the share icon, the dashed
+    ///      "Your name" underline, the owed-approvals badge) flips to a LIGHT foreground automatically,
+    ///      legible on the dark glass. The Light Table is always dark; these cards match it.
     ///
-    /// Why `.regularMaterial`, not the Light Table's `.ultraThinMaterial`: the Light Table glass floats over
-    /// a DARK photo, where ultra-thin reads as clean glass. These cards sit on a LIGHT neutral ground, where
-    /// ultra-thin nearly vanishes (a barely-there tint) and thick reads opaque. `.regularMaterial` is the
-    /// one that reads as translucent-but-legible glass on a pale backdrop — and it stays legible in dark
-    /// mode, where the system flips it to a dark frosted glass automatically. Monochrome throughout: no hue,
-    /// no colour-coding — the translucency and the system separators carry the card shape (house rule).
+    /// Why `.ultraThinMaterial`, like the Light Table: on a DARK ground ultra-thin reads as clean,
+    /// genuinely-translucent glass (the backdrop's gradient and tint show through), where thicker materials
+    /// creep toward opaque. The previous attempt used `.regularMaterial` on a PALE backdrop, which read as a
+    /// solid white card — the exact failure this replaces. Monochrome throughout: no hue, no colour-coding —
+    /// the translucency and the hairlines carry the card shape (house rule).
     func translucentCardList() -> some View {
         self
             .scrollContentBackground(.hidden)
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .listRowBackground(Rectangle().fill(.regularMaterial))
+            .background(DarkGlassBackdrop())
+            .listRowBackground(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    // A whisper of white over the frost lifts the pane off the dark ground so the card reads
+                    // as a glass surface, not a hole in the backdrop — without tipping toward opaque.
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.white.opacity(0.05))
+                    )
+                    .overlay(
+                        // A gradient glass RIM — brighter at the top edge (where light catches a glass lip),
+                        // fading down the sides. This top highlight is what reads as "a pane of glass" rather
+                        // than a flat fill. White at low opacity so it's a lit edge, never a colour.
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.35), Color.white.opacity(0.08)],
+                                    startPoint: .top, endPoint: .bottom),
+                                lineWidth: 1)
+                    )
+                    // Soft elevation so the frosted card floats above the backdrop glows.
+                    .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 4)
+                    .padding(.vertical, 2)
+                    .padding(.horizontal, 1)
+            )
+            .environment(\.colorScheme, .dark)
+            // Match the navigation bar to the dark plate: a translucent dark toolbar with light title +
+            // bar-button text, so the title doesn't read as a light strip floating over the dark glass.
+            // `.automatic` visibility keeps the bar's own blur, just re-schemed dark.
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarBackground(DarkGlassBackdrop.barTint, for: .navigationBar)
     }
 }
 
