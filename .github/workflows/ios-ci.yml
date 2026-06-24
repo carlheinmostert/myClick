@@ -120,4 +120,6 @@ jobs:
 
       - name: No iOS changes — gate satisfied
         if: steps.detect.outputs.ios_changed == 'false'
-        run: echo "No ios/** changes in this PR; the iOS build+test gate is not applicable. Reporting success so branch protection is satisfied. A dedicated SQL/pgTAP gate for supabase/** is tracked separately (#419 / follow-up #429)."
+        run: |
+          echo "No ios/** changes in this PR; the iOS build+test gate is not applicable."
+          echo "Reporting success so branch protection is satisfied (SQL/pgTAP gate tracked separately)."
