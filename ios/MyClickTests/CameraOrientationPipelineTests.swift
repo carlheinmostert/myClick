@@ -76,16 +76,18 @@ final class CameraOrientationPipelineTests: XCTestCase {
         XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .right)
     }
 
-    func test_pipeline_capture_held_landscapeLeft_back_isDown() {
-        // The exact #167 chain: device landscapeLeft -> interface landscapeRight -> stored .down (upright),
-        // not the portrait `.right` that the frozen window scene used to force.
+    func test_pipeline_capture_held_landscapeLeft_back_isUp() {
+        // The full chain with the saved-still flip fix: device landscapeLeft -> interface landscapeRight ->
+        // preview .down (upright in the viewfinder) -> stored .up (the captured JPEG is a half-turn from the
+        // preview buffer in landscape, so the still stores the 180deg-opposite to land upright).
         let io = resolvedInterface(forDevice: .landscapeLeft)
-        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .down)
+        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .up)
     }
 
-    func test_pipeline_capture_held_landscapeRight_back_isUp() {
+    func test_pipeline_capture_held_landscapeRight_back_isDown() {
+        // Device landscapeRight -> interface landscapeLeft -> preview .up -> stored .down (180deg flip fix).
         let io = resolvedInterface(forDevice: .landscapeRight)
-        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .up)
+        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .down)
     }
 
     func test_pipeline_capture_held_front_equalsRear_inEveryHeldOrientation() {
