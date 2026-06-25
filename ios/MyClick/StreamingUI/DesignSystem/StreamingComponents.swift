@@ -44,6 +44,41 @@ public struct ScenePlaceholder: View {
     }
 }
 
+// MARK: An HONEST "encrypted, decryption pending" placeholder (live relay, crypto plane stubbed)
+
+/// What the LIVE relay path renders for a received blob: the control plane fetched the real signed-URL
+/// ciphertext handle, but the device-side decrypt is the NEXT protocol-gated piece and is NOT built. So
+/// rather than fake a decrypted image, we show this clearly-labelled placeholder — a locked tile saying
+/// the bytes are encrypted and decryption is pending the crypto pipeline. This is the honest stub.
+public struct EncryptedScenePlaceholder: View {
+    let big: Bool
+    public init(big: Bool) { self.big = big }
+
+    public var body: some View {
+        ZStack {
+            StreamingTheme.sceneGradient(7)
+                .overlay(Color.black.opacity(0.45))
+            VStack(spacing: big ? 8 : 3) {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: big ? 26 : 14, weight: .semibold))
+                    .foregroundStyle(StreamingTheme.Palette.inkDim)
+                if big {
+                    Text("Encrypted")
+                        .font(StreamingTheme.Fonts.body(13).weight(.semibold))
+                        .foregroundStyle(StreamingTheme.Palette.ink)
+                    Text("decryption pending the crypto pipeline")
+                        .font(StreamingTheme.Fonts.caption(10))
+                        .foregroundStyle(StreamingTheme.Palette.inkFaint)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .padding(6)
+        }
+        .clipped()
+        .accessibilityIdentifier("stream-encrypted-placeholder")
+    }
+}
+
 // MARK: A transient status banner (fail-loud captions / confirmations)
 
 /// The one-line caption surfaced at the bottom of a surface — fail-loud rejections, confirmations.

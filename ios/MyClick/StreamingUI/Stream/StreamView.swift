@@ -17,7 +17,7 @@ struct StreamView: View {
 
     @State private var scrollFraction: CGFloat = 0
 
-    init(api: MockStreamRelayApiClient, readState: ReadStateStore, onBack: @escaping () -> Void) {
+    init(api: StreamRelayApiClient, readState: ReadStateStore, onBack: @escaping () -> Void) {
         _model = StateObject(wrappedValue: StreamViewModel(api: api, readState: readState))
         self.onBack = onBack
     }
@@ -68,12 +68,14 @@ struct StreamView: View {
                 Text("Stream").font(StreamingTheme.Fonts.title()).foregroundStyle(StreamingTheme.Palette.ink)
                 Spacer()
                 directionToggle
-                Spacer().frame(width: 8)
-                Button(action: { model.injectArrival() }) {
-                    Image(systemName: "plus.circle").font(.system(size: 16))
-                        .foregroundStyle(StreamingTheme.Palette.inkDim)
+                if model.supportsArrivalSimulation {
+                    Spacer().frame(width: 8)
+                    Button(action: { model.injectArrival() }) {
+                        Image(systemName: "plus.circle").font(.system(size: 16))
+                            .foregroundStyle(StreamingTheme.Palette.inkDim)
+                    }
+                    .accessibilityIdentifier("stream-newarrival")
                 }
-                .accessibilityIdentifier("stream-newarrival")
             }
             pillRow
             zoomReadout
@@ -236,7 +238,13 @@ private struct BigPhotoRow: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
+            Group {
+                if model.bytesEncrypted {
+                    EncryptedScenePlaceholder(big: true)
+                } else {
+                    ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
+                }
+            }
                 .frame(maxWidth: .infinity)
                 .aspectRatio(4.0 / 3.0, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -329,7 +337,13 @@ private struct ClusterRow: View {
 
     private func clusterThumb(_ p: StreamEntry) -> some View {
         ZStack(alignment: .topTrailing) {
-            ScenePlaceholder(seed: p.renderSeed, faceCount: p.faceCount, big: false)
+            Group {
+                if model.bytesEncrypted {
+                    EncryptedScenePlaceholder(big: false)
+                } else {
+                    ScenePlaceholder(seed: p.renderSeed, faceCount: p.faceCount, big: false)
+                }
+            }
                 .frame(width: thumb, height: thumb)
                 .clipShape(RoundedRectangle(cornerRadius: zoom == .day ? 7 : 11, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: zoom == .day ? 7 : 11, style: .continuous)
