@@ -746,7 +746,11 @@ private struct PremisesMapEditorCanvas: View {
             // reframe opens the window; a user gesture (or a short safety delay) closes it, after which
             // tracking resumes. The inline canvas never suppresses, so its no-rebuild tracking is intact.
             .onMapCameraChange(frequency: .continuous) { context in
-                guard !editor.suppressCameraWriteBack else { return }
+                // Two guards: the explicit suppression flag (full-screen reframe + the live pinch), AND
+                // `pinchBaseSpan != nil` which means a pinch is in progress. The second is belt-and-braces
+                // so that even if some stray path flipped the flag back to false mid-pinch, the write-back
+                // still can't stomp the pinch's intended region.
+                guard !editor.suppressCameraWriteBack, pinchBaseSpan == nil else { return }
                 editor.camera = .region(context.region)
             }
             // Bug B: own the pinch-to-zoom explicitly. MapKit's built-in `.zoom` keeps losing to the
@@ -764,10 +768,13 @@ private struct PremisesMapEditorCanvas: View {
         }
     }
 
-    /// The map pans/zooms normally UNLESS we're mid-grab of a handle — while a handle is grabbed we drop
-    /// `.pan` so the gesture can't fight the drag. Zoom stays available throughout.
+    /// The map pans (single-finger, empty space) UNLESS we're mid-grab of a handle — while a handle is
+    /// grabbed we drop `.pan` so the gesture can't fight the drag. We NEVER enable MapKit's built-in
+    /// `.zoom`: the `MagnifyGesture` (`pinchZoom`) owns zoom entirely, so there's a single source of truth
+    /// for the camera. Leaving `.zoom` on let MapKit drive the camera from the same two fingers, fighting
+    /// the gesture and contributing to the snap-back.
     private var mapInteractionModes: MapInteractionModes {
-        dragTarget == nil ? [.pan, .zoom] : [.zoom]
+        dragTarget == nil ? [.pan] : []
     }
 
     // MARK: - The single hit-test drag
@@ -817,8 +824,12 @@ private struct PremisesMapEditorCanvas: View {
     private var pinchZoom: some Gesture {
         MagnifyGesture(minimumScaleDelta: 0.01)
             .onChanged { value in
-                // A deliberate pinch ends the full-screen reframe window at once.
-                editor.suppressCameraWriteBack = false
+                // While the fingers are down the pinch must be the SOLE writer of `camera`. Hold the
+                // suppression flag TRUE so the continuous `.onMapCameraChange` (which writes the LAGGING
+                // on-screen region every frame) can't stomp the intended zoom and snap it back. This also
+                // seamlessly continues any full-screen reframe window that was already open; `.onEnded`
+                // re-opens write-back once the camera settles on the zoomed region.
+                editor.suppressCameraWriteBack = true
                 let base: (centre: CLLocationCoordinate2D, span: MKCoordinateSpan)
                 if let centre = pinchBaseCentre, let span = pinchBaseSpan {
                     base = (centre, span)
@@ -842,6 +853,13 @@ private struct PremisesMapEditorCanvas: View {
                 // Drop the base so the next pinch re-captures from the settled camera.
                 pinchBaseSpan = nil
                 pinchBaseCentre = nil
+                // Re-open the camera write-back only AFTER the map settles on the zoomed region. If we
+                // cleared it synchronously the very first post-pinch `.onMapCameraChange` could fire on a
+                // mid-animation frame and persist that lagging region as truth. A short delay lets the
+                // settled (zoomed) region be the first one captured back.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    editor.suppressCameraWriteBack = false
+                }
             }
     }
 
