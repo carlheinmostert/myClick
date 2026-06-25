@@ -257,8 +257,10 @@ final class PublishViewModel: ObservableObject {
 
     private func describe(_ error: Error) -> String {
         switch error {
-        case StreamRelayError.staleGroupKeyVersion: return "group key out of date"
+        case StreamRelayError.staleGroupKeyVersion: return "group key out of date — re-sync"
+        case StreamRelayError.groupKeyUnavailable: return "couldn't get this Click's key"
         case StreamRelayError.notAMember: return "not a member"
+        case StreamRelayError.nothingToPublish: return "nothing to publish"
         default: return "error"
         }
     }
