@@ -45,16 +45,17 @@ final class CameraOrientationPipelineTests: XCTestCase {
         XCTAssertEqual(CameraSession.orientation(for: io, position: .front), .leftMirrored)
     }
 
-    func test_pipeline_preview_held_landscapeLeft_back_isDown() {
-        // Device landscapeLeft -> interface landscapeRight (#167 cross-over) -> preview .down.
+    func test_pipeline_preview_held_landscapeLeft_back_isRight() {
+        // Device landscapeLeft -> interface landscapeRight (#167 cross-over) -> preview .right (portrait-locked:
+        // both landscapes resolve to the portrait value, device-confirmed upright).
         let io = resolvedInterface(forDevice: .landscapeLeft)
-        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .down)
+        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .right)
     }
 
-    func test_pipeline_preview_held_landscapeRight_back_isUp() {
-        // Device landscapeRight -> interface landscapeLeft (#167 cross-over) -> preview .up.
+    func test_pipeline_preview_held_landscapeRight_back_isRight() {
+        // Device landscapeRight -> interface landscapeLeft (#167 cross-over) -> preview .right (portrait-locked).
         let io = resolvedInterface(forDevice: .landscapeRight)
-        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .up)
+        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .right)
     }
 
     func test_pipeline_preview_front_isMirroredCounterpartOfRear_inEveryHeldOrientation() {
@@ -77,15 +78,16 @@ final class CameraOrientationPipelineTests: XCTestCase {
     }
 
     func test_pipeline_capture_held_landscapeLeft_back_isUp() {
-        // The full chain with the saved-still flip fix: device landscapeLeft -> interface landscapeRight ->
-        // preview .down (upright in the viewfinder) -> stored .up (the captured JPEG is a half-turn from the
-        // preview buffer in landscape, so the still stores the 180deg-opposite to land upright).
+        // The full chain, capture DECOUPLED from preview (portrait-locked fix): device landscapeLeft ->
+        // interface landscapeRight -> stored .up (an explicit landscape-PRESERVING value so the saved still
+        // is wide, not 90deg-rotated into portrait). The preview separately stays at the portrait `.right`.
         let io = resolvedInterface(forDevice: .landscapeLeft)
         XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .up)
     }
 
     func test_pipeline_capture_held_landscapeRight_back_isDown() {
-        // Device landscapeRight -> interface landscapeLeft -> preview .up -> stored .down (180deg flip fix).
+        // Device landscapeRight -> interface landscapeLeft -> stored .down (landscape-preserving, decoupled
+        // from the now-`.right` preview).
         let io = resolvedInterface(forDevice: .landscapeRight)
         XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .down)
     }
@@ -101,19 +103,24 @@ final class CameraOrientationPipelineTests: XCTestCase {
         }
     }
 
-    func test_pipeline_landscapes_are180apart_inBothLanes() {
-        // The two landscapes must resolve a 180-degree-opposite upright in each lane — the symptom #167's
-        // build-50 bug showed (both landscapes came out the same / upside-down). Composed through the map.
+    func test_pipeline_landscapes_capture180apart_preview_sharePortraitValue() {
+        // Portrait-locked DECOUPLING. The two lanes now diverge in landscape:
+        //  - CAPTURE: the two landscapes store 180-degree-opposite landscape-PRESERVING uprights (.up vs .down),
+        //    so a landscape photo is saved wide and the two physical landscapes don't collapse to one upright.
+        //  - PREVIEW: BOTH landscapes resolve to the SAME portrait value (`.right`) on purpose — device testing
+        //    proved that single value previews upright in both physical landscapes (the 180-apart preview pair
+        //    had exactly one upright and one upside-down).
         let left = resolvedInterface(forDevice: .landscapeLeft)
         let right = resolvedInterface(forDevice: .landscapeRight)
-        // Capture (rear == the canonical un-mirrored values): .down vs .up are the 180-apart pair.
+        // Capture (rear == the canonical un-mirrored values): .up vs .down are the 180-apart pair.
         XCTAssertNotEqual(CameraSession.captureOrientation(for: left, position: .back),
                           CameraSession.captureOrientation(for: right, position: .back),
-                          "the two landscapes must not store to the same upright")
-        // Preview rear likewise differs across the two landscapes.
-        XCTAssertNotEqual(CameraSession.orientation(for: left, position: .back),
-                          CameraSession.orientation(for: right, position: .back),
-                          "the two landscapes must not preview to the same upright")
+                          "the two landscapes must not STORE to the same upright")
+        // Preview rear is the SAME portrait value across the two landscapes (portrait-locked, device-confirmed).
+        XCTAssertEqual(CameraSession.orientation(for: left, position: .back), .right,
+                       "landscapeLeft must preview to the portrait value")
+        XCTAssertEqual(CameraSession.orientation(for: right, position: .back), .right,
+                       "landscapeRight must preview to the portrait value")
     }
 
     // MARK: Flat / unknown / upside-down fallback — the window-scene substitution (#167).
