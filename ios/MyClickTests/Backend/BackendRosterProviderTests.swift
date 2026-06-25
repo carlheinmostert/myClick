@@ -47,6 +47,35 @@ struct FakeLocation: LocationResolving {
     func startUpdating() {}
     func stopUpdating() {}
     func currentCoordinate() -> GeoCoordinate? { coordinate }
+    // No-op recompute hook (#455): the static double never delivers a "second" fix, so it has nothing to
+    // fire. `MovingFakeLocation` below exercises the cold-open-then-fix sequence the edge exists for.
+    var onCoordinateUpdate: (@Sendable () -> Void)?
+}
+
+/// A `LocationResolving` double that models the COLD-OPEN-THEN-FIX sequence the recompute edge exists
+/// for (#455): `currentCoordinate()` returns `nil` on the FIRST read (no fix yet — the union fails
+/// closed `.outOfPremises`), then the seeded INSIDE coordinate on every read after. A class so the
+/// "have I been read once?" flag is reference-shared between the provider's two reads (the cold pass and
+/// the post-fix re-run); thread-safe via a lock since `LocationResolving` is `Sendable`.
+final class MovingFakeLocation: LocationResolving, @unchecked Sendable {
+    private let afterFix: GeoCoordinate
+    private var lock = NSLock()
+    private var reads = 0
+    private var hook: (@Sendable () -> Void)?
+    init(afterFix: GeoCoordinate) { self.afterFix = afterFix }
+    var isAuthorized: Bool { true }
+    func requestAuthorizationIfNeeded(hasPremisesGatedClick: Bool) {}
+    func startUpdating() {}
+    func stopUpdating() {}
+    func currentCoordinate() -> GeoCoordinate? {
+        lock.lock(); defer { lock.unlock() }
+        defer { reads += 1 }
+        return reads == 0 ? nil : afterFix   // first read: no fix; after the fix lands: inside the polygon
+    }
+    var onCoordinateUpdate: (@Sendable () -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return hook }
+        set { lock.lock(); hook = newValue; lock.unlock() }
+    }
 }
 
 /// A `RosterDecrypting` double keyed PER CLICK: each Click id maps to a primed roster or a thrown error
@@ -400,6 +429,45 @@ final class BackendRosterProviderTests: XCTestCase {
         XCTAssertEqual(snapshot.roster, [])
         XCTAssertEqual(snapshot.outcome, .outOfPremises)
         XCTAssertTrue(snapshot.locationNeeded, "a premises-gated Click means location is needed")
+    }
+
+    /// THE RECOMPUTE-ON-FIX REGRESSION (#455): the missing edge from the location feed back to the
+    /// union. On a COLD camera open the union resolves while `currentCoordinate()` is still `nil` (no fix
+    /// yet) — a premises-gated family Click fails closed `.outOfPremises` (correct, fail-safe). ~1s later
+    /// a fix lands INSIDE the polygon. The bug: nothing re-scoped, so the Click stayed "outside the
+    /// fence" forever even though the device is inside it. The fix wires `onCoordinateUpdate` so the
+    /// fix triggers a re-run of `currentRoster()`, which now reads the inside coordinate and recomposes
+    /// the Click in. This proves the recompute-on-fix CONTRACT without a device: a second `currentRoster()`
+    /// call (what the hook drives) flips the gated Click from non-contributing to contributing.
+    func test_recomputeOnFix_coldOpenNoFix_thenFixInside_clickContributes() async {
+        let gated = UUID(), person = UUID()
+        let location = MovingFakeLocation(afterFix: GeoCoordinate(longitude: 5, latitude: 5)) // inside the square
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [gated: .success([person: [blob(seed: 1)]])]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(gated, name: "My family")]),
+            premises: FakePremises([permanentPremises(gated)]),       // the family Click is premises-gated
+            location: location,
+            names: FakeNames(map: [person: "Sam"]),
+            now: { self.fixedNow })
+
+        // (1) Cold open: no fix yet ⇒ fail-closed out-of-premises, the gated Click does NOT contribute.
+        let cold = await provider.currentRoster()
+        XCTAssertEqual(cold.roster, [], "cold open with no fix recognises NOBODY (fail-closed)")
+        XCTAssertEqual(cold.outcome, .outOfPremises)
+        XCTAssertTrue(cold.locationNeeded, "a premises-gated Click means location is armed")
+
+        // (2) Post-fix re-run (what `onCoordinateUpdate` drives): the fix is now inside the polygon, so
+        //     the gated Click recomposes into the union and its roster recognises here.
+        let afterFix = await provider.currentRoster()
+        guard case .ready(let contributing) = afterFix.outcome else {
+            return XCTFail("expected .ready after the fix lands, got \(afterFix.outcome)")
+        }
+        XCTAssertEqual(Set(afterFix.roster.map(\.id)), [person],
+                       "once the fix lands inside the polygon, the gated Click's roster recognises here")
+        XCTAssertEqual(Set(contributing.map(\.clickID)), [gated],
+                       "the inside-polygon Click is now contributing — the fence flipped within ~1s")
     }
 
     /// THE FAIL-OPEN REGRESSION (BLOCKING): the premises read THROWS while a Click HAS premises and the

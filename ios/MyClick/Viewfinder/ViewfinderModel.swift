@@ -178,7 +178,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Click exists, updates start while the camera is the active recognition surface and stop when it
     /// is not, and the coordinate NEVER leaves the device. Shared with the `backendRoster`, which reads
     /// the same resolver for the point-in-polygon scope test.
-    private let location: LocationResolving
+    // `var`, not `let`: `LocationResolving.onCoordinateUpdate` is a settable requirement (#455), and a
+    // value-type conformer's setter is `mutating`, so the held reference must be assignable. The
+    // production conformer is the reference-type `CoreLocationProvider` (the assignment mutates through
+    // the reference); a value-type test double's setter mutates the stored copy.
+    private var location: LocationResolving
     /// The fail-closed banner copy for the viewfinder, or `nil` when the recognition roster loaded
     /// normally. Set on the main thread by `refreshRoster()` from the provider's outcome: a non-nil
     /// value means recognition is degraded (everyone is obscured) and the viewfinder must say so
@@ -492,6 +496,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // §5.2). Without this, foreground location kept sampling after the camera screen disappeared.
         // Idempotent: a no-op if updates were never started (the all-unrestricted user).
         location.stopUpdating()
+        // Clear the recompute-on-fix edge (#455) so no late fix re-scopes after the camera is gone.
+        location.onCoordinateUpdate = nil
     }
 
     /// Stop foreground location sampling without tearing down the camera session — used on a scene-phase
@@ -500,6 +506,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Idempotent (a no-op if updates were never started).
     func stopLocationUpdates() {
         location.stopUpdating()
+        // Clear the recompute-on-fix edge (#455); the return to `.active` re-arms it via `refreshRoster`.
+        location.onCoordinateUpdate = nil
     }
 
     /// Push a live flip of the burst-suspend lever from the Settings toggle (wave-suspend-detect), so an
@@ -660,6 +668,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // it in. The coordinate never leaves the device.
         location.requestAuthorizationIfNeeded(hasPremisesGatedClick: snapshot.locationNeeded)
         if snapshot.locationNeeded {
+            // The missing edge (#455): wire the location feed BACK to the union so the first fix after
+            // arming re-scopes. On a cold camera open `refreshRoster()` runs while `currentCoordinate()`
+            // is still nil (fail-closed `.outOfPremises`); the fix lands ~1s later, and without this hook
+            // nothing recomputes, so an inside-polygon Click stays "outside the fence." Idempotent: the
+            // provider coalesces fixes, and re-setting the same kind of closure is harmless. No coordinate
+            // value rides through — it is a bare "re-scope now" signal.
+            location.onCoordinateUpdate = { [weak self] in
+                Task { @MainActor in await self?.refreshRoster() }
+            }
             location.startUpdating()
         }
         // The contributing-Clicks chip (spec §7.1): report exactly the Clicks live in the roster now.

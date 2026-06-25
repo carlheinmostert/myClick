@@ -45,6 +45,16 @@ protocol LocationResolving: Sendable {
     /// coordinate never leaves the device. `nil` is fail-closed: premises-gated Clicks do not
     /// contribute without a proven fix.
     func currentCoordinate() -> GeoCoordinate?
+
+    /// The missing edge from the location feed back to the recognition union (#455): a hook the
+    /// camera sets so a fresh fix RE-COMPUTES the premises-scoped union. On a cold camera open the
+    /// union resolves while `currentCoordinate()` is still `nil` (fail-closed `.outOfPremises`); the
+    /// first fix lands ~1s later, and without this hook NOTHING re-scopes, so an inside-polygon Click
+    /// stays "outside the fence" forever. The conformer invokes this on the MAIN actor after storing a
+    /// new fix (coalesced — see `CoreLocationProvider`). It NEVER carries the coordinate value (the
+    /// value never leaves the device, spec §5.3): it is a bare "re-scope now" signal. Set when the
+    /// camera arms location, cleared (`nil`) when it stops.
+    var onCoordinateUpdate: (@Sendable () -> Void)? { get set }
 }
 
 /// The production `LocationResolving`: a thin wrapper over `CLLocationManager`, foreground-only,
@@ -61,6 +71,21 @@ final class CoreLocationProvider: NSObject, LocationResolving, @unchecked Sendab
     private var lastCoordinate: GeoCoordinate?
     private var didRequestAuthorization = false
     private var isUpdating = false
+
+    /// The recompute-on-fix hook (#455). Lock-guarded like the held fix: the camera sets it from the
+    /// main actor, the delegate reads it on the location run loop. Never carries the coordinate value.
+    private var coordinateUpdateHook: (@Sendable () -> Void)?
+    /// Coalescing state for the recompute hook so a stream of coarse fixes does not spam `refreshRoster()`.
+    /// We fire on the FIRST fix after arming, then throttle: only when the coordinate has moved MATERIALLY
+    /// since the last notify, or at most once every `notifyThrottle` seconds. `nil` until the first fix.
+    private var lastNotifiedCoordinate: GeoCoordinate?
+    private var lastNotifiedAt: Date?
+    /// At most one recompute per this interval (coalesces a burst of fixes that haven't moved much).
+    private static let notifyThrottle: TimeInterval = 3
+    /// "Moved materially" bar, in degrees — ~hundreds of metres, matching the coarse `kCLLocationAccuracyHundredMeters`
+    /// fix. A jitter below this within the throttle window does not re-fire (a stationary photographer
+    /// re-scopes once, not on every coarse sample).
+    private static let materialMoveDegrees = 0.001
     /// Whether the recognition surface has ASKED to be updating (the camera is the active surface). Set
     /// by `startUpdating`, cleared by `stopUpdating`. Distinct from `isUpdating` (whether the manager is
     /// actually sampling) so that a `startUpdating` that arrived while authorization was still
@@ -118,14 +143,24 @@ final class CoreLocationProvider: NSObject, LocationResolving, @unchecked Sendab
         guard isUpdating else { return }
         isUpdating = false
         manager.stopUpdatingLocation()
-        // Drop the held fix the instant we stop — nothing lingers after the recognition session.
-        os_unfair_lock_lock(&lock); lastCoordinate = nil; os_unfair_lock_unlock(&lock)
+        // Drop the held fix the instant we stop — nothing lingers after the recognition session. Reset
+        // the coalescing state too, so re-arming fires the recompute hook on its FIRST fix again (#455).
+        os_unfair_lock_lock(&lock)
+        lastCoordinate = nil
+        lastNotifiedCoordinate = nil
+        lastNotifiedAt = nil
+        os_unfair_lock_unlock(&lock)
         Self.log.info("location updates stopped; held fix cleared")
     }
 
     func currentCoordinate() -> GeoCoordinate? {
         os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
         return lastCoordinate
+    }
+
+    var onCoordinateUpdate: (@Sendable () -> Void)? {
+        get { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return coordinateUpdateHook }
+        set { os_unfair_lock_lock(&lock); coordinateUpdateHook = newValue; os_unfair_lock_unlock(&lock) }
     }
 }
 
@@ -134,9 +169,37 @@ extension CoreLocationProvider: CLLocationManagerDelegate {
         guard let fix = locations.last else { return }
         let coordinate = GeoCoordinate(longitude: fix.coordinate.longitude,
                                        latitude: fix.coordinate.latitude)
-        os_unfair_lock_lock(&lock); lastCoordinate = coordinate; os_unfair_lock_unlock(&lock)
+        let now = Date()
+        // Store the new fix and decide — UNDER THE LOCK — whether this fix should re-scope the union
+        // (#455). Coalesce so a stream of coarse fixes can't spam `refreshRoster()`: fire on the FIRST
+        // fix after arming, then only when the coordinate has moved materially OR the throttle window
+        // has elapsed. The decision (a bare bool + the captured hook) is made here; the hook is invoked
+        // AFTER releasing the lock so we never call out under it.
+        os_unfair_lock_lock(&lock)
+        lastCoordinate = coordinate
+        let hook = coordinateUpdateHook
+        let firstFix = lastNotifiedCoordinate == nil
+        let movedMaterially: Bool = {
+            guard let last = lastNotifiedCoordinate else { return true }
+            return abs(coordinate.latitude - last.latitude) >= Self.materialMoveDegrees
+                || abs(coordinate.longitude - last.longitude) >= Self.materialMoveDegrees
+        }()
+        let throttleElapsed: Bool = {
+            guard let at = lastNotifiedAt else { return true }
+            return now.timeIntervalSince(at) >= Self.notifyThrottle
+        }()
+        let shouldNotify = hook != nil && (firstFix || movedMaterially || throttleElapsed)
+        if shouldNotify {
+            lastNotifiedCoordinate = coordinate
+            lastNotifiedAt = now
+        }
+        os_unfair_lock_unlock(&lock)
         // NEVER log the coordinate value (spec §5.3) — only that a fix arrived.
         Self.log.debug("coarse location fix updated")
+        // The recompute edge: a bare "re-scope now" signal on the main actor, no coordinate value carried.
+        if shouldNotify, let hook {
+            DispatchQueue.main.async { hook() }
+        }
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
