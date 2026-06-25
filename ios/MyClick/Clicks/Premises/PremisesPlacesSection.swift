@@ -201,25 +201,34 @@ struct PlacesSubpageView: View {
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
+                    // White, not the link/accent blue a List Button would otherwise tint the label
+                    // (house rule: the app is monochrome). The subtitle stays white but de-emphasised
+                    // via opacity, so it reads as secondary without introducing a second colour.
                     Text(row.label.isEmpty ? "Unnamed place" : row.label).font(.body)
-                        .foregroundStyle(.primary)
-                    Text(subtitle(for: row)).font(.caption).foregroundStyle(.secondary)
+                        .foregroundStyle(.white)
+                    Text(subtitle(for: row)).font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Spacer(minLength: 8)
                 // The state BADGE — monochrome text + weight, never colour (house rule). "Always on" for a
                 // permanent place; "Timed" for a time-limited one (the full window is in the subtitle).
                 Text(row.kind == .permanent ? "Always on" : "Timed")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.7))
                     .padding(.horizontal, 8).padding(.vertical, 3)
-                    .overlay(Capsule().stroke(.secondary.opacity(0.4), lineWidth: 1))
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                    .overlay(Capsule().stroke(.white.opacity(0.4), lineWidth: 1))
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.white.opacity(0.4))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
+        // Override the link/accent tint so the row CONTENT renders white (monochrome), not iOS blue.
+        .tint(.white)
     }
 
     /// A plain, monochrome subtitle: the kind, and for a time-limited place its window in the device's
@@ -245,9 +254,12 @@ struct PlacesSubpageView: View {
             mint()
         } label: {
             Label("Add a place", systemImage: "mappin.and.ellipse")
+                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.borderless)
+        // Override the link/accent tint so the action renders white (monochrome), not iOS blue.
+        .tint(.white)
         .padding(.vertical, 4)
         .disabled(isMinting)
     }
