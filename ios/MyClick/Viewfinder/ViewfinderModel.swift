@@ -701,6 +701,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         case .signedOut:      return "Sign in to recognise your Clicks — everyone's blurred until then."
         case .noCaptureClick: return "You're not in a Click you can shoot under yet — everyone's blurred."
         case .outOfPremises:  return "Your Clicks only recognise at their places — everyone's blurred here."
+        case .preciseLocationOff: return "Precise Location is off, so myClick can't tell which of your places you're in — everyone's blurred. Turn it on in Settings."
         case .premisesUnavailable: return "Can't check your places right now — everyone's blurred to be safe."
         case .decryptFailed:  return "Can't reach your Clicks right now — everyone's blurred to be safe."
         case .emptyRoster:    return "No one's in your Clicks yet — everyone's blurred."
@@ -776,6 +777,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
             return NudgeState(
                 style: .banner,
                 message: "Your Clicks only recognise at their places — everyone's blurred here.",
+                cta: nil)
+        case .preciseLocationOff:
+            // A DURABLE state with a fix the user makes in iOS Settings (not in-app): with Precise
+            // Location off, the coarse fix can't match a house-sized geofence at all. A thin banner
+            // (like the other place-bound outcomes) — honest about the real cause and the fix, no
+            // in-app button since the toggle lives in Settings.
+            return NudgeState(
+                style: .banner,
+                message: "Precise Location is off, so myClick can't tell which of your places you're in — everyone's blurred. Turn it on in Settings.",
                 cta: nil)
         case .premisesUnavailable:
             // A TRANSIENT fault like decryptFailed: the premises read failed, so we can't check where

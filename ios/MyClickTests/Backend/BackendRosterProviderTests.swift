@@ -42,7 +42,11 @@ struct FakePremises: PremisesListing {
 /// The geo half is sim-testable truth, and this is how a seeded position is injected.
 struct FakeLocation: LocationResolving {
     let coordinate: GeoCoordinate?
+    /// Model iOS "Precise Location" OFF (`reducedAccuracy`): the coarse fix can never match a
+    /// house-sized geofence, so the union surfaces `.preciseLocationOff`. Defaults OFF.
+    var reducedAccuracy: Bool = false
     var isAuthorized: Bool { coordinate != nil }
+    var hasReducedAccuracy: Bool { reducedAccuracy }
     func requestAuthorizationIfNeeded(hasPremisesGatedClick: Bool) {}
     func startUpdating() {}
     func stopUpdating() {}
@@ -402,6 +406,29 @@ final class BackendRosterProviderTests: XCTestCase {
         XCTAssertTrue(snapshot.locationNeeded, "a premises-gated Click means location is needed")
     }
 
+    /// iOS "Precise Location" OFF (`reducedAccuracy`) with a premises-gated Click ⇒ the coarse (~km) fix
+    /// can NEVER match a house-sized geofence, so nothing applies — but for a different reason than being
+    /// at the wrong place. The union must surface the DISTINCT `.preciseLocationOff` (issue #455), so the
+    /// banner can name the real cause + the fix (turn Precise Location on) rather than the generic
+    /// out-of-premises copy. No fix is available while reduced (a reduced fix would still miss the fence).
+    func test_scope_preciseLocationOff_premisesGated_preciseLocationOffOutcome() async {
+        let gated = UUID(), person = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [gated: .success([person: [blob(seed: 1)]])]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(gated, name: "School")]),
+            premises: FakePremises([permanentPremises(gated)]),
+            location: FakeLocation(coordinate: nil, reducedAccuracy: true), // Precise Location OFF, no usable fix
+            names: FakeNames(map: [person: "Sam"]),
+            now: { self.fixedNow })
+        let snapshot = await provider.currentRoster()
+        XCTAssertEqual(snapshot.roster, [], "fail-closed: a reduced-accuracy fix recognises NOBODY")
+        XCTAssertEqual(snapshot.outcome, .preciseLocationOff,
+                       "Precise Location off is its own honest state, distinct from .outOfPremises")
+        XCTAssertTrue(snapshot.locationNeeded, "a premises-gated Click means location is needed")
+    }
+
     /// THE FAIL-OPEN REGRESSION (BLOCKING): the premises read THROWS while a Click HAS premises and the
     /// device is INSIDE that Click's polygon. Before the fix, the throw collapsed premises to an empty map,
     /// the gated Click looked "premises-less ⇒ unrestricted ⇒ applicable EVERYWHERE," and its whole roster
@@ -552,7 +579,7 @@ final class BackendRosterProviderTests: XCTestCase {
     func test_bannerMapping_readyIsSilent_everyFailureIsLoud() {
         XCTAssertNil(ViewfinderModel.banner(for: .ready(contributing: [])))
         let failures: [BackendRosterProvider.RosterOutcome] =
-            [.signedOut, .noCaptureClick, .outOfPremises, .premisesUnavailable, .decryptFailed, .emptyRoster]
+            [.signedOut, .noCaptureClick, .outOfPremises, .preciseLocationOff, .premisesUnavailable, .decryptFailed, .emptyRoster]
         let banners = failures.map { ViewfinderModel.banner(for: $0) }
         for banner in banners { XCTAssertFalse((banner ?? "").isEmpty, "a fail-closed state must say so loudly") }
         XCTAssertEqual(Set(banners.compactMap { $0 }).count, failures.count, "each failure has its own copy")
