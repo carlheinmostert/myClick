@@ -111,6 +111,10 @@ struct StreamingLiveConfig {
 struct StreamingUIRoot: View {
     enum Route: Hashable { case publish, stream }
     @State private var route: Route?
+    /// Gate the LIVE surface behind sign-in: only mount the view (whose own `.task` fires the first
+    /// `list_stream`) once the demo session exists, so the first live fetch carries the right `auth.uid()`.
+    /// Mock path starts ready (no sign-in needed), so nothing about the mock flow changes.
+    @State private var liveAuthReady: Bool
 
     // The composition root — one relay client (Mock by default; live Supabase under -StreamingLive) +
     // one local read store for the whole session. `api` is the PROTOCOL type — the views never know which.
@@ -146,6 +150,11 @@ struct StreamingUIRoot: View {
             self.blastRadius = [mockTemplate.familyID: 4, mockTemplate.class3BID: 22, mockTemplate.swimSquadID: 9]
         }
 
+        // The live path with demo creds must wait for sign-in before the surface fetches; everything
+        // else (mock, or live without creds) is ready immediately.
+        let hasDemoCreds = ProcessInfo.processInfo.arguments.contains("-StreamingLiveEmail")
+        _liveAuthReady = State(initialValue: !(live && hasDemoCreds))
+
         switch initial {
         case .publish: _route = State(initialValue: .publish)
         case .stream: _route = State(initialValue: .stream)
@@ -156,26 +165,49 @@ struct StreamingUIRoot: View {
     var body: some View {
         ZStack {
             StreamingTheme.Palette.bg.ignoresSafeArea()
-            switch route {
-            case .publish:
-                PublishView(api: api, blastRadius: blastRadius, onBack: { route = nil })
-                    .transition(.move(edge: .trailing))
-            case .stream:
-                StreamView(api: api, readState: readState, onBack: { route = nil })
-                    .transition(.move(edge: .trailing))
-            case nil:
-                chooser
+            if !liveAuthReady {
+                liveSigningIn
+            } else {
+                switch route {
+                case .publish:
+                    PublishView(api: api, blastRadius: blastRadius, onBack: { route = nil })
+                        .transition(.move(edge: .trailing))
+                case .stream:
+                    StreamView(api: api, readState: readState, onBack: { route = nil })
+                        .transition(.move(edge: .trailing))
+                case nil:
+                    chooser
+                }
             }
         }
         .preferredColorScheme(.dark)
         .animation(.easeInOut(duration: 0.25), value: route)
-        .task { await signInLiveDemoIfNeeded() }
+        .task {
+            await signInLiveDemoIfNeeded()
+            liveAuthReady = true   // mount the surface only now (live+creds path); no-op otherwise
+        }
+    }
+
+    private var liveSigningIn: some View {
+        VStack(spacing: 12) {
+            ProgressView().tint(StreamingTheme.Palette.inkDim)
+            Text("Signing in to staging…")
+                .font(.system(size: 13))
+                .foregroundStyle(StreamingTheme.Palette.inkFaint)
+        }
+        .accessibilityIdentifier("streaming-live-signing-in")
     }
 
     /// Dev-only: when the live relay is selected AND demo credentials were passed as launch args, sign
     /// the app's ONE Supabase session in as the demo account so the live RPCs carry `auth.uid()`. Uses
     /// the app's real `AuthService.signInPassword` (the same path the Sign-In screen uses) — no bypass.
     ///   -StreamingLiveEmail <email>  -StreamingLivePassword <pass>
+    ///
+    /// DETERMINISTIC for the rig: if the app already holds a session for a DIFFERENT account (a stale
+    /// `.dev`-keychain session from prior dev work), we must NOT early-return on it — that would point the
+    /// live RPCs at the wrong `auth.uid()` and the demo Click's gate would deny everything. So when demo
+    /// creds are supplied we sign OUT first, then sign in as the demo account. The sign-in is fail-loud in
+    /// the dev console (it is the whole point of the live rig — a silent auth failure must be visible).
     private func signInLiveDemoIfNeeded() async {
         guard isLive else { return }
         func arg(_ name: String) -> String? {
@@ -184,8 +216,14 @@ struct StreamingUIRoot: View {
             return a[i + 1]
         }
         guard let email = arg("-StreamingLiveEmail"), let pass = arg("-StreamingLivePassword") else { return }
-        if await Backend.auth.isSignedIn() { return }
-        try? await Backend.auth.signInPassword(email: email, password: pass)
+        // Clear any pre-existing (possibly other-account) session so we deterministically land as the demo.
+        if await Backend.auth.isSignedIn() { try? await Backend.auth.signOut() }
+        do {
+            try await Backend.auth.signInPassword(email: email, password: pass)
+            print("[StreamingUIRig] live demo signed in as \(email)")
+        } catch {
+            print("[StreamingUIRig] live demo sign-in FAILED: \(error)")
+        }
     }
 
     private var chooser: some View {
