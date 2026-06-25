@@ -957,15 +957,17 @@ final class CameraSession: NSObject {
         // PORTRAIT — PROVEN, correct-by-construction (the original hard-coded values). Do not change.
         case .portrait:
             return front ? .leftMirrored : .right
-        // LANDSCAPE — DEVICE-TUNABLE (unverifiable in the simulator; Carl confirms on device and
-        // flips a single row if a landscape comes out rotated).
-        // Corrected in build 51: build 50's values were the right 180deg-apart pair but assigned
-        // to the wrong landscapes (both came out upside-down on device). Back camera is
-        // evidence-based; front follows by mirror symmetry (still to confirm on device).
+        // LANDSCAPE — PORTRAIT-LOCKED PREVIEW (device-confirmed). The app's UI is locked to portrait,
+        // and device testing proved the live preview is upright in BOTH physical landscapes when the
+        // orientation is the SAME portrait value (`.right` back / `.leftMirrored` front), NOT a pair of
+        // 180deg-apart landscape values (a build with the two landscapes 180deg apart had exactly one
+        // upright and one upside-down). So both landscape rows resolve to the portrait value here, and
+        // the capture lane is DECOUPLED (`captureOrientation` no longer derives from this) so the SAVED
+        // still can still use landscape-preserving values.
         case .landscapeLeft:
-            return front ? .upMirrored : .up
+            return front ? .leftMirrored : .right
         case .landscapeRight:
-            return front ? .downMirrored : .down
+            return front ? .leftMirrored : .right
         // Upside-down is not an allowed UI orientation; unknown -> safe portrait fallback.
         case .portraitUpsideDown:
             return front ? .rightMirrored : .left
@@ -979,29 +981,28 @@ final class CameraSession: NSObject {
     /// SAME upright value. Pure, so it is unit-testable next to the preview contract. Connection mirroring is
     /// pinned off, so stripping the mirror here yields a genuinely un-mirrored stored image, never a double-flip.
     ///
-    /// CAPTURE vs PREVIEW — THE LANDSCAPE 180deg SPLIT (saved-still flip fix). The preview lane and the capture
-    /// lane decode from DIFFERENT sources with different native pixel baselines: the preview straightens a
-    /// `AVCaptureVideoDataOutput` SAMPLE BUFFER, the capture straightens the `AVCapturePhotoOutput` JPEG/HEIC
-    /// bytes (`fileDataRepresentation()`). The photo connection carries NO rotation (we never set
-    /// `videoRotationAngle` on it), so the still arrives in the sensor's native landscape baseline. In PORTRAIT
-    /// those two baselines happen to agree, so capture == the un-mirrored preview value (`.right`) — verified
-    /// correct on device (#287), DO NOT CHANGE. In LANDSCAPE they are 180deg apart: applying the preview's
-    /// landscape value to the still saved the photo UPSIDE-DOWN on device (device landscapeLeft -> interface
-    /// landscapeRight -> preview `.down` is upright in the viewfinder, but the still needs the 180deg-opposite
-    /// `.up`). So we rotate the landscape rows 180deg here, and ONLY the landscape rows. Portrait and
-    /// upside-down pass through unchanged.
+    /// CAPTURE vs PREVIEW — DECOUPLED (portrait-locked orientation fix). The capture lane no longer DERIVES
+    /// from the preview value. It used to (`rotated180(unmirrored(orientation(for:)))` for landscape), but the
+    /// preview now resolves both landscapes to the PORTRAIT value (`.right`, device-confirmed upright), so
+    /// deriving capture from it would 90deg-rotate the saved landscape photo into a portrait-shaped frame.
+    /// Capture is therefore specified with EXPLICIT landscape-PRESERVING values so a landscape photo saves WIDE
+    /// and upright. Capture is NEVER mirrored (a mirrored crop trains the matcher on a flipped face, #287), so
+    /// the front/rear distinction collapses — `front == rear` for every capture orientation.
+    ///
+    /// PORTRAIT is unchanged (`.right`) — verified correct on device (#287), DO NOT CHANGE. The two landscapes
+    /// are landscape-preserving and 180deg apart (`landscapeLeft -> .down`, `landscapeRight -> .up`); their
+    /// upright-vs-flipped sense is the one remaining binary Carl confirms on device.
     static func captureOrientation(for interfaceOrientation: UIInterfaceOrientation,
                                    position: AVCaptureDevice.Position) -> CGImagePropertyOrientation {
-        // The un-mirrored preview value is the canonical upright for the VIDEO-DATA buffer (front == rear once
-        // the selfie mirror is stripped). The captured JPEG shares that baseline in portrait but is 180deg
-        // rotated from it in landscape (see the doc-comment), so straighten the still by rotating the landscape
-        // rows a half-turn. Portrait/upside-down keep the proven value.
-        let base = unmirrored(orientation(for: interfaceOrientation, position: position))
+        // Portrait keeps the proven, un-mirrored value (`.right`). Landscape is decoupled from the now-`.right`
+        // preview and assigned landscape-preserving values directly. Capture is never mirrored, so `unmirrored`
+        // here only normalises the portrait/upside-down fallback (front and rear already collapse to the same
+        // upright once the selfie mirror is gone).
+        let base = unmirrored(orientation(for: interfaceOrientation, position: position))  // portrait -> .right
         switch interfaceOrientation {
-        case .landscapeLeft, .landscapeRight:
-            return rotated180(base)
-        default:
-            return base
+        case .landscapeLeft:  return .down
+        case .landscapeRight: return .up
+        default:              return base
         }
     }
 
