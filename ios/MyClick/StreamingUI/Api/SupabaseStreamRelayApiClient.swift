@@ -172,8 +172,13 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     public func listStream(clickID: ClickID, side: StreamSide, cursor: String?) async throws -> StreamPage {
         let me = try await myAccountID()
-        let row: ListStreamRow = try await rpcReturning(
+        // `list_stream` is a single-row `RETURNS TABLE` RPC; PostgREST serialises it as a ONE-element
+        // JSON array (the app-wide `callTable` convention — see ApiClient.peekInvite/listPendingMembers),
+        // never a bare object. Decode the array and take its single row; an empty array means the wire
+        // shape changed under us — fail loud (no silent empty feed).
+        let rows: [ListStreamRow] = try await rpcReturning(
             "list_stream", FetchClickParams(clickID: clickID), mapping: memberErrorMap)
+        guard let row = rows.first else { throw StreamRelayError.notLive }
         // Non-entitled: COUNT only (the honest "would reach you" number), no entries — never a teaser.
         if !row.entitled {
             if side == .inbound {
