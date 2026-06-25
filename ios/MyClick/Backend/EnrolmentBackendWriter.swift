@@ -67,10 +67,10 @@ extension ApiClient: MyPersonsReadApi {}
 ///
 /// `opt_in_person` is the guardian half of a two-sided grant (it mints a PENDING opt-in);
 /// `approve_optin` is the admin half (it admits the person into the Click's recognition
-/// roster). The writer calls BOTH back-to-back only because, for the account's own family
-/// Click, the actor is simultaneously the guardian opting in their dependent AND the Click
-/// admin — see `EnrolmentBackendWriter` for why the inline auto-approve is correct there.
-/// `ApiClient` already implements both, so the conformance adds nothing.
+/// roster). The writer NO LONGER calls these in the atomic enrol path (`enrol_person` folds the
+/// opt-in + auto-approve into its single transaction); the seam is retained because other callers
+/// (the cross-Click opt-in) drive it, and the existing tests record it. `ApiClient` already
+/// implements both, so the conformance adds nothing.
 protocol OptInApi {
     @discardableResult
     func optInPerson(clickID: UUID, personID: UUID, consentRef: String?) async throws -> UUID
@@ -79,6 +79,34 @@ protocol OptInApi {
 
 extension ApiClient: OptInApi {}
 
+/// The narrow ATOMIC-enrolment surface the writer depends on (migration 0036).
+///
+/// `enrol_person` is the single transactional self-family enrol commit: ONE RPC that inserts the
+/// person + the caller's primary guardianship + every embedding + the vault content-key wrap + an
+/// APPROVED opt-in + the group content-key wrap, all-or-nothing. It replaces the old non-atomic
+/// sequence (create_person → store_embedding × N → put_content_key_wraps[vault] → opt_in_person →
+/// approve_optin → put_content_key_wraps[group]) so a mid-flow failure can no longer leave the
+/// server half-written. Named as a protocol so the writer is unit-testable with a double; the
+/// client computes ALL crypto in memory and hands this seam only ciphertext + opaque wraps + ids.
+/// `ApiClient` already implements `enrolPerson`, so the conformance adds nothing.
+protocol AtomicEnrolApi {
+    @discardableResult
+    func enrolPerson(
+        id: UUID,
+        displayNameCiphertextBase64: String,
+        ageBandCiphertextBase64: String?,
+        isSelf: Bool,
+        clickID: UUID,
+        groupKeyVersionID: UUID,
+        embeddings: [EnrolEmbedding],
+        vaultWrappedContentKeyBase64: String,
+        groupWrappedContentKeyBase64: String,
+        modelVersion: String
+    ) async throws -> UUID
+}
+
+extension ApiClient: AtomicEnrolApi {}
+
 /// Writes a freshly-enrolled person to the backend as end-to-end-encrypted ciphertext and opts
 /// them into the account's HOME (family) Click — the Slice-2 dual-write. (Recognition reads the
 /// premises-scoped union of all the photographer's can_capture Clicks separately; this write is
@@ -86,43 +114,51 @@ extension ApiClient: OptInApi {}
 ///
 /// ## What it does (additive to the existing local-roster write)
 ///
-/// On the FIRST save of a given enrolment session it:
-///   1. registers the person on the backend with `create_person`, passing the person's OWN
-///      client-generated id — **the phone owns the person id** (migration 0013). `create_person`
-///      is idempotent on that id, so the local id IS the server id; there is nothing to
-///      reconcile and a retry finishes the SAME person rather than minting a duplicate;
-///   2. seals the person's per-pose embeddings under ONE fresh content key, wraps that key
-///      under the account vault key, and pushes ONLY opaque ciphertext across the Storage Port
-///      (`CryptoCore.enrolOwnedPerson` → family-6 RPCs) — the server can decrypt nothing;
-///   3. opts the person into the account's ACTIVE Click and, because the account is that
-///      Click's admin opting in their own dependent, AUTO-APPROVES inline (one step), then adds
-///      the `.group` wrap of the SAME content key so the person enters the recognition roster.
+/// On the FIRST save of a given enrolment session it (ATOMIC enrolment, migration 0036):
+///   1. computes ALL crypto IN MEMORY, before ANY network write: seals the per-pose embeddings +
+///      the display name + the age band under ONE fresh content key, wraps that key under the
+///      account vault key, fetches the held home-Click group-key version (FAIL LOUD if none —
+///      nothing is sent), and computes the `.group` wrap of the SAME content key under that
+///      version. The plaintext templates are ZEROED the instant they're sealed (§4.6);
+///   2. makes ONE transactional RPC — `enrol_person` — handing it only ciphertext + opaque wraps
+///      + ids: the person id (client-owned, migration 0013), the sealed name + age ciphertext,
+///      every embedding ciphertext, the vault wrap, the group wrap, and the held group-key
+///      version. The server, in a single transaction, inserts the person + the caller's primary
+///      guardianship + every embedding + an APPROVED opt-in + both content-key wraps — ALL or
+///      NOTHING. A mid-flow failure leaves NO server state (a partial commit is impossible);
+///   3. only on SUCCESS does the CALLER write the local roster (local-write-last) — so a failure
+///      leaves no local entry either, and the lying "in My Family but half-written on the server"
+///      half-state the old non-atomic sequence produced is structurally impossible.
 ///
-/// The plaintext template blobs the caller hands in are ZEROED in place after sealing (§4.6 /
-/// the `CryptoCore` contract — raw biometrics must not linger in memory).
+/// `enrol_person` collapses the old sequence (create_person → store_embedding × N →
+/// put_content_key_wraps[vault] → opt_in_person → approve_optin → put_content_key_wraps[group])
+/// into one commit. The inline auto-approve is correct ONLY for the account's OWN family Click —
+/// the server gates `enrol_person` on the caller being that Click's admin; a someone-else's-Click
+/// opt-in still routes through the granular `opt_in_person` + the admin's approval queue (untouched).
 ///
-/// ## Dual-write, fire-once
+/// ## Fire-once
 ///
-/// The enrolment flow auto-saves repeatedly under one stable session id (leave / review /
-/// Next), so the writer is keyed by the person's id: the first call for a person does the full
-/// backend write and remembers it; later calls for the SAME person short-circuit in-process (no
-/// re-`create_person`, no duplicate roster rows). The local roster write is left entirely to the
-/// caller (the existing `RosterStore.upsert`); because the phone owns the id, the local id and
-/// the server id are the same value, so there is no id to reconcile after the write. And because
-/// `create_person` is idempotent on that id, even a write that escapes the in-process guard (a
-/// fresh process retrying a previously-failed save) resumes the SAME person rather than
-/// duplicating it.
+/// The enrolment flow auto-saves repeatedly under one stable session id (leave / review / Next),
+/// so the writer is keyed by the person's id: the first call for a person does the full backend
+/// write and remembers it; later calls for the SAME person short-circuit in-process (no re-enrol,
+/// no duplicate roster rows). Because the phone owns the id and `enrol_person` is idempotent on
+/// that id, even a write that escapes the in-process guard (a fresh process retrying a
+/// previously-failed save) resumes the SAME person rather than duplicating it.
 ///
 /// ## Fail loud
 ///
-/// Any error from `create_person`, the crypto seal/store, the held-group-key fetch, or the
-/// opt-in/approve propagates to the caller; nothing is swallowed (CLAUDE.md "no silent
-/// fallbacks"). The UI surfaces a curated message via `AuthDiagnostics` and never silently
-/// falls back to a local-only write without telling the user.
+/// Any error from the crypto seal/wrap, the held-group-key fetch, or the single `enrol_person`
+/// RPC propagates to the caller; nothing is swallowed (CLAUDE.md "no silent fallbacks"). The UI
+/// surfaces a curated message via `AuthDiagnostics`, writes NO local roster entry on failure, and
+/// never silently falls back to a local-only write without telling the user.
 actor EnrolmentBackendWriter {
     private let crypto: CryptoCore
     private let personApi: PersonProvisioningApi
     private let optInApi: OptInApi
+    /// The single transactional self-family enrol seam (`enrol_person`, migration 0036) — the only
+    /// backend WRITE `write` makes. Computing all crypto in memory and sending it in one RPC is what
+    /// makes the enrol atomic (the server commits all-or-nothing).
+    private let enrolApi: AtomicEnrolApi
     private let homeClick: HomeClickStore
     /// The OWNED-people read used by the name backfill to find which of the account's persons still
     /// have an unencrypted server name (`name_needs_backfill`). Guardianship-gated server-side, so it
@@ -147,12 +183,14 @@ actor EnrolmentBackendWriter {
     init(crypto: CryptoCore = Backend.crypto,
          personApi: PersonProvisioningApi = Backend.api,
          optInApi: OptInApi = Backend.api,
+         enrolApi: AtomicEnrolApi = Backend.api,
          homeClick: HomeClickStore = AppSettingsHomeClickStore(),
          myPersonsApi: MyPersonsReadApi = Backend.api,
          onTemplatesZeroed: (@Sendable ([Data]) -> Void)? = nil) {
         self.crypto = crypto
         self.personApi = personApi
         self.optInApi = optInApi
+        self.enrolApi = enrolApi
         self.homeClick = homeClick
         self.myPersonsApi = myPersonsApi
         self.onTemplatesZeroed = onTemplatesZeroed
@@ -212,50 +250,36 @@ actor EnrolmentBackendWriter {
             throw NoHomeClickError(accountID: accountID)
         }
 
+        // ============================ COMPUTE ALL CRYPTO IN MEMORY ============================
+        // The whole point of atomic enrolment: nothing is sent to the backend until EVERY piece the
+        // single `enrol_person` RPC needs has been computed locally. A failure in any of these steps
+        // (a seal error, a missing held group key, a vault-wrap that won't open) throws BEFORE the
+        // RPC, so a crypto failure leaves NOTHING written on the server.
+
         // 1. Convert the per-pose embeddings to the crypto core's [Data] form. `Embedding.blob`
         //    is exactly the 2048-byte vector the core seals. Held in a `var` so the plaintext
         //    can be zeroed in place after sealing (§4.6 — raw biometrics must not linger).
         var templates: [Data] = person.embeddings.map(\.blob)
 
-        // 2. Seal the templates AND the display name AND the age band under ONE fresh content key,
-        //    BEFORE any write (spec §5.3 encrypt-on-write). The name + age-band ciphertexts are needed
-        //    at `create_person` time (the server stores only ciphertext), and `create_person` must run
-        //    before `store_embedding` (the embedding row FK-references the person), so the seal is
-        //    split from the store: seal here → create_person(name + age ciphertext) → store. Both
-        //    fields are sealed under the SAME content key, at the SAME instant, as the templates — the
-        //    audience is guaranteed identical (whoever can recognise the face can read the name + age;
-        //    the server, neither). The local model carries no age band today, so the default `.unknown`
-        //    is sealed — but the path is uniform: even `.unknown` goes up as ciphertext, never a
-        //    plaintext enum. FAIL-LOUD: a seal error throws and aborts the write; never a plaintext field.
+        // 2. Seal the templates AND the display name AND the age band under ONE fresh content key
+        //    (spec §5.3 encrypt-on-write). All three are sealed at the SAME instant, under the SAME
+        //    content key — the audience is guaranteed identical (whoever can recognise the face can
+        //    read the name + age; the server, neither). The local model carries no age band today,
+        //    so the default `.unknown` is sealed — but the path is uniform: even `.unknown` goes up
+        //    as ciphertext, never a plaintext enum. FAIL-LOUD: a seal error throws and aborts the
+        //    write before anything is sent; never a plaintext field.
         let displayName = person.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let sealed = try crypto.sealEnrolment(
             templates: templates,
             displayName: displayName.isEmpty ? person.name : displayName,
             ageBand: .unknown)
 
-        // 3. Register the person on the backend at the SAME id the client already holds — the
-        //    phone owns the id (migration 0013). create_person is idempotent on it, so a retry
-        //    finishes the same person; the returned id always equals personID. The display name AND
-        //    the age band cross as BASE64 CIPHERTEXT — the server never sees a readable name or age.
-        let serverID = try await personApi.createPerson(
-            id: personID,
-            displayNameCiphertextBase64: sealed.displayNameCiphertext.base64EncodedString(),
-            isSelf: false,
-            ageBandCiphertextBase64: sealed.ageBandCiphertext.base64EncodedString())
-
-        // 4. Store the sealed templates + the vault wrap (the second half of the seal, after
-        //    create_person). Returns the vault-wrapped content key so the opt-in below re-wraps
-        //    the SAME content key (one embedding, many locks; never re-minted).
-        let vaultWrappedContentKey = try await crypto.storeSealedEnrolment(
-            personID: serverID, sealed: sealed, modelVersion: modelVersion)
-
         // §4.6 / ADR-0007: zero the in-memory plaintext templates the INSTANT they are sealed —
-        // UNCONDITIONALLY, on every exit path. The remaining steps (held-group-key fetch, opt-in,
-        // approve, group-wrap) can each throw; this `defer` guarantees the plaintext is wiped even
+        // UNCONDITIONALLY, on every exit path. The remaining steps (held-group-key fetch, group
+        // wrap, the enrol RPC) can each throw; this `defer` guarantees the plaintext is wiped even
         // when one of them fails, closing the window where a thrown error after sealing but before
         // the wipe would leave raw biometrics lingering in RAM. The templates are never read again
-        // after sealing, so wiping them here is safe. The embeddings still live in the local roster
-        // (encrypted at rest there); THESE derived blobs are scratch.
+        // after sealing (the sealed ciphertexts carry forward), so wiping them here is safe.
         defer {
             for i in templates.indices { templates[i].resetBytes(in: 0..<templates[i].count) }
             // Verification seam (test-only; nil in production): hand back the now-zeroed buffers so
@@ -265,38 +289,51 @@ actor EnrolmentBackendWriter {
             templates.removeAll(keepingCapacity: false)
         }
 
-        // 5. Opt the person into the active Click so they enter the recognition roster.
-        //    Fetch the held group-key version FIRST — opt-in must wrap the content key under a
-        //    key the account actually holds, or the roster row would be undecryptable by anyone.
+        // 3. Fetch the held home-Click group-key version FIRST — the group wrap must be sealed under
+        //    a key the account actually holds, or the roster row would be undecryptable by anyone.
+        //    FAIL LOUD before sending anything if the account holds no key for the home Click: a
+        //    missing key leaves nothing written (the read returns nothing; no write was attempted).
         guard let groupKeyVersion = try await crypto.heldGroupKeyVersion(forClick: clickID) else {
             throw NoHeldGroupKeyError(clickID: clickID)
         }
 
-        // 5a. The guardian opt-in (app-domain): mints a PENDING opt-in for this person in the Click.
-        let optinID = try await optInApi.optInPerson(
-            clickID: clickID, personID: serverID, consentRef: nil)
-
-        // 5b. AUTO-APPROVE inline. This is correct ONLY because the actor is the Click admin
-        //     opting in their OWN dependent: for the account's first (family) Click the account
-        //     is the sole admin (Slice 1 minted it that way), so the guardian half and the admin
-        //     half are the same person and there is no third party to wait on. The two-sided
-        //     grant still holds — the admin approval genuinely happens — it is just not queued for
-        //     a separate actor. A multi-admin or someone-else's Click would route to the admin's
-        //     approval queue instead; this inline approve is gated to the self-admin family case.
-        try await optInApi.approveOptin(optinID: optinID)
-
-        // 5c. Add the `.group` wrap of the SAME content key under the held group-key version, so
-        //     a member (here, self) decrypts the person through the Click group key (§6.3 / §7.3).
-        try await crypto.optInOwnedPerson(
-            personID: serverID,
-            vaultWrappedContentKey: vaultWrappedContentKey,
+        // 4. Compute the `.group` content-key wrap BYTES locally (the SAME content key, re-wrapped
+        //    under the held group key) so it travels in the single enrol RPC. A vault-wrap that
+        //    won't open throws here — still before any write. "One embedding, many locks" (§6.3):
+        //    the vault wrap and this group wrap open the SAME content key; it is never re-minted.
+        let groupWrappedContentKey = try crypto.groupWrapContentKey(
+            vaultWrappedContentKey: sealed.wrappedContentKey,
             groupKeyVersion: groupKeyVersion)
 
-        // Mark written only AFTER the whole round-trip succeeded — a partial failure leaves the
-        // person unmarked so the next auto-save retries cleanly. The retry is safe to resume:
-        // create_person is idempotent on personID and every downstream step is keyed by it, so a
-        // retry finishes the SAME person (no duplicate, no orphan in the roster — the roster is
-        // gated on the approved opt-in, the last step).
+        // 5. The embeddings as the RPC's jsonb array of sealed ciphertexts (one per slot), base64.
+        let embeddings: [EnrolEmbedding] = sealed.templateCiphertexts.enumerated().map { index, ciphertext in
+            EnrolEmbedding(templateIndex: index, ciphertextBase64: ciphertext.base64EncodedString())
+        }
+
+        // ============================ ONE TRANSACTIONAL WRITE =================================
+        // The single `enrol_person` RPC: person + the caller's primary guardianship + every
+        // embedding + the vault wrap + an APPROVED opt-in + the group wrap, ALL in one Postgres
+        // transaction (all-or-nothing). The display name AND the age band cross as BASE64
+        // CIPHERTEXT, the content key only as the two wraps — the server never sees a readable
+        // name, age, template, or key. Idempotent on the client-owned id, so a retry finishes the
+        // SAME person; the returned id always equals personID. FAIL LOUD: any error propagates and
+        // (by the actor's contract) the caller writes NO local roster entry — no half-state.
+        let serverID = try await enrolApi.enrolPerson(
+            id: personID,
+            displayNameCiphertextBase64: sealed.displayNameCiphertext.base64EncodedString(),
+            ageBandCiphertextBase64: sealed.ageBandCiphertext.base64EncodedString(),
+            isSelf: false,
+            clickID: clickID,
+            groupKeyVersionID: groupKeyVersion.versionID,
+            embeddings: embeddings,
+            vaultWrappedContentKeyBase64: sealed.wrappedContentKey.base64EncodedString(),
+            groupWrappedContentKeyBase64: groupWrappedContentKey.base64EncodedString(),
+            modelVersion: modelVersion)
+
+        // Mark written only AFTER the single transaction succeeded — a failure leaves the person
+        // unmarked so the next auto-save retries cleanly. The retry is safe to resume: enrol_person
+        // is idempotent on personID, so a retry finishes the SAME person (no duplicate, no orphan —
+        // the whole write committed atomically or not at all).
         writtenPersonIDs.insert(personID)
         return Result(serverPersonID: serverID, newlyWritten: true)
     }

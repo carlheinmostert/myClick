@@ -161,6 +161,69 @@ struct ReenrollPersonParams: Encodable, Sendable {
     }
 }
 
+/// One element of `enrol_person`'s `p_embeddings[]` jsonb array (migration 0036): a sealed
+/// template ciphertext (base64) for a slot. Travels inside the jsonb array so the opaque bytea
+/// rides base64 in the structure (the put_content_key_wraps / distribute_group_key pattern); the
+/// RPC decodes each `ciphertext` in-SQL. A plaintext template is NEVER sent.
+struct EnrolEmbedding: Encodable, Sendable {
+    /// 0..63 — which of the person's template slots this ciphertext fills.
+    var templateIndex: Int
+    /// The encrypted template, base64.
+    var ciphertextBase64: String
+
+    enum CodingKeys: String, CodingKey {
+        case templateIndex = "template_index"
+        case ciphertextBase64 = "ciphertext"
+    }
+}
+
+/// Params for `enrol_person` (migration 0036) — the ATOMIC self-family enrolment commit, one
+/// transactional RPC standing in for the old create_person → store_embedding × N →
+/// put_content_key_wraps[vault] → opt_in_person → approve_optin → put_content_key_wraps[group]
+/// sequence. Every sensitive payload crosses as ciphertext or an opaque wrap (E2EE / server-blind):
+/// the name + age band as base64 ciphertext sealed under the person's content key (0020/0025), each
+/// embedding as base64 ciphertext, and the content key ONLY as the two wraps (vault + group). The
+/// phone owns the person id (0013), so the returned id always equals `id` and a retry is idempotent.
+struct EnrolPersonParams: Encodable, Sendable {
+    /// The CLIENT-SUPPLIED person id (the phone owns the id, 0013). Idempotent on a retry.
+    var id: UUID
+    /// The display name as BASE64 CIPHERTEXT, sealed under the person's content key (0020). `text`
+    /// base64 (not a raw bytea param — the bytea/base64 gotcha); decoded in-SQL. Never plaintext.
+    var displayNameCiphertextBase64: String
+    /// The age band as BASE64 CIPHERTEXT, sealed under the SAME content key (0025). `nil` = unset.
+    var ageBandCiphertextBase64: String?
+    /// Distinguishes the holder's own face from a dependent's.
+    var isSelf: Bool
+    /// The target (own family) Click — the enrol opts the person into this Click (and the caller
+    /// must be its admin, the self-family inline-auto-approve gate).
+    var clickID: UUID
+    /// The held Click group-key version the group wrap is sealed under (server checks it belongs to
+    /// `clickID`). Computed device-side BEFORE the call so a missing key leaves nothing written.
+    var groupKeyVersionID: UUID
+    /// Every sealed template ciphertext, base64, as a jsonb array.
+    var embeddings: [EnrolEmbedding]
+    /// The content key wrapped under the owner's vault key (owner-private self-access), base64.
+    var vaultWrappedContentKeyBase64: String
+    /// The SAME content key wrapped under the Click group-key version, base64 — so a member
+    /// (here, self) decrypts the person through the Click group key.
+    var groupWrappedContentKeyBase64: String
+    /// The MobileFaceNet model version stamped on each stored template.
+    var modelVersion: String
+
+    enum CodingKeys: String, CodingKey {
+        case id = "p_person_id"
+        case displayNameCiphertextBase64 = "p_display_name_ciphertext"
+        case ageBandCiphertextBase64 = "p_age_band_ciphertext"
+        case isSelf = "p_is_self"
+        case clickID = "p_click_id"
+        case groupKeyVersionID = "p_group_key_version_id"
+        case embeddings = "p_embeddings"
+        case vaultWrappedContentKeyBase64 = "p_vault_wrapped_content_key"
+        case groupWrappedContentKeyBase64 = "p_group_wrapped_content_key"
+        case modelVersion = "p_model_version"
+    }
+}
+
 // MARK: - Family 3: Click and membership
 
 struct CreateClickParams: Encodable, Sendable {

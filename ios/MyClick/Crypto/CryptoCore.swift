@@ -651,6 +651,30 @@ final class CryptoCore {
 
     // MARK: - Guardian: opt an owned person into a Click (§6.3)
 
+    /// Compute the `.group` content-key wrap BYTES of an owned person's content key, under a Click
+    /// group-key version — WITHOUT storing anything (§6.3). The owner already holds the person's
+    /// content key wrapped under their vault key (written at enrolment); this recovers it with the
+    /// vault key and re-wraps it under the group key, returning the wrap bytes. The embedding and
+    /// content key are unchanged — this is purely the outer wrap ("one embedding, many locks").
+    ///
+    /// This is the seam the ATOMIC enrolment write uses: the group wrap must be computed IN MEMORY,
+    /// before any network write, so it can be handed to the single `enrol_person` RPC alongside the
+    /// vault wrap + the sealed templates (so a missing/un-held group key, or any crypto failure,
+    /// leaves NOTHING written). `optInOwnedPerson` below is the store-it-now path for the granular
+    /// (cross-Click) opt-in, factored on top of this so the wrap computation lives in one place.
+    ///
+    /// FAIL-LOUD: a vault-wrap that won't open (wrong/tampered key) throws here, so the enrol aborts
+    /// before sending anything — never a degenerate wrap on the server.
+    func groupWrapContentKey(
+        vaultWrappedContentKey: Data,
+        groupKeyVersion: GroupKeyVersionRef
+    ) throws -> Data {
+        // Recover the person's content key with the vault key (never re-minted, §6.3) and wrap it
+        // under the group key — the same AES-256-GCM wrap GroupKeyService.optInPerson performs.
+        let contentKey = try vaultCrypto().unwrapContentKeyFromVault(vaultWrappedContentKey)
+        return try BlobCrypto.wrap(contentKey, under: groupKeyVersion.key.symmetricKey)
+    }
+
     /// Opt an owned person into a Click: add the `.group` wrap of this person's existing
     /// content key, under the Click's group key (§6.3). The owner already holds the person's
     /// content key wrapped under their vault key (written at enrolment); this recovers it with
@@ -660,6 +684,11 @@ final class CryptoCore {
     /// `vaultWrappedContentKey` is the person's vault-wrapped content key (the owner-private
     /// wrap the owner can fetch back for their own person); `groupKeyVersion` names the Click
     /// group-key version and its key (the guardian obtained the key as a member of the Click).
+    ///
+    /// This is the STORE-NOW path for the granular (cross-Click) opt-in — distinct from
+    /// `groupWrapContentKey` above, which only computes the wrap bytes for the atomic enrol RPC.
+    /// Both share the same wrap computation (`BlobCrypto.wrap` under the group key); this one also
+    /// stores the wrap immediately via the Storage Port.
     func optInOwnedPerson(
         personID: UUID,
         vaultWrappedContentKey: Data,

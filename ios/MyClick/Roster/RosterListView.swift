@@ -225,17 +225,13 @@ struct RosterListView: View {
                                   $0.id != excludingID && $0.name.caseInsensitiveCompare(name) == .orderedSame
                               }
                           }) { person in
-                // Idempotent upsert: enrolment auto-saves on every trigger (leave / completion /
-                // Next), all carrying the same stable id, so repeated commits update one record.
-                // This is the LOCAL half of the Slice-2 DUAL-WRITE — kept unchanged so the camera
-                // keeps recognising from the local roster this slice.
-                try? store.upsert(person)
-                reload()
-                // The BACKEND half: also write the person's embeddings to the backend as E2EE
-                // ciphertext and opt them into the active Click. Fire-and-forget on the main actor's
-                // task — the local roster (and thus the camera) is already updated above, so the
-                // user is never blocked on the network. Fail-loud: a backend/crypto error surfaces a
-                // curated alert, never a silent local-only fallback.
+                // ATOMIC enrolment (migration 0036): LOCAL-WRITE-LAST. The local roster upsert is no
+                // longer done optimistically up front — it now happens ONLY after the single
+                // `enrol_person` RPC succeeds (inside `writeEnrolledPersonToBackend`). So a backend
+                // failure leaves NO local entry AND no server state: the old lying half-state ("in My
+                // Family" locally while the server holds a half-written, un-opted-in person) is
+                // structurally impossible. The not-signed-in case (no account, no server to be atomic
+                // with) still writes locally — see `writeEnrolledPersonToBackend`.
                 writeEnrolledPersonToBackend(person)
             }
         }
@@ -291,35 +287,38 @@ struct RosterListView: View {
         onChange()
     }
 
-    /// The BACKEND half of the Slice-2 dual-write: write the just-enrolled person's embeddings to
-    /// the backend as E2EE ciphertext and opt them into the active Click, then surface the "Saved
-    /// securely to your Click" confirmation. The phone owns the person id (migration 0013), so the
-    /// local roster record and the backend records already share one id — there is nothing to
-    /// reconcile after the write. Fail-loud: any backend/crypto error is shown in a curated alert
-    /// (full error logged privately via AuthDiagnostics) — never a silent local-only fallback.
+    /// ATOMIC enrolment (migration 0036) — LOCAL-WRITE-LAST. Run the single transactional
+    /// `enrol_person` backend write FIRST; write the local roster ONLY after it succeeds, then
+    /// surface the "Saved securely to your Click" confirmation. The phone owns the person id
+    /// (migration 0013), so the local roster record and the backend records share one id — there is
+    /// nothing to reconcile. Fail-loud: any backend/crypto error is shown in a curated alert (full
+    /// error logged privately) and writes NOTHING locally — so a failure can never leave the lying
+    /// "in My Family" half-state the old optimistic-local-write produced.
     ///
-    /// Requires a signed-in account (the family-Click admin the person is opted in under). With no
-    /// session there is no Click to write to, so we skip the backend write silently — NOT a
-    /// swallowed failure but the honest "not signed in yet" state (Slice 1 provisions the Click on
-    /// sign-in; until then enrolment stays local-only and the camera still works).
+    /// NOT-SIGNED-IN case: with no session there is no Click to write to, so the backend write is
+    /// skipped — and enrolment stays LOCAL-ONLY (the honest "not signed in yet" state; Slice 1
+    /// provisions the Click on sign-in, the camera still works off the local roster). There is no
+    /// server to be atomic with, so the local upsert is the only correct write — it happens here.
     private func writeEnrolledPersonToBackend(_ person: EnrolledPerson) {
-        guard let accountID = session.accountID else { return }
+        // Not signed in → no backend to be atomic with → write locally (local-only enrolment).
+        guard let accountID = session.accountID else {
+            persistEnrolledPersonLocally(person)
+            return
+        }
         Task {
             do {
                 let result = try await enrolmentWriter.write(
                     person: person,
                     accountID: accountID,
                     modelVersion: Backend.embedderModelVersion)
-                // No id reconciliation: the phone owns the id, so the local roster record and the
-                // backend records already agree on person.id (== result.serverPersonID).
-                //
-                // Sync the CURRENT display name to the server too. `write` stamps the name only on
-                // its fire-once `create_person`, so a name edited on the review screen after the
-                // first save would otherwise never reach the backend (the server, and every other
-                // account, would keep the default mint name). This is idempotent and runs on each
-                // auto-save, so the edited name lands on the next save even though `write`
-                // short-circuited. Fail-soft + logged inside `syncDisplayName` — never blocks
-                // enrolment (the local name is already preserved).
+                // SERVER SUCCEEDED — now (and only now) write the local roster (local-write-last).
+                // The phone owns the id, so the local record and the backend records already agree
+                // on person.id (== result.serverPersonID); there is nothing to reconcile.
+                await MainActor.run { persistEnrolledPersonLocally(person) }
+                // Sync the CURRENT display name to the server too. `enrol_person` stamps the name on
+                // its fire-once write, so a name edited on the review screen after the first save
+                // would otherwise never reach the backend. This is idempotent and runs on each
+                // auto-save. Fail-soft + logged inside `syncDisplayName` — never blocks enrolment.
                 await enrolmentWriter.syncDisplayName(personID: result.serverPersonID, displayName: person.name, accountID: accountID)
                 await MainActor.run {
                     reload()
@@ -329,11 +328,24 @@ struct RosterListView: View {
                 }
             } catch {
                 // Fail loud — surface a curated message; never swallow, never silently fall back to
-                // local-only without telling the user. The full technical error is logged privately.
+                // a local-only write without telling the user. Crucially, NOTHING is written locally
+                // on failure (local-write-last), so there is no half-state. The full technical error
+                // is logged privately.
                 let message = AuthDiagnostics.userFacingMessage(for: error, context: .provisioning)
                 await MainActor.run { backendWriteFailure = message }
             }
         }
+    }
+
+    /// Write the just-enrolled person to the LOCAL roster (the camera's recognition source this
+    /// slice) and refresh the list. Idempotent: enrolment auto-saves on every trigger (leave /
+    /// completion / Next) under one stable id, so repeated commits update the one record. With
+    /// atomic enrolment this runs ONLY after the backend `enrol_person` succeeds (or, when not
+    /// signed in, as the sole local-only write) — never optimistically before the server is known
+    /// to have committed.
+    private func persistEnrolledPersonLocally(_ person: EnrolledPerson) {
+        try? store.upsert(person)
+        reload()
     }
 
     /// Item 4: the per-person Click-exposure pills. For each REAL Click this person is opted into, a

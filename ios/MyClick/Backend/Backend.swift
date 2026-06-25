@@ -41,11 +41,13 @@ enum Backend {
     /// bridge + the self-enrolment target — NOT the camera's recognition context).
     static let provisioner = AccountProvisioner(crypto: crypto, api: api, clickApi: api, clicksRead: api)
 
-    /// Writes a freshly-enrolled person to the backend as E2EE ciphertext and opts them into
-    /// the account's active Click (Slice 2). The dual-write companion to the local-roster
-    /// `RosterStore.upsert` — `create_person` (canonical id) + `crypto.enrolOwnedPerson` (seal
-    /// + store opaque ciphertext) + opt-in/auto-approve. Reuses the same `crypto` + `api`.
-    static let enrolmentWriter = EnrolmentBackendWriter(crypto: crypto, personApi: api, optInApi: api)
+    /// Writes a freshly-enrolled person to the backend as E2EE ciphertext and opts them into the
+    /// account's home (family) Click — the ATOMIC enrolment write (migration 0036). Computes all
+    /// crypto in memory (seal templates + name + age under one content key, vault wrap, held
+    /// group-key fetch, group wrap) then makes ONE transactional `enrol_person` RPC (person +
+    /// guardianship + embeddings + APPROVED opt-in + both wraps, all-or-nothing). The caller writes
+    /// the local roster ONLY on success (local-write-last). Reuses the same `crypto` + `api`.
+    static let enrolmentWriter = EnrolmentBackendWriter(crypto: crypto, personApi: api, optInApi: api, enrolApi: api)
 
     /// The single shared on-device location resolver for the premises-scoped recognition union
     /// (recognition-union spec §5). Foreground + camera-active only, *When In Use* only; the

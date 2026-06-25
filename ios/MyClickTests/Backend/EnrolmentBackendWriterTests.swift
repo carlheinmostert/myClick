@@ -56,8 +56,10 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         }
     }
 
-    /// Records the guardian opt-in + admin approve halves, so the test asserts the person is
-    /// opted into the active Click and auto-approved (self-admin family case).
+    /// Records the guardian opt-in + admin approve halves. With ATOMIC enrolment (migration 0036)
+    /// the writer NO LONGER calls these in `write` (the single `enrol_person` RPC folds the opt-in +
+    /// auto-approve into one transaction) — the tests assert these stay EMPTY. The seam is retained
+    /// because the cross-Click opt-in still drives it; passing it lets the existing init shape stand.
     private final class MockOptInApi: OptInApi {
         struct OptInCall: Equatable { let clickID: UUID; let personID: UUID }
         private(set) var optInCalls: [OptInCall] = []
@@ -75,6 +77,70 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         func approveOptin(optinID: UUID) async throws {
             if let approveError { throw approveError }
             approvedOptinIDs.append(optinID)
+        }
+    }
+
+    /// The STATEFUL `enrol_person` double (migration 0036) — the single transactional self-family
+    /// enrol the writer's `write` now makes. It records the call (so a test asserts the name + age
+    /// crossed as ciphertext, the embeddings count, isSelf, the held version), and FAITHFULLY APPLIES
+    /// the same effect the real RPC has on the DB into the shared `StatefulKeyDistributionApi`:
+    ///   * stores every embedding ciphertext (store_embedding);
+    ///   * stores the vault wrap + the group wrap (put_content_key_wraps under the named version);
+    ///   * mints the APPROVED opt-in by adding the person to `optins[clickID]` (the §7.3 roster scope).
+    /// So the full enrol → member-decrypt round-trip is exercised over the same modelled DB, exactly
+    /// as before — just through ONE seam instead of five. Echoes the client id back (idempotent) and
+    /// is primable to throw (the fail-loud / no-local-write path). All work runs ATOMICALLY in the
+    /// test's eyes: on the throw path it applies NOTHING (the early `if let errorToThrow` guard), so a
+    /// failed enrol leaves the modelled DB untouched — the server-side all-or-nothing, modelled.
+    private final class StatefulEnrolApi: AtomicEnrolApi {
+        struct EnrolCall: Equatable {
+            let id: UUID
+            let displayNameCiphertextBase64: String
+            let ageBandCiphertextBase64: String?
+            let isSelf: Bool
+            let clickID: UUID
+            let groupKeyVersionID: UUID
+            let embeddingCount: Int
+        }
+        private let api: StatefulKeyDistributionApi
+        private(set) var calls: [EnrolCall] = []
+        var errorToThrow: Error?
+
+        init(api: StatefulKeyDistributionApi) { self.api = api }
+
+        @discardableResult
+        func enrolPerson(
+            id: UUID,
+            displayNameCiphertextBase64: String,
+            ageBandCiphertextBase64: String?,
+            isSelf: Bool,
+            clickID: UUID,
+            groupKeyVersionID: UUID,
+            embeddings: [EnrolEmbedding],
+            vaultWrappedContentKeyBase64: String,
+            groupWrappedContentKeyBase64: String,
+            modelVersion: String
+        ) async throws -> UUID {
+            // Atomic: a throw applies NOTHING (the all-or-nothing transaction, modelled).
+            if let errorToThrow { throw errorToThrow }
+            calls.append(EnrolCall(
+                id: id, displayNameCiphertextBase64: displayNameCiphertextBase64,
+                ageBandCiphertextBase64: ageBandCiphertextBase64, isSelf: isSelf,
+                clickID: clickID, groupKeyVersionID: groupKeyVersionID,
+                embeddingCount: embeddings.count))
+            // Apply the same effect the real RPC has on the DB, so the round-trip works:
+            for e in embeddings {
+                _ = try await api.storeEmbedding(
+                    personID: id, templateIndex: e.templateIndex,
+                    ciphertextBase64: e.ciphertextBase64, modelVersion: modelVersion)
+            }
+            _ = try await api.putContentKeyWraps(personID: id, wraps: [
+                .vault(wrappedContentKeyBase64: vaultWrappedContentKeyBase64),
+                .group(versionID: groupKeyVersionID, wrappedContentKeyBase64: groupWrappedContentKeyBase64),
+            ])
+            // The APPROVED opt-in: the person enters this Click's roster scope (§7.3).
+            api.optins[clickID, default: []].insert(id)
+            return id   // idempotent RPC: the returned id is always the client-supplied id.
         }
     }
 
@@ -174,45 +240,47 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
     // MARK: - (a)(b)(c) the happy-path dual-write end to end
 
-    /// (a) `create_person` is called once WITH the client-supplied person id (the phone owns the
-    ///     id), and the canonical id the writer returns equals that client id — no re-mint, nothing
-    ///     to reconcile; (b) `enrolOwnedPerson` sealed each embedding blob under the model version,
-    ///     with only opaque ciphertext across the port; (c) the person was opted into the ACTIVE
-    ///     Click and auto-approved.
+    /// ATOMIC enrolment (migration 0036): (a) `enrol_person` is called ONCE with the client-supplied
+    ///     id, and the canonical id the writer returns equals it — no re-mint; (b) the embeddings
+    ///     crossed as opaque ciphertext under the model version; (c) the person entered the ACTIVE
+    ///     Click's roster via the single transactional call (no separate opt-in/approve — those
+    ///     granular seams stay EMPTY). The whole round-trip still decrypts as a member.
     func test_write_mintsPerson_sealsEmbeddings_andOptsIntoActiveClick() async throws {
         let clickID = UUID()
         let ctx = try await makeClickContext(clickID: clickID)
         defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
 
-        let personApi = MockPersonApi()
         let optInApi = MockOptInApi()
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
         let stamp = MockHomeClick()
         stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
 
         let writer = EnrolmentBackendWriter(
-            crypto: ctx.core, personApi: personApi, optInApi: optInApi, homeClick: stamp)
+            crypto: ctx.core, personApi: MockPersonApi(), optInApi: optInApi, enrolApi: enrolApi, homeClick: stamp)
 
         let p = person(name: "Charlie", embeddingCount: 6)
         let result = try await writer.write(
             person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
         let serverID = result.serverPersonID
 
-        // (a) create_person once, called with the CLIENT id, and the returned canonical id equals
-        //     that client id (the phone owns the id — no re-mint), newly written.
-        XCTAssertEqual(personApi.calls.count, 1)
-        XCTAssertEqual(personApi.calls.first?.id, p.id, "create_person is called with the client-supplied person id")
-        XCTAssertEqual(personApi.calls.first?.isSelf, false)
+        // (a) enrol_person once, called with the CLIENT id, and the returned canonical id equals that
+        //     client id (the phone owns the id — no re-mint), newly written.
+        XCTAssertEqual(enrolApi.calls.count, 1, "enrol_person is the single backend write")
+        XCTAssertEqual(enrolApi.calls.first?.id, p.id, "enrol_person is called with the client-supplied person id")
+        XCTAssertEqual(enrolApi.calls.first?.isSelf, false)
+        XCTAssertEqual(enrolApi.calls.first?.clickID, clickID, "opted into the home (family) Click")
+        XCTAssertEqual(enrolApi.calls.first?.embeddingCount, 6, "every sealed template travels in the one call")
         XCTAssertEqual(serverID, p.id, "the canonical id is the client id — nothing to reconcile")
         XCTAssertTrue(result.newlyWritten, "the first write actually performed the backend write")
 
-        // E2EE-at-rest name (migration 0020): the create_person param is CIPHERTEXT, never the
+        // E2EE-at-rest name (migration 0020): the enrol_person param is CIPHERTEXT, never the
         // plaintext name. It is valid base64 and is NOT the plaintext bytes.
-        let nameCT = Data(base64Encoded: try XCTUnwrap(personApi.calls.first?.displayNameCiphertextBase64))
+        let nameCT = Data(base64Encoded: try XCTUnwrap(enrolApi.calls.first?.displayNameCiphertextBase64))
         XCTAssertNotNil(nameCT, "the display name crosses as base64 ciphertext")
         XCTAssertNil(nameCT!.range(of: Data("Charlie".utf8)), "the plaintext name never appears in the ciphertext")
 
-        // The roster scope is membership-gated server-side — read it as a member to inspect.
-        ctx.api.optins[clickID] = [serverID]   // the approve half admits the person to the roster
+        // The roster scope is membership-gated server-side — read it as a member to inspect. The
+        // approved opt-in was minted by enrol_person itself (no separate admit step needed).
         ctx.api.currentAccountID = ctx.memberID   // read the roster AS the Click member
 
         // And the name decrypts back to "Charlie" under the SAME content key that opens the
@@ -222,17 +290,17 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let recoveredName = String(data: try BlobCrypto.open(nameCT!, with: contentKey), encoding: .utf8)
         XCTAssertEqual(recoveredName, "Charlie", "the sealed name decrypts back under the person's content key")
 
-        // E2EE-at-rest age band (migration 0025): the create_person param is CIPHERTEXT too, never a
+        // E2EE-at-rest age band (migration 0025): the enrol_person param is CIPHERTEXT too, never a
         // plaintext enum. It is sent (not nil), is valid base64, does not contain the plaintext label,
         // and decrypts back to "unknown" (the default enrolment age band) under the SAME content key.
-        let ageCTBase64 = try XCTUnwrap(personApi.calls.first?.ageBandCiphertextBase64, "the age band crosses as base64 ciphertext, not nil")
+        let ageCTBase64 = try XCTUnwrap(enrolApi.calls.first?.ageBandCiphertextBase64, "the age band crosses as base64 ciphertext, not nil")
         let ageCT = try XCTUnwrap(Data(base64Encoded: ageCTBase64), "the age band crosses as valid base64 ciphertext")
         XCTAssertNil(ageCT.range(of: Data("unknown".utf8)), "the plaintext age-band label never appears in the ciphertext")
         let recoveredAge = String(data: try BlobCrypto.open(ageCT, with: contentKey), encoding: .utf8)
         XCTAssertEqual(recoveredAge, "unknown", "the sealed age band decrypts back under the person's content key")
 
-        // (b) one store_embedding per embedding, under the right person id + model version, all
-        //     opaque ciphertext (no plaintext blob appears in any ciphertext).
+        // (b) one embedding per template, under the right person id + model version, all opaque
+        //     ciphertext (no plaintext blob appears in any ciphertext).
         let plaintextBlobs = p.embeddings.map(\.blob)
         let rows = try await ctx.api.fetchRosterCiphertext(clickID: clickID)
         XCTAssertEqual(rows.count, plaintextBlobs.count)
@@ -242,17 +310,45 @@ final class EnrolmentBackendWriterTests: XCTestCase {
             for blob in plaintextBlobs { XCTAssertNil(ct.range(of: blob)) }
         }
 
-        // (c) opted into the ACTIVE click + auto-approved, both under the canonical server id.
-        XCTAssertEqual(optInApi.optInCalls, [.init(clickID: clickID, personID: serverID)])
-        XCTAssertEqual(optInApi.approvedOptinIDs, [optInApi.returnedOptinID])
+        // (c) the granular opt-in / approve seams are NOT used — enrol_person folds them into its one
+        //     transaction (the atomicity guarantee). The person is nonetheless in the roster scope.
+        XCTAssertTrue(optInApi.optInCalls.isEmpty, "the atomic enrol does not call the granular opt_in_person")
+        XCTAssertTrue(optInApi.approvedOptinIDs.isEmpty, "the atomic enrol does not call the granular approve_optin")
 
         // And the round-trip is real: a Click MEMBER decrypts the roster back to the exact
         // plaintext embedding blobs — one content key, opted into the Click (one embedding, many
-        // locks). This is what Slice 3's camera read will recover.
+        // locks). This is what Slice 3's camera read recovers.
         let roster = try await ctx.core.groupKeyService().decryptRoster(
             clickID: clickID, identity: ctx.memberIdentity).roster
         XCTAssertEqual(roster[serverID]?.sorted(by: { $0.lexicographicallyPrecedes($1) }),
                        plaintextBlobs.sorted(by: { $0.lexicographicallyPrecedes($1) }))
+    }
+
+    /// Group-key NOT held: the writer FAILS LOUD with `NoHeldGroupKeyError` BEFORE making any backend
+    /// write — `enrol_person` is never called, so NOTHING is written (the atomicity precondition: a
+    /// missing key leaves no state). Models the original bug's trigger surfaced as a clean fail.
+    func test_write_failsLoud_andSendsNothing_whenNoHeldGroupKey() async throws {
+        // A click the account holds NO group key for: build a context whose home click is a DIFFERENT
+        // id than the one group-key v1 was distributed for, so heldGroupKeyVersion returns nil.
+        let distributedClickID = UUID()
+        let ctx = try await makeClickContext(clickID: distributedClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let unkeyedClickID = UUID()   // no group key was ever distributed for this one
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(unkeyedClickID, forAccount: ctx.accountID)
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: MockPersonApi(), optInApi: MockOptInApi(), enrolApi: enrolApi, homeClick: stamp)
+
+        do {
+            _ = try await writer.write(
+                person: person(name: "Quinn", embeddingCount: 2), accountID: ctx.accountID, modelVersion: "mfn-v1")
+            XCTFail("expected NoHeldGroupKeyError (fail loud before any write)")
+        } catch let error as EnrolmentBackendWriter.NoHeldGroupKeyError {
+            XCTAssertEqual(error.clickID, unkeyedClickID)
+        }
+        XCTAssertTrue(enrolApi.calls.isEmpty, "no enrol_person call when the group key isn't held — nothing is written")
     }
 
     // MARK: - (e) the plaintext templates are zeroed after sealing
@@ -272,6 +368,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let zeroedBox = ZeroedBox()
         let writer = EnrolmentBackendWriter(
             crypto: core, personApi: MockPersonApi(), optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api),
             homeClick: stamp, onTemplatesZeroed: { zeroedBox.record($0) })
 
         _ = try await writer.write(
@@ -286,30 +383,30 @@ final class EnrolmentBackendWriterTests: XCTestCase {
     }
 
     /// The zeroing is UNCONDITIONAL — a `defer` placed the instant the templates are sealed wipes
-    /// the plaintext on EVERY exit path, including a thrown error from a step AFTER sealing. Here
-    /// the opt-in throws (a post-seal step): assert the zeroing seam STILL fired with all-zero
-    /// buffers (raw biometrics did not linger despite the failure) AND the error still propagated
-    /// (fail-loud preserved — the defer only guarantees the wipe, it does not swallow the error).
-    func test_write_zeroesTemplatesEvenOnOptInError() async throws {
+    /// the plaintext on EVERY exit path, including a thrown error from a step AFTER sealing. Here the
+    /// single `enrol_person` RPC throws (the post-seal step in the atomic flow): assert the zeroing
+    /// seam STILL fired with all-zero buffers (raw biometrics did not linger despite the failure) AND
+    /// the error still propagated (fail-loud — the defer only guarantees the wipe, never swallows).
+    func test_write_zeroesTemplatesEvenOnEnrolError() async throws {
         let clickID = UUID()
         let ctx = try await makeClickContext(clickID: clickID)
         defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
         let core = ctx.core; let accountID = ctx.accountID
 
-        let optInApi = MockOptInApi()
-        optInApi.optInError = OptInFailed()   // throws AFTER sealing, in the post-seal opt-in step
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
+        enrolApi.errorToThrow = OptInFailed()   // the one enrol_person RPC throws (post-seal step)
         let stamp = MockHomeClick()
         stamp.setHomeClickID(clickID, forAccount: accountID)
 
         let zeroedBox = ZeroedBox()
         let writer = EnrolmentBackendWriter(
-            crypto: core, personApi: MockPersonApi(), optInApi: optInApi,
+            crypto: core, personApi: MockPersonApi(), optInApi: MockOptInApi(), enrolApi: enrolApi,
             homeClick: stamp, onTemplatesZeroed: { zeroedBox.record($0) })
 
         do {
             _ = try await writer.write(
                 person: person(name: "Judy", embeddingCount: 3), accountID: accountID, modelVersion: "mfn-v1")
-            XCTFail("expected the opt-in error to propagate (fail loud)")
+            XCTFail("expected the enrol_person error to propagate (fail loud)")
         } catch is OptInFailed {
             // expected — the error still reaches the caller despite the defer'd wipe.
         }
@@ -325,31 +422,30 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         }
     }
 
-    /// Same guarantee for a DIFFERENT post-seal throwing step — the admin auto-approve. (The
-    /// held-group-key fetch is a concrete `CryptoCore` method that only throws when the core is
-    /// un-bootstrapped, which would fail BEFORE sealing; `approveOptin` is the next injectable
-    /// step that throws strictly AFTER the seal, so it exercises the same defer'd-wipe property.)
-    /// The plaintext must still be zeroed and the error must still propagate.
-    func test_write_zeroesTemplatesEvenOnApproveError() async throws {
+    /// Same guarantee for a DIFFERENT post-seal error type — proving the defer'd wipe is independent
+    /// of WHICH error the single transactional write throws. The plaintext must still be zeroed and
+    /// the error must still propagate (the atomicity model: a thrown enrol applies nothing server-side,
+    /// and the §4.6 wipe still happens client-side).
+    func test_write_zeroesTemplatesEvenOnEnrolError_differentErrorType() async throws {
         let clickID = UUID()
         let ctx = try await makeClickContext(clickID: clickID)
         defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
         let core = ctx.core; let accountID = ctx.accountID
 
-        let optInApi = MockOptInApi()
-        optInApi.approveError = ApproveFailed()   // throws AFTER sealing, in the post-seal approve step
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
+        enrolApi.errorToThrow = ApproveFailed()   // a different post-seal error from the one RPC
         let stamp = MockHomeClick()
         stamp.setHomeClickID(clickID, forAccount: accountID)
 
         let zeroedBox = ZeroedBox()
         let writer = EnrolmentBackendWriter(
-            crypto: core, personApi: MockPersonApi(), optInApi: optInApi,
+            crypto: core, personApi: MockPersonApi(), optInApi: MockOptInApi(), enrolApi: enrolApi,
             homeClick: stamp, onTemplatesZeroed: { zeroedBox.record($0) })
 
         do {
             _ = try await writer.write(
                 person: person(name: "Mallory", embeddingCount: 2), accountID: accountID, modelVersion: "mfn-v1")
-            XCTFail("expected the approve error to propagate (fail loud)")
+            XCTFail("expected the enrol_person error to propagate (fail loud)")
         } catch is ApproveFailed {
             // expected.
         }
@@ -374,21 +470,21 @@ final class EnrolmentBackendWriterTests: XCTestCase {
     // MARK: - fire-once across the repeated auto-saves of one session
 
     /// The enrolment flow auto-saves repeatedly under one session id; the writer is fire-once —
-    /// a later call for the SAME person id short-circuits and does NOT re-create the person or
-    /// re-opt-in. A retry never mints a duplicate: create_person is called exactly once and with
-    /// the SAME client id (the phone owns the id).
+    /// a later call for the SAME person id short-circuits and does NOT re-enrol. A retry never mints
+    /// a duplicate: enrol_person is called exactly once and with the SAME client id (the phone owns
+    /// the id).
     func test_write_isFireOnce_perEnrolmentSession() async throws {
         let clickID = UUID()
         let ctx = try await makeClickContext(clickID: clickID)
         defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
         let core = ctx.core; let accountID = ctx.accountID
 
-        let personApi = MockPersonApi()
         let optInApi = MockOptInApi()
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
         let stamp = MockHomeClick()
         stamp.setHomeClickID(clickID, forAccount: accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: core, personApi: personApi, optInApi: optInApi, homeClick: stamp)
+            crypto: core, personApi: MockPersonApi(), optInApi: optInApi, enrolApi: enrolApi, homeClick: stamp)
 
         let p = person(name: "Eve", embeddingCount: 2)
         let first = try await writer.write(person: p, accountID: accountID, modelVersion: "mfn-v1")
@@ -398,11 +494,11 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         XCTAssertEqual(first.serverPersonID, p.id, "the canonical id is the client id (phone owns the id)")
         XCTAssertTrue(first.newlyWritten, "the first save performed the write")
         XCTAssertFalse(second.newlyWritten, "the second save short-circuited without re-writing")
-        XCTAssertEqual(personApi.calls.count, 1, "create_person runs exactly once per session")
-        XCTAssertEqual(personApi.calls.map(\.id), [p.id],
-                       "the single create_person uses the client id — a retry would never mint a different person")
-        XCTAssertEqual(optInApi.optInCalls.count, 1, "opt-in runs exactly once per session")
-        XCTAssertEqual(optInApi.approvedOptinIDs.count, 1, "approve runs exactly once per session")
+        XCTAssertEqual(enrolApi.calls.count, 1, "enrol_person runs exactly once per session")
+        XCTAssertEqual(enrolApi.calls.map(\.id), [p.id],
+                       "the single enrol_person uses the client id — a retry would never mint a different person")
+        XCTAssertTrue(optInApi.optInCalls.isEmpty, "the atomic enrol never calls the granular opt_in_person")
+        XCTAssertTrue(optInApi.approvedOptinIDs.isEmpty, "the atomic enrol never calls the granular approve_optin")
     }
 
     // MARK: - syncDisplayName — a rename reaches the backend (the bug fix)
@@ -420,7 +516,8 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let stamp = MockHomeClick()
         stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), homeClick: stamp)
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
 
         // First WRITE a person, so its content key exists in the Click roster for the rename to recover.
         let p = person(name: "Charlie", embeddingCount: 6)
@@ -482,7 +579,8 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let stamp = MockHomeClick()
         stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), homeClick: stamp)
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
 
         let p = person(name: "Dana", embeddingCount: 6)
         _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
@@ -511,7 +609,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let myPersons = MockMyPersonsApi()
         let writer = EnrolmentBackendWriter(
             crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
-            homeClick: stamp, myPersonsApi: myPersons)
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp, myPersonsApi: myPersons)
 
         // WRITE the person first so its content key exists in the Click roster for the heal to recover.
         let p = person(name: "Lauren", embeddingCount: 4)
@@ -554,7 +652,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let myPersons = MockMyPersonsApi()
         let writer = EnrolmentBackendWriter(
             crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
-            homeClick: stamp, myPersonsApi: myPersons)
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp, myPersonsApi: myPersons)
 
         let p = person(name: "Mara", embeddingCount: 3)
         _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
@@ -587,7 +685,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let myPersons = MockMyPersonsApi()
         let writer = EnrolmentBackendWriter(
             crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
-            homeClick: stamp, myPersonsApi: myPersons)
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp, myPersonsApi: myPersons)
 
         // A person id that was NEVER written to this account's Click roster — so there is no content-key
         // wrap for the account to recover. The server reports it needs backfill and a local name exists.
@@ -616,7 +714,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let myPersons = MockMyPersonsApi()
         let writer = EnrolmentBackendWriter(
             crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
-            homeClick: stamp, myPersonsApi: myPersons)
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp, myPersonsApi: myPersons)
 
         let named = person(name: "Noah", embeddingCount: 2)
         _ = try await writer.write(person: named, accountID: ctx.accountID, modelVersion: "mfn-v1")
@@ -662,7 +760,8 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let stamp = MockHomeClick()
         stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
         let setupWriter = EnrolmentBackendWriter(
-            crypto: ctx.core, personApi: MockPersonApi(), optInApi: MockOptInApi(), homeClick: stamp)
+            crypto: ctx.core, personApi: MockPersonApi(), optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
         let first = person(name: "Olga", embeddingCount: 2)
         let second = person(name: "Pim", embeddingCount: 2)
         _ = try await setupWriter.write(person: first, accountID: ctx.accountID, modelVersion: "mfn-v1")
@@ -723,7 +822,8 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let stamp = MockHomeClick()
         stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: ctx.core, personApi: personApi, optInApi: optInApi, homeClick: stamp)
+            crypto: ctx.core, personApi: personApi, optInApi: optInApi,
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
 
         // First enrolment: a 4-template person, written + opted into the active Click.
         let original = person(name: "Nadia", embeddingCount: 4)
@@ -781,7 +881,8 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         let stamp = MockHomeClick()
         stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), homeClick: stamp)
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
 
         let p = person(name: "Olive", embeddingCount: 3)
         let serverID = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1").serverPersonID
@@ -808,33 +909,34 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         XCTAssertTrue(personApi.reenrollCalls.isEmpty, "no re-enrolment clear without an active Click")
     }
 
-    // MARK: - (d) the local roster write still happens (dual-write), already agreeing on one id
+    // MARK: - (d) the local roster write (now caller-driven, local-write-last) agrees on one id
 
-    /// (d) the existing LOCAL roster write is preserved (dual-write) and — because the phone owns
-    ///     the person id (migration 0013) — the local record and the canonical id the writer
-    ///     returns are ALREADY the same value. There is nothing to reconcile: the local record
-    ///     keeps `p.id` and the backend write returns that same id.
-    func test_dualWrite_localRecordAndServerIDAgree_noReconcile() async throws {
+    /// (d) LOCAL-WRITE-LAST: the writer itself does NO local roster write (atomic enrolment moved it
+    ///     to the caller, run only on server success). When the caller DOES write locally — after the
+    ///     backend write returns — the local record and the canonical id the writer returns are the
+    ///     SAME value (the phone owns the id, migration 0013): nothing to reconcile.
+    func test_localWriteLast_localRecordAndServerIDAgree_noReconcile() async throws {
         let clickID = UUID()
         let ctx = try await makeClickContext(clickID: clickID)
         defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
         let core = ctx.core; let accountID = ctx.accountID
 
-        let personApi = MockPersonApi()
         let stamp = MockHomeClick()
         stamp.setHomeClickID(clickID, forAccount: accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: core, personApi: personApi, optInApi: MockOptInApi(), homeClick: stamp)
+            crypto: core, personApi: MockPersonApi(), optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
 
-        // The local roster the camera reads — write the person locally FIRST (the dual-write's
-        // local half), exactly as the UI closure does, under the client-owned id.
         let store = makeIsolatedRosterStore()
         let p = person(name: "Frank", embeddingCount: 2)
-        try store.upsert(p)
-        XCTAssertEqual(store.all().map(\.id), [p.id], "local write happened (dual-write local half)")
 
-        // The backend half registers the person at the SAME id and returns it; no reconcile step.
+        // The backend write runs FIRST and returns the client id; no reconcile step.
         let serverID = try await writer.write(person: p, accountID: accountID, modelVersion: "mfn-v1").serverPersonID
+        XCTAssertEqual(serverID, p.id, "the backend write returns the client id")
+
+        // The caller writes the local roster ONLY after the server succeeded (local-write-last),
+        // under the SAME client-owned id — local + backend already agree.
+        try store.upsert(p)
         XCTAssertEqual(serverID, p.id, "the backend write returns the client id — local + backend already agree")
 
         let localPeople = store.all()
@@ -846,61 +948,64 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
     // MARK: - (f) fail-loud — backend errors propagate, never swallowed
 
-    /// (f1) a `create_person` error PROPAGATES (fail-loud) — not swallowed — and nothing is opted
-    ///      in for a person that was never minted.
-    func test_write_propagatesCreatePersonError() async throws {
+    /// (f1) an `enrol_person` error PROPAGATES (fail-loud) — not swallowed. With atomic enrolment the
+    ///      single RPC either commits the whole person or NOTHING; a thrown error means nothing was
+    ///      written, and the granular opt-in seam is never touched (the atomicity guarantee).
+    func test_write_propagatesEnrolError() async throws {
         let clickID = UUID()
         let ctx = try await makeClickContext(clickID: clickID)
         defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
         let core = ctx.core; let accountID = ctx.accountID
 
-        let personApi = MockPersonApi()
-        personApi.errorToThrow = CreatePersonFailed()
         let optInApi = MockOptInApi()
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
+        enrolApi.errorToThrow = CreatePersonFailed()
         let stamp = MockHomeClick()
         stamp.setHomeClickID(clickID, forAccount: accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: core, personApi: personApi, optInApi: optInApi, homeClick: stamp)
+            crypto: core, personApi: MockPersonApi(), optInApi: optInApi, enrolApi: enrolApi, homeClick: stamp)
 
         do {
             _ = try await writer.write(
                 person: person(name: "Grace", embeddingCount: 2), accountID: accountID, modelVersion: "mfn-v1")
-            XCTFail("expected the create_person error to propagate (fail loud)")
+            XCTFail("expected the enrol_person error to propagate (fail loud)")
         } catch is CreatePersonFailed {
             // expected — the error reached the caller.
         }
-        XCTAssertTrue(optInApi.optInCalls.isEmpty, "no opt-in for a person that was never minted")
+        XCTAssertTrue(enrolApi.calls.isEmpty, "the atomic enrol applied NOTHING (the throw left no committed call)")
+        XCTAssertTrue(optInApi.optInCalls.isEmpty, "no granular opt-in — the atomic enrol folds it in")
     }
 
-    /// (f2) an opt-in error PROPAGATES (fail-loud) and the session is left UNMAPPED, so the next
-    ///      auto-save retries cleanly (no half-committed state silently swallowed).
-    func test_write_propagatesOptInError_andLeavesSessionUnmapped() async throws {
+    /// (f2) an `enrol_person` error PROPAGATES (fail-loud) and the session is left UNMAPPED, so the
+    ///      next auto-save retries cleanly (no half-committed state silently swallowed). On recovery
+    ///      the retry runs the single enrol exactly once — idempotent and resumable.
+    func test_write_propagatesEnrolError_andLeavesSessionUnmapped() async throws {
         let clickID = UUID()
         let ctx = try await makeClickContext(clickID: clickID)
         defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
         let core = ctx.core; let accountID = ctx.accountID
 
-        let personApi = MockPersonApi()
         let optInApi = MockOptInApi()
-        optInApi.optInError = OptInFailed()
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
+        enrolApi.errorToThrow = OptInFailed()
         let stamp = MockHomeClick()
         stamp.setHomeClickID(clickID, forAccount: accountID)
         let writer = EnrolmentBackendWriter(
-            crypto: core, personApi: personApi, optInApi: optInApi, homeClick: stamp)
+            crypto: core, personApi: MockPersonApi(), optInApi: optInApi, enrolApi: enrolApi, homeClick: stamp)
 
         let p = person(name: "Heidi", embeddingCount: 2)
         do {
             _ = try await writer.write(person: p, accountID: accountID, modelVersion: "mfn-v1")
-            XCTFail("expected the opt-in error to propagate (fail loud)")
+            XCTFail("expected the enrol_person error to propagate (fail loud)")
         } catch is OptInFailed {
             // expected.
         }
 
-        // The session was NOT mapped (the round-trip failed), so a retry re-runs — the writer is
-        // not stuck in a "already done" state after a fail-loud error.
-        optInApi.optInError = nil
+        // The session was NOT mapped (the write failed), so a retry re-runs — the writer is not
+        // stuck in a "already done" state after a fail-loud error.
+        enrolApi.errorToThrow = nil
         _ = try await writer.write(person: p, accountID: accountID, modelVersion: "mfn-v1")
-        XCTAssertEqual(optInApi.optInCalls.count, 1, "the recovered retry opts in exactly once")
+        XCTAssertEqual(enrolApi.calls.count, 1, "the recovered retry enrols exactly once (idempotent resume)")
     }
 
     /// A no-active-Click account fails loud (there is nothing to opt the person into) rather than

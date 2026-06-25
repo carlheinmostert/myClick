@@ -73,6 +73,43 @@ final class ApiClient {
         try await callVoid("reenroll_person", params: ReenrollPersonParams(personID: personID))
     }
 
+    /// ATOMIC self-family enrolment (migration 0036): ONE transactional RPC that inserts the person
+    /// + the caller's primary guardianship + every embedding + the vault content-key wrap + an
+    /// APPROVED opt-in + the group content-key wrap, all-or-nothing. Stands in for the old
+    /// create_person → store_embedding × N → put_content_key_wraps[vault] → opt_in_person →
+    /// approve_optin → put_content_key_wraps[group] sequence — so a mid-flow failure leaves NO
+    /// half-state on the server. Idempotent + resumable on the client-owned id; the returned id
+    /// always equals `id`. Auth-gated server-side (caller must be the person's guardian AND an admin
+    /// of the target Click). E2EE/server-blind: name + age + templates are sealed ciphertext, the
+    /// content key crosses only as the two wraps. The client computes ALL crypto in memory first.
+    @discardableResult
+    func enrolPerson(
+        id: UUID,
+        displayNameCiphertextBase64: String,
+        ageBandCiphertextBase64: String?,
+        isSelf: Bool,
+        clickID: UUID,
+        groupKeyVersionID: UUID,
+        embeddings: [EnrolEmbedding],
+        vaultWrappedContentKeyBase64: String,
+        groupWrappedContentKeyBase64: String,
+        modelVersion: String
+    ) async throws -> UUID {
+        try await callReturning(
+            "enrol_person",
+            params: EnrolPersonParams(
+                id: id,
+                displayNameCiphertextBase64: displayNameCiphertextBase64,
+                ageBandCiphertextBase64: ageBandCiphertextBase64,
+                isSelf: isSelf,
+                clickID: clickID,
+                groupKeyVersionID: groupKeyVersionID,
+                embeddings: embeddings,
+                vaultWrappedContentKeyBase64: vaultWrappedContentKeyBase64,
+                groupWrappedContentKeyBase64: groupWrappedContentKeyBase64,
+                modelVersion: modelVersion))
+    }
+
     // MARK: - Family 3: Click and membership (data-model.md §7.4)
 
     /// Mint a Click, the creator's admin membership, and the first group-key version.
