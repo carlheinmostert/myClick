@@ -515,7 +515,16 @@ struct ViewfinderView: View {
         // `.animation(value:)` stays keyed on the raw `model.rosterOutcome`.
         let nudge = ViewfinderModel.nudge(for: model.rosterOutcome)
         return ZStack {
-            Color.black.ignoresSafeArea()
+            // TRANSLUCENT LETTERBOX BARS (issue #216). The back layer used to be `Color.black`, which painted
+            // the letterbox bars solid black wherever the centred `.scaledToFit()` preview didn't reach
+            // (north/south in portrait, east/west in landscape). It is now the SAME frosted backdrop the Light
+            // Table floats over, in its `.viewfinder` treatment: the obscured live frame `.scaledToFill()`ed to
+            // the edges, HEAVILY blurred + meaningfully DARKENED so the bars recede and the crisp centred picture
+            // is the subject (the Apple Camera look). PRIVACY: it is fed ONLY `model.displayImage` — the already
+            // obscured display frame, never a raw buffer — so a stranger blurred in the centre stays blurred in
+            // the bars; nothing here is captured or saved. With no frame it falls back to plain black, so launch
+            // and the camera-less simulator look exactly as before.
+            FrostedViewfinderBackdrop(frame: model.displayImage, treatment: .viewfinder)
                 // CAPTURE THE DEVICE-TRUE SAFE AREA + SIZE (issue #153 items 12 + 14 + 22). This backdrop
                 // `.ignoresSafeArea()`s, so a GeometryReader behind it spans the full glass and reports the REAL
                 // insets AND the REAL size on device — the one place above the safe-area-respecting Light Table
@@ -559,6 +568,18 @@ struct ViewfinderView: View {
                 // Fail-closed: show nothing recognisable until a processed (safe) frame exists.
                 ProgressView().tint(.white)
             }
+            // CHROME LEGIBILITY over the now-translucent bottom bar (#216). The shutter / flip controls have no
+            // dark backing of their own; with the bottom letterbox bar no longer solid black, a subtle
+            // bottom-edge gradient keeps them readable against a bright scene. Non-hit-testing so it never
+            // blocks the shutter, and it sits below the controls VStack.
+            VStack {
+                Spacer()
+                LinearGradient(colors: [.clear, Color.black.opacity(0.35)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 180)
+                    .allowsHitTesting(false)
+            }
+            .ignoresSafeArea()
             // Controls live in ONE fixed bottom bar in BOTH orientations (build 53). The interface
             // rotates with the device, so the bar stays at the gravity-bottom and the glyphs stay
             // upright on their own; the shutter no longer "flies" to the trailing edge the way the
