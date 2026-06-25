@@ -28,11 +28,39 @@ struct PlacesSubpageView: View {
     private let location: PremisesLocationProviding
 
     /// The premises the editor is currently open on (drives `navigationDestination`). Set when the admin
-    /// taps a row or right after a mint (so the editor opens on the just-created premises). A `Hashable`
-    /// id wrapper — `PremisesRow` is a backend `Decodable` value type that isn't `Hashable`, and we
-    /// re-resolve the live row from the model on open anyway (so the editor sees the freshest data).
+    /// taps a row or right after a mint (so the editor opens on the just-created premises).
+    ///
+    /// It carries a ONE-SHOT SNAPSHOT of the seed values (label / polygon / window / kind), resolved from
+    /// the live row at open time — NOT a re-read of `model.rows` inside the destination builder. That
+    /// matters: the destination closure must not depend on `model.rows`, or any `@Published` churn on the
+    /// model (e.g. an in-editor auto-commit) would re-evaluate the closure and RECREATE the pushed editor
+    /// from scratch (the after-drop Map remount / scroll-jump / zoom-out bug). Resolving once here, plus
+    /// `.id(selection.id)` on the content, keeps the open editor's (and the Map's) identity stable. The
+    /// editor still opens on fresh data because the snapshot is taken at the moment of open.
     @State private var editing: EditingPremises?
-    private struct EditingPremises: Identifiable, Hashable { let id: UUID }
+    private struct EditingPremises: Identifiable, Hashable {
+        let id: UUID
+        let kind: PremisesKind
+        let label: String
+        let polygon: GeoJSONPolygon
+        let startAt: Date?
+        let endAt: Date?
+
+        init(_ row: PremisesRow) {
+            self.id = row.premisesID
+            self.kind = row.kind
+            self.label = row.label
+            self.polygon = row.polygon
+            self.startAt = row.startAt
+            self.endAt = row.endAt
+        }
+
+        // Identity is the stable premises id — `navigationDestination(item:)` keys the pushed editor on
+        // it, never on the seed snapshot's value. (`GeoJSONPolygon` isn't `Hashable`, and we don't want it
+        // to be — the editor's identity should be the place, not its momentary shape.)
+        static func == (lhs: EditingPremises, rhs: EditingPremises) -> Bool { lhs.id == rhs.id }
+        func hash(into hasher: inout Hasher) { hasher.combine(id) }
+    }
 
     /// A pending last-premises delete awaiting the unrestricted-scope confirmation.
     @State private var pendingDelete: PremisesRow?
@@ -120,21 +148,25 @@ struct PlacesSubpageView: View {
         // defaults to the user's current location. Stopped on disappear so location isn't held once gone.
         .onAppear { location.requestWhenInUse() }
         .onDisappear { location.stopUpdating() }
-        // Open the map editor on the selected / just-minted place. We re-resolve the live row from the
-        // model so the editor always opens on the freshest label/polygon/window (not a stale copy).
+        // Open the map editor on the selected / just-minted place. The seed values come from the ONE-SHOT
+        // snapshot captured in `EditingPremises` at open time — NOT a re-read of `model.rows`. Reading
+        // `model.rows` here made this closure depend on the `@Published` model, so an in-editor auto-commit
+        // re-evaluated it and recreated the pushed editor from scratch (Map remount / scroll-jump /
+        // zoom-out). `.id(selection.id)` additionally keys the editor on the stable premises UUID, so even
+        // a parent re-render can't tear the open editor down. The editor opens on fresh data because the
+        // snapshot is taken at the moment of open; later edits live in the editor's own state + the model.
         .navigationDestination(item: $editing) { selection in
-            if let row = model.rows.first(where: { $0.premisesID == selection.id }) {
-                PremisesEditorView(
-                    model: model,
-                    premisesID: row.premisesID,
-                    kind: row.kind,
-                    clickName: clickName,
-                    label: row.label,
-                    seededVertices: PremisesGeometry.vertices(of: row.polygon),
-                    startAt: row.startAt ?? Date(),
-                    endAt: row.endAt ?? Date().addingTimeInterval(3600),
-                    location: location)
-            }
+            PremisesEditorView(
+                model: model,
+                premisesID: selection.id,
+                kind: selection.kind,
+                clickName: clickName,
+                label: selection.label,
+                seededVertices: PremisesGeometry.vertices(of: selection.polygon),
+                startAt: selection.startAt ?? Date(),
+                endAt: selection.endAt ?? Date().addingTimeInterval(3600),
+                location: location)
+                .id(selection.id)
         }
         // The unrestricted-scope confirmation: only fires when deleting the LAST place.
         .confirmationDialog(PremisesSectionModel.deleteLastConfirmTitle,
@@ -165,7 +197,7 @@ struct PlacesSubpageView: View {
     /// own hit region and leaves the system swipe untouched. A trailing chevron signals it opens the editor.
     @ViewBuilder private func placeRow(_ row: PremisesRow) -> some View {
         Button {
-            editing = EditingPremises(id: row.premisesID)
+            editing = EditingPremises(row)
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -240,7 +272,7 @@ struct PlacesSubpageView: View {
             // model already surfaced it; there's no new row, so we just don't navigate.
             if model.mutationFailure == nil,
                let new = model.rows.first(where: { !before.contains($0.premisesID) }) {
-                editing = EditingPremises(id: new.premisesID)
+                editing = EditingPremises(new)
             }
         }
     }

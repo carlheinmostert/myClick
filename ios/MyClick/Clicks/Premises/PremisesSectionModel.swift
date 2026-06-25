@@ -99,42 +99,67 @@ final class PremisesSectionModel: ObservableObject {
     }
 
     func updateLabel(premisesID: UUID, label: String) async {
-        await mutate { try await self.api.updatePremises(premisesID: premisesID, label: label, polygon: nil) }
+        await mutateRowInPlace(premisesID) {
+            try await self.api.updatePremises(premisesID: premisesID, label: label, polygon: nil)
+        } edit: { row in
+            row.with(label: label)
+        }
     }
 
     func updatePolygon(premisesID: UUID, polygon: GeoJSONPolygon) async {
-        await mutate { try await self.api.updatePremises(premisesID: premisesID, label: nil, polygon: polygon) }
+        await mutateRowInPlace(premisesID) {
+            try await self.api.updatePremises(premisesID: premisesID, label: nil, polygon: polygon)
+        } edit: { row in
+            row.with(polygon: polygon)
+        }
     }
 
     func extend(premisesID: UUID, newEndAt: Date) async {
-        await mutate { try await self.api.extendEvent(premisesID: premisesID, newEndAt: newEndAt) }
+        await mutateRowInPlace(premisesID) {
+            try await self.api.extendEvent(premisesID: premisesID, newEndAt: newEndAt)
+        } edit: { row in
+            row.with(endAt: newEndAt)
+        }
     }
 
     /// Rewrite BOTH ends of an event's window (#438): the start AND the end. Backed by the new
     /// `update_event_window` RPC (event-kind, end>start re-validated server-side). The editor calls this
     /// when either picker settles, so an admin can move the whole window — not just push the end out.
     func updateWindow(premisesID: UUID, startsAt: Date, endsAt: Date) async {
-        await mutate { try await self.api.updateEventWindow(premisesID: premisesID, startsAt: startsAt, endsAt: endsAt) }
+        await mutateRowInPlace(premisesID) {
+            try await self.api.updateEventWindow(premisesID: premisesID, startsAt: startsAt, endsAt: endsAt)
+        } edit: { row in
+            row.with(kind: .event, startAt: startsAt, endAt: endsAt)
+        }
     }
 
     /// Make a place TIME-LIMITED (#438 — the place/event unification): flip a permanent place to an event
     /// with the given window. Backed by `set_premises_window`.
     func makeTimeLimited(premisesID: UUID, startsAt: Date, endsAt: Date) async {
-        await mutate { try await self.api.setPremisesWindow(premisesID: premisesID, startsAt: startsAt, endsAt: endsAt) }
+        await mutateRowInPlace(premisesID) {
+            try await self.api.setPremisesWindow(premisesID: premisesID, startsAt: startsAt, endsAt: endsAt)
+        } edit: { row in
+            row.with(kind: .event, startAt: startsAt, endAt: endsAt)
+        }
     }
 
     /// Make a place PERMANENT (#438): clear its window so it always recognises. Backed by
     /// `set_premises_window` with no dates.
     func makePermanent(premisesID: UUID) async {
-        await mutate { try await self.api.setPremisesWindow(premisesID: premisesID, startsAt: nil, endsAt: nil) }
+        await mutateRowInPlace(premisesID) {
+            try await self.api.setPremisesWindow(premisesID: premisesID, startsAt: nil, endsAt: nil)
+        } edit: { row in
+            row.with(kind: .permanent, startAt: nil, endAt: nil)
+        }
     }
 
     func delete(premisesID: UUID) async {
         await mutate { try await self.api.deletePremises(premisesID: premisesID) }
     }
 
-    /// Run a mutator, then refresh the list so the section reflects the change. A failure fails loud
-    /// (a visible message) and leaves the list untouched.
+    /// Run a LIST-LEVEL mutator (add / delete — they legitimately change which rows exist), then refresh
+    /// the whole list so the section reflects the change. A failure fails loud (a visible message) and
+    /// leaves the list untouched.
     private func mutate(_ body: @escaping () async throws -> Void) async {
         do {
             try await body()
@@ -142,5 +167,52 @@ final class PremisesSectionModel: ObservableObject {
         } catch {
             mutationFailure = "Couldn't save that change right now. Try again in a moment."
         }
+    }
+
+    /// Run an EDITOR-level mutator (a per-row label / polygon / window / kind edit on a place already in
+    /// the list) and update the matching row IN PLACE — without a `load()` and without passing through
+    /// `.loading`.
+    ///
+    /// Why this exists (the after-drop re-render bug): the editor auto-commits every vertex drop, label
+    /// edit and window change. Routing those through `mutate` (which calls `load()`) re-assigned the
+    /// `@Published state` through `.loading` then a fresh `.loaded([...])`. The parent `PlacesSubpageView`
+    /// owns this model as a `@StateObject` and its `navigationDestination` content reads `rows` to build
+    /// the editor — so that `@Published` churn re-evaluated the closure and RECREATED the pushed editor
+    /// from scratch (fresh `openingCamera` + a fresh canvas model ⇒ Map remount / dark reload, ScrollView
+    /// jump to top, camera zoom-out). An editor commit must NOT touch which rows exist, so it updates the
+    /// one edited row's value in place: same array identity, same count, same camera, no remount.
+    ///
+    /// On RPC FAILURE we keep the fail-loud behaviour and leave the row untouched (the admin can retry).
+    private func mutateRowInPlace(_ premisesID: UUID,
+                                  _ body: @escaping () async throws -> Void,
+                                  edit: (PremisesRow) -> PremisesRow) async {
+        do {
+            try await body()
+            guard case .loaded(var rows) = state,
+                  let index = rows.firstIndex(where: { $0.premisesID == premisesID }) else { return }
+            rows[index] = edit(rows[index])
+            state = .loaded(rows)
+        } catch {
+            mutationFailure = "Couldn't save that change right now. Try again in a moment."
+        }
+    }
+}
+
+/// In-place field edits for a loaded `PremisesRow`. `PremisesRow` is an immutable backend value (all
+/// `let`s), so an editor commit produces a copy with just the edited fields changed — used by the model's
+/// `mutateRowInPlace` path so a per-vertex / label / window edit updates the cached row without a reload.
+private extension PremisesRow {
+    func with(kind: PremisesKind? = nil,
+              label: String? = nil,
+              polygon: GeoJSONPolygon? = nil,
+              startAt: Date?? = nil,
+              endAt: Date?? = nil) -> PremisesRow {
+        PremisesRow(premisesID: premisesID,
+                    clickID: clickID,
+                    kind: kind ?? self.kind,
+                    label: label ?? self.label,
+                    polygon: polygon ?? self.polygon,
+                    startAt: startAt ?? self.startAt,
+                    endAt: endAt ?? self.endAt)
     }
 }
