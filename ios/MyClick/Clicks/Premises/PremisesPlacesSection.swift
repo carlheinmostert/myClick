@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// The Click's **Places** — its own full-space subpage (#438), drilled into from a single "Places ›" row
-/// on `ClickDetailView` (declutters the cramped inline glass card it used to be). A NORMAL grouped-settings
-/// `List`: the unified list of LOCATIONS, a single inline "Add a place", the recognises-everywhere
-/// explanation, and a danger-zone footer. Monochrome throughout; works in both orientations.
+/// The Click's **Places** — expressed through the shared List-Item Pattern (`CollectionRow` +
+/// `CollectionSubscreen`). `PlacesCollectionRow` is the call-site row on `ClickDetailView` ("Places [n]"
+/// with the description in the card, a chevron); `PlacesSubpageView` is the subscreen it drills into —
+/// the unified list of LOCATIONS with the "Add a place" action at the TOP.
 ///
 /// ## One unified list — places, not "place vs event" (#438)
 /// A location is shown as ONE thing. On the row a small badge tags its state: "Always on" (permanent) or
@@ -12,12 +12,55 @@ import SwiftUI
 /// renames it inline, shapes the polygon, and — via a "Time-limited" toggle — can turn it into an event
 /// with a start/end window. No separate "add an event"; no blank form; no Save button.
 ///
-/// Owns its own `@StateObject` `PremisesSectionModel` (mirrors `PendingMembersSection`); loads on appear
-/// and fails loud. The caller gates the drill-in row on `isAdmin` / `!isFamily`, exactly like the other
-/// governance sections — premises CRUD is admin-only and a family Click has no premises concept.
+/// Both halves share ONE `PremisesSectionModel` instance: the row owns it (loads on appear so the count
+/// is live without opening the subscreen), and hands the SAME instance to the subscreen so it doesn't
+/// reload on push. The caller gates the row on `isAdmin` / `!isFamily`, exactly like the other governance
+/// collections — premises CRUD is admin-only and a family Click has no premises concept.
 ///
-/// Not `private` so a DEBUG rig can mount it with a seeded model; the production caller (`ClickDetailView`)
-/// is its only reference.
+/// Not `private` so a DEBUG rig can mount the subscreen with a seeded model; the production caller
+/// (`ClickDetailView`, via `PlacesCollectionRow`) is its only reference.
+
+/// The call-site row for Places (List-Item Pattern A). Owns the `PremisesSectionModel`, loads on appear so
+/// "Places [n]" shows the live count, and drills into `PlacesSubpageView` sharing the SAME model. No
+/// attention badge — a place never "needs action" the way a pending queue does.
+struct PlacesCollectionRow: View {
+    let clickID: UUID
+    let isAdmin: Bool
+    /// The Click's decrypted name — threaded to the subpage for the default label seed + event copy.
+    var clickName: String
+
+    @StateObject private var model: PremisesSectionModel
+    private let location: PremisesLocationProviding
+
+    init(clickID: UUID, isAdmin: Bool, clickName: String = "this Click",
+         location: PremisesLocationProviding = PremisesLocationProvider()) {
+        self.clickID = clickID
+        self.isAdmin = isAdmin
+        self.clickName = clickName
+        self.location = location
+        _model = StateObject(wrappedValue: PremisesSectionModel(clickID: clickID))
+    }
+
+    /// The loaded count, or `nil` while loading / failed (the brackets are omitted rather than lying "[0]").
+    private var count: Int? {
+        if case .loaded(let rows) = model.state { return rows.count }
+        return nil
+    }
+
+    var body: some View {
+        CollectionRow(
+            systemImage: "mappin.and.ellipse",
+            pluralName: "Places",
+            count: count,
+            description: "Where this Click recognises — the grounds and event windows you set. With no places, it recognises everywhere."
+        ) {
+            PlacesSubpageView(clickID: clickID, isAdmin: isAdmin, clickName: clickName,
+                              model: model, location: location)
+        }
+        .task { await model.load() }
+    }
+}
+
 struct PlacesSubpageView: View {
     let clickID: UUID
     let isAdmin: Bool
@@ -80,9 +123,9 @@ struct PlacesSubpageView: View {
         _model = StateObject(wrappedValue: PremisesSectionModel(clickID: clickID))
     }
 
-    #if DEBUG
-    /// DEBUG seam: inject a model already seeded by a fake + a fixed location so a camera-less rig can
-    /// render the Places subpage (and the editor) without a live `SupabaseClient` or a device GPS fix.
+    /// Mount the subpage on a SHARED model — the one `PlacesCollectionRow` already owns and loaded, so the
+    /// push doesn't trigger a second load. Also the DEBUG-rig seam (a fake-seeded model + fixed location)
+    /// so a camera-less rig can render the subpage without a live `SupabaseClient` or a device GPS fix.
     init(clickID: UUID, isAdmin: Bool, clickName: String, model: PremisesSectionModel,
          location: PremisesLocationProviding) {
         self.clickID = clickID
@@ -91,14 +134,18 @@ struct PlacesSubpageView: View {
         self.location = location
         _model = StateObject(wrappedValue: model)
     }
-    #endif
 
     var body: some View {
-        List {
-            // The locations, the add action, and the unrestricted banner all live in ONE Section now
-            // that this is a real `List` page — each location is its own List row, which is exactly what
-            // gives per-row swipe-to-delete a single-row target (Bug 2: in the old inline glass card the
-            // swipe grabbed the whole card and showed two Deletes at once).
+        // The subscreen scaffold (List-Item Pattern B): app-bar title "Places", the "Add a place" action
+        // pinned to the TOP (it moved up from the bottom — house rule), then the locations. No collection
+        // description here — it lives only on the call-site row (`PlacesCollectionRow`).
+        CollectionSubscreen(
+            title: "Places",
+            addLabel: isAdmin ? "Add a place" : nil,
+            addSystemImage: "mappin.and.ellipse",
+            addAction: isAdmin ? { mint() } : nil,
+            addDisabled: isMinting
+        ) {
             Section {
                 if case .loading = model.state {
                     HStack { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
@@ -129,20 +176,10 @@ struct PlacesSubpageView: View {
                                 }
                             }
                     }
-                    if isAdmin {
-                        addPlaceButton
-                    }
                 }
-            } header: {
-                Text("Places")
-            } footer: {
-                Text("The places this Click recognises in. With no places, it recognises everywhere — add one to limit it to the grounds you choose. A place can be always on, or limited to an event window.")
-                    .font(.caption)
             }
+            .cardSurface()
         }
-        .translucentCardList()
-        .navigationTitle("Places")
-        .navigationBarTitleDisplayMode(.inline)
         .task { await model.load() }
         // Start location AS SOON AS the Places page appears so a fix is ready at mint time and a new place
         // defaults to the user's current location. Stopped on disappear so location isn't held once gone.
@@ -235,21 +272,6 @@ struct PlacesSubpageView: View {
             f.timeStyle = .short
             return "\(f.string(from: start)) – \(f.string(from: end))"
         }
-    }
-
-    /// The SINGLE add action (#438): mint a permanent place straight away (never-blank-forms) and open the
-    /// editor on it. The admin renames it inline and — if they want a window — flips the "Time-limited"
-    /// toggle there. There is no separate "Add an event": an event is just a place with a window.
-    @ViewBuilder private var addPlaceButton: some View {
-        Button {
-            mint()
-        } label: {
-            Label("Add a place", systemImage: "mappin.and.ellipse")
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .buttonStyle(.borderless)
-        .padding(.vertical, 4)
-        .disabled(isMinting)
     }
 
     // MARK: - Actions

@@ -6,6 +6,14 @@ import XCTest
 private final class FakeRecognisedPeopleApi: RecognisedPeopleApi, @unchecked Sendable {
     var people: Result<[RecognisedPersonRow], Error> = .success([])
     func listClickRecognisedPeople(clickID: UUID) async throws -> [RecognisedPersonRow] { try people.get() }
+
+    /// Records the last opt-out call and lets a test force a guardian-gated rejection.
+    var optOutResult: Result<Void, Error> = .success(())
+    private(set) var optedOut: [(clickID: UUID, personID: UUID)] = []
+    func optOutPerson(clickID: UUID, personID: UUID) async throws {
+        optedOut.append((clickID, personID))
+        try optOutResult.get()
+    }
 }
 
 @MainActor
@@ -74,6 +82,52 @@ final class ClickRecognisedPeopleModelTests: XCTestCase {
         await m.load()
         guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
         XCTAssertTrue(rows.isEmpty)
+    }
+
+    /// The call-site row's `[count]` reflects the loaded roster size.
+    func test_count_reflectsLoadedRoster() async {
+        let api = FakeRecognisedPeopleApi()
+        api.people = .success([row("Mila"), row("Theo")])
+        let m = model(api: api)
+
+        XCTAssertEqual(m.count, 0, "count is 0 before load")
+        await m.load()
+        XCTAssertEqual(m.count, 2, "count reflects the loaded roster size")
+    }
+
+    /// SWIPE-TO-REMOVE (the existing guardian-gated revoke): a successful `optOutPerson` drops the row
+    /// from the list and calls the RPC for the right (click, person) pair.
+    func test_revoke_success_dropsRowAndCallsRPC() async {
+        let api = FakeRecognisedPeopleApi()
+        let mila = row("Mila")
+        let theo = row("Theo")
+        api.people = .success([mila, theo])
+        let m = model(api: api)
+        await m.load()
+
+        await m.revoke(mila.personID)
+
+        guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
+        XCTAssertEqual(rows.map(\.personID), [theo.personID], "the revoked person drops; the other stays")
+        XCTAssertEqual(api.optedOut.last?.personID, mila.personID, "the revoke RPC ran for the revoked person")
+        XCTAssertNil(m.removeFailure, "a successful revoke surfaces no failure")
+    }
+
+    /// FAIL-LOUD: a rejected revoke (e.g. a non-guardian, which the server gates) leaves the person in the
+    /// list and surfaces a message — never a silent drop.
+    func test_revoke_failure_keepsRowAndFailsLoud() async {
+        let api = FakeRecognisedPeopleApi()
+        let mila = row("Mila")
+        api.people = .success([mila])
+        api.optOutResult = .failure(URLError(.userAuthenticationRequired))
+        let m = model(api: api)
+        await m.load()
+
+        await m.revoke(mila.personID)
+
+        guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
+        XCTAssertEqual(rows.map(\.personID), [mila.personID], "a failed revoke leaves the person in the list")
+        XCTAssertNotNil(m.removeFailure, "a failed revoke fails loud")
     }
 
     /// Each person resolves independently: one undecryptable row doesn't blank the others.

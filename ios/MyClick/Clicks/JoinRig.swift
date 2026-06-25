@@ -50,26 +50,38 @@ private final class FakeJoinApi: InvitesApi, @unchecked Sendable {
     func setPendingName(inviteToken: String, nameCiphertextBase64: String) async throws {}
 }
 
-/// THE INVITE-SECTION VISUAL RIG. Mounts the REAL `ClickDetailView` for an admin Click with an
-/// invite token already seeded, so the "Share invite" + "Revoke this invite" state renders
-/// camera-less — without calling the live `createInvite` (production lacks the durable-invite
-/// migration, which lives on the Supabase *staging* branch). Tapping "Share invite" opens the
-/// real share sheet carrying the two-link message. Gated by `-InviteSectionRig`; DEBUG-only.
+/// THE INVITE-SECTION VISUAL RIG. The invite flow now lives in the Members subscreen (the "Create an
+/// Invite" Add action folded in, List-Item Pattern #5), so this rig mounts the REAL
+/// `ClickMembersSubscreen` with an invite token already seeded — the "Share invite" + "Revoke this
+/// invite" state renders camera-less without calling the live `createInvite` (production lacks the
+/// durable-invite migration, which lives on the Supabase *staging* branch). Tapping "Share invite" opens
+/// the real share sheet carrying the two-link message. Gated by `-InviteSectionRig`; DEBUG-only.
 struct InviteSectionRig: View {
     static var isActive: Bool {
         ProcessInfo.processInfo.arguments.contains("-InviteSectionRig")
     }
 
+    private static let clickID = UUID()
+    private static let selfID = UUID(uuidString: "AAAAAAAA-0000-0000-0000-0000000000AA")!
+
     var body: some View {
         // No forced white tint here: this rig screenshots a List on a light background, where a
-        // white-tinted "Share invite" label would be invisible. The real ClickDetailView inherits
-        // the app-wide tint in situ; the rig just needs the controls legible for the proof shot.
+        // white-tinted "Share invite" label would be invisible. The real subscreen inherits the app-wide
+        // tint in situ; the rig just needs the controls legible for the proof shot.
         NavigationStack {
-            ClickDetailView(clickID: UUID(), name: "Greenfield 3B", category: .school,
-                            isAdmin: true, memberCount: 27,
-                            seededInviteToken: "11111111-1111-1111-1111-111111111111")
+            ClickMembersSubscreen(
+                clickID: Self.clickID, viewerIsAdmin: true, clickName: "Greenfield 3B",
+                inviterDisplayName: "Cat", sealInviterName: { nil },
+                model: ClickMembersModel(
+                    clickID: Self.clickID,
+                    selfAccountID: Self.selfID,
+                    viewerIsAdmin: true,
+                    api: FakeWhoIsInApi(selfID: Self.selfID),
+                    decryptName: { row in
+                        row.memberNameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
+                    }),
+                seededInviteToken: "11111111-1111-1111-1111-111111111111")
         }
-        // ClickDetailView reads @EnvironmentObject AuthSessionModel (the opt-in sheet's account id).
         .environmentObject(AuthSessionModel())
     }
 }
@@ -89,20 +101,12 @@ struct PendingMembersRig: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section("About") {
-                    LabeledContent("Type") { Text("School").font(.subheadline.weight(.medium)) }
-                    LabeledContent("Members") { Text("27 members").foregroundStyle(.secondary) }
-                }
-                PendingMembersSection(
+            PendingMembersSubscreen(
+                clickID: Self.clickID,
+                model: PendingMembersModel(
                     clickID: Self.clickID,
-                    model: PendingMembersModel(
-                        clickID: Self.clickID,
-                        api: FakePendingAdminApi(),
-                        distributor: FakeOkDistributor()))
-            }
-            .navigationTitle("Click")
-            .navigationBarTitleDisplayMode(.inline)
+                    api: FakePendingAdminApi(),
+                    distributor: FakeOkDistributor()))
         }
     }
 }
@@ -140,14 +144,13 @@ struct WhoIsInRig: View {
     private static let selfID = UUID(uuidString: "AAAAAAAA-0000-0000-0000-0000000000AA")!
 
     var body: some View {
+        // The two distinct subscreens stacked, so the proof shot shows members (accounts) and recognised
+        // people (opted-in persons) read as DISTINCT lists — now via the List-Item Pattern subscreens.
         NavigationStack {
-            List {
-                Section("About") {
-                    LabeledContent("Type") { Text("School").font(.subheadline.weight(.medium)) }
-                    LabeledContent("Members") { Text("3 members").foregroundStyle(.secondary) }
-                }
-                ClickMembersSection(
-                    clickID: Self.clickID,
+            VStack(spacing: 0) {
+                ClickMembersSubscreen(
+                    clickID: Self.clickID, viewerIsAdmin: true, clickName: "Greenfield 3B",
+                    inviterDisplayName: "Cat", sealInviterName: { nil },
                     model: ClickMembersModel(
                         clickID: Self.clickID,
                         selfAccountID: Self.selfID,
@@ -158,8 +161,9 @@ struct WhoIsInRig: View {
                             // on-device group-key decrypt. The third member has no ciphertext → fail-closed.
                             row.memberNameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
                         }))
-                ClickRecognisedPeopleSection(
-                    clickID: Self.clickID,
+                ClickRecognisedPeopleSubscreen(
+                    clickID: Self.clickID, clickName: "Greenfield 3B", accountID: Self.selfID,
+                    enrolledChildren: { [] }, isActiveMember: true,
                     model: ClickRecognisedPeopleModel(
                         clickID: Self.clickID,
                         api: FakeWhoIsInApi(selfID: Self.selfID),
@@ -167,9 +171,8 @@ struct WhoIsInRig: View {
                             row.displayNameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
                         }))
             }
-            .navigationTitle("Click")
-            .navigationBarTitleDisplayMode(.inline)
         }
+        .environmentObject(AuthSessionModel())
     }
 }
 
@@ -204,5 +207,6 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
                              nameNeedsBackfill: false, groupKeyVersionID: UUID(),
                              wrappedContentKeyBase64: "d3JhcA==", optedInAt: Date(timeIntervalSince1970: 1_718_100_000))]
     }
+    func optOutPerson(clickID: UUID, personID: UUID) async throws {}
 }
 #endif

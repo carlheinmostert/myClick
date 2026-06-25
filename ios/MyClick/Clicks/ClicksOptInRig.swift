@@ -53,10 +53,11 @@ private struct RigHomeClick: HomeClickStore {
     func setHomeClickID(_ clickID: UUID, forAccount accountID: UUID) {}
 }
 
-/// THE ADMIN APPROVALS VISUAL RIG. Mounts the REAL `PendingApprovalsSection` (the admin opt-in approval
-/// queue) for a school Click with two pending opt-ins seeded — so the named "Pending approvals" list +
-/// per-row Approve / Reject renders camera-less, and tapping one runs the real approve/reject against
-/// in-memory fakes that succeed (the row drops out). Gated by `-OptInApprovalsRig`; DEBUG-only.
+/// THE ADMIN APPROVALS VISUAL RIG. Mounts the REAL `PendingApprovalsSubscreen` (the admin opt-in approval
+/// queue, List-Item Pattern) for a school Click with two pending opt-ins seeded — so the named "Pending
+/// approvals" list + per-row Approve / Reject renders camera-less, and tapping one runs the real
+/// approve/reject against in-memory fakes that succeed (the row drops out). Gated by `-OptInApprovalsRig`;
+/// DEBUG-only.
 struct OptInApprovalsRig: View {
     static var isActive: Bool {
         ProcessInfo.processInfo.arguments.contains("-OptInApprovalsRig")
@@ -66,21 +67,13 @@ struct OptInApprovalsRig: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section("About") {
-                    LabeledContent("Type") { Text("School").font(.subheadline.weight(.medium)) }
-                    LabeledContent("Members") { Text("27 members").foregroundStyle(.secondary) }
-                }
-                PendingApprovalsSection(
-                    clickID: Self.clickID,
-                    // Child names are E2EE at rest (migration 0020/0022); the rig has no crypto, so it
-                    // injects a decrypt closure resolving the name from a fixed map keyed by opt-in id.
-                    model: PendingApprovalsModel(
-                        clickID: Self.clickID, api: RigApprovalApi(),
-                        decryptName: { row in RigApprovalApi.names[row.optinID] }))
-            }
-            .navigationTitle("Click")
-            .navigationBarTitleDisplayMode(.inline)
+            PendingApprovalsSubscreen(
+                clickID: Self.clickID,
+                // Child names are E2EE at rest (migration 0020/0022); the rig has no crypto, so it
+                // injects a decrypt closure resolving the name from a fixed map keyed by opt-in id.
+                model: PendingApprovalsModel(
+                    clickID: Self.clickID, api: RigApprovalApi(),
+                    decryptName: { row in RigApprovalApi.names[row.optinID] }))
         }
     }
 }

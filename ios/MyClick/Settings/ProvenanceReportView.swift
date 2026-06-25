@@ -58,6 +58,7 @@ struct ProvenanceReportView: View {
             } footer: {
                 Text("Reads the in-file provenance stamp back from photos myClick developed. A photo with no stamp reads as \u{201C}no stamp found\u{201D} — not an error. The stamp survives a web-CMS upload and modern photo pipelines; server-side resizers and social platforms strip all metadata, so there the stamp is simply absent, never tampered.")
             }
+            .cardSurface()
 
             if !stamps.isEmpty {
                 Section("Batch") {
@@ -70,6 +71,7 @@ struct ProvenanceReportView: View {
                         LabeledContent("Span", value: "\(e.formatted()) – \(l.formatted())")
                     }
                 }
+                .cardSurface()
                 Section("Per photo") {
                     ForEach(Array(stamps.enumerated()), id: \.offset) { _, stamp in
                         if let stamp {
@@ -86,6 +88,7 @@ struct ProvenanceReportView: View {
                         }
                     }
                 }
+                .cardSurface()
             }
         }
         .translucentCardList()

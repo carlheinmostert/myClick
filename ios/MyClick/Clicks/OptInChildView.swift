@@ -92,6 +92,7 @@ struct OptInChildView: View {
                 Text("One of your people you've enrolled. You stay their steward — this doesn't hand them over.")
                     .font(.caption)
             }
+            .cardSurface()
 
             // WHAT THIS MEANS — the honest consent copy. This is the load-bearing truth-telling.
             Section {
@@ -104,6 +105,7 @@ struct OptInChildView: View {
             } header: {
                 Text("What this means")
             }
+            .cardSurface()
 
             // THE READ-BACK GATE — Accept unlocks only once this fills.
             Section {
@@ -113,6 +115,7 @@ struct OptInChildView: View {
                 Text("An admin of \(model.targetClickName) approves before \(selectedName) is recognised — bringing them in asks; it doesn't switch recognition on by itself.")
                     .font(.caption)
             }
+            .cardSurface()
         }
         .translucentCardList()
     }
