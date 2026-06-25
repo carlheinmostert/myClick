@@ -265,6 +265,7 @@ struct PremisesEditorView: View {
         .onChange(of: labelFocused) { _, focused in
             if !focused { commitLabel() }
         }
+        .cardSurface()
     }
 
     private func commitLabel() {
@@ -313,6 +314,7 @@ struct PremisesEditorView: View {
                  : "Searching only moves the map there — it doesn't change the shape you've drawn. Drag the corner handles to shape it.")
                 .font(.caption)
         }
+        .cardSurface()
     }
 
     /// Run the full search for a chosen completion and move the camera to it. LOCATE-only: the polygon
@@ -373,6 +375,7 @@ struct PremisesEditorView: View {
             Text("Drag a corner to move it; drag a + on an edge to add a corner; drag the centre dot to move the whole shape. Tap a corner to delete it. Tap Full screen for room, or Reset zoom to re-centre on the shape. Recognition fires only inside this shape.")
                 .font(.caption)
         }
+        .cardSurface()
     }
 
     /// The map layer toggle (item 13): Satellite / Hybrid / Standard, persisted via `@AppStorage`.
@@ -462,6 +465,7 @@ struct PremisesEditorView: View {
                  : "Turn this on to limit the place to a set window — a sports day, an open evening — instead of being on all the time.")
                 .font(.caption)
         }
+        .cardSurface()
 
         if isTimeLimited {
             Section {
@@ -473,6 +477,7 @@ struct PremisesEditorView: View {
                 Text("We'll show parents this note when the event's notifications go out. Sending isn't switched on yet — for now this is saved with the event, ready for when it is.")
                     .font(.caption)
             }
+            .cardSurface()
         }
     }
 
@@ -541,6 +546,7 @@ struct PremisesEditorView: View {
                  : "Deleting this place stops recognition inside it. You can add it again any time.")
                 .font(.caption)
         }
+        .cardSurface()
     }
 
     private var deleteConfirmTitle: String {
@@ -612,6 +618,7 @@ private struct PremisesCornerCountHint: View {
                 Text("A place needs at least three corners. Drag a + on an edge to add one.")
                     .font(.callout).foregroundStyle(.secondary)
             }
+            .cardSurface()
         }
     }
 }

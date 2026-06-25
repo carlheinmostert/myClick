@@ -90,6 +90,7 @@ struct PendingMembersSubscreen: View {
                 Text("Admitting hands them the key so they can take part. Until then they're waiting — they can't see this Click's roster.")
                     .font(.caption)
             }
+            .cardSurface()
         }
         .task { await model.load() }
         .alert("Couldn't admit them",
@@ -221,6 +222,7 @@ struct PendingApprovalsSubscreen: View {
                 Text("Approving adds this person to the Click's recognition — only members can recognise them, and the server can't read any of it.")
                     .font(.caption)
             }
+            .cardSurface()
         }
         .task { await model.load() }
         .alert("Couldn't update that",

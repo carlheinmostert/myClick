@@ -127,6 +127,7 @@ struct ClickDetailView: View {
                         .font(.subheadline.weight(.medium))
                 }
             }
+            .cardSurface()
 
             // The family Click is implicit plumbing (Clicks UX pass item 2): it's just the account's
             // crypto recognition home, not a shared Click to govern. So a family Click shows ONLY its
@@ -265,6 +266,7 @@ struct ClickDetailView: View {
                 Text("Revocation is forward-only — we can't reach into photos that are already in someone's library.")
                     .font(.caption)
             }
+            .cardSurface()
         }
     }
 

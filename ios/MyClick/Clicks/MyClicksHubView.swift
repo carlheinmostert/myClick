@@ -142,6 +142,7 @@ struct MyClicksHubView: View {
                         Text(errorMessage).font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                .cardSurface()
 
                 // NOT CURRENTLY RECOGNISED — every other active Click (out of premises / no people /
                 // muted), then the dimmed waiting-to-join rows. Omitted entirely when there's nothing here.
@@ -161,6 +162,7 @@ struct MyClicksHubView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    .cardSurface()
                 }
             }
             // The hub holds the live `@ObservedObject` model, so it hands its current display frame straight

@@ -37,6 +37,7 @@ struct DevAccountSwitcherView: View {
             } footer: {
                 Text("Each account here keeps its own Secure-Enclave identity key on this device, so switching genuinely changes the signed-in principal and its keys. The first account you signed in with keeps the original keys untouched.")
             }
+            .cardSurface()
 
             Section {
                 Button {
@@ -47,6 +48,7 @@ struct DevAccountSwitcherView: View {
             } footer: {
                 Text("Arms the next sign-in to be held as an additional account, then opens the sign-in flow. Sign in there as a different account; it comes back here as a new row.")
             }
+            .cardSurface()
 
             if let error = switcher.lastError {
                 Section {
@@ -54,6 +56,7 @@ struct DevAccountSwitcherView: View {
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
+                .cardSurface()
             }
         }
         .translucentCardList()

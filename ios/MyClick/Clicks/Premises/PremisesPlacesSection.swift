@@ -178,6 +178,7 @@ struct PlacesSubpageView: View {
                     }
                 }
             }
+            .cardSurface()
         }
         .task { await model.load() }
         // Start location AS SOON AS the Places page appears so a fix is ready at mint time and a new place

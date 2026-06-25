@@ -75,6 +75,9 @@ struct CollectionRow<Destination: View>: View {
                 .padding(.vertical, 2)
             }
         }
+        // Each Section inside a `translucentCardList()` carries its own frosted plate (#456) so the
+        // card-transparency slider visibly fades it; applied centrally here so every call-site row gets it.
+        .cardSurface()
     }
 
     /// "Name [count]" — the count in square brackets when known, just the name while loading.

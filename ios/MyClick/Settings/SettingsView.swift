@@ -99,6 +99,7 @@ struct SettingsView: View {
                 Text("Sign in with an email magic link to connect this device to your account. The camera and your local people work without signing in. Your name is end-to-end encrypted — we store it sealed, and only you and the people in your Clicks can read it.")
             }
             .task { await session.refresh() }
+            .cardSurface()
 
             // Enrolment (ships in every build — a real end-user setting, not dev tooling).
             Section {
@@ -113,6 +114,28 @@ struct SettingsView: View {
             } footer: {
                 Text("During guided enrolment, a voice reads each instruction aloud — \u{201C}turn your head to the left\u{201D}, \u{201C}find them again\u{201D}, the get-ready count — so you can follow it without watching the screen. Handy when you're enrolling yourself on the front camera. It's on-device, nothing is recorded, and it stays quiet while VoiceOver is running.")
             }
+            .cardSurface()
+
+            // Appearance (ships in every build — a real end-user setting). The dark-glass cards across the
+            // app float over the frosted camera; this lets the user choose how see-through they are.
+            Section {
+                // Card transparency. The slider reads as TRANSPARENCY (0% = the solid shipped look, 100%
+                // = fully see-through), while the stored value is the card's OPACITY — so the binding maps
+                // between the two: transparency = 1 - opacity. The slider's range is the full inverse of
+                // the opacity range, so at 100% the glass plate is gone and only the content floats over
+                // the backdrop.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Card transparency: \(Int((cardTransparency * 100).rounded()))%")
+                    Slider(value: cardTransparencyBinding,
+                           in: cardTransparencySliderRange)
+                        .accessibilityLabel("Card transparency")
+                }
+            } header: {
+                Text("Appearance")
+            } footer: {
+                Text("The cards across the app are frosted glass floating over the camera. Slide right to make them more see-through, left for a more solid look. At 100% the glass disappears entirely and only the text floats over the camera.")
+            }
+            .cardSurface()
 
             // Developer tooling. The whole section is compiled out of the public App Store build via the
             // MYCLICK_DEVELOPER flag, so end users never see capture internals (ADR-0004).
@@ -362,6 +385,7 @@ struct SettingsView: View {
             // Re-collapse the tools every time Settings is reopened: the section reads as just a
             // build stamp until a deliberate triple-tap reveals the rest again.
             .onAppear { devToolsRevealed = false }
+            .cardSurface()
             #endif
         }
         .translucentCardList()
@@ -377,6 +401,35 @@ struct SettingsView: View {
             importRoster(result)
         }
         #endif
+    }
+
+    // MARK: - Card transparency (Appearance section) — transparency UI over an opacity setting
+
+    /// The current card TRANSPARENCY (0...1) the slider shows, derived from the stored OPACITY
+    /// (`transparency = 1 - opacity`). 0 = the solid shipped look; higher = more see-through.
+    private var cardTransparency: Double { 1 - settings.cardOpacity }
+
+    /// The slider's range, expressed as TRANSPARENCY — the inverse of the full opacity range, so the
+    /// slider spans the whole range. (opacity 0.0...1.0 -> transparency 0...1.0; at 100% the glass plate
+    /// is fully transparent.)
+    private var cardTransparencySliderRange: ClosedRange<Double> {
+        (1 - AppSettings.cardOpacityRange.upperBound)...(1 - AppSettings.cardOpacityRange.lowerBound)
+    }
+
+    /// A `Binding` that lets the slider work in TRANSPARENCY while persisting the underlying OPACITY:
+    /// reading maps opacity -> transparency, writing maps transparency -> opacity (and clamps to the
+    /// full 0.0...1.0 opacity range, so a stray value can never escape valid opacity). Writing the
+    /// `@Published` `cardOpacity` fires its `didSet` writer and re-pushes the `cardSurfaceOpacity`
+    /// environment value, so every card surface updates live.
+    private var cardTransparencyBinding: Binding<Double> {
+        Binding(
+            get: { 1 - settings.cardOpacity },
+            set: { newTransparency in
+                let opacity = 1 - newTransparency
+                settings.cardOpacity = min(max(opacity, AppSettings.cardOpacityRange.lowerBound),
+                                           AppSettings.cardOpacityRange.upperBound)
+            }
+        )
     }
 
     #if MYCLICK_DEVELOPER

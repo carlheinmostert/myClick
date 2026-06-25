@@ -77,6 +77,33 @@ extension View {
     }
 }
 
+private struct CardSurfaceOpacityKey: EnvironmentKey {
+    /// Full opacity by default — the shipped card appearance — so a card screen mounted in a visual rig /
+    /// SwiftUI preview that did NOT inject the user's setting renders unchanged rather than transparent.
+    static let defaultValue: Double = AppSettings.cardOpacityDefault
+}
+
+extension EnvironmentValues {
+    /// The opacity the dark-glass card surface (`translucentCardList`) should render at — the user's
+    /// "Card transparency" setting, expressed as an opacity (1.0 = unchanged, lower = more see-through).
+    /// Carried as a plain environment `Double` (not a trapping `@EnvironmentObject`) so screens shown
+    /// outside an `AppSettings`-injecting host stay crash-safe and simply use the full-opacity default.
+    var cardSurfaceOpacity: Double {
+        get { self[CardSurfaceOpacityKey.self] }
+        set { self[CardSurfaceOpacityKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// Drive the dark-glass card surface opacity from the user's setting. Applied once at the
+    /// navigation-stack root (and on the hub sheet) from `AppSettings.cardOpacity`, exactly like
+    /// `liveFrameStore` is injected. Because the root observes `AppSettings`, dragging the Settings
+    /// slider re-pushes this value and every `translucentCardList()` below re-renders live.
+    func cardSurfaceOpacity(_ opacity: Double) -> some View {
+        environment(\.cardSurfaceOpacity, opacity)
+    }
+}
+
 extension View {
     /// The app's standard DARK-GLASS CARD surface for a `List` / `Form`, so Settings, Clicks, the roster,
     /// premises and the hub read as the same frosted glass the Light Table floats over its photo film —
@@ -135,37 +162,97 @@ private struct TranslucentCardListModifier: ViewModifier {
             // over black. Explicit frame wins; otherwise the shared store's current frame (observed live so
             // the backdrop tracks the camera). `FrostedBackdropFromStore` does the conditional observation.
             .background(FrostedBackdropFromStore(explicitFrame: explicitFrame, store: liveFrames))
-            .listRowBackground(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    // A whisper of white over the frost lifts the pane off the dark ground so the card reads
-                    // as a glass surface, not a hole in the backdrop — without tipping toward opaque.
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.white.opacity(0.05))
-                    )
-                    .overlay(
-                        // A gradient glass RIM — brighter at the top edge (where light catches a glass lip),
-                        // fading down the sides. This top highlight is what reads as "a pane of glass" rather
-                        // than a flat fill. White at low opacity so it's a lit edge, never a colour.
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.35), Color.white.opacity(0.08)],
-                                    startPoint: .top, endPoint: .bottom),
-                                lineWidth: 1)
-                    )
-                    // Soft elevation so the frosted card floats above the frosted-camera backdrop.
-                    .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 4)
-                    .padding(.vertical, 2)
-                    .padding(.horizontal, 1)
-            )
+            // NOTE: the frosted-glass `CardPlate` is NOT applied here — a `.listRowBackground` on the List
+            // *container* is silently dropped by SwiftUI and every cell keeps its opaque system grouped-cell
+            // fill, which occludes the plate (the #456 bug). Each `Section` applies the plate itself via
+            // `.cardSurface()`, so it becomes the real, visible, slider-controlled cell surface.
             .environment(\.colorScheme, .dark)
             // Match the navigation bar to the dark frosted plate: a translucent dark toolbar with light
             // title + bar-button text, so the title doesn't read as a light strip floating over the dark
             // frosted camera. `.automatic` visibility keeps the bar's own blur, just re-schemed dark.
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbarBackground(.black.opacity(0.45), for: .navigationBar)
+    }
+}
+
+extension View {
+    /// The PER-SECTION card surface. Apply to each `Section` (or row) inside a `translucentCardList()` List /
+    /// Form so the frosted-glass `CardPlate` becomes the cell's ACTUAL background — driven by the user's
+    /// "Card transparency" setting.
+    ///
+    /// Why it lives on the Section and not in `translucentCardList()` itself: `.listRowBackground` only
+    /// reaches cells when applied to a Section or row INSIDE the List. Applied to the List *container* (as a
+    /// trailing modifier on the whole `List`/`Form`) SwiftUI silently drops it and every cell keeps its
+    /// opaque system grouped-cell fill (`secondarySystemGroupedBackground`), which — under the forced dark
+    /// colorScheme — renders as the dark plate the user sees. That opaque system fill sat ON TOP of the
+    /// container-level `.listRowBackground`, so the `CardPlate` it carried (the thing the transparency slider
+    /// fades) was completely occluded and dragging the slider changed nothing (#456). Moving the plate onto
+    /// each Section makes it the genuine cell surface, so the slider now visibly fades it.
+    func cardSurface() -> some View {
+        modifier(CardRowSurfaceModifier())
+    }
+}
+
+/// Backs `cardSurface()`. Reads the user's card-opacity setting from the environment (defaulting to full
+/// opacity for a rig/preview with no setting injected) and applies the clamped `CardPlate` as the Section's
+/// `.listRowBackground` — the cell's real, visible surface.
+private struct CardRowSurfaceModifier: ViewModifier {
+    @Environment(\.cardSurfaceOpacity) private var cardOpacity: Double
+
+    /// Clamped to the valid range so an out-of-range environment value can never escape `0...1`.
+    private var plateOpacity: Double {
+        min(max(cardOpacity, AppSettings.cardOpacityRange.lowerBound), AppSettings.cardOpacityRange.upperBound)
+    }
+
+    func body(content: Content) -> some View {
+        content.listRowBackground(
+            // The whole frosted-glass plate (material + white sheen + glass rim + drop shadow), at the
+            // user's card-transparency opacity (default 1.0 = the shipped appearance; 0.0 = the plate gone,
+            // only the row content floating over the frosted backdrop).
+            CardPlate(opacity: plateOpacity)
+                .padding(.vertical, 2)
+                .padding(.horizontal, 1)
+        )
+    }
+}
+
+/// The frosted-glass CARD PLATE — the dark `.ultraThinMaterial` pane with its white sheen, gradient glass
+/// rim and soft drop shadow — that backs every `translucentCardList()` row. Its visibility is the user's
+/// "Card transparency" setting: at `opacity == 1` it is the shipped solid-glass appearance, at `0` it is
+/// fully transparent so only the row content floats over the frosted backdrop. The fade is driven by
+/// scaling each layer's STYLE alpha (`ShapeStyle.opacity` on the material, scaled colour alphas on the
+/// sheen / rim / shadow) rather than a view `.opacity()` modifier — a bare `.opacity()` on a
+/// `.fill(.ultraThinMaterial)` is ignored (the system material re-samples the backdrop at full strength
+/// regardless), which was one of the reasons the slider read as having no effect.
+private struct CardPlate: View {
+    /// 0 = fully transparent (plate gone), 1 = the shipped solid-glass appearance. Already clamped by the caller.
+    let opacity: Double
+
+    var body: some View {
+        // Fade by scaling each layer's STYLE alpha by `opacity` (see the type doc). At `opacity == 0` every
+        // layer is fully clear, so the plate genuinely disappears and only the row content remains.
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(.ultraThinMaterial.opacity(opacity))
+            // A whisper of white over the frost lifts the pane off the dark ground so the card reads
+            // as a glass surface, not a hole in the backdrop — without tipping toward opaque.
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.white.opacity(0.05 * opacity))
+            )
+            .overlay(
+                // A gradient glass RIM — brighter at the top edge (where light catches a glass lip),
+                // fading down the sides. This top highlight is what reads as "a pane of glass" rather
+                // than a flat fill. White at low opacity so it's a lit edge, never a colour.
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.35 * opacity), Color.white.opacity(0.08 * opacity)],
+                            startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1)
+            )
+            // Soft elevation so the frosted card floats above the frosted-camera backdrop — its alpha
+            // also scales with the setting, so the shadow fades out with the plate it casts.
+            .shadow(color: .black.opacity(0.35 * opacity), radius: 8, x: 0, y: 4)
     }
 }
 

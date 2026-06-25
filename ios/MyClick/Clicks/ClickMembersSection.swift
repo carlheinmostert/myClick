@@ -145,6 +145,7 @@ struct ClickMembersSubscreen: View {
                     Text("Anyone with the link can join this Click as a member. It doesn't bring their people in — opting someone in is a separate step they take themselves.")
                         .font(.caption)
                 }
+                .cardSurface()
             }
 
             Section {
@@ -167,6 +168,7 @@ struct ClickMembersSubscreen: View {
                     }
                 }
             }
+            .cardSurface()
         }
         .task { await model.load() }
         // A failed admin change fails loud; the member's flag is unchanged so the admin can retry.

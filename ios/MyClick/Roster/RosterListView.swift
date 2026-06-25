@@ -150,6 +150,7 @@ struct RosterListView: View {
                     reload()
                 }
             }
+            .cardSurface()
             Section {
                 // Deliberate enrolment entry point, gated by the responsibility acknowledgment. Tapping
                 // this is the enrol action: if the user hasn't acknowledged the current note wording we
@@ -166,6 +167,7 @@ struct RosterListView: View {
                     Label("Enroll a Person", systemImage: "person.crop.circle.badge.plus")
                 }
             }
+            .cardSurface()
 
             // (item 7) The one-time "Bring your saved people into your Click" import section was removed:
             // enrolment auto-opts each person into the family Click, and a sign-in back-fill catches anyone
@@ -196,6 +198,7 @@ struct RosterListView: View {
                 .padding(.vertical, 2)
                 .listRowBackground(Color.clear)
             }
+            .cardSurface()
         }
         .translucentCardList()
         .navigationTitle("My Family")
@@ -572,6 +575,7 @@ struct PersonDetailView: View {
             .onChange(of: nameFocused) { _, focused in
                 if !focused { commitName() }
             }
+            .cardSurface()
 
             Section("Face") {
                 // The honest post-ADR-0007 claim, in the founder voice: the math signature plus exactly
@@ -602,6 +606,7 @@ struct PersonDetailView: View {
                 }
                 #endif
             }
+            .cardSurface()
 
             // THE COMPASS POSE-GRID (Carl item 53). One fixed 3x3 grid, chip-switched between looks. The
             // chip row is ALWAYS present (even for a single bare look — the root cause of the device "no
@@ -653,6 +658,7 @@ struct PersonDetailView: View {
                     .accessibilityIdentifier("remove-this-look")
                 }
             }
+            .cardSurface()
 
             Section {
                 Button(role: .destructive) {
@@ -663,6 +669,7 @@ struct PersonDetailView: View {
                     Label("Remove from roster", systemImage: "trash")
                 }
             }
+            .cardSurface()
         }
         .translucentCardList()
         .navigationTitle(person.name)

@@ -875,6 +875,10 @@ struct ViewfinderView: View {
                 // here too — the hub and everything pushed from it (Clicks list/detail, roster, premises,
                 // create-Click) then frost the REAL camera feed like the rest of the card screens.
                 .liveFrameStore(model.liveFrameStore)
+                // Likewise the user's card-transparency setting: re-inject it so the hub's cards (and
+                // everything pushed from it) honour the slider. `settings` is observed here, so a live
+                // drag re-renders this sheet content with the new opacity.
+                .cardSurfaceOpacity(settings.cardOpacity)
         }
         // THE FLOATING TOOL PILL on the viewfinder — a TAP opens the TOOL CARD (now with the Mic toggle on it;
         // see `viewfinderTools()`). The card is toggles-only on this surface (no actions yet). The pill is only

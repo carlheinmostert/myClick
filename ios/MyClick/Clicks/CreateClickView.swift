@@ -68,6 +68,7 @@ struct CreateClickView: View {
                 Text("You can rename it on the next screen — we'll give it a starter name so there's never a blank form.")
                     .font(.caption)
             }
+            .cardSurface()
         }
         .translucentCardList()
         .navigationTitle("New Click")

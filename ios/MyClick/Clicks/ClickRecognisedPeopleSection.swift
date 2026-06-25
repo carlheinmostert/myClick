@@ -126,6 +126,7 @@ struct ClickRecognisedPeopleSubscreen: View {
                     }
                 }
             }
+            .cardSurface()
         }
         .task { await model.load() }
         // REMOVE-FROM-RECOGNITION confirm — honest about the one-Click scope: it opts this person out of
