@@ -3,7 +3,9 @@ import SwiftUI
 /// The Click's **Places** — its own full-space subpage (#438), drilled into from a single "Places ›" row
 /// on `ClickDetailView` (declutters the cramped inline glass card it used to be). A NORMAL grouped-settings
 /// `List`: the unified list of LOCATIONS, a single inline "Add a place", the recognises-everywhere
-/// explanation, and a danger-zone footer. Monochrome throughout; works in both orientations.
+/// explanation, and a danger-zone footer. App colour standard: blue is the ACTION accent, white is DATA —
+/// the place rows (labels, state pills, subtitles) read white; the "Add a place" action reads blue. Works
+/// in both orientations.
 ///
 /// ## One unified list — places, not "place vs event" (#438)
 /// A location is shown as ONE thing. On the row a small badge tags its state: "Always on" (permanent) or
@@ -201,25 +203,34 @@ struct PlacesSubpageView: View {
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
+                    // White, not the link/accent blue a List Button would otherwise tint the label
+                    // (house rule: the app is monochrome). The subtitle stays white but de-emphasised
+                    // via opacity, so it reads as secondary without introducing a second colour.
                     Text(row.label.isEmpty ? "Unnamed place" : row.label).font(.body)
-                        .foregroundStyle(.primary)
-                    Text(subtitle(for: row)).font(.caption).foregroundStyle(.secondary)
+                        .foregroundStyle(.white)
+                    Text(subtitle(for: row)).font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Spacer(minLength: 8)
                 // The state BADGE — monochrome text + weight, never colour (house rule). "Always on" for a
                 // permanent place; "Timed" for a time-limited one (the full window is in the subtitle).
                 Text(row.kind == .permanent ? "Always on" : "Timed")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.7))
                     .padding(.horizontal, 8).padding(.vertical, 3)
-                    .overlay(Capsule().stroke(.secondary.opacity(0.4), lineWidth: 1))
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                    .overlay(Capsule().stroke(.white.opacity(0.4), lineWidth: 1))
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.white.opacity(0.4))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
+        // Override the link/accent tint so the row CONTENT renders white (monochrome), not iOS blue.
+        .tint(.white)
     }
 
     /// A plain, monochrome subtitle: the kind, and for a time-limited place its window in the device's
@@ -248,6 +259,9 @@ struct PlacesSubpageView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.borderless)
+        // App colour standard: blue is the ACTION accent (data stays white). "Add a place" is an action,
+        // so its label + SF Symbol read in the app accent blue — no white override here.
+        .tint(.blue)
         .padding(.vertical, 4)
         .disabled(isMinting)
     }
