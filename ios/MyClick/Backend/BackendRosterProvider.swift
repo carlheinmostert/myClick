@@ -482,6 +482,83 @@ struct BackendRosterProvider {
         return ScopeResolution(applicable: applicable)
     }
 
+    #if MYCLICK_DEVELOPER
+    // MARK: - DEV-ONLY per-Click decrypt probe (geofence diagnostic, isolates an in-premises miss)
+
+    /// One entitled Click's probe result: is it APPLICABLE here (the live `resolveScope` answer), and
+    /// what does an actual `decryptRoster(clickID:)` yield? Privacy-safe by construction — counts and a
+    /// short error label only, never key or template bytes (see `decryptProbeLabel`).
+    struct DecryptProbeRow {
+        let clickID: UUID
+        let applicable: Bool
+        /// `ok Np` / `empty` / `FAIL: <short reason>` — see `runDecryptProbe`.
+        let result: String
+    }
+
+    /// DEV-ONLY: for each ENTITLED Click, report (a) whether the LIVE recognition path marks it
+    /// applicable at `coordinate` — by calling the SAME pure `resolveScope` `currentRoster` uses, with
+    /// the SAME premises grouping and failure flag — and (b) what `crypto.decryptRoster(clickID:)`
+    /// actually returns for it. This is the on-device probe that distinguishes "the roster decrypt
+    /// THREW (and was silently dropped by the per-Click fail-closed contract)" from "the snapshot
+    /// didn't mark it applicable" — the exact fork in the in-premises-but-not-recognised bug.
+    ///
+    /// It is OBSERVATIONAL: it neither mutates the union nor feeds the camera. It deliberately does NOT
+    /// reuse `currentRoster` (which would re-do membership/premises reads on the hot path and merge a
+    /// roster we throw away); it takes the already-fetched entitled Clicks + premises grouping + fix and
+    /// runs only the two reads the diagnostic needs. Secure-Enclave crypto runs once per Click PER CALL,
+    /// so the caller MUST throttle it (the diagnostic model runs it at most ~every 5s, not per 1Hz tick).
+    ///
+    /// `result` is ONE of:
+    ///   * `ok Np` — the decrypt succeeded and N persons have at least one non-empty template blob;
+    ///   * `empty` — the decrypt succeeded but yielded no person with a non-empty template;
+    ///   * `FAIL: <reason>` — the decrypt THREW; `<reason>` is a short, privacy-safe label (the error's
+    ///     enum case or type name, truncated — never key/template bytes; see `decryptProbeLabel`).
+    static func runDecryptProbe(entitled: [MyClickRow],
+                                premisesByClick: [UUID: [PremisesRow]],
+                                premisesReadFailed: Bool,
+                                coordinate: GeoCoordinate?,
+                                crypto: RosterDecrypting,
+                                now: Date) async -> [DecryptProbeRow] {
+        // Reuse the EXACT applicability the production path computes, so `applicable` matches the camera.
+        let applicableIDs = Set(resolveScope(entitled: entitled,
+                                             premisesByClick: premisesByClick,
+                                             premisesReadFailed: premisesReadFailed,
+                                             coordinate: coordinate,
+                                             now: now).applicable.map { $0.clickID })
+        var rows: [DecryptProbeRow] = []
+        for click in entitled {
+            let applicable = applicableIDs.contains(click.clickID)
+            let result: String
+            do {
+                let decrypted = try await crypto.decryptRoster(clickID: click.clickID)
+                // Count persons carrying at least one non-empty template (an empty-blob person is "empty").
+                let withTemplate = decrypted.values.reduce(into: 0) { acc, blobs in
+                    if blobs.contains(where: { !$0.isEmpty }) { acc += 1 }
+                }
+                result = withTemplate > 0 ? "ok \(withTemplate)p" : "empty"
+            } catch {
+                result = "FAIL: \(decryptProbeLabel(error))"
+            }
+            rows.append(DecryptProbeRow(clickID: click.clickID, applicable: applicable, result: result))
+        }
+        return rows
+    }
+
+    /// A SHORT, privacy-safe label for a decrypt throw — the error's enum case name (or its type name
+    /// for non-enum errors), truncated. Never includes key or template bytes; the crypto layer's own
+    /// errors already carry only ids/lengths (no secret material), and we strip even those by taking
+    /// just the leading token and capping the length, so an associated UUID can't bloat the line.
+    private static func decryptProbeLabel(_ error: Error) -> String {
+        // `String(reflecting:)` yields e.g. "MyClick.CryptoCore.CryptoCoreError.notBootstrapped" or
+        // "...RecoveryError.contentKeyNotRecovered(personID:..., clickID:...)". Take the case/type name
+        // (the segment after the last dot, up to any "(" of associated values) and cap it.
+        let full = String(reflecting: error)
+        let head = full.split(separator: "(", maxSplits: 1).first.map(String.init) ?? full
+        let token = head.split(separator: ".").last.map(String.init) ?? head
+        return String(token.prefix(28))
+    }
+    #endif
+
     /// A neutral placeholder name for a person the decrypted roster names by id but the local roster
     /// has not (a freshly-synced member). Founder-voice plain language; never a blank.
     static let unknownNamePlaceholder = "Someone in your Click"

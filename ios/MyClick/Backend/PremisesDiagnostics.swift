@@ -25,6 +25,9 @@ final class PremisesDiagnosticsModel: ObservableObject {
     private let location: CoreLocationProvider
     private let memberships: MembershipListing
     private let premises: PremisesListing
+    /// The SAME per-Click decrypt seam the production roster path uses (`Backend.crypto`), so the
+    /// probe's `decrypt=` answer is the actual recognition-path decrypt, not a re-implementation.
+    private let crypto: RosterDecrypting
     /// The live recognition outcome the model already publishes — read so the panel's "outcome" line
     /// agrees with what the camera actually resolved (the diagnostic recomputes scope independently for
     /// the per-premises lines, but reports the REAL outcome from the model so the two never disagree).
@@ -36,11 +39,13 @@ final class PremisesDiagnosticsModel: ObservableObject {
     init(location: CoreLocationProvider = Backend.location,
          memberships: MembershipListing = Backend.api,
          premises: PremisesListing = Backend.api,
+         crypto: RosterDecrypting = Backend.crypto,
          outcome: @escaping () -> BackendRosterProvider.RosterOutcome,
          contributing: @escaping () -> [BackendRosterProvider.ClickRef]) {
         self.location = location
         self.memberships = memberships
         self.premises = premises
+        self.crypto = crypto
         self.outcome = outcome
         self.contributing = contributing
     }
@@ -73,6 +78,15 @@ final class PremisesDiagnosticsModel: ObservableObject {
     private var tick = 0
     private static let fetchEveryTicks = 5
 
+    /// Cached per-Click decrypt-probe rows + the wall-clock time we last ran it. The probe does
+    /// Secure-Enclave crypto (one `decryptRoster` per entitled Click), so it MUST NOT run every ~1Hz
+    /// tick — we run it at most once per `probeEverySeconds` and re-render the cached rows on the
+    /// intervening ticks. The applicable/decrypt result is location-independent enough to read after a
+    /// few seconds; freshness within ~5s is plenty for a diagnostic.
+    private var cachedProbe: [BackendRosterProvider.DecryptProbeRow] = []
+    private var lastProbeAt: Date?
+    private static let probeEverySeconds: TimeInterval = 5
+
     /// Recompute the readout once. Reads the location snapshot every call; re-fetches clicks/premises
     /// only every `fetchEveryTicks` ticks (or on the first pass), then renders.
     func refresh() async {
@@ -84,10 +98,29 @@ final class PremisesDiagnosticsModel: ObservableObject {
             catch { cachedPremises = nil; cachedPremisesFailed = true }
         }
         tick &+= 1
+
+        // Run the per-Click decrypt probe at most every `probeEverySeconds` (it does Secure-Enclave
+        // crypto), reusing the freshest clicks/premises caches + the live fix. The cached rows are
+        // re-rendered on the intervening ticks.
+        if let clicks = cachedClicks,
+           lastProbeAt == nil || now.timeIntervalSince(lastProbeAt!) >= Self.probeEverySeconds {
+            let entitled = clicks.filter { $0.canCapture && $0.state == .active }
+            let byClick = Dictionary(grouping: cachedPremises ?? [], by: { $0.clickID })
+            cachedProbe = await BackendRosterProvider.runDecryptProbe(
+                entitled: entitled,
+                premisesByClick: byClick,
+                premisesReadFailed: cachedPremisesFailed,
+                coordinate: location.currentCoordinate(),
+                crypto: crypto,
+                now: now)
+            lastProbeAt = now
+        }
+
         lines = Self.render(snapshot: location.diagnosticsSnapshot(now: now),
                             clicks: cachedClicks,
                             premises: cachedPremises,
                             premisesFailed: cachedPremisesFailed,
+                            probe: cachedProbe,
                             outcome: outcome(),
                             contributing: contributing(),
                             now: now)
@@ -101,6 +134,7 @@ final class PremisesDiagnosticsModel: ObservableObject {
                        clicks: [MyClickRow]?,
                        premises: [PremisesRow]?,
                        premisesFailed: Bool,
+                       probe: [BackendRosterProvider.DecryptProbeRow],
                        outcome: BackendRosterProvider.RosterOutcome,
                        contributing: [BackendRosterProvider.ClickRef],
                        now: Date) -> [String] {
@@ -136,28 +170,39 @@ final class PremisesDiagnosticsModel: ObservableObject {
             out.append("premises: read FAILED (fail-closed)")
         }
         let byClick = Dictionary(grouping: premises ?? [], by: { $0.clickID })
+        // Index the per-Click decrypt-probe rows by id so each entitled Click gets its decrypt line.
+        let probeByClick = Dictionary(probe.map { ($0.clickID, $0) }, uniquingKeysWith: { first, _ in first })
         for click in entitled {
             let rows = byClick[click.clickID] ?? []
             let cid = shortID(click.clickID)
             if rows.isEmpty {
                 out.append("· \(cid) [\(click.category.rawValue)] no premises → unrestricted (applies)")
-                continue
-            }
-            for row in rows {
-                let verts = vertexCount(row.polygon)
-                let span = bboxSpanMetres(row.polygon)
-                let active = (row.kind != .event) || PremisesEvaluator.isEventActive(row, now: now)
-                let inside: String
-                if let coord = snapshot.coordinate {
-                    if !active {
-                        inside = "event-inactive"
+            } else {
+                for row in rows {
+                    let verts = vertexCount(row.polygon)
+                    let span = bboxSpanMetres(row.polygon)
+                    let active = (row.kind != .event) || PremisesEvaluator.isEventActive(row, now: now)
+                    let inside: String
+                    if let coord = snapshot.coordinate {
+                        if !active {
+                            inside = "event-inactive"
+                        } else {
+                            inside = PremisesEvaluator.isInside(coordinate: coord, polygon: row.polygon) ? "INSIDE" : "outside"
+                        }
                     } else {
-                        inside = PremisesEvaluator.isInside(coordinate: coord, polygon: row.polygon) ? "INSIDE" : "outside"
+                        inside = "no-fix"
                     }
-                } else {
-                    inside = "no-fix"
+                    out.append("· \(cid) “\(row.label)” [\(row.kind.rawValue)] v\(verts) \(span) → \(inside)")
                 }
-                out.append("· \(cid) “\(row.label)” [\(row.kind.rawValue)] v\(verts) \(span) → \(inside)")
+            }
+            // The decrypt probe (throttled, ~5s): applicability the LIVE path computes + the actual
+            // per-Click roster decrypt result (`ok Np` / `empty` / `FAIL: <reason>`). This is the line
+            // that says WHETHER an in-premises Click's roster decrypt silently threw under the
+            // fail-closed contract, or simply wasn't marked applicable here.
+            if let p = probeByClick[click.clickID] {
+                out.append("· \(cid) applic=\(p.applicable ? "Y" : "N") decrypt=\(p.result)")
+            } else {
+                out.append("· \(cid) applic=? decrypt=…")
             }
         }
 
