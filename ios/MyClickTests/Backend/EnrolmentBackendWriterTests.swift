@@ -250,7 +250,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         // plaintext embedding blobs — one content key, opted into the Click (one embedding, many
         // locks). This is what Slice 3's camera read will recover.
         let roster = try await ctx.core.groupKeyService().decryptRoster(
-            clickID: clickID, identity: ctx.memberIdentity)
+            clickID: clickID, identity: ctx.memberIdentity).roster
         XCTAssertEqual(roster[serverID]?.sorted(by: { $0.lexicographicallyPrecedes($1) }),
                        plaintextBlobs.sorted(by: { $0.lexicographicallyPrecedes($1) }))
     }
@@ -754,7 +754,7 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         // (under the SAME content key — the existing group wrap still opens them), not the original.
         ctx.api.currentAccountID = ctx.memberID
         let roster = try await ctx.core.groupKeyService().decryptRoster(
-            clickID: clickID, identity: ctx.memberIdentity)
+            clickID: clickID, identity: ctx.memberIdentity).roster
         let newBlobs = changed.embeddings.map(\.blob)
         let originalBlobs = original.embeddings.map(\.blob)
         XCTAssertEqual(roster[serverID]?.sorted(by: { $0.lexicographicallyPrecedes($1) }),

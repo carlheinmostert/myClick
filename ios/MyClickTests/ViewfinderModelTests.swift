@@ -325,6 +325,22 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertNotNil(ViewfinderModel.banner(for: .decryptFailed))
     }
 
+    /// FAIL-LOUD (#457): the separate undecryptable-enrolment banner is nil when nothing is wrong, and
+    /// singular/plural otherwise — calm, factual, naming the one fix (re-enrol). Independent of the
+    /// fail-closed outcome banner above.
+    func test_undecryptableBanner_nilForZero_singularAndPluralOtherwise() {
+        XCTAssertNil(ViewfinderModel.undecryptableBanner(count: 0))
+        XCTAssertNil(ViewfinderModel.undecryptableBanner(count: -1))   // defensive: never negative copy
+        let one = ViewfinderModel.undecryptableBanner(count: 1)
+        XCTAssertNotNil(one)
+        XCTAssertTrue(one!.contains("One enrolled face"), "singular copy")
+        XCTAssertTrue(one!.contains("Re-enrol"), "names the one fix")
+        let many = ViewfinderModel.undecryptableBanner(count: 3)
+        XCTAssertNotNil(many)
+        XCTAssertTrue(many!.contains("3 enrolled faces"), "plural copy carries the count")
+        XCTAssertTrue(many!.contains("Re-enrol"), "names the one fix")
+    }
+
     @MainActor
     func test_refreshRoster_publishesOutcomeForTheCard() async {
         // The view builds the card from the published outcome (richer than the derived String). A

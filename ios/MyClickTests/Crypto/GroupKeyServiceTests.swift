@@ -163,14 +163,155 @@ final class GroupKeyServiceTests: XCTestCase {
 
         // The MEMBER decrypts the roster → recovers the child's plaintext embedding.
         api.currentAccountID = memberID
-        let roster = try await service.decryptRoster(clickID: clickID, identity: member)
-        let childTemplates = try XCTUnwrap(roster[childID])
+        let decrypted = try await service.decryptRoster(clickID: clickID, identity: member)
+        let childTemplates = try XCTUnwrap(decrypted.roster[childID])
         XCTAssertEqual(childTemplates, [plaintext])             // exact plaintext recovered
+        XCTAssertTrue(decrypted.undecryptablePersonIDs.isEmpty) // a clean member decrypt flags nobody (#457)
 
         // The NON-MEMBER (outsider) holds no group key for this Click → cannot decrypt.
         api.currentAccountID = outsiderID
         let outsiderRoster = try await service.decryptRoster(clickID: clickID, identity: outsider)
-        XCTAssertTrue(outsiderRoster.isEmpty)                   // nothing decryptable for them
+        XCTAssertTrue(outsiderRoster.roster.isEmpty)            // nothing decryptable for them
+        // The version is NOT held by the outsider → the legitimate "not distributed to me" case, NEVER
+        // flagged as undecryptable (#457). This is the critical held-vs-not-held distinction.
+        XCTAssertTrue(outsiderRoster.undecryptablePersonIDs.isEmpty,
+                      "a version-not-held member is the legit fail-closed case, never undecryptable (#457)")
+    }
+
+    // MARK: - Fail-loud on a silently-undecryptable enrolment (#457)
+
+    /// THE CORE DETECTION: a person whose row version this member HOLDS, but whose content-key wrap is
+    /// corrupt/orphaned (will not open), lands in `undecryptablePersonIDs` — it used to vanish silently
+    /// and be treated as a stranger. A second, fully-good person in the same Click decrypts cleanly and
+    /// is NOT flagged. This proves cases (a) held-but-won't-open → flagged, and (c) fully-good → not
+    /// flagged, side by side, so the detection is shown to discriminate.
+    func test_undecryptable_heldVersionButContentKeyWontOpen_isFlagged_goodPersonIsNot() async throws {
+        let admin = makeIdentity()
+        let member = makeIdentity()
+        let adminID = UUID(), memberID = UUID()
+        let clickID = UUID()
+        let goodChildID = UUID()
+        let badChildID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let service = GroupKeyService(storagePort: ApiClientStoragePort(api: api))
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        // A genuinely-good child: enrolled + opted in with a real content-key wrap under the group key.
+        let goodPlain = Data("GOOD-CHILD".utf8)
+        let good = try enrol(goodPlain, vault: vault)
+        // A corrupt child: HAS an embedding slot + IS opted in (so the roster row is returned), but its
+        // group content-key wrap will be overwritten with garbage that won't unwrap.
+        let badPlain = Data("BAD-CHILD".utf8)
+        let bad = try enrol(badPlain, vault: vault)
+        api.optins[clickID] = [goodChildID, badChildID]
+        _ = try await api.storeEmbedding(personID: goodChildID, templateIndex: 0,
+            ciphertextBase64: good.ciphertext.base64EncodedString(), modelVersion: "mfn-v1")
+        _ = try await api.storeEmbedding(personID: badChildID, templateIndex: 0,
+            ciphertextBase64: bad.ciphertext.base64EncodedString(), modelVersion: "mfn-v1")
+
+        // v1 distributed to admin + member; opt both children in under v1 (real wraps for now).
+        let groupKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey,
+            members: [(adminID, admin.publicKey), (memberID, member.publicKey)])
+        try await service.optInPerson(personID: goodChildID, contentKey: good.contentKey,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey))
+        try await service.optInPerson(personID: badChildID, contentKey: bad.contentKey,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey))
+        // Now CORRUPT the bad child's group content-key wrap: the member holds v1, so the roster row is
+        // returned, but `BlobCrypto.unwrap` of this garbage throws — the orphaned/corrupt enrolment shape.
+        api.seedCorruptGroupContentWrap(personID: badChildID, versionID: v1.versionID,
+            garbageBase64: Data(repeating: 0xAB, count: 60).base64EncodedString())
+
+        api.currentAccountID = memberID
+        let decrypted = try await service.decryptRoster(clickID: clickID, identity: member)
+
+        // (c) the good child decrypts cleanly and is NOT flagged.
+        XCTAssertEqual(decrypted.roster[goodChildID], [goodPlain], "the good child decrypts unchanged")
+        // (a) the corrupt child held the version but would not open ⇒ flagged, not silently dropped.
+        XCTAssertNil(decrypted.roster[badChildID], "the corrupt child contributes no template (fail-closed)")
+        XCTAssertEqual(decrypted.undecryptablePersonIDs, [badChildID],
+                       "a held-but-undecryptable enrolment is flagged fail-loud (#457)")
+    }
+
+    /// CASE (b): a NON-member (the version is NOT held for any of their rows) is the legitimate
+    /// "not distributed to me" case and is NEVER flagged undecryptable — even though they decrypt
+    /// nothing. This is the load-bearing held-vs-not-held distinction: a false alarm here would fire on
+    /// every removed member and every not-yet-shared roster.
+    func test_undecryptable_versionNotHeld_isNotFlagged() async throws {
+        let admin = makeIdentity()
+        let member = makeIdentity()
+        let outsider = makeIdentity()
+        let adminID = UUID(), memberID = UUID(), outsiderID = UUID()
+        let clickID = UUID()
+        let childID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let service = GroupKeyService(storagePort: ApiClientStoragePort(api: api))
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        let plain = Data("CHILD".utf8)
+        let child = try enrol(plain, vault: vault)
+        api.optins[clickID] = [childID]
+        _ = try await api.storeEmbedding(personID: childID, templateIndex: 0,
+            ciphertextBase64: child.ciphertext.base64EncodedString(), modelVersion: "mfn-v1")
+
+        // v1 to admin + member only (NOT the outsider); child opted in.
+        let groupKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey,
+            members: [(adminID, admin.publicKey), (memberID, member.publicKey)])
+        try await service.optInPerson(personID: childID, contentKey: child.contentKey,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey))
+
+        // The outsider holds NO version → decrypts nothing → but is NOT flagged (version-not-held).
+        api.currentAccountID = outsiderID
+        let outsider1 = try await service.decryptRoster(clickID: clickID, identity: outsider)
+        XCTAssertTrue(outsider1.roster.isEmpty, "the outsider decrypts nothing (fail-closed)")
+        XCTAssertTrue(outsider1.undecryptablePersonIDs.isEmpty,
+                      "version-not-held is the legit case, never flagged undecryptable (#457)")
+    }
+
+    /// CASE (d): a person with SOME slots failing but at least ONE good slot is a PARTIAL SUCCESS — they
+    /// appear in the roster and are NOT flagged. Only a person whose EVERY slot fails is undecryptable.
+    /// Built by opting in a two-slot child, then corrupting just ONE slot's embedding ciphertext.
+    func test_undecryptable_partialSuccess_oneGoodSlot_isNotFlagged() async throws {
+        let admin = makeIdentity()
+        let member = makeIdentity()
+        let adminID = UUID(), memberID = UUID()
+        let clickID = UUID()
+        let childID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let service = GroupKeyService(storagePort: ApiClientStoragePort(api: api))
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        // A two-slot child sharing ONE content key (one embedding, many locks). Slot 0 good, slot 1
+        // corrupt (garbage embedding ciphertext that won't AES-GCM-open under the content key).
+        let slot0Plain = Data("SLOT-0".utf8)
+        let contentKey = try vault.newPersonContentKey()
+        let slot0CT = try vault.encryptTemplate(slot0Plain, with: contentKey)
+        api.optins[clickID] = [childID]
+        _ = try await api.storeEmbedding(personID: childID, templateIndex: 0,
+            ciphertextBase64: slot0CT.base64EncodedString(), modelVersion: "mfn-v1")
+        _ = try await api.storeEmbedding(personID: childID, templateIndex: 1,
+            ciphertextBase64: Data(repeating: 0x7C, count: 80).base64EncodedString(), modelVersion: "mfn-v1")
+
+        let groupKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey,
+            members: [(adminID, admin.publicKey), (memberID, member.publicKey)])
+        // ONE real content-key wrap opens BOTH slots' wrap step — slot 1 fails only at the embedding open.
+        try await service.optInPerson(personID: childID, contentKey: contentKey,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey))
+
+        api.currentAccountID = memberID
+        let decrypted = try await service.decryptRoster(clickID: clickID, identity: member)
+        // Slot 0 decrypted ⇒ the person is present (partial success) and NOT flagged.
+        XCTAssertEqual(decrypted.roster[childID], [slot0Plain], "the one good slot is recovered")
+        XCTAssertTrue(decrypted.undecryptablePersonIDs.isEmpty,
+                      "partial success (≥1 good slot) is never flagged undecryptable (#457)")
     }
 
     // MARK: - Child-key recovery (§6.3): recover an opted-in person's content key from a Click roster
@@ -323,7 +464,7 @@ final class GroupKeyServiceTests: XCTestCase {
 
         // The TARGET member (who never held the source key) now decrypts the child via the target key.
         api.currentAccountID = targetMemberID
-        let roster = try await service.decryptRoster(clickID: targetClickID, identity: targetMember)
+        let roster = try await service.decryptRoster(clickID: targetClickID, identity: targetMember).roster
         XCTAssertEqual(roster[childID], [plaintext], "the target member recovers the SAME plaintext")
     }
 
@@ -361,7 +502,7 @@ final class GroupKeyServiceTests: XCTestCase {
 
         // The removed member CAN decrypt under v1 (before rotation).
         api.currentAccountID = removedID
-        let beforeRotation = try await service.decryptRoster(clickID: clickID, identity: removed)
+        let beforeRotation = try await service.decryptRoster(clickID: clickID, identity: removed).roster
         XCTAssertEqual(beforeRotation[childID], [plaintext])
 
         // --- Membership change: remove `removed`. Admin rotates to v2. ---
@@ -381,14 +522,18 @@ final class GroupKeyServiceTests: XCTestCase {
 
         // The STAYING member is re-keyed: still decrypts the child (now under v2).
         api.currentAccountID = stayingID
-        let stayingRoster = try await service.decryptRoster(clickID: clickID, identity: staying)
+        let stayingRoster = try await service.decryptRoster(clickID: clickID, identity: staying).roster
         XCTAssertEqual(stayingRoster[childID], [plaintext])
 
         // The REMOVED member holds only the dead v1 key: it received no v2 wrap, and the
         // roster is now sealed under v2 → it can decrypt NOTHING in the new roster (§9.1).
         api.currentAccountID = removedID
         let removedRoster = try await service.decryptRoster(clickID: clickID, identity: removed)
-        XCTAssertTrue(removedRoster.isEmpty, "a removed member must not decrypt the post-rotation roster")
+        XCTAssertTrue(removedRoster.roster.isEmpty, "a removed member must not decrypt the post-rotation roster")
+        // The removed member holds NO version of the new roster → version-not-held, the legit case,
+        // NEVER flagged undecryptable (#457): revocation is fail-closed, not a corrupt-enrolment alarm.
+        XCTAssertTrue(removedRoster.undecryptablePersonIDs.isEmpty,
+                      "revocation (version not held) is the legit fail-closed case, never undecryptable (#457)")
     }
 
     // MARK: - Rotation re-seals the group-key-sealed PII under v+1 (§9.6, migration 0031)

@@ -85,8 +85,10 @@ struct DuplicateChildDetector {
         guard !childEmbeddings.isEmpty else { return nil }
 
         // Decrypt ONLY this Click's roster (held group key → content key → template). Click-scoped by
-        // construction — `decryptRoster` reads a single Click and nothing else.
-        let decrypted = try await crypto.decryptRoster(clickID: clickID)
+        // construction — `decryptRoster` reads a single Click and nothing else. We read `.roster` for
+        // the duplicate scan; the fail-loud `undecryptablePersonIDs` (#457) is the recognition path's
+        // concern, not the opt-in duplicate check (an undecryptable enrolment simply can't duplicate-match).
+        let decrypted = try await crypto.decryptRoster(clickID: clickID).roster
 
         var best: Match?
         for (personID, blobs) in decrypted {

@@ -200,6 +200,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// anything, because in the automatic-union model there is nothing to switch.
     @Published private(set) var contributingClicks: [BackendRosterProvider.ClickRef] = []
 
+    /// FAIL-LOUD (#457): a SEPARATE, non-blocking informational banner shown when one or more enrolled
+    /// faces HELD the group key on this device but their templates would not decrypt — an orphaned or
+    /// corrupt enrolment that would otherwise vanish silently and be obscured like a stranger. It is
+    /// INDEPENDENT of the fail-closed `rosterOutcome` banner: recognition can be fully `.ready` AND
+    /// still carry an undecryptable person, so this is its own surface, not a `RosterOutcome` case.
+    /// `nil` in the clean case (and on every fail-closed path, where the snapshot carries none). Set on
+    /// the main thread by `refreshRoster()` from `snapshot.undecryptablePersonIDs`. Founder-voice.
+    @Published private(set) var undecryptableBanner: String?
+
     /// The SESSION-ONLY set of muted Click ids — the My Clicks hub's eye-off toggle (item 19). A muted
     /// Click is dropped from the recognition union (`BackendRosterProvider.currentRoster(mutedClickIDs:)`)
     /// so ITS people are blurred for the session, exactly like a non-recognised face. NON-DESTRUCTIVE and
@@ -653,6 +662,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
         let snapshot = await backendRoster.currentRoster(mutedClickIDs: muted)
         rosterLock.lock(); rosterSnapshot = snapshot.roster; rosterLock.unlock()
         let banner = Self.banner(for: snapshot.outcome)
+        // FAIL-LOUD (#457): a SEPARATE, non-blocking banner when one or more enrolled faces held the
+        // group key here but would not decrypt — independent of the fail-closed `outcome` banner above
+        // (recognition can be `.ready` AND still have an undecryptable person). Founder-voice, calm.
+        let undecryptable = Self.undecryptableBanner(count: snapshot.undecryptablePersonIDs.count)
         // Drive the location lifecycle (recognition-union spec §5.2): request *When In Use* ONLY when
         // an entitled Click is premises-gated (the all-unrestricted user is never prompted), and start
         // sampling so the NEXT refresh has a fix to scope against. A premises-gated Click that had no
@@ -667,6 +680,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
         if case .ready(let clicks) = snapshot.outcome { contributing = clicks } else { contributing = [] }
         await MainActor.run {
             self.rosterUnavailableBanner = banner
+            // FAIL-LOUD (#457): publish the separate undecryptable-enrolment banner (nil when clean).
+            self.undecryptableBanner = undecryptable
             // Publish the raw outcome too (Slice 4): the soft-gate CARD reads this richer value via
             // `nudge(for:)`, so a durable outcome shows an honest card + CTA while the transient one
             // stays the thin banner. The two never disagree — both derive from the SAME outcome.
@@ -689,6 +704,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
         contributingClicks = clicks
         rosterOutcome = .ready(contributing: clicks)
         rosterUnavailableBanner = nil
+        undecryptableBanner = nil
+    }
+
+    /// DEV-ONLY (#457): force the undecryptable-enrolment banner copy so a camera-less rig can screenshot
+    /// it without an actual orphaned enrolment (which isn't reproducible on the sim). Pass the person
+    /// COUNT; `nil`/0 clears it. No production path calls it (compiled out of release).
+    @MainActor func debugSeedUndecryptableBanner(count: Int) {
+        undecryptableBanner = Self.undecryptableBanner(count: count)
     }
     #endif
 
@@ -704,6 +727,22 @@ final class ViewfinderModel: NSObject, ObservableObject {
         case .premisesUnavailable: return "Can't check your places right now — everyone's blurred to be safe."
         case .decryptFailed:  return "Can't reach your Clicks right now — everyone's blurred to be safe."
         case .emptyRoster:    return "No one's in your Clicks yet — everyone's blurred."
+        }
+    }
+
+    /// FAIL-LOUD (#457): the non-blocking informational banner for `count` enrolled faces that HELD the
+    /// group key on this device but would not decrypt — an orphaned/corrupt enrolment that would
+    /// otherwise be silently obscured like a stranger. `nil` when `count == 0` (nothing to say).
+    /// Calm and factual, NOT alarming — founder voice, honest about the limit and the one fix
+    /// (re-enrol). Singular/plural. A pure mapping so it is unit-testable.
+    static func undecryptableBanner(count: Int) -> String? {
+        switch count {
+        case ..<1:
+            return nil
+        case 1:
+            return "One enrolled face can't be read on this device, so it won't be recognised here. Re-enrol that person to fix it."
+        default:
+            return "\(count) enrolled faces can't be read on this device, so they won't be recognised here. Re-enrol them to fix it."
         }
     }
 

@@ -215,6 +215,17 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
         clickNameCiphertext[clickID] = ciphertextBase64
     }
 
+    /// Test mutator (#457): seed a CORRUPT group content-key wrap for `(personID, versionID)` — opaque
+    /// bytes that are NOT a valid wrap of the person's content key under the version's group key. This is
+    /// the on-server shape of an orphaned / corrupt enrolment: the row's version IS one the member holds
+    /// (so the roster fetch returns the row), but `BlobCrypto.unwrap` of this garbage throws. It must also
+    /// have an embedding slot to be returned by `fetchRosterCiphertext`; the caller seeds that with
+    /// `storeEmbedding` + `optins`. The fail-loud detection must put this person in
+    /// `undecryptablePersonIDs` (held the version, content key won't open), NOT silently drop them.
+    func seedCorruptGroupContentWrap(personID: UUID, versionID: UUID, garbageBase64: String) {
+        groupContentWraps[PersonVersion(personID: personID, versionID: versionID)] = garbageBase64
+    }
+
     // MARK: - Member fetch path (gated by currentAccountID)
 
     func fetchMyGroupKeyWraps(clickID: UUID) async throws -> [GroupKeyWrapRow] {

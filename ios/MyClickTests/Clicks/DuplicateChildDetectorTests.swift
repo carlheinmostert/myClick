@@ -27,10 +27,10 @@ final class DuplicateChildDetectorTests: XCTestCase {
             self.throwsForAll = throwsForAll
         }
 
-        func decryptRoster(clickID: UUID) async throws -> [UUID: [Data]] {
+        func decryptRoster(clickID: UUID) async throws -> DecryptedRoster {
             if throwsForAll { throw DecryptFailed() }
             guard let roster = perClick[clickID] else { throw DecryptFailed() }
-            return roster
+            return DecryptedRoster(roster: roster)
         }
     }
 
