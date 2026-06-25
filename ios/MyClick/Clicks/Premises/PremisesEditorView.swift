@@ -60,6 +60,16 @@ final class PremisesEditorCanvasModel: ObservableObject {
     /// Whether the admin has edited the polygon (gates the late-fix recentre, which must never stomp
     /// an edit in progress).
     @Published var polygonEdited = false
+    /// Bug A (full-screen): while TRUE, the canvas's continuous `.onMapCameraChange` must NOT write
+    /// `camera` back. The full-screen open performs a one-shot reframe (`frameFullScreenOnPolygon`)
+    /// to sit the camera tight on the polygon; without this guard the very next `.onMapCameraChange`
+    /// (fired as the Map settles onto the new region) would immediately overwrite `camera` with the
+    /// OLD wide region — the device-observed "zooms in then comes back out". So we suppress the
+    /// write-back for the reframe window, then re-open it on the first user gesture (pan/pinch/handle
+    /// drag) or a short safety delay, after which the inline no-rebuild write-back resumes normally.
+    /// This is set ONLY by the full-screen reframe; the inline canvas never suppresses, so its
+    /// pan/zoom tracking (the no-rebuild guarantee) is untouched.
+    @Published var suppressCameraWriteBack = false
 
     init(vertices: [GeoCoordinate], camera: MapCameraPosition) {
         self.vertices = vertices
@@ -399,13 +409,25 @@ struct PremisesEditorView: View {
             span: MKCoordinateSpan(latitudeDelta: box.spanLatitude, longitudeDelta: box.spanLongitude))
     }
 
-    /// Fix 2: when the full-screen editor opens, frame the camera TIGHT on the polygon (it previously
-    /// opened at the wide inline zoom). Sets the shared camera to the bounding-box region so the shape
-    /// fills the screen at a usable editing zoom. The persistent camera carries back to inline on dismiss
-    /// as before, so this is a one-shot reframe at open, not a permanent override.
+    /// Fix 2 + Bug A: when the full-screen editor opens, frame the camera TIGHT on the polygon (it
+    /// previously opened at the wide inline zoom). Sets the shared camera to the bounding-box region so
+    /// the shape fills the screen at a usable editing zoom. The persistent camera carries back to inline
+    /// on dismiss as before, so this is a one-shot reframe at open, not a permanent override.
+    ///
+    /// Bug A: the canvas's continuous `.onMapCameraChange` would otherwise stomp this reframe right back
+    /// to the wide region as the Map settles. We OPEN the write-back suppression window before setting
+    /// the camera, then schedule a safety close after the camera has had time to settle. A user gesture
+    /// (pan/pinch/handle drag) closes it earlier (handled in `PremisesMapEditorCanvas`), so the inline
+    /// no-rebuild write-back resumes the moment the admin touches the map.
     private func frameFullScreenOnPolygon() {
         guard let region = regionFramingPolygon() else { return }
+        editor.suppressCameraWriteBack = true
         editor.camera = .region(region)
+        // Safety close: if the admin never touches the map, re-open the write-back after the settle so
+        // the camera doesn't stay frozen. A user gesture closes it sooner via the canvas.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            editor.suppressCameraWriteBack = false
+        }
     }
 
     // MARK: - Schedule (#438 — permanent vs time-limited, the unified place/event control)
@@ -632,10 +654,14 @@ private struct PremisesMapEditorCanvas: View {
         Binding(get: { editor.camera }, set: { editor.camera = $0 })
     }
 
-    /// The active hit-test drag target, decided once on drag-begin and held for the whole gesture.
+    /// The active hit-test drag target, decided once on drag-begin and held for the whole gesture. A drag
+    /// that grabs nothing becomes `.pan` (Fix 1): the custom gesture OWNS panning so it can win the
+    /// single-finger arbitration that MapKit's own `.pan` kept losing on device — `mapInteractionModes`
+    /// is now `[]` always (the custom gestures own pan AND zoom).
     private enum DragTarget: Equatable {
         case corner(Int)
         case centre
+        case pan
     }
     @State private var dragTarget: DragTarget?
     /// The vertex snapshot a whole-boundary (centre) drag translates from, captured on grab so each frame
@@ -645,9 +671,29 @@ private struct PremisesMapEditorCanvas: View {
     /// (current touch coordinate − this), so the shape follows the finger 1:1 without snapping its
     /// centroid to the grab point (the finger may grab slightly off the centroid).
     @State private var dragStartCoordinate: GeoCoordinate?
+    /// Fix 1 — manual pan: the LAST screen point a pan frame handled. A pan moves the camera, so the proxy
+    /// shifts every frame; we can't use a stable delta-from-grab coordinate the way the centre drag does.
+    /// Instead each frame converts the current AND the last screen point against the SAME (current) proxy,
+    /// takes the small coordinate delta between them, and shifts the camera centre by its negative (content
+    /// follows the finger). Both conversions share one proxy per frame, so any camera lag cancels.
+    @State private var lastPanPoint: CGPoint?
 
     /// How near (in points) a touch must land to a handle to grab it instead of panning the map.
     private static let grabRadius: CGFloat = 32
+
+    /// Bug B: the region span at the START of a pinch, captured on the first `MagnifyGesture` change.
+    /// MapKit's built-in `.zoom` keeps getting pre-empted by the handle drag, so we own the zoom: each
+    /// pinch frame scales this base span by `1 / magnification` (pinch OUT, magnification > 1 → smaller
+    /// span → zoom IN). Cleared when the gesture ends so the next pinch re-captures a fresh base.
+    @State private var pinchBaseSpan: MKCoordinateSpan?
+    /// The map centre at the START of a pinch, held steady so the zoom pivots about the centre rather
+    /// than drifting (we rebuild the region from this centre + the scaled span each frame).
+    @State private var pinchBaseCentre: CLLocationCoordinate2D?
+
+    /// Clamp the span so a pinch can't zoom past sane bounds (degrees of lat/lon). The lower bound keeps
+    /// a few metres of detail; the upper keeps the map from zooming out past a continent.
+    private static let minSpanDelta: CLLocationDegrees = 0.0005
+    private static let maxSpanDelta: CLLocationDegrees = 60.0
 
     var body: some View {
         MapReader { proxy in
@@ -703,9 +749,26 @@ private struct PremisesMapEditorCanvas: View {
             // Keep the persistent camera binding in lock-step with what's actually on screen. This is the
             // heart of the Bug 2 fix: after any user pan/zoom the stored camera == the live camera, so a
             // later vertex commit (which never touches `camera`) re-renders with the same camera and holds.
+            //
+            // Bug A: during the full-screen open's one-shot reframe we SUPPRESS this write-back. Without
+            // the guard, the change this very reframe triggers would write the OLD wide region straight
+            // back over the new tight one (device: "zooms in then comes back out"). The full-screen
+            // reframe opens the window; a user gesture (or a short safety delay) closes it, after which
+            // tracking resumes. The inline canvas never suppresses, so its no-rebuild tracking is intact.
             .onMapCameraChange(frequency: .continuous) { context in
+                // Two guards: the explicit suppression flag (full-screen reframe + the live pinch), AND
+                // `pinchBaseSpan != nil` which means a pinch is in progress. The second is belt-and-braces
+                // so that even if some stray path flipped the flag back to false mid-pinch, the write-back
+                // still can't stomp the pinch's intended region.
+                guard !editor.suppressCameraWriteBack, pinchBaseSpan == nil else { return }
                 editor.camera = .region(context.region)
             }
+            // Bug B: own the pinch-to-zoom explicitly. MapKit's built-in `.zoom` keeps losing to the
+            // handle `DragGesture`, so a two-finger pinch did nothing on device. This `MagnifyGesture`
+            // (iOS 17+) sits ABOVE the handle drag at high priority and drives the camera span directly,
+            // so pinch zooms in BOTH the inline and full-screen canvas (shared subview). Single-finger
+            // drag still flows to `handleDrag` below for grabbing handles / panning.
+            .highPriorityGesture(pinchZoom)
             // ONE map-level hit-test drag. Grabs the nearest handle on begin; otherwise no-op (the map's
             // own pan, enabled only when nothing is grabbed, runs instead). DEVICE-truth: the sim's
             // synthetic drag emits no intermediate moves, so the live tracking is a real-device check.
@@ -715,10 +778,14 @@ private struct PremisesMapEditorCanvas: View {
         }
     }
 
-    /// The map pans/zooms normally UNLESS we're mid-grab of a handle — while a handle is grabbed we drop
-    /// `.pan` so the gesture can't fight the drag. Zoom stays available throughout.
+    /// Fix 1: the custom gestures own BOTH pan and zoom, so MapKit gets NO interaction modes at all. The
+    /// single-finger `handleDrag` drives handles when one is grabbed and pans the camera otherwise (a
+    /// `.pan` target); the `MagnifyGesture` (`pinchZoom`) owns zoom. Leaving MapKit's own `.pan`/`.zoom`
+    /// on let it drive the camera from the same touches, losing the arbitration and double-driving the
+    /// camera (the device-observed "can't pan" and pinch snap-back). Empty `[]` makes the custom gestures
+    /// the single source of truth for the camera.
     private var mapInteractionModes: MapInteractionModes {
-        dragTarget == nil ? [.pan, .zoom] : [.zoom]
+        []
     }
 
     // MARK: - The single hit-test drag
@@ -727,29 +794,106 @@ private struct PremisesMapEditorCanvas: View {
         DragGesture(minimumDistance: 4, coordinateSpace: .local)
             .onChanged { value in
                 if dragTarget == nil {
-                    // Decide the target ONCE, on the first move. If nothing is near, leave `dragTarget`
-                    // nil so this gesture is inert and the map pans normally.
-                    guard let target = hitTest(value.startLocation, proxy: proxy) else { return }
+                    // Decide the target ONCE, on the first move. If a handle is near, drive it; if nothing
+                    // is near, this is a PAN (Fix 1) — the custom gesture owns panning the camera so it can
+                    // win the single-finger arbitration MapKit's own `.pan` kept losing on device.
+                    let target = hitTest(value.startLocation, proxy: proxy) ?? .pan
                     dragTarget = target
-                    if target == .centre {
+                    switch target {
+                    case .centre:
+                        // A deliberate grab is real intent — end the full-screen reframe suppression so the
+                        // camera write-back resumes (Bug A).
+                        editor.suppressCameraWriteBack = false
                         dragBaseVertices = editor.vertices
                         if let start = proxy.convert(value.startLocation, from: .local) {
                             dragStartCoordinate = GeoCoordinate(longitude: start.longitude,
                                                                 latitude: start.latitude)
                         }
+                        Haptics.tap()
+                    case .corner:
+                        editor.suppressCameraWriteBack = false
+                        Haptics.tap()
+                    case .pan:
+                        // A pan writes `camera` directly (like the pinch), so SUPPRESS the continuous
+                        // write-back for the whole pan — otherwise `.onMapCameraChange` fires on the
+                        // lagging on-screen region every frame and fights the pan. Re-opened on `.onEnded`.
+                        editor.suppressCameraWriteBack = true
+                        lastPanPoint = value.startLocation
                     }
-                    Haptics.tap()
                 }
                 drive(dragTarget, to: value.location, proxy: proxy)
             }
             .onEnded { value in
-                if dragTarget != nil {
-                    drive(dragTarget, to: value.location, proxy: proxy)
-                    onCommit()
+                if let target = dragTarget {
+                    drive(target, to: value.location, proxy: proxy)
+                    // A handle edit commits the polygon; a pan only moved the camera (nothing to commit),
+                    // and re-opens the camera write-back AFTER the map settles on the panned region so the
+                    // first post-pan `.onMapCameraChange` captures the settled region as truth (same shape
+                    // as the pinch end).
+                    switch target {
+                    case .corner, .centre:
+                        onCommit()
+                    case .pan:
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                            editor.suppressCameraWriteBack = false
+                        }
+                    }
                 }
                 dragTarget = nil
                 dragBaseVertices = nil
                 dragStartCoordinate = nil
+                lastPanPoint = nil
+            }
+    }
+
+    // MARK: - Explicit pinch-to-zoom (Bug B)
+
+    /// Bug B: drive the camera zoom from a `MagnifyGesture` because MapKit's built-in `.zoom` keeps
+    /// losing the gesture race to the handle `DragGesture`. On the first change we capture the current
+    /// region's centre + span (the pinch base); each subsequent change rebuilds the region from that
+    /// base centre with the span scaled by `1 / magnification` — pinch OUT (magnification > 1) shrinks
+    /// the span (zooms IN), pinch IN (magnification < 1) grows it (zooms OUT) — clamped to sane bounds.
+    /// A user pinch is real intent, so it ALSO closes the full-screen reframe suppression window so the
+    /// camera write-back resumes immediately (the pinch itself writes `camera`, never suppressed).
+    private var pinchZoom: some Gesture {
+        MagnifyGesture(minimumScaleDelta: 0.01)
+            .onChanged { value in
+                // While the fingers are down the pinch must be the SOLE writer of `camera`. Hold the
+                // suppression flag TRUE so the continuous `.onMapCameraChange` (which writes the LAGGING
+                // on-screen region every frame) can't stomp the intended zoom and snap it back. This also
+                // seamlessly continues any full-screen reframe window that was already open; `.onEnded`
+                // re-opens write-back once the camera settles on the zoomed region.
+                editor.suppressCameraWriteBack = true
+                let base: (centre: CLLocationCoordinate2D, span: MKCoordinateSpan)
+                if let centre = pinchBaseCentre, let span = pinchBaseSpan {
+                    base = (centre, span)
+                } else {
+                    // Capture the live region as the base on the first change of this pinch.
+                    guard let region = editor.camera.region else { return }
+                    pinchBaseCentre = region.center
+                    pinchBaseSpan = region.span
+                    base = (region.center, region.span)
+                }
+                let scale = max(value.magnification, 0.01)
+                let lat = (base.span.latitudeDelta / scale)
+                    .clamped(to: Self.minSpanDelta...Self.maxSpanDelta)
+                let lon = (base.span.longitudeDelta / scale)
+                    .clamped(to: Self.minSpanDelta...Self.maxSpanDelta)
+                editor.camera = .region(MKCoordinateRegion(
+                    center: base.centre,
+                    span: MKCoordinateSpan(latitudeDelta: lat, longitudeDelta: lon)))
+            }
+            .onEnded { _ in
+                // Drop the base so the next pinch re-captures from the settled camera.
+                pinchBaseSpan = nil
+                pinchBaseCentre = nil
+                // Re-open the camera write-back only AFTER the map settles on the zoomed region. If we
+                // cleared it synchronously the very first post-pinch `.onMapCameraChange` could fire on a
+                // mid-animation frame and persist that lagging region as truth. A short delay lets the
+                // settled (zoomed) region be the first one captured back.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    editor.suppressCameraWriteBack = false
+                }
             }
     }
 
@@ -820,6 +964,26 @@ private struct PremisesMapEditorCanvas: View {
             let dLat = to.latitude - from.latitude
             editor.vertices = PremisesGeometry.translating(base, byLongitude: dLon, byLatitude: dLat)
             editor.polygonEdited = true
+        case .pan:
+            // Fix 1 — manual pan. The camera moves every frame, so the proxy shifts and a stable
+            // delta-from-grab (the centre-drag trick) would diverge. Instead take the INCREMENTAL delta
+            // between the last screen point and this one, converted against the SAME (current) proxy —
+            // any camera lag cancels across the two conversions — and shift the camera centre by its
+            // NEGATIVE so the content under the finger follows the finger. Works at any zoom because the
+            // conversion is in coordinate space (the span is preserved; only the centre moves).
+            guard let last = lastPanPoint,
+                  let fromC = proxy.convert(last, from: .local),
+                  let toC = proxy.convert(point, from: .local),
+                  let region = editor.camera.region else {
+                lastPanPoint = point
+                return
+            }
+            let dLon = toC.longitude - fromC.longitude
+            let dLat = toC.latitude - fromC.latitude
+            let newCentre = CLLocationCoordinate2D(latitude: region.center.latitude - dLat,
+                                                   longitude: region.center.longitude - dLon)
+            editor.camera = .region(MKCoordinateRegion(center: newCentre, span: region.span))
+            lastPanPoint = point
         }
     }
 
@@ -906,6 +1070,14 @@ private struct PremisesFullScreenMapEditor: View {
                     }
                 }
         }
+    }
+}
+
+/// Small clamp helper for the pinch-zoom span bounds (Bug B). Keeps the scaled lat/lon deltas inside
+/// sane limits so a pinch can't zoom past a few metres or out past a continent.
+private extension Comparable {
+    func clamped(to range: ClosedRange<Self>) -> Self {
+        min(max(self, range.lowerBound), range.upperBound)
     }
 }
 
