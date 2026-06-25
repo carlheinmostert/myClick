@@ -239,7 +239,10 @@ private struct BigPhotoRow: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             Group {
-                if model.bytesEncrypted {
+                if let img = model.decryptedImage(entry.id) {
+                    // REAL decrypted photo (PROTOCOL.md §11.3) — rendered once Download decrypted it on device.
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else if model.bytesEncrypted {
                     EncryptedScenePlaceholder(big: true)
                 } else {
                     ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
@@ -338,7 +341,9 @@ private struct ClusterRow: View {
     private func clusterThumb(_ p: StreamEntry) -> some View {
         ZStack(alignment: .topTrailing) {
             Group {
-                if model.bytesEncrypted {
+                if let img = model.decryptedImage(p.id) {
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else if model.bytesEncrypted {
                     EncryptedScenePlaceholder(big: false)
                 } else {
                     ScenePlaceholder(seed: p.renderSeed, faceCount: p.faceCount, big: false)

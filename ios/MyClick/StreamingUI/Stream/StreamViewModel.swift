@@ -56,6 +56,14 @@ final class StreamViewModel: ObservableObject {
     @Published var hiddenClicks: Set<ClickID> = []
     @Published var selectedID: BlobID?
     @Published var status: String?
+
+    /// In-memory cache of DECRYPTED photos (PROTOCOL.md §11.3): blob id → the opened UIImage, populated when
+    /// the real client downloads + decrypts a blob's ciphertext on Download. The view renders `Image(uiImage:)`
+    /// for any blob present here instead of the "Encrypted" placeholder. Memory-only — never written to
+    /// Photos here (develop is a separate, gated act); cleared with the view model.
+    @Published private(set) var decryptedImages: [BlobID: UIImage] = [:]
+
+    func decryptedImage(_ id: BlobID) -> UIImage? { decryptedImages[id] }
     /// `true` when the inbound side is entitlement-gated (a lapsed member) — show a count-only state.
     @Published private(set) var entitlementGated: Bool = false
     @Published private(set) var waitingCount: Int = 0
@@ -179,22 +187,39 @@ final class StreamViewModel: ObservableObject {
     func download(_ id: BlobID) {
         Task {
             do {
-                _ = try await api.fetchStreamBlobCiphertext(blobID: id)
+                let ref = try await api.fetchStreamBlobCiphertext(blobID: id)
                 readState.markDownloaded(id)
                 if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].downloaded = true }
-                // Honest copy: on the live path we fetched the encrypted bytes via the signed URL but
-                // the decrypt is the crypto pipeline's job (not built), so we do NOT claim "saved a photo".
-                flash(bytesEncrypted
-                      ? "Fetched encrypted bytes — decrypt pending the crypto pipeline"
-                      : "Downloaded to Photos")
+                // REAL decrypt (PROTOCOL.md §11.3): if the client downloaded + decrypted the ciphertext on
+                // device, it hands back the plaintext JPEG — cache the UIImage so the feed renders the real
+                // photo instead of the "Encrypted" placeholder. The bytes are memory-only; we do NOT write
+                // to Photos here (develop is a separate, gated act — the leak boundary).
+                if let jpeg = ref.decryptedJPEG, let img = UIImage(data: jpeg) {
+                    decryptedImages[id] = img
+                    flash("Decrypted on device — showing the real photo")
+                } else {
+                    // No plaintext returned: the mock path, or the live byte plane had no object to sign.
+                    flash(bytesEncrypted
+                          ? "Fetched encrypted bytes — no plaintext returned (stub / missing object)"
+                          : "Downloaded to Photos")
+                }
                 Haptics.keepLanded()
             } catch StreamRelayError.noEntitlement {
                 flash("Subscribe to download — you can only see a waiting count")
                 Haptics.cutTear()
             } catch {
-                flash("Download failed")
+                // Fail-CLOSED + LOUD (e.g. an undecryptable blob): explicit failure, never a blank-but-fine.
+                flash("Download failed — \(describeDownloadError(error))")
                 Haptics.cutTear()
             }
+        }
+    }
+
+    private func describeDownloadError(_ error: Error) -> String {
+        switch error {
+        case StreamRelayError.notLive: return "couldn't fetch or decrypt the bytes"
+        case StreamRelayError.notAMember: return "not a member of this Click"
+        default: return "try again"
         }
     }
 

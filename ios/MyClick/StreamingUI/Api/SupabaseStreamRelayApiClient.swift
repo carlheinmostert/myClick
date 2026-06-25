@@ -1,13 +1,24 @@
 import Foundation
 import Supabase
+import os
 
-// MARK: - SupabaseStreamRelayApiClient — the LIVE relay client (control plane wired; byte plane stubbed)
+// MARK: - SupabaseStreamRelayApiClient — the LIVE relay client (control plane + REAL device-side crypto)
 //
 // Conforms to `StreamRelayApiClient` by calling the DEPLOYED Family-9 streaming RPCs and the
 // `stream-blob-url` edge function on the Supabase STAGING branch (gjwsgizrruxhviuffhqj), reusing the
 // app's existing Supabase client / auth session / RPC plumbing (`Backend.client`, `Backend.auth`).
 // It is selected at the rig's composition root by the `-StreamingLive` launch arg; the default stays
 // the in-memory Mock, so nothing else changes.
+//
+// As of the device-crypto pipeline (PROTOCOL.md §11.3), the BYTE plane is REAL when the live client is
+// constructed with its crypto dependencies (a `CryptoCore` + an `EncryptedPocketStore` + a
+// `captureToPocketID` resolver + a `distributeByPerson` provider): on publish it builds the per-Click
+// shared copy, seals it with `StreamCrypto`, requests a signed upload slot from the edge fn's
+// `path:"upload"`, uploads the ciphertext to the private `stream-blobs` bucket, then calls
+// `publish_stream_blob` with the REAL storage path + wraps; on receive it downloads the ciphertext from
+// the deliver signed URL and `StreamCrypto.open`s it to a UIImage. When those deps are ABSENT (the
+// no-real-scenario rig fallback) it falls back to the legacy metadata-only stub so the control-plane gate
+// can still be exercised — that fallback is clearly logged, never silent.
 //
 // WHAT IS LIVE (the CONTROL plane):
 //   - Every protocol method maps to its deployed RPC, arg-for-arg with the signatures read off staging:
@@ -65,9 +76,37 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// crypto-free. Returns `nil` when unknown (publish then fails loud, never silently wrong-keyed).
     private let currentGroupKeyVersionID: (ClickID) async -> UUID?
 
-    /// A clearly-fake placeholder wrapped blob key (base64). It is NOT a real key — the byte/crypto
-    /// plane is stubbed — but it is well-formed base64 so the RPC's `decode(…,'base64')` succeeds and the
-    /// metadata row lands, exercising the gate. 32 zero bytes.
+    // MARK: Device-crypto dependencies (PROTOCOL.md §11.3). When ALL are present the byte plane is REAL;
+    // when any is nil the client falls back to the metadata-only stub (logged loudly), so the
+    // control-plane gate can still be exercised against a rig that didn't supply a real photo source.
+
+    /// The bootstrapped crypto core (`Backend.crypto`) — the held group-key source for seal/open.
+    private let crypto: CryptoCore?
+    /// The Light Table pocket store — the source of a reviewed capture's obscured bytes + face set.
+    private let pocket: EncryptedPocketStore?
+    /// Resolve a StreamCapture (the publish UI's model) to a REAL pocket record id whose bytes can be
+    /// sealed. `nil` for a demo-only capture with no backing pocket item.
+    private let captureToPocketID: (CaptureID) -> UUID?
+    /// A FRESH read of per-person distribution consent for a Click (PROTOCOL.md §11.16). FAIL-CLOSED: a
+    /// person id absent from the returned map is treated as sharing-OFF (blurred). The rig supplies the
+    /// demo's explicitly-cleared set; the real app must back this with an authoritative distribution read.
+    private let distributeByPerson: (ClickID) async -> [PersonID: Bool]
+
+    /// blob id → its Click id, learned from `listStream` (the deliver edge fn doesn't echo the Click, but
+    /// the receiver listed the blob under a known Click). The receive decrypt needs the Click to pick the
+    /// group key. Populated on every `listStream`; a fetch for an unlisted blob falls back to the stub path.
+    private var blobClickID: [BlobID: ClickID] = [:]
+
+    /// The seal/open primitive (pure; no networking — this file owns the upload/download).
+    private let streamCrypto = StreamCrypto()
+    /// The per-Click shared-copy masker (blurs sharing-off subjects via the app's existing obscurer).
+    private let sharedCopy = StreamSharedCopy()
+
+    private static let log = Logger(subsystem: "camera.myclick", category: "stream-relay")
+
+    /// A clearly-fake placeholder wrapped blob key (base64). It is NOT a real key — used ONLY on the
+    /// no-crypto-deps fallback path so the RPC's `decode(…,'base64')` succeeds and the metadata row lands,
+    /// exercising the gate. 32 zero bytes. The real path sends `StreamCrypto`'s genuine wrap.
     nonisolated static let kStubWrappedBlobKeyB64 = Data(repeating: 0, count: 32).base64EncodedString()
     /// A clearly-fake placeholder face-regions ciphertext (base64). Same rationale.
     nonisolated static let kStubFaceRegionsB64 = Data(repeating: 0, count: 16).base64EncodedString()
@@ -76,12 +115,28 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
          auth: AuthService = Backend.auth,
          clickWorld: [StreamClick],
          captureWorld: [StreamCapture],
-         currentGroupKeyVersionID: @escaping (ClickID) async -> UUID?) {
+         currentGroupKeyVersionID: @escaping (ClickID) async -> UUID?,
+         crypto: CryptoCore? = nil,
+         pocket: EncryptedPocketStore? = nil,
+         captureToPocketID: @escaping (CaptureID) -> UUID? = { _ in nil },
+         distributeByPerson: @escaping (ClickID) async -> [PersonID: Bool] = { _ in [:] }) {
         self.client = client
         self.auth = auth
         self.clickWorld = clickWorld
         self.captureWorld = captureWorld
         self.currentGroupKeyVersionID = currentGroupKeyVersionID
+        self.crypto = crypto
+        self.pocket = pocket
+        self.captureToPocketID = captureToPocketID
+        self.distributeByPerson = distributeByPerson
+    }
+
+    /// True when the client has everything it needs to run the REAL byte plane for a given capture: a
+    /// crypto core, a pocket store, and a resolvable pocket id for that capture. When false, the publish
+    /// falls back to the metadata-only stub (logged) so the control-plane gate still runs.
+    private func realCryptoReady(for captureID: CaptureID) -> (crypto: CryptoCore, pocket: EncryptedPocketStore, pocketID: UUID)? {
+        guard let crypto, let pocket, let pocketID = captureToPocketID(captureID) else { return nil }
+        return (crypto, pocket, pocketID)
     }
 
     private func myAccountID() async throws -> UUID {
@@ -109,20 +164,35 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     public func publishStreamBlob(capture: StreamCapture, into click: ClickID, publishBatchID: UUID) async throws -> PublishedBlob {
         guard capture.contributingClickIDs.contains(click) else { throw StreamRelayError.nothingToPublish }
-        guard let gkv = await currentGroupKeyVersionID(click) else {
-            // No current group key known on-device → can't wrap → fail loud (never publish wrong-keyed).
-            throw StreamRelayError.staleGroupKeyVersion
-        }
-        // BYTE/CRYPTO PLANE STUBBED: metadata only. No photo is sealed or uploaded; the wrapped key and
-        // face regions are well-formed placeholders. The subject ids ARE real (drive the gate/consent).
-        let storagePath = "stub/\(click.uuidString)/\(capture.id.uuidString).enc"
         let subjects = capture.subjectPersonIDs
+
+        // The byte-carrying args: a REAL seal+upload when crypto deps are present, else the metadata-only
+        // stub (logged) so the control-plane gate can still run. Either way the gate's `expected_*` arg is
+        // the group-key version the wrap was made under.
+        let bytes: (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID)
+
+        if let ready = realCryptoReady(for: capture.id) {
+            bytes = try await sealAndUpload(pocketID: ready.pocketID, into: click,
+                                            crypto: ready.crypto, pocket: ready.pocket)
+        } else {
+            // FALLBACK (no real photo source supplied): metadata-only stub. The `expected_*` arg still
+            // needs the current group-key version; without one we fail loud (never publish wrong-keyed).
+            guard let gkv = await currentGroupKeyVersionID(click) else {
+                throw StreamRelayError.staleGroupKeyVersion
+            }
+            Self.log.notice("publishStreamBlob: crypto deps absent for capture \(capture.id, privacy: .public) — METADATA-ONLY STUB (no bytes uploaded)")
+            bytes = (storagePath: "stub/\(click.uuidString)/\(capture.id.uuidString).enc",
+                     wrappedBlobKeyB64: Self.kStubWrappedBlobKeyB64,
+                     faceRegionsCiphertextB64: Self.kStubFaceRegionsB64,
+                     groupKeyVersionID: gkv)
+        }
+
         let params = PublishStreamBlobParams(
             clickID: click,
-            expectedGroupKeyVersionID: gkv,
-            storagePath: storagePath,
-            wrappedBlobKeyB64: Self.kStubWrappedBlobKeyB64,
-            faceRegionsCiphertextB64: Self.kStubFaceRegionsB64,
+            expectedGroupKeyVersionID: bytes.groupKeyVersionID,
+            storagePath: bytes.storagePath,
+            wrappedBlobKeyB64: bytes.wrappedBlobKeyB64,
+            faceRegionsCiphertextB64: bytes.faceRegionsCiphertextB64,
             subjectPersonIDs: subjects,
             publishBatchID: publishBatchID
         )
@@ -131,6 +201,43 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         let expires = now.addingTimeInterval(Double(ttlDays(for: click)) * 86400)
         return PublishedBlob(id: newID, clickID: click, captureID: capture.id,
                              uploadedAt: now, expiresAt: expires, version: 0)
+    }
+
+    /// The REAL publish byte path (PROTOCOL.md §11.3): decrypt the reviewed pocket copy → build the
+    /// per-Click shared copy (sharing-off children blurred, fail-closed) → seal under a fresh per-blob key
+    /// wrapped to the Click group key → request a signed upload slot from the edge fn (`path:"upload"`) →
+    /// upload the ciphertext to the private `stream-blobs` bucket → return the storage path + wraps + the
+    /// group-key version id for the publish RPC. FAIL-LOUD at every step (no silent fallback to the stub
+    /// once we are on the real path — that would publish wrong/absent bytes).
+    private func sealAndUpload(pocketID: UUID, into click: ClickID,
+                               crypto: CryptoCore, pocket: EncryptedPocketStore)
+        async throws -> (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID) {
+        // 1. The reviewed obscured copy + its face set (no Photos write, no shred).
+        let reviewed = try pocket.sealableReviewedCopy(for: pocketID)
+        // 2. The per-Click shared copy: blur any sharing-off / unknown subject (fail-closed). A FRESH
+        //    distribution read for THIS Click.
+        let distribute = await distributeByPerson(click)
+        let shared = try sharedCopy.build(reviewedJPEG: reviewed.jpeg, faces: reviewed.faces,
+                                          distributeByPerson: distribute)
+        // 3. The face-region sidecar carries the COMPLETE subject set with blurred flags matching pixels.
+        let sidecar = FaceRegionSidecar.from(faces: reviewed.faces, blurredPersonIDs: shared.blurredPersonIDs)
+        let faceRegions = try sidecar.encoded()
+        // 4. Seal: fresh per-blob key, JPEG under it, key wrapped under the Click group key, sidecar under
+        //    the group key. Throws notAMemberOrNoGroupKey if we hold no group key (fail loud).
+        let sealed: StreamCrypto.SealedBlob
+        do {
+            sealed = try await streamCrypto.seal(jpeg: shared.jpeg, faceRegions: faceRegions,
+                                                 clickID: click, crypto: crypto)
+        } catch StreamCrypto.StreamCryptoError.notAMemberOrNoGroupKey {
+            throw StreamRelayError.staleGroupKeyVersion   // no current group key → re-sync; loud
+        }
+        // 5. Signed upload slot from the edge fn, then upload the ciphertext to the bucket.
+        let slot = try await requestUploadSlot(clickID: click)
+        try await uploadCiphertext(slot: slot, ciphertext: sealed.ciphertext)
+        return (storagePath: slot.storagePath,
+                wrappedBlobKeyB64: sealed.wrappedBlobKeyB64,
+                faceRegionsCiphertextB64: sealed.faceRegionsCiphertextB64,
+                groupKeyVersionID: sealed.groupKeyVersionID)
     }
 
     // MARK: Retract / admin-retract / republish
@@ -148,13 +255,33 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     }
 
     public func republishStreamBlob(oldBlobID: BlobID, correctedFrom capture: StreamCapture, expectedVersion: Int) async throws -> PublishedBlob {
-        // BYTE/CRYPTO PLANE STUBBED: same metadata-only posture as publish.
-        let storagePath = "stub/reblur/\(oldBlobID.uuidString).enc"
+        // The corrected (tightened) successor's bytes: a REAL seal+upload when crypto deps + a pocket id
+        // are present (the guardian re-blurs the withdrawn child against the capture's reviewed copy), else
+        // the metadata-only stub. `republish` targets ONE Click — the predecessor's; on the publish UI's
+        // model that is the capture's single contributing Click.
+        let targetClick = capture.contributingClickIDs.first ?? UUID()
+        let storagePath: String
+        let wrappedBlobKeyB64: String
+        let faceRegionsCiphertextB64: String
+
+        if let ready = realCryptoReady(for: capture.id) {
+            let bytes = try await sealAndUpload(pocketID: ready.pocketID, into: targetClick,
+                                                crypto: ready.crypto, pocket: ready.pocket)
+            storagePath = bytes.storagePath
+            wrappedBlobKeyB64 = bytes.wrappedBlobKeyB64
+            faceRegionsCiphertextB64 = bytes.faceRegionsCiphertextB64
+        } else {
+            Self.log.notice("republishStreamBlob: crypto deps absent for capture \(capture.id, privacy: .public) — METADATA-ONLY STUB")
+            storagePath = "stub/reblur/\(oldBlobID.uuidString).enc"
+            wrappedBlobKeyB64 = Self.kStubWrappedBlobKeyB64
+            faceRegionsCiphertextB64 = Self.kStubFaceRegionsB64
+        }
+
         let params = RepublishStreamBlobParams(
             oldBlobID: oldBlobID,
             storagePath: storagePath,
-            wrappedBlobKeyB64: Self.kStubWrappedBlobKeyB64,
-            faceRegionsCiphertextB64: Self.kStubFaceRegionsB64,
+            wrappedBlobKeyB64: wrappedBlobKeyB64,
+            faceRegionsCiphertextB64: faceRegionsCiphertextB64,
             subjectPersonIDs: capture.subjectPersonIDs,
             expectedVersion: expectedVersion
         )
@@ -191,6 +318,9 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         let all = (row.blobs ?? []).map {
             $0.toEntry(clickID: clickID, side: $0.uploadedBy == me ? .outbound : .inbound)
         }
+        // Learn each listed blob's Click so the receive decrypt can pick the right group key (the deliver
+        // edge fn doesn't echo the Click; the listing does).
+        for b in (row.blobs ?? []) { blobClickID[b.blobID] = clickID }
         let forSide = all.filter { $0.side == side }.sorted { $0.uploadedAt > $1.uploadedAt }
         return StreamPage(entries: forSide, waitingCount: forSide.count, nextCursor: nil, entitlementGated: false)
     }
@@ -209,13 +339,47 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     public func fetchStreamBlobCiphertext(blobID: BlobID) async throws -> StreamBlobCiphertextRef {
         let signed = try await invokeStreamBlobURL(blobID: blobID, path: "deliver")
-        // The crypto plane is stubbed: we return the REAL signed CDN URL but never decrypt. The view
-        // renders a clearly-labelled "encrypted — decryption pending" placeholder.
+        // REAL decrypt path (PROTOCOL.md §11.3) when crypto is present AND the deliver response carried the
+        // group-key version + wrapped key + we know the blob's Click: download the ciphertext from the
+        // signed URL and `StreamCrypto.open` it to plaintext JPEG, surfaced for the view to render.
+        if let crypto,
+           let clickID = blobClickID[blobID],
+           let gkvID = signed.groupKeyVersionID,
+           let wrappedB64 = signed.wrappedBlobKeyB64 {
+            let ciphertext = try await downloadCiphertext(from: signed.signedURL)
+            do {
+                let jpeg = try await streamCrypto.open(
+                    ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64,
+                    clickID: clickID, groupKeyVersionID: gkvID, crypto: crypto)
+                return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL, decryptedJPEG: jpeg)
+            } catch {
+                // Fail-CLOSED + LOUD: an undecryptable blob surfaces as an explicit error, never a blank.
+                Self.log.error("fetchStreamBlobCiphertext: decrypt failed for blob \(blobID, privacy: .public): \(String(describing: error), privacy: .public)")
+                throw StreamRelayError.notLive
+            }
+        }
+        // Stub / no-crypto path: return the REAL signed URL but no plaintext — the view keeps the honest
+        // "Encrypted — decryption pending" placeholder. (Also the path when the bucket has no object yet.)
         return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL)
     }
 
     public func fetchForReblur(blobID: BlobID) async throws -> StreamBlobCiphertextRef {
         let signed = try await invokeStreamBlobURL(blobID: blobID, path: "reblur")
+        // The reblur response does NOT carry group_key_version_id (the edge fn omits it for reblur); the
+        // open() path falls back to the MAX held version, which is correct for the live (un-rotated) MVP.
+        if let crypto,
+           let clickID = blobClickID[blobID],
+           let wrappedB64 = signed.wrappedBlobKeyB64 {
+            let ciphertext = try await downloadCiphertext(from: signed.signedURL)
+            // A reblur with no version id: fall back to MAX (the open() seam already does this when the
+            // exact version isn't separately held). Use the newest held version's id as the selector.
+            let gkvID = (try? await crypto.heldGroupKeyVersion(forClick: clickID))??.versionID ?? UUID()
+            if let jpeg = try? await streamCrypto.open(
+                ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64,
+                clickID: clickID, groupKeyVersionID: gkvID, crypto: crypto) {
+                return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL, decryptedJPEG: jpeg)
+            }
+        }
         return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL)
     }
 
@@ -258,11 +422,13 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     private struct StreamBlobURLResponse: Decodable {
         let signedURL: String
         let wrappedBlobKeyB64: String?
+        let groupKeyVersionID: UUID?
         let expiresAt: String?
         let faceRegionsCiphertextB64: String?
         enum CodingKeys: String, CodingKey {
             case signedURL = "signed_url"
             case wrappedBlobKeyB64 = "wrapped_blob_key_b64"
+            case groupKeyVersionID = "group_key_version_id"
             case expiresAt = "expires_at"
             case faceRegionsCiphertextB64 = "face_regions_ciphertext_b64"
         }
@@ -271,6 +437,62 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     private struct StreamBlobURLRequest: Encodable {
         let blob_id: String
         let path: String
+    }
+
+    /// The `path:"upload"` request — gate the caller for this Click + mint a signed upload slot.
+    private struct StreamUploadRequest: Encodable {
+        let path: String
+        let click_id: String
+    }
+
+    /// The `path:"upload"` response — the opaque object key + the signed-upload token.
+    private struct StreamUploadResponse: Decodable {
+        let storagePath: String
+        let token: String
+        enum CodingKeys: String, CodingKey {
+            case storagePath = "storage_path"
+            case token
+        }
+    }
+
+    private struct UploadSlot { let storagePath: String; let token: String }
+
+    /// Request a signed upload slot from the edge fn (`path:"upload"`, gated by `authorize_stream_upload`).
+    /// The bucket is private; the device uploads the ciphertext directly via `uploadToSignedURL`. Maps a 403
+    /// (not member / not can_capture / streaming off) onto a loud relay error.
+    private func requestUploadSlot(clickID: ClickID) async throws -> UploadSlot {
+        do {
+            let resp: StreamUploadResponse = try await client.functions.invoke(
+                "stream-blob-url",
+                options: FunctionInvokeOptions(
+                    method: .post,
+                    body: StreamUploadRequest(path: "upload", click_id: clickID.uuidString)))
+            return UploadSlot(storagePath: resp.storagePath, token: resp.token)
+        } catch let FunctionsError.httpError(code, _) {
+            switch code {
+            case 401, 403: throw StreamRelayError.notAMember
+            default: throw StreamRelayError.staleGroupKeyVersion
+            }
+        }
+    }
+
+    /// Upload the AES-256-GCM ciphertext to the private `stream-blobs` bucket via the signed slot. The
+    /// `storage_path` is bucket-relative; `uploadToSignedURL` takes the same path + the slot token.
+    private func uploadCiphertext(slot: UploadSlot, ciphertext: Data) async throws {
+        try await client.storage.from("stream-blobs").uploadToSignedURL(
+            slot.storagePath, token: slot.token, data: ciphertext)
+    }
+
+    /// Download the ciphertext bytes from a signed download URL (a plain authenticated GET — the URL already
+    /// carries the short-lived signing token). Fail loud on a non-200 / transport error.
+    private func downloadCiphertext(from signedURL: String) async throws -> Data {
+        guard let url = URL(string: signedURL) else { throw StreamRelayError.notLive }
+        let (data, response) = try await URLSession.shared.data(from: url)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            Self.log.error("downloadCiphertext: signed URL returned HTTP \(http.statusCode, privacy: .public)")
+            throw StreamRelayError.notLive
+        }
+        return data
     }
 
     /// POST { blob_id, path } to the `stream-blob-url` edge function. The Supabase client attaches the

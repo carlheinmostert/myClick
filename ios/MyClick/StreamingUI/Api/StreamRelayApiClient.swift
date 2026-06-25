@@ -153,8 +153,16 @@ public struct StreamBlobCiphertextRef: Hashable, Sendable {
     public let blobID: BlobID
     /// A CDN URL string in the real client; a synthetic marker in the mock.
     public let ciphertextURL: String
-    public init(blobID: BlobID, ciphertextURL: String) {
+    /// The DECRYPTED plaintext JPEG bytes, when the real client downloaded + decrypted the ciphertext on
+    /// the device (PROTOCOL.md §11.3). `nil` on the mock / stubbed path, where no real bytes exist — the
+    /// view then keeps the honest "Encrypted — decryption pending" placeholder. When present, the view
+    /// renders the real photo. The decrypt happens INSIDE the client (it holds the crypto seam); this just
+    /// carries the already-opened plaintext out so the view-model can cache + render it. Memory-only; never
+    /// written to Photos here.
+    public let decryptedJPEG: Data?
+    public init(blobID: BlobID, ciphertextURL: String, decryptedJPEG: Data? = nil) {
         self.blobID = blobID
         self.ciphertextURL = ciphertextURL
+        self.decryptedJPEG = decryptedJPEG
     }
 }
