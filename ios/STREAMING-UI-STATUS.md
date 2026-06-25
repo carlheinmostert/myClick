@@ -162,5 +162,7 @@ placeholder on receive. No control-plane or view changes are needed when it land
 
 ## Final commit SHA
 
-`2f4c06cd36e4abf87efc4088537aa32649b10ca0` (`feat/streaming-ui`) — plus the status-doc commit that
-follows it. Not merged, no PR (per the holds). Simulator only; staging backend only.
+`ad8f2aaff92039719a11a6dd0ab13984f2c6e4cf` (this doc) on `feat/streaming-ui`. The live integration
+landed across: `63520a8` (clean-build verified), `93d76c5` (list_stream array-decode fix + control-
+plane verification), `2f4c06c` (live sim round-trip + rig determinism), `ad8f2aa` (this doc + demo
+SQL). Not merged, no PR (per the holds). Simulator only; staging backend only.
