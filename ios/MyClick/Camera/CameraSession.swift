@@ -974,19 +974,54 @@ final class CameraSession: NSObject {
         }
     }
 
-    /// The TRUE (un-mirrored) orientation for what we CAPTURE/STORE/EMBED/SAVE (issue #287). Identical to
-    /// `orientation(for:position:)` for the REAR camera (the rear preview and rear capture are already the
-    /// same, un-mirrored); for the FRONT camera it strips the mirror so the stored frame matches reality.
-    /// Front and rear thus resolve to the SAME upright value (`.right` portrait, `.up`/`.down` landscape,
-    /// `.left` upside-down) — exactly the values the rear camera uses today. Pure, so it is unit-testable
-    /// next to the preview contract. Connection mirroring is pinned off, so stripping the mirror here yields
-    /// a genuinely un-mirrored stored image, never a double-flip.
+    /// The TRUE (un-mirrored) orientation for what we CAPTURE/STORE/EMBED/SAVE (issue #287). For the FRONT
+    /// camera it strips the mirror so the stored frame matches reality; front and rear thus resolve to the
+    /// SAME upright value. Pure, so it is unit-testable next to the preview contract. Connection mirroring is
+    /// pinned off, so stripping the mirror here yields a genuinely un-mirrored stored image, never a double-flip.
+    ///
+    /// CAPTURE vs PREVIEW — THE LANDSCAPE 180deg SPLIT (saved-still flip fix). The preview lane and the capture
+    /// lane decode from DIFFERENT sources with different native pixel baselines: the preview straightens a
+    /// `AVCaptureVideoDataOutput` SAMPLE BUFFER, the capture straightens the `AVCapturePhotoOutput` JPEG/HEIC
+    /// bytes (`fileDataRepresentation()`). The photo connection carries NO rotation (we never set
+    /// `videoRotationAngle` on it), so the still arrives in the sensor's native landscape baseline. In PORTRAIT
+    /// those two baselines happen to agree, so capture == the un-mirrored preview value (`.right`) — verified
+    /// correct on device (#287), DO NOT CHANGE. In LANDSCAPE they are 180deg apart: applying the preview's
+    /// landscape value to the still saved the photo UPSIDE-DOWN on device (device landscapeLeft -> interface
+    /// landscapeRight -> preview `.down` is upright in the viewfinder, but the still needs the 180deg-opposite
+    /// `.up`). So we rotate the landscape rows 180deg here, and ONLY the landscape rows. Portrait and
+    /// upside-down pass through unchanged.
     static func captureOrientation(for interfaceOrientation: UIInterfaceOrientation,
                                    position: AVCaptureDevice.Position) -> CGImagePropertyOrientation {
-        // The rear value is the canonical un-mirrored orientation for this interface orientation; the front
-        // preview value is that same orientation plus a mirror. So the true capture orientation is just the
-        // un-mirrored preview value, which equals the rear value for both cameras.
-        unmirrored(orientation(for: interfaceOrientation, position: position))
+        // The un-mirrored preview value is the canonical upright for the VIDEO-DATA buffer (front == rear once
+        // the selfie mirror is stripped). The captured JPEG shares that baseline in portrait but is 180deg
+        // rotated from it in landscape (see the doc-comment), so straighten the still by rotating the landscape
+        // rows a half-turn. Portrait/upside-down keep the proven value.
+        let base = unmirrored(orientation(for: interfaceOrientation, position: position))
+        switch interfaceOrientation {
+        case .landscapeLeft, .landscapeRight:
+            return rotated180(base)
+        default:
+            return base
+        }
+    }
+
+    /// The `CGImagePropertyOrientation` that is a 180deg (half-turn) rotation of `o`. Pure helper for the
+    /// capture lane's landscape correction (saved-still flip fix). A half-turn maps each un-mirrored value to
+    /// its opposite (`.up`<->`.down`, `.left`<->`.right`) and likewise for the mirrored set; the operation is
+    /// its own inverse. Defined for completeness across all eight EXIF orientations even though the capture
+    /// lane only ever feeds it the four un-mirrored values.
+    static func rotated180(_ o: CGImagePropertyOrientation) -> CGImagePropertyOrientation {
+        switch o {
+        case .up:            return .down
+        case .down:          return .up
+        case .left:          return .right
+        case .right:         return .left
+        case .upMirrored:    return .downMirrored
+        case .downMirrored:  return .upMirrored
+        case .leftMirrored:  return .rightMirrored
+        case .rightMirrored: return .leftMirrored
+        @unknown default:    return o
+        }
     }
 
     /// Return the un-mirrored `CGImagePropertyOrientation` that displays the SAME scene without the horizontal

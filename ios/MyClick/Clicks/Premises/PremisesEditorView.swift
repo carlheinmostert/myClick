@@ -41,6 +41,32 @@ import Combine
 /// drag emits no intermediate moves and the sim has no real GPS fix. The sim verifies the surface
 /// (renders, search recentres, satellite tiles, delete round-trip); the drag FEEL and live recentre are
 /// Carl's device check.
+/// The editor's LIVE map state (Bug 1 fix — the after-drop re-render). The polygon vertices, the
+/// persistent camera, the selected corner, and the "has the admin touched the shape?" flag live here
+/// — NOT as `@State` on `PremisesEditorView`. Why: a vertex drop has to mutate the polygon, and if that
+/// state sat on the parent struct, the mutation would invalidate the WHOLE `PremisesEditorView` body —
+/// re-rendering the outer `List` (jumping it back to the top) and rebuilding the `Map` (the dark reload
+/// + zoom-out the screen-recording showed). By owning it in a reference-type `ObservableObject` that
+/// only the map canvas observes, a vertex (or camera) change publishes ONLY to the canvas — the parent
+/// body never reads these fields, so it never re-renders and the `Map` is never remounted on a commit.
+final class PremisesEditorCanvasModel: ObservableObject {
+    /// The working polygon vertices (exterior ring, no closing repeat — `PremisesGeometry` adds it).
+    @Published var vertices: [GeoCoordinate]
+    /// The persistent camera. Kept in lock-step with the live map (`.onMapCameraChange`) so a vertex
+    /// commit re-reads the SAME camera and the map holds its zoom/centre.
+    @Published var camera: MapCameraPosition
+    /// The currently SELECTED corner (tap-to-select), or `nil`.
+    @Published var selectedCorner: Int?
+    /// Whether the admin has edited the polygon (gates the late-fix recentre, which must never stomp
+    /// an edit in progress).
+    @Published var polygonEdited = false
+
+    init(vertices: [GeoCoordinate], camera: MapCameraPosition) {
+        self.vertices = vertices
+        self.camera = camera
+    }
+}
+
 struct PremisesEditorView: View {
     @ObservedObject var model: PremisesSectionModel
     /// The premises being edited — already minted (mint-with-default on open), so every edit here is an
@@ -53,9 +79,11 @@ struct PremisesEditorView: View {
     private let location: PremisesLocationProviding
     @StateObject private var search = AddressSearchModel()
 
-    /// The working polygon vertices (exterior ring, no closing repeat — `PremisesGeometry` adds it).
-    @State private var vertices: [GeoCoordinate]
-    @State private var camera: MapCameraPosition
+    /// The live map state (vertices + camera + selection + edited-flag) lives in a reference-type model
+    /// so a vertex drop publishes ONLY to the map canvas, never re-rendering this parent body or
+    /// remounting the `Map` (Bug 1 — the after-drop re-render). `@StateObject` gives it a STABLE identity
+    /// across the parent's lifetime, so the canvas subview is created once and never torn down by an edit.
+    @StateObject private var editor: PremisesEditorCanvasModel
     /// The inline label field's live + last-committed values (mirrors `ClickDetailView`'s rename block).
     @State private var editedLabel: String
     @State private var committedLabel: String
@@ -65,16 +93,11 @@ struct PremisesEditorView: View {
     /// dash never collapses before the first measurement; tracks the live text after.
     @State private var labelUnderlineWidth: CGFloat = 80
 
-    /// The currently SELECTED corner (tap-to-select), or `nil`. A selected corner shows its "x" delete
-    /// control; any other corner-tap moves the selection; tapping the map background clears it.
-    @State private var selectedCorner: Int?
-
     /// Whether we have already recentred onto the first live fix. Item 12: the Places section starts
     /// location early, but a fix can land a beat AFTER the editor opens; when it does we recentre the
     /// camera once and slide the starter shape onto it (only while the shape is still the untouched
     /// starter — never stomping an edit the admin has already made).
     @State private var didCentreOnFix = false
-    @State private var polygonEdited = false
     /// Drives the one-shot late-fix poll (the provider isn't observable; we poll a few times after open).
     private let fixPoll = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     @State private var pollTicks = 0
@@ -115,11 +138,11 @@ struct PremisesEditorView: View {
         _editedLabel = State(initialValue: label)
         _committedLabel = State(initialValue: label)
         let verts = seededVertices
-        _vertices = State(initialValue: verts)
         let centre = PremisesGeometry.centroid(of: verts) ?? location.currentCoordinate ?? Self.neutralCentre
-        _camera = State(initialValue: .region(MKCoordinateRegion(
+        let openingCamera: MapCameraPosition = .region(MKCoordinateRegion(
             center: CLLocationCoordinate2D(latitude: centre.latitude, longitude: centre.longitude),
-            span: MKCoordinateSpan(latitudeDelta: 0.01, longitudeDelta: 0.01))))
+            span: MKCoordinateSpan(latitudeDelta: 0.01, longitudeDelta: 0.01)))
+        _editor = StateObject(wrappedValue: PremisesEditorCanvasModel(vertices: verts, camera: openingCamera))
         _startAt = State(initialValue: startAt)
         _endAt = State(initialValue: endAt)
         _notifyCopy = State(initialValue: notifyCopy ?? PremisesEventControls.defaultNotifyCopy(clickName: clickName))
@@ -197,15 +220,13 @@ struct PremisesEditorView: View {
         }
         // Item 17: the full-screen editor. Same bindings, so it edits the live polygon directly and the
         // persistent camera carries over both ways (no rebuild / no zoom reset on enter or exit).
-        .fullScreenCover(isPresented: $showFullScreenMap) {
+        .fullScreenCover(isPresented: $showFullScreenMap, onDismiss: nil) {
             PremisesFullScreenMapEditor(
-                vertices: $vertices,
-                camera: $camera,
-                selectedCorner: $selectedCorner,
+                editor: editor,
                 mapLayerRaw: $mapLayerRaw,
-                polygonEdited: $polygonEdited,
                 onCommit: commitPolygon,
-                onResetZoom: resetZoomToPolygon)
+                onResetZoom: resetZoomToPolygon,
+                onAppearFrameOnPolygon: frameFullScreenOnPolygon)
         }
     }
 
@@ -290,7 +311,7 @@ struct PremisesEditorView: View {
     /// selection so the recentred map is immediately visible.
     private func recentre(on completion: MKLocalSearchCompletion) {
         search.resolve(completion) { region in
-            if let region { withAnimation { camera = .region(region) } }
+            if let region { withAnimation { editor.camera = .region(region) } }
         }
         search.clear()
         labelFocused = false
@@ -308,11 +329,8 @@ struct PremisesEditorView: View {
                 // drives it — empty-space drags fall through to a normal pan. Handles stay rendered as
                 // annotations so MapKit owns their POSITION and they track zoom/pan exactly.
                 PremisesMapEditorCanvas(
-                    vertices: $vertices,
-                    camera: $camera,
-                    selectedCorner: $selectedCorner,
+                    editor: editor,
                     mapLayer: mapLayer,
-                    polygonEdited: $polygonEdited,
                     onCommit: commitPolygon)
                     .frame(height: 320)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -366,13 +384,28 @@ struct PremisesEditorView: View {
     /// geometry (`PremisesGeometry.boundingBox`) → an `MKCoordinateRegion`. Sim-verifiable (no drag, no
     /// device GPS). Bound camera, so this never rebuilds the Map — it just animates the existing camera.
     private func resetZoomToPolygon() {
-        guard let box = PremisesGeometry.boundingBox(of: vertices) else { return }
-        withAnimation {
-            camera = .region(MKCoordinateRegion(
-                center: CLLocationCoordinate2D(latitude: box.centre.latitude,
-                                               longitude: box.centre.longitude),
-                span: MKCoordinateSpan(latitudeDelta: box.spanLatitude, longitudeDelta: box.spanLongitude)))
-        }
+        guard let region = regionFramingPolygon() else { return }
+        withAnimation { editor.camera = .region(region) }
+    }
+
+    /// The `MKCoordinateRegion` that frames the whole polygon with breathing room — pure geometry from
+    /// `PremisesGeometry.boundingBox`. Shared by reset-zoom (item 18) AND the full-screen open (item 2):
+    /// both want the camera sat tight on the shape. `nil` only when there are no vertices.
+    private func regionFramingPolygon() -> MKCoordinateRegion? {
+        guard let box = PremisesGeometry.boundingBox(of: editor.vertices) else { return nil }
+        return MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: box.centre.latitude,
+                                           longitude: box.centre.longitude),
+            span: MKCoordinateSpan(latitudeDelta: box.spanLatitude, longitudeDelta: box.spanLongitude))
+    }
+
+    /// Fix 2: when the full-screen editor opens, frame the camera TIGHT on the polygon (it previously
+    /// opened at the wide inline zoom). Sets the shared camera to the bounding-box region so the shape
+    /// fills the screen at a usable editing zoom. The persistent camera carries back to inline on dismiss
+    /// as before, so this is a one-shot reframe at open, not a permanent override.
+    private func frameFullScreenOnPolygon() {
+        guard let region = regionFramingPolygon() else { return }
+        editor.camera = .region(region)
     }
 
     // MARK: - Schedule (#438 — permanent vs time-limited, the unified place/event control)
@@ -463,13 +496,12 @@ struct PremisesEditorView: View {
         }
     }
 
-    @ViewBuilder private var hintSection: some View {
-        if vertices.count < 3 {
-            Section {
-                Text("A place needs at least three corners. Drag a + on an edge to add one.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        }
+    /// The too-few-corners hint. It reads `editor.vertices.count`, so it lives in its OWN small subview
+    /// that observes the canvas model — the PARENT body must never read `editor.vertices`, or a vertex
+    /// commit would invalidate the whole editor and re-render/remount the map (Bug 1). Only this tiny
+    /// view re-evaluates when the count crosses three.
+    private var hintSection: some View {
+        PremisesCornerCountHint(editor: editor)
     }
 
     // MARK: - Danger zone (explicit delete — mirrors ClickDetailView's Leave/Archive block)
@@ -520,13 +552,13 @@ struct PremisesEditorView: View {
     /// Recentre the camera on the first live fix and slide the starter rectangle onto it — but only
     /// while the shape is still the untouched starter (never stomp an edit). One-shot.
     private func centreOnFixIfReady() {
-        guard !didCentreOnFix, !polygonEdited, let fix = location.currentCoordinate else { return }
+        guard !didCentreOnFix, !editor.polygonEdited, let fix = location.currentCoordinate else { return }
         didCentreOnFix = true
         // Reposition the starter shape onto the fix (preserve its size by recomputing a fresh starter),
         // and recentre the camera. If the admin had already edited, `polygonEdited` would have bailed us.
-        vertices = PremisesGeometry.vertices(of: PremisesGeometry.starterPolygon(around: fix, metres: 150))
+        editor.vertices = PremisesGeometry.vertices(of: PremisesGeometry.starterPolygon(around: fix, metres: 150))
         withAnimation {
-            camera = .region(MKCoordinateRegion(
+            editor.camera = .region(MKCoordinateRegion(
                 center: CLLocationCoordinate2D(latitude: fix.latitude, longitude: fix.longitude),
                 span: MKCoordinateSpan(latitudeDelta: 0.01, longitudeDelta: 0.01)))
         }
@@ -539,9 +571,26 @@ struct PremisesEditorView: View {
     /// failure fails loud via `model.mutationFailure` (surfaced by the alert above). The actual vertex
     /// add/move/delete now happens inside `PremisesMapEditorCanvas`, which calls this back to commit.
     private func commitPolygon() {
-        guard vertices.count >= 3 else { return }
-        let polygon = PremisesGeometry.polygon(from: vertices)
+        guard editor.vertices.count >= 3 else { return }
+        let polygon = PremisesGeometry.polygon(from: editor.vertices)
         Task { await model.updatePolygon(premisesID: premisesID, polygon: polygon) }
+    }
+}
+
+/// The corner-count hint, pulled into its OWN view (Bug 1): it observes `PremisesEditorCanvasModel`
+/// and reads `vertices.count`, so it — and ONLY it — re-evaluates when corners cross the floor of three.
+/// Keeping this read out of `PremisesEditorView.body` is what stops a vertex commit from invalidating
+/// the whole editor (which would re-render the `List` and remount the `Map`).
+private struct PremisesCornerCountHint: View {
+    @ObservedObject var editor: PremisesEditorCanvasModel
+
+    var body: some View {
+        if editor.vertices.count < 3 {
+            Section {
+                Text("A place needs at least three corners. Drag a + on an edge to add one.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
@@ -569,12 +618,19 @@ struct PremisesEditorView: View {
 /// the SAME camera and the map holds its zoom/centre. The only `.id` on the Map depends on the layer
 /// alone (never the vertices), so a vertex edit can't force a teardown / white flash / zoom reset.
 private struct PremisesMapEditorCanvas: View {
-    @Binding var vertices: [GeoCoordinate]
-    @Binding var camera: MapCameraPosition
-    @Binding var selectedCorner: Int?
+    /// The shared live map state (Bug 1). The canvas OBSERVES this model, so a vertex / camera mutation
+    /// re-renders only the canvas — never the parent editor (which doesn't observe it). The same model
+    /// instance is shared with the full-screen presentation, so an edit in either is the same state.
+    @ObservedObject var editor: PremisesEditorCanvasModel
     let mapLayer: MapLayer
-    @Binding var polygonEdited: Bool
     let onCommit: () -> Void
+
+    /// A plain `Binding` into the model's camera for `Map(position:)`. `.onMapCameraChange` writes every
+    /// pan/zoom back through it, keeping the stored camera == the live camera (the heart of the no-reset
+    /// guarantee — a later vertex commit never touches the camera, so the map holds its zoom/centre).
+    private var cameraBinding: Binding<MapCameraPosition> {
+        Binding(get: { editor.camera }, set: { editor.camera = $0 })
+    }
 
     /// The active hit-test drag target, decided once on drag-begin and held for the whole gesture.
     private enum DragTarget: Equatable {
@@ -595,11 +651,11 @@ private struct PremisesMapEditorCanvas: View {
 
     var body: some View {
         MapReader { proxy in
-            Map(position: $camera, interactionModes: mapInteractionModes) {
-                if vertices.count >= 3 {
+            Map(position: cameraBinding, interactionModes: mapInteractionModes) {
+                if editor.vertices.count >= 3 {
                     // The polygon — MONOCHROME: a translucent primary fill + a primary stroke. Never
                     // colour; the satellite tiles stay underneath.
-                    MapPolygon(coordinates: vertices.map {
+                    MapPolygon(coordinates: editor.vertices.map {
                         CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
                     })
                     .foregroundStyle(.primary.opacity(0.12))
@@ -608,7 +664,7 @@ private struct PremisesMapEditorCanvas: View {
 
                 // Edge "+" handles (behind the corners), one per edge midpoint, for POSITION only — the
                 // map-level drag births + drives the corner. Tapping a "+" also births a corner.
-                ForEach(PremisesGeometry.edgeMidpoints(of: vertices), id: \.edgeStart) { edge in
+                ForEach(PremisesGeometry.edgeMidpoints(of: editor.vertices), id: \.edgeStart) { edge in
                     Annotation("", coordinate: CLLocationCoordinate2D(latitude: edge.point.latitude,
                                                                      longitude: edge.point.longitude)) {
                         EdgeAddHandle()
@@ -619,19 +675,19 @@ private struct PremisesMapEditorCanvas: View {
 
                 // Corner handles, one per vertex, for POSITION. Tap selects (reveals its "x"); the
                 // map-level drag moves the nearest one.
-                ForEach(Array(vertices.enumerated()), id: \.offset) { index, vertex in
+                ForEach(Array(editor.vertices.enumerated()), id: \.offset) { index, vertex in
                     Annotation("", coordinate: CLLocationCoordinate2D(latitude: vertex.latitude,
                                                                      longitude: vertex.longitude)) {
-                        CornerHandle(isSelected: selectedCorner == index,
-                                     canDelete: vertices.count > 3,
-                                     onTap: { selectedCorner = (selectedCorner == index ? nil : index) },
+                        CornerHandle(isSelected: editor.selectedCorner == index,
+                                     canDelete: editor.vertices.count > 3,
+                                     onTap: { editor.selectedCorner = (editor.selectedCorner == index ? nil : index) },
                                      onDelete: { removeVertex(at: index) })
                     }
                     .annotationTitles(.hidden)
                 }
 
                 // Centre move-handle at the centroid (position only; the map-level drag translates).
-                if let centre = PremisesGeometry.centroid(of: vertices) {
+                if let centre = PremisesGeometry.centroid(of: editor.vertices) {
                     Annotation("", coordinate: CLLocationCoordinate2D(latitude: centre.latitude,
                                                                      longitude: centre.longitude)) {
                         CentreMoveHandle()
@@ -648,14 +704,14 @@ private struct PremisesMapEditorCanvas: View {
             // heart of the Bug 2 fix: after any user pan/zoom the stored camera == the live camera, so a
             // later vertex commit (which never touches `camera`) re-renders with the same camera and holds.
             .onMapCameraChange(frequency: .continuous) { context in
-                camera = .region(context.region)
+                editor.camera = .region(context.region)
             }
             // ONE map-level hit-test drag. Grabs the nearest handle on begin; otherwise no-op (the map's
             // own pan, enabled only when nothing is grabbed, runs instead). DEVICE-truth: the sim's
             // synthetic drag emits no intermediate moves, so the live tracking is a real-device check.
             .highPriorityGesture(handleDrag(proxy: proxy))
             // Tapping EMPTY map clears any corner selection; it never adds a point.
-            .onTapGesture { selectedCorner = nil }
+            .onTapGesture { editor.selectedCorner = nil }
         }
     }
 
@@ -676,7 +732,7 @@ private struct PremisesMapEditorCanvas: View {
                     guard let target = hitTest(value.startLocation, proxy: proxy) else { return }
                     dragTarget = target
                     if target == .centre {
-                        dragBaseVertices = vertices
+                        dragBaseVertices = editor.vertices
                         if let start = proxy.convert(value.startLocation, from: .local) {
                             dragStartCoordinate = GeoCoordinate(longitude: start.longitude,
                                                                 latitude: start.latitude)
@@ -705,8 +761,8 @@ private struct PremisesMapEditorCanvas: View {
     private func hitTest(_ point: CGPoint, proxy: MapProxy) -> DragTarget? {
         var best: (target: DragTarget, dist: CGFloat)?
 
-        for index in vertices.indices {
-            let v = vertices[index]
+        for index in editor.vertices.indices {
+            let v = editor.vertices[index]
             if let screen = proxy.convert(CLLocationCoordinate2D(latitude: v.latitude, longitude: v.longitude),
                                           to: .local) {
                 let d = distance(point, screen)
@@ -718,24 +774,24 @@ private struct PremisesMapEditorCanvas: View {
 
         // The "+" edge handles: if the nearest thing is an edge midpoint, birth a corner there and grab
         // it. This makes drag-from-a-"+" work too (Bug 3) even without a separate tap.
-        for edge in PremisesGeometry.edgeMidpoints(of: vertices) {
+        for edge in PremisesGeometry.edgeMidpoints(of: editor.vertices) {
             if let screen = proxy.convert(CLLocationCoordinate2D(latitude: edge.point.latitude,
                                                                  longitude: edge.point.longitude),
                                           to: .local) {
                 let d = distance(point, screen)
                 if d <= Self.grabRadius, best == nil || d < best!.dist {
                     // Birth the corner now and grab the freshly-born one.
-                    let updated = PremisesGeometry.inserting(edge.point, after: edge.edgeStart, into: vertices)
+                    let updated = PremisesGeometry.inserting(edge.point, after: edge.edgeStart, into: editor.vertices)
                     let newIndex = min(edge.edgeStart + 1, updated.count - 1)
-                    vertices = updated
-                    selectedCorner = newIndex
-                    polygonEdited = true
+                    editor.vertices = updated
+                    editor.selectedCorner = newIndex
+                    editor.polygonEdited = true
                     best = (.corner(newIndex), d)
                 }
             }
         }
 
-        if best == nil, let centre = PremisesGeometry.centroid(of: vertices),
+        if best == nil, let centre = PremisesGeometry.centroid(of: editor.vertices),
            let screen = proxy.convert(CLLocationCoordinate2D(latitude: centre.latitude, longitude: centre.longitude),
                                       to: .local) {
             let d = distance(point, screen)
@@ -750,10 +806,10 @@ private struct PremisesMapEditorCanvas: View {
         guard let target else { return }
         switch target {
         case .corner(let index):
-            guard vertices.indices.contains(index),
+            guard editor.vertices.indices.contains(index),
                   let moved = proxy.convert(point, from: .local) else { return }
-            vertices[index] = GeoCoordinate(longitude: moved.longitude, latitude: moved.latitude)
-            polygonEdited = true
+            editor.vertices[index] = GeoCoordinate(longitude: moved.longitude, latitude: moved.latitude)
+            editor.polygonEdited = true
         case .centre:
             guard let base = dragBaseVertices,
                   let from = dragStartCoordinate,
@@ -762,8 +818,8 @@ private struct PremisesMapEditorCanvas: View {
             // the shape follows the finger 1:1 (no centroid-snap if the grab was slightly off-centre).
             let dLon = to.longitude - from.longitude
             let dLat = to.latitude - from.latitude
-            vertices = PremisesGeometry.translating(base, byLongitude: dLon, byLatitude: dLat)
-            polygonEdited = true
+            editor.vertices = PremisesGeometry.translating(base, byLongitude: dLon, byLatitude: dLat)
+            editor.polygonEdited = true
         }
     }
 
@@ -777,36 +833,37 @@ private struct PremisesMapEditorCanvas: View {
     /// Birth a corner at an edge midpoint (the "+" tap). The corner appears at the midpoint and is
     /// selected; the admin then drags it (or the whole shape) to shape it. Commits immediately.
     private func birthCorner(at edge: (edgeStart: Int, point: GeoCoordinate)) {
-        let updated = PremisesGeometry.inserting(edge.point, after: edge.edgeStart, into: vertices)
-        vertices = updated
-        selectedCorner = min(edge.edgeStart + 1, updated.count - 1)
-        polygonEdited = true
+        let updated = PremisesGeometry.inserting(edge.point, after: edge.edgeStart, into: editor.vertices)
+        editor.vertices = updated
+        editor.selectedCorner = min(edge.edgeStart + 1, updated.count - 1)
+        editor.polygonEdited = true
         Haptics.tap()
         onCommit()
     }
 
     private func removeVertex(at index: Int) {
-        guard vertices.count > 3, vertices.indices.contains(index) else { return }
-        vertices.remove(at: index)
-        if selectedCorner == index { selectedCorner = nil }
-        polygonEdited = true
+        guard editor.vertices.count > 3, editor.vertices.indices.contains(index) else { return }
+        editor.vertices.remove(at: index)
+        if editor.selectedCorner == index { editor.selectedCorner = nil }
+        editor.polygonEdited = true
         Haptics.tap()
         onCommit()
     }
 }
 
 /// The full-screen presentation of the editor canvas (item 17). It wraps the SAME `PremisesMapEditorCanvas`
-/// with the same bindings, so an edit here is the live polygon, and the persistent camera carries over on
-/// enter AND exit (no rebuild, no zoom reset). A "Done" button is the clear way back; "Reset zoom" re-frames
-/// the polygon; the layer picker is repeated so the admin can switch tiles full-screen too.
+/// sharing the SAME `PremisesEditorCanvasModel`, so an edit here is the live polygon, and the persistent
+/// camera carries over on enter AND exit (no rebuild, no zoom reset). Fix 2: on appear it frames the camera
+/// TIGHT on the polygon (`onAppearFrameOnPolygon`), so full-screen opens at a usable editing zoom rather
+/// than the wide inline zoom. A "Done" button is the clear way back; "Reset zoom" re-frames the polygon;
+/// the layer picker is repeated so the admin can switch tiles full-screen too.
 private struct PremisesFullScreenMapEditor: View {
-    @Binding var vertices: [GeoCoordinate]
-    @Binding var camera: MapCameraPosition
-    @Binding var selectedCorner: Int?
+    @ObservedObject var editor: PremisesEditorCanvasModel
     @Binding var mapLayerRaw: String
-    @Binding var polygonEdited: Bool
     let onCommit: () -> Void
     let onResetZoom: () -> Void
+    /// Fix 2: called once when full-screen appears to frame the camera on the polygon's bounding box.
+    let onAppearFrameOnPolygon: () -> Void
 
     @Environment(\.dismiss) private var dismiss
 
@@ -815,13 +872,13 @@ private struct PremisesFullScreenMapEditor: View {
     var body: some View {
         NavigationStack {
             PremisesMapEditorCanvas(
-                vertices: $vertices,
-                camera: $camera,
-                selectedCorner: $selectedCorner,
+                editor: editor,
                 mapLayer: mapLayer,
-                polygonEdited: $polygonEdited,
                 onCommit: onCommit)
                 .ignoresSafeArea(edges: .bottom)
+                // Fix 2: frame the polygon as full-screen opens — tight bounding-box zoom, not the wide
+                // inline one. One-shot on appear; the camera carries back to inline on dismiss as before.
+                .onAppear { onAppearFrameOnPolygon() }
                 .safeAreaInset(edge: .bottom) {
                     Picker("Map layer", selection: Binding(
                         get: { mapLayer },
