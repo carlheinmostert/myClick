@@ -28,20 +28,20 @@ final class CameraOrientationTests: XCTestCase {
 
     // MARK: Landscape preview — device-tunable. The test documents intent; changing the table is deliberate.
 
-    func test_landscapeLeft_back_isUp() {
-        XCTAssertEqual(CameraSession.orientation(for: .landscapeLeft, position: .back), .up)
+    func test_landscapeLeft_back_isRight() {
+        XCTAssertEqual(CameraSession.orientation(for: .landscapeLeft, position: .back), .right)
     }
 
-    func test_landscapeLeft_front_isUpMirrored() {
-        XCTAssertEqual(CameraSession.orientation(for: .landscapeLeft, position: .front), .upMirrored)
+    func test_landscapeLeft_front_isLeftMirrored() {
+        XCTAssertEqual(CameraSession.orientation(for: .landscapeLeft, position: .front), .leftMirrored)
     }
 
-    func test_landscapeRight_back_isDown() {
-        XCTAssertEqual(CameraSession.orientation(for: .landscapeRight, position: .back), .down)
+    func test_landscapeRight_back_isLeft() {
+        XCTAssertEqual(CameraSession.orientation(for: .landscapeRight, position: .back), .left)
     }
 
-    func test_landscapeRight_front_isDownMirrored() {
-        XCTAssertEqual(CameraSession.orientation(for: .landscapeRight, position: .front), .downMirrored)
+    func test_landscapeRight_front_isRightMirrored() {
+        XCTAssertEqual(CameraSession.orientation(for: .landscapeRight, position: .front), .rightMirrored)
     }
 
     // MARK: Capture orientation — TRUE (un-mirrored), issue #287. Front == rear: the mirror is stripped.
@@ -57,22 +57,22 @@ final class CameraOrientationTests: XCTestCase {
 
     // LANDSCAPE CAPTURE is 180deg from the (upright) preview value (saved-still flip fix): the captured JPEG
     // baseline is a half-turn from the video-data buffer in landscape, so the still needs the opposite of the
-    // preview's `.up`/`.down`. Preview .landscapeLeft -> `.up`, so capture -> `.down`; preview .landscapeRight
-    // -> `.down`, so capture -> `.up`. Front == rear (the mirror is still stripped).
-    func test_capture_landscapeLeft_back_isDown() {
-        XCTAssertEqual(CameraSession.captureOrientation(for: .landscapeLeft, position: .back), .down)
+    // preview's `.right`/`.left`. Preview .landscapeLeft -> `.right`, so capture -> `.left`; preview
+    // .landscapeRight -> `.left`, so capture -> `.right`. Front == rear (the mirror is still stripped).
+    func test_capture_landscapeLeft_back_isLeft() {
+        XCTAssertEqual(CameraSession.captureOrientation(for: .landscapeLeft, position: .back), .left)
     }
 
-    func test_capture_landscapeLeft_front_isDown_unmirrored() {
-        XCTAssertEqual(CameraSession.captureOrientation(for: .landscapeLeft, position: .front), .down)
+    func test_capture_landscapeLeft_front_isLeft_unmirrored() {
+        XCTAssertEqual(CameraSession.captureOrientation(for: .landscapeLeft, position: .front), .left)
     }
 
-    func test_capture_landscapeRight_back_isUp() {
-        XCTAssertEqual(CameraSession.captureOrientation(for: .landscapeRight, position: .back), .up)
+    func test_capture_landscapeRight_back_isRight() {
+        XCTAssertEqual(CameraSession.captureOrientation(for: .landscapeRight, position: .back), .right)
     }
 
-    func test_capture_landscapeRight_front_isUp_unmirrored() {
-        XCTAssertEqual(CameraSession.captureOrientation(for: .landscapeRight, position: .front), .up)
+    func test_capture_landscapeRight_front_isRight_unmirrored() {
+        XCTAssertEqual(CameraSession.captureOrientation(for: .landscapeRight, position: .front), .right)
     }
 
     func test_capture_front_equals_rear_inEveryOrientation() {
@@ -145,17 +145,17 @@ final class CameraOrientationTests: XCTestCase {
         XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .right)
     }
 
-    func test_capture_held_landscapeLeft_back_isUp() {
-        // Device landscapeLeft -> interface landscapeRight -> preview .down -> capture .up (180deg flip fix):
+    func test_capture_held_landscapeLeft_back_isRight() {
+        // Device landscapeLeft -> interface landscapeRight -> preview .left -> capture .right (180deg flip fix):
         // the saved JPEG is a half-turn from the preview buffer in landscape, so the still stores the opposite.
         let io = CameraSession.interfaceOrientation(forDevice: .landscapeLeft)!
-        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .up)
+        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .right)
     }
 
-    func test_capture_held_landscapeRight_back_isDown() {
-        // Device landscapeRight -> interface landscapeLeft -> preview .up -> capture .down (180deg flip fix).
+    func test_capture_held_landscapeRight_back_isLeft() {
+        // Device landscapeRight -> interface landscapeLeft -> preview .right -> capture .left (180deg flip fix).
         let io = CameraSession.interfaceOrientation(forDevice: .landscapeRight)!
-        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .down)
+        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .left)
     }
 
     func test_capture_held_front_equalsRear_inEveryHeldOrientation() {
@@ -182,15 +182,15 @@ final class CameraOrientationTests: XCTestCase {
         XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .right)
     }
 
-    func test_preview_held_landscapeLeft_back_isDown() {
-        // Device landscapeLeft -> interface landscapeRight -> preview .down (matches the rear capture).
+    func test_preview_held_landscapeLeft_back_isLeft() {
+        // Device landscapeLeft -> interface landscapeRight -> preview .left.
         let io = CameraSession.interfaceOrientation(forDevice: .landscapeLeft)!
-        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .down)
+        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .left)
     }
 
-    func test_preview_held_landscapeRight_back_isUp() {
+    func test_preview_held_landscapeRight_back_isRight() {
         let io = CameraSession.interfaceOrientation(forDevice: .landscapeRight)!
-        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .up)
+        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .right)
     }
 
     func test_preview_rear_matchesCapture_inPortrait() {
