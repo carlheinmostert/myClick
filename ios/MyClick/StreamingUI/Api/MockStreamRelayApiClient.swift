@@ -142,7 +142,7 @@ public final class MockStreamRelayApiClient: StreamRelayApiClient {
     }
 
     public func retractStreamBlob(blobID: BlobID, expectedVersion: Int) async throws {
-        guard var blob = blobs[blobID] else { throw StreamRelayError.notLive }
+        guard let blob = blobs[blobID] else { throw StreamRelayError.notLive }
         guard blob.version == expectedVersion else { throw StreamRelayError.versionConflict(currentVersion: blob.version) }
         // Crypto-shred: the blob leaves the relay entirely.
         blobs[blobID] = nil
