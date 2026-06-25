@@ -81,6 +81,15 @@ targets:
         NSMicrophoneUsageDescription: "MyClick uses the microphone only when you switch the mic on to record sound with a video. With the mic muted (the default), other apps' audio keeps playing while the camera is open."
         NSPhotoLibraryAddUsageDescription: "MyClick saves the obscured photo to your library. The original is never written to disk."
         NSLocationWhenInUseUsageDescription: "MyClick checks your location only while the camera is open, to know which of your Clicks recognise people here. Your location stays on this device — it is never sent anywhere, logged, or saved with a photo."
+        # Purpose strings for one-off temporary FULL-accuracy requests
+        # (CLLocationManager.requestTemporaryFullAccuracy(withPurposeKey:)). When the user
+        # has Precise Location switched OFF, the coarse (~km) fix can never land inside a
+        # house-sized geofence, so premises matching can't tell which of their places they're
+        # in. The "PremisesRecognition" key is the purpose iOS shows in that one-off prompt;
+        # like the coordinate itself, the precise fix stays on-device and is never sent,
+        # logged, or saved with a photo.
+        NSLocationTemporaryUsageDescriptionDictionary:
+          PremisesRecognition: "myClick needs your precise location to tell which of your places you're in, so it knows whose faces to recognise — it's used on-device and never leaves your phone."
         CFBundleURLTypes:
           - CFBundleURLName: camera.myclick.ios
             CFBundleURLSchemes:

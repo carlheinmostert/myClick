@@ -295,6 +295,17 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertNil(nudge.cta)
     }
 
+    func test_nudge_preciseLocationOff_isBannerNamingTheFix() {
+        // Precise Location off (issue #455): the coarse fix can't match a house-sized geofence at all.
+        // A thin banner (the fix lives in iOS Settings, not in-app) that names the real cause + the fix.
+        let nudge = ViewfinderModel.nudge(for: .preciseLocationOff)
+        XCTAssertEqual(nudge.style, .banner)
+        XCTAssertFalse(nudge.message.isEmpty)
+        XCTAssertTrue(nudge.message.contains("Precise Location"), "must name the real cause")
+        XCTAssertTrue(nudge.message.contains("Settings"), "must point to the fix")
+        XCTAssertNil(nudge.cta)
+    }
+
     func test_nudge_premisesUnavailable_isTransientBannerWithNoCTA() {
         // The premises read failed ⇒ we fail closed and can't check where Clicks apply. A transient fault
         // with nothing the user can DO — the thin banner, no button. Re-applies on the next good read.

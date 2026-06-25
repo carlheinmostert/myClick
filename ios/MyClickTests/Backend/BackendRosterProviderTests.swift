@@ -42,11 +42,44 @@ struct FakePremises: PremisesListing {
 /// The geo half is sim-testable truth, and this is how a seeded position is injected.
 struct FakeLocation: LocationResolving {
     let coordinate: GeoCoordinate?
+    /// Model iOS "Precise Location" OFF (`reducedAccuracy`): the coarse fix can never match a
+    /// house-sized geofence, so the union surfaces `.preciseLocationOff`. Defaults OFF.
+    var reducedAccuracy: Bool = false
     var isAuthorized: Bool { coordinate != nil }
+    var hasReducedAccuracy: Bool { reducedAccuracy }
     func requestAuthorizationIfNeeded(hasPremisesGatedClick: Bool) {}
     func startUpdating() {}
     func stopUpdating() {}
     func currentCoordinate() -> GeoCoordinate? { coordinate }
+    // No-op recompute hook (#455): the static double never delivers a "second" fix, so it has nothing to
+    // fire. `MovingFakeLocation` below exercises the cold-open-then-fix sequence the edge exists for.
+    var onCoordinateUpdate: (@Sendable () -> Void)?
+}
+
+/// A `LocationResolving` double that models the COLD-OPEN-THEN-FIX sequence the recompute edge exists
+/// for (#455): `currentCoordinate()` returns `nil` on the FIRST read (no fix yet — the union fails
+/// closed `.outOfPremises`), then the seeded INSIDE coordinate on every read after. A class so the
+/// "have I been read once?" flag is reference-shared between the provider's two reads (the cold pass and
+/// the post-fix re-run); thread-safe via a lock since `LocationResolving` is `Sendable`.
+final class MovingFakeLocation: LocationResolving, @unchecked Sendable {
+    private let afterFix: GeoCoordinate
+    private var lock = NSLock()
+    private var reads = 0
+    private var hook: (@Sendable () -> Void)?
+    init(afterFix: GeoCoordinate) { self.afterFix = afterFix }
+    var isAuthorized: Bool { true }
+    func requestAuthorizationIfNeeded(hasPremisesGatedClick: Bool) {}
+    func startUpdating() {}
+    func stopUpdating() {}
+    func currentCoordinate() -> GeoCoordinate? {
+        lock.lock(); defer { lock.unlock() }
+        defer { reads += 1 }
+        return reads == 0 ? nil : afterFix   // first read: no fix; after the fix lands: inside the polygon
+    }
+    var onCoordinateUpdate: (@Sendable () -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return hook }
+        set { lock.lock(); hook = newValue; lock.unlock() }
+    }
 }
 
 /// A `RosterDecrypting` double keyed PER CLICK: each Click id maps to a primed roster or a thrown error
@@ -483,6 +516,68 @@ final class BackendRosterProviderTests: XCTestCase {
         XCTAssertTrue(snapshot.locationNeeded, "a premises-gated Click means location is needed")
     }
 
+    /// iOS "Precise Location" OFF (`reducedAccuracy`) with a premises-gated Click ⇒ the coarse (~km) fix
+    /// can NEVER match a house-sized geofence, so nothing applies — but for a different reason than being
+    /// at the wrong place. The union must surface the DISTINCT `.preciseLocationOff` (issue #455), so the
+    /// banner can name the real cause + the fix (turn Precise Location on) rather than the generic
+    /// out-of-premises copy. No fix is available while reduced (a reduced fix would still miss the fence).
+    func test_scope_preciseLocationOff_premisesGated_preciseLocationOffOutcome() async {
+        let gated = UUID(), person = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [gated: .success([person: [blob(seed: 1)]])]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(gated, name: "School")]),
+            premises: FakePremises([permanentPremises(gated)]),
+            location: FakeLocation(coordinate: nil, reducedAccuracy: true), // Precise Location OFF, no usable fix
+            names: FakeNames(map: [person: "Sam"]),
+            now: { self.fixedNow })
+        let snapshot = await provider.currentRoster()
+        XCTAssertEqual(snapshot.roster, [], "fail-closed: a reduced-accuracy fix recognises NOBODY")
+        XCTAssertEqual(snapshot.outcome, .preciseLocationOff,
+                       "Precise Location off is its own honest state, distinct from .outOfPremises")
+        XCTAssertTrue(snapshot.locationNeeded, "a premises-gated Click means location is needed")
+    }
+
+    /// THE RECOMPUTE-ON-FIX REGRESSION (#455): the missing edge from the location feed back to the
+    /// union. On a COLD camera open the union resolves while `currentCoordinate()` is still `nil` (no fix
+    /// yet) — a premises-gated family Click fails closed `.outOfPremises` (correct, fail-safe). ~1s later
+    /// a fix lands INSIDE the polygon. The bug: nothing re-scoped, so the Click stayed "outside the
+    /// fence" forever even though the device is inside it. The fix wires `onCoordinateUpdate` so the
+    /// fix triggers a re-run of `currentRoster()`, which now reads the inside coordinate and recomposes
+    /// the Click in. This proves the recompute-on-fix CONTRACT without a device: a second `currentRoster()`
+    /// call (what the hook drives) flips the gated Click from non-contributing to contributing.
+    func test_recomputeOnFix_coldOpenNoFix_thenFixInside_clickContributes() async {
+        let gated = UUID(), person = UUID()
+        let location = MovingFakeLocation(afterFix: GeoCoordinate(longitude: 5, latitude: 5)) // inside the square
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [gated: .success([person: [blob(seed: 1)]])]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(gated, name: "My family")]),
+            premises: FakePremises([permanentPremises(gated)]),       // the family Click is premises-gated
+            location: location,
+            names: FakeNames(map: [person: "Sam"]),
+            now: { self.fixedNow })
+
+        // (1) Cold open: no fix yet ⇒ fail-closed out-of-premises, the gated Click does NOT contribute.
+        let cold = await provider.currentRoster()
+        XCTAssertEqual(cold.roster, [], "cold open with no fix recognises NOBODY (fail-closed)")
+        XCTAssertEqual(cold.outcome, .outOfPremises)
+        XCTAssertTrue(cold.locationNeeded, "a premises-gated Click means location is armed")
+
+        // (2) Post-fix re-run (what `onCoordinateUpdate` drives): the fix is now inside the polygon, so
+        //     the gated Click recomposes into the union and its roster recognises here.
+        let afterFix = await provider.currentRoster()
+        guard case .ready(let contributing) = afterFix.outcome else {
+            return XCTFail("expected .ready after the fix lands, got \(afterFix.outcome)")
+        }
+        XCTAssertEqual(Set(afterFix.roster.map(\.id)), [person],
+                       "once the fix lands inside the polygon, the gated Click's roster recognises here")
+        XCTAssertEqual(Set(contributing.map(\.clickID)), [gated],
+                       "the inside-polygon Click is now contributing — the fence flipped within ~1s")
+    }
+
     /// THE FAIL-OPEN REGRESSION (BLOCKING): the premises read THROWS while a Click HAS premises and the
     /// device is INSIDE that Click's polygon. Before the fix, the throw collapsed premises to an empty map,
     /// the gated Click looked "premises-less ⇒ unrestricted ⇒ applicable EVERYWHERE," and its whole roster
@@ -633,7 +728,7 @@ final class BackendRosterProviderTests: XCTestCase {
     func test_bannerMapping_readyIsSilent_everyFailureIsLoud() {
         XCTAssertNil(ViewfinderModel.banner(for: .ready(contributing: [])))
         let failures: [BackendRosterProvider.RosterOutcome] =
-            [.signedOut, .noCaptureClick, .outOfPremises, .premisesUnavailable, .decryptFailed, .emptyRoster]
+            [.signedOut, .noCaptureClick, .outOfPremises, .preciseLocationOff, .premisesUnavailable, .decryptFailed, .emptyRoster]
         let banners = failures.map { ViewfinderModel.banner(for: $0) }
         for banner in banners { XCTAssertFalse((banner ?? "").isEmpty, "a fail-closed state must say so loudly") }
         XCTAssertEqual(Set(banners.compactMap { $0 }).count, failures.count, "each failure has its own copy")
