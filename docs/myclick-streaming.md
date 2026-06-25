@@ -14,11 +14,18 @@
 > a **My Photos** band whose flick simply saves the photo to Apple Photos), or you **Shred** it. Arming
 > lives on the bands, and **one downward flick** publishes to every armed band; publishing to a Click is
 > **instant** — the photo is in the recipients' Stream immediately, recallable (Retract) for the whole
-> stream retention window. Each Click band shows a **rolling last-24-hours view of the photos you have
-> published to it** (a recent-outbound preview — not a clock on your captures); un-published captures sit
-> on the table per the normal pocket leash (ADR-0006) until you deal with them. Recall is **Retract**,
-> done by pulling a published glyph back out of its band; **Shred** is distinct — it deletes only the
-> local copy and does not recall published copies.
+> stream retention window. Each Click band is a little **flowing river**: a freshly published photo enters
+> its band as a glyph and **drifts across it and off the screen edge** on a timer, heading toward where the
+> Stream lives, so you literally watch the photo flow away "downstream" into the Stream. A glyph's
+> **position** along the band is how long ago you published it / how much of its on-band life is left
+> (paced to the window so it reads as motion, not an imperceptible crawl). **Two recalls, fast and slow:**
+> while a glyph is still drifting you can **grab it and drag it back onto the Light Table** — a quick,
+> tactile catch ("catch it before it slips off"); once it flows off the edge the photo is **not** gone (it
+> is still in the Stream until retention ends), and the durable recall for the rest of the window lives on
+> the Stream's Outbound side (the Action-toolbar Retract). The band is "catch it now," the Stream is "pull
+> it back later." Un-published captures sit on the table per the normal pocket leash (ADR-0006) until you
+> deal with them. **Shred** is distinct — it deletes only the local copy and does not recall published
+> copies.
 > **Receive surface — the Stream:** a **vertical scrolling feed** of the actual photos (newest at the
 > top, scroll down to go back in time) with a **left-edge vertical timeline spine** carrying a coverage
 > heatmap that is a projection of per-photo read-state; pinch zooms out through a time-bucket
@@ -335,15 +342,21 @@ into one or more **bands** — a Click (or several), and/or the **My Photos** ba
 Apple Photos — or by **Shredding** it (flick up to delete the local copy). Dragging it down means you have
 dealt with it. An **un-published** capture simply sits on the table per the normal pocket leash
 ([ADR-0006](adr/0006-on-device-encrypted-store-lanes-and-persistence.md)) until you deal with it; it is
-**not** on any 24-hour clock.
+**not** on the band flow at all.
 
 Publishing to a Click is **instant**: the moment you flick a photo into a Click's band, it is in the
 recipients' Stream (your Outbound) — recallable (Retract) for the whole stream retention window. Nothing
-waits; nothing "graduates" after a delay. Each Click band shows a **rolling last-24-hours view of the
-photos you have published to it** — a recent-outbound preview. A photo drops out of that 24-hour view *on
-the table* but **never** leaves the Stream until its retention ends; the 24-hour window is purely the
-Light Table's display window for recently-published photos, **not** a clock on your captures and **not** a
-staging or graduation period.
+waits; nothing "graduates" after a delay. Each Click band is a little **flowing river**, and publishing
+a photo drops its glyph into the head of that river: the glyph **drifts across the band and off the
+screen edge** on a timer, heading toward where the Stream lives — you literally watch the photo flow away
+"downstream" into the Stream. A glyph's **position** along the band is how recently you published it: a
+just-published photo enters at the upstream end, an older one is already near the edge, about to slip off.
+The drift is paced to the window so it reads honestly — the visible span is tuned to read as *motion*,
+not an imperceptible crawl. When a glyph flows off the band's edge the photo **never** leaves the Stream;
+it is still there until its retention ends. The flowing band is purely the Light Table's *render* of your
+recently-published photos — **not** a clock on your captures and **not** a staging or graduation period.
+(This replaces the earlier "shows the last 24 hours, then drops out of view" framing — same window, same
+outcome, rendered as a flow.)
 
 A photo has these fates, and they are independent — every combination is natural:
 
@@ -408,10 +421,10 @@ the bottom of the table, one band per destination:
   *that* photo's own coverage — one photo's armed bands are never inherited onto the next (a
   cross-contamination guard).
 
-The bands also double as a **live preview of what is recently in each stream**: a glyph for each photo
-you have published sits in its band, the band showing a rolling last-24-hours view of recent publishes.
-This subsumes the old "bottom strip is an outbound-only collage" idea — the bands *are* that
-recent-outbound view, broken out per destination.
+The bands also double as a **live preview of what is recently in each stream**: each band is a flowing
+river of the photos you have published into it, every published glyph drifting downstream across the band
+and off the edge over its visible span. This subsumes the old "bottom strip is an outbound-only collage"
+idea — the bands *are* that recent-outbound view, broken out per destination, and rendered as flow.
 
 This rides the gestures the Light Table already has: **up = Shred** (destroy the on-device copy); **a
 downward flick = Publish** (dispatch to every armed band); **sideways = page through your captures**;
@@ -468,14 +481,22 @@ promise, and the screenshot reality makes a "guaranteed total recall" leaky anyw
 is simpler and just as honest:
 
 - A published photo lands immediately and can be Downloaded immediately.
-- **Retraction works for the entire retention window**, and it is the literal inverse of the publish: the
-  glyph that dropped into a band when you published *is* the published copy, and you **pull that glyph
-  back out of its band** to retract it. Retraction stops serving the photo and crypto-shreds it, so it is
-  pulled back from every recipient who has **not** yet Downloaded it. Because retracting only ever
-  *removes* access, it is the **safe** direction — so it does **not** need the heavy two-tap arm-confirm
-  that Download needs on the receive side. A deliberate grab of the small glyph is enough; the only
-  requirement is that it stay clearly distinct from the dispatch flick, so neither is ever mistaken for
-  the other.
+- **Retraction works for the entire retention window**, and it comes in two forms, fast and slow:
+  - **The fast recall — catch it on the flow.** While a published glyph is still **drifting on its band**
+    you can **grab it and drag it back onto the Light Table**. It is the literal, tactile inverse of the
+    publish flick: the glyph drifting downstream *is* the published copy, and catching it before it slips
+    off the edge pulls that publish back. This is the "catch it before it slips off" recall — a quick grab
+    while the photo is still visibly flowing away.
+  - **The slow recall — pull it back later.** Once a glyph has flowed off the band's edge the photo is
+    **not** gone: it is still on the Stream until retention ends, and the durable recall for the rest of
+    that window lives on the **Stream's Outbound side** (the Action-toolbar Retract — [section 15.2](#152-a-vertical-feed-both-directions-filtered-by-pills)).
+    The band is "catch it now"; the Stream is "pull it back later." Both are the same Retract, reaching the
+    same copies.
+  - Either way, retraction stops serving the photo and crypto-shreds it, so it is pulled back from every
+    recipient who has **not** yet Downloaded it. Because retracting only ever *removes* access, it is the
+    **safe** direction — so it does **not** need the heavy two-tap arm-confirm that Download needs on the
+    receive side. A deliberate grab of the small glyph is enough; the only requirement is that it stay
+    clearly distinct from the dispatch flick, so neither is ever mistaken for the other.
 - **Shred is distinct from Retract.** Shred deletes only your **local** pocket copy; it does **not** recall
   copies you have published. To recall a published copy you Retract it. Shredding your last local copy
   never orphans your publishes — you can still Retract them from the Stream's Outbound side, and the table
@@ -484,8 +505,8 @@ is simpler and just as honest:
   same honest limit we state everywhere. The window simply gives a long, real chance to change your mind
   before that happens.
 
-An accidental publish is therefore fully recoverable: grab the glyph back out of its band, and unless
-someone was very fast, nobody has it.
+An accidental publish is therefore fully recoverable: catch the glyph on the flow (or, once it has drifted
+off, Retract it from the Stream's Outbound side), and unless someone was very fast, nobody has it.
 
 ### 13.4 The names, settled
 
@@ -503,11 +524,11 @@ final-tunable in the brand sprint; the model is fixed):
 - **Retract** pulls a published photo back off the stream (glyph out of its band).
 - **Shred** deletes the **on-device** copy (flick up); it does not recall published copies.
 
-The 24-hour window on the Light Table is a **display** window for **recently-published** photos, **not** a
-clock on your captures. Each Click band shows a rolling last-24-hours view of the photos you have
-published to that Click; a published glyph drops out of that band-view after 24 hours but the photo
-**stays on the Stream** until its retention ends. An **un-published** capture is **not** on the 24-hour
-clock at all — it sits on the table per its own pocket leash
+The flowing band on the Light Table is a **render** of your **recently-published** photos, **not** a clock
+on your captures. Each Click band is a flowing river: a published glyph drifts downstream across it and off
+the edge over its visible span, but the photo **stays on the Stream** until its retention ends — flowing
+off the band is just the render reaching its edge, never the photo leaving the Stream. An **un-published**
+capture is **not** on that flow at all — it sits on the table per its own pocket leash
 ([ADR-0006](adr/0006-on-device-encrypted-store-lanes-and-persistence.md)) until you deal with it. Only
 **Shred** removes a local copy early; only what you publish additionally lives on the relay's separate,
 shorter clock (the stream retention window).
@@ -778,9 +799,9 @@ here, because each protects a promise the feature makes.
 | Delivery | End-to-end encrypted relay; the server gates download by entitlement and never decrypts. |
 | Receive model | Receiving is decoupled from enrolment — any member with the sub or trial may receive. Per-Click scope: Off / Just-mine (default for parents with children in the Click) / Everything. "Everything" is gated by Click shape — any member in a symmetric Click; staff/admins only in an asymmetric (school) Click. Every sharing-off child stays blurred even in the "Everything" view. The money is one global subscription; scope is a free setting on top. |
 | Retention / TTL | One window governs both the relay and the parents' in-app gallery. Default 30 days, Click-configurable from ~7 days up to a 3-month ceiling; crypto-shred at the window; opt-out reminders. The photographer's own Light Table copy is *not* governed by this window (separate, longer local pocket leash, ADR-0006). |
-| Light Table publish model | The Light Table is **loupe-centric** — a strip that opens into one large photo you page **sideways** through, then pixel-peek — and is where you **deal with** each capture: **Publish** it down into one or more bands, or **Shred** it. Publishing to a Click is **instant** (in the recipients' Stream immediately, recallable for the retention window) — nothing "graduates." Each Click band shows a **rolling last-24h view of the photos you've published to it** (a recent-outbound preview), **not** a clock on your captures; **un-published** captures sit on the pocket leash (ADR-0006) until dealt with. Destinations are horizontal **bands** — each band a **contributing Click**, plus a **My Photos** band (flick = save to Apple Photos; there is **no separate Download verb on the table**). Bands are **contextual** (only this photo's contributing Clicks); a **zero-Click** photo shows only My Photos + an inert, non-arming "No Click to publish into" placeholder (un-publishable by construction). **Arming lives on the bands**, is **per-photo** and **never carries across** (paging re-pre-arms from that photo's own coverage); **one downward flick publishes** to every armed band. **Coverage(C)** = count of this photo's recognised subjects who are sharing-on in C (computed on-device; relay never consulted; an **unanswered** consent counts as not-sharing-on, fail-closed). Pre-arm the **strictly-highest-coverage** Click; **exact tie → arm nothing**; **My Photos off by default** (tunable). A **tie/no-op flick fails loud** — spring-back + bounce + single rejection haptic + "Pick a stream to publish to" (tied bands pulse once; monochrome). Gestures: **up = Shred**, **downward flick = Publish**, **sideways = page**, **tap-in = loupe**. **At full zoom a drag pans**, so Publish/Shred flicks are **suppressed** — publish via the **Action toolbar (FloatingToolPill)** or zoom out. **Shred ≠ Retract**: Shred deletes only the **local** copy and does **not** recall publishes (Retract does); the table reads Outbound to show live publishes; shredding the last local copy never orphans publishes. **"Develop" retired entirely.** Locked verbs: **Publish / Download / Retract / Shred**. |
+| Light Table publish model | The Light Table is **loupe-centric** — a strip that opens into one large photo you page **sideways** through, then pixel-peek — and is where you **deal with** each capture: **Publish** it down into one or more bands, or **Shred** it. Publishing to a Click is **instant** (in the recipients' Stream immediately, recallable for the retention window) — nothing "graduates." Each Click band is a little **flowing river**: a published photo's glyph enters the band and **drifts across it and off the screen edge** on a timer (heading toward where the Stream lives), so you watch it flow "downstream" into the Stream. A glyph's **position** = how recently you published it / how much on-band life is left (paced to the window so it reads as motion, not a crawl). This is a **render of recently-published photos**, **not** a clock on your captures (replaces the old "rolling last-24h view, then drops out"); flowing off the band's edge **never** removes the photo from the Stream — it is there until retention ends. **Un-published** captures sit on the pocket leash (ADR-0006) until dealt with. Destinations are horizontal **bands** — each band a **contributing Click**, plus a **My Photos** band (flick = save to Apple Photos; there is **no separate Download verb on the table**). Bands are **contextual** (only this photo's contributing Clicks); a **zero-Click** photo shows only My Photos + an inert, non-arming "No Click to publish into" placeholder (un-publishable by construction). **Arming lives on the bands**, is **per-photo** and **never carries across** (paging re-pre-arms from that photo's own coverage); **one downward flick publishes** to every armed band. **Coverage(C)** = count of this photo's recognised subjects who are sharing-on in C (computed on-device; relay never consulted; an **unanswered** consent counts as not-sharing-on, fail-closed). Pre-arm the **strictly-highest-coverage** Click; **exact tie → arm nothing**; **My Photos off by default** (tunable). A **tie/no-op flick fails loud** — spring-back + bounce + single rejection haptic + "Pick a stream to publish to" (tied bands pulse once; monochrome). Gestures: **up = Shred**, **downward flick = Publish**, **sideways = page**, **tap-in = loupe**. **At full zoom a drag pans**, so Publish/Shred flicks are **suppressed** — publish via the **Action toolbar (FloatingToolPill)** or zoom out. **Two recalls**: while a glyph is still drifting, **grab it back onto the table** (the fast "catch it before it slips off" recall); once it flows off the edge, the durable recall for the rest of the window is the **Stream's Outbound Retract** ("pull it back later") — same Retract, same copies. **Shred ≠ Retract**: Shred deletes only the **local** copy and does **not** recall publishes (Retract does); the table reads Outbound to show live publishes; shredding the last local copy never orphans publishes. **"Develop" retired entirely.** Locked verbs: **Publish / Download / Retract / Shred**. |
 | Publish routing | A photo is Published into a **chosen** Click — one, some, or all of its **contributing** Clicks — never auto-fanned to every Click its subjects appear in. The target Click need not contain everyone: non-members are blurred (the photo rule). One blob per Click; each published copy's provenance stamp names **only its own** target Click UUID. |
-| Delivery & recall | **Instant landing** — a published photo is downloadable the moment it is published; no developing/fixed, no cool-off. **Retraction** works the **whole retention window** by **pulling the published glyph back out of its band** (the glyph in the band is the published copy): it stops serving the photo and crypto-shreds it, pulling back every copy not yet Downloaded. Retract is the **safe** direction (removes access), so it needs **no two-tap arm-confirm** on the Light Table — a deliberate grab of the glyph, kept distinct from the dispatch flick, suffices. **Recall while viewing**: an open photo that is retracted/withdrawn **blanks** to a "pulled back" placeholder on next fetch (fail-loud); discovery is **pull-only** (no targeted push). Downloaded copies are forward-only; no notification chases a prior downloader. |
+| Delivery & recall | **Instant landing** — a published photo is downloadable the moment it is published; no developing/fixed, no cool-off. **Retraction** works the **whole retention window** in **two forms**: (1) the **fast catch** — while the published glyph is still **drifting on its flowing band**, grab it and drag it **back onto the Light Table** ("catch it before it slips off"); (2) the **durable recall** — once the glyph has flowed off the band's edge, Retract it for the rest of the window from the **Stream's Outbound side** (Action-toolbar Retract — "pull it back later"). Same Retract, same copies: it stops serving the photo and crypto-shreds it, pulling back every copy not yet Downloaded. Retract is the **safe** direction (removes access), so the band catch needs **no two-tap arm-confirm** — a deliberate grab of the glyph, kept distinct from the dispatch flick, suffices (the Stream-side Retract uses the standard two-tap arm-confirm). **Recall while viewing**: an open photo that is retracted/withdrawn **blanks** to a "pulled back" placeholder on next fetch (fail-loud); discovery is **pull-only** (no targeted push). Downloaded copies are forward-only; no notification chases a prior downloader. |
 | Seen-map | A bounded, completable stream with a **left-edge vertical timeline spine** (newest top, older bottom; time/day markers, draggable scrubber). **Inbound** spine carries a **monochrome coverage heatmap** — **bright = not-yet-seen, dim = seen**; **Outbound** spine is redefined as **time-to-expiry** (bright = soonest to relay TTL). **"Seen"** is set at **≥50% in viewport for ~400ms continuous dwell** (not any-pixel, not scroll-stop-only); opening the single-photo loupe counts as seen immediately; per-photo, travels across zoom (thresholds tunable). The heatmap is a **projection of per-photo read-state**, never a positional/region fill: "read" is a property of the **photo** (per-photo, per-recipient, durable, **local**), so read-state **travels with the photo** when it moves and the spine is recomputed. **Read flag carries across a Decision-B re-publish** — the corrected version is the same photo, delivering **silently into the same feed slot**; predecessor identity rides **inside the group-key-sealed payload** (no new server-visible/"lineage" field), resolved on-device. The read flag never leaves the device and is never a read-receipt. **Caught-up** is computed over the **visible** set (active side ∩ on-pills); when caught-up-in-view with unseen under hidden Clicks/the other side, show honest "All caught up here — N more under hidden Clicks." Gamify closure, never engagement (no streaks, no daily nudges). |
 | Stream screen (navigation + browsing) | The Stream is a **top-level surface, a peer to the camera** — Stream on the left, camera on the right — crossed by an **edge handle**. It is a **vertical scrolling feed of the actual photos** (not a grid of small thumbnails by default): **newest at top, scroll down = older**, like a news feed. Gestures: **vertical drag = scroll**, **pinch = zoom level**, **horizontal = cross to the camera** (the vertical scroll axis frees horizontal for crossing — resolves the old edge-handle/full-swipe collision). **Pinch out** climbs a **time-bucket aggregation ladder**: feed → ~5-min "moments" (side by side earliest-left→latest-right, "+N" overflow, time-range+count label) → ~30-min "sessions" (smaller thumbs) → by-day (tiny thumbs); bucket sizes are tunable. **Pinch/tap in** opens a **single-photo loupe** (inspect before Download, parity with the Light Table). As thumbs shrink the **left spine takes over navigation** (time labels, scrub across days). **New arrivals are anchor-preserving** — a fresh row + bright band at the top, viewport never moves, at every zoom. Browsing is **one merged feed** across all subscribed Clicks with **per-Click filter pills** as a pure display filter (tap to show/hide; pill set = your subscribed Clicks; a multi-Click photo shows once; "+N" overflow). The Stream holds **both directions** with a top-level **Outbound \| Inbound** toggle (pills filter within the chosen side); your own published photos appear **once under Outbound**, never echoed as inbound. Per-photo actions are the **on-screen Action toolbar (FloatingToolPill)** with tools visible — **not** a dots/ellipsis menu, **not** a tap-in sheet: a **single tap selects** (binds the pill, does **not** open; loupe is a separate press/pinch-in); **Download** (two-tap arm-confirm; crosses the iCloud-leak boundary) for anyone, **Retract** (two-tap arm-confirm) **outbound-only**; **long-press → multi-select** with a **bulk Download** firing the **same loud confirm** as the table's save-all (no bulk Retract). A **Downloaded photo carries a durable local "Downloaded" glyph** (on-device only, never a server signal/receipt). Receive-scope (Off / Just-mine / Everything) is a durable parameter of the **Click subscription**, set on the Click's surface — explicitly **not** the browse pills; the non-entitled **waiting count** is computed **after** receive-scope + sharing-off blur (the honest "would reach you" number; Off shows 0/no pill). |
 | Group-key rotation | On rotation, every unshredded stream photo is re-locked for the remaining members (Decision A) — a membership change never silently empties a waiting gallery. The leaver loses access immediately; new members get no pre-join backlog. |

@@ -15,6 +15,12 @@
      The single red accent is reserved EXCLUSIVELY for Shred.
      Everything else is neutral; "armed" is shown by a bright
      WHITE outline, never by colour.
+
+     Each Click band is a FLOWING RIVER: a published glyph drifts
+     across the band and off the (downstream) edge over its visible
+     span. Position along the band = how long ago it was published.
+     The "rolling last-24h band list" framing is replaced by this
+     flowing-river render (same window, rendered as motion).
      ============================================================ */
 
   :root {
@@ -253,7 +259,32 @@
     content:"\21BA"; position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
     font-size:13px; color:#fff; opacity:0; background: rgba(0,0,0,0.5); border-radius:6px; transition:.12s;
   }
-  .band .glyph:hover::after { opacity:1; }     /* hover = "drag me out to Retract" */
+  .band .glyph:hover::after { opacity:1; }     /* hover = "catch me on the flow to Retract" */
+
+  /* the flowing river: published glyphs drift across the band toward the trailing (downstream) edge,
+     fading as they reach it — a light hint of the flow, not a full physics sim. The band's overflow
+     is hidden, so a glyph that reaches the edge visually flows off. Staggered per glyph so they read
+     as a current. (Honest hint only — the real surface paces this to the retention window.) */
+  .band.flowing .deposits { flex-direction: row-reverse; }   /* newest enters upstream (right), drifts left toward the Stream */
+  @keyframes drift {
+    0%   { transform: translateX(0);     opacity: 1; }
+    82%  { opacity: 1; }
+    100% { transform: translateX(-150px); opacity: 0; }
+  }
+  .band.flowing .glyph {
+    animation: drift 9s linear infinite;
+  }
+  .band.flowing .glyph:nth-child(2) { animation-delay: -3s; }
+  .band.flowing .glyph:nth-child(3) { animation-delay: -6s; }
+  .band.flowing .glyph:nth-child(4) { animation-delay: -7.5s; }
+  /* a faint directional cue: an arrow toward where the Stream lives (downstream / left edge) */
+  .band.flowing::after {
+    content:""; position:absolute; left:0; top:0; bottom:0; width:34px; z-index:2; pointer-events:none;
+    background: linear-gradient(90deg, rgba(0,0,0,0.45), transparent);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .band.flowing .glyph { animation: none; }   /* respect reduced-motion: glyphs rest in place */
+  }
   .band .dot {
     position:absolute; right:9px; top:9px; width:8px; height:8px; border-radius:50%;
     border:1.5px solid var(--ink-faint); background:transparent;
@@ -421,7 +452,9 @@
     you <b>deal with</b> each capture — you publish it down into one or more bands, or shred it up. Destinations
     are horizontal <b>bands</b> along the bottom: this photo's contributing <b>Click(s)</b> plus a <b>My Photos</b>
     band (saving to Apple Photos — there is no separate Download action here). One downward flick of the photo
-    publishes it to every armed band at once, instantly into the recipients' Stream. Verbs:
+    publishes it to every armed band at once, instantly into the recipients' Stream. Each Click band is a little
+    <b>flowing river</b>: a published photo's glyph drifts across the band and off the edge over its visible span,
+    heading "downstream" toward the Stream — its position is how long ago you published it. Verbs:
     <b>Publish / Retract / Shred</b> (Download is the verb on the receive side).
   </p>
   <p class="meta">
@@ -450,7 +483,7 @@
     <div class="cap">
       <div class="n">Frame 1</div>
       <h2>Resting table — loupe-centric</h2>
-      <p>One large photo at fit; neighbours peek at the edges (page sideways). Destination bands sit along the bottom. Each band shows a rolling last-24-hours view of what you recently published to that stream.</p>
+      <p>One large photo at fit; neighbours peek at the edges (page sideways). Destination bands sit along the bottom. Each band is a flowing river: published glyphs drift across it and off the edge, downstream toward the Stream.</p>
     </div>
     <div class="phone">
       <div class="notch"></div>
@@ -472,15 +505,15 @@
 
       <!-- destination bands: this photo's contributing Clicks + My Photos -->
       <div class="bands">
-        <div class="hdr"><span>Streams</span><span>tap to arm · flick to publish</span></div>
-        <div class="band armed">
+        <div class="hdr"><span>Streams</span><span>flowing downstream → · flick to publish</span></div>
+        <div class="band armed flowing">
           <div class="name">Family <small>most coverage</small></div>
           <div class="deposits">
             <div class="glyph"></div><div class="glyph"></div><div class="glyph"></div>
           </div>
           <div class="dot"></div>
         </div>
-        <div class="band valid">
+        <div class="band valid flowing">
           <div class="name">Class 3B <small>2 shared</small></div>
           <div class="deposits"><div class="glyph"></div><div class="glyph"></div></div>
           <div class="dot"></div>
@@ -497,13 +530,16 @@
       your captures; neighbours peek at the edges. The Light Table is where you <b>deal with</b> each capture:
       you deal with a photo by <b>publishing</b> it down into one or more bands, or <b>shredding</b> it up.
       Un-published captures simply sit here on the normal pocket leash until you deal with them — they are
-      <b>not</b> on a 24-hour clock. Publishing does <b>not</b> remove a photo; only <b>Shred</b> removes the
+      <b>not</b> on any flow. Publishing does <b>not</b> remove a photo; only <b>Shred</b> removes the
       local copy. The <b>bands</b> along the bottom are the destinations: this photo's <b>contributing Clicks</b>
       (the recognition-context Clicks in its provenance stamp) plus a <b>My Photos</b> band (which saves to
       Apple Photos — that is what "download" means on this surface; there is no separate Download action here).
-      The small <b>glyphs</b> inside each band are a <b>rolling last-24-hours view</b> of the photos you
-      recently published to that stream — a recent-outbound preview. A photo dropping out of that 24h band-view
-      <b>never</b> leaves the Stream until its retention ends; the 24h is purely the band's display window.
+      Each Click band is a little <b>flowing river</b>: the small <b>glyphs</b> inside it are photos you recently
+      published, and each one <b>drifts across the band and off the edge</b> over its visible span — heading
+      "downstream" toward where the Stream lives. A glyph's <b>position</b> is how long ago you published it.
+      A glyph flowing off the edge <b>never</b> leaves the Stream until its retention ends; the flow is purely
+      the band's render of recently-published photos, not a clock on your captures. (This replaces the earlier
+      "rolling last-24-hours view, then drops out" framing — same window, rendered as motion.)
     </div>
   </section>
 
@@ -736,8 +772,8 @@
   <section class="frame">
     <div class="cap">
       <div class="n">Frame 6</div>
-      <h2>Retract — pull a glyph back out of its band</h2>
-      <p>The glyph sitting in a band <b>is</b> the published copy. Drag it out of the band to retract that publish. <span class="tap-cue">Tap a glyph to retract it.</span></p>
+      <h2>Retract — two forms: catch it on the flow, or pull it back later</h2>
+      <p>The glyph drifting on a band <b>is</b> the published copy. <b>Fast recall:</b> grab a still-drifting glyph and drag it back onto the table ("catch it before it slips off"). <b>Durable recall:</b> once it has flowed off the edge, Retract it from the Stream's Outbound side. <span class="tap-cue">Tap a glyph to retract it.</span></p>
     </div>
     <div class="phone">
       <div class="notch"></div>
@@ -752,7 +788,7 @@
       </div>
 
       <div class="bands" id="bands5">
-        <div class="hdr"><span>Streams</span><span>drag a glyph out = Retract</span></div>
+        <div class="hdr"><span>Streams</span><span>catch a drifting glyph = Retract</span></div>
         <div class="band valid armed">
           <div class="name">Family</div>
           <div class="deposits"><div class="glyph" onclick="retractGlyph(this)"></div></div>
@@ -771,15 +807,20 @@
       </div>
     </div>
     <div class="ann">
-      <b>Retract = pull a glyph back out of its band.</b> The glyph in the band <b>is</b> the published copy;
-      dragging it out retracts that publish. Retract is the <b>safe</b> direction — it removes access — so it
-      needs no heavy two-tap arm-confirm; a deliberate grab of the small glyph suffices, kept distinct from
-      the whole-photo publish flick. Retract reaches every copy still on the stream within seconds, but it is
-      <b>forward-only once a copy has been saved to Apple Photos</b> (the faint My Photos glyph is already out
-      of reach — said plainly: we stop serving and pull back un-saved copies, but a copy someone already saved
-      we can't reach). <b>Retract is distinct from Shred:</b> Shred deletes <b>only the local pocket copy</b>
-      and does <b>not</b> recall published copies — Retract is what recalls. Shredding your last local copy does
-      not orphan your publishes; you can still Retract them from the Stream's Outbound side.
+      <b>Retract comes in two forms, fast and slow.</b> The glyph drifting on a band <b>is</b> the published
+      copy. <b>The fast catch:</b> while a glyph is still drifting, <b>grab it and drag it back onto the Light
+      Table</b> — the literal inverse of the publish flick, "catch it before it slips off." <b>The durable
+      recall:</b> once a glyph has <b>flowed off the band's edge</b> the photo is <b>not</b> gone (still on the
+      Stream until retention ends) — you Retract it for the rest of the window from the <b>Stream's Outbound
+      side</b>. The band is "catch it now"; the Stream is "pull it back later." Both are the <b>same Retract</b>
+      reaching the same copies. Retract is the <b>safe</b> direction — it removes access — so the band catch
+      needs no heavy two-tap arm-confirm; a deliberate grab suffices, kept distinct from the publish flick (the
+      Stream-side Retract uses the standard two-tap arm-confirm). Retract reaches every copy still on the stream
+      within seconds, but it is <b>forward-only once a copy has been saved to Apple Photos</b> (the faint My
+      Photos glyph is already out of reach — we stop serving and pull back un-saved copies, but a copy someone
+      already saved we can't reach). <b>Retract is distinct from Shred:</b> Shred deletes <b>only the local
+      pocket copy</b> and does <b>not</b> recall published copies — Retract is what recalls. Shredding your last
+      local copy does not orphan your publishes; you can still Retract them from the Stream's Outbound side.
     </div>
   </section>
 
@@ -919,8 +960,8 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h11a6 6 0 0 1 0 12H8"/><path d="M3 8l4-4M3 8l4 4"/></svg>
         </div>
         <div class="tx">
-          <h4>Drag a glyph out &mdash; Retract</h4>
-          <p>The glyph in a band is the published copy; drag it out to retract that publish. Reaches every copy still on the stream within seconds; forward-only once saved to Apple Photos. The safe direction — no heavy confirm. Distinct from Shred (which only deletes the local copy).</p>
+          <h4>Catch a drifting glyph &mdash; Retract (fast)</h4>
+          <p>The glyph drifting on a band is the published copy; grab it back onto the table to retract that publish ("catch it before it slips off"). Once it has flowed off the edge, the durable recall is the Stream's Outbound Retract. Reaches every copy still on the stream within seconds; forward-only once saved to Apple Photos. The safe direction — the band catch needs no heavy confirm. Distinct from Shred (which only deletes the local copy).</p>
         </div>
       </div>
     </div>
@@ -931,8 +972,9 @@
     <b>Receive surface (the Stream) &mdash; see the sibling mockup.</b> The Stream is a vertical scrolling
     feed of received and published photos, mocked in <code>streaming-stream-screen.html</code>. It carries
     <b>both directions</b> behind a top-level <b>Outbound | Inbound</b> toggle, and <b>Download</b> (save a
-    received photo to Apple Photos) is the verb there. Here on the publish surface, the <b>bands</b> are the
-    rolling outbound preview; the Stream is where you read what others have published to you.
+    received photo to Apple Photos) is the verb there. Here on the publish surface, the <b>bands</b> are
+    flowing rivers of your recent publishes, drifting downstream toward the Stream; the Stream is where the
+    durable <b>Retract</b> lives ("pull it back later") and where you read what others have published to you.
   </div>
 
 </div>
