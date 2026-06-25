@@ -1,0 +1,245 @@
+import SwiftUI
+import Combine
+
+// MARK: - StreamViewModel — all receive-side Stream logic (no business logic in the view)
+//
+// Owns: the merged inbound/outbound feed, the per-Click display filter pills, the pinch zoom-out
+// ladder (feed → 5-min → 30-min → day), per-photo seen-state (via the local-only `ReadStateStore`),
+// the coverage-heatmap projection, anchor-preserving new arrivals, and Download / Retract through the
+// relay seam. Talks to the relay ONLY through `StreamRelayApiClient`; reads/writes seen+downloaded
+// ONLY through `ReadStateStoring` (never the relay — that would be a read-receipt).
+
+enum StreamZoom: Int, CaseIterable, Sendable {
+    case feed = 0, fiveMin = 1, thirtyMin = 2, day = 3
+    var label: String {
+        switch self {
+        case .feed: return "Feed"
+        case .fiveMin: return "5-min"
+        case .thirtyMin: return "30-min"
+        case .day: return "Day"
+        }
+    }
+    /// Seconds per time bucket (0 = the feed level, no bucketing).
+    var bucketSeconds: TimeInterval {
+        switch self {
+        case .feed: return 0
+        case .fiveMin: return 5 * 60
+        case .thirtyMin: return 30 * 60
+        case .day: return 24 * 3600
+        }
+    }
+}
+
+@MainActor
+final class StreamViewModel: ObservableObject {
+
+    private let api: MockStreamRelayApiClient
+    let readState: ReadStateStore
+
+    @Published private(set) var clicks: [StreamClick] = []
+    /// The raw entries for the current side, newest-first (the relay's delivered set).
+    @Published private(set) var entries: [StreamEntry] = []
+
+    @Published var side: StreamSide = .inbound { didSet { if oldValue != side { Task { await reload() } } } }
+    @Published var zoom: StreamZoom = .feed
+    /// Clicks whose pills are OFF (a pure display filter — never changes what is received).
+    @Published var hiddenClicks: Set<ClickID> = []
+    @Published var selectedID: BlobID?
+    @Published var status: String?
+    /// `true` when the inbound side is entitlement-gated (a lapsed member) — show a count-only state.
+    @Published private(set) var entitlementGated: Bool = false
+    @Published private(set) var waitingCount: Int = 0
+
+    private var flashTask: Task<Void, Never>?
+    private var cancellables: Set<AnyCancellable> = []
+
+    init(api: MockStreamRelayApiClient, readState: ReadStateStore) {
+        self.api = api
+        self.readState = readState
+        // Re-derive the heatmap whenever a read flag flips.
+        readState.objectWillChangePublisher
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+    }
+
+    func load() async {
+        clicks = (try? await api.subscribedClicks()) ?? []
+        await reload()
+    }
+
+    func reload() async {
+        let raw = (try? await api.listAllStreams(side: side)) ?? []
+        entries = raw
+        if side == .inbound {
+            // Surface the entitlement-gated count-only state when every Click came back gated.
+            let pages = await gatedProbe()
+            entitlementGated = pages.gated
+            waitingCount = pages.count
+        } else {
+            entitlementGated = false
+            waitingCount = entries.count
+        }
+        // Reconcile local seen flags onto the in-memory entries (so the spine reads them).
+        for i in entries.indices {
+            entries[i].seen = readState.isSeen(entries[i].id)
+            entries[i].downloaded = readState.isDownloaded(entries[i].id)
+        }
+    }
+
+    private func gatedProbe() async -> (gated: Bool, count: Int) {
+        var anyEntries = false
+        var count = 0
+        for c in clicks {
+            if let page = try? await api.listStream(clickID: c.id, side: .inbound, cursor: nil) {
+                if !page.entries.isEmpty { anyEntries = true }
+                if page.entitlementGated { count += page.waitingCount }
+            }
+        }
+        return (!anyEntries && count > 0, count)
+    }
+
+    // MARK: Display-filtered visible set (the pills + the active side)
+
+    var visible: [StreamEntry] {
+        entries
+            .filter { !hiddenClicks.contains($0.clickID) }
+            .sorted { $0.uploadedAt > $1.uploadedAt }
+    }
+
+    var unseenVisibleCount: Int { visible.filter { !readState.isSeen($0.id) }.count }
+
+    /// "All caught up here — N more under hidden Clicks" honesty (data-model §9.2 / streaming §15.3).
+    var hiddenUnseenCount: Int {
+        entries.filter { hiddenClicks.contains($0.clickID) && !readState.isSeen($0.id) }.count
+    }
+
+    // MARK: Filters / selection / seen
+
+    func toggleHidden(_ click: ClickID) {
+        if hiddenClicks.contains(click) { hiddenClicks.remove(click) } else { hiddenClicks.insert(click) }
+    }
+
+    func isHidden(_ click: ClickID) -> Bool { hiddenClicks.contains(click) }
+
+    func select(_ id: BlobID) {
+        selectedID = id
+        markSeen(id)
+        Haptics.tap()
+    }
+
+    /// Mark a photo seen — the dwell rule (≥50% in viewport for ~400ms) or an open. Idempotent, local.
+    func markSeen(_ id: BlobID) {
+        readState.markSeen(id)
+        if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].seen = true }
+    }
+
+    func selectedEntry() -> StreamEntry? { entries.first { $0.id == selectedID } }
+
+    func clickName(_ id: ClickID) -> String { api.clickName(id) }
+
+    // MARK: Zoom ladder
+
+    func stepZoom(inward: Bool) {
+        let next = zoom.rawValue + (inward ? -1 : 1)
+        guard let z = StreamZoom(rawValue: max(0, min(3, next))), z != zoom else { return }
+        withAnimation(.easeInOut(duration: 0.22)) { zoom = z }
+        flash(z == .feed ? "Feed — the actual photos" : "Zoomed out · grouped by \(z.label)")
+        Haptics.tap()
+    }
+
+    func setZoom(_ z: StreamZoom) {
+        guard z != zoom else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { zoom = z }
+    }
+
+    /// The clustered groups for a zoomed-out level: bucket key → entries (earliest-left within a bucket).
+    func clusters() -> [(key: Int, entries: [StreamEntry])] {
+        let secs = zoom.bucketSeconds
+        guard secs > 0 else { return [] }
+        let grouped = Dictionary(grouping: visible) { Int($0.uploadedAt.timeIntervalSince1970 / secs) }
+        return grouped.keys.sorted(by: >).map { k in
+            (k, (grouped[k] ?? []).sorted { $0.uploadedAt < $1.uploadedAt })
+        }
+    }
+
+    // MARK: Actions (Download / Retract) through the relay seam
+
+    func download(_ id: BlobID) {
+        Task {
+            do {
+                _ = try await api.fetchStreamBlobCiphertext(blobID: id)
+                readState.markDownloaded(id)
+                if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].downloaded = true }
+                flash("Downloaded to Photos")
+                Haptics.keepLanded()
+            } catch StreamRelayError.noEntitlement {
+                flash("Subscribe to download — you can only see a waiting count")
+                Haptics.cutTear()
+            } catch {
+                flash("Download failed")
+                Haptics.cutTear()
+            }
+        }
+    }
+
+    func retract(_ id: BlobID) {
+        guard let entry = entries.first(where: { $0.id == id }), entry.side == .outbound else {
+            flash("Retract is outbound-only")
+            return
+        }
+        Task {
+            do {
+                try await api.retractStreamBlob(blobID: id, expectedVersion: entry.version)
+                entries.removeAll { $0.id == id }
+                if selectedID == id { selectedID = nil }
+                readState.purgeSeen(id)
+                flash("Retracted your \(clickName(entry.clickID)) photo")
+                Haptics.tap()
+            } catch StreamRelayError.versionConflict {
+                await reload()
+                flash("That photo changed — re-checked, try again")
+                Haptics.cutTear()
+            } catch {
+                flash("Retract failed")
+                Haptics.cutTear()
+            }
+        }
+    }
+
+    // MARK: New arrival (anchor-preserving — the view keeps its scroll position)
+
+    func injectArrival() {
+        let entry = api.injectArrival()
+        Task {
+            await reload()
+            side = .inbound
+            flash("New \(clickName(entry.clickID)) photo — top of the feed, unseen")
+        }
+    }
+
+    func flash(_ text: String) {
+        status = text
+        flashTask?.cancel()
+        flashTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            await MainActor.run { self?.status = nil }
+        }
+    }
+
+    // MARK: Formatting
+
+    static func fmt(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "h:mma"
+        f.amSymbol = "am"; f.pmSymbol = "pm"
+        return f.string(from: d).lowercased()
+    }
+
+    static func dayLabel(_ d: Date, now: Date = Date()) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(d) { return "Today" }
+        if cal.isDateInYesterday(d) { return "Yesterday" }
+        let f = DateFormatter(); f.dateFormat = "EEE d MMM"
+        return f.string(from: d)
+    }
+}

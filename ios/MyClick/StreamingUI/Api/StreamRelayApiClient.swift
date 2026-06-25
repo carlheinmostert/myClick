@@ -1,0 +1,134 @@
+import Foundation
+
+// MARK: - StreamRelayApiClient — the swappable relay seam
+//
+// This protocol is the single boundary between the Streaming UI (views + view-models) and the
+// streaming relay. Its methods mirror the planned RPC surface in docs/data-model.md §7.10 (Family 9)
+// one-for-one, so the day the backend lands those `SECURITY DEFINER` RPCs we write ONE conforming
+// client (a `SupabaseStreamRelayApiClient` wrapping `supabase.rpc(...)`, the same way ApiClient.swift
+// wraps the v1 RPCs) and swap it in — with NO view changes.
+//
+// What the protocol does NOT expose, deliberately:
+//   - No keys, no group-key versions, no wrapped blob keys, no face-region ciphertext. Those are the
+//     protocol-port `[P]` layer's concern (PROTOCOL.md §11); the relay is blind and the view layer
+//     never holds a key. Where the real RPC takes `wrapped_blob_key` / `face_regions_ciphertext` /
+//     `storage_path`, the conforming client seals/builds those internally before the call.
+//   - No `seen` RPC. Per-photo read state is local-only (`StreamBlobRead`, data-model §9.2) and lives
+//     on the device; it is read/written through `ReadStateStore`, never through this relay seam.
+//
+// Every method is `async throws`. The mock fulfils them from in-memory data; failures are surfaced as
+// `StreamRelayError` so the UI can fail loud (CLAUDE.md "no silent fallbacks").
+//
+// `@MainActor` because the mock mutates `@Published` state the views observe; a real networked client
+// would hop off-main internally and is free to be an actor — conformance only requires the method
+// shapes, not the isolation.
+
+@MainActor
+public protocol StreamRelayApiClient: AnyObject {
+
+    // MARK: Publish side (the Light Table)
+
+    /// `publish_stream_blob` — publish one shared-copy blob into ONE Click. Mirrors the RPC args
+    /// `(click_id, expected_group_key_version_id, storage_path, wrapped_blob_key,
+    /// face_regions_ciphertext, subject_person_ids[], consent_epoch, publish_batch_id)`; the conforming
+    /// client seals the ciphertext + builds the wraps internally, so the UI passes only the capture and
+    /// the target. `publishBatchID` is the per-flick idempotency key (one id for a multi-Click flick),
+    /// so a retry of a multi-Click dispatch re-drives the same batch with no duplicates (PROTOCOL.md
+    /// §11.14). Returns the minted blob (id + expiry + version) so the band can pace its glyph drift.
+    /// `is_member` + `can_capture`-gated. Throws `.staleGroupKeyVersion` if wrapped under a superseded key.
+    func publishStreamBlob(capture: StreamCapture, into click: ClickID, publishBatchID: UUID) async throws -> PublishedBlob
+
+    /// `retract_stream_blob` — stop serving a published blob and crypto-shred it, anywhere in the
+    /// retention window. The CAS handle is `(version, state)`: pass the version you last saw; on a
+    /// `.versionConflict` re-read and retry (PROTOCOL.md §11.9). This is the ONLY operation that recalls
+    /// a published copy (Shred is a separate local-only act). `uploaded_by`-gated.
+    func retractStreamBlob(blobID: BlobID, expectedVersion: Int) async throws
+
+    /// `admin_retract_stream_blob` — the administrative shred-only retract for moderation. Same CAS
+    /// effect as `retractStreamBlob`, but `is_admin`-gated and shred-only — never a supersede/re-publish
+    /// (an admin may remove an orphaned/abusive blob but never rewrite its pixels). Covers the
+    /// orphaned-publisher case (publisher has left the Click).
+    func adminRetractStreamBlob(blobID: BlobID, expectedVersion: Int) async throws
+
+    /// `republish_stream_blob` — the CORRECT (restoration) half of a withdrawal. A guardian's device,
+    /// having fetched the denied blob via `fetchForReblur` and re-blurred the withdrawn child against the
+    /// known group-key-sealed region, uploads a corrected SUCCESSOR stamped with the current
+    /// `consent_epoch`, in one CAS that also supersedes the predecessor. The successor inherits the
+    /// predecessor's `expires_at` (never a fresh TTL). `is_guardian`-of-a-subject-gated (not
+    /// `uploaded_by`). `oldBlobID` is a transient arg that drives the predecessor's shred — no
+    /// server-visible lineage column.
+    func republishStreamBlob(oldBlobID: BlobID, correctedFrom capture: StreamCapture, expectedVersion: Int) async throws -> PublishedBlob
+
+    // MARK: Receive side (the Stream)
+
+    /// `list_stream` — the recipient's paged read for one Click, gated by the five-clause delivery gate
+    /// (membership, entitlement, receive-scope, `state = live`, standing distribution-revoked). For a
+    /// non-entitled (lapsed) member it returns a `waitingCount` only (no entries) — the honest
+    /// post-scope "photos that would reach you" number, never a teaser. `is_member`-gated.
+    func listStream(clickID: ClickID, side: StreamSide, cursor: String?) async throws -> StreamPage
+
+    /// `fetch_stream_blob_ciphertext` — the gated ciphertext download AND the first-delivery trial
+    /// bootstrap. Returns an opaque ciphertext handle (a CDN URL the protocol-port layer decrypts) iff
+    /// the caller passes all five gate clauses. The first fetch that passes through the latent-trial arm
+    /// stamps the trial open in the same transaction (idempotent). The UI calls this on a Download tap;
+    /// it never decrypts here. `[P]`.
+    func fetchStreamBlobCiphertext(blobID: BlobID) async throws -> StreamBlobCiphertextRef
+
+    /// `fetch_for_reblur` — the ENTITLEMENT-EXEMPT re-blur fetch. Returns a denied blob's ciphertext so
+    /// a withdrawing guardian's device can tighten it, bypassing the entitlement and standing-withdrawal
+    /// clauses. Gated on member ∧ guardian-of-a-subject ∧ the withdrawal's Click. Does NOT stamp the
+    /// trial (a privacy op never starts a paid clock). `[P]`.
+    func fetchForReblur(blobID: BlobID) async throws -> StreamBlobCiphertextRef
+
+    // MARK: Consent / withdrawal
+
+    /// `set_distribution` — a guardian sets the per-child distribution consent on `OptIn.distribute`.
+    /// Affects which recognised children are blurred when a capturing device builds a shared copy.
+    /// `is_guardian`-gated.
+    func setDistribution(personID: PersonID, clickID: ClickID, distribute: Bool) async throws
+
+    /// `withdraw_distribution` — the STOP half of withdrawal: server-side, immediate, unconditional.
+    /// Flips the per-(person, click) distribution-revoked marker (advances the Click epoch), so the
+    /// standing delivery-gate clause denies every in-flight blob of that child whose `consent_epoch`
+    /// predates the flip. Monotone — re-enabling never lowers it. `is_guardian`-gated.
+    func withdrawDistribution(personID: PersonID, clickID: ClickID) async throws
+
+    // MARK: Subscription / scope
+
+    /// `set_receive_scope` — a member sets their per-Click `Membership.receive_scope` (off/mine/all).
+    /// `all` is rejected (`.scopeNotPermitted`) for an ordinary member of an asymmetric school Click
+    /// (the Click-shape gate). Server-visible — the relay routes by it. `is_member`-gated.
+    func setReceiveScope(clickID: ClickID, scope: ReceiveScope) async throws
+
+    /// `sync_stream_subscription` — StoreKit reconcile for the parent receive subscription. Reuses the
+    /// `Subscription` table with a streaming tier and writes the account's `StreamEntitlement`
+    /// (`source = own_subscription`). The app-managed 30-day trial window is NOT set here (it is stamped
+    /// by the first authorized delivery).
+    func syncStreamSubscription(provider: String, externalRef: String, tier: String,
+                                renewsAt: Date?, trialEndsAt: Date?) async throws -> EntitlementStatus
+
+    // MARK: Read-side scaffolding the UI needs (resolved on-device; not relay RPCs)
+
+    /// The Clicks the viewer subscribes to / can publish into, resolved on-device from membership +
+    /// group-key-sealed roster state (the relay never sees a name). Drives the publish bands and the
+    /// stream filter pills. Not a relay RPC — bundled here so the Mock can vend a coherent world; the
+    /// real implementation reads it from the v1 Clicks/roster layer, not from Family 9.
+    func subscribedClicks() async throws -> [StreamClick]
+
+    /// The captures currently on the Light Table awaiting review (the encrypted pocket journal,
+    /// ADR-0006). Not a relay RPC — local pocket state; bundled here for the Mock.
+    func lightTableCaptures() async throws -> [StreamCapture]
+}
+
+/// An opaque handle to a blob's ciphertext — a CDN URL in the real client, decrypted by the
+/// protocol-port layer. The UI never inspects its contents; it exists only so the seam's return type
+/// is honest about what `fetch*` yields (a fetch handle, not plaintext pixels).
+public struct StreamBlobCiphertextRef: Hashable, Sendable {
+    public let blobID: BlobID
+    /// A CDN URL string in the real client; a synthetic marker in the mock.
+    public let ciphertextURL: String
+    public init(blobID: BlobID, ciphertextURL: String) {
+        self.blobID = blobID
+        self.ciphertextURL = ciphertextURL
+    }
+}
