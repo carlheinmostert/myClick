@@ -235,6 +235,12 @@ struct BackendRosterProvider {
         /// premises-gated and the device is outside all their polygons, or location is unavailable.
         /// An honest, distinct state: the place, not a failure. (New.)
         case outOfPremises
+        /// I have premises-gated Clicks AND iOS "Precise Location" is OFF for the app
+        /// (`reducedAccuracy`), so the ~km coarse fix can NEVER land inside a house-sized geofence —
+        /// premises can't be matched at ALL, regardless of where the device actually is. Distinct
+        /// from `.outOfPremises` ("you're at the wrong place") so the banner can tell the user the
+        /// real cause and the fix (turn Precise Location on). (Issue #455.)
+        case preciseLocationOff
         /// The premises read FAILED, so we cannot prove where any entitled Click applies. We CANNOT
         /// distinguish "this Click genuinely has no premises (unrestricted)" from "this Click's
         /// premises failed to load" — so the only safe rule is to treat NONE as applicable (decrypt
@@ -372,12 +378,22 @@ struct BackendRosterProvider {
             : ScopeResolution(applicable: resolved.applicable.filter { !mutedClickIDs.contains($0.clickID) })
 
         guard !scope.applicable.isEmpty else {
-            // I have entitled Clicks, but none apply here. Two honest, distinct states:
+            // I have entitled Clicks, but none apply here. Three honest, distinct states:
             //   * the premises read FAILED ⇒ we can't check the places ⇒ `.premisesUnavailable`;
-            //   * the read succeeded but the place is wrong (all premises-gated + outside, or location
-            //     off) ⇒ `.outOfPremises`.
-            return .empty(premisesReadFailed ? .premisesUnavailable : .outOfPremises,
-                          locationNeeded: locationNeeded)
+            //   * the read succeeded, location IS needed, but iOS "Precise Location" is OFF ⇒ the
+            //     coarse (~km) fix can never match a house-sized geofence regardless of where we
+            //     actually are ⇒ `.preciseLocationOff` (tell the user the real cause + the fix);
+            //   * otherwise the read succeeded but the place is wrong (all premises-gated + outside,
+            //     or no fix yet) ⇒ `.outOfPremises`.
+            let outcome: RosterOutcome
+            if premisesReadFailed {
+                outcome = .premisesUnavailable
+            } else if locationNeeded && location.hasReducedAccuracy {
+                outcome = .preciseLocationOff
+            } else {
+                outcome = .outOfPremises
+            }
+            return .empty(outcome, locationNeeded: locationNeeded)
         }
 
         // (4) Decrypt + union the applicable Clicks. Each decrypt is fail-closed PER CLICK; the

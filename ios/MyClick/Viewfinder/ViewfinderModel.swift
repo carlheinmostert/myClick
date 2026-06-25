@@ -178,7 +178,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Click exists, updates start while the camera is the active recognition surface and stop when it
     /// is not, and the coordinate NEVER leaves the device. Shared with the `backendRoster`, which reads
     /// the same resolver for the point-in-polygon scope test.
-    private let location: LocationResolving
+    // `var`, not `let`: `LocationResolving.onCoordinateUpdate` is a settable requirement (#455), and a
+    // value-type conformer's setter is `mutating`, so the held reference must be assignable. The
+    // production conformer is the reference-type `CoreLocationProvider` (the assignment mutates through
+    // the reference); a value-type test double's setter mutates the stored copy.
+    private var location: LocationResolving
     /// The fail-closed banner copy for the viewfinder, or `nil` when the recognition roster loaded
     /// normally. Set on the main thread by `refreshRoster()` from the provider's outcome: a non-nil
     /// value means recognition is degraded (everyone is obscured) and the viewfinder must say so
@@ -501,6 +505,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // §5.2). Without this, foreground location kept sampling after the camera screen disappeared.
         // Idempotent: a no-op if updates were never started (the all-unrestricted user).
         location.stopUpdating()
+        // Clear the recompute-on-fix edge (#455) so no late fix re-scopes after the camera is gone.
+        location.onCoordinateUpdate = nil
     }
 
     /// Stop foreground location sampling without tearing down the camera session — used on a scene-phase
@@ -509,6 +515,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Idempotent (a no-op if updates were never started).
     func stopLocationUpdates() {
         location.stopUpdating()
+        // Clear the recompute-on-fix edge (#455); the return to `.active` re-arms it via `refreshRoster`.
+        location.onCoordinateUpdate = nil
     }
 
     /// Push a live flip of the burst-suspend lever from the Settings toggle (wave-suspend-detect), so an
@@ -673,6 +681,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // it in. The coordinate never leaves the device.
         location.requestAuthorizationIfNeeded(hasPremisesGatedClick: snapshot.locationNeeded)
         if snapshot.locationNeeded {
+            // The missing edge (#455): wire the location feed BACK to the union so the first fix after
+            // arming re-scopes. On a cold camera open `refreshRoster()` runs while `currentCoordinate()`
+            // is still nil (fail-closed `.outOfPremises`); the fix lands ~1s later, and without this hook
+            // nothing recomputes, so an inside-polygon Click stays "outside the fence." Idempotent: the
+            // provider coalesces fixes, and re-setting the same kind of closure is harmless. No coordinate
+            // value rides through — it is a bare "re-scope now" signal.
+            location.onCoordinateUpdate = { [weak self] in
+                Task { @MainActor in await self?.refreshRoster() }
+            }
             location.startUpdating()
         }
         // The contributing-Clicks chip (spec §7.1): report exactly the Clicks live in the roster now.
@@ -724,6 +741,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         case .signedOut:      return "Sign in to recognise your Clicks — everyone's blurred until then."
         case .noCaptureClick: return "You're not in a Click you can shoot under yet — everyone's blurred."
         case .outOfPremises:  return "Your Clicks only recognise at their places — everyone's blurred here."
+        case .preciseLocationOff: return "Precise Location is off, so myClick can't tell which of your places you're in — everyone's blurred. Turn it on in Settings."
         case .premisesUnavailable: return "Can't check your places right now — everyone's blurred to be safe."
         case .decryptFailed:  return "Can't reach your Clicks right now — everyone's blurred to be safe."
         case .emptyRoster:    return "No one's in your Clicks yet — everyone's blurred."
@@ -815,6 +833,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
             return NudgeState(
                 style: .banner,
                 message: "Your Clicks only recognise at their places — everyone's blurred here.",
+                cta: nil)
+        case .preciseLocationOff:
+            // A DURABLE state with a fix the user makes in iOS Settings (not in-app): with Precise
+            // Location off, the coarse fix can't match a house-sized geofence at all. A thin banner
+            // (like the other place-bound outcomes) — honest about the real cause and the fix, no
+            // in-app button since the toggle lives in Settings.
+            return NudgeState(
+                style: .banner,
+                message: "Precise Location is off, so myClick can't tell which of your places you're in — everyone's blurred. Turn it on in Settings.",
                 cta: nil)
         case .premisesUnavailable:
             // A TRANSIENT fault like decryptFailed: the premises read failed, so we can't check where
