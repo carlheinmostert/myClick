@@ -11,6 +11,46 @@
 -- Person:   __ui_demo__ child (the account guards it)              (id dde0…00b1)
 -- Membership: active, can_capture, is_admin, receive_scope='mine'
 --
+-- ====================================================================================
+-- LIVE-CRYPTO PROVISIONING GAP (read before trying the live seal/open round-trip)
+-- ====================================================================================
+-- This SEED provisions the CONTROL PLANE only — it is sufficient to verify sign-in,
+-- list_stream, the publish/deliver gates, and to render the live Publish/Stream surfaces
+-- on the .dev sim against the real Click. It is NOT sufficient for the live DEVICE-CRYPTO
+-- round-trip (seal on publish → decrypt on receive), because the byte plane needs the
+-- Click GROUP KEY actually DISTRIBUTED to the publishing account's DEVICE identity:
+--
+--   StreamCrypto.seal → CryptoCore.heldGroupKeyVersion(forClick:) reads public.group_key_wrap
+--   and ECDH-unwraps it with the account's PRIVATE identity key (held only in that device's
+--   keychain). As of this seed there are ZERO group_key_wrap rows for GKV dde0…00a1, so
+--   heldGroupKeyVersion returns nil and seal throws notAMemberOrNoGroupKey (fail-LOUD, correct).
+--
+-- WHY THIS CAN'T BE FIXED IN SQL: a group_key_wrap is an ECDH blob encrypted TO the account's
+-- published identity_public_key (dde0…0001 already has one set, from some earlier device run).
+-- Minting a valid wrap requires the matching PRIVATE key, which lives in that device's keychain,
+-- not in Postgres — so the distribution must be produced ON-DEVICE by GroupKeyService, not seeded.
+--
+-- HOW TO CLOSE THE GAP (two-user rig, on a real device or a keychain-capable run):
+--   1. Sign the .dev app in as __ui_demo__@myclick.dev so CryptoCore.bootstrap() establishes
+--      THIS run's identity keypair. IMPORTANT: if account dde0…0001 already carries an
+--      identity_public_key from a prior device, this run's freshly-minted private key will NOT
+--      match it. Either (a) run from the ORIGINAL device that published that key, or (b) clear
+--      account.identity_public_key for dde0…0001 first and let this run re-publish (publish is
+--      publish-if-absent), so the published key matches the private key this run holds.
+--   2. Create + distribute group-key v1 to the account's CURRENT identity via the app's
+--      GroupKeyService.createAndDistribute(clickID dde0…00c1, members:[(dde0…0001, its pubkey)]),
+--      writing the group_key_wrap row under GKV dde0…00a1 (or a fresh GKV — then pass that id as
+--      -StreamingLiveGroupKeyVersionID). This is the SAME flow the Clicks opt-in path uses; it is
+--      what the in-test GroupKeyService double does in StreamCryptoTests (which is why the crypto
+--      is proven deterministically even though the live wrap is absent here).
+--   3. Re-launch the .dev sim/device with -StreamingLive -StreamingLiveRealPocket + the demo ids
+--      (see StreamingUIRig.swift header), Publish the seeded reviewed photo, then open the Stream:
+--      the publisher holds the group key, so its own outbound blob decrypts and renders.
+--
+-- NOTE the sim cannot drive the flick-to-publish DragGesture (synthetic swipes emit no
+-- intermediate move events; documented gotcha) — the publish gesture is device-only-verifiable,
+-- or trigger the publish via a launch-arg probe.
+--
 -- ============================== SEED ==============================
 -- (run once; idempotent on ids)
 
