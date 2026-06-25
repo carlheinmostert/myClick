@@ -77,6 +77,33 @@ extension View {
     }
 }
 
+private struct CardSurfaceOpacityKey: EnvironmentKey {
+    /// Full opacity by default — the shipped card appearance — so a card screen mounted in a visual rig /
+    /// SwiftUI preview that did NOT inject the user's setting renders unchanged rather than transparent.
+    static let defaultValue: Double = AppSettings.cardOpacityDefault
+}
+
+extension EnvironmentValues {
+    /// The opacity the dark-glass card surface (`translucentCardList`) should render at — the user's
+    /// "Card transparency" setting, expressed as an opacity (1.0 = unchanged, lower = more see-through).
+    /// Carried as a plain environment `Double` (not a trapping `@EnvironmentObject`) so screens shown
+    /// outside an `AppSettings`-injecting host stay crash-safe and simply use the full-opacity default.
+    var cardSurfaceOpacity: Double {
+        get { self[CardSurfaceOpacityKey.self] }
+        set { self[CardSurfaceOpacityKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// Drive the dark-glass card surface opacity from the user's setting. Applied once at the
+    /// navigation-stack root (and on the hub sheet) from `AppSettings.cardOpacity`, exactly like
+    /// `liveFrameStore` is injected. Because the root observes `AppSettings`, dragging the Settings
+    /// slider re-pushes this value and every `translucentCardList()` below re-renders live.
+    func cardSurfaceOpacity(_ opacity: Double) -> some View {
+        environment(\.cardSurfaceOpacity, opacity)
+    }
+}
+
 extension View {
     /// The app's standard DARK-GLASS CARD surface for a `List` / `Form`, so Settings, Clicks, the roster,
     /// premises and the hub read as the same frosted glass the Light Table floats over its photo film —
@@ -128,6 +155,12 @@ private struct TranslucentCardListModifier: ViewModifier {
     /// in a rig/preview with no store injected still renders (black + sheen fallback) rather than trapping.
     @Environment(\.liveFrameStore) private var liveFrames: LiveFrameStore?
 
+    /// The user's card-surface opacity (the "Card transparency" setting), read from the environment. A
+    /// plain `Double` defaulting to full opacity, so a rig/preview with no setting injected renders the
+    /// shipped appearance. Multiplies the glass plate's opacity below — only its translucency changes,
+    /// never the blur/frost itself.
+    @Environment(\.cardSurfaceOpacity) private var cardOpacity: Double
+
     func body(content: Content) -> some View {
         content
             .scrollContentBackground(.hidden)
@@ -157,6 +190,13 @@ private struct TranslucentCardListModifier: ViewModifier {
                     )
                     // Soft elevation so the frosted card floats above the frosted-camera backdrop.
                     .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 4)
+                    // The user's "Card transparency" setting (default 1.0 = unchanged). Fading the whole
+                    // glass plate — material, white sheen, rim and shadow together — lets more of the
+                    // frosted backdrop show THROUGH the card without touching the blur/frost design. The
+                    // floor in `AppSettings.cardOpacityRange` keeps it readable; clamp here too so an
+                    // out-of-range environment value can never drive the plate fully transparent.
+                    .opacity(min(max(cardOpacity, AppSettings.cardOpacityRange.lowerBound),
+                                 AppSettings.cardOpacityRange.upperBound))
                     .padding(.vertical, 2)
                     .padding(.horizontal, 1)
             )
