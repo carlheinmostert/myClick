@@ -1,218 +1,166 @@
-# myClick Streaming — UI build status
+# myClick Streaming — UI ↔ live-staging integration status
 
 ## Table of contents
 
 1. [What this is](#what-this-is)
 2. [Build + run state](#build--run-state)
-3. [How to launch on the iPhone 17 Pro simulator](#how-to-launch-on-the-iphone-17-pro-simulator)
-4. [What is production-ready](#what-is-production-ready)
-5. [What is mocked](#what-is-mocked)
-6. [The api-client seam and how it maps to the RPCs](#the-api-client-seam-and-how-it-maps-to-the-rpcs)
-7. [Gestures — what was verified](#gestures--what-was-verified)
-8. [Screenshots](#screenshots)
-9. [Known gaps / follow-ups](#known-gaps--follow-ups)
+3. [What is wired LIVE vs MOCK vs STUBBED](#what-is-wired-live-vs-mock-vs-stubbed)
+4. [The toggle and launch arguments](#the-toggle-and-launch-arguments)
+5. [RPC / edge-function mapping (verified against staging)](#rpc--edge-function-mapping-verified-against-staging)
+6. [What was proven against staging — and what could not be](#what-was-proven-against-staging--and-what-could-not-be)
+7. [The one real bug fixed](#the-one-real-bug-fixed)
+8. [Staging demo data (labelled + cleanup)](#staging-demo-data-labelled--cleanup)
+9. [Screenshots](#screenshots)
+10. [The remaining piece — the device-side crypto pipeline](#the-remaining-piece--the-device-side-crypto-pipeline)
+11. [Final commit SHA](#final-commit-sha)
 
 ---
 
 ## What this is
 
-The **production** SwiftUI for the two myClick Streaming surfaces (post-v1.0, gated):
+The **production** SwiftUI for the two myClick Streaming surfaces (Publish / Light Table and
+Stream / receive), wired to a **swappable relay seam** (`StreamRelayApiClient`) with two conforming
+clients:
 
-- **Publish (Light Table)** — one photo, paged sideways through the captures, destination
-  bands along the bottom, one downward flick publishes to every armed band, the flowing-river
-  glyph, up-flick Shred, grab-glyph-back Retract, no-armed fail-loud.
-- **Stream (receive)** — vertical photo feed, left-edge coverage-heatmap spine, pinch/zoom-ladder
-  (Feed → 5-min → 30-min → Day), the floating Action toolbar (Download / Retract, two-tap
-  arm-confirm), Inbound/Outbound, per-Click filter pills, and the entitlement-gated count-only state.
+- `MockStreamRelayApiClient` — in-memory, no networking, no crypto. **The default.**
+- `SupabaseStreamRelayApiClient` — the **LIVE** client: it calls the deployed Family-9 streaming
+  RPCs and the `stream-blob-url` edge function on the Supabase **staging** branch
+  (`gjwsgizrruxhviuffhqj`), reusing the app's existing `Backend.client` / `Backend.auth` plumbing.
+  Selected at runtime by the `-StreamingLive` launch arg. The control plane is real; the byte/crypto
+  plane is honestly stubbed.
 
-It lives entirely under `ios/MyClick/StreamingUI/` and is reached only through a `#if DEBUG` +
-launch-argument dev rig (`StreamingUIRig`), exactly like every other rig wired into
-`MyClickApp.rootView`. It is **additive and isolated**: it touches no crypto, no relay, no
-Supabase, no networking, and changes nothing about the real Light Table, camera, or capture
-pipeline. The only non-StreamingUI edits are the rig hook in `MyClickApp.swift` and two landscape
-orientation keys in `ios/project.yml` (so the landscape screenshots render).
+Everything lives under `ios/MyClick/StreamingUI/`. It is reached only through a `#if DEBUG` +
+launch-arg dev rig (`StreamingUIRig`), exactly like every other rig in `MyClickApp.rootView`.
 
 ## Build + run state
 
-**Builds clean. Runs clean.** `xcodegen generate` then `build_sim` against the `MyClick` scheme on
-the **iPhone 17 Pro** simulator (iOS 26.5) — **SUCCEEDED, zero errors**. The only warning the
-streaming code produced (`var blob` never mutated, in the mock) was fixed; the remaining build
-warnings are all pre-existing in the broader app (Swift 6 actor-isolation, a deprecated AVAudio
-option) and are untouched by this branch. The existing app still compiles; nothing was made
-non-additive.
+**Builds clean, runs clean** on the iPhone 17 Pro simulator (iOS 26.5), `MyClick` scheme, Debug
+(dev flavour `camera.myclick.ios.dev`, which points at the staging backend). `xcodegen generate`
+then a **clean** `build_sim` → SUCCEEDED, zero errors; the only warnings are pre-existing
+camera/ModeB/roster ones untouched by this branch. Both the mock and live paths launch and render.
 
-Both surfaces launch, render, and respond to gestures on the camera-less simulator (the rig swaps
-in instead of the camera scene, which fatal-errors with no camera).
+> Build gotcha encountered: an *incremental* rebuild after editing the rig did not relink the app's
+> `MyClick.debug.dylib` into the install, so the rig silently fell through to the camera scene. A
+> **clean** build fixed it. If the StreamingUI rig ever stops routing, clean-build before debugging.
 
-## How to launch on the iPhone 17 Pro simulator
+## What is wired LIVE vs MOCK vs STUBBED
 
-From `ios/`:
-
-```
-xcodegen generate
-```
-
-Build + install the `MyClick` scheme on the **iPhone 17 Pro** simulator (Debug; the dev build is
-bundle id `camera.myclick.ios.dev`). Then launch with one of these process arguments:
-
-- `-StreamingUI` — land on the chooser (pick Publish or Stream)
-- `-StreamingUIPublish` — deep-launch straight onto the Publish (Light Table) surface
-- `-StreamingUIStream` — deep-launch straight onto the Stream (receive) surface
-- `-StreamingUILapsed` — make this viewer a lapsed (non-entitled) member, to show the
-  count-only entitlement gate (combine with `-StreamingUIStream`)
-
-The rig is `#if DEBUG`-only and is the same launch-arg pattern as `PremisesRig`, `ClicksPillRig`,
-etc. Landscape: rotate the Simulator (Device ▸ Rotate, or ⌘← / ⌘→); both surfaces reflow.
-
-## What is production-ready
-
-These are the real, shippable pieces — they are the views/view-models the real surface will use:
-
-- **All SwiftUI views** — `PublishView`, `StreamView`, `TimelineSpine`, `StreamActionToolbar`,
-  and the shared `StreamingComponents` (scene placeholder, status banner, arm dot, drag grip,
-  section label, filter pill). Monochrome design system (`StreamingTheme`) with the single white
-  accent + the one sanctioned Shred red, per the house no-colour-coding rule.
-- **All view-model logic** — `PublishViewModel` (paging, coverage-driven pre-arm with the
-  strictly-highest / top-tie-arms-nothing rule, the multi-band flick with a single per-flick
-  idempotency `publishBatchID`, fail-loud on no-armed, the flowing-river glyph model, Shred,
-  grab-back Retract) and `StreamViewModel` (merged inbound/outbound feed, display-filter pills,
-  the zoom-bucket ladder, seen/downloaded state via the local read store, the heatmap projection,
-  anchor-preserving arrivals, Download / Retract through the seam, the entitlement-gated probe).
-- **The `StreamRelayApiClient` protocol** — the swappable seam (see the mapping below).
-- **`ReadStateStore` / `ReadStateStoring`** — the local-only per-photo seen/downloaded projection
-  (the `StreamBlobRead` mirror, data-model §9.2). Deliberately **not** part of the relay seam —
-  routing it over the wire would make it a read-receipt. `downloaded` survives past TTL/shred;
-  `seen` is purged when its blob leaves the relay.
-- **The typed models** (`StreamRelayModels`) — `StreamClick`, `StreamCapture`, `PublishedBlob`,
-  `StreamEntry`, `StreamPage`, the scope/state/entitlement enums, and `StreamRelayError`. These are
-  the value types the real Supabase client will trade in unchanged.
-
-The view layer never holds a key, never sees ciphertext, never names a crypto field — by design,
-that is the protocol-port layer's concern.
-
-## What is mocked
-
-- **`MockStreamRelayApiClient`** — the only mock. It fulfils the whole protocol from in-memory data:
-  a seeded world (Family / Class 3B / Swim Squad Clicks, six Light-Table captures tuned to exercise
-  every arming case, a believable inbound feed + a couple of outbound publishes), per-blob CAS
-  versions, per-flick idempotency, the five-clause delivery gate's *shape* (membership / entitlement
-  / receive-scope / liveness / withdrawal), instant publish + retract. It models **no cryptography**
-  and does **no networking** — that is the protocol-port layer's job and is protocol-gated.
-- **`ScenePlaceholder`** stands in for a real already-obscured frame (a toned neutral gradient +
-  grey face blobs by seed). The production surface renders the real pixels here instead.
-- The first-publish **blast-radius confirm** is surfaced as a status caption in the mock rather than
-  a modal; the real surface raises the one-time per-Click confirm.
-
-No Supabase, no crypto, no relay, no device install was performed (per the holds).
-
-## The api-client seam and how it maps to the RPCs
-
-`StreamRelayApiClient` (in `Api/StreamRelayApiClient.swift`) is the single boundary between the UI
-and the relay. The day the backend RPCs land, the **only** change is swapping
-`MockStreamRelayApiClient()` for a real `SupabaseStreamRelayApiClient()` at the rig's composition
-root (`StreamingUIRig` → `StreamingUIRoot.init`) — **no view changes**. The conforming real client
-seals/builds the crypto fields internally (`wrapped_blob_key`, `face_regions_ciphertext`, sealed
-`storage_path`, group-key versions), so the UI keeps passing only a capture and a target.
-
-**Backend status (important):** these RPCs are **specified but not yet implemented in SQL on any
-branch.** The authoritative spec is `docs/data-model.md` **§7.10 (Family 9 — streaming relay,
-post-v1.0)** — which lives on **`main`** (docs go to main), not on `staging`. There is no
-`CREATE FUNCTION` for any of them in `supabase/migrations/` yet (latest migration is unrelated).
-Implementation is a deliberate gate, parked pending the security/DPIA review. So "aligns with the
-backend RPC surface now on staging" resolves to "aligns with the accepted §7.10 / PROTOCOL.md §11
-spec" — which it does. The mapping below is verified against the §7.10 table verbatim.
-
-| Swift protocol method | §7.10 RPC | Args line up? |
+| Layer | State | Detail |
 |---|---|---|
-| `publishStreamBlob(capture:into:publishBatchID:)` | `publish_stream_blob(click_id, expected_group_key_version_id, storage_path, wrapped_blob_key, face_regions_ciphertext, subject_person_ids[], consent_epoch, publish_batch_id)` `[P]` | Yes. UI passes capture + target Click + the per-flick `publishBatchID` (the `(publish_batch_id, click_id)` idempotency key); the real client seals the crypto args + `consent_epoch` + `expected_group_key_version_id` internally. Returns the minted blob (id/expiry/version). |
-| `retractStreamBlob(blobID:expectedVersion:)` | `retract_stream_blob(blob_id, expected_version)` `[P]` | Yes. `uploaded_by`-gated; the `expected_version` is the CAS handle. |
-| `adminRetractStreamBlob(blobID:expectedVersion:)` | `admin_retract_stream_blob(blob_id, expected_version)` `[P]` | Yes. `is_admin`-gated, shred-only. |
-| `republishStreamBlob(oldBlobID:correctedFrom:expectedVersion:)` | `republish_stream_blob(old_blob_id, storage_path, wrapped_blob_key, face_regions_ciphertext, subject_person_ids[], expected_version)` `[P]` | Yes. `old_blob_id` is the transient supersede arg; crypto args sealed by the real client; guardian-of-a-subject gated; successor inherits the predecessor's `expires_at`. |
-| `listStream(clickID:side:cursor:)` | `list_stream(click_id, cursor)` | Yes, with one additive arg: `side` (inbound/outbound) is a UI convenience the mock filters on; the real `list_stream` is per-Click and the inbound/outbound split is resolved by `uploaded_by` vs delivery. Returns the count-only page for a lapsed member. |
-| `fetchStreamBlobCiphertext(blobID:)` | `fetch_stream_blob_ciphertext(blob_id)` `[P]` | Yes. The gated download + first-delivery trial bootstrap; returns an opaque ciphertext handle. |
-| `fetchForReblur(blobID:)` | `fetch_for_reblur(blob_id)` `[P]` | Yes. Entitlement-exempt; does not stamp the trial. |
-| `setDistribution(personID:clickID:distribute:)` | `set_distribution(person_id, click_id, distribute)` | Yes. `is_guardian`-gated. |
-| `withdrawDistribution(personID:clickID:)` | `withdraw_distribution(person_id, click_id)` | Yes — and it uses the **current** name. The spec explicitly retires the older `withdraw_distribution_stop_serving` name in favour of the marker-flip `withdraw_distribution`; the protocol matches the current name. |
-| `setReceiveScope(clickID:scope:)` | `set_receive_scope(click_id, scope)` | Yes. `all` rejected for a non-staff member of an asymmetric school Click (modelled in the mock via `allowsEverythingScope`). |
-| `syncStreamSubscription(provider:externalRef:tier:renewsAt:trialEndsAt:)` | `sync_stream_subscription(provider, external_ref, tier, renews_at, trial_ends_at)` | Yes — exact arg-for-arg. |
+| **Control plane** (publish / retract / list / withdraw / scope / subscription / consent) | **LIVE** | Every protocol method maps to its deployed staging RPC, arg-for-arg. The five-clause delivery gate, CAS versions, idempotency, withdrawal — all real server-side logic — run end-to-end. |
+| **Byte fetch** (`stream-blob-url` edge function) | **LIVE authz, STUBBED bytes** | The edge function's five-clause authorization runs for real (pass → reaches signing; deny → 403). The signed-URL *mint* needs a real ciphertext object, which the stubbed byte plane never uploads, so it 500s "Object not found" — the honest signal that no bytes exist yet. |
+| **Crypto** (seal/upload on publish, unwrap/decrypt on receive) | **STUBBED** | On publish we send METADATA only: a placeholder `storage_path`, a well-formed placeholder wrapped-blob-key + face-regions ciphertext (base64 of zero bytes, so `decode(…,'base64')` succeeds and the gate runs), and the REAL subject person ids + current group-key-version id. No photo is sealed or uploaded. On receive we render the labelled "Encrypted — decryption pending the crypto pipeline" placeholder. We never fake a decrypted image. |
+| **Default path** | **MOCK** | Unchanged. Mock vends the seeded Family/Class 3B/Swim Squad world, synthetic scenes, the `+` arrival button, and the five-clause gate's *shape* in memory. Screenshot-verified intact. |
 
-Two methods on the protocol are **not** relay RPCs and are bundled there only so the mock can vend
-a coherent world (the comments say so): `subscribedClicks()` (resolved on-device from membership +
-group-key-sealed roster) and `lightTableCaptures()` (the local encrypted pocket journal, ADR-0006).
-The real implementation reads those from the v1 Clicks/roster + pocket layers, not Family 9. There
-is also no `seen` RPC by design — per-photo read state is local-only (`ReadStateStore`), never relayed.
+bytea params cross the wire as **base64 TEXT** (the `put_content_key_wraps` pattern); the RPCs
+`decode(…,'base64')` them. We never send a raw bytea param (the double-encode trap).
 
-Net: the swap from Mock to the real client is a clean drop-in. No method-shape mismatch was found
-against §7.10.
+## The toggle and launch arguments
 
-## Gestures — what was verified
+- `-StreamingUI` / `-StreamingUIPublish` / `-StreamingUIStream` — chooser / deep-launch Publish /
+  deep-launch Stream (the rig gate; same as the mock path).
+- `-StreamingUILapsed` — mock-only lapsed (count-only entitlement) state.
+- **`-StreamingLive`** — swap the Mock for the LIVE Supabase staging client. **Default is the Mock.**
+- The live path also takes a real seeded scenario (no ids hardcoded in the binary):
+  - `-StreamingLiveEmail <email>` `-StreamingLivePassword <pass>` — sign the app's session in as the
+    demo account via the real `AuthService.signInPassword` (signs out any other session first so the
+    RPCs deterministically carry the demo's `auth.uid()`).
+  - `-StreamingLiveClickID <uuid>` `-StreamingLiveClickName <text>` — the `__ui_demo__` Click (name
+    resolved on-device; the relay never sees it).
+  - `-StreamingLivePersonID <uuid>` — a subject the demo account guards (drives the `scope='mine'` gate).
+  - `-StreamingLiveGroupKeyVersionID <uuid>` — the Click's current `group_key_version.id` (the publish
+    gate's `expected_group_key_version_id`).
 
-All verified on the booted iPhone 17 Pro sim via synthesized touches (with the documented
-simulator caveat that a synthetic swipe emits no intermediate move events, so continuous drag
-*tracking* — e.g. a glyph following the finger mid-grab — can't be exercised by the rig; the commit
-endpoints and discrete taps all verify fine):
+## RPC / edge-function mapping (verified against staging)
 
-**Publish (Light Table)**
-- Paging sideways through captures — works (pager dots advance; the contributing-Click chips change).
-- Coverage-driven pre-arm — works: capture 0 (Family only) pre-arms Family; the Family/Class-3B
-  exact-tie capture **arms nothing** (deliberate ambiguity); the 3-Click capture pre-arms Family
-  (strictly highest). Per-photo, never inherited across paging.
-- Band arming by tap — works (tapping a band lights its white outline + fills its arm dot).
-- The downward **Publish flick** — works: a flowing-river glyph enters the armed band ("1 flowing")
-  and drifts; the publish dispatched against the mock.
-- **No-armed fail-loud** — works: a downward flick with nothing armed bounces the photo and flashes
-  "Pick a stream to publish to" (the transient banner is ~2s, so it doesn't always survive into a
-  still screenshot, but the bounce + path fire).
-- Up-flick **Shred** and grab-glyph-back **Retract** — wired and exercised; the continuous drag-back
-  *tracking* is the one thing the synthetic-swipe sim cannot fully prove (device-only), but the
-  endpoints (Shred commit, catch-it Retract) run.
+Read off the deployed `pg_proc` signatures on `gjwsgizrruxhviuffhqj` and matched arg-for-arg:
 
-**Stream (receive)**
-- Vertical feed renders newest-first with day dividers, Click chips, timestamps, unseen dots, and
-  the YOURS badge on outbound.
-- The **heatmap spine** cools as photos dwell (bright unseen → dim seen on inbound; expiry-brightness
-  on outbound) and carries a draggable scrubber.
-- The **Action toolbar** Download two-tap arm-confirm — works (first tap → "confirm?", second
-  commits → "Downloaded to Photos"). Retract is correctly **disabled on inbound, enabled on
-  outbound** (outbound-only). Two-tap Retract arm verified; the commit is gated by a ~2.6s arm
-  window that clears on selection change.
-- **Inbound / Outbound** toggle — works (the feed swaps, the spine re-derives, selection clears).
-- The **zoom ladder** via the on-screen pills (since the sim can't pinch) — works: 30-min collapses
-  the feed into time-bucketed clusters with counts and overflow chips; Feed returns to the photos.
-- The **entitlement-gated count-only** state (`-StreamingUILapsed`) — works: a lock glyph,
-  "N photos waiting", and the honest no-teaser copy. No photo content shown.
+| Swift method | Deployed RPC / edge fn | Notes |
+|---|---|---|
+| `publishStreamBlob` | `publish_stream_blob(p_click_id, p_expected_group_key_version_id, p_storage_path, p_wrapped_blob_key_b64, p_face_regions_ciphertext_b64, p_subject_person_ids[], p_publish_batch_id) → uuid` | scalar return; real subjects + gkv, stub bytes. |
+| `retractStreamBlob` / `adminRetractStreamBlob` | `(admin_)retract_stream_blob(p_blob_id, p_expected_version) → void` | CAS on `expected_version`. |
+| `republishStreamBlob` | `republish_stream_blob(p_old_blob_id, p_storage_path, p_wrapped_blob_key_b64, p_face_regions_ciphertext_b64, p_subject_person_ids[], p_expected_version) → uuid` | |
+| `listStream` / `listAllStreams` | `list_stream(p_click_id) → TABLE(entitled, deliverable_count, blobs jsonb)` | **single-row TABLE → PostgREST returns a one-element ARRAY** (see the bug fix below). `side` resolved client-side: `uploaded_by == me` → outbound. |
+| `fetchStreamBlobCiphertext` | edge `stream-blob-url { blob_id, path:"deliver" }` | wraps `fetch_stream_blob_ciphertext`; signed-URL mint. |
+| `fetchForReblur` | edge `stream-blob-url { blob_id, path:"reblur" }` | wraps `fetch_for_reblur`; entitlement-exempt. |
+| `setDistribution` | `set_distribution(p_person_id, p_click_id, p_distribute) → void` | |
+| `withdrawDistribution` | `withdraw_distribution(p_person_id, p_click_id) → integer` (new epoch) | |
+| `setReceiveScope` | `set_receive_scope(p_click_id, p_scope receive_scope) → void` | enum labels `{off,mine,all}` match the Swift `ReceiveScope` raw values exactly. |
+| `syncStreamSubscription` | `sync_stream_subscription(p_provider subscription_provider, p_external_ref, p_tier, p_renews_at, p_trial_ends_at) → void` | `subscription_provider` enum is `{apple_iap,web,invoice}` — the caller passes one of those. |
+
+`subscribedClicks()` / `lightTableCaptures()` are **not** relay RPCs (on-device roster + pocket);
+on the live path they're vended from the launch-arg-supplied world. There is no `seen` RPC — read
+state is local-only (`ReadStateStore`).
+
+## What was proven against staging — and what could not be
+
+Proven against the live staging branch under a seeded, labelled `__ui_demo__` account's **real
+`auth.uid()`** — via both a direct authenticated REST round-trip (real JWT from the GoTrue password
+grant) AND from the **app running on the simulator**:
+
+- ✅ **publish** — `publish_stream_blob` lands a real `stream_blob` row (stub key/face-regions decode
+  server-side; real subject id + current gkv → the gate runs). Proven via REST and SQL.
+- ✅ **list (deliverable)** — `list_stream` returns `entitled=true, deliverable_count=1`, the blob in
+  the JSONB array. The wire shape is a **JSON array** (confirmed), `uploaded_by==me` → outbound.
+- ✅ **withdraw flips listed → denied** — `withdraw_distribution` advances the epoch + inserts the
+  revocation; the next `list_stream` returns `deliverable_count=0, blobs=[]`. The **real
+  standing-withdrawal gate clause** denies the blob. Proven via REST.
+- ✅ **edge-function authz** — `stream-blob-url` (deliver) pre-withdraw PASSES authz (reaches the
+  signing step); post-withdraw returns **403 `not_authorized` "blob not deliverable (scope/withdrawal)"**.
+  Proves the edge authz leg and the client's 403 mapping.
+- ✅ **the live toggle + app round-trip on the sim** — `-StreamingLive` swaps the seam (pill reads the
+  live Click name; the Mock-only `+` button disappears; a new `auth.sessions` row appears at launch).
+  The Outbound feed renders the live blob via `list_stream` with the honest "Encrypted" placeholder,
+  the YOURS badge, and a timestamp parsed from the live `+00:00` fractional-seconds `uploaded_at`.
+  A `withdraw_distribution` then empties that feed on reload — the live gate reflected in the app's UI.
+
+Could **not** be fully exercised (and why):
+- ❌ **a real signed-URL byte download** — the `stream-blobs` bucket has 0 objects (byte plane stubbed),
+  so the edge function's signed-URL mint 500s "Object not found" on a deliverable blob. This is the
+  expected stub boundary, not a contract gap: authz passes, only the (non-existent) ciphertext can't
+  be signed. Wiring real bytes is the crypto pipeline.
+- ❌ **GoTrue password sign-in needed a one-time fix** — a manually-inserted `auth.users` row must have
+  its token columns normalised to `''` (not NULL) or the password grant returns "Database error
+  querying schema". The seed script does this; noted for anyone re-seeding.
+
+## The one real bug fixed
+
+`list_stream` is a single-row `RETURNS TABLE(...)` RPC. **PostgREST serialises a `RETURNS TABLE`
+result as a JSON array**, even for one row (the app-wide `callTable` convention in `ApiClient` —
+e.g. `peek_invite`, `list_pending_members` — all decode `[Row]` then `.first`). The WIP live client
+decoded `list_stream` into a **single** `ListStreamRow`, which would fail against the real wire shape.
+Fixed to decode `[ListStreamRow]` and take `.first` (fail-loud on an empty array). Confirmed against
+staging: PostgREST returned `[{entitled, deliverable_count, blobs}]`.
+
+## Staging demo data (labelled + cleanup)
+
+Everything seeded carries the `dde0…` id prefix and the `__ui_demo__` name marker. The seed +
+commented teardown live in `ios/streaming-ui-staging-demo.sql`. The scenario was left at a **clean
+baseline** after verification (1 live deliverable blob, 0 revocations, epoch 0) — coherent and
+clearly labelled, trivially removable. **Production (`wmfunnzchykqkkeuqmev`) was never touched.**
 
 ## Screenshots
 
-Fresh set, in `ios/StreamingUI-shots/` (stale ones overwritten). Landscape shots were captured by
-rotating the Simulator and rotating the screenshot buffer +90° to correct viewing orientation.
+In `ios/StreamingUI-shots/`. The `01`–`10` set is the original mock-path set (both surfaces, both
+orientations). New for the live integration:
 
-| File | Surface |
-|---|---|
-| `01-publish-bands.png` | Publish — capture 0, Family pre-armed |
-| `02-publish-flick-flowing-glyph.png` | Publish — post-flick, the flowing-river glyph drifting on the band |
-| `03-publish-multiclick-bands.png` | Publish — 3-Click capture, four bands, Family pre-armed (strictly highest) |
-| `04-stream-feed-heatmap-spine.png` | Stream — inbound feed + heatmap spine |
-| `05-stream-toolbar-download-arm.png` | Stream — photo selected, Action toolbar Download active |
-| `06-stream-zoom-ladder-30min.png` | Stream — zoom ladder at 30-min clustering |
-| `07-stream-outbound-expiry-spine.png` | Stream — outbound side (YOURS badges, expiry-brightness spine) |
-| `08-stream-outbound-retract-enabled.png` | Stream — outbound photo selected, Retract enabled |
-| `09-stream-landscape.png` | Stream — landscape (wide reflow) |
-| `10-publish-landscape.png` | Publish — landscape (wide reflow) |
+| File | Path | What it shows |
+|---|---|---|
+| `11-stream-mock-path-intact.png` | MOCK | The default mock Stream still renders (Family/Class 3B/Swim Squad, `+` button, synthetic scenes) — the mock path is unchanged. |
+| `12-stream-LIVE-outbound-encrypted.png` | LIVE | The live blob via `list_stream` against staging: the "Encrypted — decryption pending the crypto pipeline" placeholder, the YOURS badge, the live `__ui_demo__ Click` label + parsed timestamp. |
+| `13-stream-LIVE-outbound-after-withdraw-empty.png` | LIVE | The same Outbound feed AFTER `withdraw_distribution` — empty, because the real server gate flipped the blob to denied. |
 
-## Known gaps / follow-ups
+## The remaining piece — the device-side crypto pipeline
 
-- **Not merged, no PR** — per the holds. Simulator only; no device install; no Supabase/networking.
-- **Backend RPCs are spec-only.** No SQL `CREATE FUNCTION` exists yet (gated on the security/DPIA
-  review). The seam is built to make that a drop-in when they land.
-- **`StreamView` / `TimelineSpine` / `StreamActionToolbar` take the concrete
-  `MockStreamRelayApiClient`, not the `StreamRelayApiClient` protocol.** `PublishView` /
-  `PublishViewModel` take the protocol cleanly. The Stream side leans on a couple of mock-only
-  convenience methods (`listAllStreams(side:)`, `injectArrival()`, `clickName(_:)`) that aren't on
-  the protocol. Before the real swap, those convenience methods should be promoted onto the seam (or
-  the view-model re-shaped to call `listStream` per Click and aggregate), so the Stream side is a
-  drop-in too. Low-risk, but noted so the swap day is clean.
-- **Continuous drag tracking** (glyph-follows-finger mid-grab on Publish) is the one interaction the
-  synthetic-swipe simulator cannot fully verify; it needs a device pass.
-- The first-publish **blast-radius confirm** is a status caption in the mock, not the real one-time
-  modal — a real-surface follow-up, not a seam concern.
+The control plane is real and proven. What's left to make this a shippable product surface is the
+**device-side crypto pipeline** (protocol-gated, PROTOCOL.md §11): on publish, sealing the obscured
+photo + wrapping the per-blob key under the Click group key and uploading the ciphertext to the
+`stream-blobs` bucket; on receive, unwrapping the group-key-sealed per-blob key and decrypting the
+fetched ciphertext for display. That replaces the three stubbed pieces — the placeholder
+`storage_path`/`wrapped_blob_key`/`face_regions_ciphertext` on publish, and the "Encrypted"
+placeholder on receive. No control-plane or view changes are needed when it lands.
+
+## Final commit SHA
+
+`2f4c06cd36e4abf87efc4088537aa32649b10ca0` (`feat/streaming-ui`) — plus the status-doc commit that
+follows it. Not merged, no PR (per the holds). Simulator only; staging backend only.
