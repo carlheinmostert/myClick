@@ -222,11 +222,27 @@ struct GroupKeyService {
     /// (§7.3). For each roster row, the held group key of the row's version unwraps the
     /// person's content key, which decrypts the embedding. Rows whose version this member
     /// does not hold are skipped — a removed member, holding only a dead version, decrypts
-    /// nothing (§9.1). Returns personID → its plaintext templates (in slot order).
+    /// nothing (§9.1). Returns `personID → its plaintext templates` (in slot order), plus the
+    /// fail-loud `undecryptablePersonIDs` set (#457).
+    ///
+    /// ## Fail-loud on a silently-undecryptable enrolment (#457)
+    ///
+    /// The recognition behaviour is UNCHANGED — good faces still decrypt, and a person whose
+    /// version this member does not hold still decrypts to nothing (the legitimate fail-closed
+    /// "not distributed to me"). What is ADDED is detection of the dangerous middle case: a person
+    /// for whom this device HELD the group-key version (so it SHOULD have been able to decrypt) yet
+    /// EVERY one of their slots failed the content-key unwrap or the embedding open — an orphaned or
+    /// corrupt enrolment. That person used to just vanish from the roster (a `try?` + `continue` per
+    /// row) and be treated as a stranger in the photographer's own photos, with no signal anywhere;
+    /// a real 2026-06-25 incident took a custom diagnostic to find. We now collect those person ids
+    /// and log loudly. The CRITICAL line is `attempted` vs the missing-version case: a row whose
+    /// version is NOT held is the legitimate case and never enters `attempted`, so it can never be
+    /// flagged. A person with SOME slots decrypted is a partial success — present in `roster`, never
+    /// undecryptable.
     ///
     /// > The caller owns the §7.3 zeroing of the returned plaintext at session end — this
     /// > service hands back the decrypted roster; it does not retain it.
-    func decryptRoster(clickID: UUID, identity: IdentityKey) async throws -> [UUID: [Data]] {
+    func decryptRoster(clickID: UUID, identity: IdentityKey) async throws -> DecryptedRoster {
         let held = try await fetchHeldGroupKeys(clickID: clickID, identity: identity)
         let rows = try await storagePort.fetchRosterCiphertext(clickID: clickID)
 
@@ -240,11 +256,19 @@ struct GroupKeyService {
         var contentKeyCache: [ContentKeyCacheKey: SymmetricKey] = [:]
         // (person, templateIndex) -> (versionUsed, plaintext) — keep the highest version seen.
         var bestSlot: [SlotKey: (version: Int, plaintext: Data)] = [:]
+        // FAIL-LOUD detection (#457): the persons for whom we held at least one row's version — so we
+        // SHOULD be able to decrypt them. The "not distributed to me" (version not held) case is
+        // deliberately NOT recorded here, so it can never be mistaken for an undecryptable enrolment.
+        var attempted: Set<UUID> = []
 
         for row in rows {
             guard let versionRef = held[row.groupKeyVersionID] else {
-                continue   // this member does not hold the row's version → cannot decrypt it
+                continue   // this member does not hold the row's version → cannot decrypt it (legit)
             }
+            // We hold this row's version, so this person is one we SHOULD be able to decrypt. Record
+            // the attempt BEFORE the unwrap/open: a person who ends up with no decrypted slot despite
+            // being attempted is the undecryptable (orphaned/corrupt) case (#457).
+            attempted.insert(row.personID)
             let slotKey = SlotKey(personID: row.personID, templateIndex: row.templateIndex)
             // Skip a row we already covered with a newer (or equal) version.
             if let existing = bestSlot[slotKey], existing.version >= versionRef.version { continue }
@@ -275,7 +299,19 @@ struct GroupKeyService {
         for (personID, slots) in rosterSlots {
             roster[personID] = slots.sorted { $0.index < $1.index }.map(\.plaintext)
         }
-        return roster
+
+        // FAIL-LOUD (#457): a person we ATTEMPTED (held the version for) but who ended with NO
+        // decrypted slot = held the group key yet the content-key/embedding would not open. Partial
+        // success (≥1 slot in `roster`) is NOT flagged. A version not held was never attempted.
+        let succeeded = Set(roster.keys)   // a key exists here only with ≥1 non-empty decrypted slot
+        let undecryptable = attempted.subtracting(succeeded)
+        if !undecryptable.isEmpty {
+            // Privacy: UUIDs + count only — never key, wrap, or template bytes. The ids let an
+            // on-device read pinpoint WHICH enrolments to re-enrol; the count drives the banner.
+            Self.log.error(
+                "Undecryptable enrolment(s) in Click \(clickID, privacy: .public): \(undecryptable.count, privacy: .public) person(s) \(undecryptable.map(\.uuidString).sorted().joined(separator: ","), privacy: .public) — held the group key but content-key/embedding would not open — orphaned/corrupt enrolment, fail-loud (#457)")
+        }
+        return DecryptedRoster(roster: roster, undecryptablePersonIDs: undecryptable)
     }
 
     // MARK: - Guardian: recover an opted-in person's content key from a Click's roster (§6.3)

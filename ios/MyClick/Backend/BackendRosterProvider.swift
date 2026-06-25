@@ -19,6 +19,35 @@ struct AuthServiceAccountIDProvider: AccountIDProviding {
     func currentAccountID() async -> UUID? { await auth.currentAccountID() }
 }
 
+/// The decrypted roster of ONE Click PLUS the fail-loud signal (#457). `roster` is the same
+/// `personID -> plaintext template blobs` map recognition has always consumed; behaviour there is
+/// UNCHANGED. `undecryptablePersonIDs` is the ADDITIVE part: persons for whom this device HELD the
+/// group-key version (so it SHOULD have been able to decrypt) yet every one of their slots failed
+/// to open — an orphaned/corrupt enrolment that previously VANISHED silently (a `try?` + `continue`
+/// per row) and was treated as a stranger. Surfacing it lets the camera say so out loud instead of
+/// quietly dropping the face.
+///
+/// CRITICAL DISTINCTION — this set is NOT "everyone I couldn't decrypt." A person whose row version
+/// this device does NOT hold (a removed member, or a roster simply not distributed to me) is the
+/// legitimate fail-closed case and is NEVER in this set. Only persons we held the key for but whose
+/// content-key/embedding still would not open are flagged. A person with SOME slots decrypted (and
+/// thus present in `roster` with a non-empty array) is NOT undecryptable — partial success is fine.
+struct DecryptedRoster: Equatable {
+    /// `personID -> plaintext 2048-byte template blobs` (in slot order). The recognition roster,
+    /// unchanged: empty arrays are pruned exactly as before, so a person who decrypted to nothing
+    /// is absent here.
+    let roster: [UUID: [Data]]
+    /// Persons this device HELD the group-key version for, but whose content-key unwrap / embedding
+    /// open failed for EVERY slot — orphaned/corrupt enrolment, NOT "not distributed to me." Empty
+    /// in the clean case. UUIDs only ever leave this set as ids + counts (never key/template bytes).
+    let undecryptablePersonIDs: Set<UUID>
+
+    init(roster: [UUID: [Data]], undecryptablePersonIDs: Set<UUID> = []) {
+        self.roster = roster
+        self.undecryptablePersonIDs = undecryptablePersonIDs
+    }
+}
+
 /// The crypto seam the roster provider depends on — decrypt ONE Click's opted-in roster into
 /// `personID -> plaintext template blobs` (PROTOCOL.md §7.3). Named as a one-method protocol so
 /// the provider can be unit-tested with a double instead of a live `CryptoCore` + Secure Enclave.
@@ -27,16 +56,18 @@ struct AuthServiceAccountIDProvider: AccountIDProviding {
 /// results — the crypto is already per-Click and pure, so the union is "decrypt each, merge,"
 /// not new cryptography (recognition-union spec §4.1).
 protocol RosterDecrypting {
-    /// `personID -> plaintext 2048-byte template blobs` (in slot order). Throws when the core
-    /// is not bootstrapped, or propagates any Storage-Port error — every throw is treated as
-    /// fail-closed PER CLICK by the provider (that one Click contributes nothing; the union of
-    /// the survivors is still correct and safe).
+    /// The decrypted roster of one Click — `personID -> plaintext 2048-byte template blobs` (in
+    /// slot order) PLUS the fail-loud `undecryptablePersonIDs` (#457). Throws when the core is not
+    /// bootstrapped, or propagates any Storage-Port error — every throw is treated as fail-closed
+    /// PER CLICK by the provider (that one Click contributes nothing; the union of the survivors is
+    /// still correct and safe). The fail-loud signal rides INSIDE the returned value, so it is
+    /// purely additive: callers that only read `.roster` see the unchanged recognition behaviour.
     ///
     /// Not declared `Sendable`: `CryptoCore` (the production conformer) is a reference type
     /// holding mutable key handles and is intentionally not `Sendable`; it is used here exactly
     /// as `EnrolmentBackendWriter` uses it (held as the app-wide `Backend.crypto` and called
     /// across `await`), which the project's Swift 5 concurrency mode allows.
-    func decryptRoster(clickID: UUID) async throws -> [UUID: [Data]]
+    func decryptRoster(clickID: UUID) async throws -> DecryptedRoster
 }
 
 extension CryptoCore: RosterDecrypting {}
@@ -228,14 +259,27 @@ struct BackendRosterProvider {
         /// location updates ONLY when this is `true`. A user whose entitled Clicks are all unrestricted
         /// (`false`) is NEVER prompted for location. Defaults to `false` (the zero-permission default).
         let locationNeeded: Bool
+        /// FAIL-LOUD (#457): persons who decrypted NOWHERE despite this device holding the group key for
+        /// them in some applicable Click — an orphaned/corrupt enrolment that would otherwise vanish
+        /// silently and be obscured like a stranger. INDEPENDENT of `outcome`: recognition can be fully
+        /// `.ready` AND still carry an undecryptable person (one bad enrolment among many good ones). It
+        /// is the union ACROSS Clicks MINUS anyone present in the merged recognition roster — a person
+        /// undecryptable in Click A but decryptable in Click B IS being recognised, so is not flagged.
+        /// Drives a separate, non-blocking informational banner; never changes the recognition roster.
+        /// Empty in the clean case and on every fail-closed path. UUIDs only (no key/template bytes).
+        let undecryptablePersonIDs: Set<UUID>
 
-        init(roster: [EnrolledPerson], outcome: RosterOutcome, locationNeeded: Bool = false) {
+        init(roster: [EnrolledPerson], outcome: RosterOutcome, locationNeeded: Bool = false,
+             undecryptablePersonIDs: Set<UUID> = []) {
             self.roster = roster
             self.outcome = outcome
             self.locationNeeded = locationNeeded
+            self.undecryptablePersonIDs = undecryptablePersonIDs
         }
 
-        /// The canonical fail-closed snapshot: an empty roster (everyone obscured) with a reason.
+        /// The canonical fail-closed snapshot: an empty roster (everyone obscured) with a reason. No
+        /// undecryptable signal is carried on the fail-closed paths — there is no roster to compare it
+        /// against and the loud `outcome` banner already covers the degraded state.
         static func empty(_ outcome: RosterOutcome, locationNeeded: Bool = false) -> RosterSnapshot {
             RosterSnapshot(roster: [], outcome: outcome, locationNeeded: locationNeeded)
         }
@@ -346,6 +390,10 @@ struct BackendRosterProvider {
         var clickNameByID: [UUID: String] = [:]
         var anyDecryptFailed = false
         var anyDecryptSucceeded = false
+        // FAIL-LOUD (#457): the running union of every Click's undecryptable persons. Reconciled against
+        // the merged recognition roster below — a person undecryptable in one Click but decryptable in
+        // another is being recognised, so is subtracted out before the snapshot carries it.
+        var undecryptableUnion: Set<UUID> = []
         let rowByClick = Dictionary(entitled.map { ($0.clickID, $0) },
                                     uniquingKeysWith: { first, _ in first })
         for click in scope.applicable {
@@ -357,10 +405,11 @@ struct BackendRosterProvider {
             do {
                 let decrypted = try await crypto.decryptRoster(clickID: click.clickID)
                 anyDecryptSucceeded = true
+                undecryptableUnion.formUnion(decrypted.undecryptablePersonIDs)
                 perClick.append(RosterUnion.ClickContribution(
                     clickID: click.clickID,
                     name: resolvedName,
-                    roster: decrypted))
+                    roster: decrypted.roster))
             } catch {
                 anyDecryptFailed = true
                 // Per-Click fail-closed: log loudly (privacy-safe — no key/plaintext bytes), drop
@@ -379,6 +428,15 @@ struct BackendRosterProvider {
         // (5) Merge + reconstruct. The merge yields one [personID: [Data]] de-duped by person, plus
         //     the set of Clicks that actually contributed at least one person (the chip).
         let merged = RosterUnion.merge(perClick)
+
+        // FAIL-LOUD (#457): the FINAL undecryptable set = the cross-Click union MINUS anyone present in
+        // the merged recognition roster. Rationale: a person undecryptable in Click A but decryptable in
+        // Click B IS being recognised here, so flagging them would be a false alarm. Only persons who
+        // decrypted NOWHERE survive — they will be obscured like a stranger, and that is exactly what the
+        // banner needs to say out loud. Computed independently of `outcome`, so a `.ready` snapshot can
+        // still carry it.
+        let undecryptableFinal = undecryptableUnion.subtracting(merged.roster.keys)
+
         guard !merged.roster.isEmpty else {
             // Applicable Clicks decrypted but nobody is opted in to any of them.
             return .empty(.emptyRoster, locationNeeded: locationNeeded)
@@ -397,7 +455,8 @@ struct BackendRosterProvider {
             ClickRef(clickID: clickID, name: clickNameByID[clickID] ?? Self.neutralChipName)
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         return RosterSnapshot(roster: roster, outcome: .ready(contributing: contributing),
-                              locationNeeded: locationNeeded)
+                              locationNeeded: locationNeeded,
+                              undecryptablePersonIDs: undecryptableFinal)
     }
 
     /// The neutral chip label for a Click whose name could not be decrypted (fail-closed on the name,

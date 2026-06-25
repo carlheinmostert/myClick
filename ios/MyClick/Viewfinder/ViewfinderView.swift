@@ -797,6 +797,31 @@ struct ViewfinderView: View {
                     .accessibilityLabel("Recognition unavailable. \(nudge.message)")
             }
         }
+        // THE FAIL-LOUD UNDECRYPTABLE-ENROLMENT BANNER (#457). A SEPARATE, non-blocking, informational
+        // capsule shown whenever one or more enrolled faces held the group key on this device but would
+        // not decrypt — an orphaned/corrupt enrolment that would otherwise be silently obscured like a
+        // stranger. INDEPENDENT of the fail-closed `nudge` above: recognition can be `.ready` AND still
+        // carry an undecryptable person, so this shows even on the healthy path. Reuses the same capsule
+        // styling; offset further down so it never overlaps the transient banner when both are present.
+        // `.allowsHitTesting(false)` so it never eats a shutter/pill touch; hidden during the review.
+        .overlay(alignment: .top) {
+            if !model.showReview, let message = model.undecryptableBanner {
+                Text(message)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
+                    .padding(.horizontal, 24)
+                    // Sit below the transient fail-closed banner: when both show, this one is the second
+                    // line down rather than stacked on top of it. Harmless extra offset when it's alone.
+                    .padding(.top, nudge.style == .banner ? 64 : 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                    .accessibilityLabel(message)
+            }
+        }
         // (The old standalone contributing-Clicks report chip lived here. Clicks UX wave 2 merged it into
         // the Clicks PILL + dropdown in the nav cluster above: the pill shows the contributing COUNT and
         // its dropdown lists each contributing Click. One control, no overflow into the nav buttons.)
@@ -811,6 +836,9 @@ struct ViewfinderView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: model.rosterOutcome)
+        // The fail-loud undecryptable banner (#457) changes independently of `rosterOutcome`, so it gets
+        // its own animation key — it fades in/out on the same easeInOut as the fail-closed banner.
+        .animation(.easeInOut(duration: 0.25), value: model.undecryptableBanner)
         // The soft-gate card's CTA destinations (Slice 4), driven separately from the nav-chip links so
         // the card can push without touching them. People is wired EXACTLY like the People chip (same
         // store, pipeline, and async refresh-on-change); SignIn binds the shared session. A successful

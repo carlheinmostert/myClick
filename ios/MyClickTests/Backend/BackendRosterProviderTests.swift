@@ -52,17 +52,33 @@ struct FakeLocation: LocationResolving {
 /// A `RosterDecrypting` double keyed PER CLICK: each Click id maps to a primed roster or a thrown error
 /// (the fail-closed path — including the SIMULATOR's "software identity key can't unwrap a
 /// device-Enclave-wrapped group key"). Unlisted Click ids default to a thrown error (fail-closed).
+///
+/// The result is a `DecryptedRoster`, so a test can ALSO prime per-Click `undecryptablePersonIDs` to
+/// exercise the fail-loud aggregation + the subtract-merged-roster safety (#457). The convenience
+/// `Result<[UUID: [Data]], Error>` inits keep the legacy union/scope tests unchanged (no undecryptable).
 struct FakeDecrypt: RosterDecrypting {
     struct DecryptFailed: Error, Equatable {}
     /// Single-Click convenience: every Click decrypts to the same result (the legacy one-Click tests).
-    let uniform: Result<[UUID: [Data]], Error>?
+    let uniform: Result<DecryptedRoster, Error>?
     /// Per-Click results for the union tests.
-    let perClick: [UUID: Result<[UUID: [Data]], Error>]
+    let perClick: [UUID: Result<DecryptedRoster, Error>]
 
-    init(result: Result<[UUID: [Data]], Error>) { self.uniform = result; self.perClick = [:] }
-    init(perClick: [UUID: Result<[UUID: [Data]], Error>]) { self.uniform = nil; self.perClick = perClick }
+    init(result: Result<[UUID: [Data]], Error>) {
+        self.uniform = result.map { DecryptedRoster(roster: $0) }
+        self.perClick = [:]
+    }
+    init(perClick: [UUID: Result<[UUID: [Data]], Error>]) {
+        self.uniform = nil
+        self.perClick = perClick.mapValues { $0.map { DecryptedRoster(roster: $0) } }
+    }
+    /// Fail-loud init (#457): prime each Click with a full `DecryptedRoster` so a test can carry
+    /// `undecryptablePersonIDs` alongside the roster.
+    init(decrypted perClick: [UUID: Result<DecryptedRoster, Error>]) {
+        self.uniform = nil
+        self.perClick = perClick
+    }
 
-    func decryptRoster(clickID: UUID) async throws -> [UUID: [Data]] {
+    func decryptRoster(clickID: UUID) async throws -> DecryptedRoster {
         let r = uniform ?? perClick[clickID] ?? .failure(DecryptFailed())
         switch r { case .success(let roster): return roster; case .failure(let e): throw e }
     }
@@ -324,6 +340,71 @@ final class BackendRosterProviderTests: XCTestCase {
         let snapshot = await provider.currentRoster()
         XCTAssertEqual(snapshot.roster, [])
         XCTAssertEqual(snapshot.outcome, .decryptFailed)
+    }
+
+    // MARK: - (2b) fail-loud: undecryptable enrolment surfaced on the snapshot (#457)
+
+    /// The snapshot CARRIES the cross-Click union of undecryptable persons, alongside a fully-`.ready`
+    /// recognition roster. One good person decrypts; one person held-but-undecryptable in the SAME Click
+    /// is flagged. Recognition is UNCHANGED — the good person is still recognised — and the bad one rides
+    /// in `undecryptablePersonIDs` so the camera can say so out loud instead of silently obscuring it.
+    func test_undecryptable_singleClick_readyRosterStillCarriesTheFlaggedPerson() async {
+        let click = UUID()
+        let good = UUID(), bad = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(decrypted: [
+                click: .success(DecryptedRoster(roster: [good: [blob(seed: 1)]],
+                                                undecryptablePersonIDs: [bad])),
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(click, name: "My family")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [good: "Mila"]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        // Recognition is UNCHANGED: the good person is recognised; the bad one is NOT in the roster.
+        guard case .ready = snapshot.outcome else { return XCTFail("expected .ready, got \(snapshot.outcome)") }
+        XCTAssertEqual(snapshot.roster.map(\.id), [good], "the good person is still recognised — additive only")
+        // FAIL-LOUD: the undecryptable person is surfaced on the snapshot.
+        XCTAssertEqual(snapshot.undecryptablePersonIDs, [bad],
+                       "a held-but-undecryptable enrolment is flagged, not silently dropped (#457)")
+    }
+
+    /// THE SUBTRACT-MERGED-ROSTER SAFETY (#457): a person undecryptable in Click A but DECRYPTABLE in
+    /// Click B is being recognised here, so must NOT be flagged. The provider subtracts everyone present
+    /// in the merged recognition roster from the cross-Click undecryptable union. Here `shared` is bad in
+    /// A, good in B (so recognised) and must drop out; `onlyBad` is undecryptable in A and decrypts
+    /// nowhere, so it stays flagged.
+    func test_undecryptable_decryptableInAnotherClick_isNotFlagged() async {
+        let clickA = UUID(), clickB = UUID()
+        let shared = UUID(), onlyBad = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(decrypted: [
+                // Click A: held both, but BOTH would not open here.
+                clickA: .success(DecryptedRoster(roster: [:],
+                                                 undecryptablePersonIDs: [shared, onlyBad])),
+                // Click B: `shared` decrypts cleanly (so she IS recognised); `onlyBad` is absent.
+                clickB: .success(DecryptedRoster(roster: [shared: [blob(seed: 1)]],
+                                                 undecryptablePersonIDs: [])),
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(clickA, name: "My family"),
+                                         clickRow(clickB, name: "Greenfield 3B")]),
+            premises: FakePremises([]),                       // both unrestricted ⇒ both applicable
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [shared: "Mila"]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        guard case .ready = snapshot.outcome else { return XCTFail("expected .ready, got \(snapshot.outcome)") }
+        XCTAssertEqual(snapshot.roster.map(\.id), [shared], "the person decryptable in Click B is recognised")
+        // `shared` decrypts in B ⇒ subtracted out; only `onlyBad` (decrypts NOWHERE) is flagged.
+        XCTAssertEqual(snapshot.undecryptablePersonIDs, [onlyBad],
+                       "a person decryptable in ANOTHER Click is not flagged (false-alarm guard, #457)")
     }
 
     /// CAPTURE ELIGIBILITY BY ACL (migration 0026 / ADR-0012): a `.peer` Click with `canCapture: true`

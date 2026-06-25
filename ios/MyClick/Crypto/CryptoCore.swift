@@ -313,7 +313,12 @@ final class CryptoCore {
     /// wrap it cannot open) simply yields no template for that row — a removed member, holding
     /// only a dead version, recovers nothing (§9.1). The caller owns the §7.3 zeroing of the
     /// returned plaintext when it is done with it.
-    func decryptRoster(clickID: UUID) async throws -> [UUID: [Data]] {
+    ///
+    /// FAIL-LOUD (#457): the returned `DecryptedRoster` carries `undecryptablePersonIDs` alongside
+    /// the recognition `roster` — persons this account HELD the group key for but whose templates
+    /// still would not open (orphaned/corrupt enrolment, distinct from the legitimate "version not
+    /// held" case). Purely additive: recognition reads `.roster` exactly as before.
+    func decryptRoster(clickID: UUID) async throws -> DecryptedRoster {
         guard let identityKey else { throw CryptoCoreError.notBootstrapped }
         return try await groupKeyService().decryptRoster(clickID: clickID, identity: identityKey)
     }

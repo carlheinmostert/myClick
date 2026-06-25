@@ -184,7 +184,7 @@ final class CryptoCoreTests: XCTestCase {
 
         // The member decrypts the roster → recovers the child's exact plaintext templates.
         api.currentAccountID = memberID
-        let roster = try await core.groupKeyService().decryptRoster(clickID: clickID, identity: memberIdentity)
+        let roster = try await core.groupKeyService().decryptRoster(clickID: clickID, identity: memberIdentity).roster
         XCTAssertEqual(roster[childID], templates)
     }
 
