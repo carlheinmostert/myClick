@@ -296,6 +296,25 @@ final class CryptoCore {
         return held.values.max { $0.version < $1.version }
     }
 
+    /// The SPECIFIC group-key version this account holds for `clickID`, by version id — or `nil` when it
+    /// holds none for that version (PROTOCOL.md §7.3 / §11.3). Unlike `heldGroupKeyVersion` (which returns
+    /// the MAX version), this selects the exact generation a blob names. The Streaming receive path needs
+    /// it: a streamed blob's per-blob key is wrapped under the group-key version that was current at PUBLISH
+    /// time (carried back as the deliver response's `group_key_version_id`), and after a rotation the
+    /// current MAX version is a DIFFERENT key — so unwrapping the blob key requires selecting by the blob's
+    /// version, not the newest one. Recovers the held versions with the account's own bootstrapped identity
+    /// key (its private half performs the ECDH on the Secure Enclave).
+    ///
+    /// FAIL-CLOSED: a non-member, or a member who does not hold THIS version (e.g. a member admitted after
+    /// the blob was published, who only holds later versions, or one whose wrap won't open) gets `nil` — the
+    /// receive path then surfaces an explicit "can't decrypt" state, never a blank-but-fine tile. Throws
+    /// `notBootstrapped` if the identity key isn't established (never a fresh key).
+    func heldGroupKey(forClick clickID: UUID, versionID: UUID) async throws -> SymmetricKey? {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        let held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
+        return held[versionID]?.key.symmetricKey
+    }
+
     /// Decrypt a Click's opted-in roster into the plaintext templates this account matches
     /// against (PROTOCOL.md §7.3) — the Slice-3 camera read. Recovers the held group keys
     /// with the account's own bootstrapped identity key (its private half performs the ECDH;
