@@ -108,6 +108,89 @@ struct StreamingLiveConfig {
     }
 }
 
+// MARK: - StreamingLiveRealPocket — seed + list REAL reviewed pocket captures for the live crypto path
+//
+// The device-crypto publish path needs a REAL reviewed photo in the on-device pocket so its obscured bytes
+// can be sealed + uploaded (the StreamingUI `StreamCapture` is otherwise a demo shell with no backing bytes).
+// Under `-StreamingLiveRealPocket`, this builds the REAL device pocket store (the same Application Support
+// path + sim store key the camera uses), seeds ONE reviewed capture if the pocket is empty — a device-shaped
+// image with a single recognised subject whose `FaceRecord.id` is the demo's guarded person id — and lists
+// the pocket's captures as `StreamCapture`s whose `id` IS the pocket record id (so the live client's
+// `captureToPocketID` resolver is the identity). The seeded subject is sharing-ON in `distributeByPerson`,
+// so the first end-to-end test publishes the reviewed copy as-is (no extra blur), proving the full loop;
+// flipping it sharing-off would blur that subject (the fail-closed mask), which a follow-on test can drive.
+#if DEBUG
+@MainActor
+struct StreamingLiveRealPocket {
+    let store: EncryptedPocketStore
+    let captures: [StreamCapture]
+    /// capture id (== pocket id) → subject person ids.
+    let captureSubjects: [CaptureID: [PersonID]]
+    /// The person ids the demo clears for distribution (sharing-ON) for the target Click.
+    let clearedSubjects: Set<PersonID>
+
+    static var isActive: Bool {
+        ProcessInfo.processInfo.arguments.contains("-StreamingLiveRealPocket")
+    }
+
+    /// Build the real pocket store, seed one reviewed capture for `personID` if empty, and list captures.
+    static func make(clickID: ClickID, personID: PersonID?) -> StreamingLiveRealPocket? {
+        do {
+            let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                   appropriateFor: nil, create: true)
+            let dir = base.appendingPathComponent("pocket", isDirectory: true)
+            // The sim store key (the same one the camera's pocket uses outside XCTest), so a seeded item
+            // persists across launches and decrypts the same way the real Light Table would.
+            let keyProvider: StoreKeyProviding = {
+                #if targetEnvironment(simulator)
+                if SimulatorDevStoreKeys.isActive { return InMemoryStoreKeyProvider(key: SimulatorDevStoreKeys.pocket) }
+                #endif
+                return KeychainStoreKeyProvider()
+            }()
+            let store = try EncryptedPocketStore(directory: dir, keyProvider: keyProvider)
+            try store.reconcile()
+
+            // Seed one reviewed capture if the pocket holds none — a device-shaped image with a single
+            // recognised subject (id == the demo's guarded person) that stays CLEAR (sharing-on).
+            var existing = try store.loadAll()
+            if existing.isEmpty {
+                let original = DeviceShapedImage.portrait()
+                let w = CGFloat(original.width), h = CGFloat(original.height)
+                let side = min(w, h) * 0.42
+                let faceRect = CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side)
+                // A recognised, NOT-hidden subject (it stays clear in the shared copy). Its id is the demo
+                // subject so the publish carries it + the shared-copy build clears it.
+                let face = FaceRecord(id: personID, rect: faceRect, isMatch: true, isHidden: false,
+                                      source: "detected", shape: "rect", name: "Demo Subject")
+                // The reviewed render: the original with NO hidden faces blurred (the subject is clear);
+                // a stranger would be blurred at review, but this seed has only the one cleared subject.
+                let render = original
+                _ = try store.putUndecided(original: original, render: render, faces: [face],
+                                           mode: "c", clickRefs: [clickID])
+                existing = try store.loadAll()
+            }
+
+            // List the pocket captures as StreamCaptures whose id == the pocket id (identity resolver).
+            var captures: [StreamCapture] = []
+            var subjects: [CaptureID: [PersonID]] = [:]
+            for item in existing {
+                let subjectIDs = item.faces.compactMap { $0.id }
+                captures.append(StreamCapture(id: item.id, contributingClickIDs: [clickID],
+                                              coverageByClick: [clickID: subjectIDs.count],
+                                              faceCount: item.faces.count, renderSeed: 1))
+                subjects[item.id] = subjectIDs
+            }
+            let cleared = Set(personID.map { [$0] } ?? [])
+            return StreamingLiveRealPocket(store: store, captures: captures,
+                                           captureSubjects: subjects, clearedSubjects: cleared)
+        } catch {
+            print("[StreamingLiveRealPocket] seed/list failed: \(error)")
+            return nil
+        }
+    }
+}
+#endif
+
 struct StreamingUIRoot: View {
     enum Route: Hashable { case publish, stream }
     @State private var route: Route?
@@ -137,13 +220,36 @@ struct StreamingUIRoot: View {
         let cfg = StreamingLiveConfig.fromLaunchArgs(fallback: mockTemplate)
 
         if live {
-            // Attach the demo's real subject person ids to the captures so publishes carry subjects
-            // (the `scope='mine'` delivery gate needs the caller to guard a subject).
-            StreamCapture.subjectsByCapture = cfg.captureSubjects
-            self.api = SupabaseStreamRelayApiClient(
-                clickWorld: cfg.clicks,
-                captureWorld: cfg.captures,
-                currentGroupKeyVersionID: { clickID in await cfg.groupKeyVersionID(clickID) })
+            // REAL device-crypto path (PROTOCOL.md §11.3): under -StreamingLiveRealPocket, seed + list a
+            // real reviewed pocket capture and hand the live client its crypto deps (Backend.crypto, the
+            // real pocket store, an identity captureToPocketID resolver, and a distributeByPerson provider
+            // that clears the demo subject). Without that arg the client runs the metadata-only stub (logged).
+            let realClickID = cfg.clicks.first?.id ?? UUID()
+            let demoPersonID = cfg.captureSubjects.values.first?.first
+            let realPocket = StreamingLiveRealPocket.isActive
+                ? StreamingLiveRealPocket.make(clickID: realClickID, personID: demoPersonID)
+                : nil
+
+            if let realPocket {
+                // Real captures from the pocket; their ids ARE pocket ids (identity resolver).
+                StreamCapture.subjectsByCapture = realPocket.captureSubjects
+                let cleared = realPocket.clearedSubjects
+                self.api = SupabaseStreamRelayApiClient(
+                    clickWorld: cfg.clicks,
+                    captureWorld: realPocket.captures,
+                    currentGroupKeyVersionID: { clickID in await cfg.groupKeyVersionID(clickID) },
+                    crypto: Backend.crypto,
+                    pocket: realPocket.store,
+                    captureToPocketID: { $0 },   // StreamCapture.id == pocket id
+                    distributeByPerson: { _ in Dictionary(uniqueKeysWithValues: cleared.map { ($0, true) }) })
+            } else {
+                // Control-plane-only live path (no real photo source): the metadata-only stub.
+                StreamCapture.subjectsByCapture = cfg.captureSubjects
+                self.api = SupabaseStreamRelayApiClient(
+                    clickWorld: cfg.clicks,
+                    captureWorld: cfg.captures,
+                    currentGroupKeyVersionID: { clickID in await cfg.groupKeyVersionID(clickID) })
+            }
             self.blastRadius = [:]
         } else {
             self.api = mockTemplate
