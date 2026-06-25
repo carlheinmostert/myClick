@@ -1,0 +1,68 @@
+-- Streaming relay. Applied via Supabase MCP on the staging branch (2026-06-25); exported to the repo for the audit trail.
+-- Original MCP name: 0051_authorize_stream_upload. Reflects the schema live on the Supabase staging branch.
+
+-- ---------------------------------------------------------------------
+-- authorize_stream_upload  (myClick Streaming — device crypto pipeline, upload arm)
+--   PROTOCOL.md §11.2 (publish authz). The pre-upload authorization the
+--   stream-blob-url edge function's "upload" path calls (as the caller) before
+--   handing back a service-role signed UPLOAD url for the private stream-blobs
+--   bucket. A boolean sibling of publish_stream_blob's gate 1: it reuses the
+--   IDENTICAL membership + can_capture predicate (direct read of
+--   membership.can_capture where state='active' — the same "no helper exists"
+--   read publish_stream_blob does) and additionally requires the Click itself to
+--   be streaming_enabled (you cannot be handed an upload slot for a Click that
+--   does not stream).
+--
+--   Returns TRUE iff: the calling account is a current (state='active') member of
+--   the Click AND has can_capture=true for it AND click.streaming_enabled=true.
+--   Fail-closed: any ambiguity (no auth, no membership row, NULL/false flag,
+--   missing Click) -> FALSE, never an exception (the edge function maps false to
+--   a 403). SECURITY DEFINER, search_path pinned. EXECUTE -> authenticated only.
+-- ---------------------------------------------------------------------
+create or replace function public.authorize_stream_upload(p_click_id uuid)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_account     uuid := auth.uid();
+  v_can_capture boolean;
+  v_streaming   boolean;
+begin
+  -- Fail-closed on no authenticated account.
+  if v_account is null then
+    return false;
+  end if;
+
+  -- Same membership + can_capture predicate publish_stream_blob's gate 1 uses:
+  -- direct read of membership.can_capture for an active member. A missing row
+  -- leaves v_can_capture NULL -> false below.
+  select m.can_capture into v_can_capture
+  from public.membership m
+  where m.click_id = p_click_id
+    and m.account_id = v_account
+    and m.state = 'active';
+
+  if v_can_capture is null or v_can_capture = false then
+    return false;
+  end if;
+
+  -- The Click must itself be streaming. Missing Click row leaves v_streaming
+  -- NULL -> false.
+  select c.streaming_enabled into v_streaming
+  from public.click c
+  where c.id = p_click_id;
+
+  if v_streaming is null or v_streaming = false then
+    return false;
+  end if;
+
+  return true;
+end;
+$$;
+
+-- CLIENT-FACING -> authenticated only. Revoke from public/anon defensively.
+revoke all on function public.authorize_stream_upload(uuid) from public, anon;
+grant execute on function public.authorize_stream_upload(uuid) to authenticated;
