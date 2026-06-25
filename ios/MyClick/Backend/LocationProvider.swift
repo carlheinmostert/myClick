@@ -88,6 +88,17 @@ final class CoreLocationProvider: NSObject, LocationResolving, @unchecked Sendab
     private var didRequestAuthorization = false
     private var isUpdating = false
 
+    #if MYCLICK_DEVELOPER
+    /// DEV-ONLY diagnostic state for the on-screen premises/geofence readout (the gated viewfinder
+    /// panel). The horizontal accuracy (metres) and the wall-clock instant of the last fix, held
+    /// transiently in memory ALONGSIDE `lastCoordinate` — never logged, never persisted, never
+    /// transmitted (the same in-memory-only contract `lastCoordinate` already honours, spec §5.3).
+    /// The panel reads them to show "fix accuracy + age," which is exactly the signal needed to see
+    /// why a ~10m geofence test is or isn't landing inside on device. Compiled out of release.
+    private var lastFixAccuracy: CLLocationAccuracy?
+    private var lastFixAt: Date?
+    #endif
+
     /// The recompute-on-fix hook (#455). Lock-guarded like the held fix: the camera sets it from the
     /// main actor, the delegate reads it on the location run loop. Never carries the coordinate value.
     private var coordinateUpdateHook: (@Sendable () -> Void)?
@@ -204,6 +215,10 @@ final class CoreLocationProvider: NSObject, LocationResolving, @unchecked Sendab
         lastCoordinate = nil
         lastNotifiedCoordinate = nil
         lastNotifiedAt = nil
+        #if MYCLICK_DEVELOPER
+        lastFixAccuracy = nil
+        lastFixAt = nil
+        #endif
         os_unfair_lock_unlock(&lock)
         Self.log.info("location updates stopped; held fix cleared")
     }
@@ -217,6 +232,49 @@ final class CoreLocationProvider: NSObject, LocationResolving, @unchecked Sendab
         get { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return coordinateUpdateHook }
         set { os_unfair_lock_lock(&lock); coordinateUpdateHook = newValue; os_unfair_lock_unlock(&lock) }
     }
+
+    #if MYCLICK_DEVELOPER
+    /// DEV-ONLY snapshot of the live location lifecycle for the on-screen premises diagnostic — the
+    /// raw chain state ("am I authorized? precise? armed? do I have a fix, how accurate, how old?")
+    /// the gated viewfinder panel renders. Read-only: it samples the manager's authorization +
+    /// accuracy and the lock-guarded last fix WITHOUT mutating anything (it never starts/stops
+    /// updates). The coordinate it carries is shown transiently on Carl's own device only; it is
+    /// NEVER logged/persisted/transmitted here (the value never leaves the device, spec §5.3).
+    /// Compiled out of release.
+    struct DiagnosticsSnapshot {
+        let authorizationStatus: CLAuthorizationStatus
+        let accuracyAuthorization: CLAccuracyAuthorization
+        let isUpdating: Bool
+        let wantsUpdates: Bool
+        /// The last coarse fix, or `nil` when there is none yet (the panel shows "no fix").
+        let coordinate: GeoCoordinate?
+        /// The last fix's reported horizontal accuracy in metres, or `nil` when there is no fix.
+        let horizontalAccuracy: CLLocationAccuracy?
+        /// Seconds since the last fix arrived (computed against `now`), or `nil` when there is no fix.
+        let fixAge: TimeInterval?
+    }
+
+    /// Sample the location chain for the dev diagnostic. `now` is injected so the caller's refresh
+    /// tick controls the fix-age clock. Reads the authorization/accuracy off the manager (main run
+    /// loop) and the last fix under the same lock the union reads — purely observational.
+    func diagnosticsSnapshot(now: Date = Date()) -> DiagnosticsSnapshot {
+        os_unfair_lock_lock(&lock)
+        let coordinate = lastCoordinate
+        let accuracy = lastFixAccuracy
+        let at = lastFixAt
+        let updating = isUpdating
+        let wants = wantsUpdates
+        os_unfair_lock_unlock(&lock)
+        return DiagnosticsSnapshot(
+            authorizationStatus: manager.authorizationStatus,
+            accuracyAuthorization: manager.accuracyAuthorization,
+            isUpdating: updating,
+            wantsUpdates: wants,
+            coordinate: coordinate,
+            horizontalAccuracy: coordinate == nil ? nil : accuracy,
+            fixAge: at.map { now.timeIntervalSince($0) })
+    }
+    #endif
 }
 
 extension CoreLocationProvider: CLLocationManagerDelegate {
@@ -232,6 +290,12 @@ extension CoreLocationProvider: CLLocationManagerDelegate {
         // AFTER releasing the lock so we never call out under it.
         os_unfair_lock_lock(&lock)
         lastCoordinate = coordinate
+        #if MYCLICK_DEVELOPER
+        // DEV-ONLY: stash the fix's accuracy + arrival instant for the on-screen diagnostic. Held in
+        // memory only, never logged/persisted/transmitted (same contract as `lastCoordinate`).
+        lastFixAccuracy = fix.horizontalAccuracy
+        lastFixAt = now
+        #endif
         let hook = coordinateUpdateHook
         let firstFix = lastNotifiedCoordinate == nil
         let movedMaterially: Bool = {

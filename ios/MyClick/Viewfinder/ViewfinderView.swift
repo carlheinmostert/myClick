@@ -98,6 +98,11 @@ struct ViewfinderView: View {
     /// control (item 5). Mirrors the same probe Settings exposes; both drive `camera.cyclePreviewOrientationOverride()`,
     /// so cycling from either surface advances the SAME override. Dev builds only.
     @State private var orientationProbeLabel = "off (device orientation)"
+
+    /// The live PREMISES / GEOFENCE diagnostic model (the read-only chain readout). Created lazily when the
+    /// gated overlay first appears (it needs the `ViewfinderModel`'s live outcome/contributing, which aren't
+    /// available at view init), started while the toggle is on, and stopped when it turns off. Dev builds only.
+    @StateObject private var premisesDiagnostics = PremisesDiagnosticsHolder()
     #endif
 
     /// THE DEVICE-TRUE SAFE-AREA INSETS, captured at the viewfinder ROOT where they are still real (issue #153
@@ -682,6 +687,21 @@ struct ViewfinderView: View {
                 .padding(.leading, 14).padding(.top, 36)
             }
         }
+        // PREMISES / GEOFENCE DIAGNOSTIC overlay (read-only chain readout). Gated on the runtime Settings >
+        // Developer toggle (`showPremisesDiagnostics`) AND the MYCLICK_DEVELOPER compile flag, exactly like
+        // the orientation harness above. Flipping the toggle and returning to the viewfinder mounts/unmounts
+        // it LIVE: `onAppear` / `onChange(true)` starts the ~1Hz poll, `onDisappear` / `onChange(false)`
+        // stops it. It shows the same chain the union resolves against — auth + precise/reduced accuracy,
+        // armed state, the last fix (coordinate, ±accuracy, age), per-premises point-in-polygon, and the
+        // resolved outcome + contributing Click ids — so the place a geofenced match breaks is visible on
+        // device. Top-TRAILING so it never collides with the top-leading camera/orientation lines; the
+        // readout is bounded + scrollable so a multi-premises chain fits. Text is NOT counter-rotated
+        // (project rule). Hit-testing is enabled only for the scroll; it drives nothing. Compiled out of
+        // a shipped release (the public config omits MYCLICK_DEVELOPER). Applied as a single
+        // `ViewModifier` (rather than two chained `.overlay`/`.onChange` modifiers) so the heavy
+        // overlay closure is type-checked in its OWN expression — chaining it inline tipped the
+        // viewfinder `body` over the SwiftUI type-checker's complexity limit.
+        .modifier(PremisesDiagnosticsOverlay(model: model, settings: settings, holder: premisesDiagnostics))
         #endif
         // Async pipeline (issue #40): the immediate shutter BLINK. A full-bleed white flash that snaps
         // in and eases out the instant the shutter is pressed (`model.shutterFlash` bumps), so the press

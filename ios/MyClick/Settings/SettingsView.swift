@@ -247,6 +247,19 @@ struct SettingsView: View {
                     devCaption("Pins the LIVE preview to one of the four candidate orientations and cycles through them (off -> right -> up -> down -> left -> off). Whichever reads upright in landscape is the correct mapping for orientation(for:position:).")
                 }
 
+                // Premises / geofence diagnostic (instrument, not blind-fix). Premises-gated recognition
+                // can fail on device for several distinct reasons — Precise Location off, no fix yet, a
+                // coarse/stale fix, or a polygon that simply doesn't contain the device — and they look
+                // identical from the outside (everyone blurred, "out of premises"). ON mounts a read-only
+                // overlay on the viewfinder showing the live chain: authorization + precise/reduced
+                // accuracy, whether location is armed, the last fix (coordinate, accuracy in metres, age),
+                // per-premises point-in-polygon (vertex count, bounding-box span, isInside) for each
+                // entitled Click with premises, and the resolved outcome + contributing Click ids. It DRIVES
+                // NOTHING — purely observational. Device-only for the live values (the simulator has no GPS),
+                // but the overlay + toggle render in the sim (the fix reads "no fix").
+                Toggle("Premises / geofence diagnostic", isOn: $settings.showPremisesDiagnostics)
+                devCaption("Shows the live premises-gating chain on the viewfinder: location authorization + precise/reduced accuracy, whether location is armed, the last fix (coordinate, accuracy, age), per-premises point-in-polygon (vertices, span, inside?), and the resolved outcome + contributing Clicks. Read-only — it changes nothing. Live values are device-only (the simulator has no GPS).")
+
                 Toggle("Shutter latency", isOn: $settings.showShutterLatency)
                 devCaption("Appends the capture time to the build readout.")
 

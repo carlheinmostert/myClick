@@ -23,6 +23,7 @@ final class AppSettings: ObservableObject {
     private static let pauseDetectionDuringBurstKey = "pauseDetectionDuringBurst"
     private static let showPeakMemoryKey = "showPeakMemory"
     private static let orientationDiagnosticsKey = "orientationDiagnostics"
+    private static let premisesDiagnosticsKey = "premisesDiagnostics"
     private static let pillRestsKey = "pillRests"
     private static let spokenPosePromptsKey = "spokenPosePrompts"
     private static let micKey = "micEnabled"
@@ -132,6 +133,18 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(showOrientationDiagnostics, forKey: Self.orientationDiagnosticsKey) }
     }
 
+    /// Developer-only: the LIVE PREMISES / GEOFENCE diagnostic harness. When ON, a read-only overlay rides
+    /// the viewfinder showing the actual premises-gating chain state — location authorization + precise vs
+    /// reduced accuracy, whether location is armed, the last fix (coordinate, horizontal accuracy in metres,
+    /// age), per-premises point-in-polygon evaluation (vertex count, bounding-box span, isInside) for each
+    /// entitled Click that has premises, and the resolved `RosterOutcome` + contributing Click ids. It DRIVES
+    /// NOTHING — it never changes recognition behaviour; it only reads and displays the chain so the place a
+    /// geofenced match breaks can be seen on device. Gated on this toggle AND `#if MYCLICK_DEVELOPER` (the UI
+    /// is compiled out of release). Default OFF.
+    @Published var showPremisesDiagnostics: Bool {
+        didSet { defaults.set(showPremisesDiagnostics, forKey: Self.premisesDiagnosticsKey) }
+    }
+
     /// The FLOATING TOOL PILL's resting position PER SURFACE (the draggable, edge-snapping adjustments pill —
     /// see `FloatingToolPill`). Keyed by `PillSurface.rawValue`, each entry a normalized `PillRest` (anchor +
     /// snapped edge). One combined dictionary persisted under a single key (JSON-encoded), so adding a fourth
@@ -198,6 +211,7 @@ final class AppSettings: ObservableObject {
         self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
         self.showPeakMemory = defaults.bool(forKey: Self.showPeakMemoryKey) // absent key -> false
         self.showOrientationDiagnostics = defaults.bool(forKey: Self.orientationDiagnosticsKey) // absent key -> false
+        self.showPremisesDiagnostics = defaults.bool(forKey: Self.premisesDiagnosticsKey) // absent key -> false
         // Absent / un-decodable key -> an empty map; `pillRest(for:)` then falls back to the per-surface
         // default, so a first run shows the pill at its sensible resting edge rather than at (0,0).
         if let data = defaults.data(forKey: Self.pillRestsKey),
