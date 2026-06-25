@@ -56,12 +56,12 @@ final class AppSettings: ObservableObject {
     /// blur/frost design itself is untouched, only how much of the frosted backdrop shows THROUGH the card.
     static let cardOpacityDefault: Double = 1.0
 
-    /// The user-facing range for the card-surface opacity. FLOORED at 0.45 so the cards can never become
-    /// unreadable / invisible — at the floor the glass is markedly more transparent (the backdrop reads
-    /// strongly through it) but the row content and its glass rim still register. Ceiling 1.0 = the
-    /// shipped-default appearance. Surfaced in Settings as a "Card transparency" slider (1 - opacity), so
-    /// the user thinks in "how see-through", while the stored value stays an opacity for direct use.
-    static let cardOpacityRange: ClosedRange<Double> = 0.45...1.0
+    /// The user-facing range for the card-surface opacity. FULL 0.0...1.0 — at 0.0 the glass plate
+    /// (material + sheen + rim + shadow) is FULLY transparent, so only the row content floats over the
+    /// frosted backdrop; at 1.0 it is the shipped-default appearance. No readability floor: the user gets
+    /// the whole range. Surfaced in Settings as a "Card transparency" slider (1 - opacity), so the user
+    /// thinks in "how see-through", while the stored value stays an opacity for direct use.
+    static let cardOpacityRange: ClosedRange<Double> = 0.0...1.0
 
     /// The review next-card style. Standardised on Exposé (issue #71): the "Next-card style" setting was
     /// removed, so this is now a fixed value rather than a stored/user-selectable preference.
@@ -172,9 +172,10 @@ final class AppSettings: ObservableObject {
     /// The OPACITY of the app's dark-glass card surface (the `translucentCardList` rows used across
     /// Settings, Clicks, the roster, premises and the hub). A user-facing setting that ships in every
     /// build — surfaced in Settings as the "Card transparency" slider (which shows `1 - cardOpacity`, so
-    /// the user reasons in "how see-through"). Range `cardOpacityRange` (0.45...1.0) keeps a readability
-    /// FLOOR so the cards can never become invisible; DEFAULT `cardOpacityDefault` (1.0) is the current
-    /// appearance, so a fresh install is unchanged. `Theme.swift` reads it (via the `cardSurfaceOpacity`
+    /// the user reasons in "how see-through"). Range `cardOpacityRange` (0.0...1.0) is the FULL range — at
+    /// 0.0 the glass plate is fully transparent (only the content floats over the backdrop); DEFAULT
+    /// `cardOpacityDefault` (1.0) is the current appearance, so a fresh install is unchanged. `Theme.swift`
+    /// reads it (via the `cardSurfaceOpacity`
     /// environment value, fed from this property at the app root) to fade the glass plate, leaving the
     /// blur/frost design itself untouched — only how much of the frosted backdrop shows through. Seeds
     /// from the constant on first run; UserDefaults-backed (survives relaunch) and `@Published` so a live
@@ -262,8 +263,8 @@ final class AppSettings: ObservableObject {
         }
         // Absent key -> the 1.0 default (UserDefaults.double returns 0.0 for a missing key, which would
         // make the cards fully transparent on a fresh install — the opposite of "unchanged"), so seed
-        // explicitly from the constant. A stored value is clamped to the readability-floored range so a
-        // value written by an older/odd build can never push the cards below the floor.
+        // explicitly from the constant. A stored value is clamped to the full 0.0...1.0 range so an
+        // out-of-range value written by an odd build can never escape valid opacity.
         if defaults.object(forKey: Self.cardOpacityKey) == nil {
             self.cardOpacity = Self.cardOpacityDefault
         } else {

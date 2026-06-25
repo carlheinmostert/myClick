@@ -117,10 +117,11 @@ struct SettingsView: View {
             // Appearance (ships in every build — a real end-user setting). The dark-glass cards across the
             // app float over the frosted camera; this lets the user choose how see-through they are.
             Section {
-                // Card transparency. The slider reads as TRANSPARENCY (0% = the solid shipped look, higher
-                // = more see-through), while the stored value is the card's OPACITY — so the binding maps
-                // between the two: transparency = 1 - opacity. The slider's own range is the inverse of the
-                // floored opacity range, so it can never push the cards past the readability floor.
+                // Card transparency. The slider reads as TRANSPARENCY (0% = the solid shipped look, 100%
+                // = fully see-through), while the stored value is the card's OPACITY — so the binding maps
+                // between the two: transparency = 1 - opacity. The slider's range is the full inverse of
+                // the opacity range, so at 100% the glass plate is gone and only the content floats over
+                // the backdrop.
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Card transparency: \(Int((cardTransparency * 100).rounded()))%")
                     Slider(value: cardTransparencyBinding,
@@ -130,7 +131,7 @@ struct SettingsView: View {
             } header: {
                 Text("Appearance")
             } footer: {
-                Text("The cards across the app are frosted glass floating over the camera. Slide right to make them more see-through, left for a more solid look. There's a limit so they always stay readable.")
+                Text("The cards across the app are frosted glass floating over the camera. Slide right to make them more see-through, left for a more solid look. At 100% the glass disappears entirely and only the text floats over the camera.")
             }
 
             // Developer tooling. The whole section is compiled out of the public App Store build via the
@@ -404,16 +405,16 @@ struct SettingsView: View {
     /// (`transparency = 1 - opacity`). 0 = the solid shipped look; higher = more see-through.
     private var cardTransparency: Double { 1 - settings.cardOpacity }
 
-    /// The slider's range, expressed as TRANSPARENCY — the inverse of the floored opacity range, so the
-    /// slider can never drive the cards past the readability floor. (opacity 0.45...1.0 -> transparency
-    /// 0...0.55.)
+    /// The slider's range, expressed as TRANSPARENCY — the inverse of the full opacity range, so the
+    /// slider spans the whole range. (opacity 0.0...1.0 -> transparency 0...1.0; at 100% the glass plate
+    /// is fully transparent.)
     private var cardTransparencySliderRange: ClosedRange<Double> {
         (1 - AppSettings.cardOpacityRange.upperBound)...(1 - AppSettings.cardOpacityRange.lowerBound)
     }
 
     /// A `Binding` that lets the slider work in TRANSPARENCY while persisting the underlying OPACITY:
     /// reading maps opacity -> transparency, writing maps transparency -> opacity (and clamps to the
-    /// floored opacity range, so a stray value can never make the cards unreadable). Writing the
+    /// full 0.0...1.0 opacity range, so a stray value can never escape valid opacity). Writing the
     /// `@Published` `cardOpacity` fires its `didSet` writer and re-pushes the `cardSurfaceOpacity`
     /// environment value, so every card surface updates live.
     private var cardTransparencyBinding: Binding<Double> {

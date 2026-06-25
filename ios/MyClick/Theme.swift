@@ -161,6 +161,12 @@ private struct TranslucentCardListModifier: ViewModifier {
     /// never the blur/frost itself.
     @Environment(\.cardSurfaceOpacity) private var cardOpacity: Double
 
+    /// The plate opacity actually applied, clamped to the valid range so an out-of-range environment value
+    /// can never escape `0...1`. At `0` the glass plate is fully gone; at `1` it is the shipped appearance.
+    private var plateOpacity: Double {
+        min(max(cardOpacity, AppSettings.cardOpacityRange.lowerBound), AppSettings.cardOpacityRange.upperBound)
+    }
+
     func body(content: Content) -> some View {
         content
             .scrollContentBackground(.hidden)
@@ -169,34 +175,13 @@ private struct TranslucentCardListModifier: ViewModifier {
             // the backdrop tracks the camera). `FrostedBackdropFromStore` does the conditional observation.
             .background(FrostedBackdropFromStore(explicitFrame: explicitFrame, store: liveFrames))
             .listRowBackground(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    // A whisper of white over the frost lifts the pane off the dark ground so the card reads
-                    // as a glass surface, not a hole in the backdrop — without tipping toward opaque.
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.white.opacity(0.05))
-                    )
-                    .overlay(
-                        // A gradient glass RIM — brighter at the top edge (where light catches a glass lip),
-                        // fading down the sides. This top highlight is what reads as "a pane of glass" rather
-                        // than a flat fill. White at low opacity so it's a lit edge, never a colour.
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.35), Color.white.opacity(0.08)],
-                                    startPoint: .top, endPoint: .bottom),
-                                lineWidth: 1)
-                    )
-                    // Soft elevation so the frosted card floats above the frosted-camera backdrop.
-                    .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 4)
-                    // The user's "Card transparency" setting (default 1.0 = unchanged). Fading the whole
-                    // glass plate — material, white sheen, rim and shadow together — lets more of the
-                    // frosted backdrop show THROUGH the card without touching the blur/frost design. The
-                    // floor in `AppSettings.cardOpacityRange` keeps it readable; clamp here too so an
-                    // out-of-range environment value can never drive the plate fully transparent.
-                    .opacity(min(max(cardOpacity, AppSettings.cardOpacityRange.lowerBound),
-                                 AppSettings.cardOpacityRange.upperBound))
+                // The whole frosted-glass plate (material + white sheen + glass rim + drop shadow). Its
+                // opacity is the user's "Card transparency" setting (default 1.0 = the shipped appearance);
+                // at 0.0 the plate is fully transparent so only the row content floats over the frosted
+                // backdrop. The opacity is driven through `CardPlate`'s own layers — NOT a bare `.opacity()`
+                // on a `.fill(.ultraThinMaterial)`, which the system material ignores (it re-samples the
+                // backdrop at full strength regardless), the bug that made the slider do nothing.
+                CardPlate(opacity: plateOpacity)
                     .padding(.vertical, 2)
                     .padding(.horizontal, 1)
             )
@@ -206,6 +191,46 @@ private struct TranslucentCardListModifier: ViewModifier {
             // frosted camera. `.automatic` visibility keeps the bar's own blur, just re-schemed dark.
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbarBackground(.black.opacity(0.45), for: .navigationBar)
+    }
+}
+
+/// The frosted-glass CARD PLATE — the dark `.ultraThinMaterial` pane with its white sheen, gradient glass
+/// rim and soft drop shadow — that backs every `translucentCardList()` row. Its visibility is the user's
+/// "Card transparency" setting: at `opacity == 1` it is the shipped solid-glass appearance, at `0` it is
+/// fully transparent so only the row content floats over the frosted backdrop. The fade is driven by
+/// scaling each layer's STYLE alpha (`ShapeStyle.opacity` on the material, scaled colour alphas on the
+/// sheen / rim / shadow) rather than a view `.opacity()` modifier — a bare `.opacity()` on a
+/// `.fill(.ultraThinMaterial)` is ignored (the system material re-samples the backdrop at full strength
+/// regardless), which was one of the reasons the slider read as having no effect.
+private struct CardPlate: View {
+    /// 0 = fully transparent (plate gone), 1 = the shipped solid-glass appearance. Already clamped by the caller.
+    let opacity: Double
+
+    var body: some View {
+        // Fade by scaling each layer's STYLE alpha by `opacity` (see the type doc). At `opacity == 0` every
+        // layer is fully clear, so the plate genuinely disappears and only the row content remains.
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(.ultraThinMaterial.opacity(opacity))
+            // A whisper of white over the frost lifts the pane off the dark ground so the card reads
+            // as a glass surface, not a hole in the backdrop — without tipping toward opaque.
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.white.opacity(0.05 * opacity))
+            )
+            .overlay(
+                // A gradient glass RIM — brighter at the top edge (where light catches a glass lip),
+                // fading down the sides. This top highlight is what reads as "a pane of glass" rather
+                // than a flat fill. White at low opacity so it's a lit edge, never a colour.
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.35 * opacity), Color.white.opacity(0.08 * opacity)],
+                            startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1)
+            )
+            // Soft elevation so the frosted card floats above the frosted-camera backdrop — its alpha
+            // also scales with the setting, so the shadow fades out with the plate it casts.
+            .shadow(color: .black.opacity(0.35 * opacity), radius: 8, x: 0, y: 4)
     }
 }
 
