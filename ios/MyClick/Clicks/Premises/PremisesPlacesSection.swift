@@ -139,6 +139,7 @@ struct PlacesSubpageView: View {
                 Text("The places this Click recognises in. With no places, it recognises everywhere — add one to limit it to the grounds you choose. A place can be always on, or limited to an event window.")
                     .font(.caption)
             }
+            .cardSurface()
         }
         .translucentCardList()
         .navigationTitle("Places")

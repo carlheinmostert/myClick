@@ -166,6 +166,7 @@ struct ClickDetailView: View {
             .onChange(of: nameFocused) { _, focused in
                 if !focused { commitName() }
             }
+            .cardSurface()
 
             Section("About") {
                 // Type badge — text + weight, never colour (house rule).
@@ -182,6 +183,7 @@ struct ClickDetailView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            .cardSurface()
 
             // The family Click is implicit plumbing (Clicks UX pass item 2): it's just the account's
             // crypto recognition home, not a shared Click to govern. So a family Click shows ONLY its
@@ -218,6 +220,7 @@ struct ClickDetailView: View {
                         Text("Where this Click recognises — the grounds and event windows you set.")
                             .font(.caption)
                     }
+                    .cardSurface()
                 }
 
                 inviteSection
@@ -330,6 +333,7 @@ struct ClickDetailView: View {
             Text("Opt one of your people into \(committedName). You'll read what it means first, and an admin approves before they're recognised.")
                 .font(.caption)
         }
+        .cardSurface()
     }
 
     /// The Invite block — admin-only. Before an invite exists: a single "Create an invite link"
@@ -355,6 +359,7 @@ struct ClickDetailView: View {
                 Text("Anyone with the link can join this Click as a member. It doesn't bring their people in — opting someone in is a separate step they take themselves.")
                     .font(.caption)
             }
+            .cardSurface()
         }
     }
 
@@ -377,6 +382,7 @@ struct ClickDetailView: View {
                 Text("Revocation is forward-only — we can't reach into photos that are already in someone's library.")
                     .font(.caption)
             }
+            .cardSurface()
         }
     }
 
@@ -573,6 +579,7 @@ struct PendingMembersSection: View {
         } message: {
             Text(model.admitFailure ?? "")
         }
+        .cardSurface()
     }
 
     /// One pending account: the member's REAL name (decrypted on-device, #3 — so the admin knows who
@@ -702,6 +709,7 @@ struct PendingApprovalsSection: View {
         } message: {
             Text(model.actionFailure ?? "")
         }
+        .cardSurface()
     }
 
     /// One pending opt-in: the person's real name + Approve / Reject. While ANY action is in flight every
@@ -812,6 +820,7 @@ struct ClickMembersSection: View {
         } message: {
             Text(model.changeFailure ?? "")
         }
+        .cardSurface()
     }
 
     /// One member: name + "(you)" marker, the rights tags, and (for an admin viewer, on another
@@ -930,6 +939,7 @@ struct ClickRecognisedPeopleSection: View {
                 .font(.caption)
         }
         .task { await model.load() }
+        .cardSurface()
     }
 
     /// One recognised person: their real name (decrypted on-device) or a neutral fail-closed placeholder.

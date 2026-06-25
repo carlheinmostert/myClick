@@ -125,6 +125,7 @@ struct SignInView: View {
                 default: "Sign in with your email and password. New here? Create account — depending on settings you may need to confirm via an email link before signing in."
             )
         }
+        .cardSurface()
 
         // Magic link, kept as a secondary option (needs only the email above).
         Section {
@@ -137,6 +138,7 @@ struct SignInView: View {
         } footer: {
             Text("Prefer no password? We'll email a one-time sign-in link instead. Tap it on this device to finish signing in.")
         }
+        .cardSurface()
     }
 
     // MARK: - signed in
@@ -185,6 +187,7 @@ struct SignInView: View {
         } footer: {
             Text("Signing out clears the session on this device.")
         }
+        .cardSurface()
     }
 
     /// The end-to-end-encryption status row (Slice-0 provisioning under the hood). Calm,
@@ -278,6 +281,7 @@ struct SignInView: View {
                 default: "Set a password so you can sign in without waiting for an email link next time."
             )
         }
+        .cardSurface()
     }
 
     // MARK: - shared bits

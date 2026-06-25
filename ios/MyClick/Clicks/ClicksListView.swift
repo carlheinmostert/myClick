@@ -85,6 +85,7 @@ struct ClicksListView: View {
                 .accessibilityIdentifier("new-click")
                 .accessibilityLabel("Add a Click")
             }
+            .cardSurface()
 
             Section {
                 if activeClicks.isEmpty && pendingClicks.isEmpty {
@@ -114,6 +115,7 @@ struct ClicksListView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            .cardSurface()
 
             // AWAITING APPROVAL — Clicks you asked to join but an admin hasn't let you in yet
             // (Carl's feedback #2). Its own section so the "Waiting" copy reads as a group, not a stray
@@ -131,6 +133,7 @@ struct ClicksListView: View {
                     Text("You've asked to join these. We'll open them once an admin lets you in.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                .cardSurface()
             }
         }
         .translucentCardList()
