@@ -126,6 +126,30 @@ struct ViewfinderView: View {
     /// to `.zero` so non-host callers fall back to the nested reader (the sim path).
     @State private var deviceScreenSize: CGSize = .zero
 
+    /// THE RELIABLE TRUE SCREEN SIZE — read from the active `UIWindowScene`'s key-window bounds, NOT from a
+    /// GeometryReader (issue #153 item 22 follow-up — the iPhone 17 Pro / iOS 26.5.1 trailing-controls device
+    /// bug). On that device EVERY GeometryReader on this screen — including the root `.ignoresSafeArea()` reader
+    /// that feeds `deviceScreenSize` — reports a WIDTH inflated ~45%, so any right-edge-anchored control resolved
+    /// against a reader-derived width lands off-screen (the recognising-Clicks chip + gear ran past the right
+    /// edge, and the floating tool pill clipped with them). The window's `bounds.size` is the TRUE logical
+    /// window size the screen actually shows and is never inflated, so we anchor the trailing chrome to THIS.
+    /// Falls back through the foreground scene → any window scene → `UIScreen.main.bounds` so it is always a sane
+    /// non-zero value. Cheap to read per body pass (no allocation; just a scene/window walk).
+    private var trueScreenSize: CGSize {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first(where: { $0.activationState == .foregroundActive })
+            ?? UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first
+        return scene?.keyWindow?.bounds.size ?? UIScreen.main.bounds.size
+    }
+
+    /// TEMP-VFWIDTH-DEBUG: the raw width the ROOT `.ignoresSafeArea()` GeometryReader reports, captured so the
+    /// always-visible top-left readout can show it alongside `trueScreenSize` and `deviceScreenSize` — i.e. prove
+    /// on a single screenshot which sources are inflated on this device. Remove with the readout overlay below.
+    @State private var rootReaderWidth: CGFloat = 0
+
     /// The shutter button — identical internals in both layouts. Factored out so the portrait bottom
     /// bar and the landscape trailing bar share it.
     @ViewBuilder private var shutterButton: some View {
@@ -472,7 +496,15 @@ struct ViewfinderView: View {
     /// edges (AH3). The default spawn spot still clears the island (see `PillRest.defaultRest`).
     private func pillSafeFrame(proxy: GeometryProxy) -> CGRect {
         let top = deviceSafeArea.top
-        return CGRect(x: 0, y: top, width: proxy.size.width, height: max(0, proxy.size.height - top))
+        // WIDTH from the TRUE window, not the proxy (issue #153 item 22 follow-up — iPhone 17 Pro / iOS 26.5.1).
+        // The pill's own GeometryReader (this `proxy`) spans the full screen so its named coordinate space rides
+        // the physical top for edge-to-edge dragging — but on that device its `proxy.size.width` is inflated
+        // ~45%, so the pill's right-edge default rest resolved past the visible edge and clipped. We keep the
+        // proxy for HEIGHT (the bug is horizontal only) and for the drag coordinate space, but size the safe
+        // frame's WIDTH to the reliable window width so the resting centre and the drag clamp land on-screen.
+        // The coordinate-space origin is unchanged (still the proxy's physical top-left), so the pill's centre x
+        // is measured in the same space the screen shows; only the width it clamps against is corrected.
+        return CGRect(x: 0, y: top, width: trueScreenSize.width, height: max(0, proxy.size.height - top))
     }
 
     /// Open the Light Table — the warm-up cross-dissolve in place over the live feed (issue #153). Bumps the
@@ -535,9 +567,16 @@ struct ViewfinderView: View {
                 .background(
                     GeometryReader { proxy in
                         Color.clear
-                            .onAppear { deviceSafeArea = proxy.safeAreaInsets; deviceScreenSize = proxy.size }
+                            .onAppear {
+                                deviceSafeArea = proxy.safeAreaInsets
+                                deviceScreenSize = proxy.size
+                                rootReaderWidth = proxy.size.width   // TEMP-VFWIDTH-DEBUG
+                            }
                             .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new }
-                            .onChange(of: proxy.size) { _, new in deviceScreenSize = new }
+                            .onChange(of: proxy.size) { _, new in
+                                deviceScreenSize = new
+                                rootReaderWidth = new.width   // TEMP-VFWIDTH-DEBUG
+                            }
                     }
                     .ignoresSafeArea()
                 )
@@ -783,18 +822,49 @@ struct ViewfinderView: View {
         // z-order: this overlay comes IMMEDIATELY BEFORE the pill overlay in the chain, so it renders BELOW
         // the pill — the draggable pill stays on top and can never be trapped under the chips. The My Clicks
         // hub is a SHEET now (not an anchored dropdown), so there is no in-cluster panel overlay to anchor.
-        .overlay(alignment: .topTrailing) {
+        //
+        // ANCHORED TO THE TRUE RIGHT EDGE, NOT THE INFLATED BASE (issue #153 item 22 follow-up — iPhone 17 Pro /
+        // iOS 26.5.1). A plain `.overlay(alignment: .topTrailing)` resolves the trailing edge against the host's
+        // base width, which is inflated ~45% on that device, so the cluster ran clean off the right edge and was
+        // unreachable. Instead we anchor to the reliable LEFT edge (`.topLeading`) and push the cluster right
+        // inside a box whose width is the TRUE window width (`trueScreenSize.width`, read from the key window —
+        // never inflated): a trailing `Spacer` shoves the chips to the box's right edge, 12pt in, so the cluster
+        // lands 12pt from the TRUE right edge in both orientations. The `Spacer(minLength: 0)` collapses cleanly
+        // when the chips are wide; the `.padding(.top, 8)` matches the old top inset.
+        .overlay(alignment: .topLeading) {
             if !model.showReview {
-                navChips
-                    // The chrome glyphs are white (issue #135, no coral). This tint is scoped to the chip
-                    // cluster ONLY — it used to live on the NavigationStack root, where it leaked into every
-                    // pushed / presented card screen and drew their plain List buttons white-on-white (the
-                    // "Enroll a Person" empty-card regression). Keeping it here preserves the white chrome
-                    // without poisoning any destination.
-                    .tint(.white)
-                    .padding(.trailing, 12)
-                    .padding(.top, 8)
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    navChips
+                        // The chrome glyphs are white (issue #135, no coral). This tint is scoped to the chip
+                        // cluster ONLY — it used to live on the NavigationStack root, where it leaked into every
+                        // pushed / presented card screen and drew their plain List buttons white-on-white (the
+                        // "Enroll a Person" empty-card regression). Keeping it here preserves the white chrome
+                        // without poisoning any destination.
+                        .tint(.white)
+                        .padding(.trailing, 12)
+                }
+                .frame(width: trueScreenSize.width)
+                .padding(.top, 8)
             }
+        }
+        // TEMP-VFWIDTH-DEBUG: an ALWAYS-VISIBLE width readout in the unclipped top-LEFT corner (the right edge is
+        // the clipped one we're diagnosing, so it cannot live there; Settings is unreachable while the controls
+        // clip, so it cannot be toggle-gated). Proves on a single screenshot which width sources are inflated on
+        // iPhone 17 Pro / iOS 26.5.1: `true` is the key-window width we now anchor to, `root` is the root
+        // `.ignoresSafeArea()` GeometryReader width (what `deviceScreenSize` was), `dev` is the captured
+        // `deviceScreenSize`. If true ≈ visible glass while root/dev are ~45% larger, the inflation is confirmed
+        // and the new true-width anchoring is the right fix. Sits BELOW the dev camera/orientation diagnostics
+        // (top 8 / 36) at top 64 so it never collides. Non-hit-testing. REMOVE this whole overlay + its capture
+        // state once Carl confirms the right-edge controls are reachable.
+        .overlay(alignment: .topLeading) {
+            Text("W true:\(Int(trueScreenSize.width)) root:\(Int(rootReaderWidth)) dev:\(Int(deviceScreenSize.width))")
+                .font(.system(size: 10, weight: .regular, design: .monospaced))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6).padding(.vertical, 3)
+                .background(.black.opacity(0.6), in: Capsule())
+                .padding(.leading, 14).padding(.top, 64)
+                .allowsHitTesting(false)
         }
         // THE TRANSIENT FAIL-CLOSED BANNER (Slice 3 → Slice 4). The thin top capsule carries the PLACE-bound
         // outcomes with no in-app fix (`.outOfPremises`, `.premisesUnavailable`): a loud, non-blocking,
