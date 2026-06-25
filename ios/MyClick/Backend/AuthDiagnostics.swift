@@ -25,6 +25,15 @@ enum AuthDiagnostics {
     /// `Logger(subsystem:category:)` convention; backend (not camera) subsystem.
     static let log = Logger(subsystem: "backend.myclick", category: "auth")
 
+    #if MYCLICK_DEVELOPER
+    /// DEV-ONLY: the last raw (unredacted) auth/provisioning error, captured so a developer
+    /// surface (e.g. the premises diagnostic overlay) can read it back. The real error is logged
+    /// `privacy: .private` (redacted on-device) and device-log collection needs root, so on a
+    /// developer build we keep the full string here to diagnose a failing enrolment without a
+    /// rooted device. Compiled out of production entirely.
+    static var lastRawError: String?
+    #endif
+
     /// Which user action produced the error, so the public message fits the context.
     enum Context {
         /// Email + password sign-in, magic-link send, or the magic-link callback exchange.
@@ -77,10 +86,24 @@ enum AuthDiagnostics {
         // Connectivity is the one distinction worth surfacing to the user across contexts:
         // "check your connection" is actionable. Everything else gets the context's generic
         // "please try again" line.
+        let base: String
         if error is URLError {
-            return "Network problem — check your connection and try again."
+            base = "Network problem — check your connection and try again."
+        } else {
+            base = context.failureMessage
         }
-        return context.failureMessage
+
+        #if MYCLICK_DEVELOPER
+        // DEV-ONLY: the private log above is redacted on-device, so on a developer build we capture
+        // the full, unredacted error here and append it to the visible alert. Lets a developer read
+        // the real error + type straight off the screen (network blip vs RPC/DB vs crypto fault)
+        // without a rooted device. Production (no MYCLICK_DEVELOPER) returns `base` unchanged.
+        let detail = "[\(context)] \(type(of: error)): \(error.localizedDescription)"
+        lastRawError = detail
+        return base + "\n\n[dev] \(type(of: error)): \(error.localizedDescription)"
+        #else
+        return base
+        #endif
     }
 
     /// True iff this error is GoTrue's `same_password` rejection — the 422 you get when you save
