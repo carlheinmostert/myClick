@@ -178,7 +178,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             // FALLBACK (no real photo source supplied): metadata-only stub. The `expected_*` arg still
             // needs the current group-key version; without one we fail loud (never publish wrong-keyed).
             guard let gkv = await currentGroupKeyVersionID(click) else {
-                throw StreamRelayError.staleGroupKeyVersion
+                throw StreamRelayError.groupKeyUnavailable
             }
             Self.log.notice("publishStreamBlob: crypto deps absent for capture \(capture.id, privacy: .public) — METADATA-ONLY STUB (no bytes uploaded)")
             bytes = (storagePath: "stub/\(click.uuidString)/\(capture.id.uuidString).enc",
@@ -229,7 +229,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             sealed = try await streamCrypto.seal(jpeg: shared.jpeg, faceRegions: faceRegions,
                                                  clickID: click, crypto: crypto)
         } catch StreamCrypto.StreamCryptoError.notAMemberOrNoGroupKey {
-            throw StreamRelayError.staleGroupKeyVersion   // no current group key → re-sync; loud
+            throw StreamRelayError.groupKeyUnavailable   // hold no group key for this Click — not a rotation; fail loud
         }
         // 5. Signed upload slot from the edge fn, then upload the ciphertext to the bucket.
         let slot = try await requestUploadSlot(clickID: click)
@@ -305,7 +305,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         // shape changed under us — fail loud (no silent empty feed).
         let rows: [ListStreamRow] = try await rpcReturning(
             "list_stream", FetchClickParams(clickID: clickID), mapping: memberErrorMap)
-        guard let row = rows.first else { throw StreamRelayError.notLive }
+        guard let row = rows.first else { throw StreamRelayError.malformedResponse }
         // Non-entitled: COUNT only (the honest "would reach you" number), no entries — never a teaser.
         if !row.entitled {
             if side == .inbound {
@@ -355,7 +355,7 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             } catch {
                 // Fail-CLOSED + LOUD: an undecryptable blob surfaces as an explicit error, never a blank.
                 Self.log.error("fetchStreamBlobCiphertext: decrypt failed for blob \(blobID, privacy: .public): \(String(describing: error), privacy: .public)")
-                throw StreamRelayError.notLive
+                throw StreamRelayError.cannotDecrypt
             }
         }
         // Stub / no-crypto path: return the REAL signed URL but no plaintext — the view keeps the honest

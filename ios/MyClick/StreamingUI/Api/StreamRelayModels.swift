@@ -226,4 +226,15 @@ public enum StreamRelayError: Error, Equatable, Sendable {
     case scopeNotPermitted
     /// A guardrail tripped on the client before any call (e.g. nothing armed) — fail-loud locally.
     case nothingToPublish
+    /// The bytes arrived but this device could not decrypt them — wrong/missing group key for the
+    /// blob's version, or corrupted/tampered ciphertext. Distinct from `.notLive` (blob gone): the
+    /// blob is here, the decrypt failed (PROTOCOL.md §11.3, fail-closed).
+    case cannotDecrypt
+    /// The Click's current group key could not be obtained (the account holds none, or the version
+    /// resolver returned nothing). A system/membership condition, NOT a stale rotation — re-syncing a
+    /// key the account doesn't hold won't help, so this is kept distinct from `.staleGroupKeyVersion`.
+    case groupKeyUnavailable
+    /// The relay returned an unexpected wire shape (e.g. a single-row RPC came back empty). A protocol
+    /// contract break, surfaced loudly rather than as a silent empty result (CLAUDE.md "no silent fallbacks").
+    case malformedResponse
 }

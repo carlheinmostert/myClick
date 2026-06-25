@@ -217,7 +217,9 @@ final class StreamViewModel: ObservableObject {
 
     private func describeDownloadError(_ error: Error) -> String {
         switch error {
-        case StreamRelayError.notLive: return "couldn't fetch or decrypt the bytes"
+        case StreamRelayError.notLive: return "this photo is no longer on the relay"
+        case StreamRelayError.cannotDecrypt: return "couldn't decrypt this photo — wrong or missing key"
+        case StreamRelayError.malformedResponse: return "the relay sent an unexpected response"
         case StreamRelayError.notAMember: return "not a member of this Click"
         default: return "try again"
         }
