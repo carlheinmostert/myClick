@@ -258,12 +258,83 @@ enum StreamingPublishProbe {
     }
 
     /// Wait briefly for the rig's sign-in `.task` to establish the session before provisioning.
-    private static func myAccountID() async throws -> UUID {
+    static func myAccountID() async throws -> UUID {
         for _ in 0..<20 {
             if let id = await Backend.auth.currentAccountID() { return id }
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
         throw StreamRelayError.notAMember
+    }
+}
+#endif
+
+// MARK: - StreamingTwoAccountProbe — the A→B admit + B-side join, driven headlessly (Stage 2)
+//
+// The two-account decrypt needs the group key DISTRIBUTED to B's device identity, which can only be
+// minted on A's device (it is an ECDH wrap to B's published identity key). So the ordering is fixed and
+// driven across two sims by these launch-arg probes (the same real Clicks admit flow the UI uses):
+//
+//   sim A (after the publish probe, already an admin holding the group key):
+//     -StreamingInviteProbe            -> create_invite for the Click; PRINT the token
+//     -StreamingAdmitB <bAccountID>    -> distributeCurrentGroupKey(toNewMember:B) + admit_member(B)
+//
+//   sim B (a fresh account, NO publish probe):
+//     -StreamingJoinAsB <inviteToken>  -> bootstrap+publish B's identity, join_click(token); PRINT B's id
+//
+// Fail-LOUD: every step logs; a throw stops the probe (never a silent half-admit).
+#if DEBUG
+@MainActor
+enum StreamingTwoAccountProbe {
+    private static func arg(_ name: String) -> String? {
+        let a = ProcessInfo.processInfo.arguments
+        guard let i = a.firstIndex(of: name), i + 1 < a.count else { return nil }
+        return a[i + 1]
+    }
+
+    static var inviteActive: Bool { ProcessInfo.processInfo.arguments.contains("-StreamingInviteProbe") }
+    static func joinTokenFromArgs() -> String? { arg("-StreamingJoinAsB") }
+    static func admitBAccountFromArgs() -> UUID? { arg("-StreamingAdmitB").flatMap(UUID.init(uuidString:)) }
+    /// The Click id from `-StreamingLiveClickID` — used by the B-side join + the admit probe, which run
+    /// without a real pocket (so `probeClickID` is nil on those launches).
+    static func clickIDFromArgs() -> ClickID? { arg("-StreamingLiveClickID").flatMap(UUID.init(uuidString:)) }
+
+    /// A-side: mint an invite token for the Click and print it (the inviter is A, already an admin).
+    static func runInvite(clickID: ClickID) async {
+        do {
+            let token = try await Backend.api.createInvite(clickID: clickID, expiry: nil,
+                                                           inviterNameCiphertextBase64: nil)
+            print("[TwoAccountProbe] INVITE TOKEN: \(token)")
+        } catch {
+            print("[TwoAccountProbe] createInvite FAILED: \(error)")
+        }
+    }
+
+    /// B-side: bootstrap + publish B's identity, then join the Click with the token. Prints B's id.
+    static func runJoinAsB(token: String) async {
+        do {
+            let pub = try Backend.crypto.bootstrap()
+            try await Backend.api.createAccount(authRef: "__ui_demo_b__@myclick.dev",
+                                                identityPubkeyBase64: pub.base64EncodedString())
+            let myID = try await StreamingPublishProbe.myAccountID()
+            print("[TwoAccountProbe] B identity published; B accountID=\(myID)")
+            let clickID = try await Backend.api.joinClick(inviteToken: token)
+            print("[TwoAccountProbe] B JOINED click=\(clickID) (pending admit)")
+        } catch {
+            print("[TwoAccountProbe] joinAsB FAILED: \(error)")
+        }
+    }
+
+    /// A-side: distribute the CURRENT group key to B (ECDH wrap to B's published key), then admit B.
+    /// Order matters — distribute BEFORE admit so B is never an active-but-keyless member.
+    static func runAdmitB(clickID: ClickID, bAccountID: UUID) async {
+        do {
+            try await Backend.crypto.distributeCurrentGroupKey(toNewMember: bAccountID, inClick: clickID)
+            print("[TwoAccountProbe] group key distributed to B \(bAccountID)")
+            try await Backend.api.admitMember(clickID: clickID, accountID: bAccountID)
+            print("[TwoAccountProbe] B ADMITTED to click \(clickID)")
+        } catch {
+            print("[TwoAccountProbe] admitB FAILED: \(error)")
+        }
     }
 }
 #endif
@@ -381,11 +452,22 @@ struct StreamingUIRoot: View {
         .animation(.easeInOut(duration: 0.25), value: route)
         .task {
             await signInLiveDemoIfNeeded()
+            #if DEBUG
+            let clickID = probeClickID ?? StreamingTwoAccountProbe.clickIDFromArgs()
             // Publish probe (sim can't drive the flick): after sign-in, seal+upload+publish the seeded
             // reviewed capture via the SAME real path the gesture would, so the Stream lists a real blob.
-            #if DEBUG
             if StreamingPublishProbe.isActive, let cid = probeClickID, let cap = probeCapture {
                 await StreamingPublishProbe.run(api: api, clickID: cid, capture: cap)
+            }
+            // Stage-2 probes (two-account A→B), dispatched by launch arg.
+            if let cid = clickID, StreamingTwoAccountProbe.inviteActive {
+                await StreamingTwoAccountProbe.runInvite(clickID: cid)
+            }
+            if let token = StreamingTwoAccountProbe.joinTokenFromArgs() {
+                await StreamingTwoAccountProbe.runJoinAsB(token: token)
+            }
+            if let cid = clickID, let b = StreamingTwoAccountProbe.admitBAccountFromArgs() {
+                await StreamingTwoAccountProbe.runAdmitB(clickID: cid, bAccountID: b)
             }
             #endif
             liveAuthReady = true   // mount the surface only now (live+creds path); no-op otherwise
