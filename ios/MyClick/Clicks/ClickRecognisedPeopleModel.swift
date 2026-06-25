@@ -1,11 +1,15 @@
 import Foundation
 
-/// The narrow read surface the recognised-people model depends on — the one RPC it needs to list a
-/// Click's APPROVED opted-in persons (migration 0028) — so `ClickRecognisedPeopleModel` is unit-
-/// testable with a fake instead of a live `SupabaseClient` (mirrors `OptInApprovalApi`). `ApiClient`
-/// already implements it, so the conformance adds nothing to its behaviour.
+/// The narrow surface the recognised-people model depends on — the RPC to list a Click's APPROVED
+/// opted-in persons (migration 0028) and the existing guardian-gated `opt_out_person` revoke (the
+/// swipe-to-remove action) — so `ClickRecognisedPeopleModel` is unit-testable with a fake instead of a
+/// live `SupabaseClient` (mirrors `OptInApprovalApi`). `ApiClient` already implements both, so the
+/// conformance adds nothing to their behaviour.
 protocol RecognisedPeopleApi: Sendable {
     func listClickRecognisedPeople(clickID: UUID) async throws -> [RecognisedPersonRow]
+    /// A guardian opts a person back out of THIS Click (revokes recognition consent). Guardian-gated
+    /// server-side — a non-guardian's call fails, which the model surfaces fail-loud (the person stays).
+    func optOutPerson(clickID: UUID, personID: UUID) async throws
 }
 
 extension ApiClient: RecognisedPeopleApi {}
@@ -40,6 +44,12 @@ final class ClickRecognisedPeopleModel: ObservableObject {
     /// Decrypted person names per person id, filled by `resolveNames()` after a load. A person absent
     /// here has no resolvable name (fail-closed); the row shows a neutral placeholder.
     @Published private(set) var resolvedNames: [UUID: String] = [:]
+    /// The person currently being removed from recognition (its row shows a spinner), or `nil` when none
+    /// is in flight. One at a time keeps the UI honest.
+    @Published private(set) var removing: UUID?
+    /// A failed remove fails loud here — surfaced as an alert by the view, cleared on dismiss. A
+    /// non-guardian's revoke is rejected server-side and lands here (the person stays in the list).
+    @Published var removeFailure: String?
 
     private let clickID: UUID
     private let api: RecognisedPeopleApi
@@ -92,5 +102,33 @@ final class ClickRecognisedPeopleModel: ObservableObject {
     /// a neutral placeholder rather than the server's non-PII stub or another person's name.
     func displayName(forPerson personID: UUID) -> String? {
         resolvedNames[personID]
+    }
+
+    /// The number of recognised people, or `0` while loading / failed — the call-site row's `[count]`.
+    var count: Int {
+        if case .loaded(let rows) = state { return rows.count }
+        return 0
+    }
+
+    /// Remove a person from THIS Click's recognition — the existing guardian-gated `opt_out_person`
+    /// revoke (the swipe-to-remove action). One at a time; fail-loud — a failed revoke (including a
+    /// non-guardian's, which the server rejects) leaves the person in the list and surfaces a message.
+    /// On success the row drops locally so the list updates immediately. The guardian's other Clicks and
+    /// their family-Click recognition are untouched — this opts the person out of just this one Click.
+    func revoke(_ personID: UUID) async {
+        guard removing == nil else { return }   // one at a time
+        removing = personID
+        defer { removing = nil }
+        do {
+            try await api.optOutPerson(clickID: clickID, personID: personID)
+            if case .loaded(var rows) = state {
+                rows.removeAll { $0.personID == personID }
+                state = .loaded(rows)
+            }
+            resolvedNames[personID] = nil   // drop the resolved name too; the row is gone
+            Haptics.tap()
+        } catch {
+            removeFailure = "Couldn't remove this person from recognition right now. They're still recognised here — try again in a moment."
+        }
     }
 }
