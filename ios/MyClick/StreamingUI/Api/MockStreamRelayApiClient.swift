@@ -15,11 +15,11 @@ import Foundation
 // It does NOT model the cryptography — that is the protocol-port layer's job and is protocol-gated.
 
 @MainActor
-public final class MockStreamRelayApiClient: StreamRelayApiClient {
+public final class MockStreamRelayApiClient: StreamRelayApiClient, StreamArrivalSimulating {
 
     // The world.
     private(set) var clicks: [StreamClick]
-    private var captures: [StreamCapture]
+    private(set) var captures: [StreamCapture]
     /// All blobs the mock relay holds, keyed by id. Outbound = this viewer published; inbound = others.
     private var blobs: [BlobID: StreamEntry]
     /// Per-(batch, click) idempotency ledger (PROTOCOL.md §11.14): one blob per pair.
@@ -183,7 +183,8 @@ public final class MockStreamRelayApiClient: StreamRelayApiClient {
         return StreamPage(entries: all, waitingCount: all.count, nextCursor: nil, entitlementGated: false)
     }
 
-    /// Aggregate convenience the view-model uses: merge every subscribed Click's page for a side.
+    /// Aggregate convenience the view-model uses: merge every subscribed Click's page for a side
+    /// (now a `StreamRelayApiClient` protocol method — the real client fans `list_stream` the same way).
     public func listAllStreams(side: StreamSide) async throws -> [StreamEntry] {
         var out: [StreamEntry] = []
         for c in clicks {

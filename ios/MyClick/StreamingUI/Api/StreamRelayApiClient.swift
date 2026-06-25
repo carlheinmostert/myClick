@@ -65,7 +65,19 @@ public protocol StreamRelayApiClient: AnyObject {
     /// (membership, entitlement, receive-scope, `state = live`, standing distribution-revoked). For a
     /// non-entitled (lapsed) member it returns a `waitingCount` only (no entries) — the honest
     /// post-scope "photos that would reach you" number, never a teaser. `is_member`-gated.
+    ///
+    /// NOTE the deployed RPC is per-Click and direction-agnostic: it returns the caller's deliverable
+    /// blobs for ONE Click, with `uploaded_by` on each blob. `side` is resolved client-side (Outbound =
+    /// `uploaded_by == me`); the conforming client maps `side` onto that filter. `cursor` is reserved —
+    /// the v1 RPC returns the whole live window in one page (`nextCursor == nil`).
     func listStream(clickID: ClickID, side: StreamSide, cursor: String?) async throws -> StreamPage
+
+    /// Aggregate convenience: every subscribed Click's `list_stream` page for one side, merged
+    /// newest-first. Promoted onto the protocol (it was a Mock-only helper) so the Stream surface reads
+    /// the same way against the Mock and the real relay — the real client fans `list_stream` across the
+    /// caller's Clicks and concatenates. NOT a single RPC; the relay has no cross-Click read by design
+    /// (each Click is its own key domain).
+    func listAllStreams(side: StreamSide) async throws -> [StreamEntry]
 
     /// `fetch_stream_blob_ciphertext` — the gated ciphertext download AND the first-delivery trial
     /// bootstrap. Returns an opaque ciphertext handle (a CDN URL the protocol-port layer decrypts) iff
@@ -118,6 +130,20 @@ public protocol StreamRelayApiClient: AnyObject {
     /// The captures currently on the Light Table awaiting review (the encrypted pocket journal,
     /// ADR-0006). Not a relay RPC — local pocket state; bundled here for the Mock.
     func lightTableCaptures() async throws -> [StreamCapture]
+}
+
+// MARK: - StreamArrivalSimulating — a Mock-ONLY dev capability, deliberately off the relay seam
+
+/// The synthetic "new arrival" affordance the dev rig's `+` button drives. It is NOT part of the relay
+/// contract — a real relay has no "make a photo appear" call; arrivals come from other members publishing.
+/// Kept as a separate, narrow protocol so the `StreamViewModel` can offer the dev button ONLY when its
+/// client happens to support it (the Mock), and the live `SupabaseStreamRelayApiClient` simply does not
+/// conform — the button then never appears against the live relay. This is the clean way to keep a
+/// dev-only convenience without polluting the production seam.
+@MainActor
+public protocol StreamArrivalSimulating: AnyObject {
+    /// Inject a brand-new inbound arrival at the top of the feed (the anchor-preserving insertion demo).
+    func injectArrival() -> StreamEntry
 }
 
 /// An opaque handle to a blob's ciphertext — a CDN URL in the real client, decrypted by the

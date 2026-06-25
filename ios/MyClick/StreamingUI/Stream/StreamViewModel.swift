@@ -33,8 +33,18 @@ enum StreamZoom: Int, CaseIterable, Sendable {
 @MainActor
 final class StreamViewModel: ObservableObject {
 
-    private let api: MockStreamRelayApiClient
+    private let api: StreamRelayApiClient
     let readState: ReadStateStore
+
+    /// True when the bound client supports the dev-only synthetic-arrival affordance (the Mock). The
+    /// live `SupabaseStreamRelayApiClient` does not conform, so the `+` "new arrival" button is hidden
+    /// against the live relay — arrivals there come from real publishes by other members.
+    var supportsArrivalSimulation: Bool { api is StreamArrivalSimulating }
+
+    /// True when the photo BYTES are encrypted-and-undecryptable on this path — i.e. the live relay,
+    /// whose control plane is wired but whose device-side decrypt (the crypto pipeline) is NOT built.
+    /// The feed then renders the honest "Encrypted — decryption pending" placeholder instead of a scene.
+    var bytesEncrypted: Bool { api is SupabaseStreamRelayApiClient }
 
     @Published private(set) var clicks: [StreamClick] = []
     /// The raw entries for the current side, newest-first (the relay's delivered set).
@@ -53,7 +63,7 @@ final class StreamViewModel: ObservableObject {
     private var flashTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
 
-    init(api: MockStreamRelayApiClient, readState: ReadStateStore) {
+    init(api: StreamRelayApiClient, readState: ReadStateStore) {
         self.api = api
         self.readState = readState
         // Re-derive the heatmap whenever a read flag flips.
@@ -135,7 +145,9 @@ final class StreamViewModel: ObservableObject {
 
     func selectedEntry() -> StreamEntry? { entries.first { $0.id == selectedID } }
 
-    func clickName(_ id: ClickID) -> String { api.clickName(id) }
+    /// Resolve a Click's display name from the locally-held roster (same as `PublishViewModel.name`),
+    /// not from the relay — the relay never sees a name (it is group-key-sealed roster state).
+    func clickName(_ id: ClickID) -> String { clicks.first { $0.id == id }?.name ?? "Click" }
 
     // MARK: Zoom ladder
 
@@ -170,7 +182,11 @@ final class StreamViewModel: ObservableObject {
                 _ = try await api.fetchStreamBlobCiphertext(blobID: id)
                 readState.markDownloaded(id)
                 if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].downloaded = true }
-                flash("Downloaded to Photos")
+                // Honest copy: on the live path we fetched the encrypted bytes via the signed URL but
+                // the decrypt is the crypto pipeline's job (not built), so we do NOT claim "saved a photo".
+                flash(bytesEncrypted
+                      ? "Fetched encrypted bytes — decrypt pending the crypto pipeline"
+                      : "Downloaded to Photos")
                 Haptics.keepLanded()
             } catch StreamRelayError.noEntitlement {
                 flash("Subscribe to download — you can only see a waiting count")
@@ -209,7 +225,9 @@ final class StreamViewModel: ObservableObject {
     // MARK: New arrival (anchor-preserving — the view keeps its scroll position)
 
     func injectArrival() {
-        let entry = api.injectArrival()
+        // Dev-only: a synthetic arrival, available solely when the bound client is the Mock.
+        guard let sim = api as? StreamArrivalSimulating else { return }
+        let entry = sim.injectArrival()
         Task {
             await reload()
             side = .inbound

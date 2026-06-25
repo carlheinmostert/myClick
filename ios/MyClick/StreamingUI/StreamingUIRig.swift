@@ -14,10 +14,16 @@ import SwiftUI
 //   -StreamingUIPublish   land straight on the Publish (Light Table) surface  (for screenshots)
 //   -StreamingUIStream    land straight on the Stream (receive) surface       (for screenshots)
 //   -StreamingUILapsed    make this viewer a lapsed (non-entitled) member, to show the count-only gate
+//                         (MOCK only — on the live path entitlement is server-authoritative)
+//   -StreamingLive        swap the in-memory Mock for the LIVE Supabase relay client (staging branch).
+//                         The mock path is the DEFAULT; this opt-in flips ONLY the relay seam — the views
+//                         and view-models are unchanged (they depend on the StreamRelayApiClient protocol).
 //
-// Composition root: the Mock relay client + the local-only read store are created ONCE here and handed
-// to both view-models. The day the backend RPCs land, the ONLY change is swapping
-// `MockStreamRelayApiClient()` for the real `SupabaseStreamRelayApiClient()` — no view changes.
+// Composition root: the relay client (Mock by default, the live Supabase client under -StreamingLive) +
+// the local-only read store are created ONCE here and handed to both view-models. The swap is exactly
+// the one the seam was built for: `MockStreamRelayApiClient()` ↔ `SupabaseStreamRelayApiClient(...)`,
+// no view changes. On the live path the control plane (RPCs + the stream-blob-url edge function) is real;
+// the byte/crypto plane is honestly stubbed (see SupabaseStreamRelayApiClient).
 
 struct StreamingUIRig: View {
     static var isActive: Bool {
@@ -25,6 +31,9 @@ struct StreamingUIRig: View {
             || ProcessInfo.processInfo.arguments.contains("-StreamingUIPublish")
             || ProcessInfo.processInfo.arguments.contains("-StreamingUIStream")
     }
+
+    /// True when the live Supabase relay client should be used instead of the in-memory Mock.
+    static var isLive: Bool { ProcessInfo.processInfo.arguments.contains("-StreamingLive") }
 
     enum Surface { case chooser, publish, stream }
     static var launchSurface: Surface {
@@ -39,22 +48,104 @@ struct StreamingUIRig: View {
     }
 }
 
+// MARK: - StreamingLiveConfig — the real-staging world the live relay client targets
+//
+// The live path needs REAL ids from the seeded staging scenario (a Click the test account is a
+// can_capture member of, a person it guards, and that Click's current group-key-version id — the
+// publish gate's `expected_group_key_version_id`). These are passed as launch args so the rig stays
+// generic and no ids are hardcoded into the binary:
+//
+//   -StreamingLiveClickID            <uuid>   the __ui_demo__ Click
+//   -StreamingLiveClickName          <text>   its display name (resolved on-device; relay never sees it)
+//   -StreamingLivePersonID           <uuid>   a subject the test account guards (drives the gate)
+//   -StreamingLiveGroupKeyVersionID  <uuid>   the Click's CURRENT group_key_version.id (the publish key)
+//
+// When the args are absent the config falls back to the mock world; the control plane then runs against
+// the real gates with mock ids and fails loud (an honest "you didn't point me at a real scenario"),
+// never silently succeeding.
+struct StreamingLiveConfig {
+    let clicks: [StreamClick]
+    let captures: [StreamCapture]
+    /// capture id → subject person ids (attached so publishes carry real subjects).
+    let captureSubjects: [CaptureID: [PersonID]]
+    /// click id → current group-key-version id (the publish gate's expected key). A `nil` return fails
+    /// the publish loud rather than wrong-keying it.
+    private let gkvByClick: [ClickID: UUID]
+
+    func groupKeyVersionID(_ click: ClickID) async -> UUID? { gkvByClick[click] }
+
+    @MainActor
+    static func fromLaunchArgs(fallback: MockStreamRelayApiClient) -> StreamingLiveConfig {
+        func arg(_ name: String) -> String? {
+            let a = ProcessInfo.processInfo.arguments
+            guard let i = a.firstIndex(of: name), i + 1 < a.count else { return nil }
+            return a[i + 1]
+        }
+        guard let clickID = arg("-StreamingLiveClickID").flatMap(UUID.init(uuidString:)) else {
+            // No real scenario supplied — vend the mock world (control plane will fail loud on real gates).
+            return StreamingLiveConfig(
+                clicks: fallback.clicks,
+                captures: fallback.captures,
+                captureSubjects: [:],
+                gkvByClick: [:])
+        }
+        let clickName = arg("-StreamingLiveClickName") ?? "Demo Click"
+        let personID = arg("-StreamingLivePersonID").flatMap(UUID.init(uuidString:))
+        let gkvID = arg("-StreamingLiveGroupKeyVersionID").flatMap(UUID.init(uuidString:))
+
+        // A single-Click world: the demo Click, with one capture that names the guarded subject so a
+        // publish lands a deliverable blob (the `scope='mine'` gate needs the caller to guard a subject).
+        let demoClick = StreamClick(id: clickID, name: clickName, streamingEnabled: true, streamTTLDays: 30)
+        let capture = StreamCapture(contributingClickIDs: [clickID],
+                                    coverageByClick: [clickID: personID == nil ? 0 : 1],
+                                    faceCount: personID == nil ? 0 : 1, renderSeed: 1)
+        let subjects: [CaptureID: [PersonID]] = personID.map { [capture.id: [$0]] } ?? [:]
+        return StreamingLiveConfig(
+            clicks: [demoClick],
+            captures: [capture],
+            captureSubjects: subjects,
+            gkvByClick: gkvID.map { [clickID: $0] } ?? [:])
+    }
+}
+
 struct StreamingUIRoot: View {
     enum Route: Hashable { case publish, stream }
     @State private var route: Route?
 
-    // The composition root — one mock relay + one local read store for the whole session.
+    // The composition root — one relay client (Mock by default; live Supabase under -StreamingLive) +
+    // one local read store for the whole session. `api` is the PROTOCOL type — the views never know which.
     @StateObject private var readState = ReadStateStore()
-    private let api: MockStreamRelayApiClient
+    private let api: StreamRelayApiClient
+    private let isLive: Bool
 
-    /// Blast-radius copy for the first-publish confirm (mock subscriber counts).
+    /// Blast-radius copy for the first-publish confirm (mock subscriber counts; cosmetic on the live path).
     private let blastRadius: [ClickID: Int]
 
     init(initial: StreamingUIRig.Surface) {
         let lapsed = ProcessInfo.processInfo.arguments.contains("-StreamingUILapsed")
-        let client = MockStreamRelayApiClient(entitlement: lapsed ? .lapsed : .active)
-        self.api = client
-        self.blastRadius = [client.familyID: 4, client.class3BID: 22, client.swimSquadID: 9]
+        let live = StreamingUIRig.isLive
+        self.isLive = live
+
+        // The mock supplies the stable demo world (Click ids, captures). For the live path we reuse the
+        // SAME world shape but point the relay at staging; the Click/person ids are overridable via the
+        // StreamingLiveConfig launch args so the demo can target the real seeded `__ui_demo__` scenario.
+        let mockTemplate = MockStreamRelayApiClient(entitlement: lapsed ? .lapsed : .active)
+        let cfg = StreamingLiveConfig.fromLaunchArgs(fallback: mockTemplate)
+
+        if live {
+            // Attach the demo's real subject person ids to the captures so publishes carry subjects
+            // (the `scope='mine'` delivery gate needs the caller to guard a subject).
+            StreamCapture.subjectsByCapture = cfg.captureSubjects
+            self.api = SupabaseStreamRelayApiClient(
+                clickWorld: cfg.clicks,
+                captureWorld: cfg.captures,
+                currentGroupKeyVersionID: { clickID in await cfg.groupKeyVersionID(clickID) })
+            self.blastRadius = [:]
+        } else {
+            self.api = mockTemplate
+            self.blastRadius = [mockTemplate.familyID: 4, mockTemplate.class3BID: 22, mockTemplate.swimSquadID: 9]
+        }
+
         switch initial {
         case .publish: _route = State(initialValue: .publish)
         case .stream: _route = State(initialValue: .stream)
@@ -78,6 +169,23 @@ struct StreamingUIRoot: View {
         }
         .preferredColorScheme(.dark)
         .animation(.easeInOut(duration: 0.25), value: route)
+        .task { await signInLiveDemoIfNeeded() }
+    }
+
+    /// Dev-only: when the live relay is selected AND demo credentials were passed as launch args, sign
+    /// the app's ONE Supabase session in as the demo account so the live RPCs carry `auth.uid()`. Uses
+    /// the app's real `AuthService.signInPassword` (the same path the Sign-In screen uses) — no bypass.
+    ///   -StreamingLiveEmail <email>  -StreamingLivePassword <pass>
+    private func signInLiveDemoIfNeeded() async {
+        guard isLive else { return }
+        func arg(_ name: String) -> String? {
+            let a = ProcessInfo.processInfo.arguments
+            guard let i = a.firstIndex(of: name), i + 1 < a.count else { return nil }
+            return a[i + 1]
+        }
+        guard let email = arg("-StreamingLiveEmail"), let pass = arg("-StreamingLivePassword") else { return }
+        if await Backend.auth.isSignedIn() { return }
+        try? await Backend.auth.signInPassword(email: email, password: pass)
     }
 
     private var chooser: some View {
@@ -87,10 +195,18 @@ struct StreamingUIRoot: View {
                 Text("myClick Streaming")
                     .font(.system(size: 24, weight: .semibold))
                     .foregroundStyle(StreamingTheme.Palette.ink)
-                Text("Production UI · mock relay · swappable api seam")
+                Text(isLive
+                     ? "Production UI · LIVE Supabase staging relay · bytes stubbed"
+                     : "Production UI · mock relay · swappable api seam")
                     .font(.system(size: 13))
                     .foregroundStyle(StreamingTheme.Palette.inkFaint)
                     .multilineTextAlignment(.center)
+                if isLive {
+                    Text("control plane = real RPCs + edge function · crypto pipeline pending")
+                        .font(.system(size: 11))
+                        .foregroundStyle(StreamingTheme.Palette.inkFaint)
+                        .multilineTextAlignment(.center)
+                }
             }
             VStack(spacing: 14) {
                 chooserButton(
